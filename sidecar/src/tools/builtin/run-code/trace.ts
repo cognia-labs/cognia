@@ -1,4 +1,4 @@
-// The trace of one `run_code` program's nested tool calls (ADR-0117 Phase 4,
+// The trace of one `run_code` program's nested tool calls (ADR-0117,
 // CM-12).
 //
 // A program's `cognia.*` calls never reach the transcript as tool calls of

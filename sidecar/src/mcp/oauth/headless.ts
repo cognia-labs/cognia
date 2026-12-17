@@ -1,3 +1,8 @@
+/**
+ * Two-step headless MCP OAuth flow (`prepareHeadlessFlow` / `completeHeadlessFlow`)
+ * for environments where the browser redirect is handled out-of-band.
+ */
+
 import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import { createEgressGuard, validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 import { buildProvider } from "./provider.ts"
@@ -11,6 +16,7 @@ import {
   type HeadlessStageContext,
 } from "./types.ts"
 
+/** Start a headless MCP OAuth flow and return the authorization URL and pending stage context. */
 export async function prepareHeadlessFlow(
   { server, entry, redirectUrl, state: csrf }: HeadlessInput,
   deps: FlowDeps = {}
@@ -59,6 +65,7 @@ export async function prepareHeadlessFlow(
   )
 }
 
+/** Exchange the authorization callback code to complete a prepared headless MCP OAuth flow. */
 export async function completeHeadlessFlow(
   { server, entry, redirectUrl, state: csrf, code }: HeadlessInput,
   deps: FlowDeps = {}

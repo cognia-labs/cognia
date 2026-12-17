@@ -1,5 +1,4 @@
-import type { SendOptions } from "../../shared/wire/inbound.ts"
-// Allowlisted subprocess base environment (ADR-0090 Phase 3).
+// Allowlisted subprocess base environment (ADR-0090).
 //
 // The Claude Code subprocess must never inherit ambient provider routing or
 // credentials from the parent process: a stray ANTHROPIC_BASE_URL or
@@ -11,6 +10,7 @@ import type { SendOptions } from "../../shared/wire/inbound.ts"
 // The allowlist and strip classes themselves live in
 // src/platform/process/env.ts, shared with the sandboxed tool processes.
 
+import type { SendOptions } from "../../shared/wire/inbound.ts"
 import { ENV_ALLOWLIST } from "../../platform/process/env.ts"
 import { telemetrySession, type TelemetrySession } from "../../platform/telemetry/state.ts"
 import { unattendedRetryPolicy } from "./runtime-policy.ts"
@@ -70,7 +70,7 @@ export function childTelemetryEnv(
 }
 
 /**
- * Claude Code compacts its own conversation (ADR-0268 P3). Of the person's
+ * Claude Code compacts its own conversation (ADR-0268). Of the person's
  * compaction settings it takes the switch and a threshold they set:
  *
  * - off turns its automatic compaction off and leaves `/compact`

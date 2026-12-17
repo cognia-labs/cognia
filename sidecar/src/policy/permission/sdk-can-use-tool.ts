@@ -59,7 +59,7 @@ const HARD_CHECKS: readonly HardCheck[] = [
   "sandbox-scope",
   "plan-mode-cognia",
   "credential-path",
-  // An unattended run's denied classes (ADR-0224 A7). The SDK's own bypass
+  // An unattended run's denied classes (ADR-0224). The SDK's own bypass
   // never reaches here, so ./../../runtimes/claude-agent-sdk/profile-hooks.ts
   // enforces the same profile ahead of the SDK's modes.
   "profile",
@@ -91,7 +91,7 @@ export const CLAUDE_AGENT_SDK_RAIL: RailProfile = {
     // grant or ruleset would allow it silently.
     "doom",
     // An attested sandbox placement runs its own tools without asking
-    // (ADR-0224 A7); a doomed repeat still asks.
+    // (ADR-0224); a doomed repeat still asks.
     "sandbox",
     "grants",
   ],

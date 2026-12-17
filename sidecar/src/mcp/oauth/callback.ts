@@ -1,3 +1,7 @@
+/**
+ * Loopback HTTP callback server and redirect query parser for MCP OAuth authorization flows.
+ */
+
 import nodeHttp from "node:http"
 import type { CallbackResult, CallbackServer } from "./types.ts"
 

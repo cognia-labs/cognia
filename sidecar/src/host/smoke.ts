@@ -1,3 +1,8 @@
+/**
+ * Helpers for the sidecar's standalone end-to-end smoke check against a live provider or mock relay.
+ */
+
+/** Accumulated frame observations for a single smoke-test turn. */
 export interface SmokeState {
   sawAssistantText: boolean
   sawError: boolean
@@ -27,6 +32,7 @@ export const SMOKE_CREDENTIAL_ENV = [
   "CLAUDE_CODE_OAUTH_TOKEN",
 ]
 
+/** Default timeout (in milliseconds) for a smoke-test turn. */
 export const SMOKE_DEFAULT_TIMEOUT_MS = 60_000
 
 /** Routing variables a smoke run may point at a relay or a local mock. */

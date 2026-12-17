@@ -1,4 +1,4 @@
-// The Code tool presentation (ADR-0117 Phase 4), folded over an assembled
+// The Code tool presentation (ADR-0117), folded over an assembled
 // native tool surface.
 
 import type { ToolDefinition, ToolHandlerExtra } from "../kernel/define.ts"

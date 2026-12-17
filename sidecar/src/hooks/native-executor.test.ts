@@ -52,7 +52,31 @@ test("native hook executor installs only its PII boundary and constrains prompt 
   ])
   assert.deepEqual(calls[0]!.options.allowedTools, [])
   assert.equal(calls[0]!.options.maxTurns, 1)
+  assert.equal(calls[0]!.options.persistSession, false)
   assert.match(calls[0]!.prompt, /hook-origin depth="1"/)
+})
+
+test("native hook executor reads lazy env getters so post-construction incognito dirs apply", async () => {
+  const calls: NativeHookQueryInput[] = []
+  const liveEnv: Record<string, string | undefined> = {
+    CLAUDE_CONFIG_DIR: "/accounts/me/.claude",
+    CLAUDE_CODE_RETRY_WATCHDOG: "1",
+  }
+  const execute = createNativeHookExecutor({
+    env: () => liveEnv,
+    queryFn: fakeQuery([{ type: "result", subtype: "success", result: "{}" }], calls),
+  })
+  // Simulate createPrivateConfigHome mutating the parent query env after construction.
+  liveEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR = "/accounts/me/.claude"
+  liveEnv.CLAUDE_CONFIG_DIR = "/tmp/cognia-incognito-abc"
+
+  await execute({ type: "prompt", prompt: "review" }, "{}")
+
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.options.persistSession, false)
+  assert.equal(calls[0]!.options.env!.CLAUDE_CONFIG_DIR, "/tmp/cognia-incognito-abc")
+  assert.equal(calls[0]!.options.env!.CLAUDE_SECURESTORAGE_CONFIG_DIR, "/accounts/me/.claude")
+  assert.equal(calls[0]!.options.env!.CLAUDE_CODE_RETRY_WATCHDOG, undefined)
 })
 
 test("native hook invocations cannot inherit the root or ambient retry watchdog", async () => {

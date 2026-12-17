@@ -1,3 +1,10 @@
+/**
+ * Automatic first-connection MCP server reconnection for Claude Agent SDK sessions.
+ *
+ * Watches `system/init` events for servers that landed in `failed` state and triggers
+ * a single delayed `reconnectMcpServer` attempt per server per session (skipping `needs-auth`).
+ */
+
 import type { McpLogEntry, McpLogLevel } from "./log.ts"
 // First-connection self-healing for the Anthropic dispatch path.
 //

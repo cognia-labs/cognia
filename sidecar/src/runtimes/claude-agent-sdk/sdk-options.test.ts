@@ -252,7 +252,12 @@ function withTempWorkspace(run: (root: string) => void) {
 
 test("a missing block isolates native discovery, while malformed blocks throw", () => {
   assert.deepEqual(apply(undefined, {}), {
-    options: { settingSources: [], skills: [], sandbox: { allowNestedUserNamespaces: false } },
+    options: {
+      settingSources: [],
+      skills: [],
+      sandbox: { allowNestedUserNamespaces: false },
+      settingsDelivery: "initialize",
+    },
     warnings: [],
   })
   for (const nested of [null, "nope", 7]) {

@@ -1,3 +1,7 @@
+/**
+ * Standalone stdio MCP server and renderer IPC bridge for A2UI tools.
+ */
+
 import net from "node:net"
 import { randomUUID } from "node:crypto"
 import { SERVER_NAME, SERVER_VERSION, rawTools, buildDispatch } from "../../tools/a2ui/tool-defs.ts"
@@ -76,6 +80,7 @@ export function createA2uiIpc({
   }
 }
 
+/** Start the A2UI MCP stdio server loop wired to the renderer IPC socket. */
 export function runA2uiStdio({
   input = process.stdin,
   output = process.stdout,

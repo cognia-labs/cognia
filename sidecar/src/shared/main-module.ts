@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
  * symlinks for `import.meta.url` but leaves `process.argv[1]` as typed, so a
  * launcher reached through a symlinked directory (macOS `/tmp`, a linked
  * install root) would otherwise decide it is a library and exit without doing
- * anything (ADR-0224 A1).
+ * anything (ADR-0224).
  */
 export function isMainModule(
   moduleUrl: string,

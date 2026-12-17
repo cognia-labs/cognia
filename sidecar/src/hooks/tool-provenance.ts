@@ -1,13 +1,19 @@
+/**
+ * Resolves the owning plugin/MCP provenance of a tool call for hook matching and audit attribution.
+ */
+
 interface PluginEntry extends Record<string, unknown> {
   name?: unknown
   pluginId?: unknown
   manifestPath?: unknown
 }
+/** Session plugin and MCP metadata used to resolve tool ownership. */
 export interface ProvenanceOptions {
   pluginTools?: readonly PluginEntry[]
   externalAgentId?: string
   mcpDeclaredBy?: Record<string, string>
 }
+/** Resolved origin (built-in, plugin, or MCP server) for a tool invocation. */
 export interface ToolProvenance {
   kind: "builtin" | "plugin" | "mcp" | "agent"
   source: string

@@ -1,4 +1,4 @@
-// Sidecar view of the Code-mode tool allowlist (ADR-0117, Phase 4).
+// Sidecar view of the Code-mode tool allowlist (ADR-0117).
 //
 // Reads the same `lib/settings/builtin-tools-data.json` the renderer's
 // `lib/ai/code-mode/eligibility.ts` reads, so there is exactly one allowlist.

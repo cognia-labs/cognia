@@ -31,7 +31,7 @@ export const BLOCKING_THRESHOLD_MS = 5 * 60_000
  * How a background watch's outcome reaches the session when it fires: it is
  * delivered into the conversation that registered it (ADR-0249). The host
  * emits `jobs://monitor-fired` with the monitor's delivery contract, and every
- * shell's consumer (desktop chat, headless brain) settles it into that
+ * shell's consumer (desktop chat, headless Node backend) settles it into that
  * session. A tool session with no conversation registers no contract, and
  * then its outcome is only read with `monitor_list`.
  */

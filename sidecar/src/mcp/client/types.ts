@@ -1,9 +1,15 @@
+/**
+ * Shared TypeScript interfaces for MCP server configuration, tool metadata, circuit state,
+ * permission gates, output reviewers, and elicitation callbacks.
+ */
+
 import type { ToolExecutionOptions } from "ai"
 import type { MCPClientConfig, MCPTransport } from "@ai-sdk/mcp"
 import type { StdioConfig } from "@ai-sdk/mcp/mcp-stdio"
 import type { EgressGuard } from "../../platform/net/egress-guard.ts"
 import type { McpLogEntry } from "./log.ts"
 
+/** Configuration for a single configured MCP server (stdio, HTTP, or SSE). */
 export interface McpServerEntry {
   type?: string
   command?: string
@@ -58,6 +64,7 @@ export type McpElicitationCallback = (
   context?: { signal?: AbortSignal }
 ) => Promise<{ action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> }>
 
+/** Executable AI SDK tool wrapper backed by an MCP server tool. */
 export interface McpTool {
   execute?(args: Record<string, unknown>, options: McpExecutionOptions): unknown
   annotations?: McpToolAnnotations
@@ -79,6 +86,7 @@ export interface McpToolList {
   nextCursor?: string
   [key: string]: unknown
 }
+/** Active MCP client connection supporting tool listing, invocation, and teardown. */
 export interface McpToolClient {
   listTools(options?: { params?: { cursor?: string } }): Promise<McpToolList>
   toolsFromDefinitions(definitions: McpToolList): McpTools
@@ -106,6 +114,7 @@ export interface McpCircuitState {
   openUntil: number
   cooldownMs: number
 }
+/** Options passed to `buildAiSdkMcpTools` when connecting session MCP servers. */
 export interface McpToolsOptions {
   contentSafety?: { injectionProtection: boolean }
   mcpServers?: Record<string, McpServerEntry> | undefined

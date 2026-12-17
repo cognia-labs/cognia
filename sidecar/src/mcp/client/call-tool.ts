@@ -1,9 +1,14 @@
+/**
+ * One-shot MCP tool invocation helper used by model-backed hooks to call a single server tool.
+ */
+
 import { randomUUID } from "node:crypto"
 
 import type { WorkerToolAdmission } from "../../policy/fence/admission.ts"
 import { buildAiSdkMcpTools } from "./tools.ts"
 import type { McpServerEntry } from "./types.ts"
 
+/** Options for invoking a single tool on one configured MCP server. */
 export interface CallOneMcpToolOptions {
   /** The session's configured servers; only `server` is connected. */
   mcpServers: Record<string, unknown> | undefined

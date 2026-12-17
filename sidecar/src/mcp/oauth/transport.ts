@@ -1,3 +1,7 @@
+/**
+ * Lazy loader and builder for remote MCP OAuth transports (Streamable HTTP and SSE).
+ */
+
 import { withMcpRegistrationScope } from "@cognia/agent-contracts/mcp-oauth"
 import { validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
@@ -15,6 +19,7 @@ export async function loadSdk(): Promise<OAuthSdk> {
   return { Client, StreamableHTTPClientTransport, SSEClientTransport }
 }
 
+/** Instantiate a remote MCP OAuth transport (Streamable HTTP or SSE) for the given server. */
 export function buildTransport(
   sdk: OAuthSdk,
   server: RemoteServer,
@@ -37,6 +42,7 @@ export function buildTransport(
   return new Ctor(url, Object.keys(opts).length ? opts : undefined)
 }
 
+/** Return true when an MCP transport error indicates an HTTP 401/unauthorized response. */
 export function isUnauthorized(err: unknown) {
   const error = err && typeof err === "object" ? (err as Record<string, unknown>) : undefined
   const name = err && typeof err === "object" ? String(error?.name ?? "") : ""

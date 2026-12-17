@@ -46,6 +46,7 @@ export type NativeHookQueryInput = {
     | "disallowedTools"
     | "maxTurns"
     | "maxBudgetUsd"
+    | "persistSession"
     | "settingSources"
     | "hooks"
     | "sandbox"
@@ -54,7 +55,8 @@ export type NativeHookQueryInput = {
 export interface NativeHookOptions {
   queryFn?: (input: NativeHookQueryInput) => NativeHookQuery
   cwd?: Options["cwd"]
-  env?: Options["env"]
+  /** Static env map or lazy getter so late env overlays (e.g. incognito private home) apply. */
+  env?: Options["env"] | (() => Options["env"])
   model?: Options["model"]
   fallbackModel?: Options["fallbackModel"]
   mcpServers?: Options["mcpServers"]
@@ -452,6 +454,7 @@ export function createNativeHookExecutor({
     const isPrompt = handler.type === "prompt"
     let q: NativeHookQuery
     try {
+      const resolvedEnv = typeof env === "function" ? env() : env
       q = queryFn({
         prompt,
         options: {
@@ -459,7 +462,7 @@ export function createNativeHookExecutor({
           // Direct callers can omit env, in which case SDK query would inherit
           // ambient watchdog settings without an invocation deadline.
           env: Object.fromEntries(
-            Object.entries(env ?? process.env).filter(
+            Object.entries(resolvedEnv ?? process.env).filter(
               ([name]) => !/^CLAUDE_CODE_RETRY_WATCHDOG/i.test(name)
             )
           ),
@@ -477,6 +480,7 @@ export function createNativeHookExecutor({
           allowedTools: permittedTools,
           maxTurns: handler.type === "agent" ? 3 : 1,
           maxBudgetUsd: dollars.amount,
+          persistSession: false,
           settingSources: [],
           sandbox: { allowNestedUserNamespaces: false },
           hooks: {

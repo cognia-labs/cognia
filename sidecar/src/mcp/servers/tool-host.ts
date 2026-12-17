@@ -1,3 +1,8 @@
+/**
+ * Host-side manager for per-session MCP tool-host broker sockets, tool execution dispatch,
+ * and lifecycle teardown for external agent sessions.
+ */
+
 import type { Tool } from "ai"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import type { AddressInfo } from "node:net"
@@ -28,6 +33,7 @@ interface HostFrame extends Record<string, unknown> {
   reviewId?: string
   toolUseId?: string
 }
+/** Lifecycle or execution event emitted by a session MCP tool host. */
 export interface ToolHostEvent {
   remoteExecutionContext?: Record<string, unknown>
   type: "tool_host_event"
@@ -66,6 +72,7 @@ interface Lease {
   executionAdmitted?: boolean
   emit?: (event: HostFrame) => void
 }
+/** Session parameters used to start or update an MCP tool host. */
 export interface ToolHostInput {
   sandboxAgentId?: string
   deferSandbox?: boolean
@@ -81,6 +88,7 @@ export interface ToolHostInput {
   sendOptions?: AiSdkToolSendOptions &
     ToolSessionSendOptions & { toolResultReviewEnabled?: boolean }
 }
+/** Public descriptor exposing the broker socket path and session token for an external agent. */
 export interface ToolHostDescriptor {
   sandboxToolHostLeaseId?: string
   leaseId: string
@@ -88,6 +96,7 @@ export interface ToolHostDescriptor {
   catalogFingerprint: string
   mcpServers: { name: string; transport: string; url: string; headers: { Authorization: string } }[]
 }
+/** Dependencies required to construct a tool-host manager. */
 export interface ToolHostOptions {
   emit: (event: ToolHostEvent) => void
   hostRpc?: HostRpcCaller | null
@@ -151,6 +160,7 @@ async function validateArguments(definition: Tool, args: unknown, schemas: AjvJs
   return args
 }
 
+/** Create a manager that spawns, tracks, and disposes per-session MCP tool hosts. */
 export function createToolHostManager({
   emit,
   hostRpc,

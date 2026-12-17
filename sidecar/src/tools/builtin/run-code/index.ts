@@ -1,5 +1,5 @@
 // The `run_code` tool — the entire model-visible surface of the Code
-// presentation (ADR-0117, Phase 4).
+// presentation (ADR-0117).
 //
 // In Code presentation the model is offered this one tool plus a `.d.ts` for
 // the read-only SDK. Every `cognia.*` call inside the program re-enters the

@@ -1,3 +1,10 @@
+/**
+ * Session-local overlay for model-driven context pruning (`prune_context` tool).
+ *
+ * Replaces bulky tool outputs and media parts with short model-authored summaries
+ * in the projected prompt without mutating the underlying conversation transcript.
+ */
+
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   TOOL_IMAGES_LEAD_TEXT,

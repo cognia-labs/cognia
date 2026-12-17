@@ -1,3 +1,8 @@
+/**
+ * Host session lifecycle helpers: wrapped event emission, restart detection, send queuing,
+ * live-loop turn routing, session restore, and teardown.
+ */
+
 import {
   runtimeFeaturePolicyKey,
   runtimeSurfaceDigest,
@@ -243,7 +248,7 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
   // permission ruleset, etc.) requires a clean restart so the loop rebuilds its
   // static prefix and `toolsCache`. Volatile `dynamicSystemPrompt` and
   // `dynamicTurnContext` are excluded from the digest and delivered per turn.
-  // Credentials changed or removed (F28): a retained multi-turn loop captures
+  // Credentials changed or removed: a retained multi-turn loop captures
   // `sendOptions.providerCredentials` at startup. Compare a value-free SHA-256
   // digest of the credential material so rotating an API key, switching an
   // account, changing auth headers/endpoint, or deleting a sealed key forces a
@@ -279,7 +284,7 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
 }
 
 /**
- * Value-free digest of the turn's provider credential tuple (F28). Returns
+ * Value-free digest of the turn's provider credential tuple. Returns
  * `"none"` when no credentials were supplied so dropping credentials (e.g.
  * after key deletion or revocation) is distinguishable from retaining them.
  */
@@ -434,6 +439,7 @@ export function routeRestore(
   }
 }
 
+/** Close a live session's input stream and underlying query handle, returning false if not found. */
 export function routeClose(
   sessionsMap: Map<string, HostSession>,
   msg: { sessionId?: string; type?: string },

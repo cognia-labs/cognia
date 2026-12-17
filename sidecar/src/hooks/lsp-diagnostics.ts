@@ -1,12 +1,22 @@
+/**
+ * PostToolUse LSP diagnostics hook.
+ *
+ * After file-editing tools run, queries the language server for new errors/warnings and
+ * appends them as turn context so the model can self-correct without an extra user turn.
+ */
+
 import type { LspDiagnostic } from "../services/lsp/report.ts"
 import type { HookInput, HookOutput } from "./kernel/types.ts"
+/** LSP diagnostic entry optionally tagged with its workspace file path. */
 export interface Diagnostic extends LspDiagnostic {
   code?: string | number
   ruleId?: string
 }
+/** Callback that fetches current LSP diagnostics for a recently edited file. */
 export interface DiagnosticsResolver {
   getDiagnostics(file: string): Promise<unknown[]>
 }
+/** Configuration options for the PostToolUse LSP diagnostics hook. */
 export interface DiagnosticsOptions {
   minSeverity?: number
   ledger?: ReturnType<typeof createDiagnosticsLedger>

@@ -1,3 +1,7 @@
+/**
+ * Sequential/parallel group runner and audit record builder for settings lifecycle hooks.
+ */
+
 import {
   policyForEntry,
   hookTimingsOf,
@@ -22,9 +26,9 @@ function auditOutcome(outcome: HookOutcome) {
 const REDACTED_HANDLER_TYPES = new Set(["http", "webhook", "prompt", "agent", "mcp_tool", "plugin"])
 
 /**
- * One entry's record as the audit frame carries it (F09): every entry of the
+ * One entry's record as the audit frame carries it: every entry of the
  * event, under its stable id; the text of an entry that applied is redacted as
- * it settles, independently of the aggregate decision's PII gate (F24).
+ * it settles, independently of the aggregate decision's PII gate.
  */
 export function hookAuditOf(
   deps: HookDeps,
@@ -42,7 +46,7 @@ export function hookAuditOf(
     provider: deps.provider ?? "unknown",
     handlerType,
     ...(record.source ? { source: record.source } : {}),
-    // Decided by where the entry came from, as the runner decided it (D04).
+    // Decided by where the entry came from, as the runner decided it.
     policyClass: policyForEntry(record.source, undefined).policyClass,
     ...(record.unmatchedBy ? { unmatchedBy: record.unmatchedBy } : {}),
     ...(record.skippedBecause ? { skippedBecause: record.skippedBecause } : {}),
@@ -88,7 +92,7 @@ export function runGroups(
         ...(entryId ? { entryId } : {}),
         ...(group.source ? { entrySource: group.source } : {}),
       }),
-    // The Host's merge tagged every group with its source (D04); a file
+    // The Host's merge tagged every group with its source; a file
     // cannot raise its own authority.
     policyOf: (handler, group) => policyForEntry(group.source, handler),
     ...(deps.onAudit

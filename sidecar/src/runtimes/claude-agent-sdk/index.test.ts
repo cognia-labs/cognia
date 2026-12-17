@@ -260,6 +260,96 @@ test("an in-memory conversation that asks for user settings is told they are not
   )
 })
 
+test("native prompt hooks during an incognito turn inherit the private config home and disable persistence", async () => {
+  const hookCalls: Array<{
+    options: { env?: Record<string, string | undefined>; persistSession?: boolean }
+  }> = []
+  let options!: Options
+  let finish!: () => void
+  const running = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const captured = capture(
+    {
+      toolSurface: "full",
+      env: { CLAUDE_CONFIG_DIR: "/accounts/me/.claude" },
+      claudeAgentSdk: {
+        version: 1,
+        persistSession: true,
+        sessionStore: { backend: "memory", workspace: process.cwd() },
+      },
+      cwd: process.cwd(),
+      hooks: {
+        PreToolUse: [
+          {
+            hooks: [{ type: "prompt", prompt: "Verify tool safety" }],
+          },
+        ],
+      },
+    },
+    {
+      nativeHookQuery(input) {
+        hookCalls.push(input)
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "result", subtype: "success", is_error: false, result: "{}" }
+          },
+          async interrupt() {},
+        }
+      },
+      query(args) {
+        options = args.options
+        // Keep the turn open until we invoke the registered PreToolUse hook.
+        return {
+          async *[Symbol.asyncIterator]() {
+            await running
+            yield { type: "result", subtype: "success" }
+          },
+          interrupt() {
+            finish()
+          },
+          close() {
+            finish()
+          },
+        }
+      },
+    }
+  )
+  await flush()
+  const privateHome = options.env!.CLAUDE_CONFIG_DIR!
+  assert.match(privateHome, new RegExp(PRIVATE_CONFIG_HOME_PREFIX))
+  try {
+    for (const entry of options.hooks?.PreToolUse ?? []) {
+      for (const hook of entry.hooks) {
+        await hook(
+          {
+            hook_event_name: "PreToolUse",
+            session_id: "sdk-private-id",
+            transcript_path: "",
+            cwd: process.cwd(),
+            tool_name: "Read",
+            tool_input: {},
+            tool_use_id: "tool-1",
+          },
+          "tool-1",
+          { signal: new AbortController().signal }
+        )
+      }
+    }
+  } finally {
+    finish()
+    captured.session.closeInput()
+  }
+  const deadline = Date.now() + 5_000
+  while (!captured.frames.some((f) => f.type === "turn_settled") && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(hookCalls.length, 1)
+  assert.equal(hookCalls[0]!.options.persistSession, false)
+  assert.equal(hookCalls[0]!.options.env!.CLAUDE_CONFIG_DIR, privateHome)
+  assert.equal(hookCalls[0]!.options.env!.CLAUDE_SECURESTORAGE_CONFIG_DIR, "/accounts/me/.claude")
+  assert.equal(existsSync(privateHome), false)
+})
+
 /**
  * Run `body` as a compiled host whose Claude Code comes from
  * `COGNIA_CLAUDE_EXECUTABLE`, an executable the SDK did not pin. The path is

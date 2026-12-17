@@ -49,6 +49,18 @@ export interface RpcError {
   data?: unknown
 }
 
+export class RpcResponseError extends Error implements RpcError {
+  readonly code: number
+  readonly data?: unknown
+
+  constructor(code: number, message: string, data?: unknown) {
+    super(message)
+    this.name = "RpcResponseError"
+    this.code = code
+    if (data !== undefined) this.data = data
+  }
+}
+
 export type RpcHandler = (params: unknown) => Promise<unknown> | unknown
 export type NotificationHandler = (params: unknown) => void
 
@@ -203,8 +215,12 @@ export class RpcConnection {
       const result = await handler(request.params)
       this.write({ jsonrpc: "2.0", id: request.id, result })
     } catch (err) {
-      const error = isRpcError(err)
-        ? err
+      const error: RpcError = isRpcError(err)
+        ? {
+            code: err.code,
+            message: err.message,
+            ...(err.data !== undefined ? { data: err.data } : {}),
+          }
         : {
             code: ErrorCode.ExtensionError,
             message: err instanceof Error ? err.message : String(err),

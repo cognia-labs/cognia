@@ -17,7 +17,7 @@
  *  - granted: send; the attempt is already durably DISPATCHED on the renderer.
  *  - refused: a budget / limit / deadline refusal. The turn stops and says why.
  *  - bypass:  the ledger itself is unavailable. Ordinary traffic continues on the
- *    original, unledgered path (ADR-0188 D38) and the renderer shows a notice.
+ *    original, unledgered path (ADR-0188) and the renderer shows a notice.
  *
  * A renderer that never answers (reloaded window, stalled database) is a bypass
  * after `timeoutMs`, reported with `ledger_bypassed`, never a hang.

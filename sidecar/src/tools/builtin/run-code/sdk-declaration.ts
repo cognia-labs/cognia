@@ -1,5 +1,5 @@
 // The typed SDK declaration handed to the model in Code presentation
-// (ADR-0117, Phase 4).
+// (ADR-0117).
 //
 // Rendered from the tools' REAL JSON Schemas, which is why it lives here and
 // not in `lib/`: the renderer only ever has tool *names*, while the assembled

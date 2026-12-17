@@ -1,3 +1,10 @@
+/**
+ * Cognia tool-host MCP bridge exposed as a stdio MCP server to external agents.
+ *
+ * Advertises Cognia built-in tools and host/plugin tools over JSON-RPC stdio so external
+ * agent backends (Codex, Claude Code, ACP) share the same tool set as the built-in runtime.
+ */
+
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import type { ToolSessionSendOptions } from "../../tools/session.ts"
 import { createVerificationBudget } from "../../shared/verification-budget.ts"
@@ -231,7 +238,7 @@ export function buildToolSurface(
             return { content: [{ type: "text", text: `Error: ${verdict.reason}` }], isError: true }
           }
           // Only then validate + normalise, so the handler receives the same
-          // parsed shape it would get on the Anthropic and ai-sdk rails.
+          // parsed shape it would get on the Anthropic and AI SDK adapters.
           const effectiveArgs = verdict.updatedArgs ?? args
           const parsed = parseToolArgs(def.inputSchema, effectiveArgs)
           let result: CallToolResult

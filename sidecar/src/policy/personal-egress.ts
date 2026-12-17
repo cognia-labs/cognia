@@ -1,5 +1,14 @@
+/**
+ * Personal egress fence state and operation tracking for sidecar agent runs.
+ *
+ * Once a session accesses private user content, the fence is latched so outbound
+ * personal-network tools and opaque shell tools are denied, and in-flight
+ * operations must settle before private content is released to the model.
+ */
+
 import { personalEgressToolDenied } from "@cognia/agent-contracts/personal-egress"
 
+/** Mutable policy bag carrying personal egress fence configuration and shared latch state. */
 export interface PersonalEgressPolicy {
   personalEgressFenced?: boolean
   personalEgressReadTools?: string[]
@@ -8,12 +17,14 @@ export interface PersonalEgressPolicy {
   personalEgressState?: { fenced: boolean }
 }
 
+/** Return or initialize the session-shared fence latch for a policy object. */
 export function personalEgressState(policy: PersonalEgressPolicy): { fenced: boolean } {
   policy.personalEgressState ??= { fenced: policy.personalEgressFenced === true }
   if (policy.personalEgressFenced === true) policy.personalEgressState.fenced = true
   return policy.personalEgressState
 }
 
+/** Permanently latch the personal egress fence for the remainder of the session. */
 export function fencePersonalEgress(policy: PersonalEgressPolicy): void {
   personalEgressState(policy).fenced = true
   policy.personalEgressFenced = true
@@ -22,6 +33,7 @@ export function fencePersonalEgress(policy: PersonalEgressPolicy): void {
 // Installed by the native surface only after resolving user namespace collisions.
 // State identity is shared across runtime overlays; wire/tool input cannot alter it.
 const hostRegistries = new WeakMap<object, ReadonlySet<string>>()
+/** Bind the host-resolved set of allowed read tool names to a session's fence state. */
 export function bindPersonalEgressHostTools(
   policy: PersonalEgressPolicy,
   names: Iterable<string>
@@ -44,6 +56,7 @@ function hostSearch(policy: PersonalEgressPolicy, name: string): boolean {
     : !Object.prototype.hasOwnProperty.call(policy.mcpServers ?? {}, "cognia-plugin-tools")
 }
 
+/** Return true if a tool call is blocked under the current personal egress fence state. */
 export function personalToolDenied(
   name: string,
   policy: PersonalEgressPolicy,
@@ -106,6 +119,7 @@ export function releasePersonalEgressOperations(
     if (toolUseId === undefined || entry.id === toolUseId) entry.finish()
 }
 
+/** Return true if a tool can bypass network inspection (shell/terminal or egress-denied tool). */
 export function opaquePersonalTool(
   name: string,
   policy: PersonalEgressPolicy,

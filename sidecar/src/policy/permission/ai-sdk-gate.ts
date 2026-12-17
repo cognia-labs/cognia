@@ -1,4 +1,4 @@
-// The ai-sdk rail's permission gate (ADR-0043 Phase A).
+// The AI SDK adapter's permission gate (ADR-0043).
 //
 // `streamText` has no provider-side permission modes, so this rail climbs the
 // full ladder: plan, dontAsk and bypassPermissions are emulated here, and a
@@ -88,7 +88,7 @@ export const AI_SDK_RAIL: RailProfile = {
     // Explicit policy decisions precede every mode and remembered grant.
     "ruleset",
     "sandbox-scope",
-    // An unattended run's denied classes (ADR-0224 A7).
+    // An unattended run's denied classes (ADR-0224).
     "profile",
     "ask-user",
     // Consulted before the modes so even bypassPermissions cannot disarm the
@@ -232,7 +232,7 @@ export function createToolPermissionGate({
     // The first-party manifest asks for consent even for a read-only view.
     perCallApproval.add("sandbox_text_editor")
   }
-  // The unattended permission profile (ADR-0224 A7). Read once like the
+  // The unattended permission profile (ADR-0224). Read once like the
   // ruleset: it is fixed for the run that carries it.
   const profile = readPermissionProfile(sendOptions?.permissionProfile)
   const pluginClasses = profile

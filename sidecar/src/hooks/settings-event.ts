@@ -84,7 +84,7 @@ export async function runSettingsHookEvent(
     groups = applicable
   }
   // The Host loaded the folder's hooks because it was trusted then; a
-  // revocation since drops them from this dispatch on (D08).
+  // revocation since drops them from this dispatch on.
   // Asked only when it matters: a folder's groups, or a command that needs a
   // directory to run in.
   const placesCommand =
@@ -182,7 +182,7 @@ export async function runSettingsHookEvent(
     onAudit: deps.emitAudit ? onAudit : undefined,
   })
   flush()
-  // Only the fixed phrase belongs in the log (F24).
+  // Only the fixed phrase belongs in the log.
   if (dec.warnings.length > 0 && typeof deps?.log === "function") {
     // Host log signature: (level, message).
     for (const w of dec.warnings) deps.log("warn", `agent-hook ${eventName}: ${warningPhrase(w)}`)

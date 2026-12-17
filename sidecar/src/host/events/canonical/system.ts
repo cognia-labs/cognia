@@ -1,6 +1,11 @@
+/**
+ * Canonical event mappers for SDK `system` messages (session init, compaction, tasks, hooks, and status).
+ */
+
 import { hookTimingsOf } from "@cognia/hooks-kernel"
 import { record, asString, asNumber, compact, type CanonicalEvent } from "./common.ts"
 
+/** Map of SDK task system subtypes to normalized canonical task phase names. */
 export const TASK_PHASE: Record<string, string> = {
   task_started: "started",
   task_updated: "updated",
@@ -8,6 +13,7 @@ export const TASK_PHASE: Record<string, string> = {
   task_notification: "settled",
 }
 
+/** Extract normalized token, tool-use, and duration counters from a task usage payload. */
 export function taskUsage(value: unknown) {
   if (!value || typeof value !== "object") return undefined
   const u = record(value)
@@ -307,7 +313,7 @@ function hookEntryStage(value: unknown): (typeof HOOK_ENTRY_STAGES)[number] | un
   return HOOK_ENTRY_STAGES.find((stage) => stage === value)
 }
 
-/** One entry's record for one fire (F09): `hookId` is the entry's stable id. */
+/** One entry's record for one fire: `hookId` is the entry's stable id. */
 export function canonicalHookAudit(evt: Record<string, unknown>): CanonicalEvent {
   const stage = asString(evt.stage)
   const ids = evt.additionalEntryIds
@@ -423,6 +429,7 @@ const SYSTEM_HANDLERS: Record<
   hook_fire: map_hook_fire,
   code_run_call: map_code_run_call,
 }
+/** Map a raw SDK `system` message by subtype into one or more canonical events. */
 export function fromSystem(evt: Record<string, unknown>): CanonicalEvent[] {
   const handler =
     typeof evt.subtype === "string" && Object.hasOwn(SYSTEM_HANDLERS, evt.subtype)

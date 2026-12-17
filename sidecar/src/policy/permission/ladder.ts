@@ -354,11 +354,15 @@ const ALLOW: LadderOutcome = { kind: "allow" }
  * `browser_fill_credential` puts a stored password into a page;
  * `browser_set_files` hands local files to a web page; ADR-0222 §9:
  * `filespace_share` / `filespace_enable_webdav` give someone outside the
- * conversation access to its files). A tool is treated this way only when it
+ * conversation access to its files). Each bound window call reads or changes
+ * live application state. A tool is treated this way only when it
  * is in this list AND its manifest entry says `requiresApproval: true`, so the
  * catalog cannot be satisfied by a name alone.
  */
 export const PER_CALL_PLUGIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "desktop_window_read",
+  "desktop_window_act",
+  "desktop_window_wait",
   "browser_fill_credential",
   "browser_set_files",
   "filespace_share",

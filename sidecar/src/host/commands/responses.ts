@@ -1,4 +1,10 @@
+/**
+ * Translation helpers for renderer permission responses and tool-call reserve decisions.
+ */
+
 import type { HostSession } from "../sessions/types.ts"
+
+/** Options accompanying a user's allow/deny decision for a pending tool permission request. */
 export interface PermissionResponseOptions {
   updatedInput?: Record<string, unknown>
   input?: Record<string, unknown>

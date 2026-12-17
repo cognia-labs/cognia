@@ -1,3 +1,7 @@
+/**
+ * Outbound send safety checks: content-safety guards, retained-session admission, and PII checks.
+ */
+
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   assertSafeModelInput,
@@ -57,6 +61,7 @@ export function retainedRuntimeSendIsSafe(
   )
 }
 
+/** Return true when all provider-visible fields in a send payload pass PII redaction checks. */
 export function providerVisibleSendPayloadIsSafe({
   prompt,
   options,

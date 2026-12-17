@@ -1,6 +1,12 @@
+/**
+ * Canonical `AgentEventEnvelope` emitter wrapping raw sidecar wire frames with monotonic sequence numbers.
+ */
+
 import type { AgentEventEnvelope } from "../../shared/wire/outbound.ts"
 import type { TurnRef } from "../sessions/types.ts"
 import type { CanonicalEvent, SdkMappingState } from "./canonical/index.ts"
+
+/** Configuration for constructing a per-attempt canonical event envelope emitter. */
 export interface EnvelopeParams {
   sessionId: string
   /** Identity of the first turn; a `turnRef` carrying `identity` overrides it per turn. */
@@ -15,7 +21,7 @@ export interface EnvelopeParams {
   eventStream?: "raw" | "canonical"
   emit: (message: { type: string; [key: string]: unknown }) => void
 }
-// Canonical agent-event envelope emitter (ADR-0090 Phase 3, plan §3.5).
+// Canonical agent-event envelope emitter (ADR-0090).
 //
 // Wraps the raw dispatcher messages the host already emits into
 // `AgentEventEnvelope` frames (`{ type: "agent_event", envelope }`) with

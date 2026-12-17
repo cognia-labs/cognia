@@ -37,7 +37,7 @@ export {
 } from "@cognia/hooks-kernel"
 
 /**
- * One configured entry's record for one fire (F09), as the sidecar reports it:
+ * One configured entry's record for one fire, as the sidecar reports it:
  * the kernel's `HookEntryAudit` under the entry's stable id, plus the runtime,
  * the policy class and the entry's PII-gated text. The entry's origin path
  * stays out: the frame becomes a canonical event, which a shared run streams.
@@ -99,7 +99,7 @@ export interface HookDeps {
   agentKind?: string
   agentRef?: string
   agentIdentity?: AgentIdentity
-  /** The fire's `tool_kind`, for `toolKinds` selectors (D18). */
+  /** The fire's `tool_kind`, for `toolKinds` selectors. */
   toolKind?: string
   hookDepth?: number
   pluginTools?: readonly { name?: unknown; pluginId?: unknown; manifestPath?: unknown }[]
@@ -112,7 +112,7 @@ export interface HookDeps {
   finishDetachedPersonalEgress?: () => void
   /** The policy of the entry being run (`policyForEntry`), for its audit. */
   handlerPolicy?: HandlerPolicy
-  /** The stable id of the entry being run (F09), for its later records. */
+  /** The stable id of the entry being run, for its later records. */
   entryId?: string
   /** The source of the entry being run, for its later records. */
   entrySource?: HookEntryAudit["source"]

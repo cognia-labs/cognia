@@ -252,6 +252,7 @@ export function buildAnthropicOptions({
   doomGuard,
   surface,
   onFenceDenied,
+  nativeHookQuery,
 }: OptionsContext & { onFenceDenied?: (error: FenceDeniedError) => void }) {
   personalEgressState(sendOptions)
   // The Host's word on the turn's folders (ADR-0040, 2026-11-24 amendment):
@@ -341,13 +342,13 @@ export function buildAnthropicOptions({
   }
 
   const executeNativeHook = createNativeHookExecutor({
+    ...(nativeHookQuery ? { queryFn: nativeHookQuery } : {}),
     personalEgressFenced: () => personalEgressState(sendOptions).fenced,
     cwd: sendOptions.cwd,
-    // Native model hooks are separate invocations. They must not inherit the
-    // root query's retry policy without its total deadline and cancellation.
-    env: Object.fromEntries(
-      Object.entries(baseEnv).filter(([name]) => !/^CLAUDE_CODE_RETRY_WATCHDOG/i.test(name))
-    ),
+    // Read `options.env` lazily so post-construction overlays (such as an
+    // incognito query's private `CLAUDE_CONFIG_DIR`) reach nested model hooks;
+    // `native-executor` strips `CLAUDE_CODE_RETRY_WATCHDOG*` on each run.
+    env: () => options.env,
     model:
       sendOptions.execution?.modelBindings?.primary &&
       sendOptions.execution.modelBindings.primary !== "inherit"

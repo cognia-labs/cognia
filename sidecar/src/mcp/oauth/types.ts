@@ -1,3 +1,7 @@
+/**
+ * Shared types and error formatting helpers for the MCP OAuth client flow.
+ */
+
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
 import type {
   OAuthClientInformationMixed,

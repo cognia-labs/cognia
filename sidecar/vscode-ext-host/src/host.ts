@@ -21,7 +21,7 @@
 
 import * as nodePath from "node:path"
 
-import { ErrorCode, RpcConnection, type RpcError } from "./rpc"
+import { ErrorCode, RpcConnection, RpcResponseError } from "./rpc"
 import {
   createExtensionResolver,
   installRequireHook,
@@ -382,10 +382,10 @@ connection.onRequest("extension:call", async (params) => {
   const req = params as CallExtensionRequest
   const cb = PROVIDER_CALLBACKS.get(req.token)
   if (!cb) {
-    throw {
-      code: ErrorCode.MethodNotFound,
-      message: `No provider callback registered for token ${req.token}`,
-    } as RpcError
+    throw new RpcResponseError(
+      ErrorCode.MethodNotFound,
+      `No provider callback registered for token ${req.token}`
+    )
   }
   const source = new CancellationTokenSource()
   if (req.callId) PENDING_CALLS.set(req.callId, source)

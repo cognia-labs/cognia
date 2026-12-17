@@ -9,7 +9,7 @@ import { Readable, Writable } from "node:stream"
 
 // We dynamically require dist/ output; the test runner expects
 // `pnpm --filter=@cognia/vscode-ext-host build` to have produced it.
-const { RpcConnection, ErrorCode } = await import("../dist/rpc.js")
+const { RpcConnection, RpcResponseError, ErrorCode } = await import("../dist/rpc.js")
 
 function makeStreams() {
   const incoming = new Readable({ read() {} })
@@ -85,5 +85,30 @@ test("Malformed JSON produces a parse error frame", async () => {
   await new Promise((r: any) => setTimeout(r, 10))
   const frames = readFrames(outgoingChunks)
   assert.equal(frames[0].error.code, ErrorCode.ParseError)
+  conn.close()
+})
+
+test("RpcResponseError is an Error instance and preserves code/message/data on the wire", async () => {
+  const { incoming, outgoing, outgoingChunks } = makeStreams()
+  const conn = new RpcConnection(incoming, outgoing)
+  conn.onRequest("missingCallback", async () => {
+    const err = new RpcResponseError(ErrorCode.MethodNotFound, "No provider callback", {
+      token: 42,
+    })
+    assert.ok(err instanceof Error)
+    throw err
+  })
+  incoming.push(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "missingCallback" }) + "\n")
+  await new Promise((r: any) => setTimeout(r, 10))
+  const frames = readFrames(outgoingChunks)
+  assert.deepEqual(frames[0], {
+    jsonrpc: "2.0",
+    id: 9,
+    error: {
+      code: ErrorCode.MethodNotFound,
+      message: "No provider callback",
+      data: { token: 42 },
+    },
+  })
   conn.close()
 })

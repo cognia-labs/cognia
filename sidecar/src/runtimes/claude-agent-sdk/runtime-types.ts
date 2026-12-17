@@ -5,6 +5,7 @@ import type { HostRpcCaller } from "../../tools/state/host-background-shells.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
 import type { PendingPluginToolCalls } from "../../tools/plugin/proxy.ts"
 import type { PendingPluginHooks } from "../../hooks/kernel/types.ts"
+import type { NativeHookOptions } from "../../hooks/native-executor.ts"
 import type { ToolSessionContext } from "../../tools/session.ts"
 import type { createDoomLoopGuard } from "../../policy/doom-loop.ts"
 import type { createStderrLogSink } from "../../mcp/client/log.ts"
@@ -43,6 +44,7 @@ export interface DispatchParams extends BaseContext {
 }
 export interface RuntimeDeps {
   query?: (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => RuntimeQuery
+  nativeHookQuery?: NativeHookOptions["queryFn"]
   pool?: Pick<ReturnType<typeof warmPool>, "claim" | "prewarm">
   platform?: NodeJS.Platform
   ensurePolicyCompatibility?(options: Options, signal: AbortSignal): Promise<void>
@@ -60,6 +62,7 @@ export interface OptionsContext extends BaseContext {
   pendingPluginHookCalls: PendingPluginHooks
   doomGuard: ReturnType<typeof createDoomLoopGuard>
   surface: ReturnType<typeof buildToolSurface>
+  nativeHookQuery?: NativeHookOptions["queryFn"]
 }
 /**
  * Why this process stopped the turn, when it did: a Stop or teardown

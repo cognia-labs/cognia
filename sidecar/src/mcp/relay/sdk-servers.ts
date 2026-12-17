@@ -1,3 +1,8 @@
+/**
+ * Rewrites remote MCP server entries to route through the egress-guarded stdio relay
+ * when running under the Claude Agent SDK.
+ */
+
 import type { McpServerEntry } from "../client/types.ts"
 import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
@@ -32,6 +37,7 @@ function encodeRelayConfig(
   ).toString("base64url")
 }
 
+/** Return true when running inside a packaged standalone binary rather than unbuilt Node. */
 export function isPackagedRuntime(probe?: { pkg?: unknown; bunStandalone?: boolean }) {
   const runtime = probe ?? {
     pkg: (process as NodeJS.Process & { pkg?: unknown }).pkg,

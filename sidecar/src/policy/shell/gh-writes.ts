@@ -1,5 +1,5 @@
 // Which `gh` (GitHub CLI) invocations in a shell command write to GitHub
-// (ADR-0239 phase 2), for the always-ask on shell `gh` writes
+// (ADR-0239), for the always-ask on shell `gh` writes
 // (`SendOptions.alwaysExplicitGithubWritesMode`, ../permission/permission-classes.ts).
 //
 // The classifier itself is the host's, generated into

@@ -35,7 +35,7 @@ import {
 import { buildPermissionResult, routeCallReserveDecision } from "./commands/responses.ts"
 import { dropDuplicateCommand } from "./commands/ledger.ts"
 import { blockUnsupportedCommand, routeCommand } from "./router.ts"
-import { createUncaughtErrorGuard } from "./lifecycle.ts"
+import { createUncaughtErrorGuard, installProcessShutdownGuards } from "./lifecycle.ts"
 import {
   SMOKE_DEFAULT_TIMEOUT_MS,
   smokeCredentialGap,
@@ -150,11 +150,12 @@ export function createAgentHost({
   // Pause the pump on a full pipe and queue only concurrent callbacks until
   // the reader catches up.
   let draining: Promise<void> | undefined
+  let stdoutClosed = false
   function reportWriteError(err: unknown) {
     process.stderr.write(`[sidecar] failed to emit: ${errorMessage(err)}\n`)
   }
   function writeLine(line: string) {
-    if (!output.writable || output.write(line) || !output.writable) return
+    if (stdoutClosed || !output.writable || output.write(line) || !output.writable) return
     return new Promise<void>((resolve, reject) => {
       function done(error?: Error) {
         output.off("drain", done)
@@ -799,8 +800,32 @@ export function createAgentHost({
     process.on("unhandledRejection", (err) => guard("unhandledRejection", err))
   }
 
+  let activeReadline: readline.Interface | null = null
+  let shutdownPromise: Promise<never> | null = null
+
+  function shutdownHost(reason: string): Promise<never> {
+    if (shutdownPromise) return shutdownPromise
+    shutdownPromise = (async () => {
+      activeReadline?.close()
+      preparing.clear()
+      for (const controller of recovery.values()) controller.abort()
+      hostRpc.rejectAll(reason)
+      await featureCalls.close()
+      for (const id of Array.from(sessions.keys())) {
+        handleClose({ sessionId: id })
+      }
+      await Promise.allSettled([...closingSessions])
+      resetWarmPool()
+      await finishTelemetry()
+      await draining
+      process.exit(sessionCleanupFailed ? 1 : 0)
+    })()
+    return shutdownPromise
+  }
+
   function startReadLoop() {
     const rl = readline.createInterface({ input: process.stdin })
+    activeReadline = rl
     rl.on("line", (line) => {
       const trimmed = line.trim()
       if (!trimmed) return
@@ -880,22 +905,9 @@ export function createAgentHost({
         },
       })
     })
-    rl.on("close", async () => {
+    rl.on("close", () => {
       // Parent closed our stdin — shut down all sessions gracefully.
-      // Fail in-flight host RPCs first: their replies can never arrive now, and
-      // a tool awaiting one would otherwise hang until its own timeout.
-      preparing.clear()
-      for (const controller of recovery.values()) controller.abort()
-      hostRpc.rejectAll("sidecar stdin closed")
-      await featureCalls.close()
-      for (const id of Array.from(sessions.keys())) {
-        handleClose({ sessionId: id })
-      }
-      await Promise.allSettled([...closingSessions])
-      resetWarmPool()
-      await finishTelemetry()
-      await draining
-      process.exit(sessionCleanupFailed ? 1 : 0)
+      void shutdownHost("sidecar stdin closed")
     })
 
     const { sdkVersion, sidecarVersion } = readVersionInfo()
@@ -913,6 +925,17 @@ export function createAgentHost({
     process.once("beforeExit", () => {
       void finishTelemetry()
       resetWarmPool()
+    })
+    installProcessShutdownGuards({
+      output,
+      onBrokenPipe: () => {
+        stdoutClosed = true
+        void shutdownHost("sidecar stdout closed")
+      },
+      onSignal: (signal) => {
+        void shutdownHost(`sidecar received ${signal}`)
+      },
+      onUnexpectedOutputError: reportWriteError,
     })
     installUncaughtErrorGuards()
     startReadLoop()

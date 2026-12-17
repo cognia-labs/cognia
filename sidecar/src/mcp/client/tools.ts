@@ -1,3 +1,10 @@
+/**
+ * External MCP-server client bridge for the AI SDK execution path.
+ *
+ * Manages stdio/HTTP/SSE MCP transports, per-server circuit breakers, tool discovery,
+ * permission gating, output review, and stderr log forwarding.
+ */
+
 import type { MCPClientConfig, MCPTransport } from "@ai-sdk/mcp"
 import { jsonSchema } from "ai"
 import { Client as OfficialMcpClient } from "@modelcontextprotocol/sdk/client/index.js"

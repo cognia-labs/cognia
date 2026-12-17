@@ -1,3 +1,7 @@
+/**
+ * Runtime lookup for embedded or package-json sidecar and Claude Agent SDK version metadata.
+ */
+
 import { createRequire } from "node:module"
 
 interface VersionInfo {

@@ -1,3 +1,7 @@
+/**
+ * Supported agent lifecycle hook event names and matcher discriminator re-exports.
+ */
+
 import { HOOK_EVENTS } from "@anthropic-ai/claude-agent-sdk"
 
 /**

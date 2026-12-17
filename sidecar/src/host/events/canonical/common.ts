@@ -1,5 +1,10 @@
+/**
+ * Shared state types and safe field-extraction helpers for SDK-to-canonical event mapping.
+ */
+
 export type { CanonicalEvent } from "../../../shared/wire/outbound.ts"
 
+/** Per-attempt state tracked while projecting raw SDK messages into canonical events. */
 export interface SdkMappingState {
   sawStreamEvents: boolean
   activeStreamMessageId?: string
@@ -9,12 +14,15 @@ export interface SdkMappingState {
   expectStructuredOutput?: boolean
 }
 
+/** Narrow an unknown value to a plain string-keyed record, returning `{}` otherwise. */
 export function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {}
 }
 
+/** Return the value if it is a string, or `undefined`. */
 export const asString = (v: unknown) => (typeof v === "string" ? v : undefined)
 
+/** Return the value if it is a finite number, or `undefined`. */
 export const asNumber = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? v : undefined
 

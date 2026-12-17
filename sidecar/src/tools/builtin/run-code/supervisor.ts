@@ -1,4 +1,4 @@
-// Sandbox supervisor for the Code tool presentation (ADR-0117, Phase 4).
+// Sandbox supervisor for the Code tool presentation (ADR-0117).
 //
 // Owns everything the child cannot be trusted to own: whether a sandbox exists
 // at all, which tools may be called, how many times, for how long, and how big

@@ -1,5 +1,5 @@
 // Host permission profiles and portable per-tool policies, enforced ahead of
-// the Claude Agent SDK's own permission system (ADR-0224 A7).
+// the Claude Agent SDK's own permission system (ADR-0224).
 //
 // The SDK approves a call on its own before `canUseTool` is ever consulted:
 // `bypassPermissions` approves everything, `acceptEdits` approves its file

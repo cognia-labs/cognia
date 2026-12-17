@@ -3,7 +3,7 @@
 // credentials or routing (never inherited implicitly).
 //
 // The Claude Code subprocess builds its env from this allowlist when a frozen
-// execution spec is present (runtimes' subprocess env, ADR-0090 Phase 3), and
+// execution spec is present (runtimes' subprocess env, ADR-0090), and
 // the sandboxed tool processes filter overrides through the strip classes
 // (./exec.ts).
 

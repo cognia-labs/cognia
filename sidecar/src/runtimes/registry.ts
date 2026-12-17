@@ -1,4 +1,4 @@
-// Runtime adapter registry (ADR-0090 Phase 3).
+// Runtime adapter registry (ADR-0090).
 //
 // The dispatch decision stops being a provider-id branch: a frozen execution
 // spec names its `runtimeAdapter`, and this registry maps that id onto the

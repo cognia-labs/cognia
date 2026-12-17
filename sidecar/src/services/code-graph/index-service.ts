@@ -165,7 +165,7 @@ export function createIndexService(opts: IndexServiceOptions): IndexService {
   let writerStarting: Promise<IndexWriter> | null = null
   /** Where the index lives, once decided: the file, or ":memory:" when it cannot be kept safely. */
   let cachePath: string | null = null
-  // Set once opening the store has failed for good (D17): every later query
+  // Set once opening the store has failed for good: every later query
   // reports the same reason instead of deleting and rebuilding the index again.
   let unavailable: CodeGraphUnavailableError | null = null
   let initPromise: Promise<void> | null = null

@@ -1,6 +1,6 @@
 // Cross-provider deferred tool discovery for the AI SDK dispatch path.
 //
-// Tiered, cache-preserving architecture (Q4/Q5):
+// Tiered, cache-preserving architecture:
 //   1. Native direct Anthropic (`strategy: "native-anthropic"`): tags deferred
 //      tools with `providerOptions.anthropic.deferLoading = true` and exposes
 //      Anthropic's native BM25 tool search tool — zero `activeTools` churn.

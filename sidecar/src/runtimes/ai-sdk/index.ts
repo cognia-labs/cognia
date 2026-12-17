@@ -1,3 +1,9 @@
+/**
+ * AI SDK turn dispatcher running against `streamText()` from the `ai` package
+ * with lazy-loaded per-provider SDK clients. Built-in and renderer-proxied
+ * plugin tools are wired through `ai-sdk-tools.ts` and gated by the same
+ * `permission_request` approval round-trip as the Anthropic path.
+ */
 import { pluginToolIsOpaqueEgress } from "../../tools/plugin/proxy.ts"
 import { drainPendingRoundTrips } from "../common/round-trips.ts"
 import {
@@ -77,18 +83,6 @@ import {
   validateVerificationBudgetStamp,
   withVerificationFeedback,
 } from "../../shared/verification-budget.ts"
-// AI SDK dispatcher: runs a turn against `streamText()` from the `ai` package
-// using `@ai-sdk/<provider>`'s client builder.
-//
-// Lazy-imports the per-provider SDKs so the sidecar's cold start doesn't pay
-// for OpenAI when the user is on Anthropic, etc.
-//
-// Tool-calling IS wired (ADR-0043 Phase 2): built-in tools + renderer-proxied
-// plugin tools are converted to native AI SDK tools by `ai-sdk-tools.ts` and
-// driven through `streamText`'s multi-step loop. Tool execution is gated by the
-// same `permission_request` round-trip as the Anthropic path (resolved via
-// `pendingApprovals`), so a local model can't silently run shell/process tools.
-// A2UI remains Anthropic-only by design.
 
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -551,7 +545,7 @@ export function dispatchAiSdk({
   let currentDeadlineAt: number | undefined
   // The paired device's execution context of the send behind the NEXT turn, or
   // undefined for a host-started send. Per turn like the stamp: a reservation
-  // is answerable only by the device whose send raised it (ADR-0188 D25).
+  // is answerable only by the device whose send raised it (ADR-0188).
   let nextTurnRemoteContext: unknown = sendOptions.remoteExecutionContext
   /** @type {ReturnType<typeof createCallLedgerGate> | null} */
   let turnLedgerGate: CallLedgerGate | null = null
@@ -576,7 +570,7 @@ export function dispatchAiSdk({
   // itself; `streamText` has no hook system, so this rail fires them at its own
   // seams through the same runner (`hooks/ai-sdk-lifecycle.ts`). Null when none
   // of the events this rail fires has a configured group. A folder revoked
-  // mid-session stops its project and local groups at the next dispatch (D08).
+  // mid-session stops its project and local groups at the next dispatch.
   const settingsHookTrust = createWorkspaceTrustGate({ hostRpc, sendOptions })
   const settingsHooks = createAiSdkSettingsHooks(sendOptions.hooks as HooksConfig | undefined, {
     sdkSessionId,
@@ -1618,7 +1612,7 @@ export function dispatchAiSdk({
           const { buildAiSdkTools, aiSdkToolPolicyName } =
             await import("../../tools/adapters/ai-sdk.ts")
           const { createDoomLoopGuard } = await import("../../policy/doom-loop.ts")
-          // Own the tool gate's guard here so it can be reset per turn (F1).
+          // Own the tool gate's guard here so it can be reset per turn.
           const toolDoomGuard = createDoomLoopGuard()
           doomGuards.push(toolDoomGuard)
           if (
@@ -1683,7 +1677,7 @@ export function dispatchAiSdk({
                 (await import("../../mcp/client/tools.ts")).buildAiSdkMcpTools
               const { createToolPermissionGate } =
                 await import("../../policy/permission/ai-sdk-gate.ts")
-              // Own the MCP gate's guard here too so it resets per turn (F1).
+              // Own the MCP gate's guard here too so it resets per turn.
               const mcpDoomGuard = createDoomLoopGuard()
               doomGuards.push(mcpDoomGuard)
               const mcpGate = createToolPermissionGate({

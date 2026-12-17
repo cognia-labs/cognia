@@ -1,4 +1,4 @@
-// The sandbox child realm for the Code tool presentation (ADR-0117, Phase 4).
+// The sandbox child realm for the Code tool presentation (ADR-0117).
 //
 // This process runs exactly one program, in a `node:vm` context that contains
 // nothing but ECMAScript intrinsics plus a `cognia` object of read-only tool

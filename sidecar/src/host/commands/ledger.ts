@@ -1,9 +1,15 @@
+/**
+ * Per-session LRU ledger for deduplicating retried inbound host commands.
+ */
+
 import type { Emit } from "../sessions/types.ts"
 import type { HostCommand } from "../../shared/wire/inbound.ts"
+
+/** Map of session ID to ordered set of recently processed command IDs. */
 export type CommandLedger = Map<string, Map<string, boolean>>
 
 /**
- * ADR-0090 Phase 3 — command idempotency. A `commandId` the session already
+ * ADR-0090 — command idempotency. A `commandId` the session already
  * processed is acknowledged (`command_ack { duplicate: true }`) and dropped,
  * so at-least-once senders (AgentExecutionHandle, the work-submission sweep,
  * a HostState redrive) can retry safely.
@@ -21,10 +27,12 @@ export type CommandLedger = Map<string, Map<string, boolean>>
  */
 export const RECENT_COMMAND_SESSIONS = 256
 
+/** Maximum number of recent command IDs retained per session. */
 export const RECENT_COMMAND_IDS_PER_SESSION = 128
 
 const recentCommandIds: CommandLedger = new Map()
 
+/** Acknowledge and drop a command if its `commandId` was already processed for the session. */
 export function dropDuplicateCommand(
   _sessionsMap: unknown,
   msg: Pick<HostCommand, "sessionId" | "commandId">,

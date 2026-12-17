@@ -1,3 +1,7 @@
+/**
+ * Top-level host command router for telemetry updates, session control, and patch recovery.
+ */
+
 import type { HostSession, Emit, Log } from "./sessions/types.ts"
 import type { HostCommand } from "../shared/wire/inbound.ts"
 import { errorMessage } from "../shared/errors.ts"
@@ -16,7 +20,7 @@ import {
 } from "../platform/telemetry/index.ts"
 
 /**
- * The process-level `{ type: "telemetry", revision, config }` message (F12).
+ * The process-level `{ type: "telemetry", revision, config }` message.
  *
  * It is deliberately NOT a per-session `control`: telemetry belongs to the
  * process, it must work before any session exists (the host sends it right
@@ -59,7 +63,7 @@ export function routeTelemetry(
 }
 
 /**
- * ADR-0090 Phase 3 — capability gating. A command the session's frozen
+ * ADR-0090 — capability gating. A command the session's frozen
  * runtime adapter cannot serve returns a TYPED `capability_error`, never a
  * silent no-op. Legacy (spec-less) sessions are never blocked. Returns true
  * when the message was blocked. Exported for the co-located test.

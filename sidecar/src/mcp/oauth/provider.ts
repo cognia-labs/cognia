@@ -1,3 +1,7 @@
+/**
+ * MCP SDK `OAuthClientProvider` implementation backed by in-memory auth state and consent hooks.
+ */
+
 import { checkedMcpGrant, matchesMcpGrant, mcpConsentUrl } from "@cognia/agent-contracts/mcp-oauth"
 import { randomBytes } from "node:crypto"
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js"
@@ -7,6 +11,7 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js"
 import type { AuthState, ProviderDeps } from "./types.ts"
 
+/** Generate a cryptographically random OAuth CSRF state token. */
 export function randomState() {
   return randomBytes(32).toString("hex")
 }

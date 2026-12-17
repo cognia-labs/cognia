@@ -1,4 +1,4 @@
-// Which permission classes a tool call belongs to (ADR-0224 A7).
+// Which permission classes a tool call belongs to (ADR-0224).
 //
 // An unattended run's permission profile names a level per class; the ladder
 // and the Claude Agent SDK profile hook ask this module which classes a call

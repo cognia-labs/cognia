@@ -1,3 +1,7 @@
+/**
+ * Ephemeral MCP server discovery and direct resource, prompt, and tool client helpers.
+ */
+
 import type { MCPClientConfig } from "@ai-sdk/mcp"
 import { Client as OfficialMcpClient } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
@@ -270,6 +274,7 @@ export async function discoverMcpServer(
   }
 }
 
+/** Minimal subset of the official MCP SDK client used for ephemeral discovery and calls. */
 export interface OfficialMcpClientLike {
   readResource(
     params: { uri: string },
@@ -302,6 +307,7 @@ export interface OfficialMcpClientLike {
   close(): Promise<unknown>
 }
 
+/** Connection and timeout options for a one-off MCP client operation. */
 export interface McpEphemeralCallOptions {
   signal?: AbortSignal
   timeoutMs?: number
@@ -467,7 +473,7 @@ export async function getMcpPromptViaClient(
 /**
  * Ephemeral sidecar MCP `tools/call` used by desktop WebView callers (such as
  * Attention Radar external personal-source collection) that cannot spawn stdio
- * MCP transports directly in the browser/WebView bundle (A3).
+ * MCP transports directly in the browser/WebView bundle.
  */
 export async function callMcpToolViaClient(
   server: DiscoveryServer,

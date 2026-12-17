@@ -1,3 +1,8 @@
+/**
+ * Minimal newline-delimited JSON-RPC 2.0 MCP stdio server supporting `initialize`,
+ * `tools/list`, and `tools/call`.
+ */
+
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js"
 export interface StdioTool {
   name: string

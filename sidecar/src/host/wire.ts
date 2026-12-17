@@ -1,3 +1,7 @@
+/**
+ * Inbound wire-frame normalization and structural parsing for host commands.
+ */
+
 import type { HostCommand, SendOptions } from "../shared/wire/inbound.ts"
 /** Parsed frame fields used by the host; semantic validation remains in handlers. */
 export interface HostMessage extends HostCommand {
@@ -43,6 +47,7 @@ function withoutNullOptionals(frame: Record<string, unknown>): Record<string, un
   return copy
 }
 
+/** Strip null optional fields and validate basic field types on an inbound host frame. */
 export function parseHostMessage(value: unknown): HostMessage | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const frame = withoutNullOptionals(value as Record<string, unknown>)

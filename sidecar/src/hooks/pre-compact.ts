@@ -1,9 +1,15 @@
+/**
+ * Renderer RPC query and validation for PreCompact lifecycle hook decisions.
+ */
+
 import { errorMessage } from "./kernel/types.ts"
+/** Session and token context forwarded to renderer PreCompact hooks. */
 export interface PreCompactContext {
   sessionId: string
   messageCount: number
   tokenCount: number
 }
+/** Validated allow/block decision and optional summary guidance returned by PreCompact hooks. */
 export interface PreCompactDecision {
   skip: boolean
   contextToInject: string | undefined

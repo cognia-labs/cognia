@@ -54,7 +54,7 @@ export function toolInputJsonSchema(inputSchema: unknown): JsonSchemaObject {
  * `content_search`'s `maxResults` cap vanished (`length >= undefined` is always
  * false), `shell_execute_advanced` ran with no timeout, `start_process` got a
  * `NaN` timeout, and `terminal_repl_read` returned an empty string. The
- * Anthropic and ai-sdk rails both parse; the bridge and the `run_code` broker
+ * Anthropic and AI SDK adapters both parse; the bridge and the `run_code` broker
  * now do too.
  *
  * Fails OPEN on an unrepresentable schema (same posture as

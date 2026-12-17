@@ -327,7 +327,7 @@ export async function resolveClaudeRuntimeExtensions(
 
 type ClaudePluginInventoryEntry = { path: string; name?: string; source?: string }
 
-// Claude Code 2.1.336 (SDK 0.3.336). Both init and reload must report
+// Claude Code 2.1.348 (SDK 0.3.348). Both init and reload must report
 // the full sentinel identity. A local path or a new name still needs admission.
 const SDK_BUILTINS = new Set([
   "cc-plugin-agents-md",
@@ -769,6 +769,9 @@ export function applyClaudeAgentSdkOptions<T extends Options>(
   // Explicit false overrides ambient user/project sandbox settings. Enabling
   // this exception is admitted separately by the runtime's per-invocation gate.
   options.sandbox = { ...options.sandbox, allowNestedUserNamespaces: false }
+  // Deliver inline sandbox/settings over stdin initialize (Claude Code >=2.1.327)
+  // so they stay off argv (avoids local disclosure & CLAUDE_SDK_SETTINGS_ARGV_DEPRECATED).
+  options.settingsDelivery = "initialize"
   if (nested === undefined) {
     // SDK omission is not isolation: the CLI would otherwise discover user,
     // project and local skills/plugins implicitly. Native discovery is opt-in:

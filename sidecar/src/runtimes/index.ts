@@ -1,4 +1,3 @@
-import type { DispatchParams } from "./types.ts"
 // Dispatch entry point — routes to the right runtime adapter.
 //
 // Returns the same `Session` shape regardless of runtime:
@@ -14,6 +13,7 @@ import type { DispatchParams } from "./types.ts"
 // same `permission_request` round-trip (`pendingApprovals`). Plugin tools
 // round-trip through `pendingPluginToolCalls`. A2UI remains Anthropic-only.
 
+import type { DispatchParams } from "./types.ts"
 import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,

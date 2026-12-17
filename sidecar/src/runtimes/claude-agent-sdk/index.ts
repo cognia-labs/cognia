@@ -124,6 +124,7 @@ export function dispatchAnthropic(
     doomGuard,
     onFenceDenied: (error) => interruptForFence(error),
     surface,
+    ...(runtime.nativeHookQuery ? { nativeHookQuery: runtime.nativeHookQuery } : {}),
   })
   // An in-memory conversation (`sessionStore.backend: "memory"`): the SDK
   // still writes its local transcript before mirroring, so this query runs on

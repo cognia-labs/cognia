@@ -1,3 +1,7 @@
+/**
+ * Canonical event mappers for assistant messages, user tool-results, and streaming deltas.
+ */
+
 import { record, asString, compact, type CanonicalEvent, type SdkMappingState } from "./common.ts"
 
 /**
@@ -25,6 +29,7 @@ export function claimToolCallId(state: SdkMappingState, block: Record<string, un
   return true
 }
 
+/** Normalize a message's `content` field (block array or plain string) into content block records. */
 export function contentBlocks(message: unknown): Record<string, unknown>[] {
   const content = record(message).content
   if (Array.isArray(content)) return content.map(record)

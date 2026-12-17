@@ -1,3 +1,7 @@
+/**
+ * Entrypoint mapping raw Claude Agent SDK and AI SDK messages into canonical agent events.
+ */
+
 import {
   record,
   asString,

@@ -1,4 +1,4 @@
-// Run admission for `run_code` (ADR-0117 Phase 4, CM-11).
+// Run admission for `run_code` (ADR-0117, CM-11).
 //
 // The per-run budgets bound one program. These bound how many programs run at
 // once: one sidecar serves every session on its Host, and each program is a

@@ -6,14 +6,14 @@
 // Before a mutating or executing tool runs, the sidecar asks the Host over
 // `host_rpc` whether the turn's folders (its `cwd` and `additionalDirectories`,
 // read live) are trusted, so a revocation reaches a running turn at its next
-// tool call (D08) and every Host — desktop, headless, the CLI — enforces the
+// tool call and every Host — desktop, headless, the CLI — enforces the
 // same table whatever the client that built the send did.
 //
 // The table: the Claude Agent SDK's native mutators and the plugin-tool prefix
 // from `lib/workspace/restricted-mode.json`, plus every built-in that needs
 // approval. Read-only tools always run, so an untrusted folder can still be
 // inspected. Instruction text (AGENTS.md, CLAUDE.md) is outside the boundary
-// (D09). A Host that cannot answer restricts: trust is never assumed.
+//. A Host that cannot answer restricts: trust is never assumed.
 
 import restrictedMode from "../../../lib/workspace/restricted-mode.json" with { type: "json" }
 

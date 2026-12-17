@@ -15,7 +15,7 @@
 // declare the anthropic protocol.
 
 /**
- * A conversation message as the ai-sdk rail keeps it: an AI SDK `ModelMessage`
+ * A conversation message as the AI SDK adapter keeps it: an AI SDK `ModelMessage`
  * (or a looser record from an older session), with `content` a string or a
  * part array.
  */

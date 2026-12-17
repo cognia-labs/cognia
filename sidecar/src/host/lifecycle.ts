@@ -1,5 +1,11 @@
 import type { Log } from "./sessions/types.ts"
 import { errorStack } from "../shared/errors.ts"
+export {
+  installProcessShutdownGuards,
+  isBrokenPipeError,
+  type OutputErrorTarget,
+  type ProcessShutdownTarget,
+} from "../shared/process-guards.ts"
 
 /**
  * Last-resort process guards. A bug that escapes every handler above must not

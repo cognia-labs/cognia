@@ -419,8 +419,32 @@ test("requiresClaudeCliVersionFloor probes only an unpinned executable, for skil
     true
   )
   assert.equal(requiresClaudeCliVersionFloor({ ...external, hooks: skillHooks }), true)
+  assert.equal(
+    requiresClaudeCliVersionFloor({
+      ...external,
+      settingsDelivery: "initialize",
+      sandbox: { allowNestedUserNamespaces: false },
+    }),
+    true
+  )
+  assert.equal(
+    requiresClaudeCliVersionFloor({
+      ...external,
+      settingsDelivery: "argv",
+      sandbox: { allowNestedUserNamespaces: false },
+    }),
+    false
+  )
   // The SDK's own binary is pinned above the floor: nothing to probe.
-  assert.equal(requiresClaudeCliVersionFloor({ mcpServers: stdio, hooks: skillHooks }), false)
+  assert.equal(
+    requiresClaudeCliVersionFloor({
+      mcpServers: stdio,
+      hooks: skillHooks,
+      settingsDelivery: "initialize",
+      sandbox: { allowNestedUserNamespaces: false },
+    }),
+    false
+  )
 })
 
 test("abortOnInterrupt: false forwards live interrupts without closing the query", async () => {

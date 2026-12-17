@@ -1,10 +1,19 @@
+/**
+ * Pure line-buffering and log-classification helpers for MCP server stderr streams.
+ *
+ * Converts raw child-process stderr chunks into structured `mcp_log` events for the renderer.
+ */
+
+/** Normalized severity level for an MCP server stderr log line. */
 export type McpLogLevel = "error" | "warn" | "info" | "debug"
+/** Classified MCP server log entry without the wire event wrapper. */
 export interface McpLogEntry {
   level: McpLogLevel
   message: string
   server?: string | undefined
   source?: "stderr" | "diagnostic" | "status" | undefined
 }
+/** Outbound `mcp_log` wire event emitted to the renderer. */
 export interface McpLogEvent extends McpLogEntry {
   type: "mcp_log"
   sessionId: string

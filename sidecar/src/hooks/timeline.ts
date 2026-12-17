@@ -1,3 +1,7 @@
+/**
+ * Builders for hook fire and hook audit timeline event payloads emitted to the renderer.
+ */
+
 import type { HookOutcome, HookAudit, HookEnvelope } from "./kernel/types.ts"
 
 // --- Timeline projection (mirror of sidecar.rs:build_hook_fire_payload) ------
@@ -39,6 +43,7 @@ export function buildHookFirePayload(
   }
 }
 
+/** Build the structured hook audit event payload persisted to the session timeline. */
 export function buildHookAuditPayload(
   sessionId: string | undefined,
   audit: HookAudit

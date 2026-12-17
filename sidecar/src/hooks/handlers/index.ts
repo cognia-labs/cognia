@@ -1,3 +1,7 @@
+/**
+ * Dispatcher routing individual hook handlers (command, HTTP, prompt, agent, plugin) to their executors.
+ */
+
 import {
   errorMessage,
   fencedHookOutcome,
@@ -158,6 +162,7 @@ function runHandlerUnchecked(
   return Promise.resolve(deps.handlerPolicy ? { failure: "unavailable" } : {})
 }
 
+/** Execute a single lifecycle hook handler according to its configured type. */
 export function runHandler(
   handler: HookHandler | null | undefined,
   payloadJson: string,

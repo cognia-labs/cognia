@@ -41,7 +41,7 @@ export async function extractFile(
   langHint?: string
 ): Promise<ExtractResult> {
   const language = langHint ?? languageFor(filePath)
-  // Markdown has no grammar: it is split by heading instead (D18).
+  // Markdown has no grammar: it is split by heading instead.
   if (language === "markdown") return extractMarkdown(filePath, source)
   const grammarKey = grammarKeyFor(filePath)
   const errors: string[] = []

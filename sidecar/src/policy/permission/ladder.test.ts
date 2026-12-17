@@ -276,7 +276,10 @@ const SET_FILES = "mcp__cognia-plugin-tools__browser_set_files"
 // ADR-0222 §9: an agent giving someone access to a conversation's files.
 const SHARE_FILES = "mcp__cognia-plugin-tools__filespace_share"
 const ENABLE_WEBDAV = "mcp__cognia-plugin-tools__filespace_enable_webdav"
+const WINDOW_TOOLS = ["desktop_window_read", "desktop_window_act", "desktop_window_wait"]
+const WINDOW_CALLS = WINDOW_TOOLS.map((name) => `mcp__cognia-plugin-tools__${name}`)
 const MANIFEST = [
+  ...WINDOW_TOOLS.map((name) => ({ name, requiresApproval: true })),
   { name: "browser_fill_credential", requiresApproval: true },
   { name: "browser_set_files", requiresApproval: true },
   { name: "filespace_share", requiresApproval: true },
@@ -294,6 +297,7 @@ test("the per-call set keeps only listed plugin tools that declared requiresAppr
   assert.deepEqual(
     [...buildApprovalRequiredSet(MANIFEST)],
     [
+      ...WINDOW_TOOLS,
       "browser_fill_credential",
       "browser_set_files",
       "filespace_share",
@@ -303,7 +307,13 @@ test("the per-call set keeps only listed plugin tools that declared requiresAppr
   )
   assert.deepEqual(
     [...PER_CALL],
-    ["browser_fill_credential", "browser_set_files", "filespace_share", "filespace_enable_webdav"]
+    [
+      ...WINDOW_TOOLS,
+      "browser_fill_credential",
+      "browser_set_files",
+      "filespace_share",
+      "filespace_enable_webdav",
+    ]
   )
   assert.equal(requiresPerCallApproval("mcp__cognia-plugin-tools__filespace_list", PER_CALL), false)
   assert.equal(requiresPerCallApproval(SET_FILES, PER_CALL), true)
@@ -319,7 +329,7 @@ test("the per-call set keeps only listed plugin tools that declared requiresAppr
 
 test("a per-call tool skips every allow shortcut and asks", () => {
   const steps = profile(["bypass", "grants"], { acceptsEdit: () => true })
-  for (const tool of [FILL, SET_FILES, SHARE_FILES, ENABLE_WEBDAV]) {
+  for (const tool of [...WINDOW_CALLS, FILL, SET_FILES, SHARE_FILES, ENABLE_WEBDAV]) {
     for (const mode of ["bypassPermissions", "acceptEdits", "default"]) {
       const granted = call(
         tool,
@@ -348,7 +358,7 @@ test("a per-call tool skips every allow shortcut and asks", () => {
 })
 
 test("dontAsk denies a per-call tool even when granted", () => {
-  for (const tool of [FILL, SET_FILES, SHARE_FILES, ENABLE_WEBDAV]) {
+  for (const tool of [...WINDOW_CALLS, FILL, SET_FILES, SHARE_FILES, ENABLE_WEBDAV]) {
     const outcome = decidePermission(
       profile(["dont-ask"]),
       call(

@@ -6,7 +6,7 @@
 // lightweight signal the model calls with `{ plan }` when its plan is ready
 // for the user's approval. It performs no work — the renderer/CLI reads the
 // tool *input* (the plan body) to open its plan-approval overlay; the result
-// is irrelevant. The ai-sdk rail's emulated plan mode
+// is irrelevant. The AI SDK adapter's emulated plan mode
 // (src/policy/permission/ladder.ts) lets this tool through while every mutating
 // tool is blocked, and the CLI suppresses its generic approval prompt so only
 // the plan overlay decides.

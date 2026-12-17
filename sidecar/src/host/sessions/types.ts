@@ -1,11 +1,20 @@
+/**
+ * Core type definitions shared across host session lifecycle, command routing, and emitters.
+ */
+
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
 import type {
   AgentExtensionReloadOptions,
   AgentExtensionReloadResult,
 } from "@cognia/agent-contracts/session-operations"
+
+/** Host logger callback. */
 export type Log = (level: "info" | "warn" | "error", message: string) => void
+/** Outbound wire frame sent from the sidecar host to the parent transport. */
 export type Frame = { type: string; sessionId?: string; turnId?: string; [key: string]: unknown }
+/** Callback that writes a single outbound wire frame. */
 export type Emit = (frame: Frame) => void
+/** Normalized result union returned by host control handlers. */
 export type Outcome = { ok: true; result: unknown } | { ok: false; error: string }
 /**
  * The turn a loop is serving, stamped onto every event it emits. One ref per

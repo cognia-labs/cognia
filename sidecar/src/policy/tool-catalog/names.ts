@@ -1,4 +1,4 @@
-// Tool and MCP server names both dispatch rails key on. The built-in server's
+// Tool and MCP server names both execution adapters key on. The built-in server's
 // own name is catalog data (./catalog.ts).
 
 /** The synthetic MCP server that carries plugin-contributed tools. */

@@ -1,12 +1,19 @@
+/**
+ * Unix-socket / named-pipe client for the Cognia tool broker request/response protocol.
+ */
+
 import net from "node:net"
 import type { EventEmitter } from "node:events"
+/** Minimal socket interface required by the Cognia tool broker client. */
 export interface BrokerSocket extends Pick<EventEmitter, "on" | "once"> {
   readyState: string
   setEncoding(encoding: "utf8"): unknown
   write(chunk: string): unknown
   destroy(): unknown
 }
+/** Factory function that opens a broker socket at the given IPC path. */
 export type BrokerConnector = (path: string) => BrokerSocket
+/** Envelope returned by the tool broker for a single RPC request. */
 export interface BrokerResponse {
   allow?: boolean
   reason?: string
@@ -84,4 +91,5 @@ export function connectBroker(
   }
 }
 
+/** Active broker client handle returned by `connectBroker`. */
 export type BrokerConnection = ReturnType<typeof connectBroker>

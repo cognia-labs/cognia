@@ -481,3 +481,36 @@ test("replayed plan calls use distinct transports with the same stable plan iden
   assert.equal(frames[1]?.planCallId, "model-call")
   assert.equal(pendingPluginToolCalls.size, 0)
 })
+
+test("selected-window calls preserve their SDK operation id and signal through cancellation", async () => {
+  for (const name of ["desktop_window_read", "desktop_window_act", "desktop_window_wait"]) {
+    const pendingPluginToolCalls: PendingPluginToolCalls = new Map()
+    const frames: Record<string, unknown>[] = []
+    const tools = buildPluginToolDefinitions({
+      pendingPluginToolCalls,
+      sessionId: "direct",
+      turnId: "turn",
+      attemptId: "a1",
+      tools: [{ name, pluginId: "cognia-automation-builtin", jsonSchema: {}, timeoutMs: 200 }],
+      emit: (frame) => frames.push(frame),
+    })!
+    const controller = new AbortController()
+    const call = tools[0]!.handler(
+      {},
+      { signal: controller.signal, toolCallId: "operation" }
+    ) as Promise<CallToolResult>
+    controller.abort()
+    assert.equal((await call).isError, true)
+    assert.equal(pendingPluginToolCalls.size, 0)
+    assert.deepEqual(
+      frames.map((frame) => frame.type),
+      ["plugin_tool_exec", "plugin_tool_cancel"]
+    )
+    for (const frame of frames) {
+      assert.equal(frame.sessionId, "direct")
+      assert.equal(frame.turnId, "turn")
+      assert.equal(frame.attemptId, "a1")
+      assert.equal(frame.toolUseId, "operation")
+    }
+  }
+})

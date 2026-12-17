@@ -1,3 +1,7 @@
+/**
+ * Interactive MCP OAuth authorization code flow driver using the loopback callback server.
+ */
+
 import { mcpOAuthScopes } from "@cognia/agent-contracts/mcp-oauth"
 import { createEgressGuard, validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 import { buildProvider, randomState } from "./provider.ts"

@@ -130,7 +130,7 @@ export function runtimeStatus(session: HostSession | undefined) {
 
 /**
  * The mode the SDK says is now in force, which can differ from the one asked
- * for (SDK 0.3.336 `setPermissionMode` resolves `{ mode }`). Our own tool gate
+ * for (SDK 0.3.336+ `setPermissionMode` resolves `{ mode }`). Our own tool gate
  * reads `sendOptions.permissionMode` on every call, so recording the request
  * instead would let it auto-allow what Claude Code means to ask about. An
  * answer that names no mode, or one outside the set, leaves the request as the
@@ -341,7 +341,7 @@ export function controlPreflight(
  * `protocol/agent-control-methods.json`.
  *
  * These methods are streaming-input-only and Anthropic-path only, so the
- * ai-sdk rail's `q` simply lacks them. Four rejections, in the order they can
+ * AI SDK adapter's `q` simply lacks them. Four rejections, in the order they can
  * be decided — cheapest and most specific first:
  *
  *   `unknown_method`     the method is not on the allowlist at all

@@ -111,6 +111,12 @@ export function nestedNamespaceRequested(sendOptions: SendOptions, platform = pr
 export function requiresClaudeCliVersionFloor(options: Options) {
   if (!options.pathToClaudeCodeExecutable) return false
   if ((options.hooks?.PreSkillShellCommand?.length ?? 0) > 0) return true
+  if (
+    options.settingsDelivery === "initialize" &&
+    (options.sandbox !== undefined || options.settings !== undefined)
+  ) {
+    return true
+  }
   if (options.mcpServersDelivery !== "argv") {
     return Object.values(options.mcpServers ?? {}).some(
       (server) =>

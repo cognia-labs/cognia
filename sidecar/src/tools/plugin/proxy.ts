@@ -308,14 +308,19 @@ export function buildPluginToolDefinitions({
 
   return tools.map((t) => {
     const zodShape = jsonSchemaToZodShape(t.jsonSchema)
+    const boundWindow =
+      t.pluginId === "cognia-automation-builtin" &&
+      ["desktop_window_read", "desktop_window_act", "desktop_window_wait"].includes(t.name)
     const definition = tool(
       modelNameOf.get(t.name) ?? t.name,
       t.description ?? "",
       zodShape,
-      async (args): Promise<CallToolResult> => {
-        const toolUseId = randomUUID()
-        // The relay owns this operation's identity; the SDK's outer MCP call
-        // uses a different id. Track the actual Host round trip exactly once.
+      async (args, extra): Promise<CallToolResult> => {
+        // The selected window Host deduplicates writes by the original call id.
+        // A second in-flight call must never replace the first pending waiter.
+        const toolUseId = (boundWindow && extra?.toolCallId) || randomUUID()
+        if (boundWindow && pendingPluginToolCalls.has(toolUseId))
+          return toolError("Window operation already in progress", t.name)
         if (
           personalEgressPolicy &&
           personalToolDenied(
@@ -339,27 +344,43 @@ export function buildPluginToolDefinitions({
           // `0` means "no timeout" for human-blocking / long-running tools.
           const timeoutMs =
             typeof t.timeoutMs === "number" ? t.timeoutMs : DEFAULT_PLUGIN_TOOL_TIMEOUT_MS
-          const pending = awaitPluginToolResponse(
-            pendingPluginToolCalls,
-            toolUseId,
-            t.name,
-            timeoutMs
-          )
-          emit({
-            type: "plugin_tool_exec",
-            sessionId,
-            toolUseId,
-            name: t.name,
-            args,
-            // The executor stops at the same deadline this side gives up at, so
-            // a call reported as timed out does not go on to finish its effect.
-            ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
-            ...(turnId ? { turnId } : {}),
-            ...(attemptId ? { attemptId } : {}),
-            ...(sandboxRuntimeRef ? { sandboxRuntimeRef } : {}),
-            ...(remoteExecutionContext ? { remoteExecutionContext } : {}),
-          })
-          const response = await pending
+          let response: PluginToolResponse
+          if (boundWindow) {
+            response = await relayPluginCall(
+              {
+                sessionId,
+                pendingPluginToolCalls,
+                emit,
+                identity: () => ({ turnId, attemptId }),
+                remoteExecutionContext,
+                sandboxRuntimeRef,
+              },
+              { name: t.name, args, toolUseId, timeoutMs },
+              extra?.signal
+            )
+          } else {
+            const pending = awaitPluginToolResponse(
+              pendingPluginToolCalls,
+              toolUseId,
+              t.name,
+              timeoutMs
+            )
+            emit({
+              type: "plugin_tool_exec",
+              sessionId,
+              toolUseId,
+              name: t.name,
+              args,
+              // The executor stops at the same deadline this side gives up at, so
+              // a call reported as timed out does not go on to finish its effect.
+              ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
+              ...(turnId ? { turnId } : {}),
+              ...(attemptId ? { attemptId } : {}),
+              ...(sandboxRuntimeRef ? { sandboxRuntimeRef } : {}),
+              ...(remoteExecutionContext ? { remoteExecutionContext } : {}),
+            })
+            response = await pending
+          }
           if (response && response.error) {
             const error = toolError(response.error, "plugin tool")
             assertSafeExternalContent(error, contentSafety?.injectionProtection)

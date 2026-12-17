@@ -147,7 +147,7 @@ export function createIndexWriter(opts: IndexWriterOptions): IndexWriter {
   }
 
   /**
-   * Open the store, which may reset an old layout or a corrupt file (D17).
+   * Open the store, which may reset an old layout or a corrupt file.
    * Another process opening the same new file at the same moment can make
    * the open fail busy at once; that is a wait, never a reason to fail.
    */

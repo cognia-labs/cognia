@@ -1,3 +1,7 @@
+/**
+ * Assembly and merging of Claude Agent SDK hook maps from user settings, plugins, and built-in hooks.
+ */
+
 import type { HookDeps, HookCallback, HookMap, HooksConfig } from "./kernel/types.ts"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { extractDecision, hookEntryIds, usesSdkModelMatcher } from "@cognia/hooks-kernel"

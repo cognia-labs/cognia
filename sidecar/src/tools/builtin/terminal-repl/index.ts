@@ -1,3 +1,28 @@
+/**
+ * Interactive REPL MCP tool (`terminal_repl_*`) backed by private sidecar PTYs.
+ *
+ * Unlike `terminal_dock_*` (which drives the user's visible terminal tab in the
+ * renderer via `lib/terminal/dock-tool-handler.ts`), `terminal_repl_*` runs
+ * entirely inside the sidecar using `node-pty` for stateful multi-turn sessions
+ * (e.g. Python, SQL, or CLI REPLs).
+ *
+ * Actions:
+ * - `terminal_repl_spawn`: open a new private PTY and return a `sessionId`
+ * - `terminal_repl_write`: write bytes to PTY stdin (non-blocking)
+ * - `terminal_repl_read`: drain the in-memory output ring since the last read
+ * - `terminal_repl_kill`: terminate the PTY process group
+ *
+ * Dependency & security model:
+ * - `node-pty` is optional and required lazily on `spawn`; hosts without native
+ *   PTY support return a structured "REPL unavailable" tool error.
+ * - `cwd` must exist on disk.
+ * - Each session records its owning `agentId` so agents can only access their
+ *   own sessions.
+ * - Output ring buffer is capped at 256 KiB per session (oldest bytes dropped),
+ *   idle sessions are reaped after 10 minutes, and each agent is capped at 8
+ *   concurrent sessions.
+ */
+
 import { isDeepStrictEqual } from "node:util"
 import {
   sandboxedProcessTarget,
@@ -5,34 +30,6 @@ import {
   resolveProcessPortEnv,
 } from "../../../platform/process/exec.ts"
 import type { ProcessSandboxScope } from "../../../platform/process/exec.ts"
-// terminal-repl-tool — agent-facing interactive REPL MCP tool.
-//
-// Wave 1 (orthogonal to dock-relay). Where `terminal_dock_*` ride
-// `plugin_tool_exec` to drive the user's *visible* PTY in the renderer
-// (`lib/terminal/dock-tool-handler.ts`), `terminal_repl_*` live entirely
-// in the sidecar and back a *private* persistent PTY via `node-pty`.
-// Use case: python / claude-code / sql REPLs where the agent expects to
-// hold state across multiple write/read turns.
-//
-// Surface (4 actions):
-//   terminal_repl_spawn   — open a new PTY, return sessionId
-//   terminal_repl_write   — push bytes to PTY stdin (non-blocking)
-//   terminal_repl_read    — drain the in-memory output ring (since last read)
-//   terminal_repl_kill    — signal-terminate the PTY
-//
-// Dependency model — node-pty is OPTIONAL. The sidecar runs in heterogeneous
-// hosts (Windows without a C++ toolchain, headless CI). We require() it
-// lazily inside `spawn`; on failure we return a clean structured error so
-// the model sees "REPL unavailable" instead of an unhandled rejection.
-//
-// Security model — mirrors `src/tools/builtin/shell-advanced/` + `terminal-dock-tool` (now
-// deleted):
-//   * cwd must exist
-//   * caller's `agentId` is recorded on each session; reads/writes filter
-//     by it so an agent only addresses its own sessions
-//   * output ring buffer capped at 256 KiB per session (drop oldest)
-//   * idle GC: sessions with no write/read activity in 10 min are killed
-//   * max 8 concurrent sessions per agent (back-pressure against runaways)
 
 import fs from "node:fs"
 import path from "node:path"

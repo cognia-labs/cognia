@@ -1,3 +1,7 @@
+/**
+ * Bridge for invoking renderer-hosted plugin lifecycle hooks over host RPC with bounded timeouts.
+ */
+
 import { hookFailure, type HookTimings } from "@cognia/hooks-kernel"
 import { awaitPending } from "../../shared/pending.ts"
 import {
@@ -8,6 +12,7 @@ import {
   type PendingPluginHooks,
   type PluginHookFrame,
 } from "../kernel/types.ts"
+/** Host RPC and logging dependencies for dispatching plugin lifecycle hooks. */
 export interface PluginHookDeps {
   timings?: HookTimings
   emit?: (frame: PluginHookFrame) => void
@@ -15,7 +20,7 @@ export interface PluginHookDeps {
   pendingPluginHookCalls?: PendingPluginHooks
   newId?: () => string
   /**
-   * The run's cancellation (F34): a cancelled run sends no round trip, and one
+   * The run's cancellation: a cancelled run sends no round trip, and one
    * cancelled while it waits stops waiting, so a late answer finds nothing to
    * settle and is dropped.
    */

@@ -1,3 +1,7 @@
+/**
+ * Canonical event mappers for turn `result` frames and terminal `session_ended` events.
+ */
+
 import { asString, asNumber, compact, type CanonicalEvent, type SdkMappingState } from "./common.ts"
 import { classifyStructuredOutcome } from "@cognia/agent-config-types/claude-agent-sdk-options"
 import {

@@ -1,3 +1,8 @@
+/**
+ * Stateless feature-call RPC handler for one-off model generation, embeddings, MCP inspection,
+ * Bedrock discovery, OpenCode v2 service discovery, protocol adapters, and code-graph search.
+ */
+
 import { createCredentialEchoMask, hasNoLeakingPiiDeep } from "@cognia/redact"
 import type {
   LanguageModelV2CallOptions,
@@ -17,6 +22,7 @@ import type { CodeSearchRequest, CodeSearchResult } from "../../services/code-gr
 
 type ModelCallOptions =
   LanguageModelV2CallOptions | LanguageModelV3CallOptions | LanguageModelV4CallOptions
+/** Inbound wire message requesting a single stateless feature operation. */
 export interface FeatureCallMessage {
   type?: string
   requestId?: string
@@ -37,6 +43,7 @@ export interface FeatureCallMessage {
   /** `code-graph-search`: the session's directory, sandbox and query. */
   codeGraphSearch?: CodeSearchRequest
 }
+/** Minimal language-model interface supporting one-shot generation or streaming. */
 export interface FeatureModel {
   doGenerate?(options: Partial<ModelCallOptions>): PromiseLike<unknown>
   doStream?(options: Partial<ModelCallOptions>): PromiseLike<{ stream: ReadableStream<unknown> }>
@@ -48,6 +55,7 @@ interface ServiceDescriptor {
   url: string
   [key: string]: unknown
 }
+/** Discovery adapter interface for locating a running OpenCode v2 service. */
 export interface ServiceDiscovery {
   Service: {
     discover(options: {
@@ -56,6 +64,7 @@ export interface ServiceDiscovery {
     headers(descriptor: ServiceDescriptor): Record<string, string> | undefined
   }
 }
+/** Dependency injection options for constructing a feature-call handler. */
 export interface FeatureCallOptions {
   emit: (message: object) => void
   hostRpc?: ToolHostOptions["hostRpc"]
@@ -139,6 +148,7 @@ function isOpenCodeV2Version(version: unknown) {
   return typeof version === "string" && /^2\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)
 }
 
+/** Probe for a running OpenCode v2 service and fetch its advertised provider catalog. */
 export async function discoverOpenCodeV2Service({
   loadService = loadOpenCodeService,
   fetchImpl = fetch,
@@ -317,6 +327,7 @@ async function runProtocolAdapter(
   return { content, ...terminal, warnings: [] }
 }
 
+/** Create a dispatcher for `feature_call` frames that emits matching response or stream frames. */
 export function createFeatureCallHandler({
   emit: publish,
   hostRpc,

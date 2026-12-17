@@ -1838,11 +1838,11 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
 
 // sidecar/node_modules/zod/v4/core/doc.js
 var Doc = class {
-  constructor(args = [], closed = {}) {
+  constructor(args = [], closed2 = {}) {
     this.content = [];
     this.indent = 0;
     this.args = args;
-    this.closed = closed;
+    this.closed = closed2;
   }
   // the compiler catches a child's throw and keeps writing into this doc, so the indent has to unwind with it
   indented(fn) {
@@ -8217,16 +8217,16 @@ function createA2uiIpc({
 }) {
   let socket = null;
   let timer = null;
-  let closed = false;
+  let closed2 = false;
   function scheduleReconnect() {
-    if (timer || closed) return;
+    if (timer || closed2) return;
     timer = setTimeout(() => {
       timer = null;
       connectIpc();
     }, reconnectMs);
   }
   function connectIpc() {
-    if (closed) return;
+    if (closed2) return;
     if (!socketPath) {
       log("COGNIA_BRIDGE_SOCKET not set \u2014 running in detached mode (no UI dispatch)");
       return;
@@ -8261,7 +8261,7 @@ function createA2uiIpc({
       }
     },
     close() {
-      closed = true;
+      closed2 = true;
       if (timer) clearTimeout(timer);
       timer = null;
       try {
@@ -8318,9 +8318,62 @@ function runA2uiStdio({
   return { ...server2, close: () => ipc.close() };
 }
 
+// sidecar/src/shared/errors.ts
+function errorMessage(error2) {
+  if (error2 && typeof error2 === "object" && "message" in error2 && error2.message != null)
+    return String(error2.message);
+  return String(error2);
+}
+
+// sidecar/src/shared/process-guards.ts
+function isBrokenPipeError(err) {
+  const code = err?.code;
+  return code === "EPIPE" || code === "ERR_STREAM_DESTROYED";
+}
+function installProcessShutdownGuards({
+  output,
+  proc = process,
+  onBrokenPipe,
+  onSignal,
+  onUnexpectedOutputError
+}) {
+  const handleOutputError = (err) => {
+    if (isBrokenPipeError(err)) {
+      onBrokenPipe(err);
+      return;
+    }
+    onUnexpectedOutputError?.(err);
+  };
+  const onSigTerm = () => onSignal("SIGTERM");
+  const onSigInt = () => onSignal("SIGINT");
+  output.on("error", handleOutputError);
+  proc.on("SIGTERM", onSigTerm);
+  proc.on("SIGINT", onSigInt);
+  return () => {
+    output.off?.("error", handleOutputError);
+    proc.off?.("SIGTERM", onSigTerm);
+    proc.off?.("SIGINT", onSigInt);
+  };
+}
+
 // sidecar/src/entry/a2ui-mcp.ts
 var server = runA2uiStdio();
-process.stdin.once("end", () => {
+var closed = false;
+function shutdown(exitCode = 0) {
+  if (closed) return;
+  closed = true;
+  disposeGuards();
   server.close();
-  setImmediate(() => process.exit(0));
+  setImmediate(() => process.exit(exitCode));
+}
+var disposeGuards = installProcessShutdownGuards({
+  output: process.stdout,
+  onBrokenPipe: () => shutdown(0),
+  onSignal: () => shutdown(0),
+  onUnexpectedOutputError: (err) => {
+    process.stderr.write(`[a2ui-mcp] stdout error: ${errorMessage(err)}
+`);
+    shutdown(1);
+  }
 });
+process.stdin.once("end", () => shutdown(0));

@@ -1,4 +1,4 @@
-// Shared plan-mode tool policy for both dispatch rails.
+// Shared plan-mode tool policy for both execution adapters.
 //
 // Plan mode means "read-only until the user approves a plan". The two rails
 // reach that guarantee from opposite directions:
@@ -74,7 +74,7 @@ export function classifyPlanMode(
   if (server === pluginServerName) {
     return PLAN_ALLOWED_PLUGIN_TOOLS.has(bare) ? "allow" : "deny"
   }
-  // Anything else: on the Anthropic rail the SDK owns it; on the ai-sdk rail
+  // Anything else: on the Anthropic rail the SDK owns it; on the AI SDK adapter
   // nothing else owns it, so the caller denies.
   return governOnlyCogniaServers ? "not-governed" : "deny"
 }

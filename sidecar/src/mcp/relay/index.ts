@@ -1,3 +1,7 @@
+/**
+ * Stdio-to-remote MCP relay bridging local JSON-RPC stdio streams to egress-guarded HTTP/SSE servers.
+ */
+
 import type { Readable, Writable, Stream } from "node:stream"
 import type { Interface } from "node:readline"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
@@ -37,6 +41,7 @@ import { createEgressGuard } from "../../platform/net/egress-guard.ts"
 
 const CONFIG_ENV = "COGNIA_MCP_RELAY_CONFIG"
 
+/** Decode and validate the base64-encoded JSON relay configuration from the environment. */
 export function decodeRelayConfig(value = process.env[CONFIG_ENV]) {
   if (!value) throw new Error("missing MCP relay configuration")
   let config: RelayConfig
@@ -72,6 +77,7 @@ export function decodeRelayConfig(value = process.env[CONFIG_ENV]) {
   return config
 }
 
+/** Create an egress-guarded remote MCP transport (Streamable HTTP or SSE) for the relay. */
 export function createRemoteTransport(
   config: RelayConfig,
   guardedFetch: EgressGuard["fetch"],

@@ -1,3 +1,7 @@
+/**
+ * Maps internal hook outcomes into Claude Agent SDK `HookOutput` payloads.
+ */
+
 import type { HookOutcome, HookOutput, HookSpecificOutput } from "./kernel/types.ts"
 
 // --- Decision → SDK HookJSONOutput mapping ----------------------------------

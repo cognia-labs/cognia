@@ -1,3 +1,11 @@
+/**
+ * Conversation context compaction runtime (`createCompactor`) for the sidecar's
+ * AI SDK engine.
+ *
+ * Summarizes and trims long message histories under model context limits while
+ * enforcing PII redaction checks, tracking compaction state, and emitting
+ * manual compaction outcome events.
+ */
 import { createHash, randomUUID } from "node:crypto"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { isDeepStrictEqual } from "node:util"

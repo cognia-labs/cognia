@@ -1,3 +1,23 @@
+// Translate Vercel AI SDK stream events into the SDKMessage shapes that
+// `lib/chat/sdk-message-adapter.ts` consumes. Keeping this in one module is the core
+// of the multi-provider port — everything downstream of the sidecar stays
+// unchanged because the wire shape is preserved.
+//
+// Vercel AI SDK events we care about (subset of `result.fullStream`):
+//   { type: "text-delta", textDelta: string }
+//   { type: "reasoning", textDelta: string }     // o1/o3 / claude thinking
+//   { type: "file", file: GeneratedFile }
+//   { type: "tool-input-start"|"tool-input-delta"|"tool-input-end", id, ... }
+//   { type: "tool-call", toolCallId, toolName, args }
+//   { type: "tool-result", toolCallId, result }
+//   { type: "finish", finishReason, usage|totalUsage: { promptTokens, completionTokens, totalTokens } }
+//   { type: "error", error }
+//
+// SDKMessage shapes we emit (mirrors @anthropic-ai/claude-agent-sdk):
+//   { type: "system", subtype: "init", session_id, ... }   — emitted once at start
+//   { type: "assistant", message: { id, content: BetaContentBlock[] }, session_id, uuid }
+//   { type: "result", subtype, session_id, usage, total_cost_usd, duration_ms, num_turns }
+
 import {
   shapeToolResultContent,
   finishReasonToStopReason,
@@ -19,26 +39,6 @@ import type {
   ProviderMetadata,
   TranslatedEvent,
 } from "./events-types.ts"
-// Translate Vercel AI SDK stream events into the SDKMessage shapes that
-// `lib/chat/sdk-message-adapter.ts` consumes. Keeping this in one module is the core
-// of the multi-provider port — everything downstream of the sidecar stays
-// unchanged because the wire shape is preserved.
-//
-// Vercel AI SDK events we care about (subset of `result.fullStream`):
-//   { type: "text-delta", textDelta: string }
-//   { type: "reasoning", textDelta: string }     // o1/o3 / claude thinking
-//   { type: "file", file: GeneratedFile }
-//   { type: "tool-input-start"|"tool-input-delta"|"tool-input-end", id, ... }
-//   { type: "tool-call", toolCallId, toolName, args }
-//   { type: "tool-result", toolCallId, result }
-//   { type: "finish", finishReason, usage|totalUsage: { promptTokens, completionTokens, totalTokens } }
-//   { type: "error", error }
-//
-// SDKMessage shapes we emit (mirrors @anthropic-ai/claude-agent-sdk):
-//   { type: "system", subtype: "init", session_id, ... }   — emitted once at start
-//   { type: "assistant", message: { id, content: BetaContentBlock[] }, session_id, uuid }
-//   { type: "result", subtype, session_id, usage, total_cost_usd, duration_ms, num_turns }
-
 import { randomUUID } from "node:crypto"
 import { normalizeUsageBlock } from "../../providers/usage-normalize.ts"
 import { restoreToolName } from "../../policy/tool-catalog/model-names.ts"

@@ -1,5 +1,3 @@
-import type { StoreSendOptions } from "./session-store.ts"
-import type { SessionStore } from "@anthropic-ai/claude-agent-sdk"
 // Top-level Claude Agent SDK session functions (ADR-0090 plan Stage 4).
 //
 // These are MODULE-level exports, not `Query` methods: they read and mutate
@@ -14,6 +12,8 @@ import type { SessionStore } from "@anthropic-ai/claude-agent-sdk"
 // is pure routing + validation, so it is unit-testable without a live SDK — the
 // actual functions are injected.
 
+import type { StoreSendOptions } from "./session-store.ts"
+import type { SessionStore } from "@anthropic-ai/claude-agent-sdk"
 import {
   deleteSession,
   forkSession,
