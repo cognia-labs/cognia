@@ -1,4 +1,4 @@
-//! External-app launchers (ADR-0234 Phase 5). A closed list: a plugin names
+//! External-app launchers (ADR-0234). A closed list: a plugin names
 //! one, it never supplies a URI. Today only RustDesk, opened as
 //! `rustdesk://connection/new/<id>[@<server>][?key=<key>]`.
 //!

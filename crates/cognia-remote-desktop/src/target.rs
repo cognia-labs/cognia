@@ -34,7 +34,7 @@ pub enum Adapter {
     CogniaFrames,
 }
 
-/// How a client reaches the machine (ADR-0234 Phase 5).
+/// How a client reaches the machine (ADR-0234).
 ///
 /// - `bridge`: the Host connects and bridges the protocol (VNC, raw TCP).
 /// - `web-console`: the client opens the user's own Guacamole or MeshCentral

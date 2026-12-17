@@ -6,7 +6,7 @@
 //!   listener with a 256-bit ticket in the path. The first upgrade carrying the
 //!   ticket from an app origin is the only one ever accepted; the listener is
 //!   dropped right after.
-//! * [`Attachment::Remote`], a paired device (Phase 3): no listener at all. The
+//! * [`Attachment::Remote`], a paired device: no listener at all. The
 //!   Companion transport authenticates the device, then hands the bridge the
 //!   viewer's byte stream through [`AttachHandle::attach`], once.
 //!

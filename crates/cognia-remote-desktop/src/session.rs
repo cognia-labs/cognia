@@ -7,7 +7,7 @@
 //! it (explicit close, takeover, binding change, target deletion). Dropping
 //! the broker aborts every watcher, and with it every bridge.
 //!
-//! Sessions belong to the principal that opened them (Phase 3): the desktop's
+//! Sessions belong to the principal that opened them: the desktop's
 //! own user, or a paired device. Only that principal renews, closes or
 //! attaches to a session; anyone else is told it does not exist. A device
 //! session also re-runs the device's admission once a second and ends with

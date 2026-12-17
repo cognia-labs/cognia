@@ -1,4 +1,4 @@
-//! Web console links (ADR-0234 Phase 5): the page of the user's own
+//! Web console links (ADR-0234): the page of the user's own
 //! Guacamole or MeshCentral server that opens one machine. Cognia stores the
 //! link the user pasted and never a console credential, so a link carrying
 //! one is refused rather than stored.

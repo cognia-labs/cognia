@@ -1,4 +1,4 @@
-//! The Host facade every command surface calls (ADR-0234 Phase 2 item 8).
+//! The Host facade every command surface calls (ADR-0234 item 8).
 //! It owns the target store, the credential store, endpoint pinning and the
 //! session broker, and it writes the audit trail for every change.
 

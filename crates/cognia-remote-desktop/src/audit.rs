@@ -124,9 +124,9 @@ fn entry(
         ("mode", &["view", "control"][..]),
         ("credential", &["control", "view"][..]),
         ("class", &["private", "public"][..]),
-        // Stream grants (ADR-0234 Phase 4): the role only, never a token or URL.
+        // Stream grants (ADR-0234): the role only, never a token or URL.
         ("role", &["viewer", "controller"][..]),
-        // Web consoles and external apps (Phase 5): never the link or the ID.
+        // Web consoles and external apps: never the link or the ID.
         ("access", &["web-console", "external-app"][..]),
         (
             "reason",

@@ -679,7 +679,7 @@ impl FrameHub {
             .map_or(0, |p| p.viewers.lock().len())
     }
     /// Wake an idle frame poller immediately (e.g. after an input action completes)
-    /// so queued follow-up inputs do not wait up to `IDLE_INTERVAL` for a new proof (P02).
+    /// so queued follow-up inputs do not wait up to `IDLE_INTERVAL` for a new proof.
     pub fn wake(&self, target: &str) {
         if let Some(poller) = self.pollers.lock().get(target) {
             poller
@@ -758,7 +758,7 @@ async fn supervise(weak: Weak<Poller>) {
     );
 }
 /// Bound consecutive `remote_desktop_native_busy` retries (~5 s at HUMAN_INTERVAL)
-/// so a permanently wedged slot still escalates into transient failure recovery (P02).
+/// so a permanently wedged slot still escalates into transient failure recovery.
 const MAX_CONSECUTIVE_BUSY: u32 = 35;
 const BUSY_REAUTH_EVERY: u32 = 7;
 
@@ -809,7 +809,7 @@ async fn poll(weak: Weak<Poller>) {
                     }
                 }
                 // Register waiter BEFORE checking epoch to prevent stale permits
-                // and sleep from `now()` so long pre-lock admission never 0ms-spins (P02).
+                // and sleep from `now()` so long pre-lock admission never 0ms-spins.
                 let notified = wake.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
