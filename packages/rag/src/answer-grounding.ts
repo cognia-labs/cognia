@@ -336,10 +336,37 @@ export function isAnswerGrounded(
   return result.confidence >= threshold
 }
 
+/**
+ * Blank out fenced code blocks while keeping every offset and line break, so
+ * code, JSON and A2UI payloads are never read as factual claims. Follows the
+ * CommonMark fence rules: a run of three or more backticks or tildes opens a
+ * block, the closing fence uses the same character and is at least as long,
+ * and an unclosed block runs to the end of the answer.
+ */
+function maskFencedCode(answer: string): string {
+  let fence: { char: string; length: number } | undefined
+  return answer
+    .split("\n")
+    .map((line) => {
+      if (!fence) {
+        const opener = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+        if (!opener) return line
+        fence = { char: opener[1][0], length: opener[1].length }
+        return " ".repeat(line.length)
+      }
+      const closer = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
+      if (closer && closer[1][0] === fence.char && closer[1].length >= fence.length) {
+        fence = undefined
+      }
+      return " ".repeat(line.length)
+    })
+    .join("\n")
+}
+
 function extractClaims(answer: string): GroundingClaim[] {
   const claims: GroundingClaim[] = []
   const expression = /[^.!?。！？\n]+[.!?。！？]?/g
-  for (const match of answer.matchAll(expression)) {
+  for (const match of maskFencedCode(answer).matchAll(expression)) {
     const raw = match[0]
     const leading = raw.length - raw.trimStart().length
     const text = raw.trim()

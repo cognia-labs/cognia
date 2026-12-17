@@ -172,6 +172,42 @@ without labels. Reinforcement learning uses reward signals to guide behavior.`
       ).toMatchObject({ blocked: true, action: "block" })
     })
 
+    it("never reads fenced code, JSON or A2UI payloads as claims", () => {
+      const answer = [
+        "Here is the sighting form.",
+        "```a2ui",
+        '[{ "type": "createSurface", "surfaceId": "heron" },',
+        '  { "id": "location-field", "component": "TextField" }]',
+        "```",
+        "Fill it in and press Log.",
+        "~~~~",
+        "const x = 1. Not a claim!",
+        "~~~",
+        "still code because the closer is shorter.",
+        "~~~~",
+        "  ```ts",
+        "let open = true",
+      ].join("\n")
+      const result = groundAnswer(answer, [retrievalHit("chunk-1", "Here is the sighting form.")], {
+        path: "automation",
+        claimThreshold: 0.5,
+      })
+
+      expect(result.claims.map((claim) => claim.text)).toEqual([
+        "Here is the sighting form.",
+        "Fill it in and press Log.",
+      ])
+      const [first, second] = result.claims
+      expect(answer.slice(first.startOffset, first.endOffset)).toBe(first.text)
+      expect(answer.slice(second.startOffset, second.endOffset)).toBe(second.text)
+      expect(result.unsupportedClaimIds).toEqual(["claim-2"])
+    })
+
+    it("treats an answer that is only a code block as having no claims", () => {
+      const result = groundAnswer('```json\n{ "a": 1 }\n```', [], { path: "automation" })
+      expect(result).toMatchObject({ claims: [], supportRatio: 1, blocked: false })
+    })
+
     it("adds only counts and state to the content-free trace", () => {
       const grounding = groundAnswer("Unsupported statement.", [], { path: "high_risk" })
       const trace = { traceId: "trace" } as RetrievalTraceV1
