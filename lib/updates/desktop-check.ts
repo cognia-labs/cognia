@@ -89,7 +89,7 @@ export async function checkDesktopUpdateCandidate(
       if (nativeUpdate && nativeUpdate.version === entry.version) {
         return {
           ...nativeUpdate,
-          // A04: signed catalog notes always win over native fallback notes so
+          // Signed catalog notes always win over native fallback notes so
           // About and Update Center stay identical; empty native strings never
           // mask valid catalog notes.
           body: resolveDesktopReleaseNotes(entry.releaseNotes, nativeUpdate.body),

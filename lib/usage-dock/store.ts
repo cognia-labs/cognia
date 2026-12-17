@@ -2,7 +2,7 @@
 
 // Zustand store holding the Capacity Dock's preferences in memory, persisted
 // through the same Tauri Store plugin the tray layout uses so the dock comes
-// back the way the user left it (ADR-0165 Phase 2).
+// back the way the user left it (ADR-0165).
 //
 // Deliberately its own store rather than a slice of the tray's. The two answer
 // different questions, and merging them would mean every tray metric change

@@ -294,7 +294,7 @@ export async function commitUsageRow(
 
 /**
  * Commit many usage rows and their projection in ONE transaction: the bulk
- * door to the same ledger (ADR-0253 D07). Every row is frozen, put, and its
+ * door to the same ledger (ADR-0253). Every row is frozen, put, and its
  * projection delta applied exactly as {@link commitUsageRow} would, so a row
  * that replaces one this device already booked retracts what it replaces
  * instead of leaving the old spend in the rollup.

@@ -96,7 +96,7 @@ export type MigrationNote =
   /**
    * Its workspace goes along without its folders: the host clones the
    * repository with the git credential it holds for that git host
-   * (ADR-0224 A11).
+   * (ADR-0224).
    *
    * Only the primary folder's repository is cloned; `Project.repository` names
    * that one. A multi-repository workspace's other folders do not travel, and

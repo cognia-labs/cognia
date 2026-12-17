@@ -221,7 +221,7 @@ interface WorkspaceLookup {
   projectRoots(projectId: string): readonly string[]
   /** A path inside a workspace that travels with its repository. */
   portablePath(path: string): boolean
-  /** The workspaces among them that travel (ADR-0224 A11). */
+  /** The workspaces among them that travel (ADR-0224). */
   travelling: Project[]
 }
 
@@ -572,7 +572,7 @@ interface ImportResult {
 
 /**
  * Give the host its copy of the workspace an item is bound to, when that
- * workspace travels with its repository (ADR-0224 A11). Idempotent: a resend
+ * workspace travels with its repository (ADR-0224). Idempotent: a resend
  * brings the copy up to date.
  */
 async function sendWorkspace(
@@ -659,7 +659,7 @@ async function createBotInstallation(
       },
       context.operationId
     ),
-    // Interactive on the host (ADR-0224 A6), like every write a move makes.
+    // Interactive on the host (ADR-0224), like every write a move makes.
     adminLease: context.adminLease,
   })
   // The model lane is the user's own choice, so it moves with the Bot; it is

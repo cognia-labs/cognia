@@ -1,3 +1,10 @@
+/**
+ * Broker runtime (`ManagedIdeBrokerRuntime`) bridging a managed code-server
+ * IDE instance with Cognia's plugin host.
+ *
+ * Routes IDE RPC requests and notifications, enforces host trust, permission
+ * guards, and user consent prompts, and records diagnostic RPC traces.
+ */
 import type { CodeServerBrokerNotification, CodeServerBrokerRequest } from "@/lib/codeserver/client"
 import { codeServerClient, CODESERVER_EVENTS } from "@/lib/codeserver/client"
 import { isHostTrusted } from "@/lib/workspace/host-trust"

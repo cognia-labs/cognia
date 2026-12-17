@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Post-upgrade version awareness tracker (A08).
+ * Post-upgrade version awareness tracker.
  *
  * Persists the last acknowledged installed app version device-locally so that
  * when an upgrade completes and the update candidate disappears, the user can

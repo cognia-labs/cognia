@@ -91,7 +91,7 @@ export function createMobileAdapter(
             channel: context.channel,
             appVersion: currentVersion,
           }
-          // A05: Strictly bind catalog metadata (notes, criticality, breaking flag)
+          // Strictly bind catalog metadata (notes, criticality, breaking flag)
           // to the exact version Play offers. Never pair Play's 2.0.0 with a
           // higher catalog release's 3.0.0 notes or critical immediate-update flag.
           const matchedEntry = findCatalogEntryForVersion(context.catalog, lookupOptions, {
@@ -184,7 +184,7 @@ export function createMobileAdapter(
         return { state: "verified" }
       }
       if (snapshot.state === "awaiting-restart") {
-        // P03: Reconcile persisted `awaiting-restart` against live Play state:
+        // Reconcile persisted `awaiting-restart` against live Play state:
         // - If Play reports a different (newer) running version than `fromVersion`
         //   with no update pending, the OS completed the update.
         // - If Play still has a downloaded flexible update, keep `awaiting-restart`.

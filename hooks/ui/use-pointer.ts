@@ -67,7 +67,7 @@ export function useShowKeyboardHints(): boolean {
 /**
  * Whether the chat surfaces use their **touch shell**: long-press opens a
  * message's action sheet, the composer's "+" is a bottom sheet, and actions a
- * pointer reveals on hover are drawn in the open (D2).
+ * pointer reveals on hover are drawn in the open.
  *
  * The answer is the input hardware, not the runtime: a phone browser and a
  * touch tablet take the touch shell like the Capacitor app does, and a narrow

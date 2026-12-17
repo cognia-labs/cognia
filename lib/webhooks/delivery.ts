@@ -1,8 +1,3 @@
-import {
-  runPersonalEgressOperation,
-  PersonalEgressDeniedError,
-  type PersonalEgressContext,
-} from "@/lib/execution/personal-egress"
 /**
  * Signed webhook delivery with exponential backoff + jitter.
  *
@@ -16,6 +11,11 @@ import {
  * see.
  */
 
+import {
+  runPersonalEgressOperation,
+  PersonalEgressDeniedError,
+  type PersonalEgressContext,
+} from "@/lib/execution/personal-egress"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
 import { buildSignedHeaders } from "./signing"

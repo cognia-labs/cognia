@@ -26,7 +26,7 @@ interface StoredChatDispatchDeps extends WorkSubmissionCryptoDeps {
   getBundle?: typeof getWorkSubmissionBundle
   /** Test seam for the Router + Fusion replay step. */
   prepareRouterFusionSend?: typeof prepareRouterFusionSend
-  /** Test seams for the legacy cost ceiling a bypassed replay must pass (ADR-0188 D35). */
+  /** Test seams for the legacy cost ceiling a bypassed replay must pass (ADR-0188). */
   isCostBudgetConfigured?: typeof isCostBudgetConfigured
   enforceCostBudget?: typeof enforceCostBudget
   enforceOfficialQuotaProtection?: typeof enforceOfficialQuotaProtection

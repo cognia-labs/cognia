@@ -1,8 +1,3 @@
-import {
-  pluginExecutionContext,
-  pluginDispatchContext,
-  withPluginExecutionContext,
-} from "@/lib/plugin/core/invocation-identity"
 /**
  * Renderer-side JSON-RPC dispatcher for the VS Code extension host.
  *
@@ -27,6 +22,11 @@ import {
  * it converts to a JSON-RPC error.
  */
 
+import {
+  pluginExecutionContext,
+  pluginDispatchContext,
+  withPluginExecutionContext,
+} from "@/lib/plugin/core/invocation-identity"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { loggers } from "@cognia/logging"
 

@@ -1,4 +1,4 @@
-// Joining spend to outcome (ADR-0165 Phase 3).
+// Joining spend to outcome (ADR-0165).
 //
 // The question this answers is the one every "AI cost" dashboard skips: not
 // what did the turns cost, but what did the KEPT work cost. Cognia can answer

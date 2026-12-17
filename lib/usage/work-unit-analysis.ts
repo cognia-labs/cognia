@@ -1,4 +1,4 @@
-// Work-unit efficiency metrics (ADR-0165 Phase 3).
+// Work-unit efficiency metrics (ADR-0165).
 //
 // `lib/analysis/session-report.ts` answers "how healthy was this ONE session".
 // This module answers the question above it: what did a unit of work cost,

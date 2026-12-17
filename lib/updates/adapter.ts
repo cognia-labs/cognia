@@ -114,7 +114,7 @@ export interface UpdateAdapter {
   /**
    * Whether this adapter needs the signed update catalog before checking.
    * Defaults to `true`. Adapters that read only local or paired-host state
-   * (`usesCatalog: false`) start immediately without waiting on catalog I/O (P04).
+   * (`usesCatalog: false`) start immediately without waiting on catalog I/O.
    */
   readonly usesCatalog?: boolean
   /**

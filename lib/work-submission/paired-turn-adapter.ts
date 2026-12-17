@@ -30,7 +30,7 @@
  * ## Team file inputs
  *
  * A turn may carry team file versions the person picked (`teamFileInputs`,
- * ADR-0262 S6). This Host fetches them into the turn's final working
+ * ADR-0262). This Host fetches them into the turn's final working
  * directory, which the server has already resolved by now, before the turn
  * is marked started; a failure refuses the turn. Only the owner's turns take
  * them, because the Host fetches with its own person's collaboration session,

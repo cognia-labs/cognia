@@ -482,7 +482,7 @@ export class UpdateCoordinator {
     const bucket = this.rolloutBucket()
     const signal = this.signal(options.signal)
 
-    // P04: Mark known rows as checking and emit immediately before starting
+    // Mark known rows as checking and emit immediately before starting
     // catalog network I/O so progress is visible right away even on slow networks.
     let markedChecking = false
     for (const row of this.rows.values()) {
@@ -572,7 +572,7 @@ export class UpdateCoordinator {
     const { manual, bucket, now, settings, failedAssets, retryAfterMs } = context
     const seen = new Set<string>()
 
-    // P03: Reconcile non-desktop `awaiting-restart` rows (e.g. Android Play)
+    // Reconcile non-desktop `awaiting-restart` rows (e.g. Android Play)
     // BEFORE absorbing fresh candidates so a newly reported update is offered
     // immediately instead of being dropped until the next 6h sweep.
     if (adapter.kind !== "desktop" && adapter.reconcileInterrupted) {

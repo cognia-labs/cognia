@@ -58,7 +58,7 @@ export function startRendererWorkOutbox(overrides: WorkOutboxBootstrapOverrides 
 }
 
 /**
- * Start the headless brain's sweep.
+ * Start the headless Node backend's sweep.
  *
  * The headless host had **no** stranded-run reconciliation at all before this:
  * `recoverStaleDirectChatExecutionRuns` is mounted only in renderer

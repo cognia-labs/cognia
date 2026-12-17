@@ -1,4 +1,4 @@
-// Optimization findings (ADR-0165 Phase 4).
+// Optimization findings (ADR-0165).
 //
 // A finding is a claim about the user's own spend, so the shape makes the
 // claim's provenance non-optional:

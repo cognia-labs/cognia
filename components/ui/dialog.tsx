@@ -57,7 +57,12 @@ function DialogContent({
         className={cn(
           // `duration-200` → scaled by the user's motion-speed preference
           // (`--motion-duration-scale`, written by lib/appearance/motion-applier).
-          "fixed inset-0 z-50 m-auto grid h-fit w-full max-w-[calc(100%-2rem)] gap-4 rounded-xl border border-transparent bg-popover text-popover-foreground p-6 shadow-(--overlay-shadow) [animation-duration:calc(200ms*var(--motion-duration-scale,1))] outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
+          // Use `top-[50%] left-[50%] -translate-x-1/2 -translate-y-1/2` rather
+          // than `inset-0 m-auto grid h-fit`: in WebKit (macOS Tauri WKWebView
+          // & iOS Capacitor), `inset-0` + `display: grid` + `height: fit-content`
+          // stretches the dialog to 100vh and leaves a massive blank gap between
+          // header and body.
+          "fixed top-[50%] left-[50%] z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto rounded-xl border border-transparent bg-popover text-popover-foreground p-6 shadow-(--overlay-shadow) [animation-duration:calc(200ms*var(--motion-duration-scale,1))] outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 sm:max-w-lg",
           className
         )}
         {...props}

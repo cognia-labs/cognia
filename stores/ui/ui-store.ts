@@ -25,6 +25,12 @@ export function clampSidebarWidth(width: number): number {
   return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(width)))
 }
 
+/** How post-reply follow-up suggestions are presented around the composer. */
+export type FollowUpPresentation = "list" | "ghost" | "cards"
+
+/** Where clicking a live tool name or recovery audit button opens its trace. */
+export type RunInspectBehavior = "auto" | "dock" | "inline"
+
 /** Which slice of conversations the ChannelList shows. */
 export type ChannelListView = "active" | "archived"
 
@@ -291,6 +297,32 @@ interface UIState {
   predictionSetupHintHidden: boolean
   hidePredictionSetupHint: () => void
 
+  /** Presentation style for post-reply follow-up suggestions (default "list"). */
+  followUpPresentation: FollowUpPresentation
+  setFollowUpPresentation: (presentation: FollowUpPresentation) => void
+
+  /**
+   * How clicking a live tool name or recovery audit link opens run inspection:
+   * - `auto` (default): dock on wide desktop with a dock host, sheet on mobile,
+   *   bounded inline drawer on narrow / embedded hosts.
+   * - `dock`: prefer the right-side dock / mobile drawer whenever mounted.
+   * - `inline`: always unfold a bounded drawer inside the fused composer deck.
+   */
+  runInspectBehavior: RunInspectBehavior
+  setRunInspectBehavior: (behavior: RunInspectBehavior) => void
+
+  /** Show the idle "Last run" summary strip above the composer (default false). */
+  runShowWhenIdle: boolean
+  setRunShowWhenIdle: (show: boolean) => void
+
+  /** Show measured live TTFT beside tok/s in the running bar (default true). */
+  runShowTtft: boolean
+  setRunShowTtft: (show: boolean) => void
+
+  /** Session-local collapse toggle for the non-blocking AbovePrompt band. */
+  abovePromptCollapsed: boolean
+  setAbovePromptCollapsed: (collapsed: boolean) => void
+
   /**
    * Per-team-session collapsed state for the Shared notes (scratchpad) panel
    * in the right rail. Default expanded; persisted so the choice sticks.
@@ -519,6 +551,21 @@ export const useUIStore = create<UIState>()(
       predictionSetupHintHidden: false,
       hidePredictionSetupHint: () => set({ predictionSetupHintHidden: true }),
 
+      followUpPresentation: "list",
+      setFollowUpPresentation: (presentation) => set({ followUpPresentation: presentation }),
+
+      runInspectBehavior: "auto",
+      setRunInspectBehavior: (behavior) => set({ runInspectBehavior: behavior }),
+
+      runShowWhenIdle: false,
+      setRunShowWhenIdle: (show) => set({ runShowWhenIdle: show }),
+
+      runShowTtft: true,
+      setRunShowTtft: (show) => set({ runShowTtft: show }),
+
+      abovePromptCollapsed: false,
+      setAbovePromptCollapsed: (collapsed) => set({ abovePromptCollapsed: collapsed }),
+
       scratchpadCollapsed: {},
       setScratchpadCollapsed: (sessionId, collapsed) =>
         set((s) => ({
@@ -614,6 +661,10 @@ export const useUIStore = create<UIState>()(
       partialize: (s) => ({
         scratchpadCollapsed: s.scratchpadCollapsed,
         predictionSetupHintHidden: s.predictionSetupHintHidden,
+        followUpPresentation: s.followUpPresentation,
+        runInspectBehavior: s.runInspectBehavior,
+        runShowWhenIdle: s.runShowWhenIdle,
+        runShowTtft: s.runShowTtft,
         // The user's value: a fold the row budget borrowed is not a preference.
         sidebarCollapsed: s.sidebarCollapsed && !s.sidebarAutoCollapsed,
         sidebarTeamsCollapsed: s.sidebarTeamsCollapsed,

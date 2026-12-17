@@ -72,7 +72,7 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-/** Normalize optional release notes so empty/whitespace strings never mask valid notes (A04). */
+/** Normalize optional release notes so empty/whitespace strings never mask valid notes. */
 export function normalizeReleaseNotes(notes: string | null | undefined): string | undefined {
   if (typeof notes !== "string") return undefined
   const trimmed = notes.trim()
@@ -80,7 +80,7 @@ export function normalizeReleaseNotes(notes: string | null | undefined): string 
 }
 
 /**
- * Shared desktop release notes precedence for About and Update Center (A04).
+ * Shared desktop release notes precedence for About and Update Center.
  *
  * Always prefers non-empty signed catalog release notes over the uncurated
  * native fallback feed, falling back to non-empty native notes only when the
@@ -189,7 +189,7 @@ function buildRevocationIndex(
 
 /**
  * Best eligible, non-revoked catalog entry for one asset, retaining artifact metadata.
- * Uses a single O(N) revocation pass instead of rescanning the catalog per entry (P05).
+ * Uses a single O(N) revocation pass instead of rescanning the catalog per entry.
  */
 export function bestCatalogEntry(
   entries: readonly CatalogEntry[] | null,
@@ -213,7 +213,7 @@ export function bestCatalogEntry(
 
 /**
  * Find the exact catalog entry matching a store-reported version name or
- * Android build code (A05). Never falls back to a different version so notes
+ * Android build code. Never falls back to a different version so notes
  * and criticality stay strictly bound to what the store will actually install.
  */
 export function findCatalogEntryForVersion(
@@ -250,7 +250,7 @@ export function findCatalogEntryForVersion(
   return null
 }
 
-/** Build an UpdateCandidate directly from an already-selected CatalogEntry (P05). */
+/** Build an UpdateCandidate directly from an already-selected CatalogEntry. */
 export function candidateFromEntry(best: CatalogEntry, options: LookupOptions): UpdateCandidate {
   return {
     assetId: options.assetId,

@@ -32,7 +32,7 @@ export interface UseMigrationLeaseResult {
  * The one admin lease a batch of moves, plugin transfers and take-backs uses
  * (ADR-0224, ADR-0153). Asked for only from an explicit user action, and kept
  * for the session of the panel so a batch prompts the host once. The secrets
- * panel (A6) holds its own, for its own operations, through `deps.request`.
+ * panel holds its own, for its own operations, through `deps.request`.
  */
 export function useMigrationLease(
   hostId: string | null,
@@ -47,7 +47,7 @@ export function useMigrationLease(
 
   useEffect(() => {
     activeHostRef.current = hostId
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- invalidate prior host consent prompt on host switch (F13)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- invalidate prior host consent prompt on host switch
     setAwaitingConsent(null)
     setRequesting(false)
   }, [hostId])

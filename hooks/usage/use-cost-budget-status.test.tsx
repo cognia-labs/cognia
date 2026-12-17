@@ -9,8 +9,12 @@ import type { CostBudgetSpend } from "@/lib/usage/cost-budget"
 const spendResult: { value: CostBudgetSpend | undefined } = { value: undefined }
 const settings: { costBudget?: Record<string, unknown> } = {}
 
+let lastQueryFn: (() => unknown) | undefined
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => spendResult.value,
+  useLiveQuery: (fn: () => unknown) => {
+    lastQueryFn = fn
+    return spendResult.value
+  },
 }))
 
 jest.mock("@/lib/subscription/core/now-ticker", () => ({
@@ -78,5 +82,12 @@ describe("useCostBudgetStatus", () => {
     const { result } = renderHook(() => useCostBudgetStatus())
     expect(result.current.policy).toEqual({})
     expect(result.current.spend).toBeNull()
+  })
+
+  it("skips the spend read and reports not loading when disabled", () => {
+    settings.costBudget = { dailyUsd: 20 }
+    const { result } = renderHook(() => useCostBudgetStatus({ enabled: false }))
+    expect(result.current.loading).toBe(false)
+    expect(lastQueryFn?.()).toBeNull()
   })
 })

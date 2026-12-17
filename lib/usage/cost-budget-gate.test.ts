@@ -16,6 +16,8 @@ const requestOverrideMock = jest.fn<
 >()
 const requestUncheckedMock = jest.fn<Promise<{ approved: boolean; scopeKey: string }>, [unknown]>()
 const mockHydratedSettings: Partial<AppSettings> = {}
+let mockSettingsLoadFailed = false
+let mockSettingsGetStateThrows = false
 let mockProviderLimitRows: Array<{
   provider: string
   accountId: string
@@ -60,7 +62,12 @@ jest.mock("./cost-budget-runtime", () => ({
 }))
 
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: { getState: () => ({ settings: mockHydratedSettings }) },
+  useSettingsStore: {
+    getState: () => {
+      if (mockSettingsGetStateThrows) throw new Error("settings store crashed")
+      return { settings: mockHydratedSettings, loadFailed: mockSettingsLoadFailed }
+    },
+  },
 }))
 
 import {
@@ -70,6 +77,7 @@ import {
   enforceCostBudget,
   enforceOfficialQuotaProtection,
   isAnthropicApiKeyAuth,
+  isCostBudgetConfigured,
   isCostBudgetExhausted,
   resolveQuotaProtectionProvider,
   __resetCostBudgetGateForTesting,
@@ -89,6 +97,8 @@ beforeEach(() => {
   delete mockHydratedSettings.costBudget
   delete mockHydratedSettings.codexSubscriptionSettings
   delete mockHydratedSettings.subscriptionSettings
+  mockSettingsLoadFailed = false
+  mockSettingsGetStateThrows = false
   mockProviderLimitRows = []
   mockLatestAnthropicSnap = undefined
 })
@@ -754,5 +764,32 @@ describe("official quota soft-brake in enforceCostBudget", () => {
         now,
       })
     ).toBe("official_quota_protection")
+  })
+})
+
+describe("settings store failure — fail-closed hardening", () => {
+  it("treats an unreadable or loadFailed settings store as configured so async enforcement runs", () => {
+    expect(isCostBudgetConfigured()).toBe(false)
+
+    mockSettingsLoadFailed = true
+    expect(isCostBudgetConfigured()).toBe(true)
+
+    mockSettingsLoadFailed = false
+    mockSettingsGetStateThrows = true
+    expect(isCostBudgetConfigured()).toBe(true)
+  })
+
+  it("asks for unchecked approval instead of failing open when both Dexie and the hydrated store fail", async () => {
+    mockSettingsGetStateThrows = true
+    const failingLoad = async () => {
+      throw new Error("dexie unavailable")
+    }
+    requestUncheckedMock.mockResolvedValueOnce({ approved: false, scopeKey: "unchecked" })
+    const decision = await enforceCostBudget({ loadSettings: failingLoad })
+    expect(requestUncheckedMock).toHaveBeenCalledTimes(1)
+    expect(decision.allowed).toBe(false)
+
+    const reason = await checkCostBudgetExhaustedReason({ loadSettings: failingLoad })
+    expect(reason).toBe("cost_budget_exceeded")
   })
 })

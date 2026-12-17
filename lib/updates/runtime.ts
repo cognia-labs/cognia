@@ -187,7 +187,7 @@ export function productionAdapters(scope?: {
         )
       },
     }),
-    // ADR-0224 A10: each paired always-on host reports and installs its own.
+    // ADR-0224: each paired always-on host reports and installs its own.
     createHostAdapter({
       listHosts: () =>
         useRemoteHostStore

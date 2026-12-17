@@ -1,4 +1,3 @@
-import type { PersonalEgressContext } from "@/lib/execution/personal-egress"
 /**
  * Outbound egress registry.
  *
@@ -8,6 +7,7 @@ import type { PersonalEgressContext } from "@/lib/execution/personal-egress"
  * Standard Webhooks secret resolved by the shared secure-storage authority.
  */
 
+import type { PersonalEgressContext } from "@/lib/execution/personal-egress"
 import { endpointSubscribesTo, type OutboundWebhookEvent } from "@/types/webhooks"
 import { useWebhookStore } from "@/stores/webhooks/store"
 import { getWebhookSigningSecret } from "./signing-secret"

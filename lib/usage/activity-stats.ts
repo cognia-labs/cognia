@@ -1,6 +1,7 @@
 /**
  * Pure "activity" analytics over `sessionUsage` rows — the headline numbers the
- * chat welcome dashboard (`components/chat/welcome/welcome-stats.tsx`) shows.
+ * Glance activity module (`lib/glance/build-activity.ts`) and status-bar today
+ * segment show.
  *
  * Nothing here re-derives a figure the Subscription → Usage tab already owns:
  * cost goes through {@link effectiveCostUsdDetailed}, the top model through

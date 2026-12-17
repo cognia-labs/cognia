@@ -36,6 +36,8 @@
  */
 
 import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
+import { formatErrorValue } from "@/lib/error/serialize-error"
 import { providerIdForPreset } from "@/lib/ai/agent/external/config/preset-provider"
 import { externalAgentIdFromProviderId } from "@/lib/ai/agent/external/session/session-models"
 
@@ -120,12 +122,34 @@ export function __resetCostBudgetGateForTesting(): void {
   resetCostBudgetHolds()
 }
 
-/** The hydrated settings' policy: what a failed settings read falls back to. */
-function hydratedPolicy(): CostBudgetPolicy {
+interface HydratedSettingsSnapshot {
+  readable: boolean
+  settings: AppSettings | undefined
+}
+
+/**
+ * Read the hydrated settings store without conflating "genuinely unconfigured"
+ * with "store unreadable / failed to load". When the store throws or reports
+ * `loadFailed`, we cannot safely claim no spending ceiling exists.
+ */
+function readHydratedSettings(): HydratedSettingsSnapshot {
   try {
-    return useSettingsStore.getState().settings?.costBudget ?? {}
-  } catch {
-    return {}
+    const state = useSettingsStore.getState() as {
+      settings?: AppSettings | null
+      loadFailed?: boolean
+    }
+    if (state?.loadFailed) {
+      loggers.store.warn(
+        "cost-budget-gate: settings store is in loadFailed state; refusing fail-open"
+      )
+      return { readable: false, settings: undefined }
+    }
+    return { readable: true, settings: state?.settings ?? undefined }
+  } catch (err) {
+    loggers.store.warn("cost-budget-gate: failed to read hydrated settings store", {
+      error: formatErrorValue(err),
+    })
+    return { readable: false, settings: undefined }
   }
 }
 
@@ -137,6 +161,10 @@ function hydratedPolicy(): CostBudgetPolicy {
  * awaiting it unconditionally would add a hop to every turn purely to discover
  * there is no limit to check. Reads the hydrated settings store, not Dexie, for
  * the same reason.
+ *
+ * If the hydrated store cannot be read or failed to load, returns `true` so
+ * callers take the async `enforceCostBudget` path instead of silently skipping
+ * budget enforcement.
  */
 function hasQuotaProtectionConfigured(settings: AppSettings | null | undefined): boolean {
   return (
@@ -146,12 +174,12 @@ function hasQuotaProtectionConfigured(settings: AppSettings | null | undefined):
 }
 
 export function isCostBudgetConfigured(): boolean {
-  try {
-    const settings = useSettingsStore.getState().settings
-    return hasAnyCostCeiling(settings?.costBudget ?? {}) || hasQuotaProtectionConfigured(settings)
-  } catch {
-    return false
-  }
+  const snapshot = readHydratedSettings()
+  if (!snapshot.readable) return true
+  return (
+    hasAnyCostCeiling(snapshot.settings?.costBudget ?? {}) ||
+    hasQuotaProtectionConfigured(snapshot.settings)
+  )
 }
 
 /** Shared rejection code for send/dispatch callers so quota soft-brake is never misreported as USD overrun. */
@@ -418,18 +446,13 @@ export async function enforceCostBudget(
     settings = await (input.loadSettings ?? defaultLoadSettings)()
     policy = settings?.costBudget ?? {}
   } catch {
-    const hydrated = (() => {
-      try {
-        return useSettingsStore.getState().settings
-      } catch {
-        return undefined
-      }
-    })()
-    const hydratedBrake = await checkOfficialQuotaSoftBrake(hydrated, input)
+    const snapshot = readHydratedSettings()
+    if (!snapshot.readable) return allowUnchecked(input)
+    const hydratedBrake = await checkOfficialQuotaSoftBrake(snapshot.settings, input)
     if (hydratedBrake) {
       return { allowed: false, verdict: null, blockedBy: [], quotaProtection: hydratedBrake }
     }
-    if (!hasAnyCostCeiling(hydratedPolicy())) return ALLOW_UNCONFIGURED
+    if (!hasAnyCostCeiling(snapshot.settings?.costBudget ?? {})) return ALLOW_UNCONFIGURED
     return allowUnchecked(input)
   }
 
@@ -537,15 +560,12 @@ export async function checkCostBudgetExhaustedReason(
     settings = await (input.loadSettings ?? defaultLoadSettings)()
     policy = settings?.costBudget ?? {}
   } catch {
-    const hydrated = (() => {
-      try {
-        return useSettingsStore.getState().settings
-      } catch {
-        return undefined
-      }
-    })()
-    if (await checkOfficialQuotaSoftBrake(hydrated, input)) return "official_quota_protection"
-    return hasAnyCostCeiling(hydratedPolicy()) ? "cost_budget_exceeded" : null
+    const snapshot = readHydratedSettings()
+    if (!snapshot.readable) return "cost_budget_exceeded"
+    if (await checkOfficialQuotaSoftBrake(snapshot.settings, input)) {
+      return "official_quota_protection"
+    }
+    return hasAnyCostCeiling(snapshot.settings?.costBudget ?? {}) ? "cost_budget_exceeded" : null
   }
   if (await checkOfficialQuotaSoftBrake(settings, input)) return "official_quota_protection"
   if (!hasAnyCostCeiling(policy)) return null

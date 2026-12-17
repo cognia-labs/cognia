@@ -278,7 +278,7 @@ function assertRegistryIdComponent(component: "publisher" | "name", value: strin
  * Applied to `files.download` because that URL leads to executable bytes, and
  * to any URL we fetch ourselves. Note this pins the URL the *API hands us*;
  * the `.vsix` itself later 302s to the CDN, and following that redirect is the
- * downloader's problem (Phase 3), with its own host allowlist.
+ * downloader's problem, with its own host allowlist.
  */
 function assertSameOrigin(baseUrl: string, url: string, field: string): void {
   let parsed: URL

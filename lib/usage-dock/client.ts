@@ -1,6 +1,6 @@
 "use client"
 
-// Tauri client for the Capacity Dock (ADR-0165 Phase 2).
+// Tauri client for the Capacity Dock (ADR-0165).
 //
 // Every call is a no-op outside Tauri, so the browser and mobile shells import
 // this module without a guard at each call site and the dock simply does not

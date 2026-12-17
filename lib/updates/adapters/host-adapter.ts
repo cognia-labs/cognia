@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Always-on host updates (ADR-0224 A10).
+ * Always-on host updates (ADR-0224).
  *
  * A host is not installed by this app: it checks the signed catalog itself,
  * waits until it is idle, swaps its server and brain and proves the new

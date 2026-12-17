@@ -1,4 +1,4 @@
-// Orchestrator for the external usage index (ADR-0165 Phase 0).
+// Orchestrator for the external usage index (ADR-0165).
 //
 // Turns the registry's session sources into indexed `sessionUsage` rows so the
 // ambient surfaces can answer "what did I spend across ALL my coding agents
@@ -107,7 +107,7 @@ export async function persistScanRows(
     expectDatabase?: string
   }
 ): Promise<{ written: number; removed: number }> {
-  // The ledger's bulk door (ADR-0253 D07): these rows are imported by
+  // The ledger's bulk door (ADR-0253): these rows are imported by
   // construction and so leave the budget projection alone, but a source's
   // rows are still written, replaced and retired by the one usage writer.
   const retireSessions = [...new Set([...opts.parsedSessions, ...(opts.goneSessions ?? [])])]

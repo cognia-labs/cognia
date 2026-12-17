@@ -59,10 +59,12 @@ export interface CostBudgetStatusOptions {
    * every configured scope is evaluated, including each project with a ceiling.
    */
   projectId?: string
+  /** Skip the Dexie spend query while false (defaults to true). */
+  enabled?: boolean
 }
 
 export function useCostBudgetStatus(options: CostBudgetStatusOptions = {}): CostBudgetStatus {
-  const { projectId } = options
+  const { projectId, enabled = true } = options
   const policy = useSettingsStore((s) => s.settings?.costBudget)
   // The shared ticker owns the clock. Reading `Date.now()` here would be an
   // impure render, and a cold ticker returning 0 is handled by falling back to
@@ -81,13 +83,15 @@ export function useCostBudgetStatus(options: CostBudgetStatusOptions = {}): Cost
   )
   const spend = useLiveQuery(
     () =>
-      readCostBudgetSpend(
-        // Anchored at local midnight (the window start), not the clock, so the
-        // query key is stable; `now` only picks the day and month windows.
-        parseLocalDay(dayKey).getTime(),
-        projectKey ? projectKey.split("\u0000") : []
-      ).catch(() => null),
-    [dayKey, projectKey]
+      enabled
+        ? readCostBudgetSpend(
+            // Anchored at local midnight (the window start), not the clock, so the
+            // query key is stable; `now` only picks the day and month windows.
+            parseLocalDay(dayKey).getTime(),
+            projectKey ? projectKey.split("\u0000") : []
+          ).catch(() => null)
+        : null,
+    [enabled, dayKey, projectKey]
   )
 
   const verdicts = useMemo(() => {
@@ -104,7 +108,7 @@ export function useCostBudgetStatus(options: CostBudgetStatusOptions = {}): Cost
     spend: spend ?? null,
     verdicts,
     worst: worstCostBudgetVerdict(verdicts),
-    loading: spend === undefined,
+    loading: enabled && spend === undefined,
     configured: projectId
       ? projectHasCostCeiling(resolved, projectId)
       : hasAnyCostCeiling(resolved),

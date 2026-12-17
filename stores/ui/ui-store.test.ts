@@ -25,6 +25,11 @@ const RESET = {
   collapsedFolderIds: [] as string[],
   findOpen: false,
   predictionSetupHintHidden: false,
+  followUpPresentation: "list" as const,
+  runInspectBehavior: "auto" as const,
+  runShowWhenIdle: false,
+  runShowTtft: true,
+  abovePromptCollapsed: false,
 }
 
 describe("useUIStore", () => {
@@ -268,6 +273,10 @@ describe("useUIStore", () => {
       expect(parsed.state).toEqual({
         scratchpadCollapsed: { ts1: true },
         predictionSetupHintHidden: false,
+        followUpPresentation: "list",
+        runInspectBehavior: "auto",
+        runShowWhenIdle: false,
+        runShowTtft: true,
         sidebarCollapsed: false,
         sidebarTeamsCollapsed: false,
         sidebarWidth: 256,

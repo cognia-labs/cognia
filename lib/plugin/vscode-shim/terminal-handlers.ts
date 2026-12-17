@@ -1,5 +1,3 @@
-import { assertPersonalEgress, runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Renderer side of VS Code extensions' terminals: each one is a tab in the
  * terminal dock.
@@ -20,6 +18,8 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
  * process terminals stay open in the dock for the user, no longer tracked.
  */
 
+import { assertPersonalEgress, runPersonalEgressOperation } from "@/lib/execution/personal-egress"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { loggers } from "@cognia/logging"
 
 import { listPluginPermissions } from "@/lib/plugin/core/transport"

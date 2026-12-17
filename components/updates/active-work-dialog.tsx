@@ -1,6 +1,8 @@
 "use client"
 
+import { useRef } from "react"
 import { useFormatter, useTranslations } from "next-intl"
+import { ClockAlertIcon } from "lucide-react"
 
 import {
   AlertDialog,
@@ -8,10 +10,16 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import type { DesktopActiveWorkSummary } from "@/lib/updates/desktop-readiness"
 
 export interface DesktopActiveWorkDialogProps {
@@ -27,6 +35,7 @@ export function DesktopActiveWorkDialog({
 }: DesktopActiveWorkDialogProps) {
   const t = useTranslations("updates.activeWorkDialog")
   const format = useFormatter()
+  const proceededRef = useRef(false)
   const parts: string[] = []
   if (summary?.activeChats) parts.push(t("activeChats", { count: summary.activeChats }))
   if (summary?.runningTerminals) {
@@ -41,20 +50,54 @@ export function DesktopActiveWorkDialog({
   }
 
   return (
-    <AlertDialog open={summary !== null} onOpenChange={(open) => !open && onWait()}>
-      <AlertDialogContent data-testid="desktop-update-active-work-dialog">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-          <AlertDialogDescription>
+    <AlertDialog
+      open={summary !== null}
+      onOpenChange={(open) => {
+        if (open) return
+        if (proceededRef.current) {
+          proceededRef.current = false
+          return
+        }
+        onWait()
+      }}
+    >
+      <AlertDialogContent
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+        data-testid="desktop-update-active-work-dialog"
+      >
+        <DecisionDialogHeader tone="warning" icon={<ClockAlertIcon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("title")}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {t("description", { details: format.list(parts, { type: "conjunction" }) })}
           </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
+        </DecisionDialogHeader>
+
+        {parts.length > 0 && (
+          <DecisionDialogBody>
+            <div className="flex flex-wrap gap-1.5 rounded-lg bg-muted/70 p-3">
+              {parts.map((part) => (
+                <DecisionPill key={part} tone="warning">
+                  {part}
+                </DecisionPill>
+              ))}
+            </div>
+          </DecisionDialogBody>
+        )}
+
+        <DecisionDialogFooter>
           <AlertDialogCancel data-testid="desktop-update-wait">{t("wait")}</AlertDialogCancel>
-          <AlertDialogAction onClick={onProceed} data-testid="desktop-update-proceed">
+          <AlertDialogAction
+            onClick={() => {
+              proceededRef.current = true
+              onProceed()
+            }}
+            data-testid="desktop-update-proceed"
+          >
             {t("proceed")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

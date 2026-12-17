@@ -2,7 +2,7 @@
 
 /**
  * Structured release notes preview shared by About (`update-card.tsx`) and
- * Update Center (`update-row.tsx`) (A03, A07).
+ * Update Center (`update-row.tsx`).
  *
  * Replaces raw unstructured walls of text and cramped 96px scroll boxes with:
  *   - UTC locale-formatted publication date

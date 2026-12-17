@@ -5,6 +5,7 @@ import type { WebhookAuditEntry } from "@/types/webhooks"
 
 const MAX_ROWS = 1000
 
+/** Appends an outbound webhook audit entry to IndexedDB and prunes rows past the retention cap. */
 export async function appendWebhookAudit(
   entry: Omit<WebhookAuditEntry, "id" | "at"> & { id?: string; at?: number }
 ): Promise<void> {
@@ -19,6 +20,7 @@ export async function appendWebhookAudit(
   await pruneWebhookAudit()
 }
 
+/** Returns recent outbound webhook audit entries ordered newest first. */
 export async function listWebhookAudit(limit = 100): Promise<WebhookAuditEntry[]> {
   return getDb()
     .remoteControlAudit.orderBy("at")
@@ -28,6 +30,7 @@ export async function listWebhookAudit(limit = 100): Promise<WebhookAuditEntry[]
     .toArray()
 }
 
+/** Deletes the oldest audit records when the table exceeds the maximum retained row count. */
 export async function pruneWebhookAudit(): Promise<void> {
   const table = getDb().remoteControlAudit
   const count = await table.count()

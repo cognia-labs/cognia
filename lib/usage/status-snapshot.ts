@@ -7,7 +7,7 @@
  * Two output tiers:
  *   - `formatShortStatus` — a badge-budget string ("AI 1.2M $3.4") for
  *     platform status APIs. Weighted truncation (CJK = 2) matches the Lark
- *     系统状态 title rule (20 units / 10 汉字); Slack's 100-char budget never
+ *     system status title rule (20 units / 10 CJK chars); Slack's 100-char budget never
  *     binds in practice.
  *   - `buildUsageCardMarkdown` — a markdown block for the pinned-card tier.
  */
@@ -143,7 +143,7 @@ export function formatCompactBucketUsd(
 }
 
 /**
- * Weighted string length matching Lark's 系统状态 title budget: a CJK
+ * Weighted string length matching Lark's system status title budget: a CJK
  * codepoint counts as 2 units, everything else as 1.
  */
 export function weightedLength(s: string): number {

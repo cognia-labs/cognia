@@ -45,7 +45,7 @@ export function isNativeTrayAction(value: string): value is TrayNativeAction {
  * - `pet-toggle`: a second pet opener in Rust that ignored the saved overlay
  *   size, position and click-through and never switched the pet on, so it
  *   could raise an overlay with no controller behind it. The command owns the
- *   one summon path (ADR-0058 D3/D9).
+ *   one summon path (ADR-0058).
  */
 export const RETIRED_NATIVE_TRAY_ACTIONS: Readonly<Record<string, string>> = {
   "pet-toggle": "pet.toggle-window",

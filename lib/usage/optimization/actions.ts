@@ -1,4 +1,4 @@
-// The reversible half of the optimization loop (ADR-0165 Phase 4).
+// The reversible half of the optimization loop (ADR-0165).
 //
 // A finding says something is wrong. An action changes something and then
 // checks whether it helped. The state machine below exists because both halves

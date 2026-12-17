@@ -1,5 +1,5 @@
 // Contracts shared by the Capacity Dock window, the main window that feeds it,
-// and the settings card that configures it (ADR-0165 Phase 2).
+// and the settings card that configures it (ADR-0165).
 //
 // Kept separate from the Tauri client so the pure pieces (preference defaults,
 // row selection, orientation) can be tested in the node project without a

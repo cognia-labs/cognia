@@ -83,7 +83,7 @@ export interface CatalogSnapshotPayload {
  * the brain half of an always-on host release. A host release is a
  * `host-server` entry (the artifact) paired with a `host-brain` entry of the
  * same version naming the same contract; the host acts only on a matched pair
- * (ADR-0224 A10, `crates/cognia-update-catalog`).
+ * (ADR-0224, `crates/cognia-update-catalog`).
  */
 export type CatalogEntryKind = UpdateAssetKind | "host-brain"
 

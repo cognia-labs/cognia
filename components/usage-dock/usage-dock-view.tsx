@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * Root view of the Capacity Dock, rendered by `app/(app)/usage-dock/page.tsx` inside
- * the frameless, always-on-top `usage-dock` Tauri window (ADR-0165 Phase 2).
+ * Root view of the Capacity Dock, rendered by `app/(window)/usage-dock/page.tsx` inside
+ * the frameless, always-on-top `usage-dock` Tauri window (ADR-0165).
  *
  * The window owns no Dexie and no app stores. It renders a projection the main
  * window pushes over `usage-dock://state`, which is what keeps this webview
