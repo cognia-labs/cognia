@@ -24,6 +24,10 @@ import {
   isOpenAICompatibleEmbeddingProvider,
   resolveLocalEmbeddingBaseURL,
 } from "./local-embedding"
+import { embeddingDimensions } from "./embedding-catalog"
+import { embeddingSdkLoaders } from "./embedding-sdk"
+
+export { embeddingDimensions }
 
 // Re-export cosineSimilarity from AI SDK for consistent usage
 export { cosineSimilarity as aiCosineSimilarity } from "ai"
@@ -231,7 +235,7 @@ async function getEmbeddingModel(config: EmbeddingConfig) {
   // through the OpenAI client pointed at their /v1 endpoint. Ollama is handled
   // earlier in generateEmbedding(s) via its native API, so it never reaches here.
   if (isOpenAICompatibleEmbeddingProvider(provider)) {
-    const { createOpenAI } = await import("@ai-sdk/openai")
+    const { createOpenAI } = await embeddingSdkLoaders.openai()
     const openai = createOpenAI({
       apiKey: apiKey || "local",
       baseURL: resolveLocalEmbeddingBaseURL(provider, baseURL),
@@ -241,32 +245,32 @@ async function getEmbeddingModel(config: EmbeddingConfig) {
 
   switch (provider) {
     case "openai": {
-      const { createOpenAI } = await import("@ai-sdk/openai")
+      const { createOpenAI } = await embeddingSdkLoaders.openai()
       const openai = createOpenAI({ apiKey, baseURL })
       const modelId = model || defaultEmbeddingModels.openai || "text-embedding-3-small"
       return openai.embedding(modelId)
     }
     case "google": {
-      const { createGoogle } = await import("@ai-sdk/google")
+      const { createGoogle } = await embeddingSdkLoaders.google()
       const google = createGoogle({ apiKey, baseURL })
       const modelId = model || defaultEmbeddingModels.google || "text-embedding-004"
       return google.embeddingModel(modelId)
     }
     case "cohere": {
-      const { createCohere } = await import("@ai-sdk/cohere")
+      const { createCohere } = await embeddingSdkLoaders.cohere()
       const cohere = createCohere({ apiKey, baseURL })
       const modelId = model || defaultEmbeddingModels.cohere || "embed-english-v3.0"
       return cohere.embedding(modelId)
     }
     case "mistral": {
-      const { createMistral } = await import("@ai-sdk/mistral")
+      const { createMistral } = await embeddingSdkLoaders.mistral()
       const mistral = createMistral({ apiKey, baseURL })
       const modelId = model || defaultEmbeddingModels.mistral || "mistral-embed"
       return mistral.embedding(modelId)
     }
     case "voyage": {
       // Voyage exposes an OpenAI-compatible /v1/embeddings endpoint.
-      const { createOpenAI } = await import("@ai-sdk/openai")
+      const { createOpenAI } = await embeddingSdkLoaders.openai()
       const voyage = createOpenAI({ apiKey, baseURL: baseURL || VOYAGE_EMBEDDING_BASE_URL })
       const modelId = model || defaultEmbeddingModels.voyage || "voyage-3"
       return voyage.embedding(modelId)
@@ -277,7 +281,7 @@ async function getEmbeddingModel(config: EmbeddingConfig) {
         if (config.bedrockModel) return config.bedrockModel
         throw new Error("Bedrock default-chain embeddings require an injected sidecar model.")
       }
-      const { createAmazonBedrock } = await import("@ai-sdk/amazon-bedrock")
+      const { createAmazonBedrock } = await embeddingSdkLoaders["amazon-bedrock"]()
       const client = createAmazonBedrock({
         ...(bedrock?.authMode === "api-key" || (!bedrock && apiKey)
           ? { apiKey: bedrock?.apiKey ?? apiKey }
@@ -514,32 +518,6 @@ export async function generateEmbeddingsBatched(
  */
 export function cosineSimilarity(a: number[], b: number[]): number {
   return aiCosineSimilarity(a, b)
-}
-
-/**
- * Embedding dimension info for common models
- */
-export const embeddingDimensions: Record<string, number> = {
-  // OpenAI models
-  "text-embedding-3-small": 1536,
-  "text-embedding-3-large": 3072,
-  "text-embedding-ada-002": 1536,
-  // Google models
-  "text-embedding-004": 768,
-  "gemini-embedding-001": 768,
-  // Cohere models
-  "embed-english-v3.0": 1024,
-  "embed-multilingual-v3.0": 1024,
-  "embed-english-light-v3.0": 384,
-  "embed-multilingual-light-v3.0": 384,
-  // Mistral models
-  "mistral-embed": 1024,
-  // Amazon Bedrock models
-  "amazon.titan-embed-text-v2:0": 1024,
-  "amazon.titan-embed-text-v1": 1536,
-  // Azure (same as OpenAI)
-  "azure-text-embedding-3-small": 1536,
-  "azure-text-embedding-3-large": 3072,
 }
 
 /**

@@ -1,3 +1,7 @@
+jest.mock("./embedding", () => {
+  throw new Error("Looking up model dimensions must not load the embedding runtime")
+})
+
 import {
   RAG_EMBEDDING_PROVIDERS,
   getEmbeddingProviderDescriptor,

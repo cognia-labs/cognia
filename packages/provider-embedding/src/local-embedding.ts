@@ -1,5 +1,5 @@
 /**
- * Local-provider embedding support (ADR-0043 Phase 5).
+ * Local-provider embedding support (ADR-0043).
  *
  * Ollama embeds via its native `/api/embeddings` path (handled in
  * `embedding.ts`). The other local engines expose an OpenAI-compatible

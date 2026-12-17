@@ -16,7 +16,32 @@
  */
 
 import { DEFAULT_LOCAL_EMBEDDING_MODEL } from "./local-embedding"
-import { embeddingDimensions } from "./embedding"
+
+/**
+ * Embedding dimension info for common models
+ */
+export const embeddingDimensions: Record<string, number> = {
+  // OpenAI models
+  "text-embedding-3-small": 1536,
+  "text-embedding-3-large": 3072,
+  "text-embedding-ada-002": 1536,
+  // Google models
+  "text-embedding-004": 768,
+  "gemini-embedding-001": 768,
+  // Cohere models
+  "embed-english-v3.0": 1024,
+  "embed-multilingual-v3.0": 1024,
+  "embed-english-light-v3.0": 384,
+  "embed-multilingual-light-v3.0": 384,
+  // Mistral models
+  "mistral-embed": 1024,
+  // Amazon Bedrock models
+  "amazon.titan-embed-text-v2:0": 1024,
+  "amazon.titan-embed-text-v1": 1536,
+  // Azure (same as OpenAI)
+  "azure-text-embedding-3-small": 1536,
+  "azure-text-embedding-3-large": 3072,
+}
 
 /**
  * Ordered list of embedding providers the RAG / Twin pipeline can select.

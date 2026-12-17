@@ -1,5 +1,5 @@
 /**
- * The generation seam of the pure packages (ADR-0188 D27).
+ * The generation seam of the pure packages (ADR-0188).
  *
  * A handful of package functions make one LLM generation of their own: semantic
  * chunking here, and query expansion, rerank, retrieval grading, answer
@@ -11,7 +11,7 @@
  *
  *  - Nothing injected: the function calls `generateText` on its model exactly
  *    as it always has — `send({})` is that very call, with no key added. This is
- *    every call while Router + Fusion is off (D37).
+ *    every call while Router + Fusion is off.
  *  - A seam injected: the function describes the call (`GenerationRequest`) and
  *    hands the seam `send`, its own `generateText` call with the transport
  *    overrides the seam asks for. The host's seam

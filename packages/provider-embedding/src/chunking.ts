@@ -34,7 +34,7 @@ export interface ChunkingOptions {
   maxChunkSize?: number
   model?: LanguageModel // For semantic chunking
   /**
-   * Generation seam for the semantic strategy's model call (ADR-0188 D27). The
+   * Generation seam for the semantic strategy's model call (ADR-0188). The
    * host passes the ledgered seam when its surface is on; absent, the model is
    * called directly, exactly as before. See `./generation-seam.ts`.
    */
@@ -631,7 +631,7 @@ export async function chunkDocumentSemantic(
   options: {
     targetChunkSize?: number
     documentId?: string
-    /** Generation seam (ADR-0188 D27); absent, the model is called directly. */
+    /** Generation seam (ADR-0188); absent, the model is called directly. */
     generate?: GenerationSeam
   } = {}
 ): Promise<ChunkingResult> {
