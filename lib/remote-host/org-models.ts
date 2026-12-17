@@ -137,7 +137,7 @@ export function setOrgAgentPolicy(
   )
 }
 
-/** One person's model spend for a month (P6b). `null` tokens mean no cap. */
+/** One person's model spend for a month. `null` tokens mean no cap. */
 export interface OrgMemberUsage {
   userId: string
   /**

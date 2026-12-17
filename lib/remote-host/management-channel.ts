@@ -1,5 +1,5 @@
 /**
- * The management channel to a remote host (ADR-0224 A4).
+ * The management channel to a remote host (ADR-0224).
  *
  * A desktop manages its always-on host without routing to it: status, owned
  * items, approvals, secrets and migration all talk to that one machine while

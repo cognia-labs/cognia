@@ -112,7 +112,7 @@ export interface RemoteHost {
     ingressPort: number
   }
   /**
-   * The last liveness probe through the management channel (ADR-0224 A4).
+   * The last liveness probe through the management channel (ADR-0224).
    *
    * A host this desktop is not routing to has no live connection to report on,
    * so without a probe its `lastConnectedAt` froze at the last activation and
@@ -122,7 +122,7 @@ export interface RemoteHost {
    */
   lastProbe?: RemoteHostProbe
   /**
-   * Which side to update, from the last handshake (ADR-0175, ADR-0224 A10).
+   * Which side to update, from the last handshake (ADR-0175, ADR-0224).
    * Persisted: the in-memory contract verdict starts `unknown` on every
    * launch, and the console should still say "update the host" before the
    * next handshake. See `lib/remote-host/host-version.ts`.
@@ -201,7 +201,7 @@ function isLoopbackBaseUrl(baseUrl: string): boolean {
 }
 
 /**
- * Identify whether an incoming pairing belongs to an existing host row (G9).
+ * Identify whether an incoming pairing belongs to an existing host row.
  *
  * Prefer stable Host identity (`targetId`) so DHCP IP changes update the same
  * record instead of duplicating it, and two distinct machines forwarded over
@@ -421,7 +421,7 @@ export async function refreshHostFeatureManifest(id: string): Promise<HostFeatur
     // A host that reports another build than the one it was paired at has
     // been updated. Versions are judged by the command contract (ADR-0175),
     // through the handshake verdict, not by the build: so the build it runs
-    // now is adopted rather than refused (ADR-0224 A10).
+    // now is adopted rather than refused (ADR-0224).
     if (manifest.hostBuildId !== host.config.serverVersion) adoptHostBuild(id, manifest.hostBuildId)
 
     useRemoteHostStore.setState((state) => ({
@@ -459,7 +459,7 @@ function isRevocation(message: string): boolean {
 }
 
 /**
- * Record a liveness probe of a host (ADR-0224 A4).
+ * Record a liveness probe of a host (ADR-0224).
  *
  * A usable answer is the same one activation accepts: a parseable feature
  * manifest from the build this pairing was made with. It refreshes the

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The mark of a placeholder (ADR-0224 A5): an item this device moved to a
+ * The mark of a placeholder (ADR-0224): an item this device moved to a
  * paired host. Its row here is kept, disabled, and never run; this says so
  * where the item is listed, and links to the host's device page, where it can
  * be taken back.

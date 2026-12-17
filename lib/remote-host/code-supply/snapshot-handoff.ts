@@ -1,5 +1,5 @@
 /**
- * Continue a conversation on the always-on host, with its code (ADR-0224 A11b).
+ * Continue a conversation on the always-on host, with its code (ADR-0224).
  *
  * The thread handoff (ADR-0103) already moves a conversation to another host
  * and leaves one writable copy. What it never moved was the working copy the

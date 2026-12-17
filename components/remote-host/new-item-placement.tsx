@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Where a new scheduled task, Bot or connection runs (ADR-0224 A5 step 7).
+ * Where a new scheduled task, Bot or connection runs (ADR-0224 step 7).
  *
  * `RunsOnField` is the choice a create form shows: the always-on host,
  * chosen by default, or this device. It renders nothing when no always-on

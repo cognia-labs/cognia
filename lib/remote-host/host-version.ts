@@ -1,5 +1,5 @@
 /**
- * What a paired Host's version means for this app (ADR-0175, ADR-0224 A10).
+ * What a paired Host's version means for this app (ADR-0175, ADR-0224).
  *
  * Versions stay exact: no ranges are negotiated. A Host and this app agree
  * when the Host serves exactly the command contract this app was built for.

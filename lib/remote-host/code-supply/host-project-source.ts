@@ -1,5 +1,5 @@
 /**
- * Where a workspace's work runs on an always-on host (ADR-0224 A11).
+ * Where a workspace's work runs on an always-on host (ADR-0224).
  *
  * A workspace names folders on the device that created it. When the host has
  * none of them, its work runs in a clone of the workspace's repository
@@ -31,9 +31,9 @@
  * worktrees acquired in it are provisioned from the repository declaration in
  * the clone. When that declaration (approved on this Host) names sparse paths,
  * the next supply asks the mirror for just that cone of the commit it serves
- * (ADR-0176 A2, D26), which is what those worktrees check out. That only saves
+ * (ADR-0176), which is what those worktrees check out. That only saves
  * a fetch: each worktree backfills its own base and cone before it is added
- * (D29). The first supply of a clone, before there is a declaration to read,
+ *. The first supply of a clone, before there is a declaration to read,
  * and a clone several workspaces share, backfill every file.
  */
 

@@ -1,5 +1,5 @@
 /**
- * Liveness of remote hosts this desktop is not routing to (ADR-0224 A4).
+ * Liveness of remote hosts this desktop is not routing to (ADR-0224).
  *
  * The routed host proves itself on its own connection. Every other paired host,
  * the always-on one above all, used to be judged by the timestamp of its last

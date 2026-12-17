@@ -1,5 +1,5 @@
 /**
- * "Secrets on this host" from the desktop that manages it (ADR-0224 A6).
+ * "Secrets on this host" from the desktop that manages it (ADR-0224).
  *
  * Every call goes over the host's management channel, never the desktop's
  * routing: the panel manages one host while the desktop keeps working on its
@@ -54,7 +54,7 @@ export function isManagedHere(kind: HostSecretKind): kind is "provider" | "git" 
 const HOST_SECRET_PAGE_SIZE = 1000
 
 /**
- * Every secret on the host. The list pages by token (ADR-0175 B3); the panel
+ * Every secret on the host. The list pages by token (ADR-0175); the panel
  * shows all of them, so the walk must finish: a list cut short would hide a
  * secret the person came here to remove.
  */

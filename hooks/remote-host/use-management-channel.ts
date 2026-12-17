@@ -20,7 +20,7 @@ export interface UseManagementChannelResult {
 }
 
 /**
- * The management channel to one remote host, for host panels (ADR-0224 A4).
+ * The management channel to one remote host, for host panels (ADR-0224).
  *
  * Every call takes a lease and gives it back, so a panel never holds a
  * connection open by being mounted; the channel itself stays warm for a while

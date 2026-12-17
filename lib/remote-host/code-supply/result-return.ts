@@ -1,7 +1,7 @@
 /**
- * Bring a conversation's work back from the always-on host (ADR-0224 A11c).
+ * Bring a conversation's work back from the always-on host (ADR-0224).
  *
- * A conversation continued on the host with its code (A11b) works in a
+ * A conversation continued on the host with its code works in a
  * checkout there. Its desktop copy is read-only from then on, and this is how
  * what the agent did gets back to the person, with one action:
  *
@@ -336,7 +336,7 @@ export interface ResultPullRequestDeps {
  * pushed first, with the user's own git credentials.
  *
  * The person asked for it, so it records a human receipt for the repository
- * before the first write (ADR-0239 phase 2); a repository that cannot be
+ * before the first write (ADR-0239); a repository that cannot be
  * named is recorded as an unknown GitHub repository.
  */
 export async function openResultPullRequest(

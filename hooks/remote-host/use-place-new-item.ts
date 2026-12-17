@@ -25,7 +25,7 @@ export interface PlaceNewItem {
 }
 
 /**
- * New always-on work defaults to the always-on host (ADR-0224 A5 step 7).
+ * New always-on work defaults to the always-on host (ADR-0224 step 7).
  *
  * A create form shows the choice and calls `place` once the item exists
  * here. The move is the same one the device page runs, so a machine-bound

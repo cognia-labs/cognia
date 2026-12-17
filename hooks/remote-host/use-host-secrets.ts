@@ -19,11 +19,11 @@ interface HostSecretsState {
 }
 
 /**
- * The secrets one host keeps, by name (ADR-0224 A6). Read on mount, on host
+ * The secrets one host keeps, by name (ADR-0224). Read on mount, on host
  * change and after the panel writes; never polled, because the list only
  * changes when someone acts. `enabled: false` (a host too old to answer)
  * reads nothing. State is bound to `hostId` so switching hosts never renders
- * the previous host's entries while the new host is still loading (F13).
+ * the previous host's entries while the new host is still loading.
  */
 export function useHostSecrets(
   hostId: string | null,

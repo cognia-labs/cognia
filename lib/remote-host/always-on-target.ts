@@ -1,5 +1,5 @@
 /**
- * Where new always-on work goes by default (ADR-0224 A5 step 7).
+ * Where new always-on work goes by default (ADR-0224 step 7).
  *
  * When the user has paired an always-on host and it answered its last
  * liveness check, a new scheduled task, Bot or connection is offered to it

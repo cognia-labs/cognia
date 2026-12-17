@@ -404,7 +404,7 @@ export async function openRemoteHostTarget(
   }
   // The relay route signs its room with a CryptoKey; the vault hands back the
   // JWK. Without the import an always-on host behind NAT, which only the relay
-  // reaches, could never be managed (ADR-0224 A4). A key that will not import
+  // reaches, could never be managed (ADR-0224). A key that will not import
   // still leaves the direct route.
   const config = await withSigningKey(paired).catch(() => paired)
   // Same construction the store activates a host through, so a transport seam

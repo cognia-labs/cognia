@@ -10,7 +10,7 @@ import {
 const NONE: ReadonlySet<string> = new Set()
 
 /**
- * The providers the driven `/pair` Host holds a sealed key for (ADR-0224 A6),
+ * The providers the driven `/pair` Host holds a sealed key for (ADR-0224),
  * re-read whenever that list changes. Empty while no such Host is driven.
  */
 export function useRemoteHostKeyedProviders(): ReadonlySet<string> {
