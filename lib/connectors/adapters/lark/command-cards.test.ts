@@ -133,6 +133,33 @@ describe("buildLarkCommandReply", () => {
     expect(card.header).toMatchObject({ title: { content: "新会话" }, template: "green" })
     expect(JSON.stringify(card.body)).toContain("已新建会话")
   })
+
+  it("strips bilingual English fragments from /status summary and enabledRules", () => {
+    const card = payload(
+      buildLarkStatusCard({
+        sessionTitle: "研发群",
+        sessionIdPrefix: "abc123",
+        behaviour: "自动回复 / auto",
+        model: "claude-sonnet-4-6（会话覆盖 / conversation override）",
+        reasoning: "中 / medium",
+        approvalMode: "需审批 / prompt",
+        character: "架构师",
+        team: "—",
+        provider: "Anthropic",
+        characterTeam: "—",
+        workflow: "—",
+        routeSource: "会话覆盖 / conversation override",
+        matchedRule: "默认",
+        responseAdapter: "lark-main",
+        mode: "auto",
+        enabledRules: ["1. 角色 / character: 架构师（会话覆盖 / conversation override）"],
+      })
+    )
+    const json = JSON.stringify(card)
+    expect(json).not.toContain("conversation override")
+    expect(json).not.toContain("角色 / character")
+    expect(json).toContain("角色: 架构师")
+  })
 })
 
 describe("buildLarkCommandFrame", () => {

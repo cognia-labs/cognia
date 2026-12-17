@@ -293,7 +293,16 @@ export function buildHelpSurface(input: BuildHelpSurfaceInput): A2UISegmentConte
 
   return {
     components,
-    dataModel: {},
+    dataModel: {
+      kind: "help_surface",
+      mode: input.mode,
+      displayName: name,
+      intro,
+      quickCommandCount: input.quickCommands.length,
+      ...(families.length > 0 && input.mode !== "welcome" ? { skillFamilies: families } : {}),
+      ...(input.atStrategy ? { atStrategy: input.atStrategy } : {}),
+      ...(input.behaviour ? { behaviour: input.behaviour } : {}),
+    },
     rootId: "root",
     surfaceType: "inline",
     title,

@@ -651,4 +651,28 @@ describe("approveAndMergeGithubStack records the person's merge (ADR-0239 phase 
     ).rejects.toThrow("has no GitHub remote")
     expect(recordWrite).not.toHaveBeenCalled()
   })
+
+  it("registers stack.delivery.respond notification command and refuses stale or malformed clicks", async () => {
+    const { installStackDeliveryNotificationActions, STACK_DELIVERY_RESPOND_COMMAND } =
+      await import("./github-delivery-adapter")
+    const { dispatchNotificationCommand } = await import("@/lib/notifications/action-registry")
+    const dispose = installStackDeliveryNotificationActions()
+    try {
+      const badArgs = await dispatchNotificationCommand({
+        notificationId: "ntf_1",
+        command: STACK_DELIVERY_RESPOND_COMMAND,
+        args: { teamId: "t1", runId: 123, decision: "approve" },
+      })
+      expect(badArgs.ok).toBe(false)
+
+      const stale = await dispatchNotificationCommand({
+        notificationId: "ntf_2",
+        command: STACK_DELIVERY_RESPOND_COMMAND,
+        args: { teamId: "t1", runId: "run_already_settled", decision: "approve" },
+      })
+      expect(stale).toMatchObject({ ok: false, reason: "already-handled" })
+    } finally {
+      dispose()
+    }
+  })
 })

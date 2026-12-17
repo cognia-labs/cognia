@@ -5064,6 +5064,9 @@ export class ConnectorBus {
           adapterId: event.adapterId,
           conversationKey: resolvedConversationKey ?? undefined,
           user: event.user,
+          ...(event.originatingMessageId
+            ? { originatingMessageId: event.originatingMessageId }
+            : {}),
         })
         if (event.originatingMessageId && outcome) {
           if (outcome.kind === "created") {
@@ -5142,7 +5145,8 @@ export class ConnectorBus {
             : {}),
           onSettled: async (outcome) => {
             if (
-              outcome.cardKind === "agent_plan_approval" &&
+              (outcome.cardKind === "agent_plan_approval" ||
+                outcome.cardKind === "stack_delivery_approval") &&
               (outcome.actionId === "approve" || outcome.actionId === "reject")
             ) {
               // Consume sibling approval buttons unconditionally (even when originatingMessageId

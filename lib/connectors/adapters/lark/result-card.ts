@@ -44,8 +44,9 @@ import {
 import {
   LARK_ICON,
   escapeLarkCardText,
-  larkCardHeader,
   larkButton,
+  larkCallout,
+  larkCardHeader,
   larkCollapsiblePanel,
   larkNote,
   larkSidebarUrl,
@@ -621,6 +622,9 @@ export function buildLarkRetriedResultSegment(locale?: string): MessageSegment {
   }
 }
 
+const LATE_DELIVERY_PREFIX_RE =
+  /^(?:_延迟送达\s*——\s*原定\s*([^_\n]+?)。_|_Delayed\s*—\s*scheduled for\s*([^_\n]+?)\._)\s*\n+/
+
 export function buildLarkResultCard(input: LarkResultCardInput): Record<string, unknown> {
   const presentation = normalizeLarkCardPresentation(input.presentation)
   const text = resultText(input.locale)
@@ -634,10 +638,29 @@ export function buildLarkResultCard(input: LarkResultCardInput): Record<string, 
     })
   }
 
+  let rawAnswer = input.answer
+  const lateMatch = LATE_DELIVERY_PREFIX_RE.exec(rawAnswer)
+  if (lateMatch) {
+    const isZhPrefix = Boolean(lateMatch[1])
+    const slot = (lateMatch[1] ?? lateMatch[2] ?? "").trim()
+    if (slot) {
+      elements.push(
+        larkCallout(
+          isZhPrefix
+            ? `**延迟补发（Catch-up）** · 原定执行窗口 ${escapeLarkCardText(slot)}`
+            : `**Delayed delivery** · Originally scheduled for ${escapeLarkCardText(slot)}`,
+          "warning",
+          LARK_ICON.waiting
+        )
+      )
+    }
+    rawAnswer = rawAnswer.slice(lateMatch[0].length)
+  }
+
   let mdCount = 0
   let imgCount = 0
   const answer = guardMarkdownTableLimit(
-    replaceMermaidWithImages(neutralizeMentions(input.answer), input.mermaidImages)
+    replaceMermaidWithImages(neutralizeMentions(rawAnswer), input.mermaidImages)
   )
   for (const part of tokenizeAnswer(answer)) {
     if (part.kind === "img") {

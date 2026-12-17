@@ -48,6 +48,8 @@ export interface HandleIssueActionInput {
   conversationKey?: string
   /** Who clicked; becomes the `by` actor on the trail. */
   user?: Pick<PlatformIdentity, "displayName" | "remoteUserId">
+  /** Platform message id of the clicked card so live Issue cards update in-place. */
+  originatingMessageId?: string
 }
 
 export interface IssueActionHandlerDeps {
@@ -265,6 +267,9 @@ export async function handleIssueActionCallback(
           adapterId: input.adapterId,
           conversationKey,
           issue,
+          ...(input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
+            ? { editTargetMessageId: input.originatingMessageId }
+            : {}),
         },
         deps.push
       )
@@ -349,6 +354,9 @@ export async function handleIssueActionCallback(
           adapterId: input.adapterId,
           conversationKey,
           issue,
+          ...(input.originatingMessageId && input.binding.surfaceId.startsWith("issue:")
+            ? { editTargetMessageId: input.originatingMessageId }
+            : {}),
         },
         deps.push
       )

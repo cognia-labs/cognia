@@ -73,6 +73,13 @@ export function buildConfirmSurface(input: {
         },
       },
     },
-    dataModel: {},
+    dataModel: {
+      kind: "skill_confirm",
+      title: input.title,
+      summary: input.summary,
+      details: (input.details ?? []).map((d) => ({ label: d.label, value: d.value })),
+      ...(input.confirmLabel ? { confirmLabel: input.confirmLabel } : {}),
+      ...(input.cancelLabel ? { cancelLabel: input.cancelLabel } : {}),
+    },
   }
 }

@@ -25,12 +25,21 @@
 import { WF_APPROVE_PREFIX, WF_CANCEL_PREFIX } from "./callback-prefixes"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 
+export interface ApprovalSurfaceMeta {
+  suggestMode?: boolean
+  operatorOnly?: boolean
+  workflowDescription?: string
+  requestText?: string
+}
+
 export interface ApprovalSurfaceInput {
   /** Stable id for the binding pair — used in both Approve + Cancel action ids. */
   bindingId: string
   workflowName: string
   /** One-line description shown beneath the title. */
   summary?: string
+  /** Optional structured context for rich card renderers. */
+  meta?: ApprovalSurfaceMeta
 }
 
 /**
@@ -83,7 +92,12 @@ export function buildApprovalSurface(input: ApprovalSurfaceInput): A2UISegmentCo
   ]
   return {
     components,
-    dataModel: {},
+    dataModel: {
+      kind: "workflow_approval",
+      workflowName: input.workflowName,
+      ...(safeSummary ? { summary: safeSummary } : {}),
+      ...(input.meta ? { ...input.meta } : {}),
+    },
     rootId: "root",
     surfaceType: "inline",
     title: input.workflowName,

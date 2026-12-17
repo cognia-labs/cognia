@@ -1,4 +1,3 @@
-import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 /**
  * Outbound helpers for the issue tracker's IM side (ADR-0132 slice ③).
  *
@@ -18,6 +17,7 @@ import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
  * system notice there (ADR-0239).
  */
 
+import type { PersonalSinkContext } from "@/lib/execution/personal-sink"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { A2UISegmentContent } from "@/types/connectors/segment"
 import { parseConversationKey } from "@/types/connectors/event"
@@ -52,6 +52,7 @@ export interface IssueImPushDeps {
     conversationKey: string
     request: {
       conversationRef: { platform: string; adapterId: string }
+      editTargetMessageId?: string
       segments: Array<Record<string, unknown>>
       metadata: { idempotencyKey: string }
     }
@@ -144,6 +145,8 @@ export interface PushIssueCardInput {
   /** Test injection — otherwise derived from state machine + run registry. */
   runActive?: boolean
   canRun?: boolean
+  /** When set, update the originating IM card in-place instead of posting a duplicate card. */
+  editTargetMessageId?: string
 }
 
 /**
@@ -197,6 +200,7 @@ export async function pushIssueCard(
     conversationKey: input.conversationKey,
     request: {
       conversationRef: { platform, adapterId: input.adapterId },
+      ...(input.editTargetMessageId ? { editTargetMessageId: input.editTargetMessageId } : {}),
       segments: [deps.buildSegment(surfaceId, surface)],
       metadata: { idempotencyKey: input.idempotencyKey ?? newIdempotencyKey() },
     },

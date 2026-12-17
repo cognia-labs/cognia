@@ -2,7 +2,11 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { fetchPrObservation } from "@/lib/github/pr-observe/fetch"
 import { parseRepoFullName, type OctokitLike } from "@/lib/github/pr-observe/types"
 import { octokitPullRequestTransport, openPullRequestOnce } from "@/lib/github/pull-request-create"
-import { mergePullRequestAtHead } from "@/lib/github/pull-request-merge"
+import {
+  mergePullRequestAtHead,
+  PullRequestMergeRefusedError,
+} from "@/lib/github/pull-request-merge"
+import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
 import type { AgentTeamDeliveryNode } from "@/types/agent/agent-team-runtime"
 import type { AgentTeam } from "@/types/agent/agent-team"
 import type { ScmDeliveryAdapter, ScmDeliveryObservation } from "./delivery-graph"
@@ -14,6 +18,224 @@ import { validateStack } from "@/lib/stack/validate"
 import type { GitStackLayerState } from "@/types/git"
 import type { HumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import type { OutboundTarget } from "@/lib/policy/action-review/outbound-targets"
+import {
+  buildStackDeliveryCardMeta,
+  type StackDeliveryCardState,
+  type StackDeliveryLayerItem,
+} from "@/lib/notifications/forge-card-meta"
+import { registerNotificationCommand } from "@/lib/notifications/action-registry"
+
+/** Notification Center action command key for held Stacked PR delivery cards. */
+export const STACK_DELIVERY_RESPOND_COMMAND = "stack.delivery.respond"
+
+interface PendingStackNotificationHold {
+  team: AgentTeam
+  targets: readonly OutboundTarget[]
+}
+
+const pendingStackNotificationHolds = new Map<string, PendingStackNotificationHold>()
+let stackNotificationCommandInstalled = false
+
+function sanitizeStackError(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const flat = raw.replace(/\s+/g, " ").trim().slice(0, 240)
+  if (!flat) return undefined
+  const redacted = redactText(normalizeForRedaction(flat)).redacted
+  return hasNoLeakingPii(redacted) ? redacted : "Delivery step failed (details redacted)"
+}
+
+/**
+ * Register the Notification Center command (`stack.delivery.respond`) so
+ * clicking Approve / Refuse on a Feishu Stacked PR delivery card directly
+ * invokes `approveAndPublishGithubStack` or `declineGithubStackPublish`.
+ *
+ * Validates live Dexie run state (`status === "needs_input"` and
+ * `recoveryReason === STACK_PUBLISH_HELD_REASON`) and reconstructs `team` /
+ * `targets` from Dexie if the process restarted while the card awaited approval.
+ */
+export function installStackDeliveryNotificationActions(): () => void {
+  stackNotificationCommandInstalled = true
+  const dispose = registerNotificationCommand(STACK_DELIVERY_RESPOND_COMMAND, async (ctx) => {
+    const runId = ctx.args?.runId
+    const teamId = ctx.args?.teamId
+    const decision = ctx.args?.decision
+    if (
+      typeof runId !== "string" ||
+      typeof teamId !== "string" ||
+      (decision !== "approve" && decision !== "reject")
+    ) {
+      return false
+    }
+    const db = getDb()
+    const run = await db.agentTeamRuns.get(runId).catch(() => undefined)
+    if (
+      !run ||
+      run.teamId !== teamId ||
+      run.status !== "needs_input" ||
+      run.recoveryReason !== STACK_PUBLISH_HELD_REASON
+    ) {
+      pendingStackNotificationHolds.delete(runId)
+      return { ok: false, reason: "already-handled" }
+    }
+    const held = pendingStackNotificationHolds.get(runId)
+    pendingStackNotificationHolds.delete(runId)
+    const team = held?.team
+      ? await currentTeam(held.team)
+      : ((await db.agentTeams.get(teamId).catch(() => undefined)) as AgentTeam | undefined)
+    if (!team) {
+      return { ok: false, reason: "gone" }
+    }
+    if (decision === "approve") {
+      await approveAndPublishGithubStack(team, runId)
+      return true
+    }
+    let targets = held?.targets
+    if (!targets) {
+      const { unknownGithubTarget } = await import("@/lib/policy/action-review/outbound-targets")
+      targets = [unknownGithubTarget()]
+    }
+    await declineGithubStackPublish(team, runId, targets, {}, { skipNotification: true })
+    return true
+  })
+  return () => {
+    stackNotificationCommandInstalled = false
+    dispose()
+  }
+}
+
+function ensureStackDeliveryNotificationCommand(): void {
+  if (!stackNotificationCommandInstalled) {
+    installStackDeliveryNotificationActions()
+  }
+}
+
+async function readStackLayers(
+  graphId: string,
+  repositories: Readonly<Record<string, string>>
+): Promise<StackDeliveryLayerItem[]> {
+  try {
+    const nodes = await getDb()
+      .agentTeamDeliveryNodes.where("graphId")
+      .equals(graphId)
+      .sortBy("order")
+    if (nodes.length === 0) return []
+    return nodes.map((node, idx) => ({
+      index: idx + 1,
+      repo: repositories[node.repositoryId] ?? node.repositoryId,
+      sourceBranch: node.branch,
+      targetBranch: node.baseBranch,
+      status:
+        node.status === "merged" ||
+        node.status === "ci_pending" ||
+        node.status === "awaiting_approval" ||
+        node.status === "merging" ||
+        typeof node.pullRequestNumber === "number"
+          ? "published"
+          : node.status === "failed" || node.status === "needs_remediation"
+            ? "failed"
+            : node.status === "publishing"
+              ? "publishing"
+              : node.status === "cancelled"
+                ? "paused"
+                : "pending",
+      ...(typeof node.pullRequestNumber === "number"
+        ? { pullRequestNumber: node.pullRequestNumber }
+        : {}),
+      ...(node.error ? { error: sanitizeStackError(node.error) } : {}),
+    }))
+  } catch {
+    return []
+  }
+}
+
+async function notifyStackDeliveryState(args: {
+  team: AgentTeam
+  runId: string
+  state: StackDeliveryCardState
+  layers: StackDeliveryLayerItem[]
+  failureDetail?: string
+  approvedSha?: string
+  currentSha?: string
+}): Promise<void> {
+  if (!getDb().isOpen()) return
+  try {
+    const [{ notify }, { agentTeamExecutionRunId }] = await Promise.all([
+      import("@/lib/notifications/runtime"),
+      import("@/lib/execution/agent-team-bridge"),
+    ])
+    const execRunId = agentTeamExecutionRunId(args.runId)
+    const href = `/agent-runs?run=${encodeURIComponent(execRunId)}`
+    const safeFailure = sanitizeStackError(args.failureDetail)
+    const meta = buildStackDeliveryCardMeta({
+      forge: "github",
+      state: args.state,
+      teamName: args.team.name,
+      runId: args.runId,
+      layers: args.layers,
+      ...(safeFailure ? { failureDetail: safeFailure } : {}),
+      ...(args.approvedSha ? { approvedSha: args.approvedSha } : {}),
+      ...(args.currentSha ? { currentSha: args.currentSha } : {}),
+      workbenchHref: href,
+    })
+    const titleByState: Record<StackDeliveryCardState, string> = {
+      awaiting_approval: `${args.team.name}: ${args.layers.length} stacked PR(s) awaiting publish approval`,
+      publishing: `${args.team.name}: publishing stacked PRs`,
+      completed: `${args.team.name}: ${args.layers.length} stacked PR(s) published`,
+      partial_failed: `${args.team.name}: stacked PR publish partially failed`,
+      revision_changed: `${args.team.name}: stack revision changed — renewed approval required`,
+      refused: `${args.team.name}: stacked PR publish refused`,
+    }
+    const level =
+      args.state === "partial_failed"
+        ? "error"
+        : args.state === "awaiting_approval" || args.state === "revision_changed"
+          ? "warning"
+          : args.state === "completed"
+            ? "success"
+            : "info"
+    const actions =
+      args.state === "awaiting_approval"
+        ? [
+            {
+              id: "approve",
+              label: "Approve & publish",
+              command: STACK_DELIVERY_RESPOND_COMMAND,
+              args: { teamId: args.team.id, runId: args.runId, decision: "approve" },
+              variant: "primary" as const,
+            },
+            {
+              id: "reject",
+              label: "Refuse",
+              command: STACK_DELIVERY_RESPOND_COMMAND,
+              args: { teamId: args.team.id, runId: args.runId, decision: "reject" },
+              variant: "secondary" as const,
+            },
+          ]
+        : undefined
+    await notify(
+      {
+        source: "agent-team",
+        level,
+        title: titleByState[args.state],
+        body:
+          safeFailure ?? `${args.layers.length} layer(s) in delivery stack for ${args.team.name}.`,
+        href,
+        dedupeKey: `stack-delivery:${args.runId}:${args.state}`,
+        groupKey: args.team.sessionId ?? args.runId,
+        directed:
+          args.state === "awaiting_approval" ||
+          args.state === "revision_changed" ||
+          args.state === "partial_failed",
+        sourceRef: { kind: "team-run", id: args.runId },
+        ...(actions ? { actions } : {}),
+        meta: meta as unknown as Record<string, unknown>,
+      },
+      { personalContext: { executionRunId: execRunId } }
+    )
+  } catch {
+    // Notification delivery is best-effort and must never fail delivery execution.
+  }
+}
 
 export interface GithubDeliveryAdapterOptions {
   octokit: OctokitLike
@@ -136,7 +358,7 @@ export interface ApproveAndMergeGithubStackOptions {
   recordParent?: (repositoryRoot: string, branch: string, parent: string) => Promise<void>
   /** Ask git what is actually true about a chain of branches. */
   validateLayers?: (repositoryRoot: string, branches: string[]) => Promise<GitStackLayerState[]>
-  /** Record the person's merge as a human receipt (ADR-0239 phase 2). */
+  /** Record the person's merge as a human receipt (ADR-0239). */
   recordWrite?: (write: HumanGithubWrite) => Promise<void>
 }
 
@@ -254,7 +476,57 @@ export async function approveAndMergeGithubStack(
     adapter: createGithubDeliveryAdapter({ octokit, repositories }),
   })
   await service.approve(graphId)
-  await service.merge(graphId)
+  // Snapshot approved Head SHAs before merge because `delivery-graph.ts` wipes
+  // `approvedHeadSha` on drift before throwing.
+  const preMergeNodes = await getDb()
+    .agentTeamDeliveryNodes.where("graphId")
+    .equals(graphId)
+    .sortBy("order")
+    .catch(() => [])
+  const approvedShaByNode = new Map(
+    preMergeNodes.map((node) => [node.id, node.approvedHeadSha ?? node.headSha])
+  )
+  try {
+    await service.merge(graphId)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const isDrift =
+      (error instanceof PullRequestMergeRefusedError &&
+        (error.reason === "head_moved" || error.reason === "base_moved")) ||
+      /revision changed|target or revision changed|changed;\s*renewed approval required/i.test(
+        message
+      )
+    if (isDrift) {
+      const [graph, postNodes] = await Promise.all([
+        getDb()
+          .agentTeamDeliveryGraphs.get(graphId)
+          .catch(() => undefined),
+        getDb()
+          .agentTeamDeliveryNodes.where("graphId")
+          .equals(graphId)
+          .sortBy("order")
+          .catch(() => []),
+      ])
+      const layers = await readStackLayers(graphId, repositories)
+      const drifted = postNodes.find(
+        (node) =>
+          node.status === "needs_remediation" ||
+          node.status === "awaiting_approval" ||
+          Boolean(node.error)
+      )
+      const approvedSha = drifted ? approvedShaByNode.get(drifted.id) : undefined
+      void notifyStackDeliveryState({
+        team,
+        runId: graph?.runId ?? graphId.replace(/^delivery:/, ""),
+        state: "revision_changed",
+        layers,
+        failureDetail: message,
+        ...(approvedSha ? { approvedSha } : {}),
+        ...(drifted?.headSha ? { currentSha: drifted.headSha } : {}),
+      })
+    }
+    throw error
+  }
 }
 
 /**
@@ -294,7 +566,7 @@ export const STACK_PUBLISH_HELD_REASON = "delivery_awaiting_approval"
 export const STACK_PUBLISH_REFUSED_REASON = "delivery_refused"
 
 /**
- * The outbound policy stopped a stack publish (ADR-0239 phase 2): nothing
+ * The outbound policy stopped a stack publish (ADR-0239): nothing
  * authorized a repository (`held`, waiting for a person to approve the
  * publish), or a person refused one for the current request (`refused`). The
  * draft graph stays, so approving publishes it as it was checked.
@@ -341,7 +613,7 @@ async function recordStackReceipt(
 }
 
 /**
- * Plan a stack publish (ADR-0239 phase 2): every repository the stack opens
+ * Plan a stack publish (ADR-0239): every repository the stack opens
  * pull requests on, as the team's, in the request of the session that created
  * the team. The team's consented repositories (`teamDeliveryGrants`) and the
  * GitHub accounts' lists grant them; a person's approval is recorded as
@@ -352,10 +624,11 @@ async function recordStackReceipt(
 async function planStackPublish(args: {
   team: AgentTeam
   runId: string
-  bindings: ReadonlyArray<{ path: string; fullName: string; host?: string }>
+  graphId: string
+  bindings: ReadonlyArray<{ id?: string; path: string; fullName: string; host?: string }>
   options: PrepareAndPublishGithubStackOptions
 }): Promise<void> {
-  const { team, runId, bindings, options } = args
+  const { team, runId, graphId, bindings, options } = args
   const [
     { planIntegrationWrite },
     { teamDeliveryGrants },
@@ -398,6 +671,26 @@ async function planStackPublish(args: {
       const { pushHeldIntegrationJob } = await import("@/lib/integrations/outbound-hold")
       await pushHeldIntegrationJob(hold)
     })
+  ensureStackDeliveryNotificationCommand()
+  pendingStackNotificationHolds.set(runId, { team, targets })
+  const repoById = Object.fromEntries(bindings.map((b, i) => [b.id ?? `repo_${i}`, b.fullName]))
+  const persistedLayers = await readStackLayers(graphId, repoById)
+  const layersForCard: StackDeliveryLayerItem[] =
+    persistedLayers.length > 0
+      ? persistedLayers
+      : bindings.map((b, i) => ({
+          index: i + 1,
+          repo: b.fullName,
+          sourceBranch: "stack",
+          targetBranch: "main",
+          status: "pending",
+        }))
+  await notifyStackDeliveryState({
+    team,
+    runId,
+    state: "awaiting_approval",
+    layers: layersForCard,
+  })
   void push({
     jobId: stackHoldId(runId),
     sessionId: `agent-team-run:${runId}`,
@@ -406,6 +699,7 @@ async function planStackPublish(args: {
     origin: "agent-team",
     review: decision.review,
     onAnswer: async (answer) => {
+      pendingStackNotificationHolds.delete(runId)
       const current = await currentTeam(team)
       if (answer.kind === "approved") {
         await approveAndPublishGithubStack(current, runId, {
@@ -442,6 +736,7 @@ export async function approveAndPublishGithubStack(
   const { forRequest, ...rest } = options
   const { withdrawHeldIntegrationJob } = await import("@/lib/integrations/outbound-hold")
   withdrawHeldIntegrationJob(stackHoldId(runId))
+  pendingStackNotificationHolds.delete(runId)
   let graphId: string | undefined
   try {
     graphId = await prepareAndPublishGithubStack(team, runId, {
@@ -470,7 +765,8 @@ export async function declineGithubStackPublish(
   deps: Pick<
     import("@/lib/policy/action-review/plan-integration").PlanIntegrationDeps,
     "resolveSessionOrigin"
-  > = {}
+  > = {},
+  options: { skipNotification?: boolean } = {}
 ): Promise<void> {
   const { heldJobAnswerReceipt, teamDeliveryOutbound } =
     await import("@/lib/policy/action-review/plan-integration")
@@ -478,10 +774,20 @@ export async function declineGithubStackPublish(
     { teamId: team.id, runId, ...(team.sessionId ? { sessionId: team.sessionId } : {}) },
     deps
   )
+  pendingStackNotificationHolds.delete(runId)
   await recordStackReceipt(
     heldJobAnswerReceipt({ outbound, targets, operation: "github.publishStack", answer: "denied" })
   )
   await settleHeldRun(team.id, runId, "refused")
+  if (!options.skipNotification) {
+    const graph = await getDb()
+      .agentTeamDeliveryGraphs.where("runId")
+      .equals(runId)
+      .first()
+      .catch(() => undefined)
+    const layers = await readStackLayers(graph?.id ?? `delivery:${runId}`, {})
+    void notifyStackDeliveryState({ team, runId, state: "refused", layers })
+  }
 }
 
 /** Move a run a held publish parked: finished, or refused by a person. */
@@ -702,7 +1008,9 @@ export async function prepareAndPublishGithubStack(
   await planStackPublish({
     team,
     runId,
+    graphId,
     bindings: stackBindings.map((binding) => ({
+      id: binding.id,
       path: binding.path,
       fullName: repositories[binding.id]!,
       ...(hosts[binding.id] ? { host: hosts[binding.id] } : {}),
@@ -717,6 +1025,25 @@ export async function prepareAndPublishGithubStack(
   const service = createDeliveryGraphService({
     adapter: createGithubDeliveryAdapter({ octokit, repositories }),
   })
-  await service.publish(graphId)
+  try {
+    await service.publish(graphId)
+  } catch (error) {
+    const layers = await readStackLayers(graphId, repositories)
+    void notifyStackDeliveryState({
+      team,
+      runId,
+      state: "partial_failed",
+      layers,
+      failureDetail: error instanceof Error ? error.message : String(error),
+    })
+    throw error
+  }
+  const publishedLayers = await readStackLayers(graphId, repositories)
+  void notifyStackDeliveryState({
+    team,
+    runId,
+    state: "completed",
+    layers: publishedLayers,
+  })
   return graphId
 }

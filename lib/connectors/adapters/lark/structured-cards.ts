@@ -38,6 +38,13 @@ import {
   renderSchedulerEventCard,
   renderStackDeliveryCard,
 } from "./forge-cards"
+import {
+  renderHelpOnboardingCard,
+  renderMediaGrantCard,
+  renderRoomHandoffCard,
+  renderSkillConfirmCard,
+  renderWorkflowApprovalCard,
+} from "./hitl-cards"
 
 export interface StructuredLarkCardContext {
   surfaceId: string
@@ -1183,6 +1190,25 @@ export async function renderStructuredLarkA2UICard(
   }
   if (kind === "scheduler_event") {
     return renderSchedulerEventCard(ctx)
+  }
+  if (kind === "skill_confirm") {
+    return renderSkillConfirmCard(ctx)
+  }
+  if (kind === "room_handoff") {
+    return renderRoomHandoffCard(ctx)
+  }
+  if (
+    kind === "workflow_approval" ||
+    ctx.surfaceId.startsWith("wfsurf:") ||
+    ctx.surfaceId.startsWith("wffanout:")
+  ) {
+    return renderWorkflowApprovalCard(ctx)
+  }
+  if (kind === "media_grant" || ctx.surfaceId.startsWith("media_grant:")) {
+    return renderMediaGrantCard(ctx)
+  }
+  if (kind === "help_surface") {
+    return renderHelpOnboardingCard(ctx)
   }
   if (ctx.surfaceId.startsWith("notification:")) {
     return renderGenericNotificationCard(ctx)

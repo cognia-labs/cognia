@@ -169,11 +169,17 @@ async function defaultResolveCandidates(
 }
 
 async function defaultInstallAdapters(): Promise<void> {
-  const [{ configureAgentTeamRuntime }, { buildAgentTeamRuntimeDeps }] = await Promise.all([
+  const [
+    { configureAgentTeamRuntime },
+    { buildAgentTeamRuntimeDeps },
+    { installStackDeliveryNotificationActions },
+  ] = await Promise.all([
     import("@/lib/squads/squad/squad-lifecycle-runner"),
     import("@/lib/squads/agent-team-runtime-deps"),
+    import("@/lib/squads/delivery/github-delivery-adapter"),
   ])
   configureAgentTeamRuntime(buildAgentTeamRuntimeDeps())
+  installStackDeliveryNotificationActions()
 }
 
 async function defaultRecoverInterrupts(now: number): Promise<void> {

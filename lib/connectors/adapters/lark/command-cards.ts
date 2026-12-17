@@ -397,7 +397,11 @@ export function buildLarkCommandReply(
  * tiles, the routing that decided it folded away below.
  */
 export function buildLarkStatusCard(view: StatusView): MessageSegment {
-  const value = (text: string) => escapeLarkCardText(chineseHalf(text || "—"))
+  const cleanRule = (rule: string) =>
+    chineseHalf(
+      rule.replace(/([㐀-鿿][^/:：\n]{0,20}) \/ [A-Za-z][A-Za-z0-9 _-]{0,30}([:：])/g, "$1$2")
+    )
+  const value = (text: string) => escapeLarkCardText(cleanRule(text || "—"))
   const modelTag = chineseHalf(view.model || "—")
     .split("（")[0]!
     .trim()
@@ -422,7 +426,7 @@ export function buildLarkStatusCard(view: StatusView): MessageSegment {
     { label: "兼容模式", value: value(view.mode) },
   ]
   const rules = view.enabledRules.length
-    ? view.enabledRules.map((rule) => escapeLarkCardText(rule)).join("\n")
+    ? view.enabledRules.map((rule) => escapeLarkCardText(cleanRule(rule))).join("\n")
     : "无"
   return {
     type: "card",
@@ -439,7 +443,7 @@ export function buildLarkStatusCard(view: StatusView): MessageSegment {
             ...(approvalTag ? [{ text: approvalTag, tone: "neutral" as const }] : []),
           ],
         },
-        summary: `会话状态 · ${view.model}`,
+        summary: `会话状态 · ${chineseHalf(view.model || "—")}`,
         elements: [
           ...larkFieldGrid(primary),
           {

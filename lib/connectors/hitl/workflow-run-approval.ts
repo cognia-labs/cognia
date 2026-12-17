@@ -199,6 +199,12 @@ export async function holdWorkflowDispatchForApproval(
       ...(input.requestText ? { requestText: input.requestText } : {}),
       ...(input.operatorOnly ? { operatorOnly: true } : {}),
     }),
+    meta: {
+      suggestMode: true,
+      ...(input.operatorOnly ? { operatorOnly: true } : {}),
+      ...(row?.description ? { workflowDescription: row.description.trim() } : {}),
+      ...(input.requestText ? { requestText: excerpt(input.requestText) } : {}),
+    },
   })
 
   // Draft/suggest mode (`operatorOnly`) restricts workflow launch approval to

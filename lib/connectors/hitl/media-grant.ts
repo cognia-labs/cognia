@@ -98,7 +98,10 @@ export function buildMediaGrantSurface(input: MediaGrantSurfaceInput): A2UISegme
       },
       deny: { component: "Button", text: "不允许 / Not now", action: "cancel", value: deny },
     },
-    dataModel: {},
+    dataModel: {
+      kind: "media_grant",
+      provider: input.provider,
+    },
     rootId: "root",
     surfaceType: "inline",
     title,

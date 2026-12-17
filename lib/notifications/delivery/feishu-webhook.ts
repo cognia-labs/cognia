@@ -160,7 +160,9 @@ export function buildFeishuWebhookBody(input: {
 
   // Detect structured `Key: Value` / `键：值` fact lines (when >=2 exist) and
   // render them as a crisp 2-column grey-50 tile grid instead of a flat text wall.
-  const FACT_LINE_RE = /^([^:\uFF1A\n]{1,24})[:\uFF1A]\s+(.+)$/
+  // Require whitespace after ASCII `:` (avoids matching `14:00` or `https://`),
+  // while allowing optional whitespace after Chinese fullwidth `：`.
+  const FACT_LINE_RE = /^([^:\uFF1A\n]{1,24})(?::\s+|\uFF1A\s*)(.+)$/
   const proseLines: string[] = []
   const factPairs: Array<{ label: string; value: string }> = []
   for (const line of bodyLines) {
@@ -183,6 +185,11 @@ export function buildFeishuWebhookBody(input: {
   }
   if (useFactGrid) {
     const visibleFacts = factPairs.slice(0, 8)
+    const droppedFacts = factPairs.length - visibleFacts.length
+    if (droppedFacts > 0) {
+      const existingCount = clippedNote ? Number.parseInt(clippedNote.slice(1), 10) || 0 : 0
+      clippedNote = `+${existingCount + droppedFacts} more`
+    }
     for (let i = 0; i < visibleFacts.length; i += 2) {
       const pair = visibleFacts.slice(i, i + 2)
       elements.push({

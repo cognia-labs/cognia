@@ -727,7 +727,16 @@ export const larkContribution: ConnectorVendorContribution = {
                 kind: "lark",
                 payload: {
                   schema: "2.0",
-                  body: { elements: [{ tag: "markdown", content: text.join("\n\n") }] },
+                  config: {
+                    update_multi: true,
+                    width_mode: "fill",
+                    summary: { content: "仅你可见 · 私密摘要" },
+                  },
+                  body: {
+                    padding: "12px 16px 14px 16px",
+                    vertical_spacing: "8px",
+                    elements: [{ tag: "markdown", content: text.join("\n\n") }],
+                  },
                 },
               },
             },

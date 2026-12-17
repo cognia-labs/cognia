@@ -172,6 +172,24 @@ describe("pushIssueCard", () => {
     expect(segment.content.components.runtimeOwned).toBeDefined()
   })
 
+  it("forwards editTargetMessageId so clicked Issue cards update in-place", async () => {
+    const issue = await seedIssue("done")
+    const { deps, sent } = makeDeps()
+    await pushIssueCard(
+      {
+        personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+        adapterId: "lark-1",
+        conversationKey: "lark:lark-1:oc_1",
+        issue,
+        editTargetMessageId: "om_issue_card_1",
+      },
+      deps
+    )
+    expect(
+      (sent[0] as { request: { editTargetMessageId?: string } }).request.editTargetMessageId
+    ).toBe("om_issue_card_1")
+  })
+
   it("honours injected runActive/canRun and blocks PII", async () => {
     const issue = await seedIssue()
     const registry = new IssueRunRegistry()

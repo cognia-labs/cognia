@@ -1,4 +1,3 @@
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 /**
  * The IM card that confirms a room member's hand-off to a Squad (ADR-0177
  * batch 5, ADR-0252 §4).
@@ -22,6 +21,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * rest.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   ROOM_HANDOFF_CONFIRM_PREFIX,
   ROOM_HANDOFF_DECLINE_PREFIX,
@@ -128,7 +128,14 @@ export function buildRoomHandoffSurface(input: RoomHandoffSurfaceInput): A2UISeg
   const hint = buttons.map((button, index) => `${index + 1} ${button.text}`).join(" / ")
   return {
     components,
-    dataModel: {},
+    dataModel: {
+      kind: "room_handoff",
+      proposerName: input.proposerName,
+      brief: excerpt(input.brief),
+      choices: input.choices.map((c) => ({ id: c.id, name: c.name })),
+      named: input.named,
+      moreSquads: input.moreSquads,
+    },
     rootId: "root",
     surfaceType: "inline",
     title,

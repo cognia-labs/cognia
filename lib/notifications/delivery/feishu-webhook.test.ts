@@ -173,6 +173,23 @@ describe("buildFeishuWebhookBody", () => {
     expect(footer.content).toContain("cognia://notifications/n1")
   })
 
+  it("renders Chinese fullwidth-colon Key：Value alert lines as compact 2x2 grey-50 tiles", () => {
+    const zhAlert: NotificationRenderedPayload = {
+      ...payload,
+      title: "支付回调服务健康检查失败",
+      body: "连续 3 次探针超时。\n服务名：payment-callback\n集群：cn-east-prod-02\n错误码：504 Gateway Timeout\n影响比例：12.4%",
+    }
+    const body = buildFeishuWebhookBody({ payload: zhAlert })
+    const card = body.card as { body: { elements: Array<Record<string, unknown>> } }
+    const tileRows = card.body.elements.filter(
+      (el) => el.tag === "column_set" && el.flex_mode === "bisect"
+    )
+    expect(tileRows).toHaveLength(2)
+    expect(JSON.stringify(tileRows)).toContain("payment-callback")
+    expect(JSON.stringify(tileRows)).toContain("cn-east-prod-02")
+    expect(JSON.stringify(tileRows)).toContain("504 Gateway Timeout")
+  })
+
   it("stamps timestamp + sign when provided", () => {
     const body = buildFeishuWebhookBody({ payload, timestampSec: "100", sign: "SIG" })
     expect(body.timestamp).toBe("100")

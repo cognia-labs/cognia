@@ -583,4 +583,26 @@ describe("buildLarkResultCard — Mermaid, pagination, feedback, forward interac
     expect(JSON.stringify(retried)).toContain("已提交重试")
     expect(JSON.stringify(retried)).not.toContain('"button"')
   })
+
+  it("elevates late-delivered scheduled digest prefixes into a structured warning callout", () => {
+    const zhLate = buildLarkResultCard({
+      answer: "_延迟送达 —— 原定 2026/10/20 09:00。_\n\n昨日 CI 通过率 96.4%。",
+      status: "done",
+      locale: "zh-CN",
+    })
+    const els = (zhLate.body as { elements: Array<Record<string, unknown>> }).elements
+    expect(els[0]).toMatchObject({ tag: "column_set", background_style: "orange-50" })
+    expect(JSON.stringify(els[0])).toContain("延迟补发（Catch-up）")
+    expect(JSON.stringify(els[0])).toContain("2026/10/20 09:00")
+    expect(JSON.stringify(els[1])).toContain("昨日 CI 通过率 96.4%")
+    expect(JSON.stringify(els[1])).not.toContain("_延迟送达")
+
+    const enLate = buildLarkResultCard({
+      answer: "_Delayed — scheduled for Oct 20, 09:00._\n\nAll checks passed.",
+      status: "done",
+      locale: "en",
+    })
+    expect(JSON.stringify(enLate.body)).toContain("Delayed delivery")
+    expect(JSON.stringify(enLate.body)).toContain("Oct 20, 09:00")
+  })
 })
