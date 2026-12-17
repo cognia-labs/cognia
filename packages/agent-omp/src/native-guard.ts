@@ -1,13 +1,10 @@
 /**
- * Pure OMP 18.6.1 extension factory. The host owns process isolation, integrity
- * verification, policy, and provider egress; this module cannot attest to them.
- *
- * Upstream tool_call fails closed, but user_bash/user_python and
- * before_provider_request swallow thrown handlers. Therefore direct execution
- * always returns a replacement and provider gating is synchronous. A provider
- * failure MUST synchronously kill/revoke egress through the host's terminate.
- * Other extensions must not run after this guard or bypass it through exec().
+ * Pure OMP 18.6.1 native extension guard factory.
+ * Enforces fail-closed tool authorization, tool-result redaction, direct bash/python mediation,
+ * and synchronous outbound provider payload gating while delegating process isolation to the host.
  */
+
+/** Agent identity metadata provided to OMP extension guard callbacks. */
 export interface OmpGuardAgentIdentity {
   kind: "main" | "sub"
   id: string
@@ -15,6 +12,7 @@ export interface OmpGuardAgentIdentity {
   depth: number
   parentId?: string
 }
+/** Execution context passed by OMP into extension event handlers. */
 export interface OmpGuardContext {
   agent: OmpGuardAgentIdentity
   cwd?: string
@@ -23,25 +21,30 @@ export interface OmpGuardContext {
   ui: { setStatus(key: string, text: string): void }
   signal?: AbortSignal
 }
+/** Generic event payload emitted to OMP extension handlers. */
 export interface OmpGuardEvent {
   type: string
   [key: string]: unknown
 }
+/** Callback signature for OMP extension lifecycle and tool event handlers. */
 export type OmpGuardHandler = (event: OmpGuardEvent, context: OmpGuardContext) => unknown
 /** Structural slice only; bootstrap must adapt this to the upstream ExtensionAPI. */
 export interface OmpGuardExtensionApi {
   on(event: string, handler: OmpGuardHandler): void
 }
+/** Normalized tool or direct-execution authorization request evaluated by the host. */
 export interface OmpGuardRequest {
   kind: "tool" | "bash" | "python"
   toolName: string
   toolCallId?: string
   input: Record<string, unknown>
 }
+/** Host policy decision indicating whether an OMP operation may proceed. */
 export interface OmpGuardDecision {
   allow: boolean
   reason?: string
 }
+/** Replacement result shape returned for mediated `user_bash` and `user_python` shortcuts. */
 export interface OmpDirectResult {
   output: string
   exitCode: number | undefined
@@ -55,6 +58,7 @@ export interface OmpDirectResult {
   stdinRequested?: boolean
   [key: string]: unknown
 }
+/** Configuration and host policy callbacks required to construct an OMP native guard extension. */
 export interface OmpGuardOptions {
   nonce: string
   /** Host assertions, not package-generated runtime certification. */
@@ -97,6 +101,10 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
   "then" in value &&
   typeof value.then === "function"
 
+/**
+ * Creates an OMP extension registration function that wires fail-closed tool, shortcut,
+ * and outbound provider-request guards onto an `OmpGuardExtensionApi`.
+ */
 export function createOmpNativeGuard(
   options: OmpGuardOptions
 ): (api: OmpGuardExtensionApi) => void {

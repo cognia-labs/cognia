@@ -1,16 +1,29 @@
-/** Pure, versioned OMP protocol contracts; no dependency on the OMP runtime. */
+/**
+ * Pure, versioned wire protocol types, JSONL frame encoder, and v2 chunk reassembler for OMP RPC.
+ * Has no runtime dependency on the OMP executable.
+ */
 export * from "./upstream/rpc-wire.generated"
 import type { RpcWireCommands, RpcInbound, RpcServerFrame } from "./upstream/rpc-wire.generated"
 
+/** Map of OMP RPC command names to their parameter and response shapes. */
 export type OmpCommandMap = RpcWireCommands
+
+/** Union of all supported OMP RPC command names. */
 export type OmpCommandName = keyof OmpCommandMap
+
+/** Typed outbound OMP RPC command frame with optional correlation `id`. */
 export type OmpCommand<K extends OmpCommandName = OmpCommandName> = {
   [P in K]: { type: P; id?: string } & (OmpCommandMap[P]["params"] extends undefined
     ? object
     : OmpCommandMap[P]["params"])
 }[K]
+/** Union of all frames sent from the host client to the OMP process. */
 export type OmpOutboundFrame = OmpCommand | RpcInbound
+
+/** Union of all logical frames received from the OMP process after chunk reassembly. */
 export type OmpServerFrame = RpcServerFrame
+
+/** Protocol-v2 physical chunk wrapper used when an OMP server frame exceeds 1 MiB. */
 export interface OmpChunkFrame {
   type: "rpc_chunk"
   chunkId: string
@@ -19,12 +32,17 @@ export interface OmpChunkFrame {
   byteLength: number
   data: string
 }
+/** Raw physical frame received on OMP stdout before chunk reassembly. */
 export type OmpPhysicalFrame = OmpServerFrame | OmpChunkFrame
 
+/** Maximum byte size of a single unchunked OMP JSONL frame (1 MiB). */
 export const OMP_MAX_FRAME_BYTES = 1024 * 1024
+
+/** Maximum total byte size of a reassembled multi-chunk OMP server frame (64 MiB). */
 export const OMP_MAX_REASSEMBLED_BYTES = 64 * 1024 * 1024
 const CHUNK_BYTES = 256 * 1024
 
+/** Error thrown when an OMP wire frame or chunk sequence violates protocol framing rules. */
 export class OmpProtocolError extends Error {
   constructor(message: string) {
     super(message)

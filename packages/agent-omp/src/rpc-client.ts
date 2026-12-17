@@ -1,4 +1,8 @@
-/** Host-neutral OMP adapter. Product registration is intentionally outside this package. */
+/**
+ * Host-neutral protocol adapter for Oh My Pi (`omp --mode rpc`).
+ * Manages per-session child processes, RPC peers, host-tool/dialog callbacks, and streaming turns.
+ * Product-level runtime registration stays outside this package.
+ */
 import { OmpOperationAdapter } from "./session-operations"
 import { defineAdapterExtension } from "@cognia/agent-contracts/adapter-extension"
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
@@ -36,6 +40,7 @@ import type {
   SessionStats,
 } from "./wire"
 
+/** Resolved launch command, arguments, environment, and guard nonce for one OMP session. */
 export interface OmpPreparedSession {
   cwd: string
   sessionDir: string
@@ -51,6 +56,7 @@ export interface OmpPreparedSession {
   /** Revoke credentials, bootstrap files and guard transport after process termination. */
   release?(): Promise<void>
 }
+/** Host process, privacy, diagnostic, and session-preparation callbacks for `OmpRpcClientAdapter`. */
 export interface OmpAdapterOptions {
   processHost: AgentProcessHost
   outboundGate: AgentOutboundGate
@@ -107,6 +113,7 @@ const transitions = new Set<OmpCommandName>([
 ])
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)))
 
+/** Full external-agent protocol adapter driving Oh My Pi over its native JSONL RPC transport. */
 export class OmpRpcClientAdapter extends OmpOperationAdapter {
   readonly protocol = OMP_RPC_PROTOCOL
   readonly semantics = OMP_RPC_EXECUTION_SEMANTICS
@@ -867,6 +874,7 @@ function turnUsage(before: SessionStats, after: SessionStats) {
   usage.providerCost = { amount: Math.max(0, after.cost - before.cost) }
   return usage
 }
+/** Typed adapter extension descriptor exposing OMP-specific session and host-callback controls. */
 export const ompRpcExtension = defineAdapterExtension<{
   session(sessionId: string): OmpSessionClient
 }>("omp.rpc", (adapter) =>

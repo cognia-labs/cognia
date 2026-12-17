@@ -1,4 +1,8 @@
-/** Correlated host callbacks and extension dialogs. No application imports. */
+/**
+ * Correlated dispatcher for OMP host-tool calls, host-URI requests, and extension UI dialogs.
+ * Tracks per-request timeouts and cancellations, and translates user elicitation replies back
+ * into OMP `extension_ui_response` frames without application-layer imports.
+ */
 import type {
   AcpElicitationResponse,
   ExternalAgentEvent,
@@ -16,6 +20,7 @@ import type {
   RpcInbound,
 } from "./wire"
 
+/** Callbacks and timeout settings for handling OMP host-initiated tool, URI, and UI requests. */
 export interface OmpHostRequestsOptions {
   sessionId: string
   /** Distinguishes native session generations inside one adapter session. */
@@ -47,6 +52,7 @@ interface PendingDialog {
 }
 const FAILED = "OMP host operation failed or was denied"
 
+/** Tracks in-flight OMP host tool/URI operations and interactive UI dialogs for one session. */
 export class OmpHostRequests {
   private disposed = false
   private operations = new Map<string, PendingOperation>()

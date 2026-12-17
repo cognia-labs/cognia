@@ -1,6 +1,12 @@
+/**
+ * Typed session command client for Oh My Pi (`omp --mode rpc`).
+ * Wraps low-level RPC command dispatch into structured session, model, queue, and branch calls.
+ */
+
 import type * as Wire from "./wire"
 import type { OmpPromptTicket } from "./rpc-peer"
 
+/** Low-level correlated RPC dispatch function backing `OmpSessionClient`. */
 export type OmpRequestDispatch = <K extends Wire.OmpCommandName>(
   type: K,
   ...args: undefined extends Wire.OmpCommandMap[K]["params"]
@@ -8,6 +14,7 @@ export type OmpRequestDispatch = <K extends Wire.OmpCommandName>(
     : [params: Wire.OmpCommandMap[K]["params"]]
 ) => Promise<Wire.OmpCommandMap[K]["result"]>
 
+/** Request dispatch and prompt-ticket ports required to instantiate `OmpSessionClient`. */
 export interface OmpSessionClientPorts {
   /** The adapter owns gates, command permissions, and session-transition policy. */
   request: OmpRequestDispatch

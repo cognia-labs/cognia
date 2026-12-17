@@ -1,10 +1,16 @@
-/** Pure path/config projections. Hosts own IO, YAML parsing, discovery and migration. */
+/**
+ * Pure configuration validation and directory-path resolution for Oh My Pi (OMP).
+ * Computes profile, agent, project, MCP, and session paths without performing filesystem I/O.
+ */
+
+/** Error thrown when OMP profile names, paths, or parsed configuration values are invalid. */
 export class OmpConfigError extends Error {
   constructor(message: string) {
     super(message)
     this.name = "OmpConfigError"
   }
 }
+/** Version, executable, filename, and environment-variable constants for OMP discovery. */
 export const OMP_CONFIG_REQUIREMENTS = Object.freeze({
   upstreamVersion: "18.6.1",
   minimumBunVersion: "1.3.14",
@@ -16,6 +22,7 @@ export const OMP_CONFIG_REQUIREMENTS = Object.freeze({
   configDirectoryEnvironmentKey: "PI_CONFIG_DIR",
   agentDirectoryEnvironmentKey: "PI_CODING_AGENT_DIR",
 })
+/** Validates and normalizes an OMP profile name, returning `undefined` for empty or `"default"`. */
 export function normalizeOmpProfile(profile?: string): string | undefined {
   const name = profile?.trim()
   if (!name || name === "default") return undefined
@@ -28,6 +35,7 @@ export function normalizeOmpProfile(profile?: string): string | undefined {
   }
   return name
 }
+/** Input directories and environment overrides used to compute OMP filesystem paths. */
 export interface OmpPathOptions {
   homeDir: string
   cwd: string

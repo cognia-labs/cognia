@@ -1,3 +1,9 @@
+/**
+ * Bidirectional JSONL RPC peer for Oh My Pi (`omp --mode rpc`).
+ * Handles line framing, protocol-v2 chunk reassembly, outbound PII gating, request correlation,
+ * and prompt-turn lifecycle coordination.
+ */
+
 import type { AgentOutboundGate } from "@cognia/agent-contracts"
 import { LfFrameDecoder } from "@cognia/agent-runtime-kit"
 import {
@@ -38,6 +44,7 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+/** Error returned by the OMP server in response to a correlated RPC command. */
 export class OmpRpcError extends Error {
   constructor(
     message: string,
@@ -52,6 +59,7 @@ export class OmpRpcError extends Error {
 /** A rejected payload that never reached the transport or native process. */
 export class OmpLocalRequestError extends OmpProtocolError {}
 
+/** Transport callbacks, outbound PII gate, and timeout configuration for `OmpRpcPeer`. */
 export interface OmpRpcPeerOptions {
   send: (line: string) => Promise<void>
   outboundGate: AgentOutboundGate
@@ -61,6 +69,7 @@ export interface OmpRpcPeerOptions {
   timeoutMs?: number
   promptTimeoutMs?: number
 }
+/** Handle tracking an active OMP prompt turn and its completion or failure promise. */
 export interface OmpPromptTicket {
   id: string
   ack: Promise<PromptAck | undefined>

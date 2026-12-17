@@ -1,4 +1,7 @@
-/** Package declarations only: host registration, allowlists and certification are separate. */
+/**
+ * Static integration manifest, runtime declarations, and capability matrix for Oh My Pi (OMP).
+ * Package-level metadata only; host registration, allowlists, and certification are configured separately.
+ */
 import { hostBridgeHookEffects } from "@cognia/agent-contracts/hook-effects"
 import type {
   AgentCapabilityContribution,
@@ -7,9 +10,16 @@ import type {
 import type { ExternalAgentRuntimeCatalogEntry } from "@cognia/agent-contracts/external-agent-lifecycle"
 import type { AgentExecutionSemantics } from "@cognia/agent-contracts/semantics"
 
+/** Ecosystem identifier for Oh My Pi across runtime and session registries. */
 export const OMP_ECOSYSTEM_ID = "oh-my-pi"
+
+/** Protocol identifier for OMP's newline-delimited JSON RPC mode (`omp --mode rpc`). */
 export const OMP_RPC_PROTOCOL = "omp-rpc"
+
+/** Session history source identifier for Oh My Pi session discovery. */
 export const OMP_SESSION_SOURCE_ID = "oh-my-pi"
+
+/** Upstream OMP CLI version against which this package's wire contract was verified. */
 export const OMP_VERIFIED_VERSION = "18.6.1"
 /** Stop terminates the dedicated process; native abort alone does not clear all future work. */
 export const OMP_RPC_EXECUTION_SEMANTICS: AgentExecutionSemantics = Object.freeze({
@@ -25,6 +35,7 @@ export const OMP_RPC_EXECUTION_SEMANTICS: AgentExecutionSemantics = Object.freez
 export type OmpRuntimeDeclaration = Omit<ExternalAgentRuntimeCatalogEntry, "protocol"> & {
   protocol: typeof OMP_RPC_PROTOCOL
 }
+/** Static runtime catalog entries declaring how to launch and probe the OMP CLI. */
 export const OMP_RUNTIMES: readonly OmpRuntimeDeclaration[] = [
   {
     runtimeId: OMP_ECOSYSTEM_ID,
@@ -42,9 +53,11 @@ export const OMP_RUNTIMES: readonly OmpRuntimeDeclaration[] = [
     docsUrl: "https://github.com/can1357/oh-my-pi/blob/v18.6.1/docs/rpc.md",
   },
 ]
+/** Integration manifest type specialized for the `omp-rpc` protocol identifier. */
 export type OmpIntegrationManifest = Omit<AgentIntegrationManifest, "runtimes"> & {
   runtimes: readonly OmpRuntimeDeclaration[]
 }
+/** Ecosystem, protocol semantics, and runtime manifest for Oh My Pi. */
 export const ompManifest: OmpIntegrationManifest = {
   ecosystem: {
     id: OMP_ECOSYSTEM_ID,
@@ -63,6 +76,7 @@ export const ompManifest: OmpIntegrationManifest = {
 }
 const native = { level: "native", evidence: "protocol-spec" } as const
 const unknown = { level: "unknown", evidence: "none" } as const
+/** Declared protocol capability matrix advertised for `omp-rpc`. */
 export const OMP_CAPABILITIES: AgentCapabilityContribution = {
   protocols: {
     "omp-rpc": {

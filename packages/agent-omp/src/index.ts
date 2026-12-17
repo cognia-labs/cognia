@@ -1,3 +1,9 @@
+/**
+ * Public entry point for the Oh My Pi (OMP) external agent protocol package.
+ * Re-exports manifest declarations, config/path helpers, JSONL wire codecs, RPC peer/client,
+ * event mappers, native guard factory, and session operation adapters.
+ */
+
 export * from "./manifest"
 export * from "./config"
 export * from "./history"
