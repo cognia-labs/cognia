@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The nine-step rail (ADR-0117, Phase 3).
+ * The nine-step rail (ADR-0117).
  *
  * Status is derived from `canAdvance` and the durable run progress rather than
  * from local component state, so a reload rebuilds the same rail from the run

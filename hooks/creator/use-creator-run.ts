@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Drives the nine-step executor from the workbench (ADR-0117, Phase 3).
+ * Drives the nine-step executor from the workbench (ADR-0117).
  *
  * Holds the per-process `CreatorRunState` — the plan and its file contents,
  * which deliberately never reach the durable log — and hands it back to the

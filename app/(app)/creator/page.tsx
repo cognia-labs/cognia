@@ -3,7 +3,7 @@
 import { CreatorGate, CreatorWorkbench } from "@/components/creator"
 
 /**
- * The Creator workbench route (ADR-0117, Phase 3).
+ * The Creator workbench route (ADR-0117).
  *
  * The route is part of the static export — `output: "export"` prerenders every
  * route at build time, so the developer-mode check cannot remove the page, only

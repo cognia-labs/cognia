@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Creator workbench state (ADR-0117, Phase 3).
+ * Creator workbench state (ADR-0117).
  *
  * ADR-0117 says Creator "records progress in the existing workflow run event
  * log rather than a new store", and that still holds — this store deliberately

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The Creator workbench (ADR-0117, Phase 3).
+ * The Creator workbench (ADR-0117).
  *
  * Composition, not orchestration: the grant lives in the store, progress lives
  * in the workflow run event log, and the gating rules live in

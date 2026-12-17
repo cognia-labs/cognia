@@ -1,5 +1,5 @@
 /**
- * The nine-step Creator executor (ADR-0117, Phase 3).
+ * The nine-step Creator executor (ADR-0117).
  *
  * `steps.ts` says which step may run; this runs it. The split matters: the
  * gating rules are pure and exhaustively tested, and the executor's only job is

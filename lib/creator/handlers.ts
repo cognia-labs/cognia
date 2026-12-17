@@ -1,5 +1,5 @@
 /**
- * Handler sets for the Creator executor (ADR-0117, Phase 3).
+ * Handler sets for the Creator executor (ADR-0117).
  *
  * The executor takes four outside-world ports. Exactly one of them can be
  * satisfied entirely inside the renderer today — `preview`, which runs on the

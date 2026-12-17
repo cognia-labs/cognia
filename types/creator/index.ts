@@ -1,5 +1,5 @@
 /**
- * Creator workbench contracts (ADR-0117, Phase 3).
+ * Creator workbench contracts (ADR-0117).
  *
  * Creator authors five kinds of first-party artifact from inside the app. It is
  * a developer-mode surface, and every capability it has is bounded by a

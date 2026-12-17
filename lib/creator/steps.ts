@@ -1,5 +1,5 @@
 /**
- * The nine-step Creator workflow (ADR-0117, Phase 3).
+ * The nine-step Creator workflow (ADR-0117).
  *
  * The ordering is not cosmetic — it is the security property. `apply-changes`
  * is the first step allowed to write, and it sits *after* `approve-permissions`

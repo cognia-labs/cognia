@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Authoring-root grant UI (ADR-0117, Phase 3).
+ * Authoring-root grant UI (ADR-0117).
  *
  * The grant is an explicit user gesture and nothing else. There is no "use the
  * current workspace" shortcut, because that is precisely the affordance a

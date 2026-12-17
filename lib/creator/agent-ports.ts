@@ -1,5 +1,5 @@
 /**
- * The agent-backed Creator ports (ADR-0117, Phase 3).
+ * The agent-backed Creator ports (ADR-0117).
  *
  * Three of the executor's four outside-world ports need a model: survey the
  * codebase, generate the scaffold, and review the result. All three are built

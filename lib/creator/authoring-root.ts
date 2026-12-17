@@ -1,6 +1,6 @@
 /**
  * The Creator authoring root — the boundary every Creator capability sits
- * inside (ADR-0117, Phase 3).
+ * inside (ADR-0117).
  *
  * This module does not implement containment. `lib/files/permissions.ts`
  * already owns that logic (root matching, `..` resolution, Windows drive/UNC

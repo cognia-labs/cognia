@@ -1,5 +1,5 @@
 /**
- * The real `CreatorTurnRunner` (ADR-0117, Phase 3).
+ * The real `CreatorTurnRunner` (ADR-0117).
  *
  * Kept apart from `agent-ports.ts` so the prompts and parsers stay testable in
  * the fast node environment; this file pulls in `resolveSendOptions` and the

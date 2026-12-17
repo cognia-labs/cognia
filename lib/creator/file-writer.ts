@@ -1,5 +1,5 @@
 /**
- * The only way a Creator run puts bytes on disk (ADR-0117, Phase 3).
+ * The only way a Creator run puts bytes on disk (ADR-0117).
  *
  * Three gates, in this order, and none of them is optional:
  *

@@ -1,5 +1,5 @@
 /**
- * Creator sandbox preview lifecycle (ADR-0117, Phase 3).
+ * Creator sandbox preview lifecycle (ADR-0117).
  *
  * "Preview destroyed but resources leaked" is a named release blocker, so the
  * preview is built on `PluginDisposableScope` — the same ledger the plugin
