@@ -259,7 +259,7 @@ export function useCanvasMonacoSetup(opts: UseCanvasMonacoSetupOptions = {}) {
 
   // Apply the resolved theme. When the target is cognia-active we (re)build it
   // from the unified `resolveAppPalette` (including accent, active plugin theme,
-  // colorblind, and WCAG hardening) so Canvas matches Pro IDE and the DOM (A18).
+  // colorblind, and WCAG hardening) so Canvas matches Pro IDE and the DOM.
   useEffect(() => {
     const monaco = monacoRef.current
     if (!monaco || !resolvedTheme) return

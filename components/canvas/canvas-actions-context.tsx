@@ -34,7 +34,7 @@ export function CanvasActionsProvider({ children }: { children: ReactNode }) {
 /**
  * Owns the live Canvas collaboration session at the shell level so hiding the
  * right-rail Collaboration panel under React `<Activity>`, collapsing the rail,
- * or closing the mobile sheet never tears down an active socket (A02).
+ * or closing the mobile sheet never tears down an active socket.
  */
 export function CanvasCollaborationProvider({ children }: { children: ReactNode }) {
   const t = useTranslations("canvas")

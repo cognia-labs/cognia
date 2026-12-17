@@ -22,14 +22,11 @@
  */
 
 import { useCallback, useState } from "react"
-import { generateObject } from "ai"
 import { z } from "zod"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { withLedgeredGeneration } from "@/lib/ai/ledgered-model-call"
-import { getProviderModel } from "@cognia/provider-core/core/client"
-import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { buildScopeBlock } from "@/lib/canvas/ai/context-analyzer"
@@ -206,13 +203,14 @@ export function useCanvasSuggestions() {
   const ai = useCanvasSettingsStore((s) => s.settings.ai)
   const addSuggestion = useArtifactStore((s) => s.addSuggestion)
 
-  const buildModel = useCallback(() => {
+  const buildModel = useCallback(async () => {
     // Custom endpoint: an OpenAI-compatible gateway the user pointed the canvas at.
     if (ai.suggestionProvider === "custom" && ai.customProviderUrl) {
       const endpoint = ai.customProviderUrl.trim().replace(/\/+$/, "")
       const matches = settings?.customProviders?.filter(
         (provider) => provider.baseURL?.trim().replace(/\/+$/, "") === endpoint
       )
+      const { getProviderModel } = await import("@cognia/provider-core/core/client")
       const modelId = "gpt-4o-mini"
       return {
         // A URL alone cannot choose between tenants of a shared gateway.
@@ -230,6 +228,7 @@ export function useCanvasSuggestions() {
     // mirroring `useCanvasActions`. Falls back to the legacy Anthropic key path.
     const resolution = resolveStandaloneProvider(settings)
     if (resolution.kind === "resolved") {
+      const { createFeatureProviderModel } = await import("@/lib/ai/provider-consumption")
       const model = createFeatureProviderModel(resolution, {
         fetch: getStreamingFetch(),
         headers: browserDirectHeaders(resolution.protocol),
@@ -240,6 +239,7 @@ export function useCanvasSuggestions() {
         modelId: resolution.model ?? model.modelId,
       }
     }
+    const { getProviderModel } = await import("@cognia/provider-core/core/client")
     const providerId = "anthropic"
     const modelId = "claude-sonnet-4-5"
     return {
@@ -295,7 +295,11 @@ export function useCanvasSuggestions() {
         if (!hasNoLeakingPii(system) || !hasNoLeakingPii(prompt)) {
           throw new Error("Canvas suggestions blocked by PII gate")
         }
-        const { model, providerId, modelId } = buildModel()
+        const [{ model, providerId, modelId }, { generateObject }] = await Promise.all([
+          buildModel(),
+          import("ai"),
+        ])
+        opts.abortSignal?.throwIfAborted()
         const { object } = await withLedgeredGeneration(
           {
             binding: {

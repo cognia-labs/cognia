@@ -56,7 +56,7 @@ export function flushPendingCanvasEdits(documentId: string): void {
 /**
  * Register a listener that mirrors out-of-band store writes (review apply,
  * version restore, suggestion apply) back into an active collaborative `Y.Text`
- * without pulling Yjs into the artifact store bundle (A09).
+ * without pulling Yjs into the artifact store bundle.
  */
 export function registerCanvasExternalContentSync(
   documentId: string,

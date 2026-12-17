@@ -11,6 +11,7 @@ jest.mock("@/components/ui/tooltip")
 
 const messages = {
   canvas: {
+    componentStack: "Component Stack",
     errorTitle: "Something went wrong",
     errorDescription: "An error occurred in the canvas",
     tryAgain: "Try Again",

@@ -714,7 +714,7 @@ export class CanvasCRDTStore {
   /**
    * Synchronize an out-of-band document write (such as AI review apply,
    * version restore, or suggestion apply) into the active `Y.Text` so local
-   * collaborative editors stay in sync and the change broadcasts to peers (A09).
+   * collaborative editors stay in sync and the change broadcasts to peers.
    */
   replaceDocumentContent(documentId: string, nextContent: string, origin?: string): boolean {
     const sessionId = this.sessionIdForDocument(documentId)
@@ -818,7 +818,7 @@ export class CanvasCRDTStore {
       for (const s of sessions) {
         if (!this.sessions.has(s.id)) {
           // Restored records have no live Y.Doc or WebSocket; mark inactive so
-          // they never shadow a newly opened session for the same document (A09).
+          // they never shadow a newly opened session for the same document.
           this.sessions.set(s.id, { ...s, isActive: false })
         }
       }

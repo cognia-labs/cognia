@@ -591,7 +591,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
 
       // Capture the exact request-time buffer and selection offsets. Treat
       // whitespace-only selections as document-scoped to match
-      // `buildCanvasPrompts` (A07), and bind the baseline so edits made while
+      // `buildCanvasPrompts`, and bind the baseline so edits made while
       // awaiting the model are never silently deleted (W02).
       let requestContent = liveDoc.content
       let selectionText: string | undefined
@@ -701,7 +701,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
 
       // Always splice selection results against the immutable request-time
       // baseline so switching/disposing an editor mid-flight can never turn a
-      // selection replacement into a whole-document overwrite (A07).
+      // selection replacement into a whole-document overwrite.
       const proposedFullContent =
         selectionText !== undefined
           ? `${requestContent.slice(0, selectionStartOffset)}${result}${requestContent.slice(selectionEndOffset)}`
@@ -709,7 +709,7 @@ export function CanvasPanel({ className }: CanvasPanelProps) {
 
       if (selectionText !== undefined && !opts.proposalFirst) {
         // Direct selection writeback is safe ONLY when the same editor and
-        // document are still mounted and untouched since the request started (A07).
+        // document are still mounted and untouched since the request started.
         const isSameMonacoReady = Boolean(
           editor &&
           sel &&

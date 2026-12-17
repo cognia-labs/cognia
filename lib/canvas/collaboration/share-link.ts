@@ -81,7 +81,7 @@ export interface BuildCanvasShareUrlOptions {
 }
 
 /**
- * Full cross-device URL for a Canvas share link (A09).
+ * Full cross-device URL for a Canvas share link.
  *
  * Prefers the collaboration plane's announced `webOrigin`. Falls back to the
  * browser origin only when running in a real web browser — never minting an

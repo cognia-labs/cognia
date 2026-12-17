@@ -82,7 +82,7 @@ function CollaborationPanelView({
     sessionApi
   // Scope shell-level collaboration state to the currently displayed document
   // so switching to another Canvas document never bleeds the first document's
-  // session status, share link, or End Session target (A02).
+  // session status, share link, or End Session target.
   const sessionBelongsToOtherDoc = Boolean(session?.documentId && session.documentId !== documentId)
   const stateBelongsToOtherDoc = Boolean(
     collaborationState?.documentId && collaborationState.documentId !== documentId
@@ -126,7 +126,7 @@ function CollaborationPanelView({
 
   const handleStartSession = useCallback(async () => {
     // Switching collaboration to this document cleanly ends any session held
-    // for another document first so the shell provider stays single-homed (A02).
+    // for another document first so the shell provider stays single-homed.
     if (session && session.documentId !== documentId) {
       disconnect()
     }

@@ -24,8 +24,6 @@ import {
   type CanvasActionType,
 } from "@/lib/ai/generation/canvas-actions"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
-import { getProviderModel } from "@cognia/provider-core/core/client"
-import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { useSettingsStore } from "@/stores/settings"
@@ -102,7 +100,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
     onDelta: ((chunk: string) => void) | null
   } | null>(null)
 
-  const buildModel = useCallback(() => {
+  const buildModel = useCallback(async () => {
     // Prefer the user's configured provider (any of Anthropic/OpenAI/Google/…)
     // resolved from settings, with the streaming-capable fetch + browser-direct
     // headers, which is what makes standalone BYOK on non-Anthropic providers
@@ -110,6 +108,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
     // key isn't in `providerSettings` (e.g. subscription/OAuth on desktop).
     const resolution = resolveStandaloneProvider(settings)
     if (resolution.kind === "resolved") {
+      const { createFeatureProviderModel } = await import("@/lib/ai/provider-consumption")
       const model = createFeatureProviderModel(resolution, {
         fetch: getStreamingFetch(),
         headers: browserDirectHeaders(resolution.protocol),
@@ -120,6 +119,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
         modelId: resolution.model ?? model.modelId,
       }
     }
+    const { getProviderModel } = await import("@cognia/provider-core/core/client")
     const providerId = "anthropic"
     const modelId = "claude-sonnet-4-5"
     return {
@@ -167,7 +167,8 @@ export function useCanvasActions(): UseCanvasActionsResult {
         // Stream whenever the caller wants deltas, or whenever the setting asks
         // for it. A toolbar action still benefits from partial output landing
         // in the panel while a long rewrite is in flight.
-        const { model, ...deployment } = buildModel()
+        const { model, ...deployment } = await buildModel()
+        controller.signal.throwIfAborted()
         const shouldStream = onDelta !== null || streamingResponses
         if (shouldStream) {
           accumulated = await streamCanvasAction(

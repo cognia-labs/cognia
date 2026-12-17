@@ -170,7 +170,7 @@ export interface CanvasCatchUpResult {
   latestSequence: number
   /** Whether the plane holds nothing at all for this document. */
   empty: boolean
-  /** Operation ids confirmed durable on the server during catch-up (A03). */
+  /** Operation ids confirmed durable on the server during catch-up. */
   operationIds: string[]
 }
 

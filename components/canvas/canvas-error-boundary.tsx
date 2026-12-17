@@ -105,7 +105,7 @@ function CanvasErrorFallbackContent({ error, errorInfo, onReset }: ErrorFallback
               </div>
               <ErrorTraceDetails
                 componentStack={errorInfo?.componentStack ?? null}
-                componentStackLabel="Component Stack"
+                componentStackLabel={t("componentStack")}
                 copyLabel={t("copyError")}
                 error={error}
               />

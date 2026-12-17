@@ -102,7 +102,7 @@ export function CanvasAiPanel({ documentId }: CanvasAiPanelProps) {
   const retryLastAction = useCallback(() => {
     // Prefer the most recent history entry when it failed (or match the active
     // error's actionType) so switching documents cannot replay an unrelated
-    // historical failure, and preserve targetLanguage + original prompt (A08).
+    // historical failure, and preserve targetLanguage + original prompt.
     const latest = workbench.actionHistory[0]
     const failedEntry =
       latest?.status === "failed"

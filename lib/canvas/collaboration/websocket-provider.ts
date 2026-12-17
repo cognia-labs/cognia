@@ -1,49 +1,32 @@
 /**
  * The live half of Canvas collaboration.
  *
- * # It no longer knows where the server is
+ * # Socket factory ownership
  *
- * This used to hold a `url` and an `authorization.token` and call
- * `new WebSocket(url, ["cognia.canvas.v1", token])` itself. Three things were
- * wrong with that.
- *
- * A bare `WebSocket` in the renderer misses the desktop proxy settings
- * entirely, so a machine that reaches the plane over a proxy could not open a
- * Canvas socket at all while every other collaboration call worked.
- *
- * The token was reused on every reconnect. The server's tickets are single-use
- * and live 30 seconds, so the first reconnect would have failed, and so would
- * every one after it.
- *
- * And the URL was configuration a caller supplied, which is what let the old
- * join page point the transport at an arbitrary host.
- *
- * So the provider now takes `openSocket`, a factory that is called afresh for
- * the first connection and for each retry. `CollabClient.openCanvasStream`
- * mints a new ticket per call and opens the socket through the platform
- * transport, which answers all three.
+ * The provider delegates socket creation to an `openSocket` factory called
+ * afresh on initial connect and on every retry (supplied by
+ * `CollabClient.openCanvasStream`). This ensures each attempt mints a fresh
+ * single-use 30-second server ticket, routes through the platform transport
+ * (honouring desktop proxy settings), and prevents callers from pointing the
+ * transport at an arbitrary URL.
  *
  * # Fail closed
  *
- * No factory means no socket. A Canvas with no collaboration server configured
- * stays local rather than half-connecting.
+ * Without an `openSocket` factory, no socket is opened; a Canvas with no
+ * collaboration server configured stays local rather than half-connecting.
  *
- * # It knows how far it has read
+ * # Sequence watermark and paged catch-up
  *
- * Every update the server relays carries its sequence, and the provider keeps
- * the highest sequence below which it has applied everything. A reconnect
- * resumes from there through `catchUp`, which pages until the server says
- * there is nothing more. It used to ask the socket for everything since 0 and
- * get one page back, so a document with more history than a page lost its
- * tail on every rejoin.
+ * Every relayed update carries a sequence number, and the provider tracks the
+ * highest contiguous sequence applied so reconnects resume from that point via
+ * paged `catchUp` calls until the server reports no more history.
  *
- * It is a watermark, not a running maximum. The server relays each update
- * from the request that wrote it, so 6 can arrive before 5, and a socket that
- * drops between them has seen 6 and not 5. Resuming from the maximum would
- * never fetch 5, and every later edit from that author would wait on it for
- * good. The cost is the other direction: this client's own updates are never
- * echoed back, so the watermark stops at its first edit and a resume fetches
- * a little it already has. Yjs applies those as no-ops.
+ * This is a contiguous watermark, not a running maximum. Because updates are
+ * relayed per write request, sequence 6 can arrive before 5; resuming from a
+ * maximum after a drop in between would skip 5 permanently. The trade-off is
+ * benign: because a client's own updates are not echoed back, the watermark
+ * stops before them and a resume may re-fetch already-applied edits, which
+ * Yjs applies as no-ops.
  */
 
 import type {
@@ -144,7 +127,7 @@ export class CanvasWebSocketProvider {
   /**
    * Operations handed to the socket but not yet acknowledged by the server,
    * keyed by `operation.id` in send order. Replayed idempotently on reconnect
-   * so an edit sent right before a silent disconnect is never lost (A03).
+   * so an edit sent right before a silent disconnect is never lost.
    */
   private unackedOperations: Map<string, WebSocketMessage> = new Map()
   /** Set by `disconnect`, so a deliberate close does not schedule a retry. */
@@ -199,7 +182,7 @@ export class CanvasWebSocketProvider {
 
     // Stay in `"connecting"` while sending presence join and draining queued /
     // unacked frames via `sendNow` so concurrent `broadcastOperation` calls
-    // queue behind them instead of overtaking presence join or older edits (A03).
+    // queue behind them instead of overtaking presence join or older edits.
     const joined = await this.sendNow(
       {
         type: "presence",
@@ -239,7 +222,7 @@ export class CanvasWebSocketProvider {
 
   /**
    * Manually recover a disconnected or errored transport, resetting the
-   * automatic retry budget so recovery works even after retries were exhausted (A03).
+   * automatic retry budget so recovery works even after retries were exhausted.
    */
   async reconnect(): Promise<boolean> {
     if (!this.sessionId || !this.participant) return false
@@ -656,14 +639,10 @@ export class CanvasWebSocketProvider {
   }
 
   /**
-   * A state frame, merged into the session we are already in.
-   *
-   * This used to call `deserializeState`, which `JSON.parse`d the frame and
-   * installed whatever session and document it described, with no validation.
-   * Any frame typed `"sync"` could therefore replace the session, its
-   * participants and its permissions. A snapshot is opaque bytes now, and it
-   * can only merge into the document of the session this provider is already
-   * connected to.
+   * Merge an opaque snapshot frame into the CRDT document of the currently
+   * connected session. Treating the payload as opaque document bytes scoped to
+   * `this.sessionId` prevents a `"sync"` frame from replacing session
+   * metadata, participants, or permissions.
    */
   private handleSync(message: WebSocketMessage): void {
     const syncData = message.data as { action?: unknown; state?: unknown }

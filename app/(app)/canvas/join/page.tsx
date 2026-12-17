@@ -104,7 +104,7 @@ function CanvasJoinInner() {
 
   // Only treat a local document as already verified when it explicitly belongs
   // to the link's workspace. Legacy local documents without a `projectId` must
-  // still be validated remotely before adopting workspace ownership (F18).
+  // still be validated remotely before adopting workspace ownership.
   const localDoc = useArtifactStore((s) => {
     if (!target) return null
     const direct = s.canvasDocuments?.[target.documentId]

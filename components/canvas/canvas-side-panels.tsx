@@ -103,7 +103,7 @@ export function CanvasSidePanels({ mobile = false, railOnly = false }: CanvasSid
   const shared = useSharedCanvasCollaborationOptional()
   // When mounted standalone outside CanvasShell (stories, tests, embeds),
   // provide the collaboration session above ContextWorkbench so React Activity
-  // panel switches never tear down the active session (A02).
+  // panel switches never tear down the active session.
   if (!shared) {
     return (
       <CanvasCollaborationProvider>
