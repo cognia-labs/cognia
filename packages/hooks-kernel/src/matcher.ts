@@ -1,3 +1,11 @@
+/**
+ * Hook matcher and agent-selector evaluation utilities.
+ *
+ * Resolves agent identity from hook inputs and matches target strings against
+ * wildcard, exact-set, or safe regular expression selectors consistently
+ * across TypeScript and Rust runners.
+ */
+
 import { compileSafePattern, REGEX_INPUT_CAP, REGEX_PATTERN_CAP } from "@cognia/redact"
 import type { AgentIdentity, HookInput } from "./types"
 

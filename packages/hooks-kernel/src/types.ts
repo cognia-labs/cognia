@@ -41,7 +41,7 @@ export interface HookOutput extends Record<string, unknown> {
 
 /**
  * Why a handler did not reach a decision. Each kind reads differently in the
- * warning and, under a fail-closed policy, in the block reason (D06).
+ * warning and, under a fail-closed policy, in the block reason.
  */
 export type HookFailureKind =
   | "timeout"
@@ -101,7 +101,7 @@ export interface HookHandler extends Record<string, unknown> {
   server?: string
   tool?: string
   input?: unknown
-  /** A user entry asking to fail closed; honoured only in the user scope (D04). */
+  /** A user entry asking to fail closed; honoured only in the user scope. */
   failClosed?: boolean
   /** The block reason a managed-failure handler carries (`withManagedFailure`). */
   reason?: string
@@ -117,7 +117,7 @@ export interface HookGroup {
   /**
    * Tool-kind selector (matcher syntax, `hooks/tool-kinds.json` kinds),
    * orthogonal to `matcher`: tested against the fire's `tool_kind`, so one
-   * group covers every agent's name for a shell or an edit (D18). A Cognia
+   * group covers every agent's name for a shell or an edit. A Cognia
    * extension Claude Code ignores.
    */
   toolKinds?: string
@@ -142,7 +142,7 @@ export interface AgentIdentity {
 export type PolicyClass = "managed" | "user"
 
 /**
- * How a handler's failures count (D04, D06). `managed` entries and entries
+ * How a handler's failures count. `managed` entries and entries
  * marked `failClosed` block whenever they fail to reach a decision; any other
  * entry blocks only by exiting 2 or answering deny.
  */

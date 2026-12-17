@@ -1,18 +1,12 @@
-import type { HandlerPolicy, HookFailureKind, HookOutcome } from "./types"
-
 /**
- * The failure contract (ADR-0040, 2026-11-24 amendment, D06).
+ * Failure contract and fail-closed policy enforcement for hook handlers.
  *
- * A handler that does not reach a decision — it timed out, could not start,
- * exited with an error, crashed, could not be reached, or cannot run on this
- * runner — reports a warning whose text names which of those happened. Under
- * a `managed` policy or `failClosed`, that failure blocks with the same text;
- * every other entry blocks only by exiting 2 or answering deny.
- *
- * The texts are shared with the Rust runner through
- * `hooks/failure-contract-conformance.json`, so the same failure reads the
- * same on every runner.
+ * Produces standardized failure outcomes for timeouts, spawn errors, crashes,
+ * HTTP errors, and fenced egress, and escalates warnings into blocks when a
+ * handler is managed or configured as fail-closed.
  */
+
+import type { HandlerPolicy, HookFailureKind, HookOutcome } from "./types"
 
 function failed(kind: HookFailureKind, warning: string): HookOutcome {
   return { warning, failure: kind }
@@ -23,6 +17,7 @@ function withDetail(text: string, detail: unknown): string {
   return d ? `${text}: ${d}` : text
 }
 
+/** Factory helpers for standardized hook execution failure outcomes. */
 export const hookFailure = {
   timeout: (ms: number) => failed("timeout", `hook did not finish within ${ms} ms`),
   notStarted: (detail: unknown) => failed("spawn", withDetail("hook could not be started", detail)),

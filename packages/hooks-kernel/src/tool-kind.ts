@@ -1,3 +1,11 @@
+/**
+ * Canonical tool-kind taxonomy and runtime tool-name mapping for hook selectors.
+ *
+ * Classifies native agent tool names into normalized Agent Client Protocol
+ * tool kinds (`read`, `edit`, `execute`, etc.) so `toolKinds` hook selectors
+ * work uniformly across runtimes.
+ */
+
 import { HOOK_MATCH_FIELDS } from "./events"
 import { matcherMatches } from "./matcher"
 

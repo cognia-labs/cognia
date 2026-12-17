@@ -1,9 +1,17 @@
+/**
+ * HTTP hook handler runner with PII gating, timeout, and abort support.
+ *
+ * Posts serialized hook event payloads to configured HTTP endpoints and
+ * translates 2xx JSON responses or transport failures into `HookOutcome` values.
+ */
+
 import { parseZeroExitOutput } from "./decision"
 import { hookTimeoutMs } from "./command"
 import { hookFailure } from "./failure"
 import { gateHookPayload } from "./outbound"
 import { errorMessage, type HookOutcome } from "./types"
 
+/** Execution options passed to {@link runHttpHandler}. */
 export interface RunHttpOptions {
   headers?: Record<string, string>
   /** The handler's configured `timeout`, in seconds. */

@@ -1,3 +1,11 @@
+/**
+ * Hook decision parsing and outcome folding for lifecycle hook runners.
+ *
+ * Extracts structured decisions from hook JSON output, normalizes exit-zero
+ * responses, and merges multiple handler outcomes into a single aggregate
+ * `HookDecision`.
+ */
+
 import {
   asRecord,
   type HookOutcome,
@@ -8,6 +16,7 @@ import {
 
 // --- Decision parsing (the Rust runner ports this: crates/cognia-hooks/src/command.rs)
 
+/** Return the first trimmed non-empty line from `s`, or undefined if blank. */
 export function firstNonEmptyLine(s: unknown): string | undefined {
   for (const line of String(s ?? "").split(/\r?\n/)) {
     const t = line.trim()
@@ -112,8 +121,9 @@ export function parseZeroExitOutput(stdout: unknown): HookOutcome {
 //
 // Every handler of an event runs (none short-circuits the others); their
 // outcomes then fold in config order: the first block wins, `ask` outranks
-// `allow`, contexts concatenate and the last mutation wins (D06).
+// `allow`, contexts concatenate and the last mutation wins.
 
+/** Create a baseline {@link HookDecision} with no block, warnings, or mutations. */
 export function emptyDecision(): HookDecision {
   return {
     block: undefined,
@@ -133,6 +143,7 @@ const PERMISSION_RANK: Record<NonNullable<HookOutcome["permissionDecision"]>, nu
   defer: 3,
 }
 
+/** Fold a single handler {@link HookOutcome} into the running {@link HookDecision}. */
 export function mergeOutcome(
   dec: HookDecision,
   outcome: HookOutcome | null | undefined,

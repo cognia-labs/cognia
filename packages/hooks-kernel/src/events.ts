@@ -1,3 +1,10 @@
+/**
+ * Hook lifecycle event catalog and matcher target resolution.
+ *
+ * Lists all supported hook events and maps each event to the input payload
+ * field evaluated against a hook group's matcher selector.
+ */
+
 import type { HookHandler, HookInput } from "./types"
 
 /**

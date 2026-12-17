@@ -1,21 +1,21 @@
+/**
+ * Post-runner PII sanitization and tool-output feedback formatting for hook decisions.
+ *
+ * Sanitizes hook decisions before they reach models, tools, or logs, and
+ * formats `PostToolUse` feedback for injection into string or MCP tool outputs.
+ */
+
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 
 import { HOOK_PII_BLOCK_REASON, redactHookText } from "./outbound"
 import type { HookDecision } from "./types"
-
-/**
- * What every rail that runs tool hooks itself does with a decision before the
- * model or a tool sees it: the sidecar's AI SDK rail and the tool host it
- * serves external agents through, and the CLI's tool-host broker. (The Claude
- * Agent SDK rail hands the decision to the SDK, which applies it.)
- */
 
 function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined
 }
 
 /**
- * The decision as anything past the runner may see it (F24): applied before
+ * The decision as anything past the runner may see it: applied before
  * the decision is logged, shown as a chat notice or returned. Every field
  * that reaches the model or a tool — the block reason, added context, a
  * rewritten input or output — is refused whole when a detector finds data

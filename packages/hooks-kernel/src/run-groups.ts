@@ -1,3 +1,11 @@
+/**
+ * Hook group filtering and sequential/parallel execution coordinator.
+ *
+ * Filters configured hook groups by matcher, tool kind, and agent identity,
+ * dispatches handlers, records per-entry audit records, and folds outcomes
+ * into the final `HookDecision`.
+ */
+
 import { extractDecision, foldOutcomes } from "./decision"
 import {
   entryEffect,
@@ -74,6 +82,7 @@ export function isDetachedHandler(handler: HookHandler | null | undefined): bool
   return handler?.type === "command" && handler.async === true
 }
 
+/** Input parameters and handler callbacks for executing hook groups via {@link runHookGroups}. */
 export interface RunHookGroupsOptions {
   eventName: string
   groups: readonly (HookGroup | null | undefined)[]
@@ -92,10 +101,10 @@ export interface RunHookGroupsOptions {
     handler: HookHandler | null | undefined,
     entry: { group: HookGroup; policy: HandlerPolicy; entryId?: string; timings?: HookTimings }
   ) => Promise<HookOutcome> | HookOutcome
-  /** The entry's policy, decided by where it came from (D04). */
+  /** The entry's policy, decided by where it came from. */
   policyOf: (handler: HookHandler | null | undefined, group: HookGroup) => HandlerPolicy
   /**
-   * One record per entry of `groups` for this fire (F09): unmatched, skipped
+   * One record per entry of `groups` for this fire: unmatched, skipped
    * or ran, under the entry's stable id; with the entry's outcome once it
    * applied, for a caller that reports its text. The zero-based position in
    * config order lets a caller assemble the records after the fold.
@@ -119,7 +128,7 @@ export interface RunHookGroupsOptions {
  *
  * Handlers run in PARALLEL — N matching hooks cost max(runtime), not the sum,
  * and none can keep another from running — but outcomes merge in config
- * order, so the result is deterministic (D06).
+ * order, so the result is deterministic.
  */
 export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDecision> {
   const now = opts.now ?? Date.now

@@ -1,3 +1,11 @@
+/**
+ * Multi-scope hook layer merging, validation, and diagnostics.
+ *
+ * Combines hook entries across managed, user, project, local, plugin, and
+ * built-in scopes in precedence order without allowing invalid entries in one
+ * scope to break other scopes.
+ */
+
 import { canonicalJson } from "./entry-audit"
 import { KNOWN_HOOK_EVENTS } from "./events"
 import {
@@ -9,21 +17,10 @@ import {
   type HooksConfig,
 } from "./types"
 
-/**
- * Where hook entries come from, and how their scopes combine (ADR-0040,
- * 2026-11-24 amendment, D03–D05). Pinned for both runners by
- * `hooks/source-merge-conformance.json`.
- *
- * Every scope ADDS its entries per event — none replaces another's — in the
- * order managed → user → project → local → plugin → built-in, so a managed
- * guard is consulted first and the first block in that order wins. Each
- * source, each event and each entry is read on its own: a broken one is
- * skipped with a diagnostic and never takes the others down (F28).
- */
-
 /** A file-backed or plugin scope the runner read (built-ins come from the registry). */
 export type HookLayerSource = Exclude<HookSource, "builtin">
 
+/** Precedence order in which non-builtin hook layers are merged per event. */
 export const HOOK_LAYER_ORDER: readonly HookLayerSource[] = [
   "managed",
   "user",
@@ -35,6 +32,7 @@ export const HOOK_LAYER_ORDER: readonly HookLayerSource[] = [
 /** Why a scope could not be used at all. */
 export type HookLayerFailure = "denied" | "unreadable" | "invalid-json" | "not-object"
 
+/** Parsed settings layer and read metadata for a single hook configuration scope. */
 export interface HookLayer {
   source: HookLayerSource
   /** The file path, or the plugin id, for diagnostics. */
@@ -50,6 +48,7 @@ export interface HookLayer {
   writableByCurrentUser?: boolean
 }
 
+/** Machine-readable diagnostic code emitted when validating or merging hook layers. */
 export type HookDiagnosticCode =
   | "managed-unusable"
   | "managed-writable"
@@ -72,6 +71,7 @@ export type HookDiagnosticCode =
   | "unknown-builtin"
   | "duplicate"
 
+/** Structured validation or merge diagnostic emitted for a hook layer or entry. */
 export interface HookDiagnostic {
   code: HookDiagnosticCode
   severity: "error" | "warning" | "info"
@@ -87,6 +87,7 @@ export interface BuiltinEntry {
   defaultEnabled: boolean
 }
 
+/** Merged effective hooks configuration along with collected layer diagnostics. */
 export interface EffectiveHooks {
   /** Every group carries its `source` and `origin`, set here, never read from a file. */
   hooks: HooksConfig
@@ -94,7 +95,7 @@ export interface EffectiveHooks {
   enabledBuiltins: string[]
   /**
    * Set when a managed scope could not be read: every event that can block
-   * then blocks with this reason, as Claude Code refuses to start (D03).
+   * then blocks with this reason, as Claude Code refuses to start.
    */
   managedFailure?: string
   diagnostics: HookDiagnostic[]
@@ -123,7 +124,7 @@ const REQUIRED_FIELDS: Readonly<Record<string, readonly string[]>> = {
 }
 
 /**
- * The failure policy of one entry, decided by where it came from (D04): a
+ * The failure policy of one entry, decided by where it came from: a
  * managed or built-in entry fails closed; a user entry fails closed only when
  * it asks to (`failClosed: true`); any other source never does. A file cannot
  * raise its own authority — `source` is set by the merge, and `policyClass`
@@ -454,7 +455,7 @@ export function mergeHookLayers(
   }
 
   // Built-ins: only the user scope can turn one off; managed, project and
-  // local scopes can only turn one on (D05). One managed settings turned on is
+  // local scopes can only turn one on. One managed settings turned on is
   // a managed hook, so nothing below managed switches it off; under a managed
   // lock, only those run.
   const known = new Set(opts.builtins.map((b) => b.id))

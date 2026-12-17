@@ -18,7 +18,7 @@ export const HOOK_TIMEOUT_CAP_SECS = 30
 /**
  * An `async: true` command's deadline, its default and its cap: Claude Code's
  * command default. Claude Code never times a background hook out; this runner
- * ends one here rather than letting it run forever (F23).
+ * ends one here rather than letting it run forever.
  */
 export const ASYNC_HOOK_TIMEOUT_SECS = 600
 
@@ -105,7 +105,7 @@ export interface RunCommandOptions {
 }
 
 /**
- * End a command and everything it started (F23). Killing only the child ends
+ * End a command and everything it started. Killing only the child ends
  * the shell `shell: true` spawns, and the hook's own processes would go on to
  * finish their side effects after the deadline. On POSIX the command leads its
  * own process group (it is spawned `detached`), so the whole group is
@@ -156,7 +156,7 @@ function killTree(
 export function runCommandHandler(command: string, opts: RunCommandOptions): Promise<HookOutcome> {
   const platform = opts.platform ?? process.platform
   const timeoutMs = hookTimeoutMs(opts.timeout)
-  // A run cancelled before it started starts nothing (F34).
+  // A run cancelled before it started starts nothing.
   if (opts.signal?.aborted) return Promise.resolve(hookFailure.aborted())
 
   return new Promise((resolve) => {

@@ -1,5 +1,13 @@
+/**
+ * Outbound PII redaction gates for hook payloads and diagnostic text.
+ *
+ * Ensures hook event payloads leaving the process and diagnostic strings
+ * returned from hooks pass redaction and leak checks before emission.
+ */
+
 import { hasNoLeakingPii, hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
 
+/** Block reason returned when an outbound hook payload fails PII leak checks. */
 export const HOOK_PII_BLOCK_REASON = "Hook data blocked by the PII redaction gate"
 
 /** What a diagnostic text reads as when redaction cannot clean it. */
@@ -7,7 +15,7 @@ export const HOOK_TEXT_WITHHELD = "[withheld: personal data]"
 
 /**
  * A hook's own text — a block reason, a warning naming its stderr — as an
- * audit frame, a chat notice or a log may carry it (F24): redacted, and
+ * audit frame, a chat notice or a log may carry it: redacted, and
  * withheld whole when a detector still finds data the redactor could not
  * remove.
  */
