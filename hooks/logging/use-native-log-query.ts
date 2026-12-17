@@ -110,7 +110,15 @@ export function useNativeLogQuery(options: UseNativeLogQueryOptions = {}): UseNa
   )
 
   const setQuery = useCallback((patch: Partial<NativeLogQueryInput>) => {
-    setQueryState((prev) => ({ ...prev, ...patch }))
+    setQueryState((prev) => {
+      const entries = Object.entries(patch) as Array<
+        [keyof NativeLogQueryInput, NativeLogQueryInput[keyof NativeLogQueryInput]]
+      >
+      if (entries.every(([key, value]) => Object.is(prev[key], value))) {
+        return prev
+      }
+      return { ...prev, ...patch }
+    })
   }, [])
 
   const refresh = useCallback(() => {

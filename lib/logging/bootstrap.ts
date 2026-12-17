@@ -33,7 +33,7 @@ import type {
   LoggingRetentionSettings,
   LoggingBootstrapState,
 } from "@/types/logging"
-import { configureSampling } from "@cognia/logging/sampling"
+import { replaceSampling } from "@cognia/logging/sampling"
 import {
   AgentTraceTransport,
   createAgentTraceTransport,
@@ -111,6 +111,7 @@ export const LOGGING_CONFIG_STORAGE_KEY = "cognia-logging-config"
 export const LOGGING_SAMPLING_STORAGE_KEY = "cognia-logging-sampling"
 export const OBSERVABILITY_SPOOL_MAX_EVENTS = 50_000
 export const OBSERVABILITY_SPOOL_MAX_BYTES = 250 * 1024 * 1024
+export const OBSERVABILITY_SPOOL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
 // Local sinks remain enabled by default. BYO Langfuse starts disabled because
 // enabling it is an explicit account-level data export consent decision.
@@ -555,14 +556,10 @@ function readSamplingSettings(override?: StorageOverride): Record<string, number
 }
 
 function applySamplingSettings(sampling: Record<string, number>): void {
-  if (Object.keys(sampling).length === 0) {
-    return
-  }
-
   const normalized = Object.fromEntries(
     Object.entries(sampling).map(([module, rate]) => [module, { rate }])
-  ) as Parameters<typeof configureSampling>[0]
-  configureSampling(normalized)
+  ) as Parameters<typeof replaceSampling>[0]
+  replaceSampling(normalized)
 }
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -828,9 +825,14 @@ function applyTransportSettings(
     if (existing) {
       addTransport(existing)
     } else {
+      // Local recovery buffer: without an active upstream ACK drainer, evict
+      // expired rows (7-day TTL) and rotate out the oldest warn+ record when
+      // full so stale warnings cannot permanently wedge new error diagnostics.
       const spool = new ObservabilitySpool(new IndexedDBObservabilitySpoolStore(), {
         maxEvents: OBSERVABILITY_SPOOL_MAX_EVENTS,
         maxBytes: OBSERVABILITY_SPOOL_MAX_BYTES,
+        maxAgeMs: OBSERVABILITY_SPOOL_MAX_AGE_MS,
+        protectedOverflowPolicy: "evict-oldest",
       })
       addTransport(
         createObservabilitySpoolTransport({

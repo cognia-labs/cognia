@@ -1,41 +1,27 @@
 "use client"
 
 /**
- * `/logs` — the local inspection workspace ADR-0102 consolidates under one
- * route.
+ * `/logs` — the local inspection workspace consolidated under one route
+ * (ADR-0102).
  *
- * It used to open on `health`: four hard-coded status cards ("Local capture /
- * ready", "Privacy gate / protected") with no data source behind them, sitting
- * above `recovery` and `advanced`, which were also pure copy. The log panel —
- * the thing the route is named after — was the second of six rail items, and
- * it was mounted with `includeAgentTrace={false}`, which switched off the span
- * merge, the trace view button and the agent-trace stats bar all at once.
+ * Channels run in local → remote order, opening on `logs`:
  *
- * The channels, in local → remote order, and the page opens on logs:
- *
- *   logs         the full `LogPanel`, agent-trace enabled
+ *   logs         the full `LogPanel` with agent-trace integration enabled
  *   traces       `TraceWorkspace` — trace list → waterfall → span detail
- *   diagnostics  `CrashDiagnosticsWorkspace` — this machine's crash logs and
- *                the diagnostic snapshot taken with them. Lifted out of
- *                Settings → Diagnostics, which is where the page named after
- *                logs used to send you to read the crash ones.
- *   incidents    `IncidentWorkspace` — crash reports, receipts as a filter
- *   service      `ServiceConsoleWorkspace` — the diagnostic service's triage
+ *   diagnostics  `CrashDiagnosticsWorkspace` — local error-level log entries
+ *                and the accompanying diagnostic snapshot
+ *   incidents    `IncidentWorkspace` — native crash reports, with receipts as
+ *                a filter
+ *   service      `ServiceConsoleWorkspace` — remote diagnostic service triage
  *                console
  *
- * The status the deleted `health` view gestured at is now a single live chip
- * in the header (see `WorkspaceHealthPill`) reading from `useTransportHealth`,
- * with the settings that control it one click away. The configuration itself
- * stays in Settings → Logs, which already renders the same signals against
- * real data.
+ * Live transport health appears as a single header chip
+ * (`WorkspaceHealthPill`) backed by `useTransportHealth`, linking directly to
+ * Settings → Logs where transport configuration lives.
  *
- * The header is the shared management band: identity row, then the channel
- * tabs in its view bar. The density select that once shared the tabs' row
- * wrote a store field no stylesheet read — `data-density` only has a reader on
- * `:root` — and is gone from here because the log panel already owns a
- * working one; the workspace store now feeds that control instead of
- * shadowing it, so the attribute on this element finally matches what the
- * list renders.
+ * The header uses the shared management band (identity row plus channel tabs).
+ * Density is controlled inside `LogPanel` and backed by the workspace store so
+ * `data-density` on this container stays aligned with the rendered list.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -181,8 +167,8 @@ export function DiagnosticsWorkspace() {
   // The Incidents channel's consent panel needs a service to submit to; the
   // connection lives with Settings → Diagnostics and is read, not owned, here.
   const diagnosticService = useDiagnosticConnection()
-  // Only the Service channel talks to the remote service: mounted at shell
-  // level, the console used to send `listGroups` on every `/logs` visit.
+  // Gate the triage console on the Service channel so visiting `/logs` on
+  // local channels does not trigger remote `listGroups` requests.
   const selectGroup = useCallback((groupId: string | null) => {
     writePageParams({ [GROUP_PARAM]: groupId })
   }, [])
@@ -199,9 +185,9 @@ export function DiagnosticsWorkspace() {
     onChanged: () => incidents.refresh(),
     onConfigure: () => router.push("/settings?section=diagnostics"),
   })
-  // One poll for the page: the header chip and the Logs channel's transport
-  // tiles used to run two (5 s and 2 s) and could disagree. The panel takes
-  // this one via `transportHealth` and starts none of its own.
+  // Single shared poll for the header health chip and the Logs channel's
+  // transport tiles so both surfaces always agree; `LogPanel` consumes this
+  // via `transportHealth` without starting a second timer.
   const transportHealth = useTransportHealth({
     autoRefresh: true,
     refreshInterval: 2000,
@@ -212,10 +198,9 @@ export function DiagnosticsWorkspace() {
   const [selectedID, setSelectedID] = useState<string | null>(
     () => searchParams?.get(INCIDENT_PARAM) ?? null
   )
-  // The preview is keyed by the incident it was read for. It used to be one
-  // slot filled by the last click, so an auto-selected first incident showed
-  // "No preview", and filtering the clicked one away showed the next incident
-  // beside the previous one's preview — with Submit enabled for it.
+  // Key the preview by the incident it was loaded for so auto-selection and
+  // filtering never display a stale preview beside a different incident or
+  // enable Submit against mismatched data.
   const [previewState, setPreviewState] = useState<{
     key: string
     value: unknown
@@ -430,9 +415,8 @@ export function DiagnosticsWorkspace() {
     [healthByTransport, nativeLogging]
   )
 
-  /** "Reset layout" is a rare, whole-page action that used to sit in the
-   * header as a labelled button competing with Configure. It lives in the
-   * overflow menu. */
+  /** Place the rare whole-page "Reset layout" action in the overflow menu so
+   * it does not compete with primary header actions such as Configure. */
   const overflowActions = useMemo<FeatureHeaderAction[]>(
     () => [
       {
@@ -472,8 +456,8 @@ export function DiagnosticsWorkspace() {
         back={{ label: t("breadcrumbHome"), href: "/", testId: "logs-back-home" }}
         title={t("title")}
         description={t("description")}
-        // What the channel on screen holds. It used to be each tab's tooltip,
-        // which only a hover could read.
+        // Visible summary of the active channel so its scope is readable
+        // without hovering a tab.
         context={
           <span data-testid="logs-channel-description">{t(`viewDescriptions.${activeView}`)}</span>
         }

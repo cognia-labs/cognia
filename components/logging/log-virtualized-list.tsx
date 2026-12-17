@@ -1,17 +1,14 @@
 "use client"
 
 /**
- * VirtualizedLogList
+ * VirtualizedLogList — virtualized log list built on `@tanstack/react-virtual`.
  *
- * Extracted from log-panel.tsx — virtualized log list with @tanstack/react-virtual.
- *
- * A `listbox` of `option` rows with a roving tab stop: the panel's keyboard
- * cursor (`focusedIndex`) decides which row Tab lands on, and while focus is
- * inside the list the cursor carries DOM focus with it, so j / k / the arrows
- * move what a screen reader announces and not only a highlight. The trace
- * grouping that used to live here (`groupByTraceId` → `TraceGroup`) is gone:
- * no host ever turned it on, it bypassed the virtualizer, and the panel's
- * trace view is the grouped reading of the same rows.
+ * Renders a `listbox` of `option` rows with a roving tab stop: the panel's
+ * keyboard cursor (`focusedIndex`) determines which row Tab lands on, and
+ * while focus is inside the list the cursor carries DOM focus with it so
+ * `j` / `k` and arrow keys move both visual selection and screen-reader
+ * announcements. Trace-grouped reading of the same rows is handled by the
+ * panel's trace view so this list stays flat and fully virtualized.
  */
 
 import React, { useEffect, useState } from "react"

@@ -1,39 +1,29 @@
 "use client"
 
 /**
- * The `/logs` Errors channel (view id `diagnostics`, kept because
- * `?channel=diagnostics` links exist) — this machine's error-level log
- * entries, the diagnostic snapshot taken with them, and the export/clear
- * controls that go with them.
+ * The `/logs` Errors channel (view id `diagnostics`, preserved for existing
+ * `?channel=diagnostics` deep links) — this machine's error-level log
+ * entries, the accompanying diagnostic snapshot, and their export/clear
+ * controls.
  *
  * These are *logged* failures: the in-memory recent-error buffer plus stored
- * error/fatal entries (and diagnostic-origin warnings). They are not process
- * crashes — those are the Crash reports channel (`incidents`), native reports
- * a panic or a fault left behind — and not the Service channel, which is what
- * a diagnostic service accepted from everyone. Three subjects, one workspace.
+ * error/fatal entries (and diagnostic-origin warnings). Process crashes live
+ * in the Crash reports channel (`incidents`), and remote triage lives in the
+ * Service channel.
  *
- * This surface used to live in Settings → Diagnostics → "Crash logs", which
- * meant the one page named after logs sent you to Settings to read these.
+ * Layout and behaviour match sibling `/logs` channels: a filter row, a flat
+ * scrolling list, and a resizable detail pane that turns into a sheet below
+ * `xl` (with `open` gated in JS on that breakpoint, because a CSS-hidden
+ * sheet still mounts its overlay and traps focus). Filters live in the
+ * workspace store so switching channels preserves them, "Clear stored"
+ * confirms before removing only the entries this channel lists, and every
+ * action reports success or failure via a toast:
  *
- * The chrome is deliberately the sibling channels' chrome: a filter row, a
- * flat list that fills, and a resizable detail pane that becomes a sheet below
- * `xl` — with the sheet's `open` gated in JS on that breakpoint, because a
- * CSS-hidden sheet still mounts its overlay and traps focus. The filters live
- * in the workspace store, so leaving the channel does not reset them.
- * "Clear stored" asks first and only removes the entries this channel lists.
- * Every action reports its outcome in a toast, failures included. What changed
- * beyond the move:
- *
- *   - Severity no longer paints itself from the raw Tailwind palette
- *     (`bg-red-500`, `emerald-500`, `slate-400`). It goes through the same
- *     four tones the transport tiles use, so it follows the theme and the
- *     style pack instead of ignoring both.
- *   - The counts strip became the level filter. It was five numbers you could
- *     only read, sitting above a `<Select>` that did the filtering; the
- *     numbers are the control now and the select is gone.
- *   - The action row is one `ButtonGroup` of icons with labels that appear as
- *     the pane widens, rather than five labelled buttons that wrapped onto a
- *     second line in the width this pane actually gets.
+ *   - Severity uses the same four semantic tones as the transport tiles so it
+ *     tracks the active theme and style pack (ADR-0148).
+ *   - The counts strip acts directly as the level filter control.
+ *   - Actions sit in a single icon `ButtonGroup` whose text labels appear as
+ *     the pane widens, preventing multi-line wrapping at narrow widths.
  */
 
 import { useCallback, useMemo, useState } from "react"
@@ -118,9 +108,8 @@ import {
 /* ─── Tone vocabulary ───────────────────────────────────────────────────── */
 
 /**
- * The same four tones `LogPanelStatsBar` paints transport tiles with. Severity
- * used to reach for `bg-red-600` / `bg-amber-500` / `bg-slate-300` directly,
- * which survives neither a theme swap nor a style pack (ADR-0148).
+ * Semantic tone vocabulary shared with `LogPanelStatsBar` transport tiles so
+ * severity styling adapts across theme swaps and style packs (ADR-0148).
  */
 type Tone = "danger" | "warning" | "info" | "success" | "muted"
 
@@ -475,8 +464,8 @@ function CrashDetail({
             <LogDetailPanel log={item.logEntry} relatedLogs={relatedLogs} variant="embedded" />
           ) : null}
 
-          {/* Ruled sections, not boxes: the pane is already the frame, and
-              these used to be a bordered section holding bordered tiles. */}
+          {/* Ruled sections rather than nested boxes: the detail pane
+              already provides the outer frame. */}
           <section className="space-y-1 border-t pt-3" data-testid="crash-native-section">
             <h3 className="flex items-center gap-2 text-sm font-medium">
               <ScrollTextIcon className="size-4 text-muted-foreground" aria-hidden />
@@ -588,9 +577,9 @@ export function CrashDiagnosticsWorkspace() {
   })
 
   /**
-   * Run one action with the busy flag up, and answer it: `success` (when
-   * given) on completion, `failure` on a throw. A rejected action used to
-   * escape as an unhandled rejection with nothing on screen.
+   * Run one action under the busy flag and surface its outcome in a toast:
+   * `success` (when provided) on completion, or `failure` when the action
+   * throws so rejections never go unreported.
    */
   const run = useCallback(
     async <T,>(
@@ -957,8 +946,8 @@ export function CrashDiagnosticsWorkspace() {
       <Sheet open={!wide && sheetOpen && selectedItem !== null} onOpenChange={setSheetOpen}>
         <SheetContent
           side={narrow ? "bottom" : "right"}
-          // Room for the sheet's own close button beside the header's copy /
-          // open-folder group, which it used to sit on top of.
+          // Reserve right padding for the sheet's close button so it clears
+          // the header's copy / open-folder action group.
           className={cn(
             "@container/crash-detail p-0 [&_[data-detail-header]]:pr-12",
             narrow ? "h-dvh max-h-dvh" : "w-[min(92vw,560px)] sm:max-w-none"

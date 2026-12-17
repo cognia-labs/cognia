@@ -26,6 +26,9 @@ const DEFAULT_OPTIONS: LogStreamOptions = {
   useRegex: false,
 }
 
+/** Coalesce burst `logs-flushed` BroadcastChannel notifications into one poll. */
+const BROADCAST_COALESCE_MS = 150
+
 export function buildSearchText(log: StructuredLogEntry): string {
   let text = `${log.message}\n${log.module}`
   if (log.code) text += `\n${log.code}`
@@ -93,11 +96,13 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
   const scannedCountRef = useRef(0)
   const [windowCapped, setWindowCapped] = useState(false)
 
-  const transportRef = useRef<IndexedDBTransport | null>(null)
   const initialFetchDone = useRef(false)
   const lastFetchedTimestamp = useRef<string | null>(null)
   const pollingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const searchTextCache = useRef<Map<string, string>>(new Map())
+  const fetchSeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   // Keep latest opts in a ref so the long-lived fetch function reads current values
   // without recreating itself (which would re-run all effects).
@@ -106,31 +111,37 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
     optsRef.current = opts
   })
 
-  // Filter key drives incremental-state reset.
-  const filterKey = `${opts.level}|${opts.module}|${opts.traceId}|${opts.searchQuery}|${opts.useRegex}|${opts.tags?.join(",")}`
-
   useEffect(() => {
-    transportRef.current = resolveActiveIndexedDBTransport()
+    mountedRef.current = true
     return () => {
-      transportRef.current = null
+      mountedRef.current = false
+      fetchSeqRef.current += 1
     }
   }, [])
 
-  // Reset incremental cursors whenever the filter key changes.
+  // Filter key drives incremental-state reset.
+  const filterKey = `${opts.level}|${opts.module}|${opts.traceId}|${opts.searchQuery}|${opts.useRegex}|${opts.tags?.join(",")}`
+
+  // Reset incremental cursors and invalidate any in-flight fetch whenever the
+  // filter changes so an older slower query cannot overwrite the new view.
   useEffect(() => {
+    fetchSeqRef.current += 1
     lastFetchedTimestamp.current = null
     initialFetchDone.current = false
     scannedCountRef.current = 0
   }, [filterKey])
 
   // Stable fetch function — deps are React-stable (setters + ref), so the identity
-  // is constant for the lifetime of the hook. Implementation reads `optsRef.current`.
+  // is constant for the lifetime of the hook. Implementation reads `optsRef.current`
+  // and always resolves the currently registered IndexedDBTransport so toggling
+  // persistence in Settings never leaves a dead closed handle cached here.
   const fetchLogs = useMemo(() => {
     return async () => {
+      const seq = ++fetchSeqRef.current
       const currentOpts = optsRef.current
-      const activeTransport = transportRef.current ?? resolveActiveIndexedDBTransport()
-      transportRef.current = activeTransport
+      const activeTransport = resolveActiveIndexedDBTransport()
       if (!activeTransport) {
+        if (!mountedRef.current || seq !== fetchSeqRef.current) return
         setIsLoading(false)
         initialFetchDone.current = true
         return
@@ -156,11 +167,13 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
           filter.traceId = currentOpts.traceId
         }
 
-        if (initialFetchDone.current && lastFetchedTimestamp.current) {
+        const isIncremental = initialFetchDone.current && lastFetchedTimestamp.current !== null
+        if (isIncremental && lastFetchedTimestamp.current) {
           filter.since = new Date(lastFetchedTimestamp.current)
         }
 
-        let fetchedLogs = await activeTransport.getLogs(filter)
+        const rawFetchedLogs = await activeTransport.getLogs(filter)
+        if (!mountedRef.current || seq !== fetchSeqRef.current) return
 
         // The window is measured on what the store handed back, before the
         // search below narrows it: a full fetch that hit the limit, or an
@@ -172,16 +185,29 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
         const limit = currentOpts.maxLogs ?? DEFAULT_OPTIONS.maxLogs ?? 1000
         const previousNewest = lastFetchedTimestamp.current
         const scanned =
-          initialFetchDone.current && filter.since && previousNewest
+          isIncremental && filter.since && previousNewest
             ? Math.min(
                 limit,
                 scannedCountRef.current +
-                  fetchedLogs.filter((log) => log.timestamp > previousNewest).length
+                  rawFetchedLogs.filter((log) => log.timestamp > previousNewest).length
               )
-            : Math.min(limit, fetchedLogs.length)
+            : Math.min(limit, rawFetchedLogs.length)
         scannedCountRef.current = scanned
         setWindowCapped(scanned >= limit)
 
+        // Advance the incremental cursor from the pre-filter store rows so
+        // non-matching tail rows are not re-scanned and re-counted on every poll.
+        if (rawFetchedLogs.length > 0) {
+          const newest = rawFetchedLogs.reduce(
+            (max, log) => (log.timestamp > max ? log.timestamp : max),
+            rawFetchedLogs[0].timestamp
+          )
+          if (!lastFetchedTimestamp.current || newest > lastFetchedTimestamp.current) {
+            lastFetchedTimestamp.current = newest
+          }
+        }
+
+        let fetchedLogs = rawFetchedLogs
         const matches = createLogSearchMatcher(
           currentOpts.searchQuery,
           Boolean(currentOpts.useRegex),
@@ -196,17 +222,7 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
           )
         }
 
-        if (fetchedLogs.length > 0) {
-          const newest = fetchedLogs.reduce(
-            (max, log) => (log.timestamp > max ? log.timestamp : max),
-            fetchedLogs[0].timestamp
-          )
-          if (!lastFetchedTimestamp.current || newest > lastFetchedTimestamp.current) {
-            lastFetchedTimestamp.current = newest
-          }
-        }
-
-        if (initialFetchDone.current && filter.since) {
+        if (isIncremental && filter.since) {
           setLogs((prev) => {
             if (fetchedLogs.length === 0) return prev
             const existingIds = new Set(prev.map((l) => l.id))
@@ -221,24 +237,22 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
           setLogs(fetchedLogs)
         }
       } catch (err) {
+        if (!mountedRef.current || seq !== fetchSeqRef.current) return
         setError(err instanceof Error ? err : new Error("Failed to fetch logs"))
       } finally {
-        setIsLoading(false)
-        initialFetchDone.current = true
+        if (mountedRef.current && seq === fetchSeqRef.current) {
+          setIsLoading(false)
+          initialFetchDone.current = true
+        }
       }
     }
   }, [])
 
   // Initial + filter-change fetch — runs whenever the resolved filter changes.
   useEffect(() => {
-    let cancelled = false
     void (async () => {
       await fetchLogs()
-      if (cancelled) return
     })()
-    return () => {
-      cancelled = true
-    }
   }, [fetchLogs, filterKey])
 
   // Auto-refresh polling
@@ -251,17 +265,25 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
     }, interval)
 
     const unsubscribe = IndexedDBTransport.onLogsUpdated(() => {
-      void fetchLogs()
-      // Reset polling timer to avoid double-fetch
-      if (pollingTimerRef.current) {
-        clearInterval(pollingTimerRef.current)
-      }
-      pollingTimerRef.current = setInterval(() => {
+      if (broadcastTimerRef.current) return
+      broadcastTimerRef.current = setTimeout(() => {
+        broadcastTimerRef.current = null
         void fetchLogs()
-      }, interval)
+        // Reset polling timer to avoid double-fetch right after a broadcast.
+        if (pollingTimerRef.current) {
+          clearInterval(pollingTimerRef.current)
+        }
+        pollingTimerRef.current = setInterval(() => {
+          void fetchLogs()
+        }, interval)
+      }, BROADCAST_COALESCE_MS)
     })
 
     return () => {
+      if (broadcastTimerRef.current) {
+        clearTimeout(broadcastTimerRef.current)
+        broadcastTimerRef.current = null
+      }
       if (pollingTimerRef.current) {
         clearInterval(pollingTimerRef.current)
         pollingTimerRef.current = null
@@ -281,18 +303,18 @@ export function useLogStream(options: LogStreamOptions = {}): LogStreamResult {
     }
   }, [logs])
 
-  // Stable clearLogs — relies on transport ref and React-stable setters.
+  // Stable clearLogs — resolves the live transport and relies on React-stable setters.
   // A failure is thrown to the caller, not parked in `error`: `error` is the
   // list's load state, and a failed clear used to replace a perfectly good
   // list with "failed to load logs" while the caller toasted "cleared".
   const clearLogs = useMemo(() => {
     return async () => {
-      const activeTransport = transportRef.current ?? resolveActiveIndexedDBTransport()
-      transportRef.current = activeTransport
+      const activeTransport = resolveActiveIndexedDBTransport()
       if (!activeTransport) {
         throw new Error("Log store unavailable")
       }
       await activeTransport.clear()
+      fetchSeqRef.current += 1
       setLogs([])
       lastFetchedTimestamp.current = null
       scannedCountRef.current = 0

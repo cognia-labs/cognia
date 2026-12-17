@@ -144,6 +144,20 @@ describe("useNativeLogQuery", () => {
       jest.useRealTimers()
     }
   })
+
+  it("treats a no-op setQuery patch as a stable state reference without refiring logs_query", async () => {
+    const { result } = renderHook(() => useNativeLogQuery())
+    await waitFor(() => expect(result.current.available).toBe(true))
+    const callsBefore = queryMock.mock.calls.length
+    const refBefore = result.current.query
+
+    act(() => {
+      result.current.setQuery({ contains: undefined })
+    })
+
+    expect(result.current.query).toBe(refBefore)
+    expect(queryMock.mock.calls.length).toBe(callsBefore)
+  })
 })
 
 describe("classifyNativeLogError", () => {

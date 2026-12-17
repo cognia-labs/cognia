@@ -73,47 +73,12 @@ import { formatCost } from "@cognia/agent-trace/cost-formatter"
 import type { AgentTraceEventType } from "@/types/agent/agent-trace"
 import type { StructuredLogEntry } from "@cognia/logging"
 import { LEVEL_THEME } from "@cognia/logging/level-theme"
-import type { CogniaDiagnostic, DiagnosticSource } from "@cognia/diagnostics"
+import type { CogniaDiagnostic } from "@cognia/diagnostics"
 import { DiagnosticCard } from "@/components/error/diagnostic-card"
 import type { DiagnosticActionHandlers } from "@/components/error/diagnostic-actions"
 import { buildDefaultDiagnosticHandlers } from "@/hooks/diagnostics/use-default-diagnostic-handlers"
-import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
+import { diagnosticSourceForModule, toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import { exportCrashLogBundleNow } from "@/lib/logging/crash-log"
-
-function inferDiagnosticSource(moduleName: string): DiagnosticSource {
-  const head = moduleName.split(/[:.-]/)[0]?.toLowerCase() ?? ""
-  switch (head) {
-    case "chat":
-      return "chat"
-    case "plugin":
-    case "plugins":
-      return "plugin"
-    case "workflow":
-    case "workflows":
-      return "workflow"
-    case "scheduler":
-      return "scheduler"
-    case "connectors":
-    case "connector":
-      return "connector"
-    case "native":
-    case "tauri":
-      return "tauri"
-    case "store":
-    case "db":
-    case "storage":
-      return "storage"
-    case "settings":
-      return "settings"
-    case "ai":
-    case "provider":
-      return "provider"
-    case "execution":
-      return "execution"
-    default:
-      return "unknown"
-  }
-}
 
 function deriveLogDiagnostic(log: StructuredLogEntry): CogniaDiagnostic | null {
   if (log.level !== "warn" && log.level !== "error" && log.level !== "fatal") {
@@ -132,7 +97,7 @@ function deriveLogDiagnostic(log: StructuredLogEntry): CogniaDiagnostic | null {
       ? `${errorMessage}\n${log.stack}`
       : errorMessage
   const diag = toDiagnostic(input, {
-    source: inferDiagnosticSource(log.module),
+    source: diagnosticSourceForModule(log.module),
   })
   // Only show the remediation card when the entry classified to a concrete
   // actionable diagnostic code — never show a generic "Unknown error" card.

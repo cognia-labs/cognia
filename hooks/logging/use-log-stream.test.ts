@@ -12,7 +12,11 @@ const onLogsUpdatedMock = jest.fn(
 )
 
 const constructedCount = jest.fn()
-const fakeTransportInstance = {
+let activeTransportInstance: {
+  getLogs: (filter: unknown) => Promise<unknown[]>
+  clear: () => Promise<void>
+  getStats: jest.Mock
+} = {
   getLogs: (filter: unknown) => getLogsMock(filter),
   clear: () => clearMock(),
   getStats: jest.fn(async () => ({ byModule: { foo: 1 } })),
@@ -30,7 +34,7 @@ jest.mock("@cognia/logging", () => {
   }
   return {
     IndexedDBTransport: FakeIndexedDBTransport,
-    getTransport: (name: string) => (name === "indexeddb" ? fakeTransportInstance : undefined),
+    getTransport: (name: string) => (name === "indexeddb" ? activeTransportInstance : undefined),
     getRegisteredModules: () => ["alpha", "beta"],
   }
 })
@@ -41,6 +45,11 @@ beforeEach(() => {
   getLogsMock.mockReset().mockResolvedValue([])
   clearMock.mockReset().mockResolvedValue(undefined)
   onLogsUpdatedMock.mockReset().mockReturnValue(() => undefined)
+  activeTransportInstance = {
+    getLogs: (filter: unknown) => getLogsMock(filter),
+    clear: () => clearMock(),
+    getStats: jest.fn(async () => ({ byModule: { foo: 1 } })),
+  }
 })
 
 const sampleEntry = (
@@ -186,6 +195,113 @@ describe("useLogStream", () => {
     const { result } = renderHook(() => useLogStream())
     await waitFor(() => expect(result.current.logs).toHaveLength(1))
     expect(result.current.logRate).toBe(0)
+  })
+
+  it("ignores stale responses from an earlier filter when a newer filter settles first", async () => {
+    let resolveSlow!: (rows: unknown[]) => void
+    getLogsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSlow = resolve
+          })
+      )
+      .mockResolvedValueOnce([sampleEntry({ id: "fresh-error", level: "error" })])
+
+    const { result, rerender } = renderHook(
+      ({ level }: { level: "all" | "error" }) => useLogStream({ level }),
+      { initialProps: { level: "all" as "all" | "error" } }
+    )
+
+    rerender({ level: "error" })
+    await waitFor(() => expect(result.current.logs.map((l) => l.id)).toEqual(["fresh-error"]))
+
+    // Now the stale initial fetch settles; it must NOT clobber the newer filter's logs.
+    await act(async () => {
+      resolveSlow([sampleEntry({ id: "stale-info", level: "info" })])
+      await Promise.resolve()
+    })
+    expect(result.current.logs.map((l) => l.id)).toEqual(["fresh-error"])
+  })
+
+  it("picks up a re-registered IndexedDBTransport instead of pinning a closed reference", async () => {
+    getLogsMock.mockResolvedValueOnce([sampleEntry({ id: "from-old" })])
+    const { result } = renderHook(() => useLogStream())
+    await waitFor(() => expect(result.current.logs.map((l) => l.id)).toEqual(["from-old"]))
+
+    const replacementGetLogs = jest.fn(async () => [sampleEntry({ id: "from-new" })])
+    activeTransportInstance = {
+      getLogs: replacementGetLogs,
+      clear: jest.fn(async () => undefined),
+      getStats: jest.fn(async () => ({ byModule: {} })),
+    }
+
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(replacementGetLogs).toHaveBeenCalled()
+    expect(result.current.logs.map((l) => l.id)).toEqual(["from-new", "from-old"])
+  })
+
+  it("advances lastFetchedTimestamp from pre-filter rows so non-matching polls do not falsely cap the window", async () => {
+    const matchRow = sampleEntry({
+      id: "m1",
+      message: "needle",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    })
+    const noiseRow = sampleEntry({
+      id: "n1",
+      message: "unrelated",
+      timestamp: "2026-01-01T00:01:00.000Z",
+    })
+    getLogsMock.mockResolvedValue([noiseRow, matchRow])
+
+    const { result } = renderHook(() => useLogStream({ maxLogs: 3, searchQuery: "needle" }))
+    await waitFor(() => expect(result.current.logs.map((l) => l.id)).toEqual(["m1"]))
+    expect(result.current.windowCapped).toBe(false)
+
+    // Repeat incremental polls returning only the same `since`-inclusive newest non-matching row.
+    getLogsMock.mockResolvedValue([noiseRow])
+    await act(async () => {
+      await result.current.refresh()
+      await result.current.refresh()
+      await result.current.refresh()
+    })
+    expect(result.current.windowCapped).toBe(false)
+  })
+
+  it("coalesces burst BroadcastChannel notifications into a single refresh", async () => {
+    jest.useFakeTimers()
+    try {
+      let broadcastCb: ((count: number) => void) | null = null
+      onLogsUpdatedMock.mockImplementation((cb: unknown) => {
+        broadcastCb = cb as (count: number) => void
+        return () => undefined
+      })
+      getLogsMock.mockResolvedValue([sampleEntry()])
+
+      renderHook(() => useLogStream({ autoRefresh: true, refreshInterval: 10_000 }))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      const initialCalls = getLogsMock.mock.calls.length
+
+      act(() => {
+        broadcastCb?.(1)
+        broadcastCb?.(1)
+        broadcastCb?.(1)
+        broadcastCb?.(1)
+      })
+      expect(getLogsMock.mock.calls.length).toBe(initialCalls)
+
+      await act(async () => {
+        jest.advanceTimersByTime(200)
+        await Promise.resolve()
+      })
+      expect(getLogsMock.mock.calls.length).toBe(initialCalls + 1)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
 

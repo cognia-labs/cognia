@@ -1,25 +1,19 @@
 "use client"
 
 /**
- * Device-local layout + filter preferences for the `/logs` workspace.
+ * Device-local layout and filter preferences for the `/logs` workspace.
  *
- * The workspace used to have six peer views (`health / logs / incidents /
- * receipts / recovery / advanced`) and opened on `health` — four hard-coded
- * status cards with no data source — so the page named "Logs" showed no logs
- * until you clicked. Three of those views were pure copy; the real status they
- * gestured at (transport health, native-log readiness, queue depth) has a
- * live implementation in Settings → Logs → Overview.
+ * The workspace exposes five channels — **logs / traces / diagnostics /
+ * incidents / service** — defaulting to `logs`. Live transport health,
+ * native-log readiness, and queue depth are configured in Settings → Logs →
+ * Overview. Incidents carrying a receipt code are filtered via a boolean
+ * toggle on the `incidents` channel rather than a separate view.
  *
- * It is now five channels — **logs / traces / diagnostics / incidents /
- * service** — defaulting to `logs`. `receipts` was never a view, only
- * "incidents that carry a receipt code", so it is a boolean filter on the
- * incidents channel.
- *
- * The Traces channel additionally carries a sub-view (`explore` / `dashboard`)
- * since the standalone `/observability` route folded into it. Only that switch
- * lives here — the range, filters, refresh cadence, thresholds and panel
- * layout it shares with the dashboard stay in `stores/observability`, so a
- * deep link or an imported dashboard config keeps meaning one thing.
+ * The Traces channel also carries an `explore` / `dashboard` sub-view switch.
+ * Only that switch lives here — the time range, filters, refresh cadence,
+ * thresholds, and panel layout shared across both sub-views stay in
+ * `stores/observability` so deep links and imported dashboard configs share
+ * a single source of truth.
  */
 
 import { create } from "zustand"
@@ -51,8 +45,8 @@ export type LogWorkspaceView = "logs" | "traces" | "diagnostics" | "incidents" |
 /**
  * The Traces channel's two sub-views. `explore` is the per-trace surface
  * (list → timeline + waterfall → span detail); `dashboard` is the aggregate
- * panel grid that used to be the standalone `/observability` route. They share
- * one time range, one filter set and one Dexie read — see `TraceWorkspace`.
+ * panel grid. Both share one time range, one filter set, and one Dexie read
+ * — see `TraceWorkspace`.
  */
 export type TraceSubView = "explore" | "dashboard"
 
@@ -61,9 +55,9 @@ export const TRACE_SUB_VIEWS: readonly TraceSubView[] = ["explore", "dashboard"]
 export type LogWorkspaceDensity = "compact" | "comfortable" | "spacious"
 export type LogWorkspaceSource = "all" | "desktop" | "mobile"
 /**
- * The Crash reports channel's lifecycle filter, in the service's own
- * `incident_state` vocabulary (snake_case, `packaged` included). It used to be
- * a camelCase copy without `packaged`, which no stored state could ever match.
+ * The Crash reports channel's lifecycle filter, using the service's own
+ * `incident_state` vocabulary (snake_case, including `packaged`) so filter
+ * values match stored incident states directly.
  */
 export type IncidentStateFilter = "all" | IncidentClientState
 
@@ -95,16 +89,15 @@ const DEFAULTS = {
   detailWidth: DEFAULT_DETAIL_WIDTH,
   activeSource: "all" as LogWorkspaceSource,
   incidentStateFilter: "all" as IncidentStateFilter,
-  /** The former `receipts` view, demoted to a filter on the incidents channel. */
+  /** Filter the incidents channel to entries that carry a receipt code. */
   receiptsOnly: false,
   traceSubView: "explore" as TraceSubView,
   traceErrorsOnly: false,
   /**
-   * The Errors channel's filters. They used to be local state in
-   * `useCrashLogs`, so switching to another channel and back silently reset
-   * them. Source and level persist; the search text lives here for the
-   * session only (see `partialize`) — a query restored days later is a list
-   * that looks empty for no visible reason.
+   * The Errors channel's filters, stored here so switching channels and back
+   * preserves them. Source and level persist across reloads; the search text
+   * is session-only (see `partialize`) so a stale query does not make the list
+   * appear unexpectedly empty days later.
    */
   crashSource: "all" as CrashLogSourceFilter,
   crashLevel: "all" as CrashLogLevelFilter,

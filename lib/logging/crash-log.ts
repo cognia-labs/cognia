@@ -298,7 +298,10 @@ export function buildCrashLogExportBundle(params: {
 }): CrashLogExportBundle {
   return {
     exportedAt: params.exportedAt,
-    filters: params.filters,
+    filters: {
+      ...params.filters,
+      search: params.filters.search ? sanitizeText(params.filters.search) : params.filters.search,
+    },
     diagnostics: params.diagnostics
       ? (sanitizeValue(params.diagnostics) as CrashDiagnosticsSnapshot)
       : null,
@@ -391,25 +394,28 @@ export interface ExportCrashLogBundleNowOptions {
 export async function exportCrashLogBundleNow(
   opts: ExportCrashLogBundleNowOptions = {}
 ): Promise<void> {
-  if (typeof window === "undefined") {
+  // Keep the import sites inside the browser branch. Webpack still resolves
+  // imports after an early return in the server build of the error boundary.
+  const dependencies =
+    typeof window !== "undefined"
+      ? await Promise.all([
+          import("@cognia/logging/recent-errors"),
+          import("./bootstrap"),
+          import("@/lib/native/native-logging"),
+          import("@/lib/native/local-runtime"),
+          import("@/lib/native/window-diagnostics"),
+        ])
+      : null
+  if (!dependencies) {
     throw new Error("exportCrashLogBundleNow requires a browser environment")
   }
-
-  // Lazy-load the runtime dependencies so this module remains tree-shakable for
-  // any consumer that only imports the pure helpers above.
   const [
     { getRecentErrorLogs, recordRecentErrorLog },
     { getIndexedDBTransport },
     { getNativeLoggingReadiness, getNativeLoggingReadinessSnapshot, getNativeLogDirectory },
     { getLocalRuntimeDiagnostics },
     { getWindowDiagnostics },
-  ] = await Promise.all([
-    import("@cognia/logging/recent-errors"),
-    import("./bootstrap"),
-    import("@/lib/native/native-logging"),
-    import("@/lib/native/local-runtime"),
-    import("@/lib/native/window-diagnostics"),
-  ])
+  ] = dependencies
 
   if (opts.triggerError) {
     const nowIso = new Date().toISOString()

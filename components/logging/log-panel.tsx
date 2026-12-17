@@ -628,8 +628,8 @@ export function LogPanel({
         return
       }
       if (format === "csv") {
-        // Full-fidelity columns: trace/session/source/data used to be dropped,
-        // which made CSV exports useless for correlating incidents.
+        // Full-fidelity columns: include trace, session, source, and data so
+        // CSV exports can be correlated across incidents.
         const esc = (value: string) => `"${value.replace(/"/g, '""').replace(/[\r\n]+/g, " ")}"`
         const csvHeader =
           '"Timestamp","Level","Module","Message","TraceId","SessionId","Source","Data"\n'

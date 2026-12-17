@@ -179,6 +179,20 @@ describe("NativeLogViewer", () => {
     }
   })
 
+  it("does not emit a redundant setQuery on mount when search is empty", () => {
+    jest.useFakeTimers()
+    try {
+      const setQuery = jest.fn()
+      useNativeLogQueryMock.mockReturnValue(makeState({ setQuery }))
+
+      render(<NativeLogViewer />)
+      jest.advanceTimersByTime(1000)
+      expect(setQuery).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("changes the minimum level through the level select", async () => {
     const setQuery = jest.fn()
     useNativeLogQueryMock.mockReturnValue(makeState({ setQuery }))

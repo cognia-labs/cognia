@@ -6,6 +6,7 @@ import {
   buildCrashLogExportBundle,
   buildCrashLogItems,
   deriveDiagnosticsSummary,
+  exportCrashLogBundleNow,
   isCrashRelevantLogEntry,
   serializeCrashLogBundle,
   summarizeCrashLogItems,
@@ -16,6 +17,12 @@ import {
 } from "./crash-log"
 import type { StructuredLogEntry, LogLevel } from "@/types/logging"
 import type { NativeLoggingReadiness } from "@/lib/native/native-logging-readiness"
+
+it("rejects crash export on the server before loading browser diagnostics", async () => {
+  await expect(exportCrashLogBundleNow()).rejects.toThrow(
+    "exportCrashLogBundleNow requires a browser environment"
+  )
+})
 
 function makeEntry(
   id: string,
@@ -376,6 +383,32 @@ describe("buildCrashLogExportBundle", () => {
     expect(String(data.note)).not.toContain("alice@example.com")
     expect(String(data.note)).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123")
     expect(data.self).toBe("[REDACTED]")
+  })
+
+  it("redacts sensitive search queries in exported filters and entry.source.file paths", () => {
+    const items = buildCrashLogItems({
+      recentErrors: [
+        makeEntry("with-source", "error", {
+          message: "crash",
+          source: { file: "/Users/alice/app/src/index.ts", line: 12 },
+        }),
+      ],
+      persistedLogs: [],
+      diagnostics: null,
+    })
+    const bundle = buildCrashLogExportBundle({
+      items,
+      diagnostics: null,
+      exportedAt: "2026-04-29T00:00:00.000Z",
+      filters: {
+        source: "all",
+        level: "all",
+        search: "alice@example.com sk-abcdefghijklmnopqrstuvwxyz0123",
+      },
+    })
+    expect(bundle.filters.search).not.toContain("alice@example.com")
+    expect(bundle.filters.search).not.toContain("sk-abcdefghijklmnopqrstuvwxyz0123")
+    expect(bundle.items[0].logEntry?.source?.file).not.toContain("alice")
   })
 })
 

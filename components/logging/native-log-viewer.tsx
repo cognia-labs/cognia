@@ -106,12 +106,14 @@ export function NativeLogViewer({ className }: NativeLogViewerProps) {
 
   const [search, setSearch] = useState(query.contains ?? "")
   useEffect(() => {
+    const trimmed = search.trim()
+    const nextContains = trimmed.length > 0 ? trimmed : undefined
+    if (nextContains === query.contains) return
     const timer = setTimeout(() => {
-      const trimmed = search.trim()
-      setQuery({ contains: trimmed.length > 0 ? trimmed : undefined })
+      setQuery({ contains: nextContains })
     }, SEARCH_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [search, setQuery])
+  }, [search, query.contains, setQuery])
 
   const entries = useMemo(() => result?.entries ?? [], [result])
 

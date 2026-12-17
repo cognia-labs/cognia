@@ -3,21 +3,18 @@
 /**
  * LogPanelToolbar
  *
- * Extracted from log-panel.tsx — 3-layer toolbar:
+ * Three-layer log panel toolbar:
  *   Layer 1: Primary bar (view mode, search + regex, filters toggle, refresh, more)
  *   Layer 2: Level tabs (All, Error, Warn, Info, Debug, Trace, Bookmarked) + `statsSlot`
  *   Layer 3: Advanced filters — collapsible (module, source, session, time, presets)
  *   Facet chips: every active facet, with a "Clear all", directly above the list
  *
- * Layer 1 used to be eight controls wide, five of them unlabelled icon
- * buttons, two of which had no accessible name at all (the view-mode toggles
- * carried a Tooltip but no `aria-label`, so their only name was an SVG). Three
- * things changed:
+ * Layer 1 keeps primary controls concise with explicit accessible names:
  *
- *   - the regex toggle moved inside the search field, where what it modifies
+ *   - the regex toggle lives inside the search field, where what it modifies
  *     is visible;
- *   - the keyboard-shortcuts button was deleted — it opened the same dialog as
- *     the More menu's "Keyboard shortcuts" item, which is still there;
+ *   - the keyboard-shortcuts entry lives in the More menu rather than as a
+ *     duplicate toolbar button;
  *   - live follow got a button of its own beside refresh. It was reachable
  *     only by shift-click or right-click on the refresh button (whose
  *     accessible name then contradicted what a plain click did), and later by
@@ -116,9 +113,9 @@ export interface LogPanelToolbarProps {
   viewMode: ViewMode
   setViewMode: (v: ViewMode | ((prev: ViewMode) => ViewMode)) => void
   /**
-   * Whether the trace view has anything to group. It used to follow
-   * `includeAgentTrace` alone, so a panel with agent spans switched off hid
-   * the view even while every row carried a trace id.
+   * Whether the trace view has entries to group. Depends on trace-bearing
+   * entries as well as `includeAgentTrace` so rows with trace IDs remain
+   * groupable when agent spans are off.
    */
   traceViewAvailable: boolean
 
@@ -164,9 +161,9 @@ export interface LogPanelToolbarProps {
   clearLogs: () => void
   showDetailPanel: boolean
   setShowDetailPanel: (v: boolean) => void
-  /** Whether there is a selected entry the detail pane could show. The menu
-   * item that toggles the pane used to be live with nothing selected, and
-   * "opened" a pane that the layout then refused to render. */
+  /** Whether there is a selected entry the detail pane can show. Disables
+   * the toggle menu item when nothing is selected so it cannot open an empty
+   * pane that the layout hides. */
   canShowDetail?: boolean
   /** Resets every facet (level, module, source, session, time, search, trace,
    * transport, bookmarks) in one go — the chip row's "Clear all". */
@@ -296,9 +293,8 @@ function FacetChip({
 }
 
 /**
- * Save-as-preset with a name. The button used to save immediately as
- * "Preset 1", "Preset 2" … — English on every locale, with no way to rename,
- * so a list of three presets could not be told apart without applying each.
+ * Save-as-preset popover with a user-supplied name so saved filter presets are
+ * distinguishable and localized rather than numbered placeholders.
  */
 function SavePresetButton({
   defaultName,
@@ -543,9 +539,9 @@ function LogPanelToolbarImpl({
           searchPlaceholder={t("panel.searchPlaceholder")}
         />
 
-        {/* View mode toggle — a radio group in behaviour, so it says so:
-            `aria-pressed` carries the selection and `aria-label` carries the
-            name the tooltip used to be the only source of. */}
+        {/* View mode toggle — carries `aria-pressed` for selection and
+            `aria-label` for an explicit accessible name independent of the
+            tooltip. */}
         <div
           className="flex shrink-0 items-center rounded-md bg-(--control-fill)"
           role="group"
@@ -604,10 +600,8 @@ function LogPanelToolbarImpl({
           </TooltipContent>
         </Tooltip>
 
-        {/* Live follow and refresh are two controls. They used to be one
-            button whose plain click refreshed while its accessible name — with
-            follow on — said "Disable auto-refresh"; turning follow on or off
-            took a shift-click, a right-click, or a trip into the More menu. */}
+        {/* Live follow and manual refresh are separate controls so toggling
+            auto-refresh has a clear pressed state and direct click target. */}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -797,9 +791,8 @@ function LogPanelToolbarImpl({
           showing "All" and nothing else, so Error/Warning/Info could not be
           reached until the stats text happened to get longer again. */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-2">
-        {/* Below `sm` the tabs scroll sideways; the trailing edge fades so a
-            phone shows there is more than "All · Error · Warning" — the cut
-            used to fall cleanly between two buttons and read as the end. */}
+        {/* Below `sm` the tabs scroll horizontally; the trailing edge fades
+            to indicate additional level tabs beyond the viewport edge. */}
         <div
           className="flex min-w-0 flex-auto items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:pr-6 max-sm:[mask-image:linear-gradient(to_right,#000_calc(100%-2rem),transparent)]"
           data-edge-fade="true"
@@ -953,9 +946,8 @@ function LogPanelToolbarImpl({
             />
           </InputGroup>
 
-          {/* Time range — one control. Picking "Custom…" opens the calendar
-              anchored to this select; there used to be a second calendar
-              button beside it doing the same thing. */}
+          {/* Time range selector — picking "Custom…" opens the calendar
+              popover anchored directly to this select. */}
           <Popover open={customRangeOpen} onOpenChange={setCustomRangeOpen}>
             <PopoverAnchor asChild>
               <div className="w-full sm:w-auto">
@@ -1119,10 +1111,8 @@ function LogPanelToolbarImpl({
       )}
 
       {/* ── Active facets ──
-          One row, last before the list, so it reads as "what is narrowing the
-          rows below". It used to sit between the search bar and the level row,
-          and the advanced panel rendered the trace / session / transport
-          facets a second time as "focus" buttons beside it. */}
+          Single chip row directly above the list showing every active filter
+          narrowing the rows below. */}
       {activeFacetCount > 0 && (
         <div
           data-testid="log-panel-facet-chip-row"
@@ -1277,12 +1267,11 @@ interface SearchWithHistoryProps {
 /**
  * The search field with its recent-search list, as a WAI-ARIA combobox.
  *
- * Focus never leaves the input. ArrowDown / ArrowUp move an active option
- * that the input points at through `aria-activedescendant`, Enter picks it,
- * Escape closes the list, Delete removes the active entry. The list used to
- * be a cmdk `Command` whose items took DOM focus on ArrowDown — which blurred
- * the input, so the screen reader left the field it was describing, and the
- * window-level `/` and `Esc` shortcuts started firing from inside the list.
+ * Focus stays on the input while ArrowDown / ArrowUp update the active option
+ * referenced by `aria-activedescendant`, Enter selects it, Escape closes the
+ * list, and Delete removes the active entry. Keeping DOM focus on the input
+ * preserves screen-reader context and prevents window-level `/` and `Esc`
+ * shortcuts from firing while navigating history items.
  */
 function SearchWithHistory({
   searchQuery,
@@ -1322,12 +1311,9 @@ function SearchWithHistory({
   }
 
   return (
-    // The 12rem floor used to be a desktop-only assumption: with the view
-    // toggle and the three trailing icon buttons it put the bar at ~458px, so
-    // on a 375px screen "refresh" and "more actions" sat past the edge with
-    // nothing to scroll them into view, and the field gave way instead, down
-    // to a 38px input. The bar wraps now, so the overflow has somewhere to go
-    // and the field can claim a row of its own rather than surrender one.
+    // Full width on narrow viewports so the toolbar wraps cleanly instead of
+    // clipping trailing buttons or compressing the search input; enforces a
+    // 12rem minimum width from `sm` upward.
     <div className="relative w-full min-w-0 basis-full sm:w-auto sm:flex-1 sm:basis-auto sm:min-w-[12rem]">
       <InputGroup className="h-8">
         <InputGroupAddon>

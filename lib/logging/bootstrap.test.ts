@@ -1116,6 +1116,48 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     })
     const names = mod.listRegisteredTransports()
     expect(names).toEqual(expect.arrayContaining(["console", "indexeddb", "observability-spool"]))
+    // The local recovery spool configures bounded TTL pruning so historical
+    // warnings cannot permanently saturate the store.
+    expect(mod.OBSERVABILITY_SPOOL_MAX_AGE_MS).toBe(7 * 24 * 60 * 60 * 1000)
+    const spool = mod.getObservabilitySpoolTransport()?.getSpool()
+    expect(spool).toBeDefined()
+    const expiredAt = new Date(
+      Date.now() - mod.OBSERVABILITY_SPOOL_MAX_AGE_MS - 60_000
+    ).toISOString()
+    const freshAt = new Date().toISOString()
+    const baseEvent = {
+      schemaVersion: 1 as const,
+      kind: "log" as const,
+      severity: "warn" as const,
+      name: "test.spool",
+      code: "test.spool",
+      scope: {
+        tenantId: "t",
+        installationId: "i",
+        runtime: "browser" as const,
+        processId: "p",
+        module: "test",
+        buildId: "b",
+        appVersion: "0.1.0",
+      },
+      correlation: {},
+      privacy: {
+        redactionVersion: "privacy-v1",
+        capturePolicy: "metadata-only" as const,
+        contentCaptured: false,
+        removedFields: [],
+      },
+      delivery: { spoolSequence: 0, flushWatermark: 0 },
+      payload: { message: "spool-ttl-check" },
+    }
+    await spool!.enqueue({ ...baseEvent, eventId: "expired-warn", occurredAt: expiredAt })
+    const freshResult = await spool!.enqueue({
+      ...baseEvent,
+      eventId: "fresh-warn",
+      occurredAt: freshAt,
+    })
+    expect(freshResult.status).toBe("stored")
+    expect(freshResult.evicted.map((record) => record.event.eventId)).toContain("expired-warn")
     // Remote stays detached without a configured endpoint, even when its
     // toggle is on. Langfuse and OTel attach (they run as no-ops without
     // credentials).
@@ -1383,17 +1425,26 @@ describe("bootstrapLogger persistence + transport attach/detach", () => {
     expect(state.transports.indexedDB).toBe(true)
   })
 
-  it("samples per-module rates from the sampling storage key", async () => {
+  it("samples per-module rates from the sampling storage key and clears them on reload when removed", async () => {
+    const { logSampler } = await import("@cognia/logging/sampling")
     localStorage.setItem(
       "cognia-logging-sampling",
-      JSON.stringify({ "noisy-module": 0.25, "ignored-key": "not-a-number" })
+      JSON.stringify({ "noisy-module": 0, "ignored-key": "not-a-number" })
     )
     const mod = await import("./bootstrap")
     const state = mod.bootstrapLogger()
     expect(state.config.minLevel).toBeDefined()
-    // Sampling configuration is opaque from the bootstrap API; the
-    // `samplingRules` payload was accepted (no throw) and the noisy-module
-    // entry stayed, while the bogus rate was filtered out.
+    expect(logSampler.shouldLog("noisy-module", "info")).toBe(false)
+
+    // Clearing the sampling key in another window must propagate back to defaults.
+    localStorage.setItem(mod.LOGGING_SAMPLING_STORAGE_KEY, JSON.stringify({}))
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: mod.LOGGING_SAMPLING_STORAGE_KEY,
+        newValue: JSON.stringify({}),
+      })
+    )
+    expect(logSampler.shouldLog("noisy-module", "info")).toBe(true)
   })
 
   it("persists per-module levels to localStorage and reads them back", async () => {
