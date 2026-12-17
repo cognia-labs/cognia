@@ -8,6 +8,7 @@ import {
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   braveFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -200,6 +201,22 @@ describe("searchVideosWithBrave", () => {
   it("throws on non-ok response", async () => {
     fetchMock.mockResolvedValueOnce(fakeResp({ ok: false, text: "bad" }))
     await expect(searchVideosWithBrave("q", "k")).rejects.toThrow(/Brave Videos/)
+  })
+
+  it("clamps maxResults to 20, defaults image safesearch to strict, and reports degraded controls", async () => {
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    await searchWithBrave("q", "k", { maxResults: 50 })
+    expect(fetchMock.mock.calls[0][0]).toContain("count=20")
+
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    const imgRes = await searchImagesWithBrave("q", "k", { recency: "week", language: "en" })
+    expect(fetchMock.mock.calls[1][0]).toContain("safesearch=strict")
+    expect(imgRes.images).toEqual([])
+    expect(imgRes.diagnostics?.degradedControls).toEqual(["recency", "language"])
+
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    const vidRes = await searchVideosWithBrave("q", "k", { recency: "day" })
+    expect(vidRes.diagnostics?.degradedControls).toEqual(["recency"])
   })
 })
 

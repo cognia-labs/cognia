@@ -1,4 +1,11 @@
-import { buildKeyPool, pickStartIndex, recordKeyAttempt, resetRotationState } from "./key-rotation"
+import {
+  buildKeyPool,
+  pickStartIndex,
+  recordKeyAttempt,
+  recordKeyFailure,
+  recordKeySuccess,
+  resetRotationState,
+} from "./key-rotation"
 import type { SearchProviderSettings } from "./types"
 
 function settings(overrides: Partial<SearchProviderSettings> = {}): SearchProviderSettings {
@@ -79,5 +86,19 @@ describe("pickStartIndex", () => {
     recordKeyAttempt("tavily", "b", 1)
     // c has 0 attempts → chosen
     expect(pickStartIndex("tavily", pool, s)).toBe(2)
+  })
+
+  it("skips recently failed/quarantined keys until cooldown elapses or key succeeds", () => {
+    const pool = ["k1", "k2"]
+    const s = settings({ apiKeyRotationEnabled: false })
+    recordKeyFailure("tavily", "k1", "auth", { cooldownMs: 60_000, now: () => 1_000 })
+    expect(pickStartIndex("tavily", pool, s, { now: () => 2_000 })).toBe(1)
+    // After cooldown expires, primary key is eligible again.
+    expect(pickStartIndex("tavily", pool, s, { now: () => 62_000 })).toBe(0)
+    // Explicit success immediately clears cooldown.
+    recordKeyFailure("tavily", "k1", "rate-limit", { cooldownMs: 60_000, now: () => 70_000 })
+    expect(pickStartIndex("tavily", pool, s, { now: () => 71_000 })).toBe(1)
+    recordKeySuccess("tavily", "k1")
+    expect(pickStartIndex("tavily", pool, s, { now: () => 71_000 })).toBe(0)
   })
 })

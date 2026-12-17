@@ -2,6 +2,7 @@ import { searchWithPerplexity, testPerplexityConnection } from "./perplexity"
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   perplexityFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -41,13 +42,20 @@ describe("searchWithPerplexity", () => {
     expect(r.results[1].publishedDate).toBe("2024-02")
   })
 
-  it("throws when both include and exclude domains are set", async () => {
-    await expect(
-      searchWithPerplexity("q", "k", {
-        includeDomains: ["a"],
-        excludeDomains: ["b"],
-      })
-    ).rejects.toThrow(/mixing/)
+  it("sends includeDomains on the wire when both include and exclude domains are set (host enforces excludes)", async () => {
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: { results: [] } }))
+    await searchWithPerplexity("q", "k", {
+      includeDomains: ["a.com"],
+      excludeDomains: ["b.com"],
+    })
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.search_domain_filter).toEqual(["a.com"])
+  })
+
+  it("handles missing results array without crashing", async () => {
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    const r = await searchWithPerplexity("q", "k")
+    expect(r.results).toEqual([])
   })
 
   it("forwards include domains and country filter", async () => {

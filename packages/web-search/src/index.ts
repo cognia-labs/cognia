@@ -9,6 +9,6 @@ export * from "./search-constants"
 export * from "./search-cache"
 export * from "./search-type-router"
 export * from "./search-query-optimizer"
-export { testProviderConnection as testProviderConnectionClient } from "./provider-test"
+export { testProviderConnection as testProviderConnectionClient } from "./search-service"
 
-export { searchWithTavily, extractContentWithTavily, getAnswerFromTavily } from "./providers/tavily"
+export { searchWithTavily, extractWithTavily } from "./providers/tavily"

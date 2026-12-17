@@ -2,7 +2,6 @@ import {
   searchFetch,
   createSearchProviderFetch,
   braveFetch,
-  bingFetch,
   googleFetch,
   googleAIFetch,
   serpApiFetch,
@@ -11,6 +10,9 @@ import {
   tavilyFetch,
   perplexityFetch,
   serperFetch,
+  deepseekFetch,
+  tinyfishFetch,
+  searxngFetch,
   ProviderHttpError,
   readErrorDetail,
 } from "./proxy-search-fetch"
@@ -124,12 +126,25 @@ describe("proxy-search-fetch", () => {
       await fn({ url: "https://example.com" } as unknown as RequestInfo)
       expect(fetchMock).toHaveBeenCalled()
     })
+
+    it("suppresses error logging for caller AbortError while still logging TimeoutError", async () => {
+      const errorSpy = jest.fn()
+      setWebSearchRuntimeAdapters({ logger: { error: errorSpy } })
+      const fn = createSearchProviderFetch("Test")
+
+      fetchMock.mockRejectedValueOnce(new DOMException("Aborted", "AbortError"))
+      await expect(fn("https://example.com")).rejects.toMatchObject({ name: "AbortError" })
+      expect(errorSpy).not.toHaveBeenCalled()
+
+      fetchMock.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"))
+      await expect(fn("https://example.com")).rejects.toMatchObject({ name: "TimeoutError" })
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe("pre-configured provider fetches", () => {
     it.each([
       ["braveFetch", braveFetch],
-      ["bingFetch", bingFetch],
       ["googleFetch", googleFetch],
       ["googleAIFetch", googleAIFetch],
       ["serpApiFetch", serpApiFetch],
@@ -138,6 +153,9 @@ describe("proxy-search-fetch", () => {
       ["tavilyFetch", tavilyFetch],
       ["perplexityFetch", perplexityFetch],
       ["serperFetch", serperFetch],
+      ["deepseekFetch", deepseekFetch],
+      ["tinyfishFetch", tinyfishFetch],
+      ["searxngFetch", searxngFetch],
     ])("%s is a callable function that delegates to fetch", async (_name, fn) => {
       const resp = (await fn("https://example.com")) as { status: number }
       expect(resp.status).toBe(200)

@@ -9,6 +9,7 @@ import {
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   serperFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -118,7 +119,7 @@ describe("searchNewsWithSerper", () => {
 
   it("throws on error", async () => {
     fetchMock.mockResolvedValueOnce(fakeResp({ ok: false, text: "bad" }))
-    await expect(searchNewsWithSerper("q", "k")).rejects.toThrow(/Serper news/)
+    await expect(searchNewsWithSerper("q", "k")).rejects.toThrow(/Serper/)
   })
 })
 
@@ -137,7 +138,7 @@ describe("searchImagesWithSerper", () => {
 
   it("throws on error", async () => {
     fetchMock.mockResolvedValueOnce(fakeResp({ ok: false, text: "bad" }))
-    await expect(searchImagesWithSerper("q", "k")).rejects.toThrow(/Serper image/)
+    await expect(searchImagesWithSerper("q", "k")).rejects.toThrow(/Serper/)
   })
 })
 
@@ -156,7 +157,7 @@ describe("searchVideosWithSerper", () => {
 
   it("throws on error", async () => {
     fetchMock.mockResolvedValueOnce(fakeResp({ ok: false, text: "bad" }))
-    await expect(searchVideosWithSerper("q", "k")).rejects.toThrow(/Serper video/)
+    await expect(searchVideosWithSerper("q", "k")).rejects.toThrow(/Serper/)
   })
 })
 
@@ -176,7 +177,7 @@ describe("searchScholarWithSerper", () => {
 
   it("throws on error", async () => {
     fetchMock.mockResolvedValueOnce(fakeResp({ ok: false, text: "bad" }))
-    await expect(searchScholarWithSerper("q", "k")).rejects.toThrow(/Serper scholar/)
+    await expect(searchScholarWithSerper("q", "k")).rejects.toThrow(/Serper/)
   })
 })
 

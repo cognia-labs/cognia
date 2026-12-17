@@ -3,7 +3,64 @@
  * Unified types for multi-provider web search
  */
 
+import { isPrivateOrLocalHost } from "@cognia/network-guard"
 import type { GenerationSeam } from "./generation-seam"
+
+/** A SearXNG engine name: instance-defined, so validated by shape only. */
+export const SEARXNG_ENGINE_PATTERN = /^[a-z0-9][a-z0-9 _.-]{0,39}$/i
+
+/** Vendor query-length bounds for providers with strict character limits. */
+export const DEEPSEEK_QUERY_MAX_CHARS = 128
+export const TINYFISH_QUERY_MAX_CHARS = 2000
+
+/**
+ * Stable Gemini model used when the provider record names none. Gemini 2.0
+ * Flash (the old default) was shut down on 2026-06-01; 3.8 Flash is the
+ * stable id Google recommends for new projects and supports Search grounding
+ * with no announced shutdown (https://ai.google.dev/gemini-api/docs/models,
+ * checked 2026-10-19).
+ */
+export const GOOGLE_AI_DEFAULT_MODEL = "gemini-3.8-flash"
+
+/**
+ * Models known to support the `google_search` tool AND still served
+ * (https://ai.google.dev/gemini-api/docs/deprecations, checked 2026-10-19).
+ * Shut-down models (2.0 Flash, 1.5) are deliberately absent: the grounding
+ * capability table still lists some of them, which is not proof they run.
+ */
+export const GOOGLE_AI_GROUNDING_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-4-argon",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+] as const
+
+const SAFE_GOOGLE_MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/i
+
+/**
+ * Normalize a configured Google AI model id: trim whitespace and strip an
+ * optional leading `models/` resource prefix so URL interpolation never emits
+ * `models/models/...`.
+ */
+export function normalizeGoogleAIModelId(modelId: string): string {
+  return modelId.trim().replace(/^models\//i, "")
+}
+
+/**
+ * True when `modelId` is a supported Gemini Search-grounding model and contains
+ * only safe model-identifier characters (no path separators, `..`, query, or
+ * fragment tokens).
+ */
+export function supportsGoogleSearchGrounding(modelId: string): boolean {
+  const normalized = normalizeGoogleAIModelId(modelId)
+  if (!SAFE_GOOGLE_MODEL_ID.test(normalized) || normalized.includes("..")) return false
+  const id = normalized.toLowerCase()
+  return GOOGLE_AI_GROUNDING_MODELS.some((m) => id === m || id.startsWith(`${m}-`))
+}
 
 /**
  * Supported search providers
@@ -247,7 +304,6 @@ export interface SearchProviderFeatures {
   recencyFilter: boolean
   countryFilter: boolean
   contentExtraction: boolean
-  streaming: boolean
 }
 
 /**
@@ -308,19 +364,6 @@ export interface SearchProviderSettings {
   defaultOptions?: Partial<Omit<SearchOptions, "generate" | "signal">>
 }
 
-/**
- * Search settings state
- */
-export interface SearchSettings {
-  providers: Record<SearchProviderType, SearchProviderSettings>
-  defaultProvider: SearchProviderType
-  searchEnabled: boolean
-  maxResults: number
-  fallbackEnabled: boolean
-  cacheEnabled: boolean
-  cacheDuration: number
-}
-
 const ACTIVE: SearchProviderLifecycle = { status: "active" }
 
 /**
@@ -349,7 +392,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: false,
       contentExtraction: true,
-      streaming: false,
     },
     pricing: {
       freeCredits: 1000,
@@ -378,7 +420,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       pricePerSearch: 0.005,
@@ -405,7 +446,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: false,
       contentExtraction: true,
-      streaming: false,
     },
     pricing: {
       freeCredits: 1000,
@@ -441,7 +481,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       freeCredits: 100,
@@ -469,7 +508,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       freeCredits: 2500,
@@ -506,7 +544,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       freeCredits: 100,
@@ -535,7 +572,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       freeCredits: 1000,
@@ -565,7 +601,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       freeCredits: 100,
@@ -594,7 +629,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: true,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       freeCredits: 2000,
@@ -623,7 +657,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: false,
       countryFilter: false,
       contentExtraction: false,
-      streaming: false,
     },
     pricing: {
       pricePerSearch: 0.0035,
@@ -651,7 +684,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: false,
       contentExtraction: true,
-      streaming: false,
     },
   },
   tinyfish: {
@@ -675,7 +707,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: false,
       contentExtraction: false,
-      streaming: false,
     },
   },
   searxng: {
@@ -699,7 +730,6 @@ export const SEARCH_PROVIDERS: Record<SearchProviderType, SearchProviderConfig> 
       recencyFilter: true,
       countryFilter: false,
       contentExtraction: false,
-      streaming: false,
     },
   },
 }
@@ -747,74 +777,15 @@ export interface SearchEndpointValidation {
   isPrivate?: boolean
 }
 
-function isPrivateIPv4Octets(a: number, b: number): boolean {
-  return (
-    a === 10 ||
-    a === 127 ||
-    a === 0 ||
-    a >= 224 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  )
-}
-
-/** Expand an IPv6 literal (WHATWG-normalized or not) into eight 16-bit groups. */
-function ipv6Groups(host: string): number[] | null {
-  let text = host
-  // A trailing dotted quad (`::ffff:1.2.3.4`) is two groups.
-  const dotted = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text)
-  if (dotted) {
-    const o = dotted.slice(1).map(Number)
-    if (o.some((n) => n > 255)) return null
-    text = `${text.slice(0, dotted.index)}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`
-  }
-  const halves = text.split("::")
-  if (halves.length > 2) return null
-  const head = halves[0] ? halves[0].split(":") : []
-  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : []
-  const missing = 8 - head.length - tail.length
-  if (halves.length === 1 ? missing !== 0 : missing < 1) return null
-  const parts = [...head, ...Array(halves.length === 2 ? missing : 0).fill("0"), ...tail]
-  const groups = parts.map((part) => (/^[0-9a-f]{1,4}$/.test(part) ? parseInt(part, 16) : NaN))
-  return groups.some(Number.isNaN) ? null : groups
-}
-
-function isPrivateEndpointHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  if (host === "localhost" || host.endsWith(".localhost")) return true
-  if (host === "local" || host.endsWith(".local")) return true
-  if (host.includes(":")) {
-    const groups = ipv6Groups(host)
-    // An undecodable literal is not one that can be cleared as public.
-    if (!groups) return true
-    // `::` unspecified and `::1` loopback.
-    if (groups.slice(0, 7).every((g) => g === 0) && groups[7] <= 1) return true
-    // IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`)
-    // literals reach the v4 network, so they answer to the v4 rules.
-    if (groups.slice(0, 5).every((g) => g === 0) && (groups[5] === 0 || groups[5] === 0xffff)) {
-      return isPrivateIPv4Octets(groups[6] >> 8, groups[6] & 0xff)
-    }
-    return (
-      (groups[0] & 0xfe00) === 0xfc00 || // fc00::/7 unique-local
-      (groups[0] & 0xffc0) === 0xfe80 || // fe80::/10 link-local
-      (groups[0] & 0xffc0) === 0xfec0 || // fec0::/10 site-local
-      (groups[0] & 0xff00) === 0xff00 // ff00::/8 multicast
-    )
-  }
-  const parts = host.split(".")
-  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p))) return false
-  const [a, b] = parts.map(Number)
-  return isPrivateIPv4Octets(a, b)
-}
-
 /**
  * Validate a self-hosted search endpoint. Accepts an absolute http(s) URL with
  * an optional deployment path prefix; rejects credentials, query and fragment.
  * A public host must use HTTPS; plain HTTP is only acceptable for a private
  * host, and a private host additionally needs an explicit endpoint grant on a
  * host that can enforce it (checked by the caller, not here).
+ *
+ * Host classification delegates to `@cognia/network-guard` so trailing dots,
+ * NAT64, IPv4-translated, 6to4, and IPv4/IPv6 private ranges share one policy.
  */
 export function validateSearchEndpoint(raw: string | undefined): SearchEndpointValidation {
   const value = raw?.trim()
@@ -832,7 +803,7 @@ export function validateSearchEndpoint(raw: string | undefined): SearchEndpointV
   if (url.search || url.hash || value.includes("?") || value.includes("#")) {
     return { ok: false, issue: "query-or-fragment" }
   }
-  const isPrivate = isPrivateEndpointHost(url.hostname)
+  const isPrivate = isPrivateOrLocalHost(url.hostname)
   if (url.protocol === "http:" && !isPrivate) {
     return { ok: false, issue: "insecure-public-endpoint" }
   }
@@ -851,10 +822,16 @@ export type SearchProviderConfigIssue =
   | "unsupported-engine"
   | "unsupported-model"
 
+function hasAnyApiKey(settings?: Partial<SearchProviderSettings>): boolean {
+  if (typeof settings?.apiKey === "string" && settings.apiKey.trim() !== "") return true
+  return (settings?.apiKeys ?? []).some((key) => typeof key === "string" && key.trim() !== "")
+}
+
 /**
  * Descriptor-driven configuration check. Replaces the old "nonempty key"
  * rule: an endpoint-only provider needs no fake key, a retired provider is
- * never configured, and a stored engine must belong to the provider.
+ * never configured, backup rotation keys satisfy auth, and stored engines and
+ * grounding models are validated here as the single source of truth.
  */
 export function getProviderConfigIssues(
   providerId: SearchProviderType,
@@ -874,14 +851,22 @@ export function getProviderConfigIssues(
       }
     }
   } else {
-    if (!settings?.apiKey || settings.apiKey.trim() === "") issues.push("missing-key")
+    if (!hasAnyApiKey(settings)) issues.push("missing-key")
     if (config.auth === "api-key+cx" && (!settings?.cx || settings.cx.trim() === "")) {
       issues.push("missing-cx")
     }
   }
   const engine = settings?.engine?.trim()
-  if (engine && config.integration !== "self-hosted") {
-    if (!config.engines?.some((e) => e.id === engine)) issues.push("unsupported-engine")
+  if (engine) {
+    if (config.integration === "self-hosted") {
+      if (!SEARXNG_ENGINE_PATTERN.test(engine)) issues.push("unsupported-engine")
+    } else if (!config.engines?.some((e) => e.id === engine)) {
+      issues.push("unsupported-engine")
+    }
+  }
+  const model = settings?.model?.trim()
+  if (model && providerId === "google-ai" && !supportsGoogleSearchGrounding(model)) {
+    issues.push("unsupported-model")
   }
   return issues
 }
@@ -944,26 +929,24 @@ export function validateApiKey(provider: SearchProviderType, apiKey: string): bo
 }
 
 /**
- * Source verification mode
- * - 'ask': Ask user before using sources
- * - 'auto': Automatically verify and use sources
- * - 'disabled': Skip source verification
+ * Legacy source verification mode retained for backwards-compatible reading of
+ * persisted settings rows. Only `"disabled"` has an effect (disables filtering).
  */
 export type SourceVerificationMode = "ask" | "auto" | "disabled"
 
 /**
- * Source type classification
+ * Canonical source type classification shared across `@cognia/web-search`.
  */
 export type SourceType =
   | "government"
   | "academic"
   | "news"
-  | "reference"
-  | "organization"
-  | "corporate"
-  | "blog"
+  | "encyclopedia"
+  | "official"
   | "social"
+  | "blog"
   | "forum"
+  | "ecommerce"
   | "unknown"
 
 /**
@@ -972,68 +955,19 @@ export type SourceType =
 export type CredibilityLevel = "high" | "medium" | "low" | "unknown"
 
 /**
- * Source verification result for a single source
- */
-export interface SourceVerification {
-  url: string
-  domain: string
-  rootDomain: string
-  sourceType: SourceType
-  credibilityScore: number
-  credibilityLevel: CredibilityLevel
-  isHttps: boolean
-  trustIndicators: string[]
-  warningIndicators: string[]
-  userMarked?: "trusted" | "blocked" | null
-}
-
-/**
- * Cross-validation result between sources
- */
-export interface CrossValidationResult {
-  claim: string
-  supportingSources: string[]
-  contradictingSources: string[]
-  neutralSources: string[]
-  consensusScore: number
-}
-
-/**
- * Enhanced search result with verification data
- */
-export interface VerifiedSearchResult extends SearchResult {
-  verification?: SourceVerification
-  isEnabled: boolean
-}
-
-/**
- * Enhanced search response with verification
- */
-export interface VerifiedSearchResponse extends Omit<SearchResponse, "results"> {
-  results: VerifiedSearchResult[]
-  verificationReport?: {
-    totalSources: number
-    highCredibility: number
-    mediumCredibility: number
-    lowCredibility: number
-    averageCredibility: number
-    crossValidation?: CrossValidationResult[]
-    recommendations: string[]
-  }
-}
-
-/**
  * Source verification settings
  */
 export interface SourceVerificationSettings {
   enabled: boolean
-  mode: SourceVerificationMode
+  /** Legacy field retained for read-compatibility with older stored settings rows. */
+  mode?: SourceVerificationMode
   minimumCredibilityScore: number
   autoFilterLowCredibility: boolean
   showVerificationBadges: boolean
   trustedDomains: string[]
   blockedDomains: string[]
-  enableCrossValidation: boolean
+  /** Legacy field retained for read-compatibility with older stored settings rows. */
+  enableCrossValidation?: boolean
 }
 
 /**
@@ -1041,13 +975,11 @@ export interface SourceVerificationSettings {
  */
 export const DEFAULT_SOURCE_VERIFICATION_SETTINGS: SourceVerificationSettings = {
   enabled: true,
-  mode: "ask",
   minimumCredibilityScore: 0.3,
   autoFilterLowCredibility: false,
   showVerificationBadges: true,
   trustedDomains: [],
   blockedDomains: [],
-  enableCrossValidation: true,
 }
 
 /** Per-provider search usage entry */

@@ -1,31 +1,17 @@
 /**
- * Source Verification and Content Cross-Validation Module
- * Provides functionality to verify the credibility of search sources
- * and cross-validate content across multiple search results.
+ * Source Verification Module
  *
- * Note: this module declares its own `CredibilityLevel` / `SourceType` types
- * which are intentionally distinct from the broader UI-facing types in
- * `lib/search/types.ts`. The categories used here are tuned for trust
- * scoring (e.g., separating 'official' / 'encyclopedia' / 'ecommerce'),
- * whereas the UI-side types use a slightly different taxonomy.
+ * Domain-based heuristic verification and user-configured domain policy
+ * (blockedDomains, trustedDomains, optional low-credibility filtering).
+ *
+ * Importantly, heuristic scores are advisory badges and optional thresholds —
+ * they NEVER override the search engine's relevance ordering.
  */
 
-import type { SearchResult, SearchResponse } from "./types"
-import { normalizeSearchDomain } from "./search-constants"
+import type { CredibilityLevel, SearchResult, SourceType, SourceVerificationMode } from "./types"
+import { domainWithin, extractNormalizedHost, normalizeSearchDomain } from "./search-constants"
 
-export type CredibilityLevel = "high" | "medium" | "low" | "unknown"
-
-export type SourceType =
-  | "government"
-  | "academic"
-  | "news"
-  | "encyclopedia"
-  | "official"
-  | "social"
-  | "blog"
-  | "forum"
-  | "ecommerce"
-  | "unknown"
+export type { CredibilityLevel, SourceType }
 
 export interface SourceVerificationResult {
   url: string
@@ -34,29 +20,13 @@ export interface SourceVerificationResult {
   credibilityScore: number
   sourceType: SourceType
   isHttps: boolean
-  domainAge?: string
+  userTrusted?: boolean
   trustIndicators: string[]
   warningIndicators: string[]
 }
 
-export interface CrossValidationResult {
-  claim: string
-  supportingResults: SearchResult[]
-  contradictingResults: SearchResult[]
-  neutralResults: SearchResult[]
-  confidenceScore: number
-  consensusLevel: "strong" | "moderate" | "weak" | "conflicting"
-  validationSummary: string
-}
-
-export interface VerificationReport {
-  query: string
-  timestamp: number
-  totalResults: number
-  sourceVerifications: SourceVerificationResult[]
-  crossValidation?: CrossValidationResult
-  overallCredibilityScore: number
-  recommendations: string[]
+export interface VerifySourceOptions {
+  trustedDomains?: readonly string[]
 }
 
 const TRUSTED_DOMAINS: Record<SourceType, string[]> = {
@@ -116,18 +86,11 @@ const TRUSTED_DOMAINS: Record<SourceType, string[]> = {
     "france24.com",
     "aljazeera.com",
   ],
-  encyclopedia: [
-    "wikipedia.org",
-    "britannica.com",
-    "encyclopedia.com",
-    "scholarpedia.org",
-    "stanford.edu/entries",
-  ],
+  encyclopedia: ["wikipedia.org", "britannica.com", "encyclopedia.com", "scholarpedia.org"],
   official: [
     "microsoft.com",
     "apple.com",
     "google.com",
-    "amazon.com",
     "github.com",
     "gitlab.com",
     "mozilla.org",
@@ -152,6 +115,15 @@ const TRUSTED_DOMAINS: Record<SourceType, string[]> = {
   unknown: [],
 }
 
+const WELL_KNOWN_DOMAINS = [
+  "github.com",
+  "stackoverflow.com",
+  "wikipedia.org",
+  "mozilla.org",
+  "w3.org",
+  "ietf.org",
+]
+
 const SUSPICIOUS_PATTERNS: RegExp[] = [
   /\d{5,}/,
   /free.*download/i,
@@ -163,18 +135,26 @@ const SUSPICIOUS_PATTERNS: RegExp[] = [
   /\.(tk|ml|ga|cf|gq)$/i,
 ]
 
+// Match only real TLD / country-code SLD endings — never arbitrary substrings
+// like `fake.gov.attacker.com` or `evil.edu.phishing.xyz`.
+const GOV_TLD_RE = /(?:^|\.)gov(?:\.[a-z]{2})?$/
+const EDU_TLD_RE = /(?:^|\.)(?:edu(?:\.[a-z]{2})?|ac\.[a-z]{2})$/
+
 export function extractDomain(url: string): string {
-  try {
-    const parsed = new URL(url)
-    return parsed.hostname.toLowerCase().replace(/^www\./, "")
-  } catch {
-    return url.toLowerCase()
-  }
+  return (
+    extractNormalizedHost(url) ??
+    url
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, "")
+      .replace(/\.+$/, "")
+  )
 }
 
 export function getRootDomain(domain: string): string {
-  const parts = domain.split(".")
-  if (parts.length <= 2) return domain
+  const clean = domain.trim().toLowerCase().replace(/\.+$/, "")
+  const parts = clean.split(".")
+  if (parts.length <= 2) return clean
 
   const specialTLDs = ["co", "gov", "ac", "org", "edu", "net", "com"]
   if (parts.length >= 3 && specialTLDs.includes(parts[parts.length - 2])) {
@@ -185,13 +165,14 @@ export function getRootDomain(domain: string): string {
 }
 
 export function determineSourceType(domain: string): SourceType {
-  const rootDomain = getRootDomain(domain)
+  const clean = domain.trim().toLowerCase().replace(/\.+$/, "")
+  const rootDomain = getRootDomain(clean)
 
   for (const [type, domains] of Object.entries(TRUSTED_DOMAINS) as [SourceType, string[]][]) {
     for (const trustedDomain of domains) {
       if (
-        domain === trustedDomain ||
-        domain.endsWith(`.${trustedDomain}`) ||
+        clean === trustedDomain ||
+        clean.endsWith(`.${trustedDomain}`) ||
         rootDomain === trustedDomain ||
         rootDomain.endsWith(`.${trustedDomain}`)
       ) {
@@ -200,12 +181,8 @@ export function determineSourceType(domain: string): SourceType {
     }
   }
 
-  if (domain.endsWith(".gov") || domain.includes(".gov.")) {
-    return "government"
-  }
-  if (domain.endsWith(".edu") || domain.includes(".edu.") || domain.includes(".ac.")) {
-    return "academic"
-  }
+  if (GOV_TLD_RE.test(clean)) return "government"
+  if (EDU_TLD_RE.test(clean)) return "academic"
 
   return "unknown"
 }
@@ -283,16 +260,7 @@ export function getTrustIndicators(
     indicators.push("Official organization website")
   }
 
-  const wellKnownDomains = [
-    "github.com",
-    "stackoverflow.com",
-    "wikipedia.org",
-    "mozilla.org",
-    "w3.org",
-    "ietf.org",
-  ]
-
-  if (wellKnownDomains.some((d) => domain.includes(d))) {
+  if (domainWithin(domain, WELL_KNOWN_DOMAINS)) {
     indicators.push("Well-established platform")
   }
 
@@ -326,11 +294,20 @@ export function getWarningIndicators(
   return warnings
 }
 
-export function verifySource(url: string): SourceVerificationResult {
+export function verifySource(
+  url: string,
+  options: VerifySourceOptions = {}
+): SourceVerificationResult {
   const domain = extractDomain(url)
   const isHttps = url.toLowerCase().startsWith("https://")
   const sourceType = determineSourceType(domain)
-  const credibilityScore = calculateCredibilityScore(domain, sourceType, isHttps)
+  const trustedList = options.trustedDomains ?? []
+  const userTrusted = trustedList.length > 0 && domainWithin(domain, trustedList)
+  const credibilityScore = userTrusted
+    ? 100
+    : calculateCredibilityScore(domain, sourceType, isHttps)
+  const trustIndicators = getTrustIndicators(domain, sourceType, isHttps)
+  if (userTrusted) trustIndicators.unshift("User-trusted domain")
 
   return {
     url,
@@ -339,241 +316,24 @@ export function verifySource(url: string): SourceVerificationResult {
     credibilityScore,
     sourceType,
     isHttps,
-    trustIndicators: getTrustIndicators(domain, sourceType, isHttps),
-    warningIndicators: getWarningIndicators(domain, sourceType, isHttps),
+    ...(userTrusted ? { userTrusted: true } : {}),
+    trustIndicators,
+    warningIndicators: userTrusted ? [] : getWarningIndicators(domain, sourceType, isHttps),
   }
 }
 
-export function verifySearchResults(results: SearchResult[]): SourceVerificationResult[] {
-  return results.map((result) => verifySource(result.url))
-}
-
-export function calculateTextSimilarity(text1: string, text2: string): number {
-  const normalize = (text: string): Set<string> => {
-    return new Set(
-      text
-        .toLowerCase()
-        .replace(/[^\w\s]/g, "")
-        .split(/\s+/)
-        .filter((word) => word.length > 2)
-    )
-  }
-
-  const set1 = normalize(text1)
-  const set2 = normalize(text2)
-
-  if (set1.size === 0 || set2.size === 0) return 0
-
-  const intersection = new Set([...set1].filter((x) => set2.has(x)))
-  const union = new Set([...set1, ...set2])
-
-  return intersection.size / union.size
-}
-
-export function extractKeyClaims(text: string): string[] {
-  const sentences = text
-    .split(/[.!?]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 20 && s.length < 500)
-
-  const factualPatterns = [
-    /\d+/,
-    /is|are|was|were|has|have|had/,
-    /according to|research shows|studies indicate/i,
-    /percent|percentage|%/i,
-    /million|billion|thousand/i,
-  ]
-
-  return sentences
-    .filter((sentence) => factualPatterns.some((pattern) => pattern.test(sentence)))
-    .slice(0, 10)
-}
-
-export function crossValidateContent(
+export function verifySearchResults(
   results: SearchResult[],
-  claim?: string
-): CrossValidationResult {
-  const supporting: SearchResult[] = []
-  const contradicting: SearchResult[] = []
-  const neutral: SearchResult[] = []
-
-  if (results.length === 0) {
-    return {
-      claim: claim || "",
-      supportingResults: [],
-      contradictingResults: [],
-      neutralResults: [],
-      confidenceScore: 0,
-      consensusLevel: "weak",
-      validationSummary: "No results to validate",
-    }
-  }
-
-  const referenceContent = claim || results[0]?.content || ""
-  const referenceClaims = extractKeyClaims(referenceContent)
-
-  for (const result of results) {
-    const similarity = calculateTextSimilarity(referenceContent, result.content)
-
-    const supportingKeywords = ["confirms", "shows", "indicates", "proves", "supports"]
-    const contradictingKeywords = ["however", "but", "contrary", "dispute", "false", "incorrect"]
-
-    const contentLower = result.content.toLowerCase()
-    const hasSupport = supportingKeywords.some((kw) => contentLower.includes(kw))
-    const hasContradiction = contradictingKeywords.some((kw) => contentLower.includes(kw))
-
-    if (similarity > 0.3 || hasSupport) {
-      supporting.push(result)
-    } else if (hasContradiction && similarity < 0.1) {
-      contradicting.push(result)
-    } else {
-      neutral.push(result)
-    }
-  }
-
-  const totalCategorized = supporting.length + contradicting.length
-  let confidenceScore = 0
-
-  if (totalCategorized > 0) {
-    const supportRatio = supporting.length / totalCategorized
-    confidenceScore = Math.round(supportRatio * 100 * (Math.min(totalCategorized, 5) / 5))
-  }
-
-  let consensusLevel: CrossValidationResult["consensusLevel"]
-  if (contradicting.length > supporting.length) {
-    consensusLevel = "conflicting"
-  } else if (supporting.length >= 3 && contradicting.length === 0) {
-    consensusLevel = "strong"
-  } else if (supporting.length >= 2) {
-    consensusLevel = "moderate"
-  } else {
-    consensusLevel = "weak"
-  }
-
-  let validationSummary: string
-  if (consensusLevel === "strong") {
-    validationSummary = `Strong consensus: ${supporting.length} sources support this information.`
-  } else if (consensusLevel === "moderate") {
-    validationSummary = `Moderate consensus: ${supporting.length} sources support, ${neutral.length} neutral.`
-  } else if (consensusLevel === "conflicting") {
-    validationSummary = `Conflicting information: ${contradicting.length} sources disagree with ${supporting.length} supporting.`
-  } else {
-    validationSummary = `Weak consensus: Limited supporting evidence found.`
-  }
-
-  return {
-    claim: claim || referenceClaims[0] || "",
-    supportingResults: supporting,
-    contradictingResults: contradicting,
-    neutralResults: neutral,
-    confidenceScore,
-    consensusLevel,
-    validationSummary,
-  }
-}
-
-export function generateVerificationReport(
-  response: SearchResponse,
-  claim?: string
-): VerificationReport {
-  const sourceVerifications = verifySearchResults(response.results)
-  const crossValidation = crossValidateContent(response.results, claim)
-
-  const avgCredibility =
-    sourceVerifications.length > 0
-      ? sourceVerifications.reduce((sum, v) => sum + v.credibilityScore, 0) /
-        sourceVerifications.length
-      : 0
-
-  let overallScore = avgCredibility
-  if (crossValidation.consensusLevel === "strong") {
-    overallScore = Math.min(100, overallScore + 10)
-  } else if (crossValidation.consensusLevel === "conflicting") {
-    overallScore = Math.max(0, overallScore - 15)
-  }
-
-  const recommendations: string[] = []
-
-  const highCredSources = sourceVerifications.filter((v) => v.credibilityLevel === "high")
-  const lowCredSources = sourceVerifications.filter((v) => v.credibilityLevel === "low")
-
-  if (highCredSources.length === 0) {
-    recommendations.push(
-      "Consider searching for official or academic sources to verify this information."
-    )
-  }
-
-  if (lowCredSources.length > sourceVerifications.length / 2) {
-    recommendations.push(
-      "Many results come from less credible sources. Cross-reference with trusted sources."
-    )
-  }
-
-  if (crossValidation.consensusLevel === "conflicting") {
-    recommendations.push(
-      "Sources provide conflicting information. Review multiple perspectives carefully."
-    )
-  }
-
-  if (crossValidation.consensusLevel === "weak") {
-    recommendations.push("Limited supporting evidence found. Consider broadening your search.")
-  }
-
-  const unsecureSources = sourceVerifications.filter((v) => !v.isHttps)
-  if (unsecureSources.length > 0) {
-    recommendations.push(`${unsecureSources.length} source(s) do not use secure HTTPS connections.`)
-  }
-
-  if (recommendations.length === 0) {
-    recommendations.push("Search results appear credible with good source diversity.")
-  }
-
-  return {
-    query: response.query,
-    timestamp: Date.now(),
-    totalResults: response.results.length,
-    sourceVerifications,
-    crossValidation,
-    overallCredibilityScore: Math.round(overallScore),
-    recommendations,
-  }
-}
-
-export function filterByCredibility(
-  results: SearchResult[],
-  minLevel: CredibilityLevel
-): SearchResult[] {
-  const levelOrder: Record<CredibilityLevel, number> = {
-    high: 3,
-    medium: 2,
-    low: 1,
-    unknown: 0,
-  }
-
-  const minOrder = levelOrder[minLevel]
-
-  return results.filter((result) => {
-    const verification = verifySource(result.url)
-    return levelOrder[verification.credibilityLevel] >= minOrder
-  })
-}
-
-export function sortByCredibility(
-  results: SearchResult[],
-  order: "asc" | "desc" = "desc"
-): SearchResult[] {
-  const resultsWithScores = results.map((result) => ({
-    result,
-    score: verifySource(result.url).credibilityScore,
-  }))
-
-  resultsWithScores.sort((a, b) => (order === "desc" ? b.score - a.score : a.score - b.score))
-
-  return resultsWithScores.map((item) => item.result)
+  options: VerifySourceOptions = {}
+): SourceVerificationResult[] {
+  return results.map((result) => verifySource(result.url, options))
 }
 
 export interface SourceVerificationPolicy {
   enabled: boolean
+  /** Legacy persisted field: `"disabled"` turns filtering off even if `enabled` is true. */
+  mode?: SourceVerificationMode
+  trustedDomains?: string[]
   blockedDomains?: string[]
   minimumCredibilityScore?: number
   autoFilterLowCredibility?: boolean
@@ -581,45 +341,37 @@ export interface SourceVerificationPolicy {
 
 /**
  * Apply the host-configurable source policy through one framework-agnostic
- * seam. UI settings use a 0-1 minimum score; legacy callers using 0-100 are
- * accepted as-is.
+ * seam while preserving the search provider's relevance ordering.
+ *
+ * UI settings use a 0-1 minimum score; legacy callers using 0-100 are
+ * accepted as-is. User-trusted domains are always retained when
+ * `autoFilterLowCredibility` is enabled (unless explicitly blocked).
  */
 export function applySourceVerificationPolicy(
   results: SearchResult[],
   policy: SourceVerificationPolicy | undefined
 ): SearchResult[] {
-  if (!policy?.enabled || results.length === 0) return results
+  if (!policy?.enabled || policy.mode === "disabled" || results.length === 0) return results
 
   const blockedDomains = (policy.blockedDomains ?? [])
     .map(normalizeSearchDomain)
     .filter((domain): domain is string => domain !== null)
+  const trustedDomains = (policy.trustedDomains ?? [])
+    .map(normalizeSearchDomain)
+    .filter((domain): domain is string => domain !== null)
 
-  let filtered = results.filter((result) => {
-    if (blockedDomains.length === 0) return true
-    const domain = extractDomain(result.url)
-    return !blockedDomains.some((blocked) => domain === blocked || domain.endsWith(`.${blocked}`))
-  })
+  let filtered =
+    blockedDomains.length === 0
+      ? results
+      : results.filter((result) => !domainWithin(extractDomain(result.url), blockedDomains))
 
   if (policy.autoFilterLowCredibility) {
     const configuredMinimum = policy.minimumCredibilityScore ?? 0
     const minimumScore = configuredMinimum <= 1 ? configuredMinimum * 100 : configuredMinimum
     filtered = filtered.filter(
-      (result) => verifySource(result.url).credibilityScore >= minimumScore
+      (result) => verifySource(result.url, { trustedDomains }).credibilityScore >= minimumScore
     )
   }
 
-  return sortByCredibility(filtered, "desc")
-}
-
-export function calculateSourceDiversity(results: SearchResult[]): number {
-  if (results.length === 0) return 0
-
-  const domains = new Set(results.map((r) => getRootDomain(extractDomain(r.url))))
-  const sourceTypes = new Set(results.map((r) => determineSourceType(extractDomain(r.url))))
-
-  const domainDiversity = Math.min(50, (domains.size / results.length) * 50)
-  const maxTypes = 5
-  const typeDiversity = Math.min(50, (sourceTypes.size / maxTypes) * 50)
-
-  return Math.round(domainDiversity + typeDiversity)
+  return filtered
 }

@@ -283,6 +283,69 @@ describe("SearchCache", () => {
     cache.get("missing")
     expect(cache.getStats().hitRate).toBeCloseTo(0.5)
   })
+
+  it("overwriting an existing key at maxSize refreshes LRU without evicting another entry", () => {
+    const cache = new SearchCache({ maxSize: 2 })
+    cache.set("a", makeResponse({ query: "a" }))
+    cache.set("b", makeResponse({ query: "b" }))
+    cache.set("a", makeResponse({ query: "a", answer: "updated" }))
+    expect(cache.getStats().size).toBe(2)
+    expect(cache.has("a")).toBe(true)
+    expect(cache.has("b")).toBe(true)
+    // Adding "c" should now evict "b" (oldest), keeping refreshed "a".
+    cache.set("c", makeResponse({ query: "c" }))
+    expect(cache.has("a")).toBe(true)
+    expect(cache.has("b")).toBe(false)
+    expect(cache.has("c")).toBe(true)
+  })
+
+  it("clamps newsTTL when defaultTTL is lowered via setConfig and restores it when raised", () => {
+    jest.useFakeTimers()
+    try {
+      const cache = new SearchCache()
+      cache.setConfig({ defaultTTL: 10_000 })
+      cache.set("news-q", makeResponse({ query: "news-q", searchType: "news" }))
+      jest.advanceTimersByTime(11_000)
+      expect(cache.get("news-q")).toBeNull()
+
+      // Raising defaultTTL back to 10 min must restore the 5-min newsTTL instead of trapping it at 10s.
+      cache.setConfig({ defaultTTL: 600_000 })
+      cache.set("news-q2", makeResponse({ query: "news-q2", searchType: "news" }))
+      jest.advanceTimersByTime(60_000)
+      expect(cache.get("news-q2")).not.toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("does not collide unset language/maxResults/safeSearch with explicit defaults", () => {
+    expect(generateSearchCacheKey("q", "tavily", {})).not.toBe(
+      generateSearchCacheKey("q", "tavily", { language: "en" })
+    )
+    expect(generateSearchCacheKey("q", "tavily", {})).not.toBe(
+      generateSearchCacheKey("q", "tavily", { maxResults: 10 })
+    )
+    expect(generateSearchCacheKey("q", "tavily", {})).not.toBe(
+      generateSearchCacheKey("q", "tavily", { safeSearch: "moderate" })
+    )
+  })
+
+  it("invalidate(pattern) matches human query text safely without regex crashes or prefix over-invalidation", () => {
+    const cache = new SearchCache()
+    cache.set("react hooks tutorial", makeResponse({ query: "react hooks tutorial" }))
+    cache.set("c++ [error] guide", makeResponse({ query: "c++ [error] guide" }))
+    cache.set("rust borrow checker", makeResponse({ query: "rust borrow checker" }))
+
+    // "search" must NOT wipe unrelated entries via the opaque "search:" key prefix.
+    expect(cache.invalidate("search")).toBe(0)
+    // Regex metacharacters and pathological strings must never throw or ReDoS.
+    expect(cache.invalidate("c++ [error]")).toBe(1)
+    expect(cache.invalidate("(a+)+$")).toBe(0)
+    expect(cache.invalidate("react")).toBe(1)
+    expect(cache.has("react hooks tutorial")).toBe(false)
+    expect(cache.has("c++ [error] guide")).toBe(false)
+    expect(cache.has("rust borrow checker")).toBe(true)
+  })
 })
 
 describe("getSearchCache singleton", () => {

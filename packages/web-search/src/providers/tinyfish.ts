@@ -14,18 +14,20 @@
  * assumes zero cost and nothing ever tops up a wallet.
  */
 
-import type {
-  SearchOptions,
-  SearchRecency,
-  SearchResponse,
-  SearchResult,
-  SearchType,
+import {
+  TINYFISH_QUERY_MAX_CHARS,
+  type SearchDiagnostics,
+  type SearchOptions,
+  type SearchResponse,
+  type SearchResult,
+  type SearchType,
 } from "../types"
-import { ProviderHttpError, readErrorDetail, tinyfishFetch } from "../proxy-search-fetch"
+import { ProviderHttpError, tinyfishFetch } from "../proxy-search-fetch"
+import { assertProviderOk, clampMaxResults, rankScore, recencyToDays } from "./_shared"
 
 export const TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai"
 export const TINYFISH_FETCH_URL = "https://api.fetch.tinyfish.ai"
-export const TINYFISH_QUERY_MAX_CHARS = 2000
+export { TINYFISH_QUERY_MAX_CHARS }
 
 interface TinyFishSearchItem {
   position?: number
@@ -43,13 +45,6 @@ interface TinyFishSearchApiResponse {
   total_results?: number
 }
 
-const RECENCY_MINUTES: Partial<Record<SearchRecency, number>> = {
-  day: 60 * 24,
-  week: 60 * 24 * 7,
-  month: 60 * 24 * 31,
-  year: 60 * 24 * 366,
-}
-
 function domainType(searchType: SearchType | undefined): "web" | "news" | "research_paper" {
   if (searchType === "news") return "news"
   if (searchType === "academic") return "research_paper"
@@ -63,11 +58,12 @@ export async function searchWithTinyFish(
 ): Promise<SearchResponse> {
   if (!apiKey) throw new Error("TinyFish API key is required")
   const trimmed = query.trim()
-  if (!trimmed || trimmed.length > TINYFISH_QUERY_MAX_CHARS) {
+  const codePointLength = [...trimmed].length
+  if (codePointLength === 0 || codePointLength > TINYFISH_QUERY_MAX_CHARS) {
     throw new ProviderHttpError(
       "TinyFish",
       400,
-      `query must be 1-${TINYFISH_QUERY_MAX_CHARS} characters (got ${trimmed.length})`
+      `query must be 1-${TINYFISH_QUERY_MAX_CHARS} characters (got ${codePointLength})`
     )
   }
   const type = domainType(options.searchType)
@@ -78,8 +74,13 @@ export async function searchWithTinyFish(
   if (options.excludeDomains?.length)
     params.set("exclude_domains", options.excludeDomains.join(","))
   // Research-paper search takes publication years, not minute recency.
-  const minutes = options.recency ? RECENCY_MINUTES[options.recency] : undefined
-  if (minutes && type !== "research_paper") params.set("recency_minutes", String(minutes))
+  const days = recencyToDays(options.recency)
+  const minutes = days ? days * 60 * 24 : undefined
+  const degradedControls: NonNullable<SearchDiagnostics["degradedControls"]> = []
+  if (minutes) {
+    if (type === "research_paper") degradedControls.push("recency")
+    else params.set("recency_minutes", String(minutes))
+  }
 
   const startTime = Date.now()
   const response = await tinyfishFetch(`${TINYFISH_SEARCH_URL}?${params.toString()}`, {
@@ -87,12 +88,9 @@ export async function searchWithTinyFish(
     signal: options.signal,
     headers: { "X-API-Key": apiKey, Accept: "application/json" },
   })
-  if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
-    throw new ProviderHttpError("TinyFish", response.status, detail, code)
-  }
+  await assertProviderOk("TinyFish", response)
   const data = (await response.json()) as TinyFishSearchApiResponse
-  const limit = Math.max(1, Math.floor(options.maxResults ?? 10))
+  const limit = clampMaxResults(options.maxResults, 10, 100)
   const results: SearchResult[] = (data.results ?? [])
     .filter(
       (r): r is TinyFishSearchItem & { url: string } => typeof r.url === "string" && r.url !== ""
@@ -102,8 +100,7 @@ export async function searchWithTinyFish(
       title: r.title ?? r.url,
       url: r.url,
       content: r.snippet ?? "",
-      // Rank-derived only; TinyFish returns a position, not a relevance score.
-      score: 1 / ((r.position ?? index + 1) || index + 1),
+      score: rankScore(r.position, index),
       ...(r.date ? { publishedDate: r.date } : {}),
       ...(r.site_name ? { source: r.site_name } : {}),
       ...(r.thumbnail_url ? { thumbnail: r.thumbnail_url } : {}),
@@ -114,6 +111,7 @@ export async function searchWithTinyFish(
     results,
     responseTime: Date.now() - startTime,
     totalResults: results.length,
+    ...(degradedControls.length > 0 ? { diagnostics: { degradedControls } } : {}),
   }
 }
 
@@ -162,10 +160,7 @@ export async function fetchWithTinyFish(
     headers: { "X-API-Key": apiKey, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   })
-  if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
-    throw new ProviderHttpError("TinyFish", response.status, detail, code)
-  }
+  await assertProviderOk("TinyFish", response)
   const data = (await response.json()) as TinyFishFetchApiResponse
   const failure = data.errors?.[0]
   if (failure) return { ok: false, error: failure }

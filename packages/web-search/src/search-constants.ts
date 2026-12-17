@@ -2,7 +2,7 @@
  * Search constants
  */
 
-import type { CustomSearchSource, LegacyCustomSearchSource, SearchProviderType } from "./types"
+import type { CustomSearchSource, LegacyCustomSearchSource } from "./types"
 
 /**
  * Search source definition
@@ -13,25 +13,18 @@ interface SearchSourceBase {
   icon: string
 }
 
-export interface ProviderSearchSource extends SearchSourceBase {
-  kind: "provider"
-  provider: SearchProviderType
-}
-
 export interface DomainSearchSource extends SearchSourceBase {
   kind: "domain"
   domain: string
 }
 
-export type SearchSource = ProviderSearchSource | DomainSearchSource
+export type SearchSource = DomainSearchSource
 
 /**
- * Available search sources for research
+ * Built-in domain research sources. Provider preferences are derived directly
+ * from `SEARCH_PROVIDERS` rather than duplicated here.
  */
 export const SEARCH_SOURCES: SearchSource[] = [
-  { id: "google", name: "Google", icon: "🔍", kind: "provider", provider: "google" },
-  { id: "brave", name: "Brave", icon: "🦁", kind: "provider", provider: "brave" },
-  { id: "bing", name: "Bing", icon: "🔎", kind: "provider", provider: "bing" },
   {
     id: "wikipedia",
     name: "Wikipedia",
@@ -49,6 +42,40 @@ export const SEARCH_SOURCES: SearchSource[] = [
     domain: "stackoverflow.com",
   },
 ]
+
+/**
+ * Extract a normalized lowercase hostname from a URL, stripping leading `www.`
+ * and trailing root dots (`example.com.` -> `example.com`). Returns `null` when
+ * the URL cannot be parsed.
+ */
+export function extractNormalizedHost(url: string): string | null {
+  try {
+    const hostname = new URL(url).hostname
+      .toLowerCase()
+      .replace(/^www\./, "")
+      .replace(/\.+$/, "")
+    return hostname || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * True when `host` equals or is a subdomain of any domain in `domains`.
+ * Both sides are normalized (lowercase, no leading `www.`, no trailing dots).
+ */
+export function domainWithin(host: string, domains: readonly string[]): boolean {
+  const normalizedHost = host
+    .trim()
+    .toLowerCase()
+    .replace(/^www\./, "")
+    .replace(/\.+$/, "")
+  if (!normalizedHost) return false
+  return domains.some((raw) => {
+    const base = normalizeSearchDomain(raw)
+    return base !== null && (normalizedHost === base || normalizedHost.endsWith(`.${base}`))
+  })
+}
 
 /**
  * The package's single host normalizer: lower-cases, strips a leading `www.`
@@ -71,7 +98,7 @@ export function normalizeSearchDomain(value: string): string | null {
     const hostname = url.hostname
       .toLowerCase()
       .replace(/^www\./, "")
-      .replace(/\.$/, "")
+      .replace(/\.+$/, "")
     const validDomain =
       /^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i
     return validDomain.test(hostname) ? hostname : null

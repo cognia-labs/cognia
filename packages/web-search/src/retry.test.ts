@@ -75,6 +75,44 @@ describe("classifySearchError", () => {
   it("does not retry unknown errors or aborts (fallback handles those)", () => {
     expect(classifySearchError(new Error("boom")).retryable).toBe(false)
     expect(classifySearchError(new Error("The operation was aborted")).retryable).toBe(false)
+    expect(classifySearchError(new DOMException("cancelled", "AbortError")).retryable).toBe(false)
+  })
+
+  it("treats :443 port and 1xx-3xx errno in network errors as retryable instead of permanent HTTP", () => {
+    expect(extractHttpStatus(new Error("connect ECONNREFUSED 127.0.0.1:443"))).toBeUndefined()
+    expect(classifySearchError(new Error("connect ECONNREFUSED 127.0.0.1:443"))).toEqual({
+      retryable: true,
+      rotateKey: false,
+    })
+    expect(classifySearchError(new Error("connect ETIMEDOUT 1.2.3.4:443"))).toEqual({
+      retryable: true,
+      rotateKey: false,
+    })
+    expect(classifySearchError(new Error("Network error 104: Connection reset by peer"))).toEqual({
+      retryable: true,
+      rotateKey: false,
+    })
+  })
+
+  it("parses space-separated HTTP status messages without matching :443 or errno 104", () => {
+    expect(extractHttpStatus(new Error("HTTP 502 Bad Gateway"))).toBe(502)
+    expect(classifySearchError(new Error("HTTP 502 Bad Gateway"))).toEqual({
+      retryable: true,
+      rotateKey: false,
+      status: 502,
+    })
+    expect(extractHttpStatus(new Error("Request failed with status code 503"))).toBe(503)
+  })
+
+  it("reads structured status through error.cause chains", () => {
+    const cause = Object.assign(new Error("upstream"), { status: 429 })
+    const wrapped = new Error("wrapped failure", { cause })
+    expect(extractHttpStatus(wrapped)).toBe(429)
+    expect(classifySearchError(wrapped)).toEqual({
+      retryable: true,
+      rotateKey: true,
+      status: 429,
+    })
   })
 })
 

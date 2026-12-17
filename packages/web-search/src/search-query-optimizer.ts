@@ -96,24 +96,3 @@ function truncateAtWordBoundary(text: string, maxLength: number): string {
 
   return truncated
 }
-
-export function isSearchRelevantQuery(message: string): boolean {
-  if (!message || message.length < 5) return false
-
-  const lower = message.toLowerCase()
-
-  const webSearchPatterns = [
-    /\b(latest|recent|current|today|now|new|updated?|breaking)\b/i,
-    /(最新|最近|当前|今天|现在|更新|新闻)/,
-    /\b(price|stock|weather|score|result|release|version)\b/i,
-    /(价格|股票|天气|比分|结果|发布|版本)/,
-    /\b(20\d{2})\b/,
-    /\b(how to|tutorial|guide|example|documentation)\b/i,
-    /(教程|指南|示例|文档|怎么)/,
-    /\b(vs|versus|compare|comparison|difference|alternative)\b/i,
-    /(对比|比较|区别|替代)/,
-    /\b(news|event|announcement|update)\b/i,
-  ]
-
-  return webSearchPatterns.some((pattern) => pattern.test(lower))
-}

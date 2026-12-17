@@ -1,45 +1,53 @@
 import {
+  domainWithin,
+  extractNormalizedHost,
   normalizeCustomSearchSource,
   normalizeSearchDomain,
   SEARCH_SOURCES,
 } from "./search-constants"
 
 describe("SEARCH_SOURCES", () => {
-  it("contains the configured provider and domain sources without DuckDuckGo", () => {
-    expect(SEARCH_SOURCES).toHaveLength(7)
+  it("contains only built-in domain research sources", () => {
+    expect(SEARCH_SOURCES).toHaveLength(4)
     expect(SEARCH_SOURCES.map((source) => source.id)).not.toContain("duckduckgo")
+    expect(SEARCH_SOURCES.map((source) => source.id)).not.toContain("bing")
   })
 
-  it("each source has id, name and icon strings", () => {
+  it("each source has id, name, icon and domain strings", () => {
     for (const source of SEARCH_SOURCES) {
       expect(typeof source.id).toBe("string")
       expect(source.id.length).toBeGreaterThan(0)
       expect(typeof source.name).toBe("string")
       expect(typeof source.icon).toBe("string")
-      expect(["provider", "domain"]).toContain(source.kind)
+      expect(source.kind).toBe("domain")
+      expect(source.domain.length).toBeGreaterThan(0)
     }
   })
 
-  it("distinguishes provider preferences from hard domain constraints", () => {
-    expect(SEARCH_SOURCES).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: "google", kind: "provider", provider: "google" }),
-        expect.objectContaining({ id: "brave", kind: "provider", provider: "brave" }),
-        expect.objectContaining({ id: "bing", kind: "provider", provider: "bing" }),
-        expect.objectContaining({
-          id: "wikipedia",
-          kind: "domain",
-          domain: "wikipedia.org",
-        }),
-        expect.objectContaining({ id: "arxiv", kind: "domain", domain: "arxiv.org" }),
-        expect.objectContaining({ id: "github", kind: "domain", domain: "github.com" }),
-        expect.objectContaining({
-          id: "stackoverflow",
-          kind: "domain",
-          domain: "stackoverflow.com",
-        }),
-      ])
-    )
+  it("declares hard domain constraints for built-in sources", () => {
+    expect(SEARCH_SOURCES).toEqual([
+      expect.objectContaining({
+        id: "wikipedia",
+        kind: "domain",
+        domain: "wikipedia.org",
+      }),
+      expect.objectContaining({ id: "arxiv", kind: "domain", domain: "arxiv.org" }),
+      expect.objectContaining({ id: "github", kind: "domain", domain: "github.com" }),
+      expect.objectContaining({
+        id: "stackoverflow",
+        kind: "domain",
+        domain: "stackoverflow.com",
+      }),
+    ])
+  })
+})
+
+describe("extractNormalizedHost & domainWithin", () => {
+  it("strips leading www. and trailing root dots", () => {
+    expect(extractNormalizedHost("https://www.Example.com./path")).toBe("example.com")
+    expect(extractNormalizedHost("not a url")).toBeNull()
+    expect(domainWithin("sub.blocked.com.", ["blocked.com"])).toBe(true)
+    expect(domainWithin("evil-blocked.com", ["blocked.com"])).toBe(false)
   })
 })
 

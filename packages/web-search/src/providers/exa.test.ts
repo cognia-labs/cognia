@@ -1,10 +1,4 @@
-import {
-  searchWithExa,
-  findSimilarWithExa,
-  getContentsWithExa,
-  readWithExa,
-  testExaConnection,
-} from "./exa"
+import { searchWithExa, readWithExa, testExaConnection } from "./exa"
 
 const exaFetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
@@ -115,71 +109,48 @@ describe("searchWithExa", () => {
     expect(body.contents).toEqual({ text: true })
   })
 
-  it("throws on non-ok response", async () => {
-    exaFetchMock.mockResolvedValueOnce(fakeResp({ ok: false, status: 401, text: "bad" }))
-    await expect(searchWithExa("q", "k")).rejects.toThrow(/Exa/)
-  })
-})
-
-describe("findSimilarWithExa", () => {
-  it("requires apiKey", async () => {
-    await expect(findSimilarWithExa("https://x", "")).rejects.toThrow(/required/)
-  })
-
-  it("returns mapped results", async () => {
+  it("requests highlights by default so snippets are populated, and text when includeRawContent is set", async () => {
     exaFetchMock.mockResolvedValueOnce(
       fakeResp({
         json: {
-          results: [{ title: "T", url: "https://x.com", id: "1", text: "B" }],
+          results: [{ title: "T", url: "https://x.com", id: "1", highlights: ["snippet"] }],
         },
       })
     )
-    const r = await findSimilarWithExa("https://x.com", "k", {
-      includeDomains: ["a.com"],
-      excludeDomains: ["b.com"],
+    const snippetRes = await searchWithExa("q", "k")
+    expect(JSON.parse(exaFetchMock.mock.calls[0][1].body).contents).toEqual({ highlights: true })
+    expect(snippetRes.results[0].content).toBe("snippet")
+    expect(snippetRes.results[0].rawContent).toBeUndefined()
+
+    exaFetchMock.mockResolvedValueOnce(
+      fakeResp({
+        json: {
+          results: [
+            { title: "T", url: "https://x.com", id: "1", highlights: ["h"], text: "full page" },
+          ],
+        },
+      })
+    )
+    const rawRes = await searchWithExa("q", "k", { includeRawContent: "text" })
+    expect(JSON.parse(exaFetchMock.mock.calls[1][1].body).contents).toEqual({
+      highlights: true,
+      text: true,
     })
-    expect(r.provider).toBe("exa")
-    expect(r.query).toMatch(/Similar to/)
+    expect(rawRes.results[0].rawContent).toBe("full page")
   })
 
-  it("throws on non-ok response", async () => {
-    exaFetchMock.mockResolvedValueOnce(fakeResp({ ok: false, status: 500, text: "bad" }))
-    await expect(findSimilarWithExa("https://x", "k")).rejects.toThrow(/Exa/)
-  })
-})
-
-describe("getContentsWithExa", () => {
-  it("requires apiKey", async () => {
-    await expect(getContentsWithExa(["https://x"], "")).rejects.toThrow(/required/)
+  it("handles missing results array without throwing TypeError", async () => {
+    exaFetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    const r = await searchWithExa("q", "k")
+    expect(r.results).toEqual([])
   })
 
-  it("returns mapped contents", async () => {
-    exaFetchMock.mockResolvedValueOnce(
-      fakeResp({
-        json: {
-          results: [{ title: "T", url: "https://x.com", id: "1", text: "B" }],
-        },
-      })
-    )
-    const r = await getContentsWithExa(["https://x.com"], "k", { text: true })
-    expect(r).toHaveLength(1)
-  })
-
-  it("falls back to summary content", async () => {
-    exaFetchMock.mockResolvedValueOnce(
-      fakeResp({
-        json: {
-          results: [{ title: "T", url: "https://x.com", id: "1", summary: "S" }],
-        },
-      })
-    )
-    const r = await getContentsWithExa(["https://x.com"], "k")
-    expect(r[0].content).toBe("S")
-  })
-
-  it("throws on non-ok response", async () => {
-    exaFetchMock.mockResolvedValueOnce(fakeResp({ ok: false, status: 500, text: "bad" }))
-    await expect(getContentsWithExa(["https://x"], "k")).rejects.toThrow(/Exa/)
+  it("throws structured ProviderHttpError on non-ok response", async () => {
+    exaFetchMock.mockResolvedValueOnce(fakeResp({ ok: false, status: 401, text: "bad" }))
+    await expect(searchWithExa("q", "k")).rejects.toMatchObject({
+      name: "ProviderHttpError",
+      status: 401,
+    })
   })
 })
 

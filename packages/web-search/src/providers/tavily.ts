@@ -2,13 +2,8 @@
  * Tavily Search Provider
  * AI-optimized search engine with answer generation.
  *
- * Note: this implementation hits Tavily's REST API directly (no SDK
- * dependency) because cognia-next doesn't pull `@tavily/core`. Same
- * functional surface as Cognia's port.
- *
- * Auth is the documented `Authorization: Bearer` header
- * (https://docs.tavily.com, checked 2026-10-19), not the legacy `api_key`
- * body field, so the key never rides inside a JSON body a proxy might log.
+ * Auth uses the documented `Authorization: Bearer` header
+ * (https://docs.tavily.com), so the key never rides inside a JSON body or URL.
  */
 
 import type {
@@ -18,8 +13,8 @@ import type {
   SearchResponse,
   SearchResult,
 } from "../types"
-import { ProviderHttpError, readErrorDetail, tavilyFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { tavilyFetch } from "../proxy-search-fetch"
+import { assertProviderOk, clampMaxResults } from "./_shared"
 
 const TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 const TAVILY_EXTRACT_URL = "https://api.tavily.com/extract"
@@ -78,7 +73,7 @@ export async function searchWithTavily(
   options: TavilySearchOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 5,
+    maxResults,
     searchDepth = "basic",
     includeAnswer = true,
     includeRawContent = false,
@@ -94,11 +89,10 @@ export async function searchWithTavily(
   }
 
   const startTime = Date.now()
-
   const requestBody: Record<string, unknown> = {
     query,
     topic,
-    max_results: maxResults,
+    max_results: clampMaxResults(maxResults, 5, 20),
     search_depth: searchDepth === "deep" ? "advanced" : searchDepth,
     include_answer: includeAnswer,
     include_raw_content: includeRawContent,
@@ -110,68 +104,42 @@ export async function searchWithTavily(
   // `safe_search` is a boolean filter; moderate and strict both turn it on.
   if (safeSearch) requestBody.safe_search = safeSearch !== "off"
 
-  try {
-    const response = await tavilyFetch(TAVILY_SEARCH_URL, {
-      method: "POST",
-      signal: options.signal,
-      headers: authHeaders(apiKey),
-      body: JSON.stringify(requestBody),
-    })
-
-    if (!response.ok) {
-      const { detail, code } = await readErrorDetail(response)
-      throw new ProviderHttpError("Tavily", response.status, detail, code)
-    }
-
-    const data: TavilyApiResponse = await response.json()
-
-    const results: SearchResult[] = (data.results ?? []).map((result) => ({
-      title: result.title,
-      url: result.url,
-      content: result.content,
-      score: result.score,
-      publishedDate: result.published_date,
-      ...(includeRawContent && typeof result.raw_content === "string" && result.raw_content
-        ? { rawContent: result.raw_content }
-        : {}),
-    }))
-    const images: SearchImage[] = (data.images ?? [])
-      .map((image) =>
-        typeof image === "string"
-          ? { url: image }
-          : { url: image.url, ...(image.description ? { title: image.description } : {}) }
-      )
-      .filter((image) => typeof image.url === "string" && image.url !== "")
-
-    return {
-      provider: "tavily",
-      query,
-      answer: data.answer,
-      results,
-      ...(images.length > 0 ? { images } : {}),
-      responseTime: Date.now() - startTime,
-    }
-  } catch (error) {
-    log.error("Tavily search error", error)
-    if (error instanceof ProviderHttpError) throw error
-    throw new Error(
-      error instanceof Error
-        ? `Tavily search failed: ${error.message}`
-        : "Tavily search failed: Unknown error"
-    )
-  }
-}
-
-/**
- * Get a quick answer from Tavily
- */
-export async function getAnswerFromTavily(query: string, apiKey: string): Promise<string | null> {
-  const response = await searchWithTavily(query, apiKey, {
-    maxResults: 3,
-    searchDepth: "basic",
-    includeAnswer: true,
+  const response = await tavilyFetch(TAVILY_SEARCH_URL, {
+    method: "POST",
+    signal: options.signal,
+    headers: authHeaders(apiKey),
+    body: JSON.stringify(requestBody),
   })
-  return response.answer || null
+  await assertProviderOk("Tavily", response)
+
+  const data: TavilyApiResponse = await response.json()
+
+  const results: SearchResult[] = (data.results ?? []).map((result) => ({
+    title: result.title,
+    url: result.url,
+    content: result.content ?? "",
+    score: result.score,
+    publishedDate: result.published_date,
+    ...(includeRawContent && typeof result.raw_content === "string" && result.raw_content
+      ? { rawContent: result.raw_content }
+      : {}),
+  }))
+  const images: SearchImage[] = (data.images ?? [])
+    .map((image) =>
+      typeof image === "string"
+        ? { url: image }
+        : { url: image.url, ...(image.description ? { title: image.description } : {}) }
+    )
+    .filter((image) => typeof image.url === "string" && image.url !== "")
+
+  return {
+    provider: "tavily",
+    query,
+    answer: data.answer,
+    results,
+    ...(images.length > 0 ? { images } : {}),
+    responseTime: Date.now() - startTime,
+  }
 }
 
 export type TavilyExtractOutcome =
@@ -198,10 +166,8 @@ export async function extractWithTavily(
     headers: authHeaders(apiKey),
     body: JSON.stringify(body),
   })
-  if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
-    throw new ProviderHttpError("Tavily", response.status, detail, code)
-  }
+  await assertProviderOk("Tavily", response)
+
   const data: TavilyExtractResponse = await response.json()
   const failed = data.failed_results?.[0]
   if (failed) return { ok: false, error: failed.error || "extract failed" }
@@ -211,25 +177,6 @@ export async function extractWithTavily(
     ok: true,
     markdown: result.raw_content,
     ...(result.images?.length ? { images: result.images } : {}),
-  }
-}
-
-/**
- * Extract content from a URL using Tavily. Legacy string-returning helper;
- * prefer {@link extractWithTavily}, which distinguishes a per-URL failure from
- * empty content.
- */
-export async function extractContentWithTavily(url: string, apiKey: string): Promise<string> {
-  try {
-    const outcome = await extractWithTavily(url, apiKey)
-    return outcome.ok ? outcome.markdown : ""
-  } catch (error) {
-    log.error("Tavily extract error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Tavily extract failed: ${error.message}`
-        : "Tavily extract failed: Unknown error"
-    )
   }
 }
 

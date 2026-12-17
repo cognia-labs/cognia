@@ -12,7 +12,7 @@ import type {
   SearchRecency,
 } from "../types"
 import { googleFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { assertProviderOk, clampMaxResults, rankScore } from "./_shared"
 
 const GOOGLE_SEARCH_URL = "https://www.googleapis.com/customsearch/v1"
 
@@ -67,21 +67,14 @@ interface GoogleSearchItem {
 }
 
 interface GoogleSearchResponse {
-  kind: string
-  url: { type: string; template: string }
-  queries: {
-    request: Array<{ totalResults: string; count: number; startIndex: number }>
-    nextPage?: Array<{ totalResults: string; count: number; startIndex: number }>
-  }
-  context?: { title: string }
-  searchInformation: {
-    searchTime: number
-    formattedSearchTime: string
-    totalResults: string
-    formattedTotalResults: string
+  kind?: string
+  searchInformation?: {
+    searchTime?: number
+    formattedSearchTime?: string
+    totalResults?: string
+    formattedTotalResults?: string
   }
   items?: GoogleSearchItem[]
-  spelling?: { correctedQuery: string; htmlCorrectedQuery: string }
 }
 
 function mapRecencyToDateRestrict(recency?: SearchRecency): string | undefined {
@@ -102,7 +95,7 @@ export async function searchWithGoogle(
   options: GoogleSearchOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     cx,
     googleSearchType,
     country,
@@ -128,15 +121,14 @@ export async function searchWithGoogle(
   const startTime = Date.now()
 
   const params = new URLSearchParams({
-    key: apiKey,
     cx,
     q: query,
-    num: Math.min(maxResults, 10).toString(),
-    start: start.toString(),
+    num: String(clampMaxResults(maxResults, 10, 10)),
+    start: String(Math.max(1, Math.floor(start))),
     safe,
   })
 
-  if (googleSearchType) params.append("searchType", googleSearchType)
+  if (googleSearchType === "image") params.append("searchType", "image")
 
   if (country) {
     params.append("gl", country)
@@ -160,70 +152,63 @@ export async function searchWithGoogle(
   if (excludeTerms) params.append("excludeTerms", excludeTerms)
   if (fileType) params.append("fileType", fileType)
 
-  try {
-    const response = await googleFetch(`${GOOGLE_SEARCH_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-      headers: { Accept: "application/json" },
-    })
+  const response = await googleFetch(`${GOOGLE_SEARCH_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+    headers: {
+      Accept: "application/json",
+      "X-Goog-Api-Key": apiKey,
+    },
+  })
+  await assertProviderOk("Google", response)
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
-      const errorMessage = errorData?.error?.message || response.statusText
-      throw new Error(`Google API error: ${response.status} - ${errorMessage}`)
-    }
+  const data: GoogleSearchResponse = await response.json()
 
-    const data: GoogleSearchResponse = await response.json()
+  let results: SearchResult[] = []
+  let images: SearchImage[] | undefined
 
-    let results: SearchResult[] = []
-    let images: SearchImage[] | undefined
+  if (data.items) {
+    if (googleSearchType === "image") {
+      images = data.items.map((item) => ({
+        url: item.link,
+        thumbnailUrl: item.image?.thumbnailLink,
+        title: item.title,
+        width: item.image?.width,
+        height: item.image?.height,
+      }))
+    } else {
+      results = data.items.map((item, index) => {
+        let publishedDate: string | undefined
+        if (item.pagemap?.article?.[0]?.datePublished) {
+          publishedDate = item.pagemap.article[0].datePublished
+        } else if (item.pagemap?.metatags?.[0]?.["article:published_time"]) {
+          publishedDate = item.pagemap.metatags[0]["article:published_time"]
+        }
 
-    if (data.items) {
-      if (googleSearchType === "image") {
-        images = data.items.map((item) => ({
-          url: item.link,
-          thumbnailUrl: item.image?.thumbnailLink,
+        return {
           title: item.title,
-          width: item.image?.width,
-          height: item.image?.height,
-        }))
-      } else {
-        results = data.items.map((item, index) => {
-          let publishedDate: string | undefined
-          if (item.pagemap?.article?.[0]?.datePublished) {
-            publishedDate = item.pagemap.article[0].datePublished
-          } else if (item.pagemap?.metatags?.[0]?.["article:published_time"]) {
-            publishedDate = item.pagemap.metatags[0]["article:published_time"]
-          }
-
-          return {
-            title: item.title,
-            url: item.link,
-            content: item.snippet,
-            score: 1 - index * 0.05,
-            publishedDate,
-            source: item.displayLink,
-            thumbnail: item.pagemap?.cse_thumbnail?.[0]?.src || item.pagemap?.cse_image?.[0]?.src,
-          }
-        })
-      }
+          url: item.link,
+          content: item.snippet ?? "",
+          score: rankScore(index, index, false),
+          publishedDate,
+          source: item.displayLink,
+          thumbnail: item.pagemap?.cse_thumbnail?.[0]?.src || item.pagemap?.cse_image?.[0]?.src,
+        }
+      })
     }
+  }
 
-    return {
-      provider: "google",
-      query,
-      results,
-      images,
-      responseTime: Date.now() - startTime,
-      totalResults: parseInt(data.searchInformation.totalResults, 10),
-    }
-  } catch (error) {
-    log.error("Google search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Google search failed: ${error.message}`
-        : "Google search failed: Unknown error"
-    )
+  const parsedTotal = data.searchInformation?.totalResults
+    ? parseInt(data.searchInformation.totalResults, 10)
+    : Number.NaN
+
+  return {
+    provider: "google",
+    query,
+    results,
+    images,
+    responseTime: Date.now() - startTime,
+    ...(Number.isFinite(parsedTotal) ? { totalResults: parsedTotal } : {}),
   }
 }
 

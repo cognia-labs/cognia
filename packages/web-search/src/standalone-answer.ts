@@ -16,12 +16,27 @@ import type { LanguageModel } from "ai"
 
 import { generateThroughSeam, modelIdOf, type GenerationSeam } from "./generation-seam"
 import { search } from "./search-service"
+import { verifySource } from "./source-verification"
 import { getEnabledProviders } from "./types"
-import type { SearchProviderSettings, SearchProviderType, SearchResult } from "./types"
+import type {
+  CredibilityLevel,
+  SearchDiagnostics,
+  SearchProviderSettings,
+  SearchProviderType,
+  SearchRecency,
+  SearchResult,
+  SearchType,
+  SourceVerificationSettings,
+} from "./types"
 
 /** Stable, i18n-mappable failure codes surfaced to the UI. */
 export type StandaloneSearchErrorCode =
-  "empty-query" | "no-search-provider" | "no-model-provider" | "search-failed" | "answer-failed"
+  | "empty-query"
+  | "web-disabled"
+  | "no-search-provider"
+  | "no-model-provider"
+  | "search-failed"
+  | "answer-failed"
 
 export class StandaloneSearchError extends Error {
   readonly code: StandaloneSearchErrorCode
@@ -39,6 +54,19 @@ export interface StandaloneSearchAnswer {
   sources: SearchResult[]
   /** Search provider that produced the sources. */
   provider: SearchProviderType
+  /** Search latency in milliseconds when reported by the provider. */
+  responseTime?: number
+  /** Search vertical executed by the provider. */
+  searchType?: SearchType
+  /** Advisory controls ignored by the serving provider. */
+  degradedControls?: SearchDiagnostics["degradedControls"]
+  /** Present when the provider's native answer was cleared by policy. */
+  answerCleared?: SearchDiagnostics["answerCleared"]
+  /**
+   * Domain-heuristic credibility badge per source (aligned with `sources`),
+   * populated only when source verification badges are enabled.
+   */
+  sourceCredibility?: CredibilityLevel[]
   /**
    * True when no BYOK model provider is configured, so the answer (if any)
    * is the search provider's own summary rather than a model synthesis. The
@@ -52,6 +80,10 @@ export interface RunStandaloneSearchParams {
   signal?: AbortSignal
   /** Overrides the host-configured max results. */
   maxResults?: number
+  /** Optional specialized search vertical (`general`, `news`, `academic`, …). */
+  searchType?: SearchType
+  /** Optional time-range filter (`day`, `week`, `month`, `year`, `any`). */
+  recency?: SearchRecency
   /** Test seam — inject a fake search. */
   searchImpl?: typeof search
   /** Test seam — inject a fake `generateText`. */
@@ -63,12 +95,20 @@ export interface RunStandaloneSearchParams {
  * the host's live config (e.g. a settings store) is always current.
  */
 export interface StandaloneAnswerDeps {
-  /** Search-provider settings + default result cap. */
+  /** Search-provider settings + default result cap and host flags. */
   getConfig: () => {
     providerSettings: Partial<Record<SearchProviderType, SearchProviderSettings>> | undefined
+    /** Global web-tools kill switch (`webTools.enabled`). Defaults to `true`. */
+    webToolsEnabled?: boolean
     maxResults?: number
+    /** Respect persisted fallback setting; defaults to `true` when omitted. */
+    fallbackEnabled?: boolean
+    /** Respect persisted provider-answer setting; defaults to `true` when omitted. */
+    includeAnswer?: boolean
     /** Max extra attempts per provider on a transient failure. Default 2. */
     maxRetries?: number
+    /** Source verification settings used for optional credibility badges. */
+    sourceVerification?: SourceVerificationSettings
   }
   /**
    * Resolve the BYOK answer-synthesis model (transport/fetch/headers already
@@ -84,8 +124,13 @@ export interface StandaloneAnswerDeps {
    * is called directly, exactly as before. See `./generation-seam.ts`.
    */
   resolveGenerate?: () => GenerationSeam | undefined
-  /** Host PII gate applied to every user/source string sent to the answer model. */
+  /** Host PII redactor applied to every user/source string sent to the answer model. */
   sanitizeText?: (text: string) => string
+  /**
+   * Host PII gate asserting no leaking PII remains after redaction before the
+   * outbound LLM call. Returns `false` to block the call fail-closed.
+   */
+  assertNoLeakingPii?: (text: string) => boolean
   /** Host framing for third-party source text (for example, prompt-injection warnings). */
   wrapUntrustedContent?: (text: string) => string
   /**
@@ -147,6 +192,9 @@ export async function runStandaloneSearchAnswer(
   }
 
   const config = deps.getConfig()
+  if (config.webToolsEnabled === false) {
+    throw new StandaloneSearchError("web-disabled", "Web tools are disabled in Settings.")
+  }
   const providerSettings = config.providerSettings
   if (!providerSettings || getEnabledProviders(providerSettings).length === 0) {
     throw new StandaloneSearchError(
@@ -163,11 +211,15 @@ export async function runStandaloneSearchAnswer(
     response = await runSearch(query, {
       providerSettings,
       maxResults,
-      includeAnswer: true,
-      fallbackEnabled: true,
+      includeAnswer: config.includeAnswer ?? true,
+      fallbackEnabled: config.fallbackEnabled ?? true,
       maxRetries: config.maxRetries,
+      ...(params.searchType ? { searchType: params.searchType } : {}),
+      ...(params.recency ? { recency: params.recency } : {}),
+      ...(params.signal ? { abortSignal: params.signal, signal: params.signal } : {}),
     })
   } catch (err) {
+    if (params.signal?.aborted) throw err
     throw new StandaloneSearchError(
       "search-failed",
       err instanceof Error ? err.message : String(err)
@@ -175,6 +227,28 @@ export async function runStandaloneSearchAnswer(
   }
 
   const sources = response.results ?? []
+  const sv = config.sourceVerification
+  const sourceCredibility =
+    sv?.enabled && sv.showVerificationBadges && sv.mode !== "disabled" && sources.length > 0
+      ? sources.map(
+          (source) =>
+            verifySource(source.url, { trustedDomains: sv.trustedDomains }).credibilityLevel
+        )
+      : undefined
+  const responseMeta: Pick<
+    StandaloneSearchAnswer,
+    "responseTime" | "searchType" | "degradedControls" | "answerCleared" | "sourceCredibility"
+  > = {
+    ...(typeof response.responseTime === "number" ? { responseTime: response.responseTime } : {}),
+    ...(response.searchType ? { searchType: response.searchType } : {}),
+    ...(response.diagnostics?.degradedControls?.length
+      ? { degradedControls: response.diagnostics.degradedControls }
+      : {}),
+    ...(response.diagnostics?.answerCleared
+      ? { answerCleared: response.diagnostics.answerCleared }
+      : {}),
+    ...(sourceCredibility ? { sourceCredibility } : {}),
+  }
   const model = deps.resolveModel()
 
   // No BYOK model provider: still return the sources plus any answer the search
@@ -185,11 +259,13 @@ export async function runStandaloneSearchAnswer(
       answer: response.answer,
       sources,
       provider: response.provider,
+      ...responseMeta,
       modelUnavailable: true,
     }
   }
 
   // With sources but a configured model, synthesize a grounded, cited answer.
+  params.signal?.throwIfAborted()
   try {
     const generate = params.generateTextImpl ?? generateText
     const system = deps.systemPrompt ?? STANDALONE_ANSWER_SYSTEM_PROMPT
@@ -197,6 +273,12 @@ export async function runStandaloneSearchAnswer(
       sanitizeText: deps.sanitizeText,
       wrapUntrustedContent: deps.wrapUntrustedContent,
     })
+    if (
+      deps.assertNoLeakingPii &&
+      (!deps.assertNoLeakingPii(prompt) || !deps.assertNoLeakingPii(system))
+    ) {
+      throw new Error("Standalone answer blocked: sensitive data remains after redaction")
+    }
     const text = await generateThroughSeam(
       deps.resolveGenerate?.(),
       {
@@ -220,6 +302,7 @@ export async function runStandaloneSearchAnswer(
       answer: text.trim() || response.answer,
       sources,
       provider: response.provider,
+      ...responseMeta,
     }
   } catch (err) {
     if (params.signal?.aborted) throw err

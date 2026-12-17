@@ -1,9 +1,11 @@
 /**
- * Search providers index
+ * Active search provider adapters barrel.
  *
- * Note: Cognia's `playwright-scraper` provider is intentionally NOT exported
- * here — it depends on a Node-only Puppeteer/Playwright runtime and doesn't
- * fit cognia-next's static-export + Tauri webview environment.
+ * Notes:
+ * - `bing` was retired by Microsoft on 2025-08-11 and its dead HTTP client has
+ *   been removed; `"bing"` stays in `SEARCH_PROVIDERS` lifecycle metadata so
+ *   persisted settings rows remain typed and cleanly rejected.
+ * - `playwright-scraper` is intentionally omitted (Node-only runtime).
  */
 
 export * from "./tavily"
@@ -12,7 +14,9 @@ export * from "./exa"
 export * from "./searchapi"
 export * from "./serpapi"
 export * from "./serper"
-export * from "./bing"
 export * from "./google"
 export * from "./google-ai"
 export * from "./brave"
+export * from "./deepseek"
+export * from "./tinyfish"
+export * from "./searxng"

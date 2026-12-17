@@ -1,4 +1,4 @@
-import { optimizeSearchQuery, isSearchRelevantQuery } from "./search-query-optimizer"
+import { optimizeSearchQuery } from "./search-query-optimizer"
 
 describe("optimizeSearchQuery", () => {
   it("returns empty string for empty input", () => {
@@ -74,35 +74,5 @@ describe("optimizeSearchQuery", () => {
   it("falls back to original when cleaning empties the query", () => {
     const result = optimizeSearchQuery("please")
     expect(result.length).toBeGreaterThan(0)
-  })
-})
-
-describe("isSearchRelevantQuery", () => {
-  it("returns false for empty or very short input", () => {
-    expect(isSearchRelevantQuery("")).toBe(false)
-    expect(isSearchRelevantQuery("hi")).toBe(false)
-  })
-
-  it("recognizes recency keywords", () => {
-    expect(isSearchRelevantQuery("latest react release")).toBe(true)
-    expect(isSearchRelevantQuery("最新的 react 版本")).toBe(true)
-  })
-
-  it("recognizes year mentions", () => {
-    expect(isSearchRelevantQuery("Best laptops in 2024")).toBe(true)
-  })
-
-  it("recognizes how-to and comparison patterns", () => {
-    expect(isSearchRelevantQuery("how to set up Docker")).toBe(true)
-    expect(isSearchRelevantQuery("React vs Vue comparison")).toBe(true)
-  })
-
-  it("recognizes domain-specific keywords", () => {
-    expect(isSearchRelevantQuery("Apple stock price today")).toBe(true)
-    expect(isSearchRelevantQuery("Beijing weather forecast")).toBe(true)
-  })
-
-  it("returns false for general chitchat", () => {
-    expect(isSearchRelevantQuery("hello there friend")).toBe(false)
   })
 })

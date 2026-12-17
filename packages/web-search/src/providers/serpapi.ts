@@ -1,17 +1,21 @@
 /**
  * SerpAPI Provider
- * Google search results API with rich features
+ * Multi-engine SERP API (Google, Bing, Yahoo, Yandex, Baidu, DuckDuckGo).
+ *
+ * Uses each engine's required query parameter (`p` for Yahoo, `text` for
+ * Yandex, `q` otherwise) and sends Google-only filters (`gl`, `hl`, `tbs`,
+ * `safe`, `google_domain`, `tbm`) only on Google searches.
  */
 
 import type {
+  SearchDiagnostics,
   SearchOptions,
   SearchResponse,
   SearchResult,
   SearchImage,
-  SearchRecency,
 } from "../types"
 import { serpApiFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { assertProviderOk, clampMaxResults, rankScore, recencyToGoogleTbs } from "./_shared"
 
 const SERPAPI_URL = "https://serpapi.com/search.json"
 
@@ -32,8 +36,14 @@ function mapSafeSearch(safeSearch: SerpAPIOptions["safeSearch"]): "active" | "of
   return "active"
 }
 
+function queryParamForEngine(engine: SerpAPIEngine): string {
+  if (engine === "yahoo") return "p"
+  if (engine === "yandex") return "text"
+  return "q"
+}
+
 interface SerpAPIOrganicResult {
-  position: number
+  position?: number
   title: string
   link: string
   snippet: string
@@ -44,7 +54,7 @@ interface SerpAPIOrganicResult {
 }
 
 interface SerpAPIImageResult {
-  position: number
+  position?: number
   title: string
   link: string
   thumbnail: string
@@ -53,7 +63,7 @@ interface SerpAPIImageResult {
 }
 
 interface SerpAPINewsResult {
-  position: number
+  position?: number
   title: string
   link: string
   snippet: string
@@ -63,15 +73,6 @@ interface SerpAPINewsResult {
 }
 
 interface SerpAPIResponse {
-  search_metadata: {
-    id: string
-    status: string
-    json_endpoint: string
-    created_at: string
-    processed_at: string
-    total_time_taken: number
-  }
-  search_parameters: Record<string, string>
   search_information?: {
     total_results?: number
     time_taken_displayed?: number
@@ -95,25 +96,13 @@ interface SerpAPIResponse {
   }
 }
 
-function mapRecencyToTbs(recency?: SearchRecency): string | undefined {
-  if (!recency || recency === "any") return undefined
-  const mapping: Record<SearchRecency, string> = {
-    day: "qdr:d",
-    week: "qdr:w",
-    month: "qdr:m",
-    year: "qdr:y",
-    any: "",
-  }
-  return mapping[recency]
-}
-
 export async function searchWithSerpAPI(
   query: string,
   apiKey: string,
   options: SerpAPIOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     engine = "google",
     country,
     language,
@@ -130,100 +119,102 @@ export async function searchWithSerpAPI(
   }
 
   const startTime = Date.now()
+  const isGoogle = engine === "google"
+  const degradedControls: NonNullable<SearchDiagnostics["degradedControls"]> = []
 
+  // SerpAPI's GET endpoint requires `api_key` in the query string.
   const params = new URLSearchParams({
     engine,
-    q: query,
+    [queryParamForEngine(engine)]: query,
     api_key: apiKey,
-    num: maxResults.toString(),
-    start: start.toString(),
-    safe: mapSafeSearch(safeSearch),
   })
 
-  if (country) params.append("gl", country)
-  if (language) params.append("hl", language)
-  if (location) params.append("location", location)
-  if (engine === "google" && googleDomain) params.append("google_domain", googleDomain)
-  if (tbm) params.append("tbm", tbm)
+  if (isGoogle) {
+    params.append("num", String(clampMaxResults(maxResults, 10, 100)))
+    params.append("start", String(Math.max(0, Math.floor(start))))
+    params.append("safe", mapSafeSearch(safeSearch))
+    if (country) params.append("gl", country)
+    if (language) params.append("hl", language)
+    if (location) params.append("location", location)
+    if (googleDomain) params.append("google_domain", googleDomain)
+    if (tbm) params.append("tbm", tbm)
+    const tbs = recencyToGoogleTbs(recency)
+    if (tbs) params.append("tbs", tbs)
+  } else {
+    if (country) degradedControls.push("country")
+    if (language) degradedControls.push("language")
+    if (recency && recency !== "any") degradedControls.push("recency")
+    if (safeSearch !== undefined) degradedControls.push("safeSearch")
+  }
 
-  const tbs = mapRecencyToTbs(recency)
-  if (tbs) params.append("tbs", tbs)
+  const response = await serpApiFetch(`${SERPAPI_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+  })
+  await assertProviderOk("SerpAPI", response)
 
-  try {
-    const response = await serpApiFetch(`${SERPAPI_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-    })
+  const data: SerpAPIResponse = await response.json()
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`SerpAPI error: ${response.status} - ${errorText}`)
-    }
+  let results: SearchResult[] = []
+  let images: SearchImage[] | undefined
+  let answer: string | undefined
 
-    const data: SerpAPIResponse = await response.json()
+  if (data.organic_results) {
+    results = data.organic_results.map((result, index) => ({
+      title: result.title,
+      url: result.link,
+      content: result.snippet ?? "",
+      score: rankScore(result.position, index),
+      publishedDate: result.date,
+      source: result.source,
+      favicon: result.favicon,
+      thumbnail: result.thumbnail,
+    }))
+  }
 
-    let results: SearchResult[] = []
-    let images: SearchImage[] | undefined
-    let answer: string | undefined
+  if (data.news_results) {
+    const newsResults = data.news_results.map((result, index) => ({
+      title: result.title,
+      url: result.link,
+      content: result.snippet ?? "",
+      score: rankScore(result.position, index),
+      publishedDate: result.date,
+      source: result.source,
+      thumbnail: result.thumbnail,
+    }))
+    results = [...results, ...newsResults]
+  }
 
-    if (data.organic_results) {
-      results = data.organic_results.map((result) => ({
-        title: result.title,
-        url: result.link,
-        content: result.snippet,
-        score: 1 - (result.position - 1) * 0.05,
-        publishedDate: result.date,
-        source: result.source,
-        favicon: result.favicon,
-        thumbnail: result.thumbnail,
-      }))
-    }
+  if (data.images_results) {
+    images = data.images_results.map((result) => ({
+      url: result.original,
+      thumbnailUrl: result.thumbnail,
+      title: result.title,
+    }))
+  }
 
-    if (data.news_results) {
-      const newsResults = data.news_results.map((result) => ({
-        title: result.title,
-        url: result.link,
-        content: result.snippet,
-        score: 1 - (result.position - 1) * 0.05,
-        publishedDate: result.date,
-        source: result.source,
-        thumbnail: result.thumbnail,
-      }))
-      results = [...results, ...newsResults]
-    }
+  if (data.answer_box?.answer) {
+    answer = data.answer_box.answer
+  } else if (data.answer_box?.snippet) {
+    answer = data.answer_box.snippet
+  } else if (data.knowledge_graph?.description) {
+    answer = data.knowledge_graph.description
+  }
 
-    if (data.images_results) {
-      images = data.images_results.map((result) => ({
-        url: result.original,
-        thumbnailUrl: result.thumbnail,
-        title: result.title,
-      }))
-    }
+  const limit = clampMaxResults(maxResults, 10, 100)
+  if (!isGoogle && results.length > limit) {
+    results = results.slice(0, limit)
+  }
 
-    if (data.answer_box?.answer) {
-      answer = data.answer_box.answer
-    } else if (data.answer_box?.snippet) {
-      answer = data.answer_box.snippet
-    } else if (data.knowledge_graph?.description) {
-      answer = data.knowledge_graph.description
-    }
-
-    return {
-      provider: "serpapi",
-      query,
-      answer,
-      results,
-      images,
-      responseTime: Date.now() - startTime,
-      totalResults: data.search_information?.total_results,
-    }
-  } catch (error) {
-    log.error("SerpAPI error", error)
-    throw new Error(
-      error instanceof Error
-        ? `SerpAPI search failed: ${error.message}`
-        : "SerpAPI search failed: Unknown error"
-    )
+  return {
+    provider: "serpapi",
+    query,
+    answer,
+    results,
+    images,
+    responseTime: Date.now() - startTime,
+    totalResults: data.search_information?.total_results,
+    ...(degradedControls.length > 0 ? { diagnostics: { degradedControls } } : {}),
   }
 }
 

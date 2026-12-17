@@ -5,6 +5,7 @@
  */
 
 import type {
+  SearchDiagnostics,
   SearchOptions,
   SearchResponse,
   SearchResult,
@@ -12,12 +13,15 @@ import type {
   SearchRecency,
 } from "../types"
 import { braveFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { assertProviderOk, clampMaxResults, rankScore } from "./_shared"
 
 const BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
 const BRAVE_NEWS_URL = "https://api.search.brave.com/res/v1/news/search"
 const BRAVE_IMAGES_URL = "https://api.search.brave.com/res/v1/images/search"
 const BRAVE_VIDEOS_URL = "https://api.search.brave.com/res/v1/videos/search"
+
+/** Brave Web/News/Videos accept `count` 1..20 (higher values return HTTP 422). */
+const BRAVE_MAX_COUNT = 20
 
 export interface BraveSearchOptions extends SearchOptions {
   safesearch?: "off" | "moderate" | "strict"
@@ -113,58 +117,26 @@ interface BraveVideoResult {
 }
 
 interface BraveSearchResponse {
-  type: string
-  query: {
-    original: string
-    show_strict_warning?: boolean
-    is_navigational?: boolean
-    is_news_breaking?: boolean
-    spellcheck_off?: boolean
-    country?: string
-    bad_results?: boolean
-    should_fallback?: boolean
-    postal_code?: string
-    city?: string
-    header_country?: string
-    more_results_available?: boolean
-    state?: string
-  }
-  mixed?: {
-    type: string
-    main: Array<{ type: string; index?: number; all?: boolean }>
-    top?: Array<{ type: string; index?: number }>
-    side?: Array<{ type: string; index?: number }>
-  }
+  type?: string
   web?: {
-    type: string
-    results: BraveWebResult[]
+    type?: string
+    results?: BraveWebResult[]
     family_friendly?: boolean
   }
-  news?: { type: string; results: BraveNewsResult[] }
-  videos?: { type: string; results: BraveVideoResult[] }
+  news?: { type?: string; results?: BraveNewsResult[] }
+  videos?: { type?: string; results?: BraveVideoResult[] }
   infobox?: {
-    type: string
-    title: string
-    url: string
-    description: string
+    type?: string
+    title?: string
+    url?: string
+    description?: string
     long_desc?: string
-    images?: Array<{ src: string }>
-    results?: Array<{ title: string; description: string; url: string }>
   }
-  discussions?: {
-    type: string
-    results: Array<{
-      type: string
-      data: { title: string; url: string; description: string; age?: string }
-    }>
-  }
-  summarizer?: { type: string; key: string }
 }
 
 interface BraveImagesResponse {
-  type: string
-  query: { original: string }
-  results: BraveImageResult[]
+  type?: string
+  results?: BraveImageResult[]
 }
 
 function mapRecencyToFreshness(recency?: SearchRecency): string | undefined {
@@ -185,7 +157,7 @@ export async function searchWithBrave(
   options: BraveSearchOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     country,
     language,
     recency,
@@ -204,7 +176,7 @@ export async function searchWithBrave(
 
   const params = new URLSearchParams({
     q: query,
-    count: maxResults.toString(),
+    count: String(clampMaxResults(maxResults, 10, BRAVE_MAX_COUNT)),
     safesearch,
     text_decorations: textDecorations.toString(),
     spellcheck: spellcheck.toString(),
@@ -221,55 +193,41 @@ export async function searchWithBrave(
   const freshness = mapRecencyToFreshness(recency)
   if (freshness) params.append("freshness", freshness)
 
-  try {
-    const response = await braveFetch(`${BRAVE_SEARCH_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-      headers: {
-        Accept: "application/json",
-        "Accept-Encoding": "gzip",
-        "X-Subscription-Token": apiKey,
-      },
-    })
+  const response = await braveFetch(`${BRAVE_SEARCH_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+    headers: {
+      Accept: "application/json",
+      "Accept-Encoding": "gzip",
+      "X-Subscription-Token": apiKey,
+    },
+  })
+  await assertProviderOk("Brave", response)
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Brave API error: ${response.status} - ${errorText}`)
-    }
+  const data: BraveSearchResponse = await response.json()
 
-    const data: BraveSearchResponse = await response.json()
+  const results: SearchResult[] = (data.web?.results ?? []).map((result, index) => ({
+    title: result.title,
+    url: result.url,
+    content: result.description ?? "",
+    score: rankScore(index, index, false),
+    publishedDate: result.page_age,
+    source: result.meta_url?.hostname,
+    favicon: result.meta_url?.favicon,
+    thumbnail: result.thumbnail?.src,
+  }))
 
-    const results: SearchResult[] = (data.web?.results || []).map((result, index) => ({
-      title: result.title,
-      url: result.url,
-      content: result.description,
-      score: 1 - index * 0.05,
-      publishedDate: result.page_age,
-      source: result.meta_url?.hostname,
-      favicon: result.meta_url?.favicon,
-      thumbnail: result.thumbnail?.src,
-    }))
+  let answer: string | undefined
+  if (data.infobox?.description) {
+    answer = data.infobox.long_desc || data.infobox.description
+  }
 
-    let answer: string | undefined
-    if (data.infobox?.description) {
-      answer = data.infobox.description
-      if (data.infobox.long_desc) answer = data.infobox.long_desc
-    }
-
-    return {
-      provider: "brave",
-      query,
-      answer,
-      results,
-      responseTime: Date.now() - startTime,
-    }
-  } catch (error) {
-    log.error("Brave search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Brave search failed: ${error.message}`
-        : "Brave search failed: Unknown error"
-    )
+  return {
+    provider: "brave",
+    query,
+    answer,
+    results,
+    responseTime: Date.now() - startTime,
   }
 }
 
@@ -279,7 +237,7 @@ export async function searchNewsWithBrave(
   options: BraveSearchOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     country,
     language,
     recency,
@@ -295,7 +253,7 @@ export async function searchNewsWithBrave(
 
   const params = new URLSearchParams({
     q: query,
-    count: maxResults.toString(),
+    count: String(clampMaxResults(maxResults, 10, BRAVE_MAX_COUNT)),
     safesearch,
     spellcheck: spellcheck.toString(),
   })
@@ -306,47 +264,34 @@ export async function searchNewsWithBrave(
   const freshness = mapRecencyToFreshness(recency)
   if (freshness) params.append("freshness", freshness)
 
-  try {
-    const response = await braveFetch(`${BRAVE_NEWS_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-      headers: {
-        Accept: "application/json",
-        "X-Subscription-Token": apiKey,
-      },
-    })
+  const response = await braveFetch(`${BRAVE_NEWS_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+    headers: {
+      Accept: "application/json",
+      "X-Subscription-Token": apiKey,
+    },
+  })
+  await assertProviderOk("Brave News", response)
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Brave News API error: ${response.status} - ${errorText}`)
-    }
+  const data: BraveSearchResponse = await response.json()
 
-    const data: BraveSearchResponse = await response.json()
+  const results: SearchResult[] = (data.news?.results ?? []).map((result, index) => ({
+    title: result.title,
+    url: result.url,
+    content: result.description ?? "",
+    score: rankScore(index, index, false),
+    publishedDate: result.page_age || result.age,
+    source: result.source || result.meta_url?.hostname,
+    favicon: result.meta_url?.favicon,
+    thumbnail: result.thumbnail?.src,
+  }))
 
-    const results: SearchResult[] = (data.news?.results || []).map((result, index) => ({
-      title: result.title,
-      url: result.url,
-      content: result.description,
-      score: 1 - index * 0.05,
-      publishedDate: result.page_age || result.age,
-      source: result.source || result.meta_url?.hostname,
-      favicon: result.meta_url?.favicon,
-      thumbnail: result.thumbnail?.src,
-    }))
-
-    return {
-      provider: "brave",
-      query,
-      results,
-      responseTime: Date.now() - startTime,
-    }
-  } catch (error) {
-    log.error("Brave News search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Brave News search failed: ${error.message}`
-        : "Brave News search failed: Unknown error"
-    )
+  return {
+    provider: "brave",
+    query,
+    results,
+    responseTime: Date.now() - startTime,
   }
 }
 
@@ -355,62 +300,63 @@ export async function searchImagesWithBrave(
   apiKey: string,
   options: BraveSearchOptions = {}
 ): Promise<SearchResponse> {
-  const { maxResults = 10, country, safesearch = "moderate", spellcheck = true } = options
+  const {
+    maxResults,
+    country,
+    language,
+    recency,
+    safesearch = "strict",
+    spellcheck = true,
+  } = options
 
   if (!apiKey) {
     throw new Error("Brave API key is required")
   }
 
   const startTime = Date.now()
+  // Brave Images accepts only `off` or `strict` (rejecting `moderate`).
+  const imageSafe = safesearch === "off" ? "off" : "strict"
 
   const params = new URLSearchParams({
     q: query,
-    count: maxResults.toString(),
-    safesearch,
+    count: String(clampMaxResults(maxResults, 10, BRAVE_MAX_COUNT)),
+    safesearch: imageSafe,
     spellcheck: spellcheck.toString(),
   })
 
   if (country) params.append("country", country)
 
-  try {
-    const response = await braveFetch(`${BRAVE_IMAGES_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-      headers: {
-        Accept: "application/json",
-        "X-Subscription-Token": apiKey,
-      },
-    })
+  const response = await braveFetch(`${BRAVE_IMAGES_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+    headers: {
+      Accept: "application/json",
+      "X-Subscription-Token": apiKey,
+    },
+  })
+  await assertProviderOk("Brave Images", response)
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Brave Images API error: ${response.status} - ${errorText}`)
-    }
+  const data: BraveImagesResponse = await response.json()
 
-    const data: BraveImagesResponse = await response.json()
+  const images: SearchImage[] = (data.results ?? []).map((result) => ({
+    url: result.properties?.url || result.url,
+    thumbnailUrl: result.thumbnail?.src,
+    title: result.title,
+    width: result.properties?.width,
+    height: result.properties?.height,
+  }))
 
-    const images: SearchImage[] = data.results.map((result) => ({
-      url: result.properties?.url || result.url,
-      thumbnailUrl: result.thumbnail?.src,
-      title: result.title,
-      width: result.properties?.width,
-      height: result.properties?.height,
-    }))
+  const degradedControls: NonNullable<SearchDiagnostics["degradedControls"]> = []
+  if (recency && recency !== "any") degradedControls.push("recency")
+  if (language) degradedControls.push("language")
 
-    return {
-      provider: "brave",
-      query,
-      results: [],
-      images,
-      responseTime: Date.now() - startTime,
-    }
-  } catch (error) {
-    log.error("Brave Images search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Brave Images search failed: ${error.message}`
-        : "Brave Images search failed: Unknown error"
-    )
+  return {
+    provider: "brave",
+    query,
+    results: [],
+    images,
+    responseTime: Date.now() - startTime,
+    ...(degradedControls.length > 0 ? { diagnostics: { degradedControls } } : {}),
   }
 }
 
@@ -419,7 +365,14 @@ export async function searchVideosWithBrave(
   apiKey: string,
   options: BraveSearchOptions = {}
 ): Promise<SearchResponse> {
-  const { maxResults = 10, country, language, safesearch = "moderate", spellcheck = true } = options
+  const {
+    maxResults,
+    country,
+    language,
+    recency,
+    safesearch = "moderate",
+    spellcheck = true,
+  } = options
 
   if (!apiKey) {
     throw new Error("Brave API key is required")
@@ -429,7 +382,7 @@ export async function searchVideosWithBrave(
 
   const params = new URLSearchParams({
     q: query,
-    count: maxResults.toString(),
+    count: String(clampMaxResults(maxResults, 10, BRAVE_MAX_COUNT)),
     safesearch,
     spellcheck: spellcheck.toString(),
   })
@@ -437,46 +390,37 @@ export async function searchVideosWithBrave(
   if (country) params.append("country", country)
   if (language) params.append("search_lang", language)
 
-  try {
-    const response = await braveFetch(`${BRAVE_VIDEOS_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-      headers: {
-        Accept: "application/json",
-        "X-Subscription-Token": apiKey,
-      },
-    })
+  const response = await braveFetch(`${BRAVE_VIDEOS_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+    headers: {
+      Accept: "application/json",
+      "X-Subscription-Token": apiKey,
+    },
+  })
+  await assertProviderOk("Brave Videos", response)
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Brave Videos API error: ${response.status} - ${errorText}`)
-    }
+  const data: BraveSearchResponse = await response.json()
 
-    const data: BraveSearchResponse = await response.json()
+  const results: SearchResult[] = (data.videos?.results ?? []).map((result, index) => ({
+    title: result.title,
+    url: result.url,
+    content: result.description || "",
+    score: rankScore(index, index, false),
+    publishedDate: result.page_age || result.age,
+    source: result.video?.publisher || result.meta_url?.hostname,
+    thumbnail: result.thumbnail?.src,
+  }))
 
-    const results: SearchResult[] = (data.videos?.results || []).map((result, index) => ({
-      title: result.title,
-      url: result.url,
-      content: result.description || "",
-      score: 1 - index * 0.05,
-      publishedDate: result.page_age || result.age,
-      source: result.video?.publisher || result.meta_url?.hostname,
-      thumbnail: result.thumbnail?.src,
-    }))
+  const degradedControls: NonNullable<SearchDiagnostics["degradedControls"]> = []
+  if (recency && recency !== "any") degradedControls.push("recency")
 
-    return {
-      provider: "brave",
-      query,
-      results,
-      responseTime: Date.now() - startTime,
-    }
-  } catch (error) {
-    log.error("Brave Videos search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Brave Videos search failed: ${error.message}`
-        : "Brave Videos search failed: Unknown error"
-    )
+  return {
+    provider: "brave",
+    query,
+    results,
+    responseTime: Date.now() - startTime,
+    ...(degradedControls.length > 0 ? { diagnostics: { degradedControls } } : {}),
   }
 }
 

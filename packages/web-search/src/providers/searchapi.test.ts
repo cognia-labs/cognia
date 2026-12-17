@@ -8,6 +8,7 @@ import {
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   searchApiFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -134,7 +135,7 @@ describe("searchWithSearchAPI", () => {
     expect(url).toContain("location=Beijing")
     expect(url).toContain("google_domain=google.com")
     expect(url).toContain("safe=active")
-    expect(url).toContain("tbs=qdr%3Am")
+    expect(url).toContain("time_period=last_month")
     expect(url).toContain("page=2")
   })
 
@@ -175,6 +176,82 @@ describe("specialty wrappers", () => {
     await searchScholarWithSearchAPI("q", "k")
     const url = fetchMock.mock.calls[0][0] as string
     expect(url).toContain("engine=google_scholar")
+  })
+
+  it("reads SearchAPI google_images top-level images[], sends time_period instead of tbs, and omits num/page on non-Google engines", async () => {
+    fetchMock.mockResolvedValueOnce(
+      fakeResp({
+        json: {
+          images: [
+            {
+              original: { link: "https://img.example/1.png", width: 800, height: 600 },
+              thumbnail: "https://img.example/t.png",
+              title: "Cat",
+            },
+          ],
+        },
+      })
+    )
+    const imgRes = await searchImagesWithSearchAPI("cat", "k", { recency: "week" })
+    const imgUrl = fetchMock.mock.calls[0][0] as string
+    expect(imgUrl).toContain("time_period=last_week")
+    expect(imgUrl).not.toContain("tbs=")
+    expect(imgRes.images).toEqual([
+      {
+        url: "https://img.example/1.png",
+        thumbnailUrl: "https://img.example/t.png",
+        title: "Cat",
+        width: 800,
+        height: 600,
+      },
+    ])
+
+    fetchMock.mockResolvedValueOnce(
+      fakeResp({
+        json: {
+          organic_results: [
+            { position: 1, title: "A", link: "https://a.test", snippet: "a" },
+            { position: 2, title: "B", link: "https://b.test", snippet: "b" },
+            { position: 3, title: "C", link: "https://c.test", snippet: "c" },
+          ],
+        },
+      })
+    )
+    const ddgRes = await searchWithSearchAPI("rust", "k", { engine: "duckduckgo", maxResults: 2 })
+    const ddgUrl = fetchMock.mock.calls[1][0] as string
+    expect(ddgUrl).not.toContain("num=")
+    expect(ddgUrl).not.toContain("page=")
+    expect(ddgRes.results).toHaveLength(2)
+    expect(ddgRes.diagnostics?.degradedControls).toBeUndefined()
+  })
+
+  it("sends Bearer auth, explicit safe=off on Google, and omits Google-only params on non-Google engines", async () => {
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    await searchWithSearchAPI("q", "secret-sapi-key", { engine: "google", safeSearch: "off" })
+    const [gUrl, gInit] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }]
+    expect(gUrl).not.toContain("secret-sapi-key")
+    expect(gUrl).toContain("safe=off")
+    expect(gInit.headers.Authorization).toBe("Bearer secret-sapi-key")
+
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
+    const bingRes = await searchWithSearchAPI("q", "k", {
+      engine: "bing",
+      country: "us",
+      language: "en",
+      recency: "week",
+      safeSearch: "moderate",
+    })
+    const bUrl = fetchMock.mock.calls[1][0] as string
+    expect(bUrl).not.toContain("gl=")
+    expect(bUrl).not.toContain("hl=")
+    expect(bUrl).not.toContain("tbs=")
+    expect(bUrl).not.toContain("safe=")
+    expect(bingRes.diagnostics?.degradedControls).toEqual([
+      "country",
+      "language",
+      "recency",
+      "safeSearch",
+    ])
   })
 })
 

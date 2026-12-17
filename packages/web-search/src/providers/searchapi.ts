@@ -1,17 +1,26 @@
 /**
  * SearchAPI.io Provider
- * Multi-engine aggregator (Google, Bing, Baidu, etc.)
+ * Multi-engine aggregator (Google, Bing, Baidu, Yandex, DuckDuckGo).
+ *
+ * Auth rides in the `Authorization: Bearer` header rather than `?api_key=`.
+ * Wire parameters follow each SearchAPI engine's documented schema:
+ * - `google`: `gl`, `hl`, `location`, `google_domain`, `safe=active|off`, `time_period`, `num`, `page`
+ * - `google_news`: `gl`, `hl`, `location`, `time_period`, `num`, `page` (no `safe`)
+ * - `google_images`: `gl`, `hl`, `location`, `safe=active|off`, `time_period`, `page` (returns `images[]`)
+ * - `google_scholar`: `hl`, `num`, `page` (no `safe`, `gl`, `time_period`)
+ * - non-Google engines (`bing`, `baidu`, `yandex`, `duckduckgo`): query only + client-side slice
  */
 
 import type {
+  SearchDiagnostics,
   SearchOptions,
+  SearchRecency,
   SearchResponse,
   SearchResult,
   SearchImage,
-  SearchRecency,
 } from "../types"
 import { searchApiFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { assertProviderOk, clampMaxResults, rankScore } from "./_shared"
 
 const SEARCHAPI_URL = "https://www.searchapi.io/api/v1/search"
 
@@ -34,8 +43,14 @@ export interface SearchAPIOptions extends Omit<SearchOptions, "safeSearch"> {
   googleDomain?: string
   /** Accepts the unified levels and the legacy boolean adapter option. */
   safeSearch?: SearchOptions["safeSearch"] | boolean
-  timeRange?: "qdr:h" | "qdr:d" | "qdr:w" | "qdr:m" | "qdr:y"
   page?: number
+}
+
+const SEARCHAPI_TIME_PERIOD: Partial<Record<SearchRecency, string>> = {
+  day: "last_day",
+  week: "last_week",
+  month: "last_month",
+  year: "last_year",
 }
 
 function isSafeSearchActive(safeSearch: SearchAPIOptions["safeSearch"]): boolean {
@@ -44,10 +59,10 @@ function isSafeSearchActive(safeSearch: SearchAPIOptions["safeSearch"]): boolean
 }
 
 interface SearchAPIOrganicResult {
-  position: number
+  position?: number
   title: string
   link: string
-  snippet: string
+  snippet?: string
   date?: string
   source?: string
   favicon?: string
@@ -55,40 +70,35 @@ interface SearchAPIOrganicResult {
 }
 
 interface SearchAPIImageResult {
-  position: number
-  title: string
-  link: string
-  thumbnail: string
-  original: string
-  source?: string
+  position?: number
+  title?: string
+  link?: string
+  thumbnail?: string
+  original?: string | { link?: string; width?: number; height?: number }
+  source?: string | { name?: string; link?: string }
   width?: number
   height?: number
 }
 
 interface SearchAPINewsResult {
-  position: number
+  position?: number
   title: string
   link: string
-  snippet: string
+  snippet?: string
   date?: string
   source?: string
   thumbnail?: string
 }
 
 interface SearchAPIResponse {
-  search_metadata: {
-    id: string
-    status: string
-    created_at: string
-    processed_at: string
-    total_time_taken: number
-  }
-  search_parameters: Record<string, string>
   search_information?: {
     total_results?: number
     time_taken_displayed?: number
   }
   organic_results?: SearchAPIOrganicResult[]
+  /** SearchAPI `/docs/google-images` returns top-level `images`. */
+  images?: SearchAPIImageResult[]
+  /** Legacy/fallback key kept for backwards compatibility with older mocks/responses. */
   image_results?: SearchAPIImageResult[]
   news_results?: SearchAPINewsResult[]
   ai_overview?: {
@@ -104,18 +114,6 @@ interface SearchAPIResponse {
   }
 }
 
-function mapRecencyToTimeRange(recency?: SearchRecency): string | undefined {
-  if (!recency || recency === "any") return undefined
-  const mapping: Record<SearchRecency, string> = {
-    day: "qdr:d",
-    week: "qdr:w",
-    month: "qdr:m",
-    year: "qdr:y",
-    any: "",
-  }
-  return mapping[recency]
-}
-
 /**
  * Search using SearchAPI.io
  */
@@ -125,7 +123,7 @@ export async function searchWithSearchAPI(
   options: SearchAPIOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     engine = "google",
     country,
     language,
@@ -141,101 +139,137 @@ export async function searchWithSearchAPI(
   }
 
   const startTime = Date.now()
+  const limit = clampMaxResults(maxResults, 10, 100)
+  const isGoogleWeb = engine === "google"
+  const isGoogleNews = engine === "google_news"
+  const isGoogleImages = engine === "google_images"
+  const isGoogleScholar = engine === "google_scholar"
+  const isGoogleFamily = isGoogleWeb || isGoogleNews || isGoogleImages || isGoogleScholar
+  const degradedControls: NonNullable<SearchDiagnostics["degradedControls"]> = []
 
   const params = new URLSearchParams({
     engine,
     q: query,
-    api_key: apiKey,
-    num: maxResults.toString(),
-    page: page.toString(),
   })
 
-  if (country) params.append("gl", country)
-  if (language) params.append("hl", language)
-  if (location) params.append("location", location)
-  if (googleDomain) params.append("google_domain", googleDomain)
-  if (isSafeSearchActive(safeSearch)) params.append("safe", "active")
+  if (isGoogleFamily) {
+    if (!isGoogleImages) params.append("num", String(limit))
+    params.append("page", String(Math.max(1, Math.floor(page))))
+    if (language) params.append("hl", language)
+    if (location && !isGoogleScholar) params.append("location", location)
+    if (googleDomain && isGoogleWeb) params.append("google_domain", googleDomain)
 
-  const timeRange = mapRecencyToTimeRange(recency)
-  if (timeRange) params.append("tbs", timeRange)
-
-  try {
-    const response = await searchApiFetch(`${SEARCHAPI_URL}?${params.toString()}`, {
-      method: "GET",
-      signal: options.signal,
-      headers: { "Content-Type": "application/json" },
-    })
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`SearchAPI error: ${response.status} - ${errorText}`)
+    if (!isGoogleScholar) {
+      if (country) params.append("gl", country)
+      const timePeriod = recency ? SEARCHAPI_TIME_PERIOD[recency] : undefined
+      if (timePeriod) params.append("time_period", timePeriod)
+    } else {
+      if (country) degradedControls.push("country")
+      if (recency && recency !== "any") degradedControls.push("recency")
     }
 
-    const data: SearchAPIResponse = await response.json()
-
-    let results: SearchResult[] = []
-    let images: SearchImage[] | undefined
-    let answer: string | undefined
-
-    if (data.organic_results) {
-      results = data.organic_results.map((result) => ({
-        title: result.title,
-        url: result.link,
-        content: result.snippet,
-        score: 1 - (result.position - 1) * 0.05,
-        publishedDate: result.date,
-        source: result.source,
-        favicon: result.favicon,
-        thumbnail: result.thumbnail,
-      }))
+    if (isGoogleWeb || isGoogleImages) {
+      if (safeSearch !== undefined || isGoogleWeb) {
+        params.append("safe", isSafeSearchActive(safeSearch) ? "active" : "off")
+      }
+    } else if (safeSearch !== undefined) {
+      degradedControls.push("safeSearch")
     }
+  } else {
+    if (country) degradedControls.push("country")
+    if (language) degradedControls.push("language")
+    if (recency && recency !== "any") degradedControls.push("recency")
+    if (safeSearch !== undefined) degradedControls.push("safeSearch")
+  }
 
-    if (data.news_results && engine.includes("news")) {
-      results = data.news_results.map((result) => ({
-        title: result.title,
-        url: result.link,
-        content: result.snippet,
-        score: 1 - (result.position - 1) * 0.05,
-        publishedDate: result.date,
-        source: result.source,
-        thumbnail: result.thumbnail,
-      }))
-    }
+  const response = await searchApiFetch(`${SEARCHAPI_URL}?${params.toString()}`, {
+    method: "GET",
+    signal: options.signal,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+  })
+  await assertProviderOk("SearchAPI", response)
 
-    if (data.image_results && engine.includes("images")) {
-      images = data.image_results.map((result) => ({
-        url: result.original,
-        thumbnailUrl: result.thumbnail,
-        title: result.title,
-        width: result.width,
-        height: result.height,
-      }))
-    }
+  const data: SearchAPIResponse = await response.json()
 
-    if (data.ai_overview?.text) {
-      answer = data.ai_overview.text
-    } else if (data.answer_box?.answer) {
-      answer = data.answer_box.answer
-    } else if (data.answer_box?.snippet) {
-      answer = data.answer_box.snippet
-    }
+  let results: SearchResult[] = []
+  let images: SearchImage[] | undefined
+  let answer: string | undefined
 
-    return {
-      provider: "searchapi",
-      query,
-      answer,
-      results,
-      images,
-      responseTime: Date.now() - startTime,
-      totalResults: data.search_information?.total_results,
-    }
-  } catch (error) {
-    log.error("SearchAPI error", error)
-    throw new Error(
-      error instanceof Error
-        ? `SearchAPI search failed: ${error.message}`
-        : "SearchAPI search failed: Unknown error"
-    )
+  if (data.organic_results) {
+    results = data.organic_results.map((result, index) => ({
+      title: result.title,
+      url: result.link,
+      content: result.snippet ?? "",
+      score: rankScore(result.position, index),
+      publishedDate: result.date,
+      source: result.source,
+      favicon: result.favicon,
+      thumbnail: result.thumbnail,
+    }))
+  }
+
+  if (data.news_results && engine.includes("news")) {
+    results = data.news_results.map((result, index) => ({
+      title: result.title,
+      url: result.link,
+      content: result.snippet ?? "",
+      score: rankScore(result.position, index),
+      publishedDate: result.date,
+      source: result.source,
+      thumbnail: result.thumbnail,
+    }))
+  }
+
+  const rawImages = data.images ?? data.image_results
+  if (rawImages && engine.includes("images")) {
+    images = rawImages
+      .map((result): SearchImage | null => {
+        const originalObj = typeof result.original === "object" ? result.original : undefined
+        const url =
+          (typeof result.original === "string" ? result.original : originalObj?.link) ??
+          result.link ??
+          ""
+        if (!url) return null
+        return {
+          url,
+          ...(result.thumbnail ? { thumbnailUrl: result.thumbnail } : {}),
+          ...(result.title ? { title: result.title } : {}),
+          ...(typeof (result.width ?? originalObj?.width) === "number"
+            ? { width: result.width ?? originalObj?.width }
+            : {}),
+          ...(typeof (result.height ?? originalObj?.height) === "number"
+            ? { height: result.height ?? originalObj?.height }
+            : {}),
+        }
+      })
+      .filter((img): img is SearchImage => img !== null)
+      .slice(0, limit)
+  }
+
+  if (data.ai_overview?.text) {
+    answer = data.ai_overview.text
+  } else if (data.answer_box?.answer) {
+    answer = data.answer_box.answer
+  } else if (data.answer_box?.snippet) {
+    answer = data.answer_box.snippet
+  }
+
+  if (results.length > limit) {
+    results = results.slice(0, limit)
+  }
+
+  return {
+    provider: "searchapi",
+    query,
+    answer,
+    results,
+    images,
+    responseTime: Date.now() - startTime,
+    totalResults: data.search_information?.total_results,
+    ...(degradedControls.length > 0 ? { diagnostics: { degradedControls } } : {}),
   }
 }
 

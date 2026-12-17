@@ -13,7 +13,7 @@
 import { log } from "./log"
 import { webSearchFetch } from "./runtime-adapters"
 import { limitResponseBody } from "./bounded-response"
-import { RESPONSE_BYTE_CEILING } from "./operation-policy"
+import { isAbortLike, isTimeoutLike, RESPONSE_BYTE_CEILING } from "./operation-policy"
 
 /**
  * Search-specific fetch. Resolves the installed transport per call: providers
@@ -29,9 +29,8 @@ export async function searchFetch(input: RequestInfo | URL, init?: RequestInit):
 
 /**
  * Strip query strings, fragments, and embedded credentials from a URL before it
- * enters any log sink. Search providers like Google (`?key=...`), SerpAPI
- * (`?api_key=...`), and SearchAPI pass both API keys and private user search
- * queries in the query string.
+ * enters any log sink. Search providers like SerpAPI (`?api_key=...`) and GET
+ * endpoints carry secrets and private user search queries in the query string.
  */
 export function sanitizeSearchUrlForLog(rawUrl: string): string {
   const trimmed = rawUrl.trim()
@@ -68,17 +67,18 @@ export function createSearchProviderFetch(providerName: string) {
       return response
     } catch (error) {
       const duration = Date.now() - startTime
-      log.error(`${providerName} failed ${safeUrl} (${duration}ms)`, error)
+      if (!isAbortLike(error) || isTimeoutLike(error)) {
+        log.error(`${providerName} failed ${safeUrl} (${duration}ms)`, error)
+      }
       throw error
     }
   }
 }
 
 /**
- * Pre-configured fetch functions for each search provider.
+ * Pre-configured fetch functions for each active search provider.
  */
 export const braveFetch = createSearchProviderFetch("Brave")
-export const bingFetch = createSearchProviderFetch("Bing")
 export const googleFetch = createSearchProviderFetch("Google")
 export const googleAIFetch = createSearchProviderFetch("GoogleAI")
 export const serpApiFetch = createSearchProviderFetch("SerpAPI")

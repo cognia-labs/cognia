@@ -1,10 +1,4 @@
-import {
-  searchWithTavily,
-  getAnswerFromTavily,
-  extractContentWithTavily,
-  extractWithTavily,
-  testTavilyConnection,
-} from "./tavily"
+import { searchWithTavily, extractWithTavily, testTavilyConnection } from "./tavily"
 
 const tavilyFetchMock = jest.fn()
 
@@ -139,19 +133,11 @@ describe("searchWithTavily", () => {
     const r = await searchWithTavily("q", "k")
     expect(r.results).toEqual([])
   })
-})
 
-describe("getAnswerFromTavily", () => {
-  it("returns the answer when present", async () => {
-    tavilyFetchMock.mockResolvedValueOnce(
-      makeFakeResponse({ json: { query: "q", answer: "yes", results: [] } })
-    )
-    expect(await getAnswerFromTavily("q", "k")).toBe("yes")
-  })
-
-  it("returns null when no answer", async () => {
-    tavilyFetchMock.mockResolvedValueOnce(makeFakeResponse({ json: { query: "q", results: [] } }))
-    expect(await getAnswerFromTavily("q", "k")).toBeNull()
+  it("preserves AbortError identity without rewrapping", async () => {
+    const abortErr = new DOMException("cancelled", "AbortError")
+    tavilyFetchMock.mockRejectedValueOnce(abortErr)
+    await expect(searchWithTavily("q", "k")).rejects.toBe(abortErr)
   })
 })
 
@@ -177,35 +163,6 @@ describe("extractWithTavily", () => {
   it("throws a typed error for a request-level failure", async () => {
     tavilyFetchMock.mockResolvedValueOnce(makeFakeResponse({ ok: false, status: 432, text: "{}" }))
     await expect(extractWithTavily("u", "k")).rejects.toMatchObject({ status: 432 })
-  })
-})
-
-describe("extractContentWithTavily", () => {
-  it("requires apiKey", async () => {
-    await expect(extractContentWithTavily("https://x", "")).rejects.toThrow(/required/)
-  })
-
-  it("returns raw_content from first result", async () => {
-    tavilyFetchMock.mockResolvedValueOnce(
-      makeFakeResponse({
-        json: {
-          results: [{ url: "https://x", raw_content: "long text" }],
-        },
-      })
-    )
-    expect(await extractContentWithTavily("https://x", "k")).toBe("long text")
-  })
-
-  it("returns empty string when no results", async () => {
-    tavilyFetchMock.mockResolvedValueOnce(makeFakeResponse({ json: {} }))
-    expect(await extractContentWithTavily("https://x", "k")).toBe("")
-  })
-
-  it("throws on non-ok HTTP", async () => {
-    tavilyFetchMock.mockResolvedValueOnce(
-      makeFakeResponse({ ok: false, status: 500, text: "boom" })
-    )
-    await expect(extractContentWithTavily("https://x", "k")).rejects.toThrow(/Tavily extract/)
   })
 })
 

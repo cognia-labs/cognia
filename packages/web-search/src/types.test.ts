@@ -60,7 +60,6 @@ describe("SEARCH_PROVIDERS", () => {
           recencyFilter: expect.any(Boolean),
           countryFilter: expect.any(Boolean),
           contentExtraction: expect.any(Boolean),
-          streaming: expect.any(Boolean),
         })
       )
     }
@@ -118,11 +117,64 @@ describe("descriptor-driven configuration", () => {
     expect(getProviderState("bing", { apiKey: "k", enabled: true })).toBe("retired")
   })
 
-  it("rejects a stored engine the provider does not list", () => {
+  it("rejects a stored engine the provider does not list (including invalid searxng engines)", () => {
     expect(getProviderConfigIssues("searchapi", { apiKey: "k", engine: "altavista" })).toEqual([
       "unsupported-engine",
     ])
     expect(getProviderConfigIssues("searchapi", { apiKey: "k", engine: "baidu" })).toEqual([])
+    expect(
+      getProviderConfigIssues("searxng", {
+        baseUrl: "https://search.example",
+        engine: "bad!engine;drop",
+      })
+    ).toEqual(["unsupported-engine"])
+    expect(
+      getProviderConfigIssues("searxng", {
+        baseUrl: "https://search.example",
+        engine: "duckduckgo",
+      })
+    ).toEqual([])
+  })
+
+  it("validates google-ai grounding model ids and accepts backup apiKeys pool", () => {
+    expect(
+      getProviderConfigIssues("google-ai", { apiKey: "AIza-key", model: "gemini-1.5-pro" })
+    ).toEqual(["unsupported-model"])
+    expect(
+      getProviderConfigIssues("google-ai", {
+        apiKey: "AIza-key",
+        model: "gemini-2.5-flash-../../evil?x=1",
+      })
+    ).toEqual(["unsupported-model"])
+    expect(
+      getProviderConfigIssues("google-ai", { apiKey: "AIza-key", model: "gemini-2.5-flash-001" })
+    ).toEqual([])
+    expect(getProviderConfigIssues("tavily", { apiKey: "", apiKeys: ["tvly-backup-key"] })).toEqual(
+      []
+    )
+  })
+
+  it("classifies trailing-dot localhost and IPv6 NAT64/6to4/translated addresses as private", () => {
+    expect(validateSearchEndpoint("https://localhost./")).toMatchObject({
+      ok: true,
+      isPrivate: true,
+    })
+    expect(validateSearchEndpoint("https://mybox.local./")).toMatchObject({
+      ok: true,
+      isPrivate: true,
+    })
+    expect(validateSearchEndpoint("https://[64:ff9b::169.254.169.254]/")).toMatchObject({
+      ok: true,
+      isPrivate: true,
+    })
+    expect(validateSearchEndpoint("https://[2002:7f00:1::]/")).toMatchObject({
+      ok: true,
+      isPrivate: true,
+    })
+    expect(validateSearchEndpoint("https://[::ffff:0:127.0.0.1]/")).toMatchObject({
+      ok: true,
+      isPrivate: true,
+    })
   })
 
   it("reports distinct display states", () => {
@@ -193,9 +245,9 @@ describe("DEFAULT_SEARCH_PROVIDER_SETTINGS", () => {
 })
 
 describe("DEFAULT_SOURCE_VERIFICATION_SETTINGS", () => {
-  it("uses 'ask' mode by default", () => {
-    expect(DEFAULT_SOURCE_VERIFICATION_SETTINGS.mode).toBe("ask")
+  it("enables verification with conservative defaults and no dead mode", () => {
     expect(DEFAULT_SOURCE_VERIFICATION_SETTINGS.enabled).toBe(true)
+    expect(DEFAULT_SOURCE_VERIFICATION_SETTINGS.autoFilterLowCredibility).toBe(false)
     expect(DEFAULT_SOURCE_VERIFICATION_SETTINGS.minimumCredibilityScore).toBe(0.3)
   })
 })

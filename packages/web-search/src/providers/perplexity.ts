@@ -1,16 +1,15 @@
 /**
  * Perplexity Search Provider
- * High-quality search with recency and geo filters
+ * High-quality search with recency and geo filters.
  */
 
 import type { SearchOptions, SearchResponse, SearchResult, SearchRecency } from "../types"
 import { perplexityFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { assertProviderOk, clampMaxResults, rankScore } from "./_shared"
 
 const PERPLEXITY_API_URL = "https://api.perplexity.ai/search"
 
 export interface PerplexitySearchOptions extends SearchOptions {
-  searchDomainFilter?: string[]
   maxTokens?: number
   maxTokensPerPage?: number
   searchAfterDate?: string
@@ -26,7 +25,7 @@ interface PerplexityResult {
 }
 
 interface PerplexityResponse {
-  results: PerplexityResult[]
+  results?: PerplexityResult[]
 }
 
 function mapRecencyToPerplexity(recency?: SearchRecency): string | undefined {
@@ -43,7 +42,7 @@ export async function searchWithPerplexity(
   options: PerplexitySearchOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     includeDomains,
     excludeDomains,
     recency,
@@ -63,15 +62,15 @@ export async function searchWithPerplexity(
 
   const requestBody: Record<string, unknown> = {
     query,
-    max_results: Math.min(maxResults, 20),
+    max_results: clampMaxResults(maxResults, 10, 20),
     max_tokens: maxTokens,
     max_tokens_per_page: maxTokensPerPage,
   }
 
-  if (includeDomains && includeDomains.length > 0 && excludeDomains && excludeDomains.length > 0) {
-    throw new Error("Perplexity does not support mixing includeDomains and excludeDomains")
-  }
-
+  // Perplexity's `search_domain_filter` cannot mix allow and deny entries in one
+  // call. When both are present, send the allowlist on the wire and let the
+  // host-side policy filter enforce `excludeDomains` without crashing or
+  // tripping Perplexity's circuit breaker.
   if (includeDomains && includeDomains.length > 0) {
     requestBody.search_domain_filter = includeDomains.slice(0, 20)
   } else if (excludeDomains && excludeDomains.length > 0) {
@@ -101,46 +100,33 @@ export async function searchWithPerplexity(
     requestBody.search_before_date_filter = searchBeforeDate
   }
 
-  try {
-    const response = await perplexityFetch(PERPLEXITY_API_URL, {
-      method: "POST",
-      signal: options.signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(requestBody),
-    })
+  const response = await perplexityFetch(PERPLEXITY_API_URL, {
+    method: "POST",
+    signal: options.signal,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(requestBody),
+  })
+  await assertProviderOk("Perplexity", response)
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Perplexity API error: ${response.status} - ${errorText}`)
-    }
+  const data: PerplexityResponse = await response.json()
 
-    const data: PerplexityResponse = await response.json()
+  const results: SearchResult[] = (data.results ?? []).map((result, index) => ({
+    title: result.title,
+    url: result.url,
+    content: result.snippet ?? "",
+    score: rankScore(index, index, false),
+    publishedDate: result.date || result.last_updated,
+  }))
 
-    const results: SearchResult[] = data.results.map((result, index) => ({
-      title: result.title,
-      url: result.url,
-      content: result.snippet,
-      score: 1 - index * 0.05,
-      publishedDate: result.date || result.last_updated,
-    }))
-
-    return {
-      provider: "perplexity",
-      query,
-      results,
-      responseTime: Date.now() - startTime,
-      totalResults: results.length,
-    }
-  } catch (error) {
-    log.error("Perplexity search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Perplexity search failed: ${error.message}`
-        : "Perplexity search failed: Unknown error"
-    )
+  return {
+    provider: "perplexity",
+    query,
+    results,
+    responseTime: Date.now() - startTime,
+    totalResults: results.length,
   }
 }
 

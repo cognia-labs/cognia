@@ -8,7 +8,6 @@ import type {
   SearchOptions,
   SearchResponse,
   SearchProviderSettings,
-  SearchResult,
 } from "./types"
 import {
   getEnabledProviders,
@@ -16,7 +15,7 @@ import {
   isProviderRetired,
   SEARCH_PROVIDERS,
 } from "./types"
-import { normalizeSearchDomain } from "./search-constants"
+import { domainWithin, extractNormalizedHost, normalizeSearchDomain } from "./search-constants"
 import { getProviderHealth } from "./provider-health"
 import { stripUndefined } from "./strip-undefined"
 import { log } from "./log"
@@ -29,12 +28,19 @@ import {
 } from "./search-type-router"
 import {
   createOperationDeadline,
-  isAbortLike,
   MAX_OPERATION_ATTEMPTS,
   OperationTimeoutError,
   SEARCH_TOTAL_BUDGET_MS,
+  throwIfAborted,
 } from "./operation-policy"
-import { buildKeyPool, pickStartIndex, recordKeyAttempt } from "./key-rotation"
+import { ProviderHttpError } from "./proxy-search-fetch"
+import {
+  buildKeyPool,
+  orderKeyPoolIndices,
+  recordKeyAttempt,
+  recordKeyFailure,
+  recordKeySuccess,
+} from "./key-rotation"
 import { classifySearchError, backoffDelay, sleep } from "./retry"
 import { testTavilyConnection } from "./providers/tavily"
 import { testPerplexityConnection } from "./providers/perplexity"
@@ -114,10 +120,6 @@ function normalizedDomains(values: string[] | undefined): string[] {
   return (values ?? []).map(normalizeSearchDomain).filter((d): d is string => d !== null)
 }
 
-function domainWithin(domain: string, allowed: string[]): boolean {
-  return allowed.some((base) => domain === base || domain.endsWith(`.${base}`))
-}
-
 /**
  * Re-apply host policy over an already merged option set. Pure. When the
  * merged include domains fall wholly outside the host's include list, a
@@ -134,7 +136,11 @@ export function applyEnforcedPolicy(
   if (enforced.safeSearch === "strict") out.safeSearch = "strict"
   const hostInclude = normalizedDomains(enforced.includeDomains)
   if (hostInclude.length > 0) {
-    const requested = normalizedDomains(options.includeDomains)
+    const rawRequested = options.includeDomains ?? []
+    const requested = normalizedDomains(rawRequested)
+    if (rawRequested.length > 0 && requested.length === 0 && callerIncludeDomains) {
+      throw new SearchDomainPolicyError()
+    }
     if (requested.length === 0) {
       out.includeDomains = hostInclude
     } else {
@@ -153,21 +159,26 @@ export function applyEnforcedPolicy(
 /**
  * Grounding providers (a model generates an answer over its own search) bill a
  * generation per call. They serve a request only when the user chose them —
- * the explicit provider or one of the selected providers — never as an
- * automatic fallback behind an ordinary search provider.
+ * the explicit provider, one of the selected providers, or the sole enabled
+ * provider class — never as an automatic fallback behind an ordinary search
+ * provider.
  */
 function isAutoFallbackCandidate(
   config: SearchProviderSettings,
-  chosen: ReadonlySet<SearchProviderType>
+  chosen: ReadonlySet<SearchProviderType>,
+  hasOrdinaryProvider: boolean
 ): boolean {
   return (
     SEARCH_PROVIDERS[config.providerId]?.integration !== "grounding" ||
-    chosen.has(config.providerId)
+    chosen.has(config.providerId) ||
+    !hasOrdinaryProvider
   )
 }
 
 /** Default extra attempts per provider before falling through to the next one. */
 const DEFAULT_MAX_RETRIES = 2
+/** Upper bound on derived total attempts when caller omits explicit `maxAttempts`. */
+const DEFAULT_MAX_TOTAL_ATTEMPTS = 18
 
 // Re-exported so existing importers through this module keep working; the
 // implementation lives in `./strip-undefined` so `search-type-router` can use
@@ -195,7 +206,7 @@ export async function search(
     retryBackoffMs,
     abortSignal,
     budgetMs = SEARCH_TOTAL_BUDGET_MS,
-    maxAttempts = MAX_OPERATION_ATTEMPTS,
+    maxAttempts,
     random,
     ...searchOptions
   } = options
@@ -234,7 +245,12 @@ export async function search(
     ...(provider ? [provider] : []),
     ...(preferredProviders ?? []),
   ])
-  providersToTry = providersToTry.filter((config) => isAutoFallbackCandidate(config, chosen))
+  const hasOrdinaryProvider = providersToTry.some(
+    (config) => SEARCH_PROVIDERS[config.providerId]?.integration !== "grounding"
+  )
+  providersToTry = providersToTry.filter((config) =>
+    isAutoFallbackCandidate(config, chosen, hasOrdinaryProvider)
+  )
 
   // Eligibility is decided per provider against the EFFECTIVE request (host
   // defaults < provider defaults < caller fields) before any I/O. An
@@ -245,7 +261,9 @@ export async function search(
   // The one exception is a search type that comes ONLY from the host's global
   // defaults (Settings → Search → default type): that is not the caller's
   // request, so a provider without that vertical runs general search and
-  // discloses it as a degraded control instead of becoming unusable.
+  // discloses it as a degraded control instead of becoming unusable. Providers
+  // that natively support that default vertical still sort ahead of degraded
+  // ones when fallback is enabled.
   const explicitType = (config: SearchProviderSettings) =>
     stripUndefined(searchOptions).searchType ??
     stripUndefined(config.defaultOptions ?? {}).searchType
@@ -271,7 +289,7 @@ export async function search(
     effective.searchType === "general"
   let firstIneligible: SearchCapabilityError | null = null
   const eligible = providersToTry.filter((config) => {
-    const problem = checkProviderEligibility(config.providerId, config, effectiveFor(config))
+    const problem = checkProviderEligibility(config.providerId, config, effectiveFor(config), query)
     if (problem && !firstIneligible) firstIneligible = problem
     return problem === null
   })
@@ -283,21 +301,49 @@ export async function search(
     throw firstIneligible ?? new Error(`Provider ${provider} cannot serve this request`)
   }
 
+  // Prefer providers that natively support a global default vertical before
+  // providers that would degrade to general search.
+  const orderedByCapability =
+    fallbackEnabled && baseOptions?.searchType && baseOptions.searchType !== "general"
+      ? [
+          ...eligible.filter((config) => !hostTypeDegraded(config, effectiveFor(config))),
+          ...eligible.filter((config) => hostTypeDegraded(config, effectiveFor(config))),
+        ]
+      : eligible
+
   // Circuit breaker: try healthy providers first, pushing still-open (recently
   // failing) providers to the back so a hard-down provider doesn't cost a
   // round-trip on every query. Identity when the breaker is disabled.
   const health = getProviderHealth()
-  providersToTry = health.orderByHealth(eligible)
+  providersToTry = health.orderByHealth(orderedByCapability)
 
-  // One deadline and one attempt budget for the whole logical search: retries
-  // and provider fallback draw from the same pool, so neither can multiply it.
-  // `signal` on the search options is the same caller cancellation as
-  // `abortSignal`; either one cancels the whole operation.
+  // One deadline for the whole logical search. When `maxAttempts` is omitted,
+  // allocate enough attempts for per-provider retries PLUS cross-provider
+  // fallback (still bounded by `DEFAULT_MAX_TOTAL_ATTEMPTS` and `budgetMs`) so
+  // `searchMaxRetries` never starves fallback providers. An explicit
+  // `maxAttempts` stays a hard cap.
   const callerSignal = abortSignal ?? searchOptions.signal
+  throwIfAborted(callerSignal)
   const deadline = createOperationDeadline(budgetMs, callerSignal)
-  const budget: AttemptBudget = { remaining: Math.max(1, Math.floor(maxAttempts)) }
+  const safeMaxRetries =
+    typeof maxRetries === "number" && Number.isFinite(maxRetries)
+      ? Math.max(0, Math.min(10, Math.floor(maxRetries)))
+      : DEFAULT_MAX_RETRIES
+  const perProviderTries = safeMaxRetries + 1
+  const derivedAttempts =
+    fallbackEnabled && providersToTry.length > 1
+      ? Math.min(
+          DEFAULT_MAX_TOTAL_ATTEMPTS,
+          Math.max(MAX_OPERATION_ATTEMPTS, perProviderTries * Math.min(providersToTry.length, 3))
+        )
+      : Math.min(DEFAULT_MAX_TOTAL_ATTEMPTS, Math.max(MAX_OPERATION_ATTEMPTS, perProviderTries))
+  const totalAttempts =
+    maxAttempts !== undefined && Number.isFinite(maxAttempts)
+      ? Math.max(1, Math.floor(maxAttempts))
+      : derivedAttempts
+  const budget: AttemptBudget = { remaining: totalAttempts }
   const retry: ProviderRetryConfig = {
-    maxRetries,
+    maxRetries: safeMaxRetries,
     retryBackoffMs,
     abortSignal: deadline.signal,
     random,
@@ -331,10 +377,12 @@ export async function search(
         if (!fallbackEnabled) return filteredResult
       } catch (error) {
         // A caller-driven abort is not a provider failure — surface it
-        // immediately instead of silently trying the next provider.
+        // immediately instead of silently trying the next provider. A single
+        // provider's TimeoutError while the overall budget remains is a
+        // provider failure and falls back normally.
         if (callerSignal?.aborted) throw error
         if (deadline.timedOut()) break
-        if (isAbortError(error)) throw error
+        if (isCallerAbortError(error)) throw error
         if (isSearchCapabilityError(error)) {
           lastError = error
           if (!fallbackEnabled) break
@@ -354,6 +402,9 @@ export async function search(
     deadline.dispose()
   }
 
+  if (callerSignal?.aborted) {
+    throwIfAborted(callerSignal)
+  }
   if (lastDomainFilteredResponse) return lastDomainFilteredResponse
   if (deadline.timedOut() && !callerSignal?.aborted) {
     throw new OperationTimeoutError(`Search exceeded its ${Math.round(budgetMs / 1000)}s budget`)
@@ -417,22 +468,9 @@ function hasDomainConstraint(includeDomains: string[] | undefined): boolean {
   return Boolean(includeDomains?.some((domain) => normalizeSearchDomain(domain) !== null))
 }
 
-function urlMatchesIncludedDomains(url: string, includeDomains: string[]): boolean {
-  let hostname: string
-  try {
-    hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, "")
-  } catch {
-    return false
-  }
-
-  return includeDomains.some((value) => {
-    const domain = normalizeSearchDomain(value)
-    return domain !== null && (hostname === domain || hostname.endsWith(`.${domain}`))
-  })
-}
-
-function urlMatchesAnyDomain(url: string, domains: string[]): boolean {
-  return urlMatchesIncludedDomains(url, domains)
+function urlMatchesDomains(url: string, domains: string[]): boolean {
+  const hostname = extractNormalizedHost(url)
+  return hostname !== null && domainWithin(hostname, domains)
 }
 
 /**
@@ -454,8 +492,7 @@ export function filterResponseByDomainPolicy(
   const ungrounded = (count: number) => include !== null && count === 0 && Boolean(response.answer)
 
   const keep = (url: string) =>
-    (!include || urlMatchesAnyDomain(url, include)) &&
-    (!exclude || !urlMatchesAnyDomain(url, exclude))
+    (!include || urlMatchesDomains(url, include)) && (!exclude || !urlMatchesDomains(url, exclude))
   const results = response.results.filter((result) => keep(result.url))
   const images = response.images?.filter((image) => keep(image.url))
   const removedResults = response.results.length - results.length
@@ -497,16 +534,19 @@ interface ProviderRetryConfig {
   budget?: AttemptBudget
 }
 
-function isAbortError(error: unknown): boolean {
-  return isAbortLike(error)
+function isCallerAbortError(error: unknown): boolean {
+  if (error instanceof ProviderHttpError) return false
+  if (!error || typeof error !== "object") return false
+  return (error as { name?: unknown }).name === "AbortError"
 }
 
 /**
  * Run one provider's search with multi-key rotation + bounded retry. Walks the
- * provider's key pool starting at the rotation-selected index; on a transient
- * failure it advances to the next key and waits an exponential backoff, up to
- * `maxRetries` extra attempts. A permanent error (client 4xx) aborts immediately
- * so the caller's provider-level fallback takes over without wasting retries.
+ * provider's key pool starting at the rotation-selected index, preferring
+ * non-quarantined keys before quarantined ones; on a transient failure it
+ * advances to the next key and waits an exponential backoff, up to `maxRetries`
+ * extra attempts. A permanent error (client 4xx) aborts immediately so the
+ * caller's provider-level fallback takes over without wasting retries.
  *
  * The per-provider circuit breaker (`recordResult`) stays outside this loop —
  * it sees one aggregate outcome per provider, not one per key attempt.
@@ -519,7 +559,9 @@ async function attemptProviderWithRotation(
 ): Promise<SearchResponse> {
   const { providerId } = providerConfig
   const pool = buildKeyPool(providerConfig)
-  const startIndex = pickStartIndex(providerId, pool, providerConfig, { random: retry.random })
+  const orderedIndices = orderKeyPoolIndices(providerId, pool, providerConfig, {
+    random: retry.random,
+  })
   const maxAttempts = Math.max(1, retry.maxRetries + 1)
 
   let lastError: unknown = null
@@ -529,7 +571,7 @@ async function attemptProviderWithRotation(
       if (retry.budget.remaining <= 0) break
       retry.budget.remaining -= 1
     }
-    const keyIndex = pool.length > 0 ? (startIndex + attempt) % pool.length : 0
+    const keyIndex = orderedIndices.length > 0 ? orderedIndices[attempt % orderedIndices.length] : 0
     const apiKey = pool.length > 0 ? pool[keyIndex] : providerConfig.apiKey
     // Reuse the original config reference when the primary key is already the
     // one selected, so callers/tests observing that object see it untouched.
@@ -539,18 +581,25 @@ async function attemptProviderWithRotation(
     if (pool.length > 0) recordKeyAttempt(providerId, apiKey, keyIndex)
 
     try {
-      return await routeSearch(query, providerId, attemptConfig, searchOptions)
+      const response = await routeSearch(query, providerId, attemptConfig, searchOptions)
+      if (pool.length > 0) recordKeySuccess(providerId, apiKey)
+      return response
     } catch (error) {
       lastError = error
       if (isSearchCapabilityError(error) || retry.abortSignal?.aborted) throw error
       const classification = classifySearchError(error)
+      const authRejection = classification.status === 401 || classification.status === 403
+      if (pool.length > 0) {
+        if (authRejection) recordKeyFailure(providerId, apiKey, "auth")
+        else if (classification.status === 429) recordKeyFailure(providerId, apiKey, "rate-limit")
+      }
       const hasAttemptsLeft =
         attempt < maxAttempts - 1 && (retry.budget ? retry.budget.remaining > 0 : true)
-      // An auth/quota rejection is only worth retrying on a DIFFERENT key:
-      // re-sending a permanently rejected credential just burns budget.
-      const authRejection = classification.status === 401 || classification.status === 403
-      const sameKeyNext = pool.length <= 1
-      if (!classification.retryable || !hasAttemptsLeft || (authRejection && sameKeyNext)) {
+      // An auth rejection is only worth retrying while untried keys remain in
+      // the pool: wrapping around to an already-rejected key wastes budget and
+      // starves fallback providers.
+      const exhaustedKeyPool = attempt + 1 >= pool.length
+      if (!classification.retryable || !hasAttemptsLeft || (authRejection && exhaustedKeyPool)) {
         throw error
       }
       log.warn(`Search attempt failed for ${providerId}, retrying`, {
@@ -599,43 +648,6 @@ function recordUsage(providerId: SearchProviderType, responseTime: number, succe
 }
 
 /**
- * Search with automatic provider selection
- */
-export async function autoSearch(
-  query: string,
-  providerSettings: Record<SearchProviderType, SearchProviderSettings>,
-  options: SearchOptions = {}
-): Promise<SearchResponse> {
-  return search(query, {
-    ...options,
-    providerSettings,
-    fallbackEnabled: true,
-  })
-}
-
-/**
- * Search with a specific provider (no fallback)
- */
-export async function searchWithProvider(
-  provider: SearchProviderType,
-  query: string,
-  apiKey: string,
-  options: SearchOptions = {},
-  providerSettings?: Partial<SearchProviderSettings>
-): Promise<SearchResponse> {
-  const settings: SearchProviderSettings = {
-    providerId: provider,
-    apiKey,
-    enabled: true,
-    priority: providerSettings?.priority ?? 1,
-    defaultOptions: providerSettings?.defaultOptions,
-    cx: providerSettings?.cx,
-  }
-
-  return routeSearch(query, provider, settings, options)
-}
-
-/**
  * Test connection for a specific provider
  */
 export async function testProviderConnection(
@@ -666,7 +678,7 @@ export async function testProviderConnection(
         }
         return await testGoogleConnection(apiKey, providerSettings.cx)
       case "google-ai":
-        return await testGoogleAIConnection(apiKey)
+        return await testGoogleAIConnection(apiKey, providerSettings?.model)
       case "brave":
         return await testBraveConnection(apiKey)
       case "deepseek":
@@ -721,155 +733,52 @@ export async function testProviderKeyPool(
   return results
 }
 
-/**
- * Aggregate search results from multiple providers in parallel.
- */
-export async function aggregateSearch(
-  query: string,
-  providerSettings: Record<SearchProviderType, SearchProviderSettings>,
-  options: SearchOptions = {}
-): Promise<SearchResponse> {
-  const enabledProviders = getEnabledProviders(providerSettings)
+export interface FormatSearchResultsOptions {
+  maxResults?: number
+  maxSnippetChars?: number
+  maxAnswerChars?: number
+}
 
-  if (enabledProviders.length === 0) {
-    throw new Error("No search providers are enabled")
-  }
+const DEFAULT_LLM_FORMAT_MAX_RESULTS = 10
+const DEFAULT_LLM_FORMAT_SNIPPET_CHARS = 600
+const DEFAULT_LLM_FORMAT_ANSWER_CHARS = 2_000
 
-  const startTime = Date.now()
-  const searchPromises = enabledProviders.map((provider) =>
-    routeSearch(query, provider.providerId, provider, options).catch((error) => {
-      log.warn(`Aggregate search with ${provider.providerId} failed`, { error })
-      return null
-    })
-  )
-
-  const results = await Promise.all(searchPromises)
-  const successfulResults = results.filter((r): r is SearchResponse => r !== null)
-
-  if (successfulResults.length === 0) {
-    throw new Error("All search providers failed")
-  }
-
-  // Normalize each provider's scores to [0,1] before merging so one provider's
-  // scoring scale (e.g. Exa's cosine similarity vs. Tavily's relevance) doesn't
-  // dominate the ranking. Single-result / all-equal sets keep their raw scores.
-  const aggregatedResults = mergeAndRankResults(
-    successfulResults.flatMap((r) => normalizeScores(r.results))
-  )
-
-  const answer = successfulResults.find((r) => r.answer)?.answer
-
-  const allImages = successfulResults.filter((r) => r.images).flatMap((r) => r.images || [])
-
-  return {
-    provider: successfulResults[0].provider,
-    query,
-    answer,
-    results: aggregatedResults,
-    images: allImages.length > 0 ? allImages : undefined,
-    responseTime: Date.now() - startTime,
-    totalResults: aggregatedResults.length,
-  }
+function truncateText(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}…` : text
 }
 
 /**
- * Min-max normalize a single provider's result scores into [0,1]. When every
- * score is equal (including a single result) there's no meaningful spread, so
- * the raw scores are kept — normalizing one value to 1 would discard the
- * provider's own confidence signal.
+ * Format search results for LLM context, bounded so a verbose provider cannot
+ * inject unbounded text into a user prompt.
  */
-function normalizeScores(results: SearchResult[]): SearchResult[] {
-  if (results.length < 2) return results
-  let min = Infinity
-  let max = -Infinity
-  for (const r of results) {
-    if (r.score < min) min = r.score
-    if (r.score > max) max = r.score
-  }
-  const range = max - min
-  if (range <= 0) return results
-  return results.map((r) => ({ ...r, score: (r.score - min) / range }))
-}
-
-function mergeAndRankResults(results: SearchResult[]): SearchResult[] {
-  const urlMap = new Map<string, SearchResult>()
-
-  for (const result of results) {
-    const normalizedUrl = normalizeUrl(result.url)
-    const existing = urlMap.get(normalizedUrl)
-
-    if (!existing) {
-      urlMap.set(normalizedUrl, result)
-    } else {
-      urlMap.set(normalizedUrl, {
-        ...existing,
-        score: Math.max(existing.score, result.score),
-        content:
-          existing.content.length > result.content.length ? existing.content : result.content,
-      })
-    }
-  }
-
-  return Array.from(urlMap.values())
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 20)
-}
-
-function normalizeUrl(url: string): string {
-  try {
-    const parsed = new URL(url)
-    parsed.hash = ""
-    parsed.searchParams.delete("utm_source")
-    parsed.searchParams.delete("utm_medium")
-    parsed.searchParams.delete("utm_campaign")
-    return parsed.toString().replace(/\/$/, "").toLowerCase()
-  } catch {
-    return url.toLowerCase()
-  }
-}
-
-/**
- * Format search results for LLM context (verbose).
- */
-export function formatSearchResultsForLLM(response: SearchResponse): string {
+export function formatSearchResultsForLLM(
+  response: SearchResponse,
+  options: FormatSearchResultsOptions = {}
+): string {
+  const maxResults = options.maxResults ?? DEFAULT_LLM_FORMAT_MAX_RESULTS
+  const maxSnippetChars = options.maxSnippetChars ?? DEFAULT_LLM_FORMAT_SNIPPET_CHARS
+  const maxAnswerChars = options.maxAnswerChars ?? DEFAULT_LLM_FORMAT_ANSWER_CHARS
   const parts: string[] = []
 
   parts.push(`## Web Search Results for: "${response.query}"`)
   parts.push(`*Provider: ${response.provider} | Response time: ${response.responseTime}ms*\n`)
 
   if (response.answer) {
-    parts.push(`### AI Summary\n${response.answer}\n`)
+    parts.push(`### AI Summary\n${truncateText(response.answer, maxAnswerChars)}\n`)
   }
 
-  if (response.results.length > 0) {
+  const results = response.results.slice(0, Math.max(0, maxResults))
+  if (results.length > 0) {
     parts.push("### Search Results\n")
-    response.results.forEach((result, index) => {
+    results.forEach((result, index) => {
       parts.push(`**${index + 1}. ${result.title}**`)
       parts.push(`URL: ${result.url}`)
       if (result.publishedDate) {
         parts.push(`Published: ${result.publishedDate}`)
       }
-      parts.push(`${result.content}\n`)
+      parts.push(`${truncateText(result.content, maxSnippetChars)}\n`)
     })
   }
-
-  return parts.join("\n")
-}
-
-/**
- * Format search results as compact context.
- */
-export function formatSearchResultsCompact(response: SearchResponse): string {
-  const parts: string[] = []
-
-  if (response.answer) {
-    parts.push(`[Answer] ${response.answer}`)
-  }
-
-  response.results.slice(0, 5).forEach((result, index) => {
-    parts.push(`[${index + 1}] ${result.title}: ${result.content.slice(0, 200)}...`)
-    parts.push(`    Source: ${result.url}`)
-  })
 
   return parts.join("\n")
 }

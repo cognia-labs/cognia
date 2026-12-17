@@ -13,15 +13,21 @@
  * enablement never enables the Fetch reader; the Reader policy owns that.
  */
 
-import type { SearchOptions, SearchRecency, SearchResponse, SearchResult } from "../types"
+import {
+  DEEPSEEK_QUERY_MAX_CHARS,
+  type SearchOptions,
+  type SearchResponse,
+  type SearchResult,
+} from "../types"
 import { normalizeSearchDomain } from "../search-constants"
-import { deepseekFetch, ProviderHttpError, readErrorDetail } from "../proxy-search-fetch"
+import { deepseekFetch, ProviderHttpError } from "../proxy-search-fetch"
+import { assertProviderOk, clampMaxResults, recencyStartDate } from "./_shared"
 
 export const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 export const DEEPSEEK_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
 
 /** Vendor bounds, enforced before the request is sent. */
-export const DEEPSEEK_QUERY_MAX_CHARS = 128
+export { DEEPSEEK_QUERY_MAX_CHARS }
 export const DEEPSEEK_COUNT_MAX = 50
 export const DEEPSEEK_FETCH_URL_MAX_CHARS = 8192
 
@@ -44,13 +50,6 @@ interface DeepSeekSearchApiResponse {
 interface DeepSeekFetchApiResponse {
   title?: string
   content?: string
-}
-
-function isoDateFor(recency: SearchRecency | undefined, now: number): string | undefined {
-  const days: Partial<Record<SearchRecency, number>> = { day: 1, week: 7, month: 31, year: 366 }
-  const span = recency ? days[recency] : undefined
-  if (!span) return undefined
-  return new Date(now - span * 86_400_000).toISOString().slice(0, 10)
 }
 
 /** A BCP 47-shaped language tag (`en`, `zh-CN`, `pt-BR`). */
@@ -102,7 +101,7 @@ export function composeDeepSeekQuery(
   for (const excluded of options.excludeDomains ?? []) {
     operators.push(["domains", `-site:${domain(excluded)}`])
   }
-  const after = isoDateFor(options.recency, now)
+  const after = recencyStartDate(options.recency, now)
   if (after) operators.push(["recency", `after:${after}`])
   if (options.language) operators.push(["language", `lang:${options.language}`])
   let composed = query
@@ -133,7 +132,7 @@ export async function searchWithDeepSeek(
       `query must be 1-${DEEPSEEK_QUERY_MAX_CHARS} characters (got ${length})`
     )
   }
-  const count = Math.min(Math.max(1, Math.floor(options.maxResults ?? 10)), DEEPSEEK_COUNT_MAX)
+  const count = clampMaxResults(options.maxResults, 10, DEEPSEEK_COUNT_MAX)
   const needContent = Boolean(options.includeRawContent)
   const composed = composeDeepSeekQuery(trimmed, options)
   const startTime = Date.now()
@@ -148,10 +147,7 @@ export async function searchWithDeepSeek(
       need_content: needContent,
     }),
   })
-  if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
-    throw new ProviderHttpError("DeepSeek", response.status, detail, code)
-  }
+  await assertProviderOk("DeepSeek", response)
   const data = (await response.json()) as DeepSeekSearchApiResponse
   const results: SearchResult[] = (data.results ?? [])
     .filter(
@@ -212,10 +208,7 @@ export async function fetchWithDeepSeek(
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({ url }),
   })
-  if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
-    throw new ProviderHttpError("DeepSeek", response.status, detail, code)
-  }
+  await assertProviderOk("DeepSeek", response)
   const data = (await response.json()) as DeepSeekFetchApiResponse
   return { ...(data.title ? { title: data.title } : {}), markdown: data.content ?? "" }
 }

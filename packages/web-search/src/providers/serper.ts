@@ -3,15 +3,9 @@
  * Lightweight Google Search API via serper.dev (google.serper.dev)
  */
 
-import type {
-  SearchOptions,
-  SearchResponse,
-  SearchResult,
-  SearchImage,
-  SearchRecency,
-} from "../types"
+import type { SearchOptions, SearchResponse, SearchResult, SearchImage } from "../types"
 import { serperFetch } from "../proxy-search-fetch"
-import { log } from "../log"
+import { assertProviderOk, clampMaxResults, rankScore, recencyToGoogleTbs } from "./_shared"
 
 const SERPER_BASE_URL = "https://google.serper.dev"
 
@@ -82,18 +76,6 @@ interface SerperSearchResponse {
   knowledgeGraph?: SerperKnowledgeGraph
 }
 
-function mapRecencyToTbs(recency?: SearchRecency): string | undefined {
-  if (!recency || recency === "any") return undefined
-  const mapping: Record<SearchRecency, string> = {
-    day: "qdr:d",
-    week: "qdr:w",
-    month: "qdr:m",
-    year: "qdr:y",
-    any: "",
-  }
-  return mapping[recency]
-}
-
 function extractAnswer(data: SerperSearchResponse): string | undefined {
   if (data.answerBox?.answer) return data.answerBox.answer
   if (data.answerBox?.snippet) return data.answerBox.snippet
@@ -111,17 +93,17 @@ async function requestSerper(
     throw new Error("Serper API key is required")
   }
 
-  const { maxResults = 10, country, language, recency } = options
+  const { maxResults, country, language, recency } = options
 
   const requestBody: Record<string, unknown> = {
     q: query,
-    num: Math.min(Math.max(1, maxResults), 100),
+    num: clampMaxResults(maxResults, 10, 100),
   }
 
   if (country) requestBody.gl = country
   if (language) requestBody.hl = language
 
-  const tbs = mapRecencyToTbs(recency)
+  const tbs = recencyToGoogleTbs(recency)
   if (tbs) requestBody.tbs = tbs
 
   const response = await serperFetch(`${SERPER_BASE_URL}${path}`, {
@@ -133,11 +115,7 @@ async function requestSerper(
     },
     body: JSON.stringify(requestBody),
   })
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => "")
-    throw new Error(`Serper API error: ${response.status} - ${errorText}`)
-  }
+  await assertProviderOk("Serper", response)
 
   return (await response.json()) as SerperSearchResponse
 }
@@ -145,19 +123,16 @@ async function requestSerper(
 function organicToResults(organic?: SerperOrganicResult[]): SearchResult[] {
   if (!organic || organic.length === 0) return []
 
-  return organic.map((result, index) => {
-    const position = typeof result.position === "number" ? result.position : index + 1
-    return {
-      title: result.title,
-      url: result.link,
-      content: result.snippet || "",
-      score: Math.max(0, 1 - (position - 1) * 0.05),
-      publishedDate: result.date,
-      source: result.source,
-      favicon: result.favicon,
-      thumbnail: result.imageUrl,
-    }
-  })
+  return organic.map((result, index) => ({
+    title: result.title,
+    url: result.link,
+    content: result.snippet || "",
+    score: rankScore(result.position, index),
+    publishedDate: result.date,
+    source: result.source,
+    favicon: result.favicon,
+    thumbnail: result.imageUrl,
+  }))
 }
 
 export async function searchWithSerper(
@@ -166,27 +141,17 @@ export async function searchWithSerper(
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
+  const data = await requestSerper("/search", query, apiKey, options)
+  const results = organicToResults(data.organic)
+  const answer = extractAnswer(data)
 
-  try {
-    const data = await requestSerper("/search", query, apiKey, options)
-    const results = organicToResults(data.organic)
-    const answer = extractAnswer(data)
-
-    return {
-      provider: "serper",
-      query,
-      answer,
-      results,
-      responseTime: Date.now() - startTime,
-      totalResults: results.length,
-    }
-  } catch (error) {
-    log.error("Serper search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Serper search failed: ${error.message}`
-        : "Serper search failed: Unknown error"
-    )
+  return {
+    provider: "serper",
+    query,
+    answer,
+    results,
+    responseTime: Date.now() - startTime,
+    totalResults: results.length,
   }
 }
 
@@ -196,38 +161,25 @@ export async function searchNewsWithSerper(
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
+  const data = await requestSerper("/news", query, apiKey, options)
+  const news = data.news || []
 
-  try {
-    const data = await requestSerper("/news", query, apiKey, options)
-    const news = data.news || []
+  const results: SearchResult[] = news.map((result, index) => ({
+    title: result.title,
+    url: result.link,
+    content: result.snippet || "",
+    score: rankScore(result.position, index),
+    publishedDate: result.date,
+    source: result.source,
+    thumbnail: result.imageUrl,
+  }))
 
-    const results: SearchResult[] = news.map((result, index) => {
-      const position = typeof result.position === "number" ? result.position : index + 1
-      return {
-        title: result.title,
-        url: result.link,
-        content: result.snippet || "",
-        score: Math.max(0, 1 - (position - 1) * 0.05),
-        publishedDate: result.date,
-        source: result.source,
-        thumbnail: result.imageUrl,
-      }
-    })
-
-    return {
-      provider: "serper",
-      query,
-      results,
-      responseTime: Date.now() - startTime,
-      totalResults: results.length,
-    }
-  } catch (error) {
-    log.error("Serper news search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Serper news search failed: ${error.message}`
-        : "Serper news search failed: Unknown error"
-    )
+  return {
+    provider: "serper",
+    query,
+    results,
+    responseTime: Date.now() - startTime,
+    totalResults: results.length,
   }
 }
 
@@ -237,36 +189,26 @@ export async function searchImagesWithSerper(
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
+  const data = await requestSerper("/images", query, apiKey, options)
+  const imagesData = data.images || []
 
-  try {
-    const data = await requestSerper("/images", query, apiKey, options)
-    const imagesData = data.images || []
+  const images: SearchImage[] = imagesData
+    .filter((img) => typeof img.imageUrl === "string" && img.imageUrl.length > 0)
+    .map((img) => ({
+      url: img.imageUrl,
+      thumbnailUrl: img.thumbnailUrl,
+      title: img.title,
+      width: img.imageWidth,
+      height: img.imageHeight,
+    }))
 
-    const images: SearchImage[] = imagesData
-      .filter((img) => typeof img.imageUrl === "string" && img.imageUrl.length > 0)
-      .map((img) => ({
-        url: img.imageUrl,
-        thumbnailUrl: img.thumbnailUrl,
-        title: img.title,
-        width: img.imageWidth,
-        height: img.imageHeight,
-      }))
-
-    return {
-      provider: "serper",
-      query,
-      results: [],
-      images,
-      responseTime: Date.now() - startTime,
-      totalResults: images.length,
-    }
-  } catch (error) {
-    log.error("Serper image search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Serper image search failed: ${error.message}`
-        : "Serper image search failed: Unknown error"
-    )
+  return {
+    provider: "serper",
+    query,
+    results: [],
+    images,
+    responseTime: Date.now() - startTime,
+    totalResults: images.length,
   }
 }
 
@@ -276,38 +218,25 @@ export async function searchVideosWithSerper(
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
+  const data = await requestSerper("/videos", query, apiKey, options)
+  const videos = data.videos || []
 
-  try {
-    const data = await requestSerper("/videos", query, apiKey, options)
-    const videos = data.videos || []
+  const results: SearchResult[] = videos.map((result, index) => ({
+    title: result.title,
+    url: result.link,
+    content: result.snippet || "",
+    score: rankScore(result.position, index),
+    publishedDate: result.date,
+    source: result.source,
+    thumbnail: result.imageUrl,
+  }))
 
-    const results: SearchResult[] = videos.map((result, index) => {
-      const position = typeof result.position === "number" ? result.position : index + 1
-      return {
-        title: result.title,
-        url: result.link,
-        content: result.snippet || "",
-        score: Math.max(0, 1 - (position - 1) * 0.05),
-        publishedDate: result.date,
-        source: result.source,
-        thumbnail: result.imageUrl,
-      }
-    })
-
-    return {
-      provider: "serper",
-      query,
-      results,
-      responseTime: Date.now() - startTime,
-      totalResults: results.length,
-    }
-  } catch (error) {
-    log.error("Serper video search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Serper video search failed: ${error.message}`
-        : "Serper video search failed: Unknown error"
-    )
+  return {
+    provider: "serper",
+    query,
+    results,
+    responseTime: Date.now() - startTime,
+    totalResults: results.length,
   }
 }
 
@@ -317,27 +246,17 @@ export async function searchScholarWithSerper(
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
+  const data = await requestSerper("/scholar", query, apiKey, options)
+  const results = organicToResults(data.organic)
+  const answer = extractAnswer(data)
 
-  try {
-    const data = await requestSerper("/scholar", query, apiKey, options)
-    const results = organicToResults(data.organic)
-    const answer = extractAnswer(data)
-
-    return {
-      provider: "serper",
-      query,
-      answer,
-      results,
-      responseTime: Date.now() - startTime,
-      totalResults: results.length,
-    }
-  } catch (error) {
-    log.error("Serper scholar search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Serper scholar search failed: ${error.message}`
-        : "Serper scholar search failed: Unknown error"
-    )
+  return {
+    provider: "serper",
+    query,
+    answer,
+    results,
+    responseTime: Date.now() - startTime,
+    totalResults: results.length,
   }
 }
 

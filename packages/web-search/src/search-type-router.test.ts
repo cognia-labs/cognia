@@ -7,13 +7,6 @@ import {
   providerSupportsType,
   getBestProviderForType,
   routeSearch,
-  searchNews,
-  searchImages,
-  searchVideos,
-  searchAcademic,
-  findSimilar,
-  getContents,
-  autoRouteSearch,
 } from "./search-type-router"
 import type { SearchProviderSettings, SearchProviderType, SearchResponse } from "./types"
 import { SEARCH_PROVIDERS } from "./types"
@@ -27,11 +20,6 @@ jest.mock("./providers/brave", () => ({
   searchNewsWithBrave: jest.fn(async () => makeResp("brave", "news")),
   searchImagesWithBrave: jest.fn(async () => makeResp("brave", "images")),
   searchVideosWithBrave: jest.fn(async () => makeResp("brave", "videos")),
-}))
-jest.mock("./providers/bing", () => ({
-  searchWithBing: jest.fn(async () => makeResp("bing", "general")),
-  searchNewsWithBing: jest.fn(async () => makeResp("bing", "news")),
-  searchImagesWithBing: jest.fn(async () => makeResp("bing", "images")),
 }))
 jest.mock("./providers/google", () => ({
   searchWithGoogle: jest.fn(async () => makeResp("google", "general")),
@@ -61,15 +49,6 @@ jest.mock("./providers/serpapi", () => ({
 }))
 jest.mock("./providers/exa", () => ({
   searchWithExa: jest.fn(async () => makeResp("exa", "general")),
-  findSimilarWithExa: jest.fn(async () => makeResp("exa", "similar")),
-  getContentsWithExa: jest.fn(async () => [
-    {
-      title: "T",
-      url: "https://example.com",
-      content: "c",
-      score: 0.5,
-    },
-  ]),
 }))
 jest.mock("./providers/tavily", () => ({
   searchWithTavily: jest.fn(async () => makeResp("tavily", "general")),
@@ -246,55 +225,6 @@ describe("routeSearch", () => {
   })
 })
 
-describe("specialty wrappers", () => {
-  it("searchNews routes news", async () => {
-    const r = await searchNews("q", "brave", makeSettings("brave"))
-    expect(r.query).toBe("news")
-  })
-
-  it("searchImages routes images", async () => {
-    const r = await searchImages("q", "brave", makeSettings("brave"))
-    expect(r.query).toBe("images")
-  })
-
-  it("searchVideos routes videos", async () => {
-    const r = await searchVideos("q", "serper", makeSettings("serper"))
-    expect(r.query).toBe("videos")
-  })
-
-  it("searchAcademic routes academic", async () => {
-    const r = await searchAcademic("q", "searchapi", makeSettings("searchapi"))
-    expect(r.query).toBe("academic")
-  })
-})
-
-describe("findSimilar / getContents", () => {
-  it("findSimilar delegates to exa", async () => {
-    const r = await findSimilar("https://example.com", "key-1234567890")
-    expect(r.provider).toBe("exa")
-  })
-
-  it("getContents wraps exa contents into a SearchResponse", async () => {
-    const r = await getContents(["https://example.com"], "key-1234567890")
-    expect(r.provider).toBe("exa")
-    expect(r.results).toHaveLength(1)
-    expect(r.totalResults).toBe(1)
-  })
-})
-
-describe("autoRouteSearch", () => {
-  it("throws when no provider available", async () => {
-    await expect(autoRouteSearch("q", "videos", {})).rejects.toThrow(/No enabled provider/)
-  })
-
-  it("routes to the best provider", async () => {
-    const r = await autoRouteSearch("q", "news", {
-      brave: makeSettings("brave"),
-    })
-    expect(r.query).toBe("news")
-  })
-})
-
 describe("effective capabilities", () => {
   it("agree with every provider's advertised feature badges", () => {
     for (const id of Object.keys(SEARCH_PROVIDERS) as SearchProviderType[]) {
@@ -316,6 +246,67 @@ describe("effective capabilities", () => {
     expect(getEffectiveSearchCapabilities("searchapi")!.engines.map((e) => e.id)).toContain("baidu")
     expect(getEffectiveSearchCapabilities("brave")!.engines).toEqual([])
     expect(getEffectiveSearchCapabilities("searxng")!.freeFormEngines).toBe(true)
+  })
+
+  it("rejects mandatory safeSearch on SearchAPI news/academic verticals and throws SearchCapabilityError on missing Google cx", async () => {
+    expect(
+      checkProviderEligibility("searchapi", undefined, {
+        searchType: "news",
+        safeSearch: "strict",
+      })?.reason
+    ).toBe("safe-search-unenforceable")
+    expect(
+      checkProviderEligibility("searchapi", undefined, {
+        searchType: "academic",
+        safeSearch: "strict",
+      })?.reason
+    ).toBe("safe-search-unenforceable")
+    await expect(
+      routeSearch("q", "google", makeSettings("google", { cx: "" }))
+    ).rejects.toMatchObject({ name: "SearchCapabilityError", reason: "missing-config" })
+
+    await routeSearch("q", "google", makeSettings("google", { cx: "cx-1" }), {
+      includeDomains: ["https://www.docs.rust-lang.org/book"],
+    })
+    expect(searchWithGoogle).toHaveBeenLastCalledWith(
+      "q",
+      "k-1234567890",
+      expect.objectContaining({ siteSearch: "docs.rust-lang.org", siteSearchFilter: "i" })
+    )
+
+    await routeSearch("q", "google", makeSettings("google", { cx: "cx-1" }), {
+      excludeDomains: ["spam.example"],
+    })
+    expect(searchWithGoogle).toHaveBeenLastCalledWith(
+      "q",
+      "k-1234567890",
+      expect.objectContaining({ siteSearch: "spam.example", siteSearchFilter: "e" })
+    )
+  })
+
+  it("enforces engine-aware safeSearch eligibility and degraded controls on non-Google SERP engines", () => {
+    expect(
+      checkProviderEligibility("searchapi", { engine: "bing" }, { safeSearch: "strict" })?.reason
+    ).toBe("safe-search-unenforceable")
+    expect(
+      checkProviderEligibility("serpapi", { engine: "yahoo" }, { safeSearch: "strict" })?.reason
+    ).toBe("safe-search-unenforceable")
+    expect(
+      degradedControlsFor(
+        "searchapi",
+        { recency: "week", country: "us", language: "en" },
+        { engine: "bing" }
+      )
+    ).toEqual(["recency", "country", "language"])
+    expect(
+      degradedControlsFor("brave", { searchType: "images", recency: "day", language: "en" })
+    ).toEqual(["recency", "language"])
+    expect(degradedControlsFor("tinyfish", { searchType: "academic", recency: "week" })).toEqual([
+      "recency",
+    ])
+    expect(checkProviderEligibility("deepseek", undefined, {}, "x".repeat(129))?.reason).toBe(
+      "query-too-long"
+    )
   })
 })
 

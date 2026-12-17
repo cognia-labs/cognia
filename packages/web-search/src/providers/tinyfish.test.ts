@@ -130,4 +130,13 @@ describe("testTinyFishConnection", () => {
     fetchMock.mockRejectedValueOnce(new Error("net"))
     expect(await testTinyFishConnection("k")).toBe(false)
   })
+
+  it("discloses degraded recency when academic search receives recency", async () => {
+    fetchMock.mockResolvedValueOnce(resp({ json: { results: [] } }))
+    const r = await searchWithTinyFish("transformers", "k", {
+      searchType: "academic",
+      recency: "week",
+    })
+    expect(r.diagnostics?.degradedControls).toEqual(["recency"])
+  })
 })

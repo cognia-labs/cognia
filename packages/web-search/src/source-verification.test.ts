@@ -8,16 +8,9 @@ import {
   getWarningIndicators,
   verifySource,
   verifySearchResults,
-  calculateTextSimilarity,
-  extractKeyClaims,
-  crossValidateContent,
-  generateVerificationReport,
-  filterByCredibility,
-  sortByCredibility,
-  calculateSourceDiversity,
   applySourceVerificationPolicy,
 } from "./source-verification"
-import type { SearchResponse, SearchResult } from "./types"
+import type { SearchResult } from "./types"
 
 function makeResult(overrides: Partial<SearchResult> = {}): SearchResult {
   return {
@@ -202,168 +195,25 @@ describe("verifySearchResults", () => {
   })
 })
 
-describe("calculateTextSimilarity", () => {
-  it("returns 0 when either text empties", () => {
-    expect(calculateTextSimilarity("", "anything here")).toBe(0)
-    expect(calculateTextSimilarity("hi", "")).toBe(0)
+describe("spoofing & trailing-dot regressions", () => {
+  it("does not classify spoofed .gov. / .edu. / .ac. subdomains as government or academic", () => {
+    expect(determineSourceType("fake.gov.attacker.com")).toBe("unknown")
+    expect(determineSourceType("evil.edu.phishing.xyz")).toBe("unknown")
+    expect(determineSourceType("x.ac.evil.com")).toBe("unknown")
+    expect(determineSourceType("data.gov.uk")).toBe("government")
+    expect(determineSourceType("cs.ox.ac.uk")).toBe("academic")
   })
 
-  it("returns 1 for identical text", () => {
-    expect(calculateTextSimilarity("react hooks tutorial", "react hooks tutorial")).toBe(1)
-  })
-
-  it("returns a fraction for partial overlap", () => {
-    const sim = calculateTextSimilarity("react hooks tutorial guide", "react hooks framework guide")
-    expect(sim).toBeGreaterThan(0)
-    expect(sim).toBeLessThan(1)
-  })
-
-  it("ignores short words and punctuation", () => {
-    expect(calculateTextSimilarity("the a", "an of")).toBe(0)
-  })
-})
-
-describe("extractKeyClaims", () => {
-  it("returns sentences with factual patterns", () => {
-    const text =
-      "TypeScript was released in 2012. The economy grew by 5 percent. Hello there. Studies indicate strong growth."
-    const claims = extractKeyClaims(text)
-    expect(claims.length).toBeGreaterThan(0)
-    expect(claims.length).toBeLessThanOrEqual(10)
-  })
-
-  it("ignores too-short or too-long sentences", () => {
-    const text = "Hi. " + "a".repeat(600) + ". This is a meaningful sentence with 5 facts."
-    const claims = extractKeyClaims(text)
-    expect(claims.every((c) => c.length >= 20 && c.length < 500)).toBe(true)
-  })
-})
-
-describe("crossValidateContent", () => {
-  it("returns weak consensus for empty input", () => {
-    const r = crossValidateContent([])
-    expect(r.consensusLevel).toBe("weak")
-    expect(r.confidenceScore).toBe(0)
-    expect(r.validationSummary).toMatch(/No results/)
-  })
-
-  it("computes strong consensus when all support", () => {
-    const results = [
-      makeResult({ content: "react hooks tutorial guide foo bar baz" }),
-      makeResult({ content: "react hooks tutorial guide foo bar baz extra" }),
-      makeResult({ content: "react hooks tutorial guide foo bar baz again" }),
-    ]
-    const r = crossValidateContent(results)
-    expect(["strong", "moderate"]).toContain(r.consensusLevel)
-  })
-
-  it("detects contradiction keywords", () => {
-    const results = [
-      makeResult({ content: "react frameworks guide" }),
-      makeResult({ content: "however, this is contrary; the result is false" }),
-      makeResult({ content: "however, the data is incorrect dispute" }),
-    ]
-    const r = crossValidateContent(results, "react frameworks tutorial")
-    expect(["conflicting", "weak", "moderate"]).toContain(r.consensusLevel)
-    expect(typeof r.validationSummary).toBe("string")
-  })
-
-  it("uses claim when provided", () => {
-    const results = [makeResult({ content: "supports the claim x y z" })]
-    const r = crossValidateContent(results, "important claim")
-    expect(r.claim).toBe("important claim")
-  })
-})
-
-describe("generateVerificationReport", () => {
-  function makeResponse(overrides: Partial<SearchResponse> = {}): SearchResponse {
-    return {
-      provider: "tavily",
-      query: "react",
-      results: [
-        makeResult({ url: "https://en.wikipedia.org/wiki/React" }),
-        makeResult({ url: "https://github.com/facebook/react" }),
-      ],
-      responseTime: 1,
-      ...overrides,
-    }
-  }
-
-  it("returns recommendations and overall score", () => {
-    const report = generateVerificationReport(makeResponse())
-    expect(report.totalResults).toBe(2)
-    expect(report.sourceVerifications).toHaveLength(2)
-    expect(typeof report.overallCredibilityScore).toBe("number")
-    expect(report.recommendations.length).toBeGreaterThan(0)
-  })
-
-  it("recommends searching official sources when no high-credibility found", () => {
-    const report = generateVerificationReport(
-      makeResponse({
-        results: [makeResult({ url: "http://blog.example.com" })],
-      })
+  it("does not award well-established platform indicator to substring-spoofed domains", () => {
+    const indicators = getTrustIndicators("evil-github.com.attacker.xyz", "unknown", true)
+    expect(indicators).not.toContain("Well-established platform")
+    expect(getTrustIndicators("docs.github.com", "official", true)).toContain(
+      "Well-established platform"
     )
-    expect(report.recommendations.some((r) => r.includes("official"))).toBe(true)
   })
 
-  it("warns about unsecure sources", () => {
-    const report = generateVerificationReport(
-      makeResponse({
-        results: [makeResult({ url: "http://blog.example.com" })],
-      })
-    )
-    expect(report.recommendations.some((r) => r.includes("HTTPS"))).toBe(true)
-  })
-
-  it("returns 0 score when no results", () => {
-    const report = generateVerificationReport(makeResponse({ results: [] }))
-    expect(report.overallCredibilityScore).toBe(0)
-  })
-})
-
-describe("filterByCredibility", () => {
-  it("keeps only items at or above the level", () => {
-    const high = makeResult({ url: "https://cdc.gov" })
-    const blog = makeResult({ url: "http://blog.example.tk" })
-    const filtered = filterByCredibility([high, blog], "high")
-    expect(filtered.map((r) => r.url)).toEqual(["https://cdc.gov"])
-  })
-})
-
-describe("sortByCredibility", () => {
-  it("descending by default", () => {
-    const high = makeResult({ url: "https://cdc.gov" })
-    const blog = makeResult({ url: "http://blog.example.tk" })
-    const sorted = sortByCredibility([blog, high])
-    expect(sorted[0].url).toBe("https://cdc.gov")
-  })
-
-  it("supports ascending order", () => {
-    const high = makeResult({ url: "https://cdc.gov" })
-    const blog = makeResult({ url: "http://blog.example.tk" })
-    const sorted = sortByCredibility([high, blog], "asc")
-    expect(sorted[0].url).toBe("http://blog.example.tk")
-  })
-})
-
-describe("calculateSourceDiversity", () => {
-  it("returns 0 for empty list", () => {
-    expect(calculateSourceDiversity([])).toBe(0)
-  })
-
-  it("rewards mix of domains and types", () => {
-    const div1 = calculateSourceDiversity([
-      makeResult({ url: "https://a.com" }),
-      makeResult({ url: "https://a.com/2" }),
-      makeResult({ url: "https://a.com/3" }),
-    ])
-    const div2 = calculateSourceDiversity([
-      makeResult({ url: "https://cdc.gov" }),
-      makeResult({ url: "https://wikipedia.org" }),
-      makeResult({ url: "https://nytimes.com" }),
-      makeResult({ url: "https://github.com" }),
-    ])
-    expect(div2).toBeGreaterThan(div1)
+  it("strips trailing root dots in extractDomain", () => {
+    expect(extractDomain("https://blocked.example./page")).toBe("blocked.example")
   })
 })
 
@@ -371,16 +221,30 @@ describe("applySourceVerificationPolicy", () => {
   const high = makeResult({ url: "https://cdc.gov/health" })
   const unknown = makeResult({ url: "https://news.unknown-example.test/story" })
 
-  it("is a no-op when verification is disabled", () => {
+  it("is a no-op when verification is disabled or legacy mode is disabled", () => {
     const results = [unknown, high]
     expect(applySourceVerificationPolicy(results, { enabled: false })).toBe(results)
+    expect(applySourceVerificationPolicy(results, { enabled: true, mode: "disabled" })).toBe(
+      results
+    )
   })
 
-  it("blocks exact domains and their subdomains", () => {
+  it("preserves provider relevance ordering instead of re-sorting by static credibility", () => {
+    const results = [unknown, high]
+    expect(
+      applySourceVerificationPolicy(results, {
+        enabled: true,
+        autoFilterLowCredibility: false,
+      }).map((r) => r.url)
+    ).toEqual([unknown.url, high.url])
+  })
+
+  it("blocks exact domains, subdomains, and trailing-dot URLs", () => {
     const results = [
       high,
       makeResult({ url: "https://spam.test/a" }),
       makeResult({ url: "https://sub.spam.test/b" }),
+      makeResult({ url: "https://spam.test./c" }),
     ]
     expect(
       applySourceVerificationPolicy(results, {
@@ -390,7 +254,24 @@ describe("applySourceVerificationPolicy", () => {
     ).toEqual([high.url])
   })
 
-  it("applies normalized minimum credibility and sorts highest first", () => {
+  it("honors trustedDomains during low-credibility filtering and source verification", () => {
+    const lowCustom = makeResult({ url: "http://internal-blog.custom.test/post" })
+    expect(verifySource(lowCustom.url, { trustedDomains: ["custom.test"] })).toMatchObject({
+      credibilityLevel: "high",
+      credibilityScore: 100,
+      userTrusted: true,
+    })
+    expect(
+      applySourceVerificationPolicy([lowCustom, unknown, high], {
+        enabled: true,
+        autoFilterLowCredibility: true,
+        minimumCredibilityScore: 0.75,
+        trustedDomains: ["custom.test"],
+      }).map((r) => r.url)
+    ).toEqual([lowCustom.url, high.url])
+  })
+
+  it("applies normalized minimum credibility while preserving relevance order", () => {
     expect(
       applySourceVerificationPolicy([unknown, high], {
         enabled: true,

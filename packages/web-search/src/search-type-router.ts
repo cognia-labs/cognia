@@ -13,17 +13,24 @@
  * downgraded to general search.
  */
 
-import type {
-  SafeSearchLevel,
-  SearchOptions,
-  SearchProviderSettings,
-  SearchProviderType,
-  SearchRecency,
-  SearchResponse,
-  SearchType,
+import {
+  DEEPSEEK_QUERY_MAX_CHARS,
+  getEnabledProviders,
+  GOOGLE_AI_DEFAULT_MODEL,
+  isProviderRetired,
+  SEARCH_PROVIDERS,
+  SEARXNG_ENGINE_PATTERN,
+  TINYFISH_QUERY_MAX_CHARS,
+  type SafeSearchLevel,
+  type SearchOptions,
+  type SearchProviderSettings,
+  type SearchProviderType,
+  type SearchResponse,
+  type SearchType,
 } from "./types"
-import { getEnabledProviders, isProviderRetired, SEARCH_PROVIDERS } from "./types"
 import { stripUndefined } from "./strip-undefined"
+import { normalizeSearchDomain } from "./search-constants"
+import { recencyStartIso } from "./providers/_shared"
 
 import {
   searchWithBrave,
@@ -56,19 +63,16 @@ import {
   searchVideosWithSerper,
   searchScholarWithSerper,
 } from "./providers/serper"
-import { searchWithExa, findSimilarWithExa, getContentsWithExa } from "./providers/exa"
+import { searchWithExa } from "./providers/exa"
 import { searchWithTavily, type TavilySearchOptions } from "./providers/tavily"
 import { searchWithPerplexity } from "./providers/perplexity"
-import { searchWithGoogleAI, GOOGLE_AI_DEFAULT_MODEL } from "./providers/google-ai"
+import { searchWithGoogleAI } from "./providers/google-ai"
 import { searchWithDeepSeek } from "./providers/deepseek"
 import { searchWithTinyFish } from "./providers/tinyfish"
-import { searchWithSearXNG, SEARXNG_ENGINE_PATTERN } from "./providers/searxng"
+import { searchWithSearXNG } from "./providers/searxng"
 import { log } from "./log"
 
-export interface SearchTypeRouterOptions extends SearchOptions {
-  similarUrl?: string
-  contentUrls?: string[]
-}
+export type SearchTypeRouterOptions = SearchOptions
 
 type RoutedSearchFunction = (
   query: string,
@@ -95,6 +99,10 @@ interface AdapterEntry {
   safeSearch: readonly SafeSearchLevel[]
   /** `general` searches accept a provider-scoped engine. */
   engines: boolean
+  /** Multi-engine SERP providers whose wire controls apply only on Google engines. */
+  controlsGoogleEngineOnly?: boolean
+  /** Vendor maximum query length in Unicode characters, when bounded. */
+  maxQueryChars?: number
   controls: AdapterControls
 }
 
@@ -156,18 +164,27 @@ const ADAPTERS: Record<SearchProviderType, AdapterEntry> = {
   },
   searchapi: {
     types: {
-      general: (q, s, o) =>
-        searchWithSearchAPI(q, s.apiKey, {
+      general: (q, s, o) => {
+        const engine = resolveEngine("searchapi", s, o) as SearchAPIEngine
+        return searchWithSearchAPI(q, s.apiKey, {
           ...o,
-          engine: resolveEngine("searchapi", s, o) as SearchAPIEngine,
-          safeSearch: o.safeSearch ?? "moderate",
-        }),
+          engine,
+          // Only default safeSearch on Google general search; avoid injecting a
+          // synthetic safeSearch onto non-Google engines when caller omitted it.
+          ...(o.safeSearch !== undefined
+            ? { safeSearch: o.safeSearch }
+            : engine === "google"
+              ? { safeSearch: "moderate" }
+              : {}),
+        })
+      },
       news: (q, s, o) => searchNewsWithSearchAPI(q, s.apiKey, withoutEngine(o)),
       images: (q, s, o) => searchImagesWithSearchAPI(q, s.apiKey, withoutEngine(o)),
       academic: (q, s, o) => searchScholarWithSearchAPI(q, s.apiKey, withoutEngine(o)),
     },
     safeSearch: ["off", "moderate", "strict"],
     engines: true,
+    controlsGoogleEngineOnly: true,
     controls: { recency: true, country: true, language: true, domains: false },
   },
   serper: {
@@ -184,12 +201,18 @@ const ADAPTERS: Record<SearchProviderType, AdapterEntry> = {
   },
   serpapi: {
     types: {
-      general: (q, s, o) =>
-        searchWithSerpAPI(q, s.apiKey, {
+      general: (q, s, o) => {
+        const engine = resolveEngine("serpapi", s, o) as SerpAPIEngine
+        return searchWithSerpAPI(q, s.apiKey, {
           ...o,
-          engine: resolveEngine("serpapi", s, o) as SerpAPIEngine,
-          safeSearch: o.safeSearch === "off" ? "off" : "active",
-        }),
+          engine,
+          ...(o.safeSearch !== undefined
+            ? { safeSearch: o.safeSearch === "off" ? "off" : "active" }
+            : engine === "google"
+              ? { safeSearch: "active" }
+              : {}),
+        })
+      },
       news: (q, s, o) =>
         searchNewsWithSerpAPI(q, s.apiKey, {
           ...withoutEngine(o),
@@ -203,6 +226,7 @@ const ADAPTERS: Record<SearchProviderType, AdapterEntry> = {
     },
     safeSearch: ["off", "moderate", "strict"],
     engines: true,
+    controlsGoogleEngineOnly: true,
     controls: { recency: true, country: true, language: true, domains: false },
   },
   exa: {
@@ -240,6 +264,7 @@ const ADAPTERS: Record<SearchProviderType, AdapterEntry> = {
     },
     safeSearch: [],
     engines: false,
+    maxQueryChars: DEEPSEEK_QUERY_MAX_CHARS,
     // Carried as `after:` / `lang:` / `site:` query operators.
     controls: { recency: true, country: false, language: true, domains: true },
   },
@@ -251,6 +276,7 @@ const ADAPTERS: Record<SearchProviderType, AdapterEntry> = {
     },
     safeSearch: [],
     engines: false,
+    maxQueryChars: TINYFISH_QUERY_MAX_CHARS,
     controls: { recency: true, country: false, language: true, domains: true },
   },
   searxng: {
@@ -270,9 +296,11 @@ const ADAPTERS: Record<SearchProviderType, AdapterEntry> = {
 /** Why a provider cannot serve a request; raised before any network I/O. */
 export type SearchCapabilityReason =
   | "retired"
+  | "missing-config"
   | "unsupported-type"
   | "unsupported-engine"
   | "safe-search-unenforceable"
+  | "query-too-long"
   | "unknown-provider"
 
 export class SearchCapabilityError extends Error {
@@ -354,7 +382,8 @@ export function resolveEngine(
 export function checkProviderEligibility(
   provider: SearchProviderType,
   settings: Pick<SearchProviderSettings, "engine"> | undefined,
-  options: SearchOptions
+  options: SearchOptions,
+  query?: string
 ): SearchCapabilityError | null {
   const entry = ADAPTERS[provider]
   if (!entry || !SEARCH_PROVIDERS[provider]) {
@@ -366,6 +395,16 @@ export function checkProviderEligibility(
       "retired",
       `${SEARCH_PROVIDERS[provider].name} has been retired by its vendor and cannot run`
     )
+  }
+  if (query !== undefined && entry.maxQueryChars !== undefined) {
+    const len = [...query.trim()].length
+    if (len > entry.maxQueryChars) {
+      return new SearchCapabilityError(
+        provider,
+        "query-too-long",
+        `${SEARCH_PROVIDERS[provider].name} accepts queries up to ${entry.maxQueryChars} characters (got ${len})`
+      )
+    }
   }
   const searchType = options.searchType ?? "general"
   if (!entry.types[searchType]) {
@@ -398,11 +437,24 @@ export function checkProviderEligibility(
       )
     }
   }
-  if (isSafeSearchMandatory(options) && !entry.safeSearch.includes(options.safeSearch!)) {
+  const effectiveEngine = resolveEngine(provider, settings, options)
+  const nonGoogleSerp =
+    entry.controlsGoogleEngineOnly === true &&
+    searchType === "general" &&
+    Boolean(effectiveEngine && effectiveEngine !== "google")
+  const searchApiNoSafeVertical =
+    provider === "searchapi" && (searchType === "news" || searchType === "academic")
+  const effectiveSafeSearch = nonGoogleSerp || searchApiNoSafeVertical ? [] : entry.safeSearch
+  if (isSafeSearchMandatory(options) && !effectiveSafeSearch.includes(options.safeSearch!)) {
     return new SearchCapabilityError(
       provider,
       "safe-search-unenforceable",
-      `${SEARCH_PROVIDERS[provider].name} cannot enforce ${options.safeSearch} safe search`
+      `${SEARCH_PROVIDERS[provider].name} cannot enforce ${options.safeSearch} safe search` +
+        (nonGoogleSerp
+          ? ` on engine "${effectiveEngine}"`
+          : searchApiNoSafeVertical
+            ? ` for ${searchType} search`
+            : "")
     )
   }
   return null
@@ -411,17 +463,40 @@ export function checkProviderEligibility(
 /** Advisory controls the adapter cannot carry for this request. */
 export function degradedControlsFor(
   provider: SearchProviderType,
-  options: SearchOptions
+  options: SearchOptions,
+  settings?: Pick<SearchProviderSettings, "engine">
 ): NonNullable<NonNullable<SearchResponse["diagnostics"]>["degradedControls"]> {
   const entry = ADAPTERS[provider]
   if (!entry) return []
+  const searchType = options.searchType ?? "general"
+  const effectiveEngine = resolveEngine(provider, settings, options)
+  const nonGoogleSerp =
+    entry.controlsGoogleEngineOnly === true &&
+    searchType === "general" &&
+    Boolean(effectiveEngine && effectiveEngine !== "google")
+  const searchApiNoSafeVertical =
+    provider === "searchapi" && (searchType === "news" || searchType === "academic")
+  const effectiveSafeSearch = nonGoogleSerp || searchApiNoSafeVertical ? [] : entry.safeSearch
+  const effectiveControls: AdapterControls = nonGoogleSerp
+    ? { recency: false, country: false, language: false, domains: entry.controls.domains }
+    : {
+        ...entry.controls,
+        ...(provider === "searchapi" && searchType === "academic"
+          ? { recency: false, country: false }
+          : {}),
+        ...(provider === "brave" && searchType === "images"
+          ? { recency: false, language: false }
+          : {}),
+        ...(provider === "brave" && searchType === "videos" ? { recency: false } : {}),
+        ...(provider === "tinyfish" && searchType === "academic" ? { recency: false } : {}),
+      }
   const degraded: NonNullable<NonNullable<SearchResponse["diagnostics"]>["degradedControls"]> = []
-  if (options.safeSearch && !entry.safeSearch.includes(options.safeSearch))
+  if (options.safeSearch && !effectiveSafeSearch.includes(options.safeSearch))
     degraded.push("safeSearch")
-  if (options.recency && options.recency !== "any" && !entry.controls.recency)
+  if (options.recency && options.recency !== "any" && !effectiveControls.recency)
     degraded.push("recency")
-  if (options.country && !entry.controls.country) degraded.push("country")
-  if (options.language && !entry.controls.language) degraded.push("language")
+  if (options.country && !effectiveControls.country) degraded.push("country")
+  if (options.language && !effectiveControls.language) degraded.push("language")
   return degraded
 }
 
@@ -434,18 +509,8 @@ function withBraveSafe<T extends SearchOptions>(options: T): T & { safesearch: S
   return { ...options, safesearch: options.safeSearch ?? "moderate" }
 }
 
-function recencyStartDate(
-  recency: SearchRecency | undefined,
-  now = Date.now()
-): string | undefined {
-  const days: Partial<Record<SearchRecency, number>> = { day: 1, week: 7, month: 31, year: 366 }
-  const span = recency ? days[recency] : undefined
-  if (!span) return undefined
-  return new Date(now - span * 24 * 60 * 60 * 1000).toISOString()
-}
-
 function withExaRecency(options: SearchOptions): SearchOptions & { startPublishedDate?: string } {
-  const startPublishedDate = recencyStartDate(options.recency)
+  const startPublishedDate = recencyStartIso(options.recency)
   return startPublishedDate ? { ...options, startPublishedDate } : options
 }
 
@@ -463,7 +528,38 @@ function buildGoogleOptions(
 ): GoogleSearchOptions {
   const cx = settings.cx?.trim()
   if (!cx) {
-    throw new Error("Google Custom Search Engine ID (cx) is required")
+    throw new SearchCapabilityError(
+      "google",
+      "missing-config",
+      "Google Custom Search Engine ID (cx) is required"
+    )
+  }
+
+  // Google CSE supports a single `siteSearch` host natively (multi-domain
+  // lists remain enforced host-side, so `ADAPTERS.google.controls.domains`
+  // intentionally stays `false`). Normalize and deduplicate before checking.
+  const normalizedIncludes = [
+    ...new Set(
+      (options?.includeDomains ?? [])
+        .map(normalizeSearchDomain)
+        .filter((d): d is string => d !== null)
+    ),
+  ]
+  const normalizedExcludes = [
+    ...new Set(
+      (options?.excludeDomains ?? [])
+        .map(normalizeSearchDomain)
+        .filter((d): d is string => d !== null)
+    ),
+  ]
+  let siteSearch: string | undefined
+  let siteSearchFilter: "i" | "e" | undefined
+  if (normalizedIncludes.length === 1) {
+    siteSearch = normalizedIncludes[0]
+    siteSearchFilter = "i"
+  } else if (normalizedIncludes.length === 0 && normalizedExcludes.length === 1) {
+    siteSearch = normalizedExcludes[0]
+    siteSearchFilter = "e"
   }
 
   return {
@@ -472,6 +568,7 @@ function buildGoogleOptions(
     country: options?.country,
     language: options?.language,
     recency: options?.recency,
+    ...(siteSearch ? { siteSearch, siteSearchFilter } : {}),
     safe: googleSafe(options?.safeSearch),
     signal: options?.signal,
   }
@@ -523,7 +620,7 @@ export async function routeSearch(
   }
   const searchType = mergedOptions.searchType || "general"
 
-  const ineligible = checkProviderEligibility(provider, settings, mergedOptions)
+  const ineligible = checkProviderEligibility(provider, settings, mergedOptions, query)
   if (ineligible) throw ineligible
 
   const entry = ADAPTERS[provider]
@@ -535,7 +632,7 @@ export async function routeSearch(
   const degraded = [
     ...new Set([
       ...(response.diagnostics?.degradedControls ?? []),
-      ...degradedControlsFor(provider, mergedOptions),
+      ...degradedControlsFor(provider, mergedOptions, settings),
     ]),
   ]
   const engine = resolveEngine(provider, settings, mergedOptions)
@@ -547,91 +644,4 @@ export async function routeSearch(
       ? { diagnostics: { ...(response.diagnostics ?? {}), degradedControls: degraded } }
       : {}),
   }
-}
-
-export async function searchNews(
-  query: string,
-  provider: SearchProviderType,
-  settings: SearchProviderSettings,
-  options?: SearchOptions
-): Promise<SearchResponse> {
-  return routeSearch(query, provider, settings, { ...options, searchType: "news" })
-}
-
-export async function searchImages(
-  query: string,
-  provider: SearchProviderType,
-  settings: SearchProviderSettings,
-  options?: SearchOptions
-): Promise<SearchResponse> {
-  return routeSearch(query, provider, settings, { ...options, searchType: "images" })
-}
-
-export async function searchVideos(
-  query: string,
-  provider: SearchProviderType,
-  settings: SearchProviderSettings,
-  options?: SearchOptions
-): Promise<SearchResponse> {
-  return routeSearch(query, provider, settings, { ...options, searchType: "videos" })
-}
-
-export async function searchAcademic(
-  query: string,
-  provider: "searchapi" | "exa" | "serper",
-  settings: SearchProviderSettings,
-  options?: SearchOptions
-): Promise<SearchResponse> {
-  return routeSearch(query, provider, settings, { ...options, searchType: "academic" })
-}
-
-export async function findSimilar(
-  url: string,
-  apiKey: string,
-  options?: SearchOptions
-): Promise<SearchResponse> {
-  return findSimilarWithExa(url, apiKey, options)
-}
-
-export async function getContents(
-  urls: string[],
-  apiKey: string,
-  options?: { text?: boolean | { maxCharacters?: number }; highlights?: boolean }
-): Promise<SearchResponse> {
-  const startTime = Date.now()
-  const results = await getContentsWithExa(urls, apiKey, options)
-
-  return {
-    provider: "exa",
-    query: urls.join(", "),
-    results,
-    responseTime: Date.now() - startTime,
-    totalResults: results.length,
-  }
-}
-
-export async function autoRouteSearch(
-  query: string,
-  searchType: SearchType,
-  providerSettings: Partial<Record<SearchProviderType, SearchProviderSettings>>,
-  options?: SearchOptions
-): Promise<SearchResponse> {
-  const provider = getBestProviderForType(searchType, providerSettings)
-
-  if (!provider) {
-    throw new Error(`No enabled provider available for search type: ${searchType}`)
-  }
-
-  const settings = providerSettings[provider]
-
-  if (!settings) {
-    throw new Error(`Provider settings not found for: ${provider}`)
-  }
-
-  log.debug(`Auto-routing ${searchType} search to ${provider}`)
-
-  return routeSearch(query, provider, settings, {
-    ...options,
-    searchType,
-  })
 }

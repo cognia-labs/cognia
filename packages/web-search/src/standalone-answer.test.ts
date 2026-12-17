@@ -439,4 +439,112 @@ describe("answer system prompt", () => {
       "Cite [n] for each claim.",
     ])
   })
+
+  it("forwards abort signal to search, enforces webToolsEnabled kill switch, and blocks leaking PII", async () => {
+    const controller = new AbortController()
+    const abortErr = new DOMException("Aborted", "AbortError")
+    const searchImpl = jest.fn().mockImplementation(async (_q, opts: { signal?: AbortSignal }) => {
+      expect(opts.signal).toBe(controller.signal)
+      controller.abort(abortErr)
+      throw abortErr
+    })
+    await expect(
+      runStandaloneSearchAnswer(
+        { query: "hi", signal: controller.signal, searchImpl: searchImpl as never },
+        deps
+      )
+    ).rejects.toBe(abortErr)
+
+    await expect(
+      runStandaloneSearchAnswer(
+        { query: "hi", searchImpl: jest.fn() as never },
+        {
+          ...deps,
+          getConfig: () => ({ ...deps.getConfig(), webToolsEnabled: false }),
+        }
+      )
+    ).rejects.toMatchObject({ code: "web-disabled" })
+
+    const generateTextImpl = jest.fn()
+    await expect(
+      runStandaloneSearchAnswer(
+        {
+          query: "hi",
+          searchImpl: jest.fn().mockResolvedValue(searchResponse) as never,
+          generateTextImpl: generateTextImpl as never,
+        },
+        {
+          ...deps,
+          assertNoLeakingPii: () => false,
+        }
+      )
+    ).rejects.toMatchObject({ code: "answer-failed" })
+    expect(generateTextImpl).not.toHaveBeenCalled()
+  })
+
+  it("forwards searchType/recency, propagates response metadata and sourceCredibility, and stops if aborted after search", async () => {
+    const searchImpl = jest.fn().mockResolvedValue({
+      ...searchResponse,
+      responseTime: 88,
+      searchType: "news",
+      diagnostics: { degradedControls: ["country"], answerCleared: "policy-filtered" },
+      results: [
+        { title: "Trusted", url: "http://custom.test/a", content: "c", score: 1 },
+        { title: "Unknown", url: "https://plain.example/b", content: "d", score: 0.5 },
+      ],
+    })
+    const generateTextImpl = jest.fn().mockResolvedValue({ text: "News summary [1]" })
+    const answer = await runStandaloneSearchAnswer(
+      {
+        query: "latest",
+        searchType: "news",
+        recency: "week",
+        searchImpl: searchImpl as never,
+        generateTextImpl: generateTextImpl as never,
+      },
+      {
+        ...deps,
+        getConfig: () => ({
+          ...deps.getConfig(),
+          sourceVerification: {
+            enabled: true,
+            minimumCredibilityScore: 0.3,
+            autoFilterLowCredibility: false,
+            showVerificationBadges: true,
+            trustedDomains: ["custom.test"],
+            blockedDomains: [],
+          },
+        }),
+      }
+    )
+    expect(searchImpl).toHaveBeenCalledWith(
+      "latest",
+      expect.objectContaining({ searchType: "news", recency: "week" })
+    )
+    expect(answer.responseTime).toBe(88)
+    expect(answer.searchType).toBe("news")
+    expect(answer.degradedControls).toEqual(["country"])
+    expect(answer.answerCleared).toBe("policy-filtered")
+    expect(answer.sourceCredibility).toEqual(["high", "medium"])
+
+    // Aborted between search completion and model synthesis must not call generateText.
+    const controller = new AbortController()
+    const abortingSearch = jest.fn().mockImplementation(async () => {
+      controller.abort(new DOMException("Stopped", "AbortError"))
+      return searchResponse
+    })
+    const genAfterAbort = jest.fn()
+    await expect(
+      runStandaloneSearchAnswer(
+        {
+          query: "stop",
+          signal: controller.signal,
+          searchImpl: abortingSearch as never,
+          generateTextImpl: genAfterAbort as never,
+        },
+        deps
+      )
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(genAfterAbort).not.toHaveBeenCalled()
+  })
 })

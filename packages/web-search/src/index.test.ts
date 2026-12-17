@@ -8,8 +8,7 @@ describe("search barrel", () => {
     expect(search.testProviderConnectionClient).toBeDefined()
     expect(typeof search.testProviderConnectionClient).toBe("function")
     expect(search.searchWithTavily).toBeDefined()
-    expect(search.extractContentWithTavily).toBeDefined()
-    expect(search.getAnswerFromTavily).toBeDefined()
+    expect(search.extractWithTavily).toBeDefined()
   })
 
   it("includes provider exports via the providers barrel", () => {

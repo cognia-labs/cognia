@@ -2,6 +2,7 @@ import { searchWithGoogle, searchImagesWithGoogle, testGoogleConnection } from "
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   googleFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -157,6 +158,16 @@ describe("searchImagesWithGoogle", () => {
     )
     const r = await searchImagesWithGoogle("q", "k", { cx: "abc" })
     expect(r.provider).toBe("google")
+  })
+
+  it("sends apiKey in X-Goog-Api-Key header and tolerates missing searchInformation", async () => {
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: { items: [] } }))
+    const r = await searchWithGoogle("q", "secret-cse-key", { cx: "abc", maxResults: 0 })
+    const [url, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }]
+    expect(url).not.toContain("secret-cse-key")
+    expect(url).toContain("num=1")
+    expect(init.headers["X-Goog-Api-Key"]).toBe("secret-cse-key")
+    expect(r.totalResults).toBeUndefined()
   })
 })
 

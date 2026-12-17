@@ -1,4 +1,4 @@
-import { formatSearchResultsForLLM, formatSearchResultsCompact } from "./search-service"
+import { formatSearchResultsForLLM } from "./search-service"
 import type { SearchProviderSettings, SearchResponse } from "./types"
 
 const routeSearchMock = jest.fn()
@@ -15,7 +15,6 @@ const exaTest = jest.fn()
 const searchapiTest = jest.fn()
 const serperTest = jest.fn()
 const serpapiTest = jest.fn()
-const bingTest = jest.fn()
 const googleTest = jest.fn()
 const googleAITest = jest.fn()
 const braveTest = jest.fn()
@@ -34,8 +33,6 @@ jest.mock("./providers/perplexity", () => ({
 jest.mock("./providers/exa", () => ({
   testExaConnection: (...a: unknown[]) => exaTest(...a),
   searchWithExa: jest.fn(),
-  findSimilarWithExa: jest.fn(),
-  getContentsWithExa: jest.fn(),
 }))
 jest.mock("./providers/searchapi", () => ({
   testSearchAPIConnection: (...a: unknown[]) => searchapiTest(...a),
@@ -45,9 +42,6 @@ jest.mock("./providers/serper", () => ({
 }))
 jest.mock("./providers/serpapi", () => ({
   testSerpAPIConnection: (...a: unknown[]) => serpapiTest(...a),
-}))
-jest.mock("./providers/bing", () => ({
-  testBingConnection: (...a: unknown[]) => bingTest(...a),
 }))
 jest.mock("./providers/google", () => ({
   testGoogleConnection: (...a: unknown[]) => googleTest(...a),
@@ -59,9 +53,11 @@ jest.mock("./providers/brave", () => ({
   testBraveConnection: (...a: unknown[]) => braveTest(...a),
 }))
 jest.mock("./providers/deepseek", () => ({
+  ...jest.requireActual("./providers/deepseek"),
   testDeepSeekConnection: (...a: unknown[]) => deepseekTest(...a),
 }))
 jest.mock("./providers/tinyfish", () => ({
+  ...jest.requireActual("./providers/tinyfish"),
   testTinyFishConnection: (...a: unknown[]) => tinyfishTest(...a),
 }))
 jest.mock("./providers/searxng", () => ({
@@ -75,12 +71,10 @@ const incrementSearchUsageMock = jest.fn()
 
 import {
   search,
-  searchWithProvider,
   setSearchUsageReporter,
   stripUndefined,
   testProviderConnection,
   testProviderKeyPool,
-  aggregateSearch,
 } from "./search-service"
 import { getProviderHealth, resetProviderHealth } from "./provider-health"
 import { resetRotationState } from "./key-rotation"
@@ -485,7 +479,7 @@ describe("search() retry + key rotation", () => {
     expect(routeSearchMock).toHaveBeenCalledTimes(2)
   })
 
-  it("exhausts retries then falls back to the next provider", async () => {
+  it("exhausts retries then falls back to the next provider under default attempt budget", async () => {
     const settings = {
       tavily: makeSettings("tavily", { priority: 1 }),
       perplexity: makeSettings("perplexity", { priority: 2 }),
@@ -495,24 +489,103 @@ describe("search() retry + key rotation", () => {
       .mockRejectedValueOnce(new Error("API error: 500 - x"))
       .mockRejectedValueOnce(new Error("API error: 500 - x"))
       .mockResolvedValueOnce(ok("perplexity"))
-    const r = await search("q", { providerSettings: settings, retryBackoffMs: 0, maxAttempts: 4 })
+    const r = await search("q", { providerSettings: settings, retryBackoffMs: 0 })
     expect(r.provider).toBe("perplexity")
     // tavily: 1 + 2 retries = 3 attempts (default maxRetries=2), then perplexity
     expect(routeSearchMock).toHaveBeenCalledTimes(4)
   })
 
-  it("caps retries and fallback together at the operation's attempt budget", async () => {
+  it("honors an explicit maxAttempts cap across retries and fallback", async () => {
     const settings = {
       tavily: makeSettings("tavily", { priority: 1 }),
       perplexity: makeSettings("perplexity", { priority: 2 }),
     }
     routeSearchMock.mockRejectedValue(new Error("API error: 500 - x"))
-    await expect(search("q", { providerSettings: settings, retryBackoffMs: 0 })).rejects.toThrow(
-      /500/
-    )
-    // Default budget is 3 adapter attempts for the whole logical search.
+    await expect(
+      search("q", { providerSettings: settings, retryBackoffMs: 0, maxAttempts: 3 })
+    ).rejects.toThrow(/500/)
     expect(routeSearchMock).toHaveBeenCalledTimes(3)
     routeSearchMock.mockReset()
+  })
+
+  it("falls back to the next provider on a per-provider TimeoutError while budget remains", async () => {
+    const settings = {
+      tavily: makeSettings("tavily", { priority: 1 }),
+      perplexity: makeSettings("perplexity", { priority: 2 }),
+    }
+    const timeoutErr = Object.assign(new Error("Request timed out"), { name: "TimeoutError" })
+    routeSearchMock.mockRejectedValueOnce(timeoutErr).mockResolvedValueOnce(ok("perplexity"))
+    const r = await search("q", {
+      providerSettings: settings,
+      maxRetries: 0,
+      retryBackoffMs: 0,
+    })
+    expect(r.provider).toBe("perplexity")
+    expect(routeSearchMock.mock.calls.map((c) => c[1])).toEqual(["tavily", "perplexity"])
+  })
+
+  it("stops retrying 401/403 once every key in a multi-key pool has been tried (no wraparound)", async () => {
+    const settings = {
+      tavily: makeSettings("tavily", { priority: 1, apiKey: "k1", apiKeys: ["k2"] }),
+      perplexity: makeSettings("perplexity", { priority: 2 }),
+    }
+    const authErr = Object.assign(new Error("Tavily API error: 401 - invalid key"), { status: 401 })
+    routeSearchMock
+      .mockRejectedValueOnce(authErr)
+      .mockRejectedValueOnce(authErr)
+      .mockResolvedValueOnce(ok("perplexity"))
+    const r = await search("q", { providerSettings: settings, maxRetries: 3, retryBackoffMs: 0 })
+    expect(r.provider).toBe("perplexity")
+    // Exactly 2 tries on tavily (k1, k2 — never wraps back to k1), then falls back to perplexity
+    expect(
+      routeSearchMock.mock.calls.map((c) => [c[1], (c[2] as SearchProviderSettings).apiKey])
+    ).toEqual([
+      ["tavily", "k1"],
+      ["tavily", "k2"],
+      ["perplexity", "k-1234567890"],
+    ])
+  })
+
+  it("prefers providers natively supporting global defaultSearchType over degraded general-only ones", async () => {
+    const settings = {
+      perplexity: makeSettings("perplexity", { priority: 1 }),
+      tavily: makeSettings("tavily", { priority: 2 }),
+    }
+    routeSearchMock.mockResolvedValueOnce(ok("tavily"))
+    const r = await search("breaking news", {
+      providerSettings: settings,
+      baseOptions: { searchType: "news" },
+    })
+    expect(r.provider).toBe("tavily")
+    expect(routeSearchMock).toHaveBeenCalledTimes(1)
+    expect(routeSearchMock.mock.calls[0][1]).toBe("tavily")
+  })
+
+  it("runs a grounding provider when it is the only enabled provider", async () => {
+    const settings = {
+      "google-ai": makeSettings("google-ai", { priority: 1 }),
+    }
+    routeSearchMock.mockResolvedValueOnce(ok("google-ai"))
+    const r = await search("q", { providerSettings: settings })
+    expect(r.provider).toBe("google-ai")
+  })
+
+  it("strips trailing dots when enforcing excludeDomains host-side", async () => {
+    const settings = { tavily: makeSettings("tavily", { priority: 1 }) }
+    routeSearchMock.mockResolvedValueOnce({
+      provider: "tavily",
+      query: "q",
+      results: [
+        { title: "Blocked", url: "https://blocked.com./page", content: "x", score: 1 },
+        { title: "Ok", url: "https://allowed.com/page", content: "y", score: 0.9 },
+      ],
+      responseTime: 1,
+    })
+    const r = await search("q", {
+      providerSettings: settings,
+      excludeDomains: ["blocked.com"],
+    })
+    expect(r.results.map((x) => x.title)).toEqual(["Ok"])
   })
 
   it("does not re-send a rejected single key on 401", async () => {
@@ -528,6 +601,56 @@ describe("search() retry + key rotation", () => {
     const r = await search("q", { providerSettings: settings, retryBackoffMs: 0 })
     expect(r.provider).toBe("perplexity")
     expect(routeSearchMock.mock.calls.map((c) => c[1])).toEqual(["tavily", "perplexity"])
+  })
+
+  it("skips DeepSeek without tripping circuit breaker when query exceeds 128 chars", async () => {
+    const settings = {
+      deepseek: makeSettings("deepseek", { priority: 1 }),
+      tavily: makeSettings("tavily", { priority: 2 }),
+    }
+    routeSearchMock.mockResolvedValueOnce(ok("tavily"))
+    const longQuery = "a".repeat(140)
+    const r = await search(longQuery, { providerSettings: settings })
+    expect(r.provider).toBe("tavily")
+    expect(routeSearchMock).toHaveBeenCalledTimes(1)
+    expect(routeSearchMock.mock.calls[0][1]).toBe("tavily")
+    expect(getProviderHealth().snapshot("deepseek").status).toBe("unknown")
+  })
+
+  it("rethrows AbortError when callerSignal is already aborted instead of 'All search providers failed'", async () => {
+    const ac = new AbortController()
+    ac.abort(new DOMException("Cancelled by user", "AbortError"))
+    const settings = { tavily: makeSettings("tavily") }
+    await expect(
+      search("q", { providerSettings: settings, abortSignal: ac.signal })
+    ).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(routeSearchMock).not.toHaveBeenCalled()
+  })
+
+  it("does not mistake a vendor ProviderHttpError mentioning 'cancelled' for a caller abort", async () => {
+    const { ProviderHttpError } = await import("./proxy-search-fetch")
+    const settings = {
+      tavily: makeSettings("tavily", { priority: 1 }),
+      perplexity: makeSettings("perplexity", { priority: 2 }),
+    }
+    routeSearchMock
+      .mockRejectedValueOnce(new ProviderHttpError("Tavily", 503, "Upstream request cancelled"))
+      .mockResolvedValueOnce(ok("perplexity"))
+    const r = await search("q", { providerSettings: settings, maxRetries: 0, retryBackoffMs: 0 })
+    expect(r.provider).toBe("perplexity")
+  })
+
+  it("rejects invalid non-empty caller includeDomains instead of silently widening to host domains", async () => {
+    const { applyEnforcedPolicy, SearchDomainPolicyError } = await import("./search-service")
+    expect(() =>
+      applyEnforcedPolicy(
+        { includeDomains: ["not a valid domain!!!"] },
+        { includeDomains: ["github.com"] },
+        { callerIncludeDomains: true }
+      )
+    ).toThrow(SearchDomainPolicyError)
   })
 })
 
@@ -751,20 +874,6 @@ describe("search() eligibility and policy", () => {
   })
 })
 
-describe("searchWithProvider", () => {
-  it("delegates to routeSearch with synthesized settings", async () => {
-    routeSearchMock.mockResolvedValueOnce({
-      provider: "tavily",
-      query: "q",
-      results: [],
-      responseTime: 1,
-    })
-    const r = await searchWithProvider("tavily", "q", "key-1234567890")
-    expect(r.provider).toBe("tavily")
-    expect(routeSearchMock).toHaveBeenCalled()
-  })
-})
-
 describe("testProviderConnection", () => {
   it("dispatches to the correct provider test", async () => {
     tavilyTest.mockResolvedValueOnce(true)
@@ -781,7 +890,6 @@ describe("testProviderConnection", () => {
     expect(await testProviderConnection("serpapi", "k")).toBe(true)
     // Retired: never sends a request.
     expect(await testProviderConnection("bing", "k")).toBe(false)
-    expect(bingTest).not.toHaveBeenCalled()
     deepseekTest.mockResolvedValueOnce(true)
     expect(await testProviderConnection("deepseek", "k")).toBe(true)
     tinyfishTest.mockResolvedValueOnce(true)
@@ -876,124 +984,6 @@ describe("testProviderKeyPool", () => {
   })
 })
 
-describe("aggregateSearch", () => {
-  it("throws when no providers enabled", async () => {
-    await expect(
-      aggregateSearch(
-        "q",
-        {} as Record<SearchProviderSettings["providerId"], SearchProviderSettings>
-      )
-    ).rejects.toThrow(/No search providers/)
-  })
-
-  it("merges results from multiple providers and dedupes URLs", async () => {
-    routeSearchMock.mockImplementation(async (_q, providerId) => ({
-      provider: providerId,
-      query: "q",
-      answer: providerId === "perplexity" ? "answer-text" : undefined,
-      results: [
-        {
-          title: providerId,
-          url: "https://example.com/a?utm_source=x",
-          content: providerId === "tavily" ? "long content here" : "short",
-          score: providerId === "tavily" ? 0.5 : 0.9,
-        },
-      ],
-      responseTime: 1,
-    }))
-    const settings = {
-      tavily: makeSettings("tavily", { priority: 1 }),
-      perplexity: makeSettings("perplexity", { priority: 2 }),
-    } as Record<SearchProviderSettings["providerId"], SearchProviderSettings>
-    const r = await aggregateSearch("q", settings)
-    expect(r.results).toHaveLength(1)
-    expect(r.results[0].score).toBe(0.9)
-    expect(r.answer).toBe("answer-text")
-  })
-
-  it("normalizes each provider's scores to [0,1] before ranking", async () => {
-    // Two providers on different score scales, each with a spread of results.
-    routeSearchMock.mockImplementation(async (_q, providerId) => {
-      if (providerId === "tavily") {
-        return {
-          provider: "tavily",
-          query: "q",
-          results: [
-            { title: "t-top", url: "https://t.test/1", content: "c", score: 0.9 },
-            { title: "t-bot", url: "https://t.test/2", content: "c", score: 0.5 },
-          ],
-          responseTime: 1,
-        }
-      }
-      return {
-        provider: "exa",
-        query: "q",
-        results: [
-          { title: "e-top", url: "https://e.test/1", content: "c", score: 100 },
-          { title: "e-bot", url: "https://e.test/2", content: "c", score: 20 },
-        ],
-        responseTime: 1,
-      }
-    })
-    const settings = {
-      tavily: makeSettings("tavily", { priority: 1 }),
-      exa: makeSettings("exa", { priority: 2 }),
-    } as Record<SearchProviderSettings["providerId"], SearchProviderSettings>
-    const r = await aggregateSearch("q", settings)
-    // After min-max per provider, both top results become 1 and both bottoms 0
-    // — exa's raw 100 no longer dominates tavily's 0.9.
-    const byUrl = Object.fromEntries(r.results.map((x) => [x.url, x.score]))
-    expect(byUrl["https://t.test/1"]).toBe(1)
-    expect(byUrl["https://e.test/1"]).toBe(1)
-    expect(byUrl["https://t.test/2"]).toBe(0)
-    expect(byUrl["https://e.test/2"]).toBe(0)
-  })
-
-  it("throws when all providers fail", async () => {
-    routeSearchMock.mockRejectedValue(new Error("network"))
-    const settings = {
-      tavily: makeSettings("tavily"),
-    } as Record<SearchProviderSettings["providerId"], SearchProviderSettings>
-    await expect(aggregateSearch("q", settings)).rejects.toThrow(/All search providers/)
-  })
-
-  it("handles malformed URLs in results", async () => {
-    routeSearchMock.mockResolvedValueOnce({
-      provider: "tavily",
-      query: "q",
-      results: [
-        {
-          title: "x",
-          url: "not a url",
-          content: "c",
-          score: 0.5,
-        },
-      ],
-      responseTime: 1,
-    })
-    const settings = {
-      tavily: makeSettings("tavily"),
-    } as Record<SearchProviderSettings["providerId"], SearchProviderSettings>
-    const r = await aggregateSearch("q", settings)
-    expect(r.results).toHaveLength(1)
-  })
-
-  it("includes images aggregate when provided", async () => {
-    routeSearchMock.mockResolvedValueOnce({
-      provider: "tavily",
-      query: "q",
-      results: [],
-      images: [{ url: "https://example.com/img.png" }],
-      responseTime: 1,
-    })
-    const settings = {
-      tavily: makeSettings("tavily"),
-    } as Record<SearchProviderSettings["providerId"], SearchProviderSettings>
-    const r = await aggregateSearch("q", settings)
-    expect(r.images).toHaveLength(1)
-  })
-})
-
 describe("formatSearchResultsForLLM", () => {
   it("includes provider, answer, and each result", () => {
     const text = formatSearchResultsForLLM({
@@ -1018,6 +1008,28 @@ describe("formatSearchResultsForLLM", () => {
     expect(text).toContain("Published: 2024-01-01")
   })
 
+  it("bounds verbose answers, snippets, and result count", () => {
+    const text = formatSearchResultsForLLM(
+      {
+        provider: "tavily",
+        query: "react",
+        answer: "A".repeat(3_000),
+        results: Array.from({ length: 15 }, (_, i) => ({
+          title: `Title ${i}`,
+          url: `https://example.com/${i}`,
+          content: "B".repeat(1_000),
+          score: 1,
+        })),
+        responseTime: 12,
+      },
+      { maxResults: 5, maxSnippetChars: 100, maxAnswerChars: 200 }
+    )
+    expect(text).toContain("Title 4")
+    expect(text).not.toContain("Title 5")
+    expect(text).not.toContain("A".repeat(250))
+    expect(text).not.toContain("B".repeat(150))
+  })
+
   it("works with no answer/results", () => {
     const text = formatSearchResultsForLLM({
       provider: "tavily",
@@ -1026,40 +1038,5 @@ describe("formatSearchResultsForLLM", () => {
       responseTime: 1,
     })
     expect(text).toContain("Web Search Results")
-  })
-})
-
-describe("formatSearchResultsCompact", () => {
-  it("renders [Answer] and indexed list", () => {
-    const text = formatSearchResultsCompact({
-      provider: "tavily",
-      query: "q",
-      answer: "summary",
-      results: [
-        { title: "T1", url: "https://a.com", content: "x".repeat(300), score: 1 },
-        { title: "T2", url: "https://b.com", content: "y", score: 1 },
-      ],
-      responseTime: 1,
-    })
-    expect(text).toContain("[Answer] summary")
-    expect(text).toContain("[1] T1")
-    expect(text).toContain("[2] T2")
-  })
-
-  it("limits to 5 results", () => {
-    const results = Array.from({ length: 10 }, (_, i) => ({
-      title: `T${i}`,
-      url: `https://x${i}.com`,
-      content: "c",
-      score: 1,
-    }))
-    const text = formatSearchResultsCompact({
-      provider: "tavily",
-      query: "q",
-      results,
-      responseTime: 1,
-    })
-    expect(text).toContain("[5] T4")
-    expect(text).not.toContain("[6]")
   })
 })

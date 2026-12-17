@@ -16,6 +16,8 @@ export interface CacheEntry {
   response: SearchResponse
   /** Provider that produced the cached response, independent of the hashed request key. */
   provider: SearchProviderType
+  /** Normalized query string stored so `invalidate(pattern)` can match human queries. */
+  query: string
   timestamp: number
   ttl: number
 }
@@ -96,17 +98,17 @@ export function generateSearchCacheKey(
   const keyParts = [
     query.toLowerCase().trim(),
     provider || "auto",
-    options?.maxResults?.toString() || "10",
-    options?.searchType || "general",
-    options?.searchDepth || "basic",
-    options?.recency || "any",
-    options?.includeAnswer === true ? "1" : "0",
+    options?.maxResults?.toString() ?? "",
+    options?.searchType ?? "",
+    options?.searchDepth ?? "",
+    options?.recency ?? "",
+    options?.includeAnswer === true ? "1" : options?.includeAnswer === false ? "0" : "",
     includeRawContent ? String(includeRawContent) : "",
-    options?.language || "en",
-    options?.country || "",
+    options?.language ?? "",
+    options?.country ?? "",
     options?.includeDomains ? [...options.includeDomains].sort().join(",") : "",
     options?.excludeDomains ? [...options.excludeDomains].sort().join(",") : "",
-    options?.safeSearch || "moderate",
+    options?.safeSearch ?? "",
     options?.preferredProviders?.join(",") || "",
     providerDefaultsDigest(options?.providerDefaults),
     options?.engine?.trim() || "",
@@ -155,14 +157,14 @@ export class SearchCache {
   private cache: Map<string, CacheEntry> = new Map()
   private maxSize: number
   private defaultTTL: number
-  private newsTTL: number
+  private configuredNewsTTL: number
   private hits = 0
   private misses = 0
 
   constructor(options: SearchCacheOptions = {}) {
     this.maxSize = options.maxSize ?? 500
     this.defaultTTL = options.defaultTTL ?? 10 * 60 * 1000 // 10 minutes
-    this.newsTTL = options.newsTTL ?? 5 * 60 * 1000 // 5 minutes for news
+    this.configuredNewsTTL = options.newsTTL ?? 5 * 60 * 1000 // 5 minutes for news
   }
 
   get(
@@ -202,7 +204,12 @@ export class SearchCache {
   ): void {
     const key = generateSearchCacheKey(query, provider, options)
 
-    const ttl = options?.searchType === "news" ? this.newsTTL : this.defaultTTL
+    const isNews = response.searchType === "news" || options?.searchType === "news"
+    const ttl = isNews ? Math.min(this.configuredNewsTTL, this.defaultTTL) : this.defaultTTL
+
+    // Remove existing entry first so overwriting refreshes LRU order and never
+    // evicts an unrelated entry when the cache is already at capacity.
+    this.cache.delete(key)
 
     while (this.cache.size >= this.maxSize) {
       const firstKey = this.cache.keys().next().value
@@ -215,6 +222,7 @@ export class SearchCache {
     this.cache.set(key, {
       response,
       provider: response.provider,
+      query: query.toLowerCase().trim(),
       timestamp: Date.now(),
       ttl,
     })
@@ -231,10 +239,13 @@ export class SearchCache {
     }
 
     let count = 0
-    const regex = new RegExp(pattern)
+    const needle = pattern.trim().toLowerCase()
+    if (!needle) return 0
 
-    for (const key of this.cache.keys()) {
-      if (regex.test(key)) {
+    for (const [key, entry] of this.cache.entries()) {
+      // Safe literal/substring match (no dynamic RegExp → immune to SyntaxError
+      // and ReDoS, and never matches unrelated entries via the `search:` key prefix).
+      if (key === pattern || entry.query.includes(needle) || entry.provider === needle) {
         this.cache.delete(key)
         count++
       }
@@ -283,12 +294,19 @@ export class SearchCache {
     }
   }
 
-  setConfig(config: { maxSize?: number; defaultTTL?: number }): void {
+  setConfig(config: { maxSize?: number; defaultTTL?: number; newsTTL?: number }): void {
     if (config.maxSize !== undefined && config.maxSize > 0) {
       this.maxSize = config.maxSize
+      while (this.cache.size > this.maxSize) {
+        const firstKey = this.cache.keys().next().value
+        if (firstKey) this.cache.delete(firstKey)
+      }
     }
     if (config.defaultTTL !== undefined && config.defaultTTL > 0) {
       this.defaultTTL = config.defaultTTL
+    }
+    if (config.newsTTL !== undefined && config.newsTTL > 0) {
+      this.configuredNewsTTL = config.newsTTL
     }
   }
 

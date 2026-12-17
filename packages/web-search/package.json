@@ -2,7 +2,7 @@
   "name": "@cognia/web-search",
   "version": "0.0.0",
   "private": true,
-  "description": "Cognia framework-agnostic web-search core: 10 provider adapters (Tavily/Exa/Brave/…), unified search service with health-ordered fallback, result cache, type router, query optimizer, source verification, and the standalone cited-answer pipeline.",
+  "description": "Cognia framework-agnostic web-search core: 12 active provider adapters (Tavily/Exa/Brave/…), unified search service with health-ordered fallback, result cache, type router, query optimizer, source verification, and the standalone cited-answer pipeline.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -18,6 +18,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cognia/network-guard": "workspace:*"
   },
   "peerDependencies": {
     "ai": "*"

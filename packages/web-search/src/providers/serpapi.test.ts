@@ -7,6 +7,7 @@ import {
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   serpApiFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -140,6 +141,27 @@ describe("searchImagesWithSerpAPI", () => {
     await searchImagesWithSerpAPI("q", "k")
     const url = fetchMock.mock.calls[0][0] as string
     expect(url).toContain("tbm=isch")
+  })
+
+  it("uses engine-specific query params for yahoo (p) and yandex (text) and discloses dropped Google-only controls", async () => {
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: { organic_results: [] } }))
+    const yahooRes = await searchWithSerpAPI("rust", "k", {
+      engine: "yahoo",
+      country: "us",
+      recency: "day",
+    })
+    const yUrl = fetchMock.mock.calls[0][0] as string
+    expect(yUrl).toContain("p=rust")
+    expect(yUrl).not.toContain("&q=")
+    expect(yUrl).not.toContain("gl=")
+    expect(yUrl).not.toContain("tbs=")
+    expect(yahooRes.diagnostics?.degradedControls).toEqual(["country", "recency"])
+
+    fetchMock.mockResolvedValueOnce(fakeResp({ json: { organic_results: [] } }))
+    await searchWithSerpAPI("rust", "k", { engine: "yandex" })
+    const yaUrl = fetchMock.mock.calls[1][0] as string
+    expect(yaUrl).toContain("text=rust")
+    expect(yaUrl).not.toContain("&q=")
   })
 })
 

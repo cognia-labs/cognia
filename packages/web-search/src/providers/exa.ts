@@ -1,11 +1,14 @@
 /**
  * Exa Search Provider
- * Neural search engine with semantic understanding
+ * Neural search engine with semantic understanding.
+ *
+ * Requests snippet highlights by default so search results always carry usable
+ * content, and requests page text when `includeRawContent` is set.
  */
 
 import type { SearchOptions, SearchResponse, SearchResult } from "../types"
-import { exaFetch, ProviderHttpError, readErrorDetail } from "../proxy-search-fetch"
-import { log } from "../log"
+import { exaFetch } from "../proxy-search-fetch"
+import { assertProviderOk, clampMaxResults } from "./_shared"
 
 const EXA_API_URL = "https://api.exa.ai/search"
 
@@ -39,9 +42,9 @@ interface ExaResult {
 }
 
 interface ExaResponse {
-  requestId: string
-  resolvedSearchType: string
-  results: ExaResult[]
+  requestId?: string
+  resolvedSearchType?: string
+  results?: ExaResult[]
   autopromptString?: string
 }
 
@@ -54,7 +57,7 @@ export async function searchWithExa(
   options: ExaSearchOptions = {}
 ): Promise<SearchResponse> {
   const {
-    maxResults = 10,
+    maxResults,
     type = "auto",
     useAutoprompt = true,
     includeDomains,
@@ -63,6 +66,9 @@ export async function searchWithExa(
     excludeText,
     startPublishedDate,
     endPublishedDate,
+    startCrawlDate,
+    endCrawlDate,
+    includeRawContent,
     contents,
     category,
   } = options
@@ -72,12 +78,16 @@ export async function searchWithExa(
   }
 
   const startTime = Date.now()
+  const wantRawContent = Boolean(includeRawContent)
+  const effectiveContents =
+    contents ?? (wantRawContent ? { highlights: true, text: true } : { highlights: true })
 
   const requestBody: Record<string, unknown> = {
     query,
     type,
-    numResults: maxResults,
+    numResults: clampMaxResults(maxResults, 10, 100),
     useAutoprompt,
+    contents: effectiveContents,
   }
 
   if (includeDomains && includeDomains.length > 0) requestBody.includeDomains = includeDomains
@@ -86,126 +96,51 @@ export async function searchWithExa(
   if (excludeText && excludeText.length > 0) requestBody.excludeText = excludeText
   if (startPublishedDate) requestBody.startPublishedDate = startPublishedDate
   if (endPublishedDate) requestBody.endPublishedDate = endPublishedDate
-  if (contents) requestBody.contents = contents
+  if (startCrawlDate) requestBody.startCrawlDate = startCrawlDate
+  if (endCrawlDate) requestBody.endCrawlDate = endCrawlDate
   if (category) requestBody.category = category
 
-  try {
-    const response = await exaFetch(EXA_API_URL, {
-      method: "POST",
-      signal: options.signal,
-      headers: {
-        "x-api-key": apiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(requestBody),
-    })
+  const response = await exaFetch(EXA_API_URL, {
+    method: "POST",
+    signal: options.signal,
+    headers: {
+      "x-api-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(requestBody),
+  })
+  await assertProviderOk("Exa", response)
 
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Exa API error: ${response.status} - ${errorText}`)
+  const data: ExaResponse = await response.json()
+
+  const results: SearchResult[] = (data.results ?? []).map((result) => {
+    let content = result.text || ""
+    if (result.highlights && result.highlights.length > 0) {
+      content = result.highlights.join(" ... ")
     }
-
-    const data: ExaResponse = await response.json()
-
-    const results: SearchResult[] = data.results.map((result) => {
-      let content = result.text || ""
-      if (result.highlights && result.highlights.length > 0) {
-        content = result.highlights.join(" ... ")
-      }
-      if (result.summary) {
-        content = result.summary
-      }
-
-      return {
-        title: result.title,
-        url: result.url,
-        content,
-        score: result.score || 0,
-        publishedDate: result.publishedDate,
-        source: result.author,
-      }
-    })
+    if (result.summary) {
+      content = result.summary
+    }
 
     return {
-      provider: "exa",
-      query,
-      results,
-      responseTime: Date.now() - startTime,
-      totalResults: results.length,
-    }
-  } catch (error) {
-    log.error("Exa search error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Exa search failed: ${error.message}`
-        : "Exa search failed: Unknown error"
-    )
-  }
-}
-
-/**
- * Find similar links using Exa
- */
-export async function findSimilarWithExa(
-  url: string,
-  apiKey: string,
-  options: Omit<ExaSearchOptions, "type"> = {}
-): Promise<SearchResponse> {
-  const { maxResults = 10, includeDomains, excludeDomains } = options
-
-  if (!apiKey) {
-    throw new Error("Exa API key is required")
-  }
-
-  const startTime = Date.now()
-
-  const requestBody: Record<string, unknown> = {
-    url,
-    numResults: maxResults,
-  }
-
-  if (includeDomains && includeDomains.length > 0) requestBody.includeDomains = includeDomains
-  if (excludeDomains && excludeDomains.length > 0) requestBody.excludeDomains = excludeDomains
-
-  try {
-    const response = await exaFetch("https://api.exa.ai/findSimilar", {
-      method: "POST",
-      signal: options.signal,
-      headers: {
-        "x-api-key": apiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(requestBody),
-    })
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Exa API error: ${response.status} - ${errorText}`)
-    }
-
-    const data: ExaResponse = await response.json()
-
-    const results: SearchResult[] = data.results.map((result) => ({
       title: result.title,
       url: result.url,
-      content: result.text || "",
+      content,
       score: result.score || 0,
       publishedDate: result.publishedDate,
-    }))
-
-    return {
-      provider: "exa",
-      query: `Similar to: ${url}`,
-      results,
-      responseTime: Date.now() - startTime,
+      source: result.author,
+      ...(wantRawContent && typeof result.text === "string" && result.text
+        ? { rawContent: result.text }
+        : {}),
     }
-  } catch (error) {
-    log.error("Exa findSimilar error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Exa findSimilar failed: ${error.message}`
-        : "Exa findSimilar failed: Unknown error"
-    )
+  })
+
+  return {
+    provider: "exa",
+    query,
+    results,
+    responseTime: Date.now() - startTime,
+    totalResults: results.length,
   }
 }
 
@@ -247,10 +182,8 @@ export async function readWithExa(
     headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   })
-  if (!response.ok) {
-    const { detail, code } = await readErrorDetail(response)
-    throw new ProviderHttpError("Exa", response.status, detail, code)
-  }
+  await assertProviderOk("Exa", response)
+
   const data = (await response.json()) as ExaContentsResponse
   const status = data.statuses?.find((s) => s.id === url) ?? data.statuses?.[0]
   if (status?.status === "error") {
@@ -269,59 +202,6 @@ export async function readWithExa(
     text: result.text,
     ...(result.title ? { title: result.title } : {}),
     ...(result.publishedDate ? { publishedDate: result.publishedDate } : {}),
-  }
-}
-
-/**
- * Get contents from URLs using Exa
- */
-export async function getContentsWithExa(
-  urls: string[],
-  apiKey: string,
-  options?: {
-    text?: boolean | { maxCharacters?: number }
-    highlights?: boolean | { numSentences?: number }
-    summary?: boolean
-  }
-): Promise<SearchResult[]> {
-  if (!apiKey) {
-    throw new Error("Exa API key is required")
-  }
-
-  const requestBody: Record<string, unknown> = { urls }
-  if (options) requestBody.contents = options
-
-  try {
-    const response = await exaFetch("https://api.exa.ai/contents", {
-      method: "POST",
-      headers: {
-        "x-api-key": apiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(requestBody),
-    })
-
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Exa API error: ${response.status} - ${errorText}`)
-    }
-
-    const data: ExaResponse = await response.json()
-
-    return data.results.map((result) => ({
-      title: result.title,
-      url: result.url,
-      content: result.text || result.summary || "",
-      score: result.score || 0,
-      publishedDate: result.publishedDate,
-    }))
-  } catch (error) {
-    log.error("Exa getContents error", error)
-    throw new Error(
-      error instanceof Error
-        ? `Exa getContents failed: ${error.message}`
-        : "Exa getContents failed: Unknown error"
-    )
   }
 }
 

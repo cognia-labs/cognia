@@ -25,33 +25,41 @@ export interface RetryClassification {
 
 /**
  * Extract an HTTP status code from a thrown error, checking structured fields
- * first (`status` / `statusCode` / `response.status`) and then the message.
- * Adapters embed the status as `"... API error: <status> - ..."`, so a status
- * that appears right after an `error`/`status`/`http` token is strongly
- * preferred over any other 3-digit run in the body.
+ * first (`status` / `statusCode` / `response.status`, walking `error.cause` up
+ * to a bounded depth) and then explicit HTTP/API status markers in the message.
+ *
+ * Deliberately refuses bare 3-digit runs like `:443` from `connect ECONNREFUSED
+ * 127.0.0.1:443` or `1xx–3xx` errno numbers like `Network error 104`, which
+ * previously misclassified transient network errors as permanent HTTP errors.
  */
 export function extractHttpStatus(error: unknown): number | undefined {
-  if (error && typeof error === "object") {
-    const e = error as {
+  let cursor: unknown = error
+  for (let depth = 0; depth < 6 && cursor && typeof cursor === "object"; depth++) {
+    const e = cursor as {
       status?: unknown
       statusCode?: unknown
       response?: { status?: unknown }
+      cause?: unknown
     }
     for (const c of [e.status, e.statusCode, e.response?.status]) {
-      if (typeof c === "number" && c >= 100 && c < 600) return c
+      if (typeof c === "number" && c >= 400 && c < 600) return c
     }
+    cursor = e.cause
   }
 
   const msg = error instanceof Error ? error.message : String(error ?? "")
-  // Prefer a status adjacent to an error/status/http marker (adapter format).
-  const marked = msg.match(/(?:error|status|http)[^\d]{0,6}([1-5]\d\d)\b/i)
+  // Only trust explicit HTTP/API status markers carrying a 4xx/5xx code
+  // (both `HTTP 502` / `status code 503` and `API error: 500`), never bare
+  // port numbers like `:443` or `1xx–3xx` errno codes like `Network error 104`.
+  const marked = msg.match(
+    /(?:api\s+error|http(?:\s+status)?|status(?:\s+code)?)(?:\s*[:=]\s*|\s+)([45]\d\d)\b/i
+  )
   if (marked) return Number(marked[1])
-  // Fall back to any 4xx/5xx run in the message.
-  const any = msg.match(/\b([45]\d\d)\b/)
-  if (any) return Number(any[1])
-  // Keyword fallbacks when the provider only sends prose.
-  if (/rate.?limit|too many requests|quota/i.test(msg)) return 429
-  if (/unauthorized|invalid api key|invalid.?key|forbidden|401|403/i.test(msg)) return 401
+  // Keyword fallbacks only when the message does not describe a transport error.
+  if (!TRANSIENT_NETWORK_RE.test(msg)) {
+    if (/rate.?limit|too many requests|quota/i.test(msg)) return 429
+    if (/unauthorized|invalid api key|invalid.?key|forbidden/i.test(msg)) return 401
+  }
   return undefined
 }
 
@@ -70,6 +78,14 @@ const TRANSIENT_NETWORK_RE =
  * - anything else (other 4xx, unknown errors, aborts) → not retryable
  */
 export function classifySearchError(error: unknown): RetryClassification {
+  if (
+    error &&
+    typeof error === "object" &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "AbortError"
+  ) {
+    return { retryable: false, rotateKey: false }
+  }
   const status = extractHttpStatus(error)
   if (status !== undefined) {
     if (status === 429 || status === 401 || status === 403) {
@@ -82,7 +98,7 @@ export function classifySearchError(error: unknown): RetryClassification {
     return { retryable: false, rotateKey: false, status }
   }
   const msg = error instanceof Error ? error.message : String(error ?? "")
-  if (/abort/i.test(msg)) {
+  if (/\babort(?:ed)?\b/i.test(msg)) {
     // A caller-driven abort is not a transient error — do not retry through it.
     return { retryable: false, rotateKey: false }
   }

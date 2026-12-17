@@ -1,14 +1,13 @@
 import {
   searchWithGoogleAI,
-  getGroundedAnswerWithCitations,
   testGoogleAIConnection,
   supportsGoogleSearchGrounding,
   GOOGLE_AI_DEFAULT_MODEL,
-  addInlineCitations,
 } from "./google-ai"
 
 const fetchMock = jest.fn()
 jest.mock("../proxy-search-fetch", () => ({
+  ...jest.requireActual("../proxy-search-fetch"),
   googleAIFetch: (...a: unknown[]) => fetchMock(...a),
 }))
 
@@ -155,84 +154,45 @@ describe("searchWithGoogleAI", () => {
     const r = await searchWithGoogleAI("q", "k", { maxResults: 2 })
     expect(r.results).toHaveLength(2)
   })
-})
 
-describe("getGroundedAnswerWithCitations", () => {
-  it("requires apiKey", async () => {
-    await expect(getGroundedAnswerWithCitations("q", "")).rejects.toThrow(/required/)
-  })
-
-  it("returns answer, citedAnswer, and sources", async () => {
+  it("sends apiKey in x-goog-api-key header instead of URL query string", async () => {
     fetchMock.mockResolvedValueOnce(
       fakeResp({
-        json: {
-          candidates: [
-            {
-              content: { parts: [{ text: "react is a library" }], role: "model" },
-              groundingMetadata: {
-                groundingChunks: [{ web: { uri: "https://react.dev", title: "React" } }],
-                groundingSupports: [
-                  {
-                    segment: { startIndex: 0, endIndex: 17, text: "react is a library" },
-                    groundingChunkIndices: [0],
-                  },
-                ],
-              },
-            },
-          ],
-        },
+        json: { candidates: [{ content: { parts: [{ text: "ok" }], role: "model" } }] },
       })
     )
-    const r = await getGroundedAnswerWithCitations("q", "k")
-    expect(r.answer).toBe("react is a library")
-    expect(r.citedAnswer).toContain("[1]")
-    expect(r.sources).toHaveLength(1)
+    await searchWithGoogleAI("q", "secret-gemini-key")
+    const [url, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }]
+    expect(url).not.toContain("secret-gemini-key")
+    expect(url).not.toContain("?key=")
+    expect(init.headers["x-goog-api-key"]).toBe("secret-gemini-key")
   })
 
-  it("throws on non-ok HTTP", async () => {
-    fetchMock.mockResolvedValueOnce(fakeResp({ ok: false, json: { error: { message: "bad" } } }))
-    await expect(getGroundedAnswerWithCitations("q", "k")).rejects.toThrow(/Google AI/)
+  it("strips leading models/ prefix and rejects path-injection model strings", async () => {
+    fetchMock.mockResolvedValueOnce(
+      fakeResp({
+        json: { candidates: [{ content: { parts: [{ text: "ok" }], role: "model" } }] },
+      })
+    )
+    await searchWithGoogleAI("q", "k", { model: "models/gemini-2.5-flash" })
+    const [url] = fetchMock.mock.calls[0] as [string]
+    expect(url).toContain("/models/gemini-2.5-flash:generateContent")
+    expect(url).not.toContain("/models/models/")
+
+    await expect(
+      searchWithGoogleAI("q", "k", { model: "gemini-2.5-flash-../../foo?bar=1#" })
+    ).rejects.toThrow(/not a supported Search-grounding model/)
   })
 
-  it("throws when no candidate", async () => {
-    fetchMock.mockResolvedValueOnce(fakeResp({ json: {} }))
-    await expect(getGroundedAnswerWithCitations("q", "k")).rejects.toThrow(/No response/)
-  })
-})
-
-describe("addInlineCitations", () => {
-  it("returns text unchanged when no metadata", () => {
-    expect(addInlineCitations("hello", undefined)).toBe("hello")
-  })
-
-  it("returns text unchanged when missing supports/chunks", () => {
-    expect(addInlineCitations("hello", { groundingChunks: [] })).toBe("hello")
-  })
-
-  it("inserts citation links at endIndex", () => {
-    const out = addInlineCitations("hello world", {
-      groundingChunks: [{ web: { uri: "https://x.com", title: "X" } }],
-      groundingSupports: [
-        {
-          segment: { startIndex: 0, endIndex: 5, text: "hello" },
-          groundingChunkIndices: [0],
-        },
-      ],
-    })
-    expect(out).toContain("[1](https://x.com)")
-  })
-
-  it("skips supports without indices", () => {
-    const out = addInlineCitations("hello world", {
-      groundingChunks: [{ web: { uri: "https://x.com", title: "X" } }],
-      groundingSupports: [
-        {
-          segment: { startIndex: 0, endIndex: 5, text: "hello" },
-          groundingChunkIndices: [],
-        },
-      ],
-    })
-    expect(out).toBe("hello world")
+  it("survives safety-blocked candidates without content.parts", async () => {
+    fetchMock.mockResolvedValueOnce(
+      fakeResp({
+        json: { candidates: [{ finishReason: "SAFETY" }] },
+      })
+    )
+    const r = await searchWithGoogleAI("q", "k")
+    expect(r.answer).toBe("")
+    expect(r.results).toEqual([])
   })
 })
 
@@ -346,14 +306,18 @@ describe("google-ai generation seam", () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it("threads the seam through getGroundedAnswerWithCitations", async () => {
+  it("forwards abortSignal onto GenerationRequest when provided", async () => {
     fetchMock.mockResolvedValueOnce(fakeResp({ json: answered }))
-    const generate = jest.fn(async (_request, send) => (await send({})).text)
-
-    const result = await getGroundedAnswerWithCitations("q", "k", { generate })
-
-    expect(generate).toHaveBeenCalledTimes(1)
-    expect(result.answer).toBe("grounded answer")
+    const controller = new AbortController()
+    let seenSignal: AbortSignal | undefined
+    await searchWithGoogleAI("q", "k", {
+      signal: controller.signal,
+      generate: async (request, send) => {
+        seenSignal = request.abortSignal
+        return (await send({})).text
+      },
+    })
+    expect(seenSignal).toBe(controller.signal)
   })
 
   it("leaves the user-initiated key probe unledgered by construction", async () => {

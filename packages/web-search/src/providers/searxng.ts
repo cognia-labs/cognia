@@ -13,21 +13,22 @@
  * granted private address) somewhere the user did not configure.
  */
 
-import type {
-  SafeSearchLevel,
-  SearchImage,
-  SearchOptions,
-  SearchProviderSettings,
-  SearchRecency,
-  SearchResponse,
-  SearchResult,
-  SearchType,
+import {
+  SEARXNG_ENGINE_PATTERN,
+  validateSearchEndpoint,
+  type SafeSearchLevel,
+  type SearchImage,
+  type SearchOptions,
+  type SearchProviderSettings,
+  type SearchRecency,
+  type SearchResponse,
+  type SearchResult,
+  type SearchType,
 } from "../types"
-import { validateSearchEndpoint } from "../types"
-import { ProviderHttpError, readErrorDetail, searxngFetch } from "../proxy-search-fetch"
+import { ProviderHttpError, searxngFetch } from "../proxy-search-fetch"
+import { assertProviderOk, clampMaxResults } from "./_shared"
 
-/** A SearXNG engine name: instance-defined, so validated by shape only. */
-export const SEARXNG_ENGINE_PATTERN = /^[a-z0-9][a-z0-9 _.-]{0,39}$/i
+export { SEARXNG_ENGINE_PATTERN }
 
 const CATEGORY: Record<SearchType, string> = {
   general: "general",
@@ -91,20 +92,29 @@ export async function searchWithSearXNG(
 
   const requestUrl = `${endpoint.baseUrl}/search?${params.toString()}`
   const startTime = Date.now()
-  // Without the endpoint grant, ask the host transport to refuse private
-  // targets too (the desktop proxy enforces it natively).
+  // Explicitly declare whether this endpoint is allowed to dial private hosts
+  // so host transports default fail-closed and only lift the check on an
+  // explicit private-endpoint grant.
   const init: RequestInit & { blockPrivateHosts?: boolean } = {
     method: "GET",
     signal: options.signal,
     redirect: "error",
     headers: { Accept: "application/json" },
-    ...(settings.allowPrivateEndpoint === true ? {} : { blockPrivateHosts: true }),
+    blockPrivateHosts: settings.allowPrivateEndpoint !== true,
   }
   const response = await searxngFetch(requestUrl, init)
   // Transports that follow redirects regardless report the final URL; refuse
   // a response that came from a different origin than the configured one.
-  if (response.url && new URL(response.url).origin !== new URL(endpoint.baseUrl).origin) {
-    throw new ProviderHttpError("SearXNG", 400, "endpoint redirected to a different origin")
+  if (response.url) {
+    let responseOrigin: string
+    try {
+      responseOrigin = new URL(response.url).origin
+    } catch {
+      throw new ProviderHttpError("SearXNG", 400, "endpoint returned an invalid redirect URL")
+    }
+    if (responseOrigin !== new URL(endpoint.baseUrl).origin) {
+      throw new ProviderHttpError("SearXNG", 400, "endpoint redirected to a different origin")
+    }
   }
   if (response.status === 403) {
     throw new ProviderHttpError(
@@ -113,12 +123,9 @@ export async function searchWithSearXNG(
       "JSON output is disabled on this instance (enable `json` in search.formats)"
     )
   }
-  if (!response.ok) {
-    const { detail } = await readErrorDetail(response)
-    throw new ProviderHttpError("SearXNG", response.status, detail)
-  }
+  await assertProviderOk("SearXNG", response)
   const data = (await response.json()) as SearXNGApiResponse
-  const limit = Math.max(1, Math.floor(options.maxResults ?? 10))
+  const limit = clampMaxResults(options.maxResults, 10, 100)
   const usable = (data.results ?? []).filter(
     (r): r is SearXNGResult & { url: string } => typeof r.url === "string" && r.url !== ""
   )

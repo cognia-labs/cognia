@@ -90,7 +90,7 @@ describe("searchWithSearXNG", () => {
     await expect(
       searchWithSearXNG("q", { baseUrl: "http://127.0.0.1:8888", allowPrivateEndpoint: true })
     ).resolves.toMatchObject({ provider: "searxng" })
-    expect(fetchMock.mock.calls[0][1].blockPrivateHosts).toBeUndefined()
+    expect(fetchMock.mock.calls[0][1].blockPrivateHosts).toBe(false)
   })
 
   it("refuses an IPv4-mapped loopback endpoint without the grant", async () => {

@@ -1,5 +1,5 @@
 /**
- * The generation seam of `@cognia/web-search` (ADR-0188 D27).
+ * The generation seam of `@cognia/web-search` (ADR-0188).
  *
  * Two things in this package make an LLM generation: the standalone answer
  * synthesis (`standalone-answer.ts`) and the Google AI provider, whose every
@@ -10,7 +10,7 @@
  *
  *  - Nothing injected: the package makes its call exactly as it always has —
  *    `send({})` is that very call, with nothing added. This is every call
- *    while Router + Fusion is off (D37).
+ *    while Router + Fusion is off.
  *  - A seam injected: the package describes the call and hands the seam
  *    `send`, its own request with the overrides the seam asks for. The host's
  *    seam (`lib/ai/ledgered-generation-seam.ts`) reserves the call, sends it
