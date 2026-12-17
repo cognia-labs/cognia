@@ -14,7 +14,7 @@ import { listCredentials } from "@/lib/browser/passwords"
 import { loadCredentialInventory, type CredentialInventoryItem } from "@/lib/credentials/inventory"
 
 /**
- * Unified read-only cross-credential overview (F8).
+ * Unified read-only cross-credential overview.
  *
  * Shows where credentials are held, which scope/target uses them, current
  * status (configured / expired / needs attention), and links to manage or

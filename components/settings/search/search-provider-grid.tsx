@@ -20,7 +20,7 @@ import {
   DEFAULT_SEARCH_PROVIDER_SETTINGS,
   isProviderRetired,
 } from "@cognia/web-search/types"
-import { testProviderKeyPool } from "@cognia/web-search/provider-test"
+import { testProviderKeyPool } from "@cognia/web-search/search-service"
 import { SearchProviderCard, type ProviderTestState } from "./search-provider-card"
 import { createLogger } from "@cognia/logging"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
@@ -166,27 +166,20 @@ export function SearchProviderGrid() {
   )
 
   const enableAll = () => {
-    const enabled: SearchProviderType[] = []
-    filteredProviders.forEach((id) => {
-      if (isProviderConfigured(id, searchProviders[id])) {
-        enabled.push(id)
-        void setSearchProviderEnabled(id, true)
-      }
-    })
-    log.info("provider_enable_all", { count: enabled.length })
+    const ids = filteredProviders.filter((id) => isProviderConfigured(id, searchProviders[id]))
+    if (ids.length > 0) void setSearchProviderEnabled(ids, true)
+    log.info("provider_enable_all", { count: ids.length })
   }
 
   const disableAll = () => {
-    filteredProviders
-      .filter((id) => !isProviderRetired(id))
-      .forEach((id) => void setSearchProviderEnabled(id, false))
-    log.info("provider_disable_all", { count: filteredProviders.length })
+    const ids = filteredProviders.filter((id) => !isProviderRetired(id))
+    if (ids.length > 0) void setSearchProviderEnabled(ids, false)
+    log.info("provider_disable_all", { count: ids.length })
   }
 
   const resetToDefaults = () => {
-    ALL_PROVIDER_IDS.filter((id) => !isProviderRetired(id)).forEach((id) => {
-      void setSearchProviderEnabled(id, false)
-    })
+    const ids = ALL_PROVIDER_IDS.filter((id) => !isProviderRetired(id))
+    if (ids.length > 0) void setSearchProviderEnabled(ids, false)
     setSearchQuery("")
     setFeatureFilters([])
     log.info("provider_reset_to_defaults")

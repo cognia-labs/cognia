@@ -25,10 +25,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { MAX_OPERATION_ATTEMPTS, READ_TOTAL_BUDGET_MS } from "@cognia/web-search/operation-policy"
 import { useSettingsStore } from "@/stores/settings"
-import { normalizeWebReaderSettings } from "@/lib/web/reader/reader-settings"
+import {
+  normalizeWebReaderSettings,
+  resolveVendorReaderCredential,
+} from "@/lib/web/reader/reader-settings"
 import { testReaderConnection, type ReaderTestResult } from "@/lib/web/reader/reader-test"
 import { useSearchSectionNav } from "./search-sections"
+
+const TIMEOUT_MS_PRESETS = [15_000, 30_000, 45_000, READ_TOTAL_BUDGET_MS] as const
+const MAX_ATTEMPTS_OPTIONS = [1, 2, MAX_OPERATION_ATTEMPTS] as const
 
 export function WebReaderSettings() {
   const t = useTranslations("webReaderSettings")
@@ -76,7 +83,6 @@ export function WebReaderSettings() {
     ;[order[from], order[to]] = [order[to], order[from]]
     change(() =>
       store.setWebReader({
-        ...profile,
         readers: Object.fromEntries(
           order.map((reader, priority) => [
             reader,
@@ -101,7 +107,9 @@ export function WebReaderSettings() {
         fetchImpl: host.fetchImpl,
         hostReachable: host.hostReachable,
         allowPrivateHosts: host.allowPrivateHosts,
-        credentialFor: (reader) => settings?.searchProviders?.[reader]?.apiKey?.trim() || undefined,
+        transportManualRedirects: host.transportManualRedirects,
+        credentialFor: (reader, options) =>
+          resolveVendorReaderCredential(settings, reader, options),
       })
       setResults((old) => ({ ...old, [id]: result }))
     } catch {
@@ -186,13 +194,64 @@ export function WebReaderSettings() {
             <FieldDescription key={mode}>{t(`consequences.${mode}`)}</FieldDescription>
           ))}
         </Field>
+        {(() => {
+          const currentTimeoutMs = profile.timeoutMs ?? READ_TOTAL_BUDGET_MS
+          const timeoutOptions = (TIMEOUT_MS_PRESETS as readonly number[]).includes(
+            currentTimeoutMs
+          )
+            ? [...TIMEOUT_MS_PRESETS]
+            : [...TIMEOUT_MS_PRESETS, currentTimeoutMs].sort((a, b) => a - b)
+          const currentMaxAttempts = profile.maxAttempts ?? MAX_OPERATION_ATTEMPTS
+          return (
+            <>
+              <Field>
+                <FieldLabel htmlFor="reader-timeout">{t("timeout")}</FieldLabel>
+                <NativeSelect
+                  id="reader-timeout"
+                  value={String(currentTimeoutMs)}
+                  disabled={saving}
+                  onChange={(event) => {
+                    const timeoutMs = Number(event.target.value)
+                    change(() => store.setWebReader({ timeoutMs }))
+                  }}
+                >
+                  {timeoutOptions.map((ms) => (
+                    <NativeSelectOption key={ms} value={String(ms)}>
+                      {t("timeoutSeconds", { seconds: Math.round(ms / 1000) })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <FieldDescription>{t("timeoutDescription")}</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="reader-max-attempts">{t("maxAttempts")}</FieldLabel>
+                <NativeSelect
+                  id="reader-max-attempts"
+                  value={String(currentMaxAttempts)}
+                  disabled={saving}
+                  onChange={(event) => {
+                    const maxAttempts = Number(event.target.value)
+                    change(() => store.setWebReader({ maxAttempts }))
+                  }}
+                >
+                  {MAX_ATTEMPTS_OPTIONS.map((count) => (
+                    <NativeSelectOption key={count} value={String(count)}>
+                      {count === 1 ? t("maxAttemptsOne") : t("maxAttemptsOther", { count })}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <FieldDescription>{t("maxAttemptsDescription")}</FieldDescription>
+              </Field>
+            </>
+          )
+        })()}
       </FieldGroup>
       <ol className="space-y-3" aria-label={t("priorityOrder")}>
         {ordered.map((id, index) => {
           const vendor = (CREDENTIALED_WEB_READER_IDS as readonly string[]).includes(id)
           const available =
             !vendor ||
-            Boolean(settings?.searchProviders?.[id as CredentialedWebReaderId]?.apiKey?.trim())
+            Boolean(resolveVendorReaderCredential(settings, id as CredentialedWebReaderId))
           const name = t(`readers.${id}`)
           const result = results[id]
           return (

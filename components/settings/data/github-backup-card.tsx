@@ -1,6 +1,4 @@
 "use client"
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { admitPersonalCredential, LOCAL_PERSON } from "@/lib/execution/personal-credential"
 
 /**
  * GitHub backup destination card (Settings → Data). Configures the private
@@ -10,6 +8,8 @@ import { admitPersonalCredential, LOCAL_PERSON } from "@/lib/execution/personal-
  * scheduled `backup` executor uses (`lib/data/destinations/sync-now.ts`).
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { admitPersonalCredential, LOCAL_PERSON } from "@/lib/execution/personal-credential"
 import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { GitBranchIcon, ShieldCheckIcon } from "lucide-react"

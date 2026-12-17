@@ -19,6 +19,7 @@ jest.mock("next-intl", () => ({
 const mockLogInfo = jest.fn()
 const mockLogError = jest.fn()
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   createLogger: () => ({
     info: (...args: unknown[]) => mockLogInfo(...args),
     error: (...args: unknown[]) => mockLogError(...args),
@@ -128,6 +129,8 @@ describe("SearchProviderCompare", () => {
           provider: "tavily",
           preferredProviders: ["tavily"],
           fallbackEnabled: false,
+          searchType: "general",
+          recency: "any",
         },
       })
     )
@@ -191,13 +194,76 @@ describe("SearchProviderCompare", () => {
       expect.objectContaining({ providerA: "tavily", providerB: "brave" })
     )
   })
-})
+  it("lists all catalogue providers while preventing retired/unconfigured comparisons", () => {
+    render(<SearchProviderCompare />)
+    const selects = screen.getAllByRole("combobox")
+    expect(selects[0].querySelectorAll("option")).toHaveLength(13)
+    expect(selects[0].querySelector('option[value="bing"]')).toBeDisabled()
+    expect(selects[0].querySelector('option[value="searxng"]')).toBeDisabled()
+    expect(selects[0].querySelector('option[value="tavily"]')).not.toBeDisabled()
+  })
 
-it("lists all catalogue providers while preventing retired/unconfigured comparisons", () => {
-  render(<SearchProviderCompare />)
-  const selects = screen.getAllByRole("combobox")
-  expect(selects[0].querySelectorAll("option")).toHaveLength(13)
-  expect(selects[0].querySelector('option[value="bing"]')).toBeDisabled()
-  expect(selects[0].querySelector('option[value="searxng"]')).toBeDisabled()
-  expect(selects[0].querySelector('option[value="tavily"]')).not.toBeDisabled()
+  it("auto-selects non-default configured providers and keeps surviving column when one side fails", async () => {
+    settings = {
+      searchProviders: {
+        exa: { providerId: "exa", apiKey: "exa-k", enabled: true, priority: 1 },
+        perplexity: { providerId: "perplexity", apiKey: "pplx-k", enabled: true, priority: 2 },
+      },
+    }
+    searchWithAppSettingsMock
+      .mockRejectedValueOnce(new Error("exa timeout"))
+      .mockResolvedValueOnce({
+        provider: "perplexity",
+        query: "rust",
+        answer: "Perplexity answer",
+        results: [{ title: "Perplexity Hit", content: "snippet", url: "https://rust-lang.org" }],
+        responseTime: 42,
+      })
+
+    render(<SearchProviderCompare />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "rust" } })
+    fireEvent.click(screen.getByText("compare"))
+
+    await waitFor(() => expect(screen.getByText("Perplexity Hit")).toBeInTheDocument())
+    expect(screen.getByText("exa timeout")).toBeInTheDocument()
+    expect(screen.getByText("Perplexity answer")).toBeInTheDocument()
+  })
+
+  it("snapshots column provider labels, blocks javascript: links, and surfaces degradedControls", async () => {
+    settings = {
+      searchProviders: {
+        tavily: { providerId: "tavily", apiKey: "k", enabled: true, priority: 1 },
+        brave: { providerId: "brave", apiKey: "k", enabled: true, priority: 2 },
+        exa: { providerId: "exa", apiKey: "k", enabled: true, priority: 3 },
+      },
+    }
+    searchWithAppSettingsMock
+      .mockResolvedValueOnce({
+        provider: "tavily",
+        query: "sec",
+        results: [{ title: "XSS", content: "c", url: "javascript:alert(1)" }],
+        diagnostics: { degradedControls: ["country"] },
+        responseTime: 9,
+      })
+      .mockResolvedValueOnce({
+        provider: "brave",
+        query: "sec",
+        results: [{ title: "OK", content: "c", url: "https://ok.example/a" }],
+        responseTime: 11,
+      })
+
+    render(<SearchProviderCompare />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "sec" } })
+    fireEvent.click(screen.getByText("compare"))
+    await waitFor(() => expect(screen.getByText("OK")).toBeInTheDocument())
+
+    // Changing Provider A dropdown afterward must NOT relabel Tavily's column to Exa.
+    const selects = screen.getAllByRole("combobox")
+    fireEvent.change(selects[0], { target: { value: "exa" } })
+    expect(screen.getByText("Tavily")).toBeInTheDocument()
+    expect(screen.getByText("degradedControls")).toBeInTheDocument()
+    for (const anchor of screen.getAllByRole("link")) {
+      expect(anchor.getAttribute("href")).not.toMatch(/^javascript:/i)
+    }
+  })
 })

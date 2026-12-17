@@ -2,7 +2,7 @@
 
 /**
  * Whose account this bot's turns use, and who has authorized it
- * (ADR-0243 phase 4, D5 and D9).
+ * (ADR-0243, D5 and D9).
  *
  * The lane switch is a person's decision on this Host: each requester acting
  * with their own authorization (`delegated`), or every turn on the app's

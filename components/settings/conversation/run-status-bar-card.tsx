@@ -8,6 +8,14 @@ import type { RunStatusBarSettings } from "@cognia/agent-config-types"
 import { resolveRunStatusBarSettings } from "@/lib/chat/run-bar-metrics"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { useUIStore, type RunInspectBehavior } from "@/stores/ui/ui-store"
 import { SettingsCard } from "../common/settings-section"
 
 /**
@@ -23,6 +31,12 @@ export function RunStatusBarCard() {
   const settings = useSettingsStore((s) => s.settings?.runStatusBar)
   const save = useSettingsStore((s) => s.save)
   const resolved = resolveRunStatusBarSettings(settings)
+  const runShowTtft = useUIStore((s) => s.runShowTtft)
+  const setRunShowTtft = useUIStore((s) => s.setRunShowTtft)
+  const runShowWhenIdle = useUIStore((s) => s.runShowWhenIdle)
+  const setRunShowWhenIdle = useUIStore((s) => s.setRunShowWhenIdle)
+  const runInspectBehavior = useUIStore((s) => s.runInspectBehavior)
+  const setRunInspectBehavior = useUIStore((s) => s.setRunInspectBehavior)
 
   const saveBar = (patch: Partial<RunStatusBarSettings>) =>
     void save({ runStatusBar: { ...settings, ...patch } })
@@ -83,6 +97,22 @@ export function RunStatusBarCard() {
       checked: resolved.showTools,
       onCheckedChange: (v) => saveBar({ showTools: v }),
     },
+    {
+      id: "run-bar-ttft",
+      heading: t("ttft.heading"),
+      description: t("ttft.description"),
+      label: t("ttft.label"),
+      checked: runShowTtft,
+      onCheckedChange: (v) => setRunShowTtft(v),
+    },
+    {
+      id: "run-bar-show-when-idle",
+      heading: t("showWhenIdle.heading"),
+      description: t("showWhenIdle.description"),
+      label: t("showWhenIdle.label"),
+      checked: runShowWhenIdle,
+      onCheckedChange: (v) => setRunShowWhenIdle(v),
+    },
   ]
 
   return (
@@ -106,6 +136,29 @@ export function RunStatusBarCard() {
             />
           </div>
         ))}
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <Label htmlFor="run-bar-inspect-behavior">{t("inspectBehavior.heading")}</Label>
+            <p className="text-sm text-muted-foreground">{t("inspectBehavior.description")}</p>
+          </div>
+          <Select
+            value={runInspectBehavior}
+            onValueChange={(value) => setRunInspectBehavior(value as RunInspectBehavior)}
+          >
+            <SelectTrigger
+              id="run-bar-inspect-behavior"
+              aria-label={t("inspectBehavior.label")}
+              className="w-44 shrink-0"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{t("inspectBehavior.options.auto")}</SelectItem>
+              <SelectItem value="dock">{t("inspectBehavior.options.dock")}</SelectItem>
+              <SelectItem value="inline">{t("inspectBehavior.options.inline")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
     </SettingsCard>
   )

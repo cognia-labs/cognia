@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The global site list (ADR-0239 phase 2b): the sites any browser submission
+ * The global site list (ADR-0239): the sites any browser submission
  * may reach with nobody asking, whichever run makes it.
  *
  * Stored as `agentPermissions.outboundSites` and written only here, as the

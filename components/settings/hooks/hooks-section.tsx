@@ -3,11 +3,12 @@
 /**
  * HooksSection — settings panel for the `hooks` block of `~/.claude/settings.json`.
  *
- * Phase 5 of the ClaudeCode 完整化 plan. Three scopes (User / Project / Local)
- * map onto the three reader/writer pairs in `lib/ai/agent/execution/claude-settings.ts`. Within
- * a scope, the panel groups every `HookEvent` by lifecycle category from the
- * shared `lib/ai/agent/execution/hooks/event-catalog.ts` (the single source of truth shared
- * with the chat hook-notice row). Each event hosts a list of `HookGroup` editors.
+ * Three scopes (User / Project / Local) map onto the three reader/writer pairs
+ * in `lib/ai/agent/execution/claude-settings.ts`. Within a scope, the panel
+ * groups every `HookEvent` by lifecycle category from the shared
+ * `lib/ai/agent/execution/hooks/event-catalog.ts` (the single source of truth
+ * shared with the chat hook-notice row). Each event hosts a list of `HookGroup`
+ * editors.
  *
  * Layout is master–detail: the category-grouped event list is a sticky left
  * column on wide panes and collapses above the editor on narrow ones (container
@@ -15,8 +16,8 @@
  * (registered in `FILL_HEIGHT_SECTIONS`) and owns its own scroll.
  *
  * Saving sends only the events whose groups changed, each against the groups
- * this panel read (ADR-0040, D15): every other key of the file stays as it is
- * on disk, a disjoint change made elsewhere (the built-in toggles, Claude Code,
+ * this panel read (ADR-0040): every other key of the file stays as it is on
+ * disk, a disjoint change made elsewhere (the built-in toggles, Claude Code,
  * another window) is kept, and an event changed elsewhere since the read is
  * refused, so the panel offers a reload instead of overwriting it. Nothing can
  * be saved until the read for the current scope and folder has succeeded.
@@ -117,7 +118,7 @@ interface Props {
   /**
    * The folder whose project and local scopes are edited. Defaults to the
    * active conversation's effective folder — the one its turns run in, and
-   * so the one whose project hooks they load (F04).
+   * so the one whose project hooks they load.
    */
   cwd?: string
   runtimeCapabilities?: HookRuntimeCapabilities

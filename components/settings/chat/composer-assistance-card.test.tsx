@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ComposerAssistanceCard } from "./composer-assistance-card"
+import { useUIStore } from "@/stores/ui/ui-store"
 
 const save = jest.fn()
 let mockSettings: Record<string, unknown> = {}
@@ -16,6 +17,7 @@ describe("ComposerAssistanceCard", () => {
   beforeEach(() => {
     save.mockReset()
     mockSettings = { composerAssistance: {} }
+    useUIStore.setState({ followUpPresentation: "list" })
   })
 
   it("defaults enhance / starters / followUps ON and ghost OFF", () => {
@@ -165,5 +167,14 @@ describe("ComposerAssistanceCard", () => {
     expect(toggle).not.toBeChecked()
     await user.click(toggle)
     expect(save).toHaveBeenCalledWith({ composerAssistance: { replyCopilot: { memory: true } } })
+  })
+
+  it("shows the follow-up presentation selector only while followUps are enabled", () => {
+    const { rerender } = render(<ComposerAssistanceCard />)
+    expect(screen.getByLabelText("followUpPresentation.label")).toBeInTheDocument()
+
+    mockSettings = { composerAssistance: { suggestions: { followUps: false } } }
+    rerender(<ComposerAssistanceCard />)
+    expect(screen.queryByLabelText("followUpPresentation.label")).not.toBeInTheDocument()
   })
 })

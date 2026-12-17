@@ -1,9 +1,9 @@
 "use client"
 
 /**
- * WeCom 智能机器人 (AI bot) configuration dialog.
+ * WeCom AI bot configuration dialog.
  *
- * The 智能机器人 long connection needs just two credentials — the BotID and
+ * The AI bot long connection needs just two credentials — the BotID and
  * the long-connection Secret — and no public URL / encryption / IP whitelist.
  * Identity holds those plus an optional enter-chat welcome message; Advanced
  * holds the shared Quiet-Hours + Mute controls. Credentials are stored in the

@@ -7,6 +7,7 @@ jest.mock("@/lib/tauri", () => ({
 }))
 
 jest.mock("@/lib/automation/client", () => ({
+  backgroundWindow: { supported: jest.fn(async () => false) },
   desktop: {
     capabilities: jest.fn(),
     listApps: jest.fn(),
@@ -77,7 +78,11 @@ describe("InspectorTab capability gating", () => {
     })
     mount()
 
-    expect(await screen.findByText(/doesn't expose an accessibility tree/i)).toBeInTheDocument()
-    expect(screen.queryByText(/app session/i)).not.toBeInTheDocument()
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /local linux backend cannot open app sessions/i
+    )
+    expect(screen.queryByText(/^app session$/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /background window/i })).not.toBeInTheDocument()
+    expect(mockedDesktop.listApps).not.toHaveBeenCalled()
   })
 })

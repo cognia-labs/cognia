@@ -6,6 +6,11 @@ jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string) => `${ns}.${key}`,
 }))
 
+const previewSound = jest.fn()
+jest.mock("@/lib/notifications/sound", () => ({
+  previewNotificationSound: (...args: unknown[]) => previewSound(...args),
+}))
+
 const save = jest.fn()
 let settings: { notificationPreferences?: Partial<NotificationPreferences> } = {}
 jest.mock("@/stores/settings", () => ({
@@ -214,4 +219,82 @@ it("switches the app icon badge off and back on, separate from the bell's badge"
   expect(save).toHaveBeenLastCalledWith({
     notificationPreferences: expect.objectContaining({ appBadge: false, badge: true }),
   })
+})
+
+it("selects 3-tier notification sound modes, keeps legacy sound in sync, and previews chime", async () => {
+  render(<NotificationsSection />)
+
+  expect(screen.getByTestId("notification-sound-mode-directed")).toHaveAttribute(
+    "aria-checked",
+    "true"
+  )
+  expect(screen.getByTestId("notification-sound-mode-off")).toHaveAttribute("aria-checked", "false")
+  expect(screen.getByTestId("notification-sound-mode-all")).toHaveAttribute("aria-checked", "false")
+
+  await userEvent.click(screen.getByTestId("notification-sound-mode-off"))
+  expect(save).toHaveBeenLastCalledWith({
+    notificationPreferences: expect.objectContaining({
+      sound: false,
+      soundMode: "off",
+      lastSoundMode: "directed",
+    }),
+  })
+
+  await userEvent.click(screen.getByTestId("notification-sound-mode-all"))
+  expect(save).toHaveBeenLastCalledWith({
+    notificationPreferences: expect.objectContaining({
+      sound: true,
+      soundMode: "all",
+      lastSoundMode: "all",
+    }),
+  })
+
+  await userEvent.click(screen.getByTestId("notification-sound-preview"))
+  expect(previewSound).toHaveBeenCalledWith("soft-dual")
+})
+
+it("hydrates legacy sound:false as off and disables the tone picker while muted", () => {
+  settings = { notificationPreferences: { sound: false } }
+  render(<NotificationsSection />)
+  expect(screen.getByTestId("notification-sound-mode-off")).toHaveAttribute("aria-checked", "true")
+  expect(screen.getByTestId("notification-sound-tone")).toBeDisabled()
+})
+
+it("exposes data-setting-id anchors for Settings Finder and supports radiogroup arrow navigation", async () => {
+  const user = userEvent.setup()
+  render(<NotificationsSection />)
+
+  expect(screen.getByTestId("notifications-settings")).toHaveAttribute(
+    "data-setting-id",
+    "notifications"
+  )
+  expect(screen.getByTestId("notification-sound-section")).toHaveAttribute(
+    "data-setting-id",
+    "notification-sound"
+  )
+
+  const directed = screen.getByTestId("notification-sound-mode-directed")
+  const all = screen.getByTestId("notification-sound-mode-all")
+
+  await user.click(directed)
+  save.mockClear()
+  await user.keyboard("{ArrowDown>}")
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await user.keyboard("{/ArrowDown}")
+  expect(all).toHaveFocus()
+  expect(save).toHaveBeenLastCalledWith({
+    notificationPreferences: expect.objectContaining({
+      sound: true,
+      soundMode: "all",
+    }),
+  })
+})
+
+it("previews the currently saved sound tone", async () => {
+  settings = { notificationPreferences: { soundMode: "directed", soundTone: "semantic" } }
+  render(<NotificationsSection />)
+  await userEvent.click(screen.getByTestId("notification-sound-preview"))
+  expect(previewSound).toHaveBeenCalledWith("semantic")
 })

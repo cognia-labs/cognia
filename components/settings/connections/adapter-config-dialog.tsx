@@ -119,7 +119,7 @@ export interface AdapterConfigDialogProps {
    */
   onCreated?: (id: string) => void
   /**
-   * Where a connection being created runs (ADR-0224 A5): drawn at the top of
+   * Where a connection being created runs (ADR-0224): drawn at the top of
    * the create form, never when editing.
    */
   createPlacement?: React.ReactNode

@@ -280,7 +280,7 @@ export function AutoRoutingSection() {
         {t("hint", { tiers: settings.candidateAliases.join(" → ") })}
       </p>
 
-      {/* Second-opinion difficulty judge (ADR-0043 Phase 10) */}
+      {/* Second-opinion difficulty judge (ADR-0043) */}
       <div className="space-y-3 border-t pt-3">
         <div className="flex items-center justify-between gap-2">
           <div className="space-y-0.5">

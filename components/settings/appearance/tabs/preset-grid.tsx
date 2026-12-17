@@ -159,10 +159,16 @@ export function PresetGrid({
               {/* Its own line: the mode-qualified label is longer than the old
                   bare "Active" and must not be truncated with the name. */}
               {active && <ActiveThemeBadge status={activeStatus} className="whitespace-normal" />}
-              <div className="flex items-center gap-1">
-                <span className="text-[10px] text-muted-foreground">{t(`variant.${variant}`)}</span>
-                <Badge variant="outline" className="px-1 py-0 text-[9px] leading-none">
-                  {sourceLabel}
+              <div className="flex w-full min-w-0 items-center gap-1">
+                <span className="shrink-0 whitespace-nowrap text-[10px] text-muted-foreground">
+                  {t(`variant.${variant}`)}
+                </span>
+                <Badge
+                  variant="outline"
+                  title={sourceLabel}
+                  className="min-w-0 shrink px-1 py-0 text-[9px] leading-none"
+                >
+                  <span className="truncate">{sourceLabel}</span>
                 </Badge>
               </div>
             </Button>

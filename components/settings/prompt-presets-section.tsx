@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Settings section for managing system prompt presets.
+ *
+ * Supports creating, editing, duplicating, reordering, favoriting, filtering,
+ * importing/exporting, and resetting built-in and custom prompt presets.
+ */
+
 import { Input } from "@/components/ui/input"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"

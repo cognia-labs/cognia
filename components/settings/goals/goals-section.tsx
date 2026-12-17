@@ -2,7 +2,7 @@
 
 /**
  * Settings → Goals — a thin launcher into the standalone `/goals` console
- * (ADR-0019 Phase 3). The full management surface (open goals, history,
+ * (ADR-0019). The full management surface (open goals, history,
  * templates, defaults, tracker) lives at `/goals`; this preserves the
  * `goals` settings section + its deep-link contract while pointing users at
  * the richer console. The built-in tracker stays inline so users who land

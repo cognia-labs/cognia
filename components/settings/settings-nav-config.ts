@@ -109,7 +109,7 @@ export interface NavItem {
   group: SettingsGroup
   icon: ComponentType<{ className?: string }>
   /**
-   * Capabilities the section administers (ADR-0059 D7 / F5). Every one must be
+   * Capabilities the section administers (ADR-0059). Every one must be
    * available — locally, or server-backed on a companion profile
    * (`capabilityAvailable` semantics, the same rule `CapabilityGate` applies)
    * — for the section to be reachable. A section keyed on capabilities follows
@@ -535,7 +535,7 @@ const BUILTIN_SETTINGS_NAV: NavItem[] = [
     group: "integrations",
     icon: LinkIcon,
     // IM connector adapters run wherever the connector runtime does — the
-    // desktop, or the cloud brain a companion is paired to (ADR-0059 F4).
+    // desktop, or the cloud brain a companion is paired to (ADR-0059).
     requires: ["connector-runtime"],
   },
   {

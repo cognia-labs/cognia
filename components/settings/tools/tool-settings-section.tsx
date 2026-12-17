@@ -302,7 +302,7 @@ export function ToolSettingsSection() {
               aria-label={t("toggleAriaLabel", { name: t("templateToolsTitle") })}
             />
           </div>
-          {/* The pet runs only in the desktop app (ADR-0058 D9), so off desktop
+          {/* The pet runs only in the desktop app (ADR-0058), so off desktop
               the flag is inert: `build-options.ts` surfaces neither the tools
               nor their consent tier, and this switch says so. */}
           <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-dashed px-3 py-2">

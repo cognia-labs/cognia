@@ -36,7 +36,7 @@ const BUILT_IN_DEFAULTS: Array<{ id: string; chord: Chord; label: string }> = [
  * The selection-toolbar scope: direct live-selection activation, clipboard
  * compatibility capture, plus the six action chords mirroring
  * `SELECTION_ACTION_SHORTCUTS` in
- * `src-tauri/src/selection_toolbar.rs`.
+ * `src-tauri/src/selection_toolbar/mod.rs`.
  *
  * The six actions are bound only while the toolbar is running, and
  * `bind_action_shortcuts` deliberately leaves alone any chord the user has

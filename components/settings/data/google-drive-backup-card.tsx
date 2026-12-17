@@ -1,5 +1,4 @@
 "use client"
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 /**
  * Google Drive backup destination card (Settings → Data). The user supplies
@@ -10,6 +9,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * uses. Tokens/secret never leave the host keyring.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CloudIcon } from "lucide-react"

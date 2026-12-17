@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Providers settings workspace (`ProviderSettings`).
+ *
+ * Coordinates the master-detail provider list and editor, catalog and model
+ * discovery, batch connection verification, routing rules, side-by-side model
+ * comparison, and provider configuration import/export.
+ */
+
 import dynamic from "next/dynamic"
 import { useEffect, useMemo, useState, useCallback, useRef } from "react"
 import { useRouter, useSearchParams } from "next/navigation"

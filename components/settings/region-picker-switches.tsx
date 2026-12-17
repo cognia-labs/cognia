@@ -1,8 +1,7 @@
 "use client"
 
 /**
- * Settings → Desktop: the region picker's two switches (region picker plan §6
- * 回滚, §8).
+ * Settings -> Desktop: the region picker's two rollback switches.
  *
  * - **The picker.** Off closes every entry point at once: the selection
  *   toolbar action, the attach menu, the shortcut and the command.

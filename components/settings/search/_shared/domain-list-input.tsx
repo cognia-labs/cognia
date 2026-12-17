@@ -1,7 +1,8 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
+import { useId, useState, type ReactNode } from "react"
 import { Plus, X } from "lucide-react"
+import { useTranslations } from "next-intl"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -16,6 +17,7 @@ export interface DomainListInputProps {
   onRemove: (domain: string) => void
   badgeIcon?: ReactNode
   showAddButton?: boolean
+  addAriaLabel?: string
   scrollable?: boolean
   removeAriaLabel?: (domain: string) => string
   /**
@@ -37,11 +39,14 @@ export function DomainListInput({
   onRemove,
   badgeIcon,
   showAddButton = false,
+  addAriaLabel,
   scrollable = false,
   removeAriaLabel,
   validate,
   errorRender,
 }: DomainListInputProps) {
+  const tCommon = useTranslations("common")
+  const errorId = useId()
   const [draft, setDraft] = useState("")
   const [error, setError] = useState<string | null>(null)
 
@@ -71,7 +76,7 @@ export function DomainListInput({
             variant="ghost"
             size="icon"
             onClick={() => onRemove(d)}
-            aria-label={removeAriaLabel?.(d)}
+            aria-label={removeAriaLabel ? removeAriaLabel(d) : `${tCommon("delete")} ${d}`}
             className="ml-1 size-4 hover:text-destructive"
           >
             <X className="h-3 w-3" />
@@ -88,7 +93,12 @@ export function DomainListInput({
         <Input
           placeholder={placeholder}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            if (error) setError(null)
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault()
@@ -98,13 +108,19 @@ export function DomainListInput({
           className="h-8 text-sm"
         />
         {showAddButton && (
-          <Button size="sm" variant="outline" onClick={submit} disabled={!draft.trim()}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={submit}
+            disabled={!draft.trim()}
+            aria-label={addAriaLabel ?? tCommon("add")}
+          >
             <Plus className="h-4 w-4" />
           </Button>
         )}
       </div>
       {error && (
-        <p role="alert" className="text-xs text-destructive">
+        <p id={errorId} role="alert" className="text-xs text-destructive">
           {errorRender ? errorRender(error) : error}
         </p>
       )}

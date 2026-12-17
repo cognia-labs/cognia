@@ -52,7 +52,7 @@ async function fetchPushStatus(): Promise<PushConfigStatus> {
 
 /**
  * Configure or clear one push credential. On a paired host these are
- * `approval: interactive` (ADR-0224 A6): the call carries an admin lease
+ * `approval: interactive` (ADR-0224): the call carries an admin lease
  * minted for it by this click.
  */
 async function writePushCredential(

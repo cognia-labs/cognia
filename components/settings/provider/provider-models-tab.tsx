@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Provider settings tab for browsing, filtering, sorting, enabling, and
+ * comparing models exposed by a provider.
+ *
+ * Renders capability icons, context and output token limits, pricing metadata,
+ * model refresh controls, and cross-provider comparison selection state.
+ */
+
 import React, { useState, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import {
@@ -118,16 +126,15 @@ export interface ProviderModelsTabProps {
   enabledModels: string[]
   onEnabledModelsChange: (modelIds: string[]) => void
   /**
-   * Re-fetch the provider's model list. This used to be `onTestConnection`,
-   * which is a different operation entirely — the button said "Refresh models"
-   * and ran a connection test, changing no models for any provider but Bedrock.
+   * Re-fetch the provider's model catalog. Kept distinct from
+   * `onTestConnection` because refreshing models and testing credentials are
+   * separate operations.
    */
   onRefreshModels: () => void
   isRefreshing?: boolean
   /**
-   * Verify credentials/reachability. Separate from `onRefreshModels` on
-   * purpose: one button used to do both jobs under the refresh label and
-   * actually performed only this one.
+   * Verify provider credentials and reachability without mutating the model
+   * list. Kept separate from `onRefreshModels` so each button does one job.
    */
   onTestConnection?: () => void
   isTesting?: boolean
@@ -526,10 +533,8 @@ export function ProviderModelsTab({
 
   return (
     /* Three bands: a pinned toolbar, the scrolling table, and (while a
-       comparison selection exists) a pinned action bar. The tab used to be
-       one long scrolling document inside the detail panel's pane-wide
-       `ScrollArea`, so scrolling to a model 40 rows down took the search box
-       and the filters off-screen with it. */
+       comparison selection exists) a pinned action bar, keeping search and
+       filters visible while scrolling long model lists. */
     <div className="flex min-h-0 flex-1 flex-col" data-testid="models-tab">
       {/* ── Pinned toolbar ──────────────────────────────────────────────── */}
       <div className="flex shrink-0 flex-col gap-2 border-b px-4 py-2.5">

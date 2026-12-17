@@ -1,6 +1,6 @@
 "use client"
 
-// A dollar amount for a Router + Fusion setting (ADR-0188 D22): kept as the
+// A dollar amount for a Router + Fusion setting (ADR-0188): kept as the
 // exact decimal string the ledger converts to integer microusd, validated on
 // every keystroke and saved on blur only when it converts. `allowBlank` lets a
 // per-action field be emptied to fall back to its mode's cap.

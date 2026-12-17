@@ -1,6 +1,6 @@
 "use client"
 
-// ADR-0028 Phase 14 — Sidecar restart counter card.
+// ADR-0028 — Sidecar restart counter card.
 //
 // Polls `sidecar_restart_count` every 5 s and shows the count next to a
 // "Last restart" stamp the user can compare with their last action.

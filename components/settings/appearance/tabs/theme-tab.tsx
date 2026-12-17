@@ -1,12 +1,12 @@
 "use client"
 
-// Theme + color preset selection. Three vertical sections:
-//   1. 明暗模式 — light / dark / system radio.
-//   2. 颜色预设 — 8 color preset chips.
-//   3. VSCode 预设 — single grid merging built-in, imported, and plugin
-//      themes. Plugin themes flow in via `theme-registry` (subscribed via
-//      `useSyncExternalStore`); activating any non-imported card seeds a
-//      persistent CustomTheme so the choice survives plugin disable.
+// Theme and color preset selection. Three vertical sections:
+//   1. Appearance mode — light / dark / system radio group.
+//   2. Color presets — 8 built-in color preset chips.
+//   3. VS Code themes — unified grid merging built-in, imported, and plugin
+//      themes (subscribed via `useSyncExternalStore` on `theme-registry`);
+//      activating any non-imported card seeds a persistent `CustomTheme` so
+//      the selection survives disabling the plugin.
 
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"

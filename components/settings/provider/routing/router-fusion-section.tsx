@@ -1,6 +1,6 @@
 "use client"
 
-// Router + Fusion settings (ADR-0188 D36–D38). Everything here is opt-in: the
+// Router + Fusion settings (ADR-0188). Everything here is opt-in: the
 // master switch and every surface default off, and with them off routing
 // behaves exactly as it did before. Surfaces, Auto rule rows and actions this
 // build does not wire are shown disabled and labelled "later release" (Rule 7)

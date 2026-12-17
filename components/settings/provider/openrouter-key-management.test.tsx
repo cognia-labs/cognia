@@ -180,7 +180,7 @@ describe("OpenRouterKeyManagement", () => {
     render(<OpenRouterKeyManagement />)
 
     await waitFor(() => {
-      expect(screen.getByText("Failed to fetch API keys")).toBeInTheDocument()
+      expect(screen.getByText("openrouterSettings.errors.fetchKeysFailed")).toBeInTheDocument()
     })
   })
 

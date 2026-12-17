@@ -40,7 +40,7 @@ interface EditorState {
 }
 
 /**
- * CRUD manager for goal templates (ADR-0019 Phase 2). Built-ins are
+ * CRUD manager for goal templates (ADR-0019). Built-ins are
  * clone-on-edit (editing one creates a new user copy) and cannot be deleted.
  *
  * One list with hairline rows rather than a bordered box per template, and

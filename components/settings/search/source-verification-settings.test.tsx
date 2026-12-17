@@ -46,13 +46,22 @@ jest.mock("@cognia/logging", () => ({
 }))
 
 jest.mock("@/components/ui/slider", () => ({
-  Slider: ({ value, onValueChange }: { value: number[]; onValueChange: (v: number[]) => void }) => (
+  Slider: ({
+    value,
+    onValueChange,
+    onValueCommit,
+  }: {
+    value: number[]
+    onValueChange: (v: number[]) => void
+    onValueCommit?: (v: number[]) => void
+  }) => (
     <input
       role="slider"
       type="number"
       aria-valuenow={value?.[0] ?? 0}
       value={value?.[0] ?? 0}
       onChange={(e) => onValueChange([Number(e.target.value)])}
+      onPointerUp={(e) => onValueCommit?.([Number((e.target as HTMLInputElement).value)])}
     />
   ),
 }))
@@ -127,7 +136,7 @@ describe("SourceVerificationSettings", () => {
     expect(setVerifMock).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }))
   })
 
-  it("changes mode via button-grid", () => {
+  it("adjusts minimum score via slider on release", () => {
     settings = {
       sourceVerificationSettings: {
         enabled: true,
@@ -141,28 +150,34 @@ describe("SourceVerificationSettings", () => {
       },
     }
     renderUI()
-    fireEvent.click(screen.getByText("mode.auto"))
-    expect(setVerifMock).toHaveBeenCalledWith(expect.objectContaining({ mode: "auto" }))
-  })
-
-  it("adjusts minimum score via slider", () => {
-    settings = {
-      sourceVerificationSettings: {
-        enabled: true,
-        mode: "ask",
-        minimumCredibilityScore: 0.3,
-        autoFilterLowCredibility: false,
-        showVerificationBadges: true,
-        trustedDomains: [],
-        blockedDomains: [],
-        enableCrossValidation: true,
-      },
-    }
-    renderUI()
-    fireEvent.change(screen.getByRole("slider"), { target: { value: 70 } })
+    const slider = screen.getByRole("slider")
+    fireEvent.change(slider, { target: { value: 70 } })
+    expect(setVerifMock).not.toHaveBeenCalled()
+    fireEvent.pointerUp(slider)
     expect(setVerifMock).toHaveBeenCalledWith(
       expect.objectContaining({ minimumCredibilityScore: 0.7 })
     )
+  })
+
+  it("rejects malformed domains via normalizeSearchDomain", () => {
+    settings = {
+      sourceVerificationSettings: {
+        enabled: true,
+        mode: "ask",
+        minimumCredibilityScore: 0.3,
+        autoFilterLowCredibility: false,
+        showVerificationBadges: true,
+        trustedDomains: [],
+        blockedDomains: [],
+        enableCrossValidation: true,
+      },
+    }
+    renderUI()
+    const input = screen.getByPlaceholderText("trustedDomainPlaceholder")
+    fireEvent.change(input, { target: { value: "not a domain" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(setVerifMock).not.toHaveBeenCalled()
+    expect(screen.getByRole("alert")).toHaveTextContent("invalidDomain")
   })
 
   it("adds a trusted domain", () => {
@@ -270,7 +285,7 @@ describe("SourceVerificationSettings", () => {
     expect(screen.getByText("autoFilterWarning")).toBeInTheDocument()
   })
 
-  it("toggles auto-filter, cross-validation and show-badges switches", () => {
+  it("toggles auto-filter and show-badges switches", () => {
     settings = {
       sourceVerificationSettings: {
         enabled: true,
@@ -285,16 +300,12 @@ describe("SourceVerificationSettings", () => {
     }
     renderUI()
     const switches = screen.getAllByRole("switch")
-    // [0] = master enabled, [1] = auto-filter, [2] = cross-validation, [3] = badges
+    // [0] = master enabled, [1] = auto-filter, [2] = badges
     fireEvent.click(switches[1])
     expect(setVerifMock).toHaveBeenCalledWith(
       expect.objectContaining({ autoFilterLowCredibility: true })
     )
     fireEvent.click(switches[2])
-    expect(setVerifMock).toHaveBeenCalledWith(
-      expect.objectContaining({ enableCrossValidation: true })
-    )
-    fireEvent.click(switches[3])
     expect(setVerifMock).toHaveBeenCalledWith(
       expect.objectContaining({ showVerificationBadges: true })
     )
@@ -314,9 +325,10 @@ describe("SourceVerificationSettings", () => {
       },
     }
     renderUI()
-    fireEvent.click(screen.getByLabelText("Remove t.com"))
+    const removeButtons = screen.getAllByLabelText("removeDomain")
+    fireEvent.click(removeButtons[0])
     expect(setVerifMock).toHaveBeenCalledWith(expect.objectContaining({ trustedDomains: [] }))
-    fireEvent.click(screen.getByLabelText("Remove b.com"))
+    fireEvent.click(removeButtons[1])
     expect(setVerifMock).toHaveBeenCalledWith(expect.objectContaining({ blockedDomains: [] }))
   })
 

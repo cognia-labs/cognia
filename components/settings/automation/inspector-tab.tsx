@@ -7,7 +7,7 @@
  * not translate legacy element refs, actions, or coordinate contracts.
  */
 
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronRightIcon, MousePointerClickIcon, RefreshCwIcon, SearchIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -28,7 +28,27 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
-import { desktop, type CallContext } from "@/lib/automation/client"
+import {
+  BackgroundWindowPicker,
+  useBackgroundWindowAvailable,
+  useBackgroundWindowTargets,
+  windowError,
+} from "@/components/automation/background-window-picker"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import {
+  backgroundWindow,
+  desktop,
+  validWindowInsertion,
+  validWindowQuery,
+  type CallContext,
+  type WindowAction,
+  type WindowFindResult,
+  type WindowGoal,
+  type WindowOutcome,
+  type WindowRevision,
+  type WindowScope,
+  type WindowWaitResult,
+} from "@/lib/automation/client"
 import {
   parseAutomationError,
   type ActionResult,
@@ -97,7 +117,50 @@ export interface InspectorTabProps {
   onOpenPermissions?: () => void
 }
 
-export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
+export function InspectorTab(props: InspectorTabProps = {}) {
+  const t = useTranslations("automation.backgroundWindow")
+  const available = useBackgroundWindowAvailable(isTauri())
+  const [windowMode, setWindowMode] = useState(false)
+  // Separate trees ensure no screenshot, revision, or input survives a mode switch.
+  return (
+    <div className="space-y-4">
+      {(available || windowMode) && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant={windowMode ? "outline" : "secondary"}
+            size="sm"
+            aria-pressed={!windowMode}
+            onClick={() => setWindowMode(false)}
+          >
+            {t("application")}
+          </Button>
+          <Button
+            type="button"
+            variant={windowMode ? "secondary" : "outline"}
+            size="sm"
+            disabled={!available}
+            aria-pressed={windowMode}
+            onClick={() => setWindowMode(true)}
+          >
+            {t("title")}
+          </Button>
+        </div>
+      )}
+      {windowMode ? (
+        available ? (
+          <WindowInspector {...props} />
+        ) : (
+          <p role="alert">{t("unavailable")}</p>
+        )
+      ) : (
+        <AppInspector {...props} />
+      )}
+    </div>
+  )
+}
+
+function AppInspector({ onOpenPermissions }: InspectorTabProps) {
   const t = useTranslations("automation.inspector")
   const [caps, setCaps] = useState<Capabilities | null>()
   const [apps, setApps] = useState<ResolvedApplication[]>([])
@@ -176,8 +239,10 @@ export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
     }
   })
 
+  const appActive = useRef(false)
   useEffect(() => {
     if (!isTauri()) return
+    appActive.current = true
     let active = true
     desktop.capabilities().then(
       (capabilities) => {
@@ -196,6 +261,7 @@ export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
     )
     return () => {
       active = false
+      appActive.current = false
     }
   }, [loadApps])
 
@@ -308,11 +374,12 @@ export function InspectorTab({ onOpenPermissions }: InspectorTabProps = {}) {
         },
         INSPECTOR_CONTEXT
       )
+      if (!appActive.current) return
       setActionResult(result)
       pushEvent("action", t("events.action", { status: result.status }), state.revision)
       await captureState()
     } catch (error) {
-      toast.error(t("actionFailed"), { description: describeError(error) })
+      if (appActive.current) toast.error(t("actionFailed"), { description: describeError(error) })
     } finally {
       setBusy(null)
     }
@@ -813,6 +880,576 @@ function Detail({
           </Badge>
         )}
       </span>
+    </div>
+  )
+}
+
+const verifiedEffect = {
+  setValue: "fieldVerified",
+  click: "clickVerified",
+  insertText: "insertVerified",
+  zoomIn: "zoomInVerified",
+  zoomOut: "zoomOutVerified",
+  sortByName: "sortVerified",
+} as const satisfies Record<WindowAction["kind"], string>
+
+type ObservationStatus =
+  WindowWaitResult["status"] | (typeof verifiedEffect)[WindowAction["kind"]] | "observed"
+type InspectionRequest =
+  { kind: "read" } | { kind: "find" } | { kind: "check"; goal: WindowGoal; action?: WindowAction }
+
+type FindResult = WindowFindResult | { status: "cancelled" }
+
+function WindowInspector({ onOpenPermissions }: InspectorTabProps) {
+  const t = useTranslations("automation.backgroundWindow")
+  const permissions = useTranslations("automation.inspector.permissionNotice")
+  const [owner] = useState<WindowScope>(() => ({
+    source: "inspector",
+    sessionId: crypto.randomUUID(),
+  }))
+  const windows = useBackgroundWindowTargets(owner)
+  const [active, setActive] = useState<WindowScope>()
+  const selection = windows.targets.find((entry) => entry.scope === active)
+  const [observation, setObservation] = useState<WindowRevision>()
+  const [busy, setBusy] = useState<"reading" | "acting" | "waiting" | "finding">()
+  const [canFind, setCanFind] = useState(false)
+  const [findText, setFindText] = useState("")
+  const [findResult, setFindResult] = useState<FindResult>()
+  const findHintId = useId()
+  const validFind = validWindowQuery(findText)
+  const invalidFind = findText.length > 0 && !validFind
+  const [delivery, setDelivery] = useState<WindowOutcome["disposition"]>()
+  const [evidence, setEvidence] = useState<ObservationStatus>()
+  const [error, setError] = useState<ReturnType<typeof windowError>>()
+  // A reused slot can have the same scope as its previous binding. Key
+  // receipts by the selected entry so only a still-bound window restores one.
+  const receipts = useRef(
+    new WeakMap<
+      NonNullable<typeof selection>,
+      {
+        delivery: WindowOutcome["disposition"]
+        evidence?: ObservationStatus
+      }
+    >()
+  )
+  const request = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    let current = true
+    void backgroundWindow.canFind().then(
+      (supported) => {
+        if (current) setCanFind(supported)
+      },
+      () => undefined
+    )
+    return () => {
+      current = false
+      request.current?.abort()
+    }
+  }, [])
+
+  function clearFind() {
+    setFindText("")
+    setFindResult(undefined)
+  }
+
+  function release() {
+    if (selection) windows.disconnect(selection.scope)
+    clearFind()
+    setActive(undefined)
+    setObservation(undefined)
+  }
+
+  // Even a return to the same slot needs a new read before another action.
+  function switchWindow(next?: WindowScope) {
+    if (selection) {
+      if (busy === "acting" || error === "deliveryUncertain") {
+        receipts.current.set(selection, { delivery: "deliveryUncertain" })
+      } else if (delivery) {
+        receipts.current.set(selection, {
+          delivery,
+          evidence: busy === "waiting" ? "cancelled" : evidence,
+        })
+      } else {
+        receipts.current.delete(selection)
+      }
+    }
+    const target = windows.targets.find((entry) => entry.scope === next)
+    const previous = target && receipts.current.get(target)
+    request.current?.abort()
+    request.current = null
+    clearFind()
+    setBusy(undefined)
+    setActive(next)
+    setObservation(undefined)
+    setDelivery(previous?.delivery)
+    setEvidence(previous?.evidence)
+    setError(undefined)
+  }
+
+  function cancelCheck() {
+    request.current?.abort()
+    request.current = null
+    setBusy(undefined)
+    if (busy === "finding") setFindResult({ status: "cancelled" })
+    else setEvidence("cancelled")
+  }
+
+  async function inspect(operation: InspectionRequest) {
+    if (request.current || !selection || (operation.kind === "find" && (!canFind || !validFind)))
+      return
+    const { scope } = selection
+    const controller = new AbortController()
+    const { signal } = controller
+    request.current = controller
+    // A write consumes its token even when transport loses the reply. Only a
+    // new read or a successful observation may offer more actions.
+    setObservation(undefined)
+    setFindResult(undefined)
+    if (operation.kind !== "find") {
+      setDelivery(undefined)
+      setEvidence(undefined)
+    } else if (error === "deliveryUncertain") {
+      // A content match cannot settle a previous action's delivery.
+      setDelivery(error)
+    }
+    setError(undefined)
+    let writing = false
+    try {
+      if (operation.kind === "find") {
+        setBusy("finding")
+        const result = await backgroundWindow.find(scope, findText, signal)
+        if (!signal.aborted) setFindResult(result)
+        return
+      }
+      if (operation.kind === "read") {
+        setBusy("reading")
+        const revision = await backgroundWindow.read(scope, signal)
+        if (!signal.aborted) setObservation(revision)
+        return
+      }
+      let actionId: string | undefined
+      if (operation.action) {
+        if (!observation) return
+        writing = true
+        setBusy("acting")
+        const receipt = await backgroundWindow.act(
+          scope,
+          observation,
+          operation.action,
+          operation.goal,
+          crypto.randomUUID(),
+          signal
+        )
+        if (signal.aborted) return
+        writing = false
+        setDelivery(receipt.disposition)
+        if (receipt.disposition !== "deliveredUnverified") return
+        // A manual wait has no receipt and cannot verify a dispatched action.
+        if (!receipt.actionId?.trim()) {
+          setEvidence("inconclusive")
+          return
+        }
+        actionId = receipt.actionId
+      }
+      setBusy("waiting")
+      const result = await backgroundWindow.wait(scope, operation.goal, actionId, 10_000, signal)
+      if (signal.aborted) return
+      if (result.status === "matched") {
+        if (!operation.action) setEvidence("observed")
+        else if (!result.verified) setEvidence("matched")
+        else setEvidence(verifiedEffect[operation.action.kind])
+        if (!operation.action || result.verified) setObservation(result.revision)
+      } else {
+        setEvidence(result.status)
+        if (result.status === "windowInvalidated" || result.status === "permissionDenied") release()
+      }
+    } catch (reason) {
+      if (signal.aborted) return
+      const message = windowError(reason, writing)
+      setError(message)
+      if (message === "findUnavailable") {
+        setCanFind(false)
+        clearFind()
+      }
+      if (
+        message === "windowInvalidated" ||
+        message === "permissionDenied" ||
+        message === "restricted" ||
+        message === "unavailable" ||
+        message === "stopped"
+      )
+        release()
+    } finally {
+      if (request.current === controller) {
+        request.current = null
+        setBusy(undefined)
+      }
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t("title")}</CardTitle>
+        <CardDescription>
+          {windows.limit > 1 ? t("multiDescription", { limit: windows.limit }) : t("description")}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {windows.limit > 1 && windows.targets.length > 0 && (
+          <div role="group" aria-label={t("targets")} className="flex flex-wrap items-center gap-2">
+            {windows.targets.map((entry) => (
+              <Button
+                key={entry.scope.slot ?? 1}
+                type="button"
+                variant={entry === selection ? "secondary" : "outline"}
+                size="sm"
+                className="h-auto max-w-full py-1.5 break-all whitespace-normal"
+                aria-pressed={entry === selection}
+                onClick={() => {
+                  if (entry !== selection) switchWindow(entry.scope)
+                }}
+              >
+                {windows.display(entry)}
+              </Button>
+            ))}
+            {selection && windows.next && (
+              <Button type="button" variant="outline" size="sm" onClick={() => switchWindow()}>
+                {t("addWindow")}
+              </Button>
+            )}
+          </div>
+        )}
+        {!selection ? (
+          error || evidence ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setError(undefined)
+                setDelivery(undefined)
+                setEvidence(undefined)
+              }}
+            >
+              {t("selectAgain")}
+            </Button>
+          ) : (
+            windows.next && (
+              <>
+                {windows.limit > 1 && (
+                  <p className="text-sm font-medium">
+                    {t("bindSlot", { slot: windows.next.slot ?? 1 })}
+                  </p>
+                )}
+                <BackgroundWindowPicker
+                  scope={windows.next}
+                  onBound={(_, label) => {
+                    windows.add(label)
+                    switchWindow(windows.next)
+                  }}
+                />
+              </>
+            )
+          )
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {windows.limit === 1 && (
+              <span className="min-w-0 flex-1 break-all text-sm font-medium" role="status">
+                {selection.label}
+              </span>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                switchWindow()
+                windows.disconnect(selection.scope)
+              }}
+            >
+              {t("unbind")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!!busy}
+              onClick={() => void inspect({ kind: "read" })}
+            >
+              {t("read")}
+            </Button>
+          </div>
+        )}
+        {selection && canFind && (
+          <form
+            className="space-y-1.5"
+            aria-label={t("find")}
+            onSubmit={(event) => {
+              event.preventDefault()
+              void inspect({ kind: "find" })
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                className="min-w-32 flex-1"
+                aria-label={t("findText")}
+                aria-describedby={findHintId}
+                aria-invalid={invalidFind}
+                placeholder={t("findText")}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={!!busy}
+                value={findText}
+                onChange={(event) => {
+                  setFindText(event.target.value)
+                  setFindResult(undefined)
+                }}
+              />
+              <Button type="submit" size="sm" variant="outline" disabled={!!busy || !validFind}>
+                <SearchIcon className="size-4" />
+                {t("find")}
+              </Button>
+              {busy === "finding" && (
+                <Button type="button" variant="outline" size="sm" onClick={cancelCheck}>
+                  {t("cancelFind")}
+                </Button>
+              )}
+            </div>
+            <p id={findHintId} className="text-xs text-muted-foreground">
+              {t("findHint")}
+            </p>
+            {invalidFind && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("valueLimit")}
+              </p>
+            )}
+            <div role="status" className="text-sm font-medium">
+              {findResult?.status === "matched" &&
+                t("findMatched", { count: findResult.matchCount })}
+              {findResult?.status === "noMatch" && t("findNoMatch")}
+              {findResult?.status === "inconclusive" && t("findInconclusive")}
+              {findResult?.status === "cancelled" && t("findCancelled")}
+            </div>
+          </form>
+        )}
+        <div role="status" aria-atomic="true" className="space-y-1 text-sm text-muted-foreground">
+          {delivery && <p>{t(delivery)}</p>}
+          {evidence && <p>{t(evidence)}</p>}
+          {busy && <p>{t(busy)}</p>}
+        </div>
+        {busy === "waiting" && (
+          <Button type="button" variant="outline" size="sm" onClick={cancelCheck}>
+            {t("cancel")}
+          </Button>
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {t(error)}
+          </p>
+        )}
+        {onOpenPermissions &&
+          (error === "permissionDenied" ||
+            error === "restricted" ||
+            evidence === "permissionDenied") && (
+            <Button type="button" size="sm" variant="outline" onClick={onOpenPermissions}>
+              {permissions("action")}
+            </Button>
+          )}
+        {observation && (
+          <WindowObservation
+            key={observation.revision}
+            state={observation}
+            onCheck={(goal, action) => void inspect({ kind: "check", goal, action })}
+          />
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+const conditions = ["exists", "absent", "valueEquals", "valueContains", "nameContains"] as const
+type ManualCondition = (typeof conditions)[number]
+
+function WindowObservation({
+  state,
+  onCheck,
+}: {
+  state: WindowRevision
+  onCheck: (goal: WindowGoal, action?: WindowAction) => void
+}) {
+  const t = useTranslations("automation.backgroundWindow")
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [alias, setAlias] = useState("")
+  const [kind, setKind] = useState<ManualCondition>("valueContains")
+  const [text, setText] = useState("")
+  const expectsText = kind !== "exists" && kind !== "absent"
+  const encoder = new TextEncoder()
+  const textTooLong = expectsText && encoder.encode(text).length > 512
+  const valid =
+    !!alias && !textTooLong && (!expectsText || kind === "valueEquals" || text.length > 0)
+  const goal: WindowGoal = expectsText ? { alias, kind, text } : { alias, kind }
+
+  const hasClick = state.controls.some((control) => control.enabled && control.action === "click")
+  const hasField = state.controls.some(
+    (control) => control.enabled && control.action === "setValue"
+  )
+  const readOnly = !state.controls.some((control) => control.enabled && control.action)
+  const staticText = state.controls.filter((control) => control.role === "AXStaticText")
+  const canClick = valid && expectsText && staticText.some((control) => control.alias === alias)
+  if (!state.controls.length)
+    return (
+      <p role="status" className="text-sm">
+        {t("noControls")}
+      </p>
+    )
+  return (
+    <div className="space-y-3">
+      <p className="text-sm font-medium">{t("revision", { number: state.revision })}</p>
+      <div className="space-y-2">
+        <div className="text-sm text-muted-foreground">
+          {hasClick && <p>{staticText.length ? t("clickHint") : t("clickNeedsText")}</p>}
+          {hasField && <p>{t("goalHint")}</p>}
+          {readOnly && <p>{t("readOnly")}</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <NativeSelect
+            native
+            aria-label={t("goal")}
+            value={alias}
+            onChange={(event) => setAlias(event.target.value)}
+            wrapperClassName="min-w-32 flex-1"
+          >
+            <NativeSelectOption value="">{t("choose")}</NativeSelectOption>
+            {state.controls.map((control, index) => {
+              const name = control.name || control.value || control.role
+              return (
+                <NativeSelectOption key={control.alias} value={control.alias}>
+                  {t("control", {
+                    number: index + 1,
+                    name: control.role === "AXStaticText" ? t("staticText", { name }) : name,
+                  })}
+                </NativeSelectOption>
+              )
+            })}
+          </NativeSelect>
+          <NativeSelect
+            native
+            aria-label={t("condition")}
+            value={kind}
+            onChange={(event) => setKind(event.target.value as ManualCondition)}
+          >
+            {conditions.map((option) => (
+              <NativeSelectOption key={option} value={option}>
+                {t(option)}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {expectsText && (
+            <Input
+              className="min-w-32 flex-1"
+              aria-label={t("text")}
+              placeholder={t("text")}
+              value={text}
+              maxLength={512}
+              aria-invalid={textTooLong}
+              autoComplete="off"
+              onChange={(event) => setText(event.target.value)}
+            />
+          )}
+          <Button type="button" variant="outline" disabled={!valid} onClick={() => onCheck(goal)}>
+            {t("wait")}
+          </Button>
+          {textTooLong && (
+            <p role="alert" className="basis-full text-sm text-destructive">
+              {t("goalLimit")}
+            </p>
+          )}
+        </div>
+      </div>
+      <ul className="max-h-96 divide-y overflow-auto rounded-md border px-3">
+        {state.controls.map((control, index) => {
+          const name = control.name || control.role
+          const action = control.enabled ? control.action : undefined
+          const value = values[control.alias] ?? ""
+          const insert = action === "insertText"
+          const validValue = insert ? validWindowInsertion(value) : validWindowQuery(value)
+          const invalid = value.length > 0 && !validValue
+          const effect: WindowGoal = { alias: control.alias, kind: "actionEffect" }
+          return (
+            <li key={control.alias} className="flex flex-wrap items-center gap-2 py-3">
+              <div className="min-w-32 flex-1 break-all text-sm">
+                <p className="font-mono text-xs text-muted-foreground">
+                  {t("control", { number: index + 1, name: control.role })}
+                </p>
+                {control.name && <p className="font-medium">{control.name}</p>}
+                {control.value != null && <p className="whitespace-pre-wrap">{control.value}</p>}
+                {!control.enabled && <p className="text-muted-foreground">{t("disabled")}</p>}
+                {control.enabled && !control.action && (
+                  <p className="text-muted-foreground">{t("readOnlyControl")}</p>
+                )}
+                {insert && <p className="text-muted-foreground">{t("insertHint")}</p>}
+                {action === "sortByName" && (
+                  <p className="text-muted-foreground">{t("sortHint")}</p>
+                )}
+              </div>
+              {(action === "setValue" || action === "insertText") && (
+                <>
+                  <Input
+                    className="min-w-32 flex-1"
+                    aria-label={t(insert ? "insertInput" : "newValue", { name })}
+                    placeholder={t(insert ? "insertInput" : "newValue", { name })}
+                    maxLength={insert ? undefined : 256}
+                    aria-invalid={invalid}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={value}
+                    onChange={(event) =>
+                      setValues({ ...values, [control.alias]: event.target.value })
+                    }
+                  />
+                  <Button
+                    type="button"
+                    disabled={!validValue}
+                    onClick={() =>
+                      onCheck(
+                        insert
+                          ? effect
+                          : { alias: control.alias, kind: "valueEquals", text: value },
+                        { alias: control.alias, kind: action, value }
+                      )
+                    }
+                  >
+                    {t(action)}
+                  </Button>
+                  {invalid && (
+                    <p role="alert" className="basis-full text-sm text-destructive">
+                      {insert ? t("insertLimit") : t("valueLimit")}
+                    </p>
+                  )}
+                </>
+              )}
+              {(action === "zoomIn" || action === "zoomOut" || action === "sortByName") && (
+                <Button
+                  type="button"
+                  onClick={() => onCheck(effect, { alias: control.alias, kind: action })}
+                >
+                  {t(action)}
+                </Button>
+              )}
+              {action === "click" && (
+                <Button
+                  type="button"
+                  disabled={!canClick}
+                  onClick={() => onCheck(goal, { alias: control.alias, kind: "click" })}
+                >
+                  {t("click", { name })}
+                </Button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
     </div>
   )
 }

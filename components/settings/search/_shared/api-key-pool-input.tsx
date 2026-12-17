@@ -132,6 +132,7 @@ export function ApiKeyPoolInput({
               type={reveal ? "text" : "password"}
               value={key}
               placeholder={placeholder}
+              aria-label={t("keyBackup", { n: index + 1 })}
               onChange={(e) => updateKey(index, e.target.value)}
               className="h-8 flex-1 text-sm"
               autoComplete="new-password"
@@ -156,6 +157,7 @@ export function ApiKeyPoolInput({
             type={reveal ? "text" : "password"}
             value={draft}
             placeholder={placeholder}
+            aria-label={t("addBackupKey")}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {

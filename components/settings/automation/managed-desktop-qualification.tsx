@@ -35,7 +35,7 @@ interface Props {
 const HISTORY = 5
 
 /**
- * In-Host qualification (ADR-0233 A3, Q25). The Host runs the native checks;
+ * In-Host qualification (ADR-0233). The Host runs the native checks;
  * this panel only starts a run, approves the exact quote it is paused on, or
  * cancels it. Receipts come from the Host, never from this renderer.
  */

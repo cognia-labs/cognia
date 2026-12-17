@@ -133,12 +133,12 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
       if (error instanceof OpenRouterError) {
         setCreditsError(error.message)
       } else {
-        setCreditsError("Failed to fetch credits")
+        setCreditsError(t("openrouterSettings.errors.fetchCreditsFailed"))
       }
     } finally {
       setIsCreditsLoading(false)
     }
-  }, [apiKey, updateOpenRouterSettings])
+  }, [apiKey, updateOpenRouterSettings, t])
 
   // Fetch credits on mount if API key exists
   useEffect(() => {

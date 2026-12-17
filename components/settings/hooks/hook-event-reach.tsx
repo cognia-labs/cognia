@@ -1,9 +1,9 @@
 "use client"
 
 /**
- * HookEventReach — where a hook on the selected event takes effect (F08).
+ * HookEventReach — where a hook on the selected event takes effect.
  *
- * The capability table (`protocol/agent-capabilities.json`, ADR-0040 D13)
+ * The capability table (`protocol/agent-capabilities.json`, ADR-0040)
  * says, for each of Cognia's runtimes and each external agent protocol, what
  * a hook on each event can change there: block, ask, rewrite, add context, or
  * only observe, and why it does nothing where it does not fire. This card

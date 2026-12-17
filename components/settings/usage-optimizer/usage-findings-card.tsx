@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Efficiency findings (ADR-0165 Phase 4).
+ * Efficiency findings (ADR-0165).
  *
  * Renders what the local detectors think about the user's own spend. Three
  * things are deliberate in the presentation, because they are what separates

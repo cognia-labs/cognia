@@ -37,11 +37,7 @@ import {
   getEffectiveSearchCapabilities,
   resolveEngine,
 } from "@cognia/web-search/search-type-router"
-import {
-  GOOGLE_AI_GROUNDING_MODELS,
-  GOOGLE_AI_DEFAULT_MODEL,
-} from "@cognia/web-search/providers/google-ai"
-import { SEARXNG_ENGINE_PATTERN } from "@cognia/web-search/providers/searxng"
+import { GOOGLE_AI_GROUNDING_MODELS, GOOGLE_AI_DEFAULT_MODEL } from "@cognia/web-search/types"
 import {
   Select,
   SelectContent,
@@ -51,7 +47,7 @@ import {
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { createLogger } from "@cognia/logging"
-import type { ProviderKeyTestResult } from "@cognia/web-search/provider-test"
+import type { ProviderKeyTestResult } from "@cognia/web-search/search-service"
 import { ApiKeyPoolInput } from "./_shared/api-key-pool-input"
 import { ProviderDefaultsEditor } from "./_shared/provider-defaults-editor"
 
@@ -103,13 +99,9 @@ export function SearchProviderCard({
   const capabilities = getEffectiveSearchCapabilities(providerId)
   const endpoint = validateSearchEndpoint(settings?.baseUrl)
   const engine = resolveEngine(providerId, settings, {})
-  const invalidEngine = providerId === "searxng" && !!engine && !SEARXNG_ENGINE_PATTERN.test(engine)
-  const invalidModel =
-    providerId === "google-ai" &&
-    !!settings?.model &&
-    !GOOGLE_AI_GROUNDING_MODELS.some((model) => model === settings.model)
-  const canEnable =
-    !retired && isProviderConfigured(providerId, settings) && !invalidEngine && !invalidModel
+  const invalidEngine = issues.includes("unsupported-engine")
+  const invalidModel = issues.includes("unsupported-model")
+  const canEnable = !retired && isProviderConfigured(providerId, settings)
 
   const adjustPriority = useCallback(
     (delta: number) => {
@@ -316,8 +308,8 @@ export function SearchProviderCard({
                       </p>
                     </div>
 
-                    {/* Multi-key rotation pool — only meaningful once a primary key exists */}
-                    {settings?.apiKey ? (
+                    {/* Multi-key rotation pool — shown whenever a primary or backup key exists */}
+                    {settings?.apiKey || (settings?.apiKeys?.length ?? 0) > 0 ? (
                       <ApiKeyPoolInput
                         keys={settings.apiKeys ?? []}
                         onChange={(apiKeys) => {
@@ -439,6 +431,11 @@ export function SearchProviderCard({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
+                        {settings?.model &&
+                          !invalidModel &&
+                          !(GOOGLE_AI_GROUNDING_MODELS as readonly string[]).includes(
+                            settings.model
+                          ) && <SelectItem value={settings.model}>{settings.model}</SelectItem>}
                         {GOOGLE_AI_GROUNDING_MODELS.map((model) => (
                           <SelectItem key={model} value={model}>
                             {model}

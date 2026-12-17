@@ -132,6 +132,17 @@ describe("PresetGrid", () => {
     expect(screen.queryByText("settings.appearance.vscode.menu.setActive")).not.toBeInTheDocument()
   })
 
+  it("keeps the variant label on one line and truncates long plugin source badges", () => {
+    render(<PresetGrid items={ITEMS} activeKey={null} onSelect={jest.fn()} />)
+    const variant = screen.getAllByText("settings.appearance.vscode.variant.dark")[0]
+    expect(variant).toHaveClass("shrink-0", "whitespace-nowrap")
+    const pluginSource = screen.getByText("settings.appearance.vscode.source.fromPlugin:Plugin P")
+    expect(pluginSource).toHaveClass("truncate")
+    const badge = pluginSource.closest('[data-slot="badge"]')
+    expect(badge).toHaveClass("min-w-0", "shrink")
+    expect(badge).toHaveAttribute("title", "settings.appearance.vscode.source.fromPlugin:Plugin P")
+  })
+
   it("shows the empty-state hint when items is []", () => {
     render(<PresetGrid items={[]} activeKey={null} onSelect={jest.fn()} />)
     expect(screen.getByText("settings.appearance.vscode.noResults")).toBeInTheDocument()

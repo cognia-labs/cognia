@@ -175,7 +175,7 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
   /**
    * Turning a surface flag off must also take the published tab / menu down.
    * On paired Web, the Host executes withdrawal inside `adapter_instance_mutate`
-   * so internal `lark_entry_issue` / Host HTTP run in the right process (F09).
+   * so internal `lark_entry_issue` / Host HTTP run in the right process.
    */
   const patchSurfaceFlag = async (flag: LarkBooleanFeatureFlag, checked: boolean) => {
     await patchSettings({ [flag]: checked })
@@ -189,7 +189,7 @@ export function LarkEntrySurfaces({ adapterId }: LarkEntrySurfacesProps) {
 
   /**
    * Turning native `/` commands off revokes Cognia-managed commands on Feishu
-   * while marking `larkSlashRevokePending` so restarts converge if offline (F13).
+   * while marking `larkSlashRevokePending` so restarts converge if offline.
    */
   const patchNativeSlashFlag = async (checked: boolean) => {
     if (checked) {

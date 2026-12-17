@@ -3,10 +3,9 @@
 /**
  * CommandEditorDialog — create / edit a custom slash-command markdown file.
  *
- * Stage 3 (Phase 7c) of the ClaudeCode 完整化 plan. Persistence goes through
- * `lib/slash-commands/custom:saveCustomSlashCommand`, which writes through
- * `@tauri-apps/plugin-fs` on the desktop and through the workspace filesystem
- * on a paired browser or phone.
+ * Persistence goes through `lib/slash-commands/custom:saveCustomSlashCommand`,
+ * which writes through `@tauri-apps/plugin-fs` on the desktop and through the
+ * workspace filesystem on a paired browser or phone.
  *
  * Which scopes are writable is decided by the section
  * (`command-authoring-reach.ts`) and passed in, because it is a property of

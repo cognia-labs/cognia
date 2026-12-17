@@ -1,4 +1,4 @@
-// ADR-0028 Phase 5 — app-level "enable sandbox by default" toggle.
+// ADR-0028 — app-level "enable sandbox by default" toggle.
 //
 // `AppSettings.sandboxDefaultEnabled` is read by
 // `lib/claude/build-options.ts:resolveSendOptions` as the final fallback in

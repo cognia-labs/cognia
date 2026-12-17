@@ -1,23 +1,19 @@
 "use client"
-import { GooseRuntimeFields } from "@/components/agent/external-agent/goose-runtime-fields"
 
 /**
- * AgentEditorDialog — the full create/edit form for an external agent.
+ * Full create/edit form dialog for an external agent configuration (ADR-0216).
  *
- * Extracted from `external-agent-settings.tsx` when the page moved to the
- * rail + overview + inspector layout: the inspector covers quick inline
- * edits, and this dialog stays the deep editor — preset seeding, protocol
- * selection, and every protocol-specific option (Codex sandbox, OpenCode
- * server auth, Pi extension policy, managed DeepSeek Harness), plus the
- * per-configuration choices that let several configurations of one runtime
- * coexist (ADR-0216): state isolation, subscription account, session limits
- * and approval rules.
+ * Complements the inline inspector with full configuration controls: preset
+ * seeding, protocol selection, protocol-specific fields (Codex sandbox,
+ * OpenCode server auth, Pi extension policy, DeepSeek Harness), and per-config
+ * isolation settings (state directory, subscription account, session limits,
+ * and approval rules).
  *
- * Rendered through `ResponsiveFormDialog`: a Dialog on desktop, a bottom
- * Drawer on a phone. All form state lives in this component, above the shell,
- * so a resize across the breakpoint (which swaps the shell) loses nothing.
+ * Rendered via `ResponsiveFormDialog` (Dialog on desktop, bottom Drawer on
+ * mobile) with form state hoisted here so breakpoint switches preserve edits.
  */
 
+import { GooseRuntimeFields } from "@/components/agent/external-agent/goose-runtime-fields"
 import { Surface } from "@/components/surface/surface"
 import { KvEditor } from "@/components/settings/mcp/kv-editor"
 import { kvRowsToObject, objectToKvRows } from "@/components/settings/mcp/mcp-server-utils"
@@ -144,7 +140,7 @@ export type AgentEditorSaveInput = Omit<
   sessionIdleTimeout?: number | null
   /** `null` clears saved sub-task models (also when the Cognia model is turned off). */
   modelRoles?: AgentModelRoleOverrides | null
-  /** Saved credential slots to clear atomically on edit (A12). */
+  /** Saved credential slots to clear atomically on edit. */
   clearCredentialSlots?: ExternalAgentCredentialSlot[]
 }
 

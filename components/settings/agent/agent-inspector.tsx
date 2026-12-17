@@ -1,7 +1,5 @@
 "use client"
 
-import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"
-
 /**
  * AgentInspector — the detail pane for one selected external agent.
  *
@@ -25,6 +23,7 @@ import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-optio
  * manager holding the old configuration.
  */
 
+import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"
 import { Surface } from "@/components/surface/surface"
 import { Spinner } from "@/components/ui/spinner"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"

@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Teams settings section (`TeamsSection`) for listing, creating, editing,
+ * duplicating, and deleting multi-agent teams, including `?team=` deep-link
+ * handling.
+ */
+
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -882,7 +888,7 @@ function countOverrides(members: TeamMember[]): number {
 interface MemberOverrideProps {
   character: Character
   member: TeamMember
-  /** The other members, for the handoff graph (ADR-0177 batch 3). */
+  /** The other members, for the handoff graph (ADR-0177). */
   teammates: readonly { id: string; name: string }[]
   mcpServers: McpServer[]
   onPatch: (patch: Partial<Omit<TeamMember, "characterId">>) => void

@@ -225,10 +225,15 @@ describe("SearchGlobalSettings", () => {
     expect(mocks.setSearchMaxResults).toHaveBeenCalledWith(8)
   })
 
-  it("changes maxRetries via the second slider", () => {
+  it("changes maxRetries once on slider release via the second slider", async () => {
     settings = { searchEnabled: true }
     render(<SearchGlobalSettings />)
-    fireEvent.change(screen.getAllByRole("slider")[1], { target: { value: 4 } })
+    const slider = screen.getAllByRole("slider")[1]
+    fireEvent.change(slider, { target: { value: 4 } })
+    expect(mocks.setSearchMaxRetries).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.pointerUp(slider)
+    })
     expect(mocks.setSearchMaxRetries).toHaveBeenCalledWith(4)
   })
 

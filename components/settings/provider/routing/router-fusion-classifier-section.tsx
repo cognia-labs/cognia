@@ -1,6 +1,6 @@
 "use client"
 
-// The LLM classifier's settings (ADR-0188 D18, B5), inside the Router + Fusion
+// The LLM classifier's settings (ADR-0188), inside the Router + Fusion
 // section. Off by default: Auto requests are labelled by the rules classifier.
 // On, an Auto chat turn or Run API request costs one small ledgered call to the
 // router model picked here, and falls back to the rules on a timeout, an

@@ -46,7 +46,7 @@ export function UnavailablePromptDetail({ promptId }: UnavailablePromptDetailPro
 
   const remove = async (binding: PromptOverrideBindingRow) => {
     try {
-      // Pinned to the account the list was read from (F17).
+      // Pinned to the account the list was read from.
       const database = slots?.find((slot) => slot.binding?.id === binding.id)?.database
       await removePromptBinding(binding, { database })
       toast.success(t("unavailable.removed"))

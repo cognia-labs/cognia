@@ -12,7 +12,7 @@
  *
  * Reachable only where the `sandbox-pool` capability is (a server-backed
  * host, or a desktop, ADR-0221); even there a deployment that never turned
- * the pool on says so and offers nothing (Q39). A desktop's pool is on once
+ * the pool on says so and offers nothing. A desktop's pool is on once
  * it has a remote sandbox provider, so there the notice links to them.
  *
  * # Labeled as not yet real (Working Rule 7)

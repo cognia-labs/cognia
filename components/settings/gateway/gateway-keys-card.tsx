@@ -11,25 +11,23 @@
  * shown exactly once (create returns the full value; every list afterwards is
  * redacted to a fingerprint).
  *
- * A key also carries Run API scopes (ADR-0188 D8). A key without any is
+ * A key also carries Run API scopes (ADR-0188). A key without any is
  * passthrough-only — the chat endpoints exactly as before. Scopes can be
  * granted in the create form or later from the edit form. Rust's create
  * command still issues a scopeless key; the grant follows as an update once
  * the secret is safely on screen, so a failed grant never costs the secret.
  *
  * Creating a key is the panel's primary action, so it opens from the section
- * header and its form sits above the list. It used to be a second section
- * below every existing key, so the more keys there were, the further away the
- * action got. With no keys yet the form is simply open.
+ * header with its form placed above the list (and open by default when no
+ * keys exist) so growing key lists never push it off-screen.
  *
- * Each row also shows what the key has done recently, rolled up from the
- * durable request log by `summarizePerKeyUsage` — which was written for this
- * surface and had never been called. That line opens the request log narrowed
- * to the key.
+ * Each row shows recent per-key activity rolled up from the durable request
+ * log via `summarizePerKeyUsage` and links directly to the request log
+ * filtered to that key.
  *
- * The list tells "still loading" and "could not be read" apart from "no keys":
- * a failed read used to render the empty state, which told the user to create
- * a key they might already have.
+ * The list distinguishes loading and read-failure states from an empty key
+ * set so a transient read error never misleads the user into thinking their
+ * existing keys are gone.
  */
 
 import { Spinner } from "@/components/ui/spinner"
@@ -682,10 +680,9 @@ export function GatewayKeysCard({
                       >
                         <CopyIcon className="size-3.5" aria-hidden />
                       </Button>
-                      {/* The trigger stays put whether or not the confirmation
-                          is open. It used to be REPLACED by a wide destructive
-                          button, so asking to delete visibly re-flowed the row
-                          and moved every other control under the cursor. */}
+                      {/* Keep the delete trigger in place while confirmation
+                          expands below so toggling delete never reflows the
+                          row or shifts adjacent controls under the cursor. */}
                       <Button
                         size="icon-sm"
                         variant={confirmDeleteId === k.id ? "secondary" : "ghost"}

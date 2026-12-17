@@ -20,10 +20,18 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import type { SshHostKeyChange, SshHostKeyUnknown } from "@/lib/terminal/ssh-host-key"
 
 export interface SshHostKeyDialogProps {
@@ -99,44 +107,45 @@ export function SshHostKeyDialog({
           if (!open && !busy) onDismiss()
         }}
       >
-        <AlertDialogContent data-testid="ssh-host-key-unknown-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <ShieldQuestionIcon className="h-4 w-4 text-amber-500" />
+        <AlertDialogContent
+          className={DECISION_DIALOG_CONTENT_CLASS}
+          data-testid="ssh-host-key-unknown-dialog"
+        >
+          <DecisionDialogHeader tone="warning" icon={<ShieldQuestionIcon />}>
+            <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
               {tUnknown("title")}
             </AlertDialogTitle>
-            <AlertDialogDescription>
+            <AlertDialogDescription className="text-[12.5px] leading-relaxed">
               {tUnknown("body", { host: unknown.host, port: unknown.port })}
             </AlertDialogDescription>
-          </AlertDialogHeader>
+          </DecisionDialogHeader>
 
-          <dl className="space-y-2 rounded border p-2.5 text-xs">
-            <div className="space-y-0.5">
-              <dt className="text-[11px] text-muted-foreground">{tUnknown("keyType")}</dt>
-              <dd className="font-mono break-all" data-testid="ssh-host-key-unknown-type">
-                {unknown.keyType}
-              </dd>
-            </div>
-            <div className="space-y-0.5">
-              <dt className="text-[11px] text-muted-foreground">{tUnknown("fingerprint")}</dt>
-              <dd className="font-mono break-all" data-testid="ssh-host-key-unknown-fingerprint">
-                {unknown.presentedFingerprint}
-              </dd>
-            </div>
-          </dl>
+          <DecisionDialogBody>
+            <DecisionSurfaceBox>
+              <DecisionKeyValueList>
+                <DecisionKeyValueRow
+                  label={tUnknown("keyType")}
+                  value={unknown.keyType}
+                  valueTestId="ssh-host-key-unknown-type"
+                />
+                <DecisionKeyValueRow
+                  label={tUnknown("fingerprint")}
+                  value={unknown.presentedFingerprint}
+                  valueTestId="ssh-host-key-unknown-fingerprint"
+                />
+              </DecisionKeyValueList>
+            </DecisionSurfaceBox>
 
-          <p className="text-[11px] text-muted-foreground">{tUnknown("guidance")}</p>
+            <p className="text-xs text-muted-foreground">{tUnknown("guidance")}</p>
 
-          {!canTrust && unavailableReason ? (
-            <p
-              className="text-[11px] text-muted-foreground"
-              data-testid="ssh-host-key-desktop-only"
-            >
-              {unavailableReason}
-            </p>
-          ) : null}
+            {!canTrust && unavailableReason ? (
+              <p className="text-xs text-muted-foreground" data-testid="ssh-host-key-desktop-only">
+                {unavailableReason}
+              </p>
+            ) : null}
+          </DecisionDialogBody>
 
-          <AlertDialogFooter>
+          <DecisionDialogFooter>
             <AlertDialogCancel disabled={busy} data-testid="ssh-host-key-cancel">
               {tUnknown("cancel")}
             </AlertDialogCancel>
@@ -152,7 +161,7 @@ export function SshHostKeyDialog({
                 {busy ? tUnknown("trusting") : tUnknown("trust")}
               </AlertDialogAction>
             ) : null}
-          </AlertDialogFooter>
+          </DecisionDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     )
@@ -165,55 +174,58 @@ export function SshHostKeyDialog({
         if (!open && !busy) onDismiss()
       }}
     >
-      <AlertDialogContent data-testid="ssh-host-key-dialog">
-        <AlertDialogHeader>
-          <AlertDialogTitle className="flex items-center gap-2">
-            <ShieldAlertIcon className="h-4 w-4 text-destructive" />
+      <AlertDialogContent
+        className={DECISION_DIALOG_CONTENT_CLASS}
+        data-testid="ssh-host-key-dialog"
+      >
+        <DecisionDialogHeader tone="danger" icon={<ShieldAlertIcon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
             {t("title")}
           </AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {change ? t("body", { host: change.host, port: change.port }) : null}
           </AlertDialogDescription>
-        </AlertDialogHeader>
+        </DecisionDialogHeader>
 
-        <dl className="space-y-2 rounded border p-2.5 text-xs">
-          <div className="space-y-0.5">
-            <dt className="text-[11px] text-muted-foreground">{t("expected")}</dt>
-            <dd className="font-mono break-all" data-testid="ssh-host-key-expected">
-              {change?.knownFingerprint ?? t("unknownFingerprint")}
-            </dd>
-          </div>
-          <div className="space-y-0.5">
-            <dt className="text-[11px] text-muted-foreground">{t("presented")}</dt>
-            <dd
-              className="font-mono break-all text-destructive"
-              data-testid="ssh-host-key-presented"
-            >
-              {change?.presentedFingerprint}
-            </dd>
-          </div>
-        </dl>
+        <DecisionDialogBody>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow
+                label={t("expected")}
+                value={change?.knownFingerprint ?? t("unknownFingerprint")}
+                valueTestId="ssh-host-key-expected"
+              />
+              <DecisionKeyValueRow
+                label={t("presented")}
+                value={change?.presentedFingerprint}
+                tone="danger"
+                valueTestId="ssh-host-key-presented"
+              />
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
 
-        <p className="text-[11px] text-muted-foreground">{t("guidance")}</p>
+          <DecisionCallout tone="danger">{t("guidance")}</DecisionCallout>
 
-        {/*
-          Said in place of the button rather than instead of the dialog. A
-          companion that hides the whole warning leaves the user with a bare
-          connection failure and no fingerprints, which is strictly less than
-          it can give them.
-        */}
-        {!canTrust && unavailableReason ? (
-          <p className="text-[11px] text-muted-foreground" data-testid="ssh-host-key-desktop-only">
-            {unavailableReason}
-          </p>
-        ) : null}
+          {/*
+            Said in place of the button rather than instead of the dialog. A
+            companion that hides the whole warning leaves the user with a bare
+            connection failure and no fingerprints, which is strictly less than
+            it can give them.
+          */}
+          {!canTrust && unavailableReason ? (
+            <p className="text-xs text-muted-foreground" data-testid="ssh-host-key-desktop-only">
+              {unavailableReason}
+            </p>
+          ) : null}
+        </DecisionDialogBody>
 
-        <AlertDialogFooter>
+        <DecisionDialogFooter>
           <AlertDialogCancel disabled={busy} data-testid="ssh-host-key-cancel">
             {t("cancel")}
           </AlertDialogCancel>
           {canTrust ? (
             <AlertDialogAction
+              variant="destructive"
               disabled={busy}
               onClick={(event) => {
                 // Keep the dialog mounted through the await so the button can
@@ -221,13 +233,12 @@ export function SshHostKeyDialog({
                 event.preventDefault()
                 void trust()
               }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               data-testid="ssh-host-key-trust"
             >
               {busy ? t("trusting") : t("trust")}
             </AlertDialogAction>
           ) : null}
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

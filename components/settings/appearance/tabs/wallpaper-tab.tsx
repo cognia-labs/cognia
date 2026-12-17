@@ -5,8 +5,8 @@
 //
 //   1. enable switch (in the header — it gates the whole panel)
 //   2. the gallery: built-ins + plugin + user-saved, with the two "add"
-//      affordances as trailing "+" tiles rather than the two always-expanded
-//      blocks they used to be. The grid itself is the drop target.
+//      affordances as compact trailing "+" tiles; the grid itself is the
+//      drag-and-drop target.
 //   3. the adjustments, disabled until something is actually selected to
 //      adjust, and split into the two questions they answer:
 //        · Placement — where the image goes (scope, fit, focal point)
@@ -564,8 +564,8 @@ export function WallpaperTab() {
       >
         {!hasActive && <p className="text-xs text-muted-foreground">{t("noActive")}</p>}
 
-        {/* 3a. Placement — the three "where" controls, which used to be spread
-                across a chip row and an unrelated 3-up grid. */}
+        {/* 3a. Placement — groups the three "where" controls (scope, fit,
+                focal point) together. */}
         <Surface
           as="section"
           className="space-y-3 rounded-lg border border-transparent bg-muted/50 p-3"
@@ -802,9 +802,9 @@ export function WallpaperTab() {
                   })}
                 </span>
               )}
-              {/* Solve for the highest opacity that still clears AA rather than
-                  dropping to a hardcoded 0.4 — on a flat wallpaper that used to
-                  throw away most of the image for no readability gain. */}
+              {/* Solve for the highest opacity that still clears WCAG AA
+                  rather than clamping to a fixed 0.4, preserving as much of
+                  the image as readability allows. */}
               {suggestedOpacity !== null && (
                 <Button
                   size="sm"

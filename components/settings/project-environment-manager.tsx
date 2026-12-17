@@ -12,41 +12,33 @@
  *
  * # Layout
  *
- * No frames. It used to be a bordered box holding bordered boxes four levels
- * deep (repository card, provisioning card, a bootstrap card with a bordered
- * fieldset inside, a box per action, a runtime card with a ports box and two
- * more boxes inside), so a 448px sheet lost a third of its width to nested
- * gutters and nothing said which box belonged to which. Every part is now a
- * `ProjectEnvironmentSection` chapter, a heading over a hairline rule.
+ * Sections use flat `ProjectEnvironmentSection` chapters (a heading over a
+ * hairline rule) rather than nested bordered cards so narrow sheets (~448px)
+ * do not lose horizontal width to stacked gutters.
  *
- *  * What the repository ships and what a worktree needs come first, side by
- *    side on a wide pane: they are the stronger statements, and the local
- *    environment is merged on top of them.
- *  * The environments are a list to pick from with the editor beside it (on
- *    a wide pane) or under it (in the sheet). The list replaced a `Select`
- *    that showed one name and hid which environment was the default, which
- *    was switched off and whether its setup last succeeded.
- *  * The editor's verbs sit in a bar that stays at the bottom of the scroll
- *    while the form is on screen. They used to be at the very end of a form
- *    several screens long, under the runtime panel's own Save button, so the
- *    nearest "Save" to most fields saved something else.
+ *  * Repository configuration and worktree provisioning lead (side by side on
+ *    wide panes) because local environments merge on top of them.
+ *  * Environments render as a selectable list alongside (wide pane) or above
+ *    (narrow sheet) the editor so default status, enabled state, and last
+ *    setup result stay visible at a glance.
+ *  * Editor actions stay pinned in a sticky bar at the bottom of the scroll
+ *    container while the form is visible, keeping the environment Save button
+ *    distinct from the runtime panel's own Save button.
  *
- * # Edits are not lost silently
+ * # Unsaved-edit protection
  *
- * Picking another environment, starting a new one, or a reload behind the
- * editor used to replace the working copy without a word. The editor now
- * knows when it holds unsaved edits: it says so in the bar, offers to discard
- * them, asks before anything would drop them, and a reload keeps them.
- * Deleting asks first, and a delete or a setup run that throws reports it
- * instead of leaving the panel disabled.
+ * The editor tracks dirty state, indicates unsaved changes in the action bar
+ * with a Discard control, confirms before switching environments or starting
+ * a new one, and preserves local edits across background reloads. Deletion
+ * requires confirmation, and thrown errors from delete or setup runs surface
+ * feedback instead of leaving the panel stuck disabled.
  *
- * # The repository wins where it applies
+ * # Repository precedence
  *
- * Once the repository's `.cognia/workspace.json` is approved, its setup
- * script and actions replace this device's (`mergeWorkspaceConfig`). The
- * editor kept offering both as if they would run, so the sections that are
- * replaced now say so, and the variables and keyring sections say which local
- * values override the repository's and which required secrets are unbound.
+ * Once `.cognia/workspace.json` is approved, its setup script and actions
+ * override local definitions (`mergeWorkspaceConfig`). Overridden sections
+ * indicate that precedence explicitly, and the variables and keyring sections
+ * mark local overrides and unbound required secrets.
  */
 
 import {
@@ -474,7 +466,7 @@ export function ProjectEnvironmentManager({
     secretScopeRef.current = nextScope
     const ticket = ++secretPreflightGenRef.current
     if (scopeChanged) {
-      // Clear stale Host secret list/preflight immediately on Host or workspace switch (F3/F13).
+      // Clear stale Host secret list/preflight immediately on Host or workspace switch.
       setSecretStatusByRef({})
       setHostSecrets([])
     }
@@ -500,7 +492,7 @@ export function ProjectEnvironmentManager({
   }, [executionRoot, hostScopeKey, secretRefsKey])
 
   /**
-   * Run a project-secret write bound to one captured Host route (F3/F4/F13).
+   * Run a project-secret write bound to one captured Host route.
    * Remote Hosts require an interactive `adminLease`; local desktop calls do
    * not. Reuses `useMigrationLease` so consent prompts and retries match
    * `HostSecretsSection`.
@@ -694,12 +686,10 @@ export function ProjectEnvironmentManager({
 
   const selectDraft = useCallback(
     (environment: ProjectEnvironment | null) => {
-      // A stored row can be missing collections the type declares as always
-      // present (see `hydrateProjectEnvironment`). The panel reads
-      // `draft.actions`, `variables` and `keyringReferences` during render, so
-      // one missing array used to throw and blank the page rather than showing
-      // an environment with an empty list. Normalise once, here, rather than
-      // guarding at each of the eight read sites.
+      // Stored rows can omit collections declared as required in the type
+      // (see `hydrateProjectEnvironment`). Normalize once here so render reads
+      // of `draft.actions`, `variables`, and `keyringReferences` always see
+      // initialized collections instead of throwing or needing repeated guards.
       const hydrated = environment ? hydrateProjectEnvironment(structuredClone(environment)) : null
       const nextVariables = Object.entries(hydrated?.variables ?? {}).map(([name, value]) => ({
         name,

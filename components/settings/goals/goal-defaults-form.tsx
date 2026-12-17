@@ -22,7 +22,7 @@ import { JudgeModelPicker } from "./judge-model-picker"
 /**
  * Edit `AppSettings.goals` — the per-user defaults that apply to every new
  * goal (overridable per-goal from the detail sheet). Covers the budget knobs
- * plus the ADR-0019 Phase 2 judge-customization and pacing controls.
+ * plus the ADR-0019 judge-customization and pacing controls.
  *
  * Laid out as label ↔ control rows on the card-free settings primitives, with
  * number inputs at a bounded width: each one used to stretch the full width of

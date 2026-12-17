@@ -167,6 +167,14 @@ it("saves enable, default, fallback and distillation independently without tests
   await waitFor(() => expect(mockSetFallback).toHaveBeenCalledWith("configured"))
   await selectOption(screen.getByLabelText("Distillation"), "required")
   await waitFor(() => expect(mockSetDistillation).toHaveBeenCalledWith("required"))
+  await selectOption(screen.getByLabelText("Read timeout"), "30000")
+  await waitFor(() =>
+    expect(mockSetReader).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 30_000 }))
+  )
+  await selectOption(screen.getByLabelText("Maximum reader attempts"), "2")
+  await waitFor(() =>
+    expect(mockSetReader).toHaveBeenCalledWith(expect.objectContaining({ maxAttempts: 2 }))
+  )
   expect(screen.getByText(en.consequences.required)).toBeInTheDocument()
   expect(mockTestReader).not.toHaveBeenCalled()
 })

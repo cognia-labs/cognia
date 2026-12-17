@@ -10,7 +10,7 @@
  * `syncUsagePresenceSchedule` (create / retune / delete), so the toggle is
  * the single switch the operator touches.
  *
- * The badge tier needs the `presence.status` capability (Lark 系统状态, Slack
+ * The badge tier needs the `presence.status` capability (Lark system status, Slack
  * profile status, Discord bot presence) — eight of eleven platforms have no
  * such primitive at all. Those platforms used to lose the option silently AND
  * have the dropdown coerced to "card" for display, so a bot whose stored mode

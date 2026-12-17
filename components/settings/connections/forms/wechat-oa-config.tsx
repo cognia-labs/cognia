@@ -4,7 +4,7 @@
  * WeChat Official Account configuration dialog.
  *
  * Safe-mode callback config needs four values: App ID, App Secret (for the
- * access token / 客服 API), the server Token and the EncodingAESKey (for
+ * access token / customer-service API), the server Token and the EncodingAESKey (for
  * signature + AES-256-CBC decrypt, read by the Rust webhook handler). All four
  * are stored in the OS keyring. Delivery surfaces the webhook URL to paste
  * into the WeChat console; Advanced holds Quiet-Hours + Mute.

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings → Gateway → Route tickets (ADR-0090 Phase 2).
+ * Settings → Gateway → Route tickets (ADR-0090).
  *
  * Session-scoped frozen routes. `gateway_mint_route_ticket` /
  * `gateway_revoke_route_ticket` / `gateway_list_route_tickets` had existed

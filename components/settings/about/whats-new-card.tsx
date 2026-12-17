@@ -29,9 +29,8 @@ import { openExternal } from "@/lib/tauri/opener"
 import { AboutCard } from "./about-card"
 
 /**
- * "What's new" feed — an accordion over the curated, offline release notes
- * synced from `releases/notes/*.json` into `lib/updates/release-notes.ts`
- * (A01, A02, A03).
+ * "What's new" accordion over the curated offline release notes synced from
+ * `releases/notes/*.json` into `lib/updates/release-notes.ts`.
  */
 export function WhatsNewCard() {
   const t = useTranslations("settings.about")

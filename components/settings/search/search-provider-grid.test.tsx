@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
-import { testProviderKeyPool } from "@cognia/web-search/provider-test"
+import { testProviderKeyPool } from "@cognia/web-search/search-service"
 
 const mocks = {
   setSearchProviderEnabled: jest.fn(),
@@ -12,7 +12,7 @@ jest.mock("@/stores/settings", () => ({
     selector({ settings, ...mocks }),
 }))
 
-jest.mock("@cognia/web-search/provider-test", () => ({
+jest.mock("@cognia/web-search/search-service", () => ({
   testProviderKeyPool: jest.fn(),
 }))
 
@@ -114,18 +114,22 @@ describe("SearchProviderGrid", () => {
     expect(mockLogInfo).toHaveBeenCalledWith("provider_reset_to_defaults")
   })
 
-  it("enables all configured providers", () => {
+  it("enables all configured providers in one atomic batch", () => {
     render(<SearchProviderGrid />)
     fireEvent.click(screen.getByText("enableAll"))
-    expect(mocks.setSearchProviderEnabled).toHaveBeenCalledWith("tavily", true)
-    // brave has no key → not configured → not enabled
-    expect(mocks.setSearchProviderEnabled).not.toHaveBeenCalledWith("brave", true)
+    expect(mocks.setSearchProviderEnabled).toHaveBeenCalledTimes(1)
+    expect(mocks.setSearchProviderEnabled).toHaveBeenCalledWith(["tavily"], true)
   })
 
-  it("disables all filtered providers", () => {
+  it("disables all filtered non-retired providers in one atomic batch", () => {
     render(<SearchProviderGrid />)
     fireEvent.click(screen.getByText("disableAll"))
-    expect(mocks.setSearchProviderEnabled).toHaveBeenCalledWith("tavily", false)
+    expect(mocks.setSearchProviderEnabled).toHaveBeenCalledTimes(1)
+    expect(mocks.setSearchProviderEnabled).toHaveBeenCalledWith(
+      expect.arrayContaining(["tavily", "brave"]),
+      false
+    )
+    expect(mocks.setSearchProviderEnabled.mock.calls[0][0]).not.toContain("bing")
   })
 
   it("narrows the list via a feature filter", () => {

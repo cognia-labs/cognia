@@ -1,8 +1,5 @@
 "use client"
 
-import { Surface } from "@/components/surface/surface"
-import { TerminalAgentPanel } from "@/components/agent/external-agent/terminal-agent-panel"
-
 /**
  * ExternalAgentSettings — list/detail layout on `SettingsListDetail`.
  *
@@ -22,6 +19,8 @@ import { TerminalAgentPanel } from "@/components/agent/external-agent/terminal-a
  * aside while the list is on screen.
  */
 
+import { Surface } from "@/components/surface/surface"
+import { TerminalAgentPanel } from "@/components/agent/external-agent/terminal-agent-panel"
 import Link from "next/link"
 import {
   useState,

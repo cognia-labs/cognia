@@ -1,8 +1,7 @@
 "use client"
 
 /**
- * Editor for an action's custom input fields — the "支持自定义输入框" half of
- * the tray quick panel.
+ * Editor for an action's custom input fields in the tray quick panel.
  *
  * Each row is one `TrayPanelField`. The id is shown prominently because it is
  * how the effect references the value (`{{id}}`), which is the single thing a

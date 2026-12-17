@@ -180,7 +180,7 @@ export function PermissionsPanel({ onNavigate }: PermissionsPanelProps) {
 }
 
 /**
- * ADR-0020 W2 — every enabled plugin that declares `native:input` or
+ * ADR-0020 — every enabled plugin that declares `native:input` or
  * `native:screen` gets its own tier. Without an override a plugin runs at the
  * Plugin source's tier; an override's `off` follows the default tier, exactly
  * like a source's (`effective_tier(over.tier)`), so it is offered as such.

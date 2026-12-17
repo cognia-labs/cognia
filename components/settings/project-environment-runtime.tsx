@@ -5,7 +5,7 @@
  *
  * One environment definition's runtime selection: which image its agents run
  * in, at what size, lifecycle and isolation, on which agent bundle, with which
- * network presets. Choosing one at all is the project-level opt-in (Q39), so
+ * network presets. Choosing one at all is the project-level opt-in, so
  * the first control is a switch whose "off" writes no selection whatsoever.
  *
  * # Three things this panel labels as not yet real
@@ -598,7 +598,7 @@ export function ProjectEnvironmentRuntime({
           )}
 
           {/* Live, unlike the dormant toggles above: an always-on Host reads it
-              for every dispatched turn (ADR-0224 A8). */}
+              for every dispatched turn (ADR-0224). */}
           <div className="flex items-start justify-between gap-3 @xl/environment-card:col-span-2">
             <div className="min-w-0">
               <Label htmlFor={`${environment.id}-runtime-host-process`} className="text-xs">

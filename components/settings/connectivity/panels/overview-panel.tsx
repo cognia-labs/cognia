@@ -199,37 +199,37 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
             </Badge>
             <span className="text-xs text-muted-foreground">{t(`profile.${profile}`)}</span>
           </Row>
-          {profile === "desktop" && hosting.loaded && hosting.state !== "unsupported" ? (
-            // ADR-0224 A3: whether this desktop is the account's always-on
-            // host, plus effective readiness blockers (#9, #10).
-            (() => {
-              const effectiveStatus = hosting.effectiveStatus ?? hosting.state
-              return (
-                <Row label={t("alwaysOn")} testid="overview-always-on">
-                  <span
-                    className={cn(
-                      "flex items-center gap-1.5 text-sm",
-                      effectiveStatus === "hosting"
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : effectiveStatus === "hosting-blocked"
-                          ? "text-destructive"
-                          : effectiveStatus === "hosting-degraded" ||
-                              effectiveStatus === "standing-by"
-                            ? "text-amber-600 dark:text-amber-400"
-                            : "text-muted-foreground"
-                    )}
-                    data-state={effectiveStatus}
-                  >
-                    <CircleIcon className="size-2 fill-current" aria-hidden="true" />
-                    {t(`alwaysOnValue.${effectiveStatus}`)}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {t(`alwaysOnHint.${effectiveStatus}`)}
-                  </span>
-                </Row>
-              )
-            })()
-          ) : null}
+          {profile === "desktop" && hosting.loaded && hosting.state !== "unsupported"
+            ? // ADR-0224: whether this desktop is the account's always-on
+              // host, plus effective readiness blockers (#9, #10).
+              (() => {
+                const effectiveStatus = hosting.effectiveStatus ?? hosting.state
+                return (
+                  <Row label={t("alwaysOn")} testid="overview-always-on">
+                    <span
+                      className={cn(
+                        "flex items-center gap-1.5 text-sm",
+                        effectiveStatus === "hosting"
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : effectiveStatus === "hosting-blocked"
+                            ? "text-destructive"
+                            : effectiveStatus === "hosting-degraded" ||
+                                effectiveStatus === "standing-by"
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-muted-foreground"
+                      )}
+                      data-state={effectiveStatus}
+                    >
+                      <CircleIcon className="size-2 fill-current" aria-hidden="true" />
+                      {t(`alwaysOnValue.${effectiveStatus}`)}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {t(`alwaysOnHint.${effectiveStatus}`)}
+                    </span>
+                  </Row>
+                )
+              })()
+            : null}
           <Row label={t("link")} testid="overview-link">
             {driving && drivenTone && activeHost ? (
               // The driven host's handshake state, in the registry's words and

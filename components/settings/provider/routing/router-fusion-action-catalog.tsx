@@ -1,6 +1,6 @@
 "use client"
 
-// The Router + Fusion action catalog editor (ADR-0188 D17, B3): what each
+// The Router + Fusion action catalog editor (ADR-0188): what each
 // action runs — the model tier behind every role, how its answer is checked,
 // its run cap, and for a panel its size and web evidence — plus actions of the
 // user's own. Every change gives the action a new configuration hash, shown on

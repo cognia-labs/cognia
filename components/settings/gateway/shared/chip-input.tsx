@@ -1,21 +1,16 @@
 "use client"
 
 /**
- * Add/remove chip list backed by a `string[]` — the gateway's allowlist,
- * exposed models, retry status codes, disable keywords, stripped fields and
- * field-strip re-permits are all this shape.
+ * Shared add/remove chip list backed by a `string[]` — used across gateway
+ * panels for allowlists, exposed models, retry status codes, disable keywords,
+ * stripped fields, and field-strip re-permits. Every detail in the commit
+ * path below is load-bearing (see inline comments).
  *
- * Extracted from `gateway-section.tsx` when that file became a master/detail
- * shell: the six call sites now live in three different panels, so the control
- * had to outlive its former host. Every quirk in the commit path below is
- * load-bearing (see the comments).
- *
- * `validate` exists because three of those lists have a shape Rust enforces
- * later and less helpfully: a bad allowlist CIDR refuses the WHOLE config with
- * an "invalid config" toast, a non-numeric retry status used to be dropped
- * without a word, and a field-strip exception without `provider:` is accepted
- * and then never matches. An invalid draft stays in the input with the reason
- * under it instead of vanishing.
+ * `validate` catches formatting errors before persistence where Rust backend
+ * validation would be opaque or silent: an invalid allowlist CIDR rejects the
+ * whole config, a non-numeric retry status cannot be applied, and a
+ * field-strip exception missing `provider:` would never match. Invalid drafts
+ * stay in the input with an inline error reason instead of being discarded.
  */
 
 import { useId, useState } from "react"

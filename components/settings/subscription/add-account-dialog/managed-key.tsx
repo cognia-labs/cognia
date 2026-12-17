@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Dialog for adding and editing managed-key subscription provider accounts.
+ *
+ * Collects API credentials, plan selection, usage-tracking fields, and optional
+ * custom provider definitions, then discovers models and persists the account.
+ */
+
 import { Spinner } from "@/components/ui/spinner"
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslations } from "next-intl"

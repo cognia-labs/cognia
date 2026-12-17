@@ -196,7 +196,18 @@ function AppearanceDetailHeader({ panel }: { panel: AppearancePanelId }) {
   )
 }
 
-export function AppearanceSection() {
+export interface AppearanceSectionProps {
+  /**
+   * True when mounted inside the mobile `/me/appearance` `SubPageShell`, which
+   * already renders the page title in its sticky header and owns the viewport
+   * scroll. Suppresses the duplicate section heading and lets the active panel
+   * flow inside the outer scroll container instead of freezing the top half of
+   * a narrow phone screen.
+   */
+  embeddedInMobileSubPage?: boolean
+}
+
+export function AppearanceSection({ embeddedInMobileSubPage = false }: AppearanceSectionProps) {
   const t = useTranslations("settings.appearance")
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -254,17 +265,25 @@ export function AppearanceSection() {
 
   return (
     <AppearancePreviewDraftProvider store={previewStore}>
-      <div className="flex h-full min-h-0 flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <Label className="flex items-center gap-2">
-              <PaletteIcon className="size-4" />
-              {t("title")}
-            </Label>
-            <p className="text-xs text-muted-foreground">{t("description")}</p>
+      <div
+        className={cn("flex flex-col", embeddedInMobileSubPage ? "gap-3" : "h-full min-h-0 gap-4")}
+      >
+        {embeddedInMobileSubPage ? (
+          <div className="flex items-center justify-end" data-testid="appearance-mobile-io-bar">
+            <AppearanceConfigToolbar />
           </div>
-          <AppearanceConfigToolbar />
-        </div>
+        ) : (
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <Label className="flex items-center gap-2">
+                <PaletteIcon className="size-4" />
+                {t("title")}
+              </Label>
+              <p className="text-xs text-muted-foreground">{t("description")}</p>
+            </div>
+            <AppearanceConfigToolbar />
+          </div>
+        )}
 
         <SettingsMasterDetail
           nav={() => navNode}
@@ -274,12 +293,19 @@ export function AppearanceSection() {
           activeLabel={t(`nav.items.${activePanel}.label`)}
           navWidth={320}
           triggerTestId="appearance-mobile-nav-trigger"
+          className={embeddedInMobileSubPage ? "flex-none" : undefined}
         >
-          {/* Detail: pinned preview header + the scrolling panel body. A
-              non-scrolling flex header rather than `position: sticky` — same
-              result, no interaction with the overflow/min-h-0 chain. */}
-          <div className={SETTINGS_DETAIL_PANE_CLASS}>
-            <div className="shrink-0 border-b p-3">
+          {/* Detail: pinned preview header + the scrolling panel body on
+              desktop; natural flow inside SubPageShell's outer scroll on
+              mobile so headers do not consume half a narrow screen. */}
+          <div
+            className={
+              embeddedInMobileSubPage ? "flex min-w-0 flex-col" : SETTINGS_DETAIL_PANE_CLASS
+            }
+          >
+            <div
+              className={cn("shrink-0 border-b", embeddedInMobileSubPage ? "px-0 py-2.5" : "p-3")}
+            >
               <AppearanceDetailHeader panel={activePanel} />
             </div>
             {/* `@container/appearance-pane`: panels are now ~700px wide
@@ -288,7 +314,10 @@ export function AppearanceSection() {
                 `hooks-section.tsx`'s `@container/hooks-pane`. */}
             <div
               ref={bodyRef}
-              className="min-h-0 flex-1 overflow-y-auto p-3 @container/appearance-pane"
+              className={cn(
+                "@container/appearance-pane",
+                embeddedInMobileSubPage ? "px-0 py-3" : "min-h-0 flex-1 overflow-y-auto p-3"
+              )}
               data-testid="appearance-panel-body"
             >
               <PanelTransition activeKey={activePanel}>{renderPanel(activePanel)}</PanelTransition>

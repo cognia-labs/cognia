@@ -1,4 +1,4 @@
-// ADR-0028 Phase 7 — Settings → Sandbox section.
+// ADR-0028 — Settings → Sandbox section.
 //
 // Surfaces the per-platform sandbox health, a "Run health probe" button,
 // and a discrete badge for the strict-mode policy ("when unavailable,

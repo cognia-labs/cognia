@@ -1,6 +1,6 @@
 "use client"
 
-// ADR-0028 Phase 14 — Sandbox event log card.
+// ADR-0028 — Sandbox event log card.
 //
 // Reads the shared `automationAuditLog` Dexie table, filters for
 // `surface === "sandbox"`, and renders the newest 50 rows.

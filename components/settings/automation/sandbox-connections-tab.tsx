@@ -267,7 +267,7 @@ function LocalSandboxConnectionsTab({
             <Input id="cua-image" value={image} onChange={(e) => setImage(e.target.value)} />
             <p className="text-xs text-muted-foreground">{t("imageHelp")}</p>
           </div>
-          {/* Opt-in only, with the licence stated first (ADR-0234 Phase 4):
+          {/* Opt-in only, with the licence stated first (ADR-0234):
               the Selkies variant bundles GPL encoders and is built here. */}
           <div className="space-y-1">
             <div className="flex items-center gap-2">

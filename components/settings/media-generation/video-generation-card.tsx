@@ -6,7 +6,7 @@
  * Defaults for every chat video job — the agent's `video_generate` and
  * `/video` — each overridable per call. Only configured providers are listed
  * (the same resolution the job engine uses); on the web build a provider the
- * browser cannot reach is listed but inert (G2). Options a provider's adapter
+ * browser cannot reach is listed but inert. Options a provider's adapter
  * would drop are not offered for it, and switching provider clears them.
  */
 

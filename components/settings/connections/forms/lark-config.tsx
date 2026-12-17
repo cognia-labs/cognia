@@ -93,7 +93,7 @@ interface LarkPersistedSettings {
   transport?: TransportMode
   /** Cached at adapter start by `buildLarkAdapter`; refreshed via the UI affordance. */
   selfBotOpenId?: string
-  /** Bot-menu (快捷指令) `event_key` → action mappings. */
+  /** Bot-menu quick command `event_key` -> action mappings. */
   quickCommands?: IMQuickCommand[]
   /** Opt-in: send replies as the connected user (user_access_token) not the bot. */
   sendAsUser?: boolean
@@ -437,7 +437,7 @@ export function LarkConfigDialog({ open, onOpenChange, row, onCreated }: LarkCon
         redirectUri: redirectUri.trim() || undefined,
         cardPresentation: normalizeLarkCardPresentation(cardPresentation),
         // Changing the Lark App ID invalidates the cached app-scoped bot
-        // open_id so the restarted adapter re-probes `/bot/v3/info` (F08).
+        // open_id so the restarted adapter re-probes `/bot/v3/info`.
         ...(appIdChanged ? { selfBotOpenId: undefined, selfBotOpenIdAppId: undefined } : {}),
       }
 
@@ -708,7 +708,7 @@ export function LarkConfigDialog({ open, onOpenChange, row, onCreated }: LarkCon
 }
 
 // ---------------------------------------------------------------------------
-// Send-as-user section — OAuth connect + opt-in identity toggle (ADR-0009 A4)
+// Send-as-user section — OAuth connect + opt-in identity toggle (ADR-0009)
 // ---------------------------------------------------------------------------
 
 interface SendAsUserFieldsProps {

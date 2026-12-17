@@ -52,7 +52,7 @@ function framePoint(
 
 /**
  * Native frames use the authenticated Host stream, with single-frame RPC as
- * the fallback. A local sandbox built with Selkies (ADR-0234 Phase 4)
+ * the fallback. A local sandbox built with Selkies (ADR-0234)
  * is shown as its live stream instead: a loopback page with a Host-issued
  * session token that can only watch until this viewer holds the control lease.
  */

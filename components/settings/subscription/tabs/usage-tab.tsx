@@ -222,14 +222,10 @@ const RANGES = [
 type RangeKey = (typeof RANGES)[number]["key"]
 
 /**
- * The filter's value space is "all" plus every metered surface.
- *
- * It used to be a hard-coded `["all", "chat", "workflow", "agent-team"]`, which
- * quietly capped the tab at three of the fifteen surfaces `sessionUsage`
- * records. An embedding sweep, an OCR batch or a connector auto-reply all spend
- * real money, all get written, and none of them could be isolated here. The
- * rendered chips are still narrowed to the surfaces that actually appear in the
- * selected range, so the row only ever shows options with rows behind them.
+ * Filter value space covering `"all"` plus every metered `UsageSurface`
+ * recorded in `sessionUsage` (including embeddings, OCR batches, and
+ * connector replies). Rendered chips are narrowed to surfaces present in the
+ * active date range so the row only shows options backed by data.
  */
 type SurfaceFilter = "all" | UsageSurface
 
@@ -440,9 +436,8 @@ export function SubscriptionUsageTab() {
   const setAllSections = (open: boolean) =>
     setFold(() => ({ mode, map: new Map(SECTION_IDS.map((id) => [id, open])) }))
 
-  // Shared clock: this page also renders the overview gauges and the quota
-  // panel, which used to run their own intervals at a different period, so the
-  // same window's countdown ticked at two different moments.
+  // Shared clock with the overview gauges and quota panel so countdowns for
+  // the same billing window stay synchronized across all sections.
   const now = useSubscriptionNow()
 
   const rangeRows = useMemo(
@@ -478,9 +473,8 @@ export function SubscriptionUsageTab() {
   )
   const models = useMemo(() => aggregateByModel(filteredSessionRows), [filteredSessionRows])
   const surfaces = useMemo(() => aggregateBySurface(filteredSessionRows), [filteredSessionRows])
-  // One pass for the headline numbers. The stat grid used to re-reduce the model
-  // rows, so this tab and the `/usage` card computed the same five figures with
-  // two different accumulators and only one of them tracked unpriced turns.
+  // Compute headline figures in one pass via `summarizeSpend` so this tab and
+  // the `/usage` card share the exact same accumulator, including unpriced turns.
   const totals = useMemo(() => summarizeSpend(filteredSessionRows), [filteredSessionRows])
   const contributors = useMemo(
     () => analyzeUsageContributors(filteredSessionRows),
@@ -1111,13 +1105,9 @@ function UsageStatCard({
 }
 
 /**
- * The five headline figures, read straight off {@link summarizeSpend}.
- *
- * They used to be re-derived here by reducing the model rows, which duplicated
- * the accumulator in `usage-report.ts` and quietly disagreed with it: the local
- * version summed only input + output + cache-read (dropping cache writes) and
- * had no notion of a turn nobody could price, so an unpriced run showed a
- * settled dollar figure that was really a floor.
+ * The five headline figures, read straight off {@link summarizeSpend} (rather
+ * than re-reducing model rows) so cache-write tokens and unpriced turns stay
+ * consistent with `usage-report.ts`.
  *
  * Each tile carries its change against the previous equal-length window. The
  * chip's colour follows what "better" means for that figure (cheaper, more

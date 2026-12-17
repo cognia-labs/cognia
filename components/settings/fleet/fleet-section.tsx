@@ -105,7 +105,7 @@ export function FleetSection() {
   const { snapshot } = useFleetSnapshot()
   const livenessFor = (agent: string) => snapshot.liveness?.find((l) => l.agent === agent)
   // Each OpenCode server reports its own controls, and only a server that
-  // reached its command channel recently proves they work now (F35).
+  // reached its command channel recently proves they work now.
   const liveOpencode = (snapshot.runtimeCapabilities ?? []).filter(
     (capability) => capability.agent === "opencode" && capability.live
   )

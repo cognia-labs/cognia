@@ -190,7 +190,7 @@ export function AdaptersTab() {
   }, [pendingPlatform, adapters, pluginKinds, clearPendingPlatform, setSelectedAdapterId])
   /* eslint-enable react-hooks/set-state-in-effect */
 
-  // A connection made here can go on to the always-on host (ADR-0224 A5).
+  // A connection made here can go on to the always-on host (ADR-0224).
   // The move waits for the config dialog to close: some platforms keep it
   // open after the create to finish signing in, and that belongs here first.
   const placement = usePlaceNewItem()

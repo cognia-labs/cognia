@@ -315,4 +315,11 @@ describe("AppearanceSection", () => {
     render(<AppearanceSection />)
     expect(screen.queryByRole("button", { name: "reset.button" })).not.toBeInTheDocument()
   })
+
+  it("drops the duplicate heading and nested scroll trap when embedded in a mobile sub-page", () => {
+    render(<AppearanceSection embeddedInMobileSubPage />)
+    expect(screen.getByTestId("appearance-mobile-io-bar")).toBeInTheDocument()
+    expect(screen.queryByText("description")).not.toBeInTheDocument()
+    expect(screen.getByTestId("appearance-panel-body").className).not.toContain("overflow-y-auto")
+  })
 })

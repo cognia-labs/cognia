@@ -1,6 +1,6 @@
 "use client"
 
-// Static transport-header editor (ADR-0090 Phase 1). Edits a provider's
+// Static transport-header editor (ADR-0090). Edits a provider's
 // `customHeaders` map with inline validation through the shared transport
 // header policy — blocked names (auth, hop-by-hop, Host, browser-forwarding,
 // x-cognia-*) surface a reason-coded error and cannot be saved.

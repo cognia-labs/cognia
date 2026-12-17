@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Settings panel for provisioning and pairing ephemeral GitHub Actions runners
+ * as remote execution hosts.
+ *
+ * Walks through repository setup, runtime image configuration, preflight checks,
+ * active lease polling, QR/payload pairing, and host switching.
+ */
+
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { ArrowRight, CheckCircle2, ChevronLeft, Circle, ExternalLink, Loader2 } from "lucide-react"

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Post-upgrade "What's new" banner (A08).
+ * Post-upgrade "What's new" banner.
  *
  * Shown once after the running app version advances past the last acknowledged
  * version: surfaces changes landed since the previous version, migration and

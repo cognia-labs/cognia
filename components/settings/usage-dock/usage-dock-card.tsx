@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Settings card for the Capacity Dock (ADR-0165 Phase 2).
+ * Settings card for the Capacity Dock (ADR-0165).
  *
  * The card leads with what the platform can actually do. A Wayland compositor
  * that refuses client-side window positioning cannot host an edge rail, and a

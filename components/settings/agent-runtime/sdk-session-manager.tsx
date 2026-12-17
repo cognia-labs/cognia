@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Claude Agent SDK session manager (`SdkSessionManager`).
+ *
+ * Lists host SDK sessions, folds and previews session and subagent
+ * transcripts, supports rename/tag/fork/delete operations, and imports or
+ * links SDK sessions with local chat conversations.
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
@@ -288,7 +296,7 @@ export function SdkSessionManager() {
   const sessionStoreEnabled = useAgentExecutionFlag("claudeSdkSessionStore")
   // The host profile, not the webview kind: `agent_session_api` is answered by
   // the host's sidecar, which a paired phone or browser reaches over the
-  // companion transport and the headless brain owns outright.
+  // companion transport and the headless Node backend owns outright.
   const environment = resolveAgentExecutionEnvironment()
   const hostReachable = agentHostAvailable(environment)
   // `null` until the first list lands, so the first paint is a loading state

@@ -5,7 +5,7 @@
  * of every Claude Code-related settings section so users can hop between
  * adjacent surfaces without bouncing through the sidebar.
  *
- * Stage 5 of the ClaudeCode 完整化 plan. The list is hand-curated rather
+ * The list is hand-curated rather
  * than derived from `SETTINGS_NAV` because we want the order + the "current"
  * entry hidden, both of which need per-section knowledge.
  */

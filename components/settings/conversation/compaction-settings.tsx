@@ -106,7 +106,7 @@ function NumberRow({
  * `AppSettings.compaction` (Partial<CompressionSettings>) end to end; the
  * resolved config flows through `resolveSendOptions` to the engine.
  *
- * The card is split by who reads what (ADR-0268 P3). The rows at the top reach
+ * The card is split by who reads what (ADR-0268). The rows at the top reach
  * Claude Code too: it compacts its own conversation and takes only the
  * switch, a threshold the person set, the tool-result cap, the compact
  * instructions and the notification. The method and its knobs below drive

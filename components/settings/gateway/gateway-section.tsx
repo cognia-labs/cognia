@@ -3,31 +3,27 @@
 /**
  * Inbound LLM Gateway settings (desktop only).
  *
- * A master/detail shell over the persisted `gateway_*` config. It used to be
- * six stacked cards in one ~2000px scroll with no secondary nav; the panels now
- * live under `./panels/` and this file owns only the shared data (config,
- * status, cooldowns), the deep link, the restart action and the layout.
+ * A master/detail shell over the persisted `gateway_*` config. Individual
+ * panels live under `./panels/`; this shell owns the shared state (config,
+ * status, cooldowns), deep linking, the restart action, and the layout.
  *
- * Layout mirrors `appearance-section.tsx`: `SettingsMasterDetail` owns the nav/detail split: the rail tiers off
- * the pane's own width (full → compact → icon → drawer) rather than the
- * viewport, which this pane never gets — it is the window minus the app rail
- * minus the settings sidebar. The detail pane owns its
- * scroll and declares `@container/gateway-pane` so panel internals size off the
- * pane rather than the window.
+ * Layout mirrors `appearance-section.tsx`: `SettingsMasterDetail` owns the
+ * nav/detail split, tiering the rail off the pane's own width
+ * (full → compact → icon → drawer) rather than the viewport, which is reduced
+ * by the app rail and settings sidebar. The detail pane owns its scroll and
+ * declares `@container/gateway-pane` so panel internals size off the pane.
  *
- * The config-backed panels mount only once the persisted config has loaded
- * (`GatewayConfigGate`): the state starts from `DEFAULT_GATEWAY_CONFIG`, and a
- * load failure used to be swallowed, so those defaults were shown as the saved
- * values and the first edit wrote them over the real config.
+ * Config-backed panels mount only after the persisted config loads
+ * (`GatewayConfigGate`). Because local state initializes from
+ * `DEFAULT_GATEWAY_CONFIG`, gating on a successful load prevents a failed read
+ * from displaying defaults as saved values and overwriting real config on the
+ * first edit.
  *
- * Panels link to each other through `navigate` — Overview's setup steps to
- * API keys, a key's usage line to the request log narrowed to that key — so
- * the next step is a click rather than a hunt through the nav.
+ * Panels cross-link via `navigate` (e.g. Overview setup steps → API keys, key
+ * usage → filtered request log).
  *
- * Status is polled while the page is visible. Before, it was read on mount and
- * after a key edit only, so the listener could crash or serve a thousand
- * requests while the Overview kept showing the numbers from when it opened —
- * and the animated counters there never had a new value to roll to.
+ * Listener status is polled while the page is visible so crash states and
+ * live request counters stay up to date without waiting for a manual edit.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"

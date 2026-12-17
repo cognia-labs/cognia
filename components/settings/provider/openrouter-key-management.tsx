@@ -122,12 +122,12 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
       if (err instanceof OpenRouterError) {
         setError(err.message)
       } else {
-        setError("Failed to fetch API keys")
+        setError(t("openrouterSettings.errors.fetchKeysFailed"))
       }
     } finally {
       setIsLoading(false)
     }
-  }, [provisioningKey])
+  }, [provisioningKey, t])
 
   useEffect(() => {
     if (!provisioningKey) return
@@ -159,7 +159,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
       if (err instanceof OpenRouterError) {
         setError(err.message)
       } else {
-        setError("Failed to create API key")
+        setError(t("openrouterSettings.errors.createKeyFailed"))
       }
     } finally {
       setIsCreating(false)
@@ -178,7 +178,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
       if (err instanceof OpenRouterError) {
         setError(err.message)
       } else {
-        setError("Failed to update API key")
+        setError(t("openrouterSettings.errors.updateKeyFailed"))
       }
     }
   }
@@ -193,7 +193,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
       if (err instanceof OpenRouterError) {
         setError(err.message)
       } else {
-        setError("Failed to delete API key")
+        setError(t("openrouterSettings.errors.deleteKeyFailed"))
       }
     }
   }
@@ -269,6 +269,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
                 rel="noopener noreferrer"
                 className="text-primary hover:underline"
               >
+                {/* i18n-exempt: external URL shown verbatim */}
                 openrouter.ai/settings/provisioning
               </a>
             </p>
@@ -335,7 +336,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
                         <Label htmlFor="key-name">{t("name")}</Label>
                         <Input
                           id="key-name"
-                          placeholder="My API Key"
+                          placeholder={t("keyManagement.keyNamePlaceholder")}
                           value={newKeyName}
                           onChange={(e) => setNewKeyName(e.target.value)}
                         />
@@ -363,7 +364,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
                           }
                         >
                           <SelectTrigger>
-                            <SelectValue placeholder="No reset" />
+                            <SelectValue placeholder={t("keyManagement.noReset")} />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="none">{t("keyManagement.noReset")}</SelectItem>
@@ -416,8 +417,10 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
                             <div>
                               <p>{formatCredits(key.limit)}</p>
                               {key.limit_reset && (
-                                <p className="text-muted-foreground capitalize">
-                                  {key.limit_reset} reset
+                                <p className="text-muted-foreground">
+                                  {t("keyManagement.limitResetsEvery", {
+                                    period: t(`keyManagement.${key.limit_reset}`),
+                                  })}
                                 </p>
                               )}
                             </div>

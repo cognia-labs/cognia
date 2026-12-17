@@ -84,6 +84,7 @@ export function SearchGlobalSettings({ onConfigureProviders }: SearchGlobalSetti
   const maxResults = useSettingDraft(searchMaxResults, setSearchMaxResults)
   const searchFallbackEnabled = settings?.searchFallbackEnabled ?? true
   const searchMaxRetries = settings?.searchMaxRetries ?? 2
+  const maxRetries = useSettingDraft(searchMaxRetries, setSearchMaxRetries)
   const defaultSearchProvider: SearchProviderType = settings?.defaultSearchProvider ?? "tavily"
   const defaultSearchSources = settings?.defaultSearchSources ?? []
   const searchProviders = settings?.searchProviders ?? DEFAULT_SEARCH_PROVIDER_SETTINGS
@@ -102,6 +103,12 @@ export function SearchGlobalSettings({ onConfigureProviders }: SearchGlobalSetti
     })
     .sort((a, b) => (searchProviders[a]?.priority ?? 999) - (searchProviders[b]?.priority ?? 999))
   const hasUsableProvider = configuredProviders.length > 0
+  const effectiveDefaultProvider: SearchProviderType =
+    configuredProviders.length === 0
+      ? "tavily"
+      : configuredProviders.includes(defaultSearchProvider)
+        ? defaultSearchProvider
+        : configuredProviders[0]
   const validCustomSources = customSearchSources.filter((source) => Boolean(source.domain))
   const visibleSourceIds = new Set([
     ...configuredProviders,
@@ -185,7 +192,7 @@ export function SearchGlobalSettings({ onConfigureProviders }: SearchGlobalSetti
         <div className="space-y-2">
           <Label className="text-sm">{t("defaultProvider")}</Label>
           <Select
-            value={defaultSearchProvider}
+            value={effectiveDefaultProvider}
             onValueChange={(v) => {
               log.info("default_provider_changed", { provider: v })
               void setDefaultSearchProvider(v as SearchProviderType)
@@ -232,7 +239,7 @@ export function SearchGlobalSettings({ onConfigureProviders }: SearchGlobalSetti
               maxResults.commitValue(value)
             }}
             min={1}
-            max={10}
+            max={50}
             step={1}
           />
         </div>
@@ -240,12 +247,15 @@ export function SearchGlobalSettings({ onConfigureProviders }: SearchGlobalSetti
 
       <div className="space-y-2">
         <Label className="text-sm">
-          {t("maxRetries")}: {searchMaxRetries}
+          {t("maxRetries")}: {maxRetries.value}
         </Label>
         <Slider
-          value={[searchMaxRetries]}
-          onValueChange={([v]) => void setSearchMaxRetries(v)}
-          onValueCommit={([value]) => log.info("max_retries_changed", { value })}
+          value={[maxRetries.value]}
+          onValueChange={([v]) => maxRetries.set(v)}
+          onValueCommit={([value]) => {
+            log.info("max_retries_changed", { value })
+            maxRetries.commitValue(value)
+          }}
           min={0}
           max={5}
           step={1}

@@ -1,17 +1,23 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { Surface } from "@/components/surface/surface"
+import { ActivityIcon } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { formatCostUsd } from "@/lib/provider-diagnostics/format"
 
 export interface RunConfirmDialogProps {
@@ -49,32 +55,38 @@ export function RunConfirmDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("confirm.title")}</AlertDialogTitle>
-          <AlertDialogDescription>
+      <AlertDialogContent className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}>
+        <DecisionDialogHeader tone={free ? "info" : "warning"} icon={<ActivityIcon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("confirm.title")}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {t("confirm.description", {
               requests: requestCount,
               cost: unknownCost ? t("confirm.unknownCost") : formatCostUsd(estimatedCostUsd),
             })}
           </AlertDialogDescription>
-        </AlertDialogHeader>
-        <Surface className="rounded-lg border border-transparent bg-muted/50 p-3 text-sm">
-          <p>
-            {t("confirm.limits", {
-              tokens: limits.maxOutputTokens,
-              requests: limits.maxRequestsPerJob,
-              budget: limits.maxEstimatedCostUsd,
-            })}
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">{t("confirm.noFallback")}</p>
-        </Surface>
-        <AlertDialogFooter>
+        </DecisionDialogHeader>
+        <DecisionDialogBody>
+          <DecisionSurfaceBox>
+            <div className="space-y-1 px-3 py-2.5 text-xs">
+              <p>
+                {t("confirm.limits", {
+                  tokens: limits.maxOutputTokens,
+                  requests: limits.maxRequestsPerJob,
+                  budget: limits.maxEstimatedCostUsd,
+                })}
+              </p>
+              <p className="text-muted-foreground">{t("confirm.noFallback")}</p>
+            </div>
+          </DecisionSurfaceBox>
+        </DecisionDialogBody>
+        <DecisionDialogFooter>
           <AlertDialogCancel>{t("confirm.cancel")}</AlertDialogCancel>
           <AlertDialogAction onClick={onConfirm}>
             {free ? t("confirm.runFree") : t("confirm.runPaid")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Where a new connection runs (ADR-0224 A5 step 7), handed to whichever
+ * Where a new connection runs (ADR-0224 step 7), handed to whichever
  * platform dialog is creating one.
  *
  * Twelve dialogs create connections and none of them should know about

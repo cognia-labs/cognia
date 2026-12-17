@@ -11,9 +11,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { SettingsGrid, SettingsToggle } from "@/components/settings/common/settings-section"
+import { SettingsToggle } from "@/components/settings/common/settings-section"
 import { useSettingsStore } from "@/stores/settings"
 import type { SearchType, SearchDepth, SearchRecency } from "@cognia/web-search/types"
+import { normalizeSearchDomain } from "@cognia/web-search/search-constants"
 import { createLogger } from "@cognia/logging"
 import { DomainListInput } from "./_shared/domain-list-input"
 import { SegmentedControl, type SegmentedOption } from "./_shared/segmented-control"
@@ -54,17 +55,17 @@ export function SearchDefaultsSettings() {
   const setDefaultIncludeDomains = useSettingsStore((s) => s.setDefaultIncludeDomains)
   const setDefaultExcludeDomains = useSettingsStore((s) => s.setDefaultExcludeDomains)
   const setDefaultIncludeAnswer = useSettingsStore((s) => s.setDefaultIncludeAnswer)
-  const setDefaultIncludeRawContent = useSettingsStore((s) => s.setDefaultIncludeRawContent)
 
   const defaultSearchType = settings?.defaultSearchType ?? "general"
   const defaultSearchDepth = settings?.defaultSearchDepth ?? "basic"
   const defaultSearchRecency = settings?.defaultSearchRecency ?? "any"
   const defaultSearchCountry = settings?.defaultSearchCountry ?? ""
-  const defaultSearchLanguage = settings?.defaultSearchLanguage ?? "en"
+  const defaultSearchLanguage = settings?.defaultSearchLanguage ?? ""
   const defaultIncludeDomains = settings?.defaultIncludeDomains ?? []
   const defaultExcludeDomains = settings?.defaultExcludeDomains ?? []
   const defaultIncludeAnswer = settings?.defaultIncludeAnswer ?? true
-  const defaultIncludeRawContent = settings?.defaultIncludeRawContent ?? false
+
+  const validateDomain = (raw: string) => (normalizeSearchDomain(raw) ? null : "invalidDomain")
 
   const lastLoggedCountry = useRef(defaultSearchCountry)
   const lastLoggedLanguage = useRef(defaultSearchLanguage)
@@ -172,9 +173,12 @@ export function SearchDefaultsSettings() {
           label={td("includeDomains")}
           placeholder={td("includeDomainsPlaceholder")}
           domains={defaultIncludeDomains}
+          validate={validateDomain}
+          errorRender={(key) => td(key)}
+          removeAriaLabel={(d) => td("removeDomain", { domain: d })}
           onAdd={(raw) => {
-            const d = raw.toLowerCase()
-            if (defaultIncludeDomains.includes(d)) return
+            const d = normalizeSearchDomain(raw)
+            if (!d || defaultIncludeDomains.includes(d)) return
             log.info("include_domain_added", { domain: d })
             void setDefaultIncludeDomains([...defaultIncludeDomains, d])
           }}
@@ -188,9 +192,12 @@ export function SearchDefaultsSettings() {
           label={td("excludeDomains")}
           placeholder={td("excludeDomainsPlaceholder")}
           domains={defaultExcludeDomains}
+          validate={validateDomain}
+          errorRender={(key) => td(key)}
+          removeAriaLabel={(d) => td("removeDomain", { domain: d })}
           onAdd={(raw) => {
-            const d = raw.toLowerCase()
-            if (defaultExcludeDomains.includes(d)) return
+            const d = normalizeSearchDomain(raw)
+            if (!d || defaultExcludeDomains.includes(d)) return
             log.info("exclude_domain_added", { domain: d })
             void setDefaultExcludeDomains([...defaultExcludeDomains, d])
           }}
@@ -201,26 +208,15 @@ export function SearchDefaultsSettings() {
         />
       </div>
 
-      <SettingsGrid columns={2}>
-        <SettingsToggle
-          id="search-default-include-answer"
-          label={td("includeAnswer")}
-          checked={defaultIncludeAnswer}
-          onCheckedChange={(v) => {
-            log.info("include_answer_changed", { enabled: v })
-            void setDefaultIncludeAnswer(v)
-          }}
-        />
-        <SettingsToggle
-          id="search-default-include-raw"
-          label={td("includeRawContent")}
-          checked={defaultIncludeRawContent}
-          onCheckedChange={(v) => {
-            log.info("include_raw_content_changed", { enabled: v })
-            void setDefaultIncludeRawContent(v)
-          }}
-        />
-      </SettingsGrid>
+      <SettingsToggle
+        id="search-default-include-answer"
+        label={td("includeAnswer")}
+        checked={defaultIncludeAnswer}
+        onCheckedChange={(v) => {
+          log.info("include_answer_changed", { enabled: v })
+          void setDefaultIncludeAnswer(v)
+        }}
+      />
     </div>
   )
 }

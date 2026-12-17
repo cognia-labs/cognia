@@ -2,7 +2,7 @@
 
 /**
  * DispatchRules — shared, self-managing "inbound dispatch rules" section for
- * every IM adapter's detail panel (W3 multi-bot 条件规则表 v1).
+ * every IM adapter's detail panel (multi-bot conditional dispatch rules).
  *
  * Edits `AdapterInstanceRow.dispatchRules`: a declarative, ordered condition
  * table (keywords / regex / sender ids / channel kind → character | team |

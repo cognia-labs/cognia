@@ -3,7 +3,7 @@
 /**
  * Settings → External Bridge → Inbound review.
  *
- * The operator-facing half of ADR-0008 Phase 4. External agents, IDE scanners,
+ * The operator-facing half of ADR-0008 External agents, IDE scanners,
  * and the crawler all deposit `pending` drafts; nothing they submit reaches
  * live state until someone here says so.
  *

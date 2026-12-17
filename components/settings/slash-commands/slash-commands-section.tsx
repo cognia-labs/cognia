@@ -5,8 +5,7 @@
  * surface. Three groups visible at once:
  *   - Built-in: from BUILTIN_SLASH_COMMANDS (read-only descriptors)
  *   - Custom: scanned `.claude/commands/*.md` — Edit / Delete / + New now
- *     write through `lib/slash-commands/custom` (Phase 7c, Stage 3 of
- *     the ClaudeCode 完整化 plan).
+ *     write through `lib/slash-commands/custom`.
  *   - Plugin: registered through the unified registry by plugin manifests.
  */
 

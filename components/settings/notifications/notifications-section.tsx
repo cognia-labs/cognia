@@ -7,10 +7,11 @@
 // the settings store; the routing core consumes these live.
 
 import { useTranslations } from "next-intl"
-import { BellIcon, RotateCcwIcon } from "lucide-react"
+import { BellIcon, PlayIcon, RotateCcwIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Slider } from "@/components/ui/slider"
 import {
@@ -20,18 +21,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { cn } from "@/lib/utils"
 import { useSettingDraft } from "@/hooks/settings/use-setting-draft"
 import { parseHmToMinutes } from "@/lib/appearance/auto-mode"
 import { useSettingsStore } from "@/stores/settings"
 import { NotificationDeliveryPanel } from "./notification-delivery-panel"
 import { useNotificationPermission } from "@/hooks/notifications/use-notification-permission"
-import { resolvePreferences } from "@/lib/notifications/preferences"
+import {
+  resolvePreferences,
+  resolveSoundMode,
+  resolveSoundTone,
+  withSoundMode,
+} from "@/lib/notifications/preferences"
+import { previewNotificationSound } from "@/lib/notifications/sound"
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
+  NOTIFICATION_SOUND_MODES,
+  NOTIFICATION_SOUND_TONES,
   NOTIFICATION_SOURCES,
   type NotificationChannel,
   type NotificationLevel,
   type NotificationPreferences,
+  type NotificationSoundMode,
+  type NotificationSoundTone,
   type NotificationSource,
 } from "@/types/notifications"
 
@@ -123,7 +135,7 @@ export function NotificationsSection() {
   }
 
   return (
-    <div className="space-y-6" data-testid="notifications-settings">
+    <div className="space-y-6" data-testid="notifications-settings" data-setting-id="notifications">
       <div className="space-y-1">
         <Label className="flex items-center gap-2">
           <BellIcon className="size-4" />
@@ -253,11 +265,97 @@ export function NotificationsSection() {
         </div>
       </div>
 
+      {/* Sound policy (3-tier mode + tone + preview) */}
+      <div
+        className="space-y-3 border-t pt-4"
+        data-testid="notification-sound-section"
+        data-setting-id="notification-sound"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <Label className="text-sm">{t("soundLabel")}</Label>
+            <p className="text-xs text-muted-foreground">{t("soundHint")}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Select
+              value={resolveSoundTone(prefs)}
+              disabled={resolveSoundMode(prefs) === "off"}
+              onValueChange={(v) => update({ soundTone: v as NotificationSoundTone })}
+            >
+              <SelectTrigger
+                id="notification-sound-tone"
+                aria-label={t("soundToneLabel")}
+                data-testid="notification-sound-tone"
+                className="h-8 w-40 text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {NOTIFICATION_SOUND_TONES.map((tone) => (
+                  <SelectItem key={tone} value={tone}>
+                    {t(`soundTone.${tone}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 gap-1.5 text-xs"
+              data-testid="notification-sound-preview"
+              onClick={() => previewNotificationSound(resolveSoundTone(prefs))}
+            >
+              <PlayIcon className="size-3.5" aria-hidden />
+              {t("soundPreview")}
+            </Button>
+          </div>
+        </div>
+        <RadioGroup
+          value={resolveSoundMode(prefs)}
+          onValueChange={(v) => update(withSoundMode(prefs, v as NotificationSoundMode))}
+          aria-label={t("soundLabel")}
+          className="gap-2"
+          data-testid="notification-sound-mode-group"
+        >
+          {NOTIFICATION_SOUND_MODES.map((mode) => {
+            const active = resolveSoundMode(prefs) === mode
+            const itemId = `notification-sound-mode-${mode}`
+            return (
+              <label
+                key={mode}
+                htmlFor={itemId}
+                className={cn(
+                  "flex w-full cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors has-[[data-slot=radio-group-item]:focus-visible]:ring-2 has-[[data-slot=radio-group-item]:focus-visible]:ring-ring",
+                  active
+                    ? "border-primary bg-accent/50"
+                    : "border-border bg-background hover:bg-accent/30"
+                )}
+              >
+                <RadioGroupItem id={itemId} value={mode} data-testid={itemId} className="mt-0.5" />
+                <span className="min-w-0 space-y-0.5">
+                  <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                    <span>{t(`soundMode.${mode}.label`)}</span>
+                    {mode === "directed" && (
+                      <span className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        {t("soundModeRecommended")}
+                      </span>
+                    )}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    {t(`soundMode.${mode}.hint`)}
+                  </span>
+                </span>
+              </label>
+            )
+          })}
+        </RadioGroup>
+      </div>
+
       {/* Behaviour toggles */}
       <div className="space-y-3 border-t pt-4">
         {(
           [
-            ["sound", prefs.sound, (on: boolean) => update({ sound: on })],
             ["badge", prefs.badge, (on: boolean) => update({ badge: on })],
             ["appBadge", prefs.appBadge, (on: boolean) => update({ appBadge: on })],
             [

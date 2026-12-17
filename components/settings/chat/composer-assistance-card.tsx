@@ -7,9 +7,17 @@
 
 import { useTranslations } from "next-intl"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Input } from "@/components/ui/input"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { useUIStore, type FollowUpPresentation } from "@/stores/ui/ui-store"
 import {
   ModelOverrideFields,
   useUtilityProviderOptions,
@@ -52,6 +60,8 @@ export function ComposerAssistanceCard() {
   const t = useTranslations("settings.composerAssistance")
   const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
+  const followUpPresentation = useUIStore((s) => s.followUpPresentation)
+  const setFollowUpPresentation = useUIStore((s) => s.setFollowUpPresentation)
 
   const ca: ComposerAssistance = settings?.composerAssistance ?? {}
   const enhanceEnabled = ca.enhance?.enabled !== false
@@ -147,15 +157,42 @@ export function ComposerAssistanceCard() {
       />
 
       {followUpsEnabled ? (
-        <ToggleRow
-          id="composer-prediction-draft"
-          label={t("predictionDraft.label")}
-          hint={t("predictionDraft.hint")}
-          checked={ca.suggestions?.acceptance !== "send"}
-          onChange={(next) =>
-            update({ suggestions: { ...ca.suggestions, acceptance: next ? "draft" : "send" } })
-          }
-        />
+        <>
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <Label htmlFor="composer-followup-presentation" className="text-sm">
+                {t("followUpPresentation.label")}
+              </Label>
+              <p className="text-xs text-muted-foreground">{t("followUpPresentation.hint")}</p>
+            </div>
+            <Select
+              value={followUpPresentation}
+              onValueChange={(v) => setFollowUpPresentation(v as FollowUpPresentation)}
+            >
+              <SelectTrigger
+                id="composer-followup-presentation"
+                className="h-8 w-44 text-xs"
+                aria-label={t("followUpPresentation.label")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="list">{t("followUpPresentation.options.list")}</SelectItem>
+                <SelectItem value="ghost">{t("followUpPresentation.options.ghost")}</SelectItem>
+                <SelectItem value="cards">{t("followUpPresentation.options.cards")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <ToggleRow
+            id="composer-prediction-draft"
+            label={t("predictionDraft.label")}
+            hint={t("predictionDraft.hint")}
+            checked={ca.suggestions?.acceptance !== "send"}
+            onChange={(next) =>
+              update({ suggestions: { ...ca.suggestions, acceptance: next ? "draft" : "send" } })
+            }
+          />
+        </>
       ) : null}
 
       {startersEnabled || followUpsEnabled ? (

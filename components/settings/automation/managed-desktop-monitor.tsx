@@ -8,7 +8,7 @@ import {
   type ManagedDesktopTarget,
 } from "@/lib/automation/managed-desktop-client"
 
-/** What the Host may still bill, what is pending and what needs attention (A7). */
+/** What the Host may still bill, what is pending and what needs attention. */
 export function ManagedDesktopMonitorPanel({ target }: { target: ManagedDesktopTarget }) {
   const t = useTranslations("settings.managedDesktops.monitor")
   const format = useFormatter()

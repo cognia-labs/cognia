@@ -3,10 +3,10 @@
 /**
  * HookGroupEditor — edits a single `HookGroup` (matcher + agents + handler list).
  *
- * Phase 5 of the ClaudeCode 完整化 plan. The matcher field is a Claude Code
- * tool-name regex (or `"*"` / pipe-list). Validation is regex-only — pipe
- * lists work too because they're valid regex alternations. An empty matcher
- * means "match all", consistent with `lib/ai/agent/execution/hooks/types.ts:HookGroup`.
+ * The matcher field is a Claude Code tool-name regex (or `"*"` / pipe-list).
+ * Validation is regex-only — pipe lists work too because they're valid regex
+ * alternations. An empty matcher means "match all", consistent with
+ * `lib/ai/agent/execution/hooks/types.ts:HookGroup`.
  *
  * `agents` is the orthogonal selector: `matcher` narrows by tool, `agents`
  * narrows by which agent produced the turn. It is a COGNIA EXTENSION — this

@@ -68,7 +68,7 @@ function CrashReportsLinkCard() {
  * - Native reports — where crash reports go (the diagnostic service, and
  *   whether they are sent automatically), and a link to the `/logs` Crash
  *   reports channel that lists them
- * - System — ADR-0028 Phase 14 cards (sandbox audit, sidecar restarts) and the
+ * - System — ADR-0028 cards (sandbox audit, sidecar restarts) and the
  *   v49 inbox telemetry exporter
  *
  * The third tab was "Crash logs": a fill-height two-pane crash inspector,

@@ -200,10 +200,8 @@ export function SlackConfigDialog({ open, onOpenChange, row, onCreated }: SlackC
   const reach = useConnectorControlReach()
   /** Whether the connector controls can be driven from here at all. */
   const desktop = reach.available
-  // `reach.available` used to be passed as `isDesktop`, which is a different
-  // question and reads true on a headless profile, so a cloud install derived
-  // a tunnel URL for a host that has no tunnel. The ingress shape belongs to
-  // the host profile, which is what this hook reads.
+  // Derive the ingress base from the host profile rather than `reach.available`
+  // (which can be true on headless profiles without a local tunnel).
   const ingress = useConnectorIngress()
   const ingressBase = ingress.base
   /** Exact redirect Slack's console must have registered. Null with no ingress. */
@@ -248,9 +246,9 @@ export function SlackConfigDialog({ open, onOpenChange, row, onCreated }: SlackC
     }
     setAuthorizing(true)
     try {
-      // Slack's console only accepts an https redirect, so the flow goes
-      // through the connectors relay rather than the `cognia://` scheme it
-      // used to point at — Slack would have rejected that at authorize time.
+      // Slack's OAuth console requires an `https://` redirect URI, so route
+      // authorization through the connectors relay instead of a custom
+      // `cognia://` scheme.
       const effectiveRedirect = relayUrl ?? ""
       if (!effectiveRedirect) {
         toast.error(t("oauthNeedsRelay"))
@@ -385,10 +383,8 @@ export function SlackConfigDialog({ open, onOpenChange, row, onCreated }: SlackC
         })
       }
 
-      // The OAuth app credentials live in the keyring next to the tokens, the
-      // same place `handleSlackOAuth` reads them from at exchange time. They
-      // used to be expected from `NEXT_PUBLIC_SLACK_CLIENT_ID`, which is set
-      // nowhere and which the exchange never looked at.
+      // Persist OAuth app credentials in the keyring alongside the tokens,
+      // matching where `handleSlackOAuth` reads them during token exchange.
       await credentials.persist(adapterId)
 
       // Hot-reload the running adapter so the new keyring material is

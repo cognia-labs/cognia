@@ -13,7 +13,7 @@
  * straight into app settings and has no inherit state, so the rows here are a
  * thin agent-scoped twin.
  *
- * Only the rows that reach the agent's runtime are shown (ADR-0268 P3,
+ * Only the rows that reach the agent's runtime are shown (ADR-0268,
  * `compactionControlsFor`): Claude Code takes the switch and the threshold, an
  * external agent or a Host's configuration none of them. Values stored for the
  * other rows stay and apply again if the agent moves back to Cognia's loop.

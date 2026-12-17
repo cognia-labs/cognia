@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Security & Privacy section (Wave 1.5).
+ * Security & Privacy section.
  *
  * Surfaces the per-action biometric guard policy. Four independent toggles —
  * delete-pairing (sign-out / revoke), backup export, reveal-secrets, and the

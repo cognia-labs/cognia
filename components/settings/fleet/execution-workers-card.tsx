@@ -165,7 +165,7 @@ export function ExecutionWorkersCard({ hosts }: { hosts: readonly FleetHost[] })
             const host = onlineByHost.get(device.hostRef)
             // Worker feature evidence comes from an authenticated manifest:
             // this process's dispatch runtime on the desktop, the Host's fleet
-            // snapshot on a paired client of a headless brain. Device
+            // snapshot on a paired client of a headless Node backend. Device
             // management capabilities are grants, not feature evidence.
             const workerCapabilities =
               getRemoteWorkerRuntime()

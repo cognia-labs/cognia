@@ -152,10 +152,10 @@ export function CustomProviderDialog({
       setupTestStateRef.current = "skipped"
     }
   }, [open, editingProviderId])
-  // ADR-0090 Phase 1 — static transport headers, validated by the shared
+  // ADR-0090 — static transport headers, validated by the shared
   // header policy inside the editor (blocked names never reach the store).
   const [customHeaders, setCustomHeaders] = useState<Record<string, string> | undefined>(undefined)
-  // ADR-0090 Phase 4 — explicit experimental Agent-SDK-via-Gateway opt-in.
+  // ADR-0090 — explicit experimental Agent-SDK-via-Gateway opt-in.
 
   const availableModels = useMemo(
     () =>
@@ -528,7 +528,7 @@ export function CustomProviderDialog({
             )}
           </div>
 
-          {/* Custom transport headers (ADR-0090 Phase 1) */}
+          {/* Custom transport headers (ADR-0090) */}
           <TransportHeadersEditor value={customHeaders} onChange={setCustomHeaders} />
 
           {/* API Key */}

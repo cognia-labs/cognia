@@ -94,7 +94,7 @@ async function dispatchProbe(adapterId: string, platform: PlatformKind): Promise
       // get-me style bot identity endpoint wired here.
       return
     case "wecom":
-      // No identity probe — WeCom 智能机器人 exposes no getMe-style API; the
+      // No identity probe — WeCom AI bot exposes no getMe-style API; the
       // bot's `aibotid` only arrives on the first inbound frame. The probe
       // button is hidden (see `probeSupported`).
       return

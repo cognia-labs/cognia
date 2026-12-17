@@ -279,7 +279,7 @@ function ExportBlock() {
             checked={includeApiKey}
             onCheckedChange={(checked) => {
               setIncludeApiKey(checked)
-              // F8: backups containing API keys must be encrypted.
+              // Backups containing API keys must be encrypted.
               if (checked && encryption === "plaintext") {
                 setEncryption("auto-key")
               }

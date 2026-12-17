@@ -59,3 +59,17 @@ it("makes account sync and the recovery key findable in both languages", () => {
   expect(enFinder.controls.accountSync).toBe("Account sync and recovery key")
   expect(zhFinder.controls.accountSync).toBe("账号同步与恢复密钥")
 })
+
+it("makes notification sound findable by sound / chime / mute keywords in both locales", () => {
+  const soundCtrl = SETTING_CONTROLS.find((c) => c.id === "notification-sound")
+  expect(soundCtrl).toMatchObject({
+    sectionId: "notifications",
+    labelKey: "notificationSound",
+    settingKey: "notificationPreferences",
+  })
+  expect(soundCtrl?.keywords).toEqual(
+    expect.arrayContaining(["sound", "chime", "mute", "声音", "提示音", "静音"])
+  )
+  expect(enFinder.controls.notificationSound).toBe("Notification sound")
+  expect(zhFinder.controls.notificationSound).toBe("通知提示音")
+})

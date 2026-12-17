@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * DingTalk (钉钉) configuration dialog.
+ * DingTalk configuration dialog.
  *
  * Needs the App Key + App Secret from the DingTalk open platform; inbound runs
  * over Stream mode (clientId/clientSecret = appKey/appSecret) and outbound mints

@@ -85,7 +85,7 @@ interface ImportConflict {
   conflictType: "exists" | "different_settings"
   currentValue?: string
   importValue?: string
-  /** True when the imported row points credentials at a different baseURL origin (D02). */
+  /** True when the imported row points credentials at a different baseURL origin. */
   destinationChanged?: boolean
 }
 
@@ -269,7 +269,7 @@ function isDestinationOriginChanged(
 /**
  * Pure conflict detector shared by preview and apply time so every built-in
  * field difference (baseURL, defaultModel, enabledModels, key pool, disabled
- * rows with config, etc.) is surfaced consistently and respected by Skip (D02).
+ * rows with config, etc.) is surfaced consistently and respected by Skip.
  */
 export function detectProviderImportConflicts(
   data: ExportData,
@@ -514,7 +514,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
     onClose?.()
   }
 
-  // Detect conflicts between import data and existing settings (D02)
+  // Detect conflicts between import data and existing settings
   const detectImportConflicts = useCallback(
     (data: ExportData): ImportConflict[] =>
       detectProviderImportConflicts(
@@ -631,7 +631,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
       const safeData = validation.data
       // Recompute live conflicts at apply time, namespaced by bucket (`builtin:` /
       // `custom:`) so built-in and custom providers cannot cross-collide and
-      // concurrent settings edits cannot bypass Skip (D02).
+      // concurrent settings edits cannot bypass Skip.
       const liveConflicts = detectImportConflicts(safeData)
       const conflictKeys = new Set([
         ...importConflicts.map((c) => `${c.type}:${c.id}`),
@@ -664,7 +664,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
 
           // Merge: schema-aware secret preservation via `splitProviderSecrets` +
           // `joinProviderSecrets`, NEVER carrying local secrets onto a changed
-          // baseURL origin (D02).
+          // baseURL origin.
           if (hasConflict && importResolution === "merge" && currentSettings) {
             const { secrets: localSecrets } = splitProviderSecrets(currentSettings)
             const publicIncoming = stripProviderSecrets(importSettings)
@@ -678,7 +678,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
             mutations.push(Promise.resolve(setProviderSettings(id, merged)))
           } else if (destinationChanged && !importSettings.apiKey && !importSettings.apiKeys) {
             // Key-less overwrite targeting a different baseURL origin must clear
-            // inherited local credentials rather than forwarding them there (D02).
+            // inherited local credentials rather than forwarding them there.
             mutations.push(
               Promise.resolve(
                 setProviderSettings(id, {
@@ -739,7 +739,7 @@ export function ProviderImportExport({ onClose, compact = false }: ProviderImpor
               isDestinationOriginChanged(currentProvider.baseURL, normalized.baseURL)
             )
             // A key-less export keeps the local key only when the baseURL origin
-            // did not change; never forward a local key to a different origin (D02).
+            // did not change; never forward a local key to a different origin.
             const apiKey = destinationChanged
               ? importedKey
               : importResolution === "merge"

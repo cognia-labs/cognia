@@ -256,7 +256,7 @@ export function WebRtcCard() {
             : t("invalidTurnServer", { value: bad.value })
         )
       }
-      // F32: never silently drop malformed lines and delete their stored
+      // Never silently drop malformed lines and delete their stored
       // keyring entries; block the save until invalid lines are fixed/removed.
       if (invalidIce.length > 0 || invalidTurn.length > 0) {
         return
@@ -275,7 +275,7 @@ export function WebRtcCard() {
         nextSecretRef: string
       }
       try {
-        // S1: TURN credentials never reach Dexie in plaintext. Dexie keeps the
+        // TURN credentials never reach Dexie in plaintext. Dexie keeps the
         // URL and a `kr:<keyId>` sentinel; unchanged entries keep their key.
         const persisted = await persistTurnServers(
           turn,
@@ -457,7 +457,7 @@ export function WebRtcCard() {
             setForm((prev) => ({
               ...prev,
               turnProviderKind: nextKind,
-              // F25: never carry a previous vendor's secret ref or typed token
+              // Never carry a previous vendor's secret ref or typed token
               // across a provider switch; restore the saved ref only if the
               // user returns to the already-saved vendor before saving.
               turnProviderToken: "",

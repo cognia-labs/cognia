@@ -101,7 +101,7 @@ export function SshHosts() {
   const activeProjectId = useProjectStore((state) => state.activeProjectId)
   const terminal = useMemo<TerminalSettings>(() => settings?.terminal ?? {}, [settings?.terminal])
   const hosts = useMemo(() => (terminal.sshHosts ?? []) as SshHostProfile[], [terminal.sshHosts])
-  // A08: mirror latest edited hosts synchronously so rapid sequential edits
+  // Mirror latest edited hosts synchronously so rapid sequential edits
   // never overwrite a cleared `credentialRef` from a stale render closure.
   const hostsRef = useRef<SshHostProfile[]>(hosts)
   useEffect(() => {
@@ -152,7 +152,7 @@ export function SshHosts() {
   function updateHost(id: string, patch: Partial<SshHostProfile>): void {
     const currentHosts = hostsRef.current
     const existing = currentHosts.find((host) => host.id === id)
-    // A08: never retain a saved keyring reference after changing host, port,
+    // Never retain a saved keyring reference after changing host, port,
     // username, privateKeyPath, jumpHostId, or proxyCommand — otherwise a secret
     // bound to one server/route could be presented to another endpoint.
     const endpointChanged =
@@ -377,7 +377,7 @@ export function SshHosts() {
       } finally {
         setSavingCredentialId(null)
       }
-      // A08: re-read the latest hosts after keyring IPC; if the user edited
+      // Re-read the latest hosts after keyring IPC; if the user edited
       // this host's endpoint while Keychain was busy, clear the just-written
       // secret and abort rather than resurrecting or binding it to another host.
       const latestList = hostsRef.current
@@ -434,7 +434,7 @@ export function SshHosts() {
           <SshConfigImportDialog
             hosts={hosts}
             onImport={async (result) => {
-              // A08: best-effort remove keyring entries stripped by import overwrite.
+              // Best-effort remove keyring entries stripped by import overwrite.
               if (canStoreSecrets) {
                 const nextById = new Map(result.profiles.map((profile) => [profile.id, profile]))
                 for (const prev of hostsRef.current) {

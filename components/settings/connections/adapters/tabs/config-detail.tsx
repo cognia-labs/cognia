@@ -139,11 +139,11 @@ export function ConfigDetail({ row }: ConfigDetailProps) {
        * answers, this one whom it may message on its own. */}
       <AdapterOutboundRecipients adapterId={row.id} />
 
-      {/* Whose account this bot's turns use and who authorized it (ADR-0243
-       * phase 4). Renders only for a platform with per-person authorizations. */}
+      {/* Whose account this bot's turns use and who authorized it (ADR-0243).
+       * Renders only for a platform with per-person authorizations. */}
       <AdapterDelegatedAuthorizations adapterId={row.id} />
 
-      {/* Bot-wide response SLA + escalation chain defaults (slice 1B). */}
+      {/* Bot-wide response SLA + escalation chain defaults. */}
       <h3 className="pt-2 text-sm font-semibold">{t("sections.slaEscalation")}</h3>
       <SlaEscalationDefaults adapterId={row.id} />
 
@@ -155,8 +155,7 @@ export function ConfigDetail({ row }: ConfigDetailProps) {
       <LarkWhitelistEditor adapterId={row.id} />
 
       {/* Lark-only: web entry base, entry feature-flag overrides, callback
-       * authorization mode, and the Chat Tab / group-menu surface list
-       * (plan 2026-07-24 dual-entry epic). */}
+       * authorization mode, and the Chat Tab / group-menu entry list. */}
       {row.type === "lark" && <LarkEntrySurfaces adapterId={row.id} />}
 
       {/* Lark-only: the identity registry admin loop (tenant admission, bind
@@ -190,13 +189,13 @@ export function ConfigDetail({ row }: ConfigDetailProps) {
       <h3 className="pt-2 text-sm font-semibold">{t("sections.responder")}</h3>
 
       {/* Instance-level AI binding defaults (persona / team / model /
-       * reasoning — W1 multi-bot). Self-managing; one mount covers every
-       * platform, so the 11 per-platform create dialogs stay untouched. */}
+       * reasoning). Self-managing; one mount covers every platform, so the 11
+       * per-platform create dialogs stay untouched. */}
       <AiBindingDefaults adapterId={row.id} />
 
-      {/* Inbound dispatch rules (条件规则表 — W3 multi-bot). Declarative
-       * keyword/regex/sender/channel → character|team|workflow routing;
-       * self-managing, one mount covers every platform. */}
+      {/* Inbound dispatch rules. Declarative keyword/regex/sender/channel ->
+       * character|team|workflow routing; self-managing, one mount covers every
+       * platform. */}
       <DispatchRules adapterId={row.id} />
 
       <h3 className="pt-2 text-sm font-semibold">{t("sections.permissions")}</h3>
@@ -209,7 +208,7 @@ export function ConfigDetail({ row }: ConfigDetailProps) {
       <OutboundTuning adapterId={row.id} />
 
       {/* Bot-wide default for quoting the triggering message in group / thread
-       * replies (ADR-0009 §3A.3). Self-hides on platforms without `send.reply`. */}
+       * replies (ADR-0009). Self-hides on platforms without `send.reply`. */}
       <ReplyQuotingDefault adapterId={row.id} />
 
       <h3 className="pt-2 text-sm font-semibold">{t("sections.platform")}</h3>
@@ -221,9 +220,8 @@ export function ConfigDetail({ row }: ConfigDetailProps) {
        * the governed delivery gateway for durable end-to-end coverage. */}
       <SendTestMessageSection adapterId={row.id} platform={row.type} />
 
-      {/* The same dispatcher the adapters list uses. This panel used to carry
-       * its own copy of the ladder, which had no plugin fallback, so a
-       * contributed adapter's Edit button opened nothing at all. */}
+      {/* Shared dispatcher used by both this panel and the adapters list,
+       * including plugin fallbacks. */}
       <AdapterConfigDialog
         kind={editing ? row.type : null}
         row={row}

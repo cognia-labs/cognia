@@ -1,6 +1,6 @@
 "use client"
 
-// Read-only Provider Profile Store surface (ADR-0090 Phase 1): shows the
+// Read-only Provider Profile Store surface (ADR-0090): shows the
 // derived provider → deployment → transport chain for a legacy provider id,
 // so users can see how the unified execution layer will address this row.
 // Credentials are shown as reference KINDS only — never values.

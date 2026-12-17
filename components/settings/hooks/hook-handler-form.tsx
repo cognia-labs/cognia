@@ -3,11 +3,11 @@
 /**
  * Capability-aware editor for every handler the selected runtime proves.
  *
- * Phase 5 of the ClaudeCode 完整化 plan. Renders inside `HookGroupEditor`,
- * which owns the array of handlers in a single `HookGroup`. This form is
- * controlled — the parent passes the current value and gets `onChange` for
- * every keystroke. Validation lives in the parent's "Save" gate via the
- * exported `validateHandler`, and is echoed inline here for feedback.
+ * Renders inside `HookGroupEditor`, which owns the array of handlers in a
+ * single `HookGroup`. This form is controlled — the parent passes the current
+ * value and gets `onChange` for every keystroke. Validation lives in the
+ * parent's "Save" gate via the exported `validateHandler`, and is echoed
+ * inline here for feedback.
  */
 
 import { useId } from "react"

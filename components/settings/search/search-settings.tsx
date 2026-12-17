@@ -11,7 +11,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { SettingsPageHeader } from "@/components/settings/common/settings-section"
 import { useIsNarrow } from "@/hooks/ui/use-media-query"
 import { SearchSettingsNav } from "./search-settings-nav"
@@ -57,86 +56,84 @@ export function SearchSettings() {
   const ActiveComponent = activeSection.Component
 
   return (
-    <TooltipProvider delayDuration={300}>
-      <SearchSectionNavProvider navigate={navigate}>
-        <div className="flex h-full min-h-0 flex-col gap-4">
-          <SettingsPageHeader
-            title={t("title")}
-            description={t("description")}
-            icon={<Search className="h-5 w-5" />}
-            className="mb-0"
-          />
+    <SearchSectionNavProvider navigate={navigate}>
+      <div className="flex h-full min-h-0 flex-col gap-4">
+        <SettingsPageHeader
+          title={t("title")}
+          description={t("description")}
+          icon={<Search className="h-5 w-5" />}
+          className="mb-0"
+        />
 
-          {isNarrow ? (
-            <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
-              <Accordion
-                type="single"
-                collapsible
-                value={active}
-                onValueChange={(v) => {
-                  if (isSearchSection(v)) navigate(v)
-                }}
-              >
-                {SEARCH_SECTIONS.map((section) => {
-                  const SectionComponent = section.Component
-                  return (
-                    <AccordionItem key={section.id} value={section.id}>
-                      <AccordionTrigger>
-                        <span className="flex items-center gap-2">
-                          {section.icon}
-                          {t(section.labelKey)}
-                        </span>
-                      </AccordionTrigger>
-                      <AccordionContent>
-                        <div className="pt-1">
-                          <SectionComponent />
-                        </div>
-                      </AccordionContent>
-                    </AccordionItem>
-                  )
-                })}
-              </Accordion>
-            </div>
-          ) : (
-            /* The rail used to be a flat 220px with no breakpoint at all, so
+        {isNarrow ? (
+          <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+            <Accordion
+              type="single"
+              collapsible
+              value={active}
+              onValueChange={(v) => {
+                if (isSearchSection(v)) navigate(v)
+              }}
+            >
+              {SEARCH_SECTIONS.map((section) => {
+                const SectionComponent = section.Component
+                return (
+                  <AccordionItem key={section.id} value={section.id}>
+                    <AccordionTrigger>
+                      <span className="flex items-center gap-2">
+                        {section.icon}
+                        {t(section.labelKey)}
+                      </span>
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <div className="pt-1">
+                        <SectionComponent />
+                      </div>
+                    </AccordionContent>
+                  </AccordionItem>
+                )
+              })}
+            </Accordion>
+          </div>
+        ) : (
+          /* The rail used to be a flat 220px with no breakpoint at all, so
                the detail column was whatever the pane had left — 204px in an
                835px window. `SettingsListDetail` measures the pane and keeps
                the rail a share of it. */
-            <SettingsListDetail listWidth={260}>
-              {/* ── Master rail ─────────────────────────────────────────── */}
-              <Surface
-                as="aside"
-                className="min-h-0 overflow-y-auto rounded-lg border border-transparent bg-muted/50 p-2"
-              >
-                <SearchSettingsNav active={active} onSelect={navigate} />
-              </Surface>
+          <SettingsListDetail listWidth={260}>
+            {/* ── Master rail ─────────────────────────────────────────── */}
+            <Surface
+              as="aside"
+              className="min-h-0 overflow-y-auto rounded-lg border border-transparent bg-muted/50 p-2"
+            >
+              <SearchSettingsNav active={active} onSelect={navigate} />
+            </Surface>
 
-              {/* ── Detail panel ────────────────────────────────────────── */}
-              <Surface
-                as="section"
-                className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
-              >
-                <header className="flex shrink-0 items-center gap-3 border-b px-4 py-3">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                    {activeSection.icon}
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-semibold leading-tight">
-                      {t(activeSection.labelKey)}
-                    </h3>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {t(activeSection.descKey)}
-                    </p>
-                  </div>
-                </header>
-                <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
-                  <ActiveComponent />
+            {/* ── Detail panel ────────────────────────────────────────── */}
+            <Surface
+              as="section"
+              className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-transparent bg-muted/50"
+            >
+              <header className="flex shrink-0 items-center gap-3 border-b px-4 py-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                  {activeSection.icon}
+                </span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold leading-tight">
+                    {t(activeSection.labelKey)}
+                  </h3>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {t(activeSection.descKey)}
+                  </p>
                 </div>
-              </Surface>
-            </SettingsListDetail>
-          )}
-        </div>
-      </SearchSectionNavProvider>
-    </TooltipProvider>
+              </header>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+                <ActiveComponent />
+              </div>
+            </Surface>
+          </SettingsListDetail>
+        )}
+      </div>
+    </SearchSectionNavProvider>
   )
 }

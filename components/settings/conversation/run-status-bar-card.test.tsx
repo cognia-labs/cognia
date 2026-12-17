@@ -17,10 +17,12 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import { RunStatusBarCard } from "./run-status-bar-card"
+import { useUIStore } from "@/stores/ui/ui-store"
 
 beforeEach(() => {
   settingsValue = null
   save.mockReset()
+  useUIStore.setState({ runShowTtft: true, runShowWhenIdle: false, runInspectBehavior: "auto" })
 })
 
 test("groups the six metric toggles under one card", () => {
@@ -89,4 +91,19 @@ test("reflects a persisted config", () => {
   render(<RunStatusBarCard />)
   expect(screen.getByLabelText("speed.label")).not.toBeChecked()
   expect(screen.getByLabelText("contextPct.label")).toBeChecked()
+})
+
+test("controls TTFT, idle Last-run visibility, and inspect behavior via useUIStore", async () => {
+  const user = userEvent.setup()
+  render(<RunStatusBarCard />)
+  const ttft = screen.getByLabelText("ttft.label")
+  const idle = screen.getByLabelText("showWhenIdle.label")
+  expect(ttft).toBeChecked()
+  expect(idle).not.toBeChecked()
+  expect(screen.getByLabelText("inspectBehavior.label")).toBeInTheDocument()
+
+  await user.click(ttft)
+  await user.click(idle)
+  expect(useUIStore.getState().runShowTtft).toBe(false)
+  expect(useUIStore.getState().runShowWhenIdle).toBe(true)
 })
