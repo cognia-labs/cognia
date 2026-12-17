@@ -166,7 +166,7 @@ export async function resumeImportedSessionNative(
   }
 
   // Pin active database scope before the async handshake so a mid-handshake
-  // account switch cannot bind the wrong database (A08).
+  // account switch cannot bind the wrong database.
   let pinnedDb: ReturnType<typeof getDb> | undefined
   let pinnedScope: ReturnType<typeof captureDatabaseScope> | undefined
   if (activeDatabaseName() !== null) {
@@ -192,7 +192,7 @@ export async function resumeImportedSessionNative(
     }
     pinnedScope?.assertActive()
     // Record the actual connected preset that completed the handshake so turn 1
-    // preserves verified native resume instead of clearing it (A28).
+    // preserves verified native resume instead of clearing it.
     const verifiedPresetId = externalAgentPresetIdOf(connected.config) ?? presetId
     const verifiedBinding = {
       ...binding,

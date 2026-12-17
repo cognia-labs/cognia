@@ -79,7 +79,7 @@ export type SessionImportState =
       sessionsAdded: number
       messagesAdded: number
       cancelled?: boolean
-      /** Per-source conversion fidelity of this import (ADR-0090 Phase 8). */
+      /** Per-source conversion fidelity of this import (ADR-0090). */
       lossBySource?: Record<
         string,
         import("@cognia/agent-config-types/canonical-session").SessionLossReport
@@ -128,7 +128,7 @@ export function useSessionImport(deps: UseSessionImportDeps = {}) {
   const lastRefsRef = useRef<SessionRef[]>([])
   const abortRef = useRef<AbortController | null>(null)
   // Monotonic operation token so late async resolutions after `reset()` or a
-  // newer scan/pick/import can never clobber the current state (A12).
+  // newer scan/pick/import can never clobber the current state.
   const operationIdRef = useRef(0)
 
   const reset = useCallback(() => {

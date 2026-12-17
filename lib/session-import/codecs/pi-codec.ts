@@ -1,4 +1,4 @@
-// Pi session codec (ADR-0119, ADR-0090 Phase 8).
+// Pi session codec (ADR-0119, ADR-0090).
 //
 // Import: Pi's JSONL carries text, thinking and fully-resolved tool calls, so
 // `toCanonical` is `structured` — the same tier as Claude Code, and for the

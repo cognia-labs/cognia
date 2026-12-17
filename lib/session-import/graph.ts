@@ -62,7 +62,7 @@ function graphRevision(nodes: readonly ImportedSessionGraphNode[]): string {
     feed(JSON.stringify(normalizeForHash(header.lifecycle ?? null)))
     feed("\u001f")
     // Include structured canonical state so goal/plan/task/checkpoint/history
-    // mutations bump the source revision and surface mirror divergence (A27).
+    // mutations bump the source revision and surface mirror divergence.
     feed(
       JSON.stringify(
         normalizeForHash({
@@ -82,7 +82,7 @@ function graphRevision(nodes: readonly ImportedSessionGraphNode[]): string {
 
 /**
  * Recompute and stamp `sourceRevision` after an adapter enriches graph nodes
- * with structured state (`goals`, `plans`, `tasks`, `history`, etc.) (A27).
+ * with structured state (`goals`, `plans`, `tasks`, `history`, etc.).
  */
 export function refreshImportedSessionGraphRevision(
   graph: ImportedSessionGraph

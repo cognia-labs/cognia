@@ -654,10 +654,11 @@ export const geminiCliSessionSource: AgentSessionSourceAdapter = {
   id: "gemini-cli",
   displayName: "Gemini CLI",
   labelKey: "gemini-cli",
-  // Captured with the official recorder and independently loaded by upstream:
-  // scripts/smoke/gemini-history-smoke.ts; fixture kept beside the generation gate.
-  verifiedVersion: "0.72.0",
-  verifiedAt: "2026-10-25",
+  // Captured with the official recorder and independently loaded by upstream
+  // (scripts/smoke/gemini-history-smoke.ts); v0.74.0 chatRecordingService.ts
+  // is byte-identical to v0.72.0 (sha256 27c6da526bf46a97...).
+  verifiedVersion: "0.74.0",
+  verifiedAt: "2026-12-16",
   acceptedExtensions: ACCEPTED,
 
   // `roots.geminiDir` first: it comes from the Rust resolver, which is the one

@@ -179,7 +179,7 @@ async function scanCodexSummaries(input: SessionScanInput): Promise<SessionSumma
   for (const root of codexSessionSource.scanRoots(input.home, input.roots)) {
     rawPaths.push(...(await walkFiles(input.fs, root, isCodexRolloutFileName)))
   }
-  // Drop `.jsonl.zst` siblings when a plain `.jsonl` copy already exists (A19).
+  // Drop `.jsonl.zst` siblings when a plain `.jsonl` copy already exists.
   const files = dedupeCodexRolloutPaths(rawPaths)
   const scanned = await mapBounded(files, CORPUS_READ_LANES, async (file) => {
     await budget()
@@ -290,7 +290,7 @@ export const codexSessionSource: AgentSessionSourceAdapter = {
 
   // `$CODEX_HOME` relocates the whole tree; `roots` carries it (the renderer
   // can't read env vars — see `lib/agent-roots/`). Include both active and
-  // archived Codex rollout directories (A19).
+  // archived Codex rollout directories.
   scanRoots(home, roots) {
     const base = roots?.codexHome || (home ? joinPath(home, ".codex") : "")
     return base ? [joinPath(base, "sessions"), joinPath(base, "archived_sessions")] : []
@@ -341,9 +341,9 @@ export const codexSessionSource: AgentSessionSourceAdapter = {
 
     // Use the cached lightweight summary index (built during `listSessions` or
     // lazily on demand) so selecting 1 session only reads and parses its own
-    // connected component rather than the entire corpus (A22), while always
+    // connected component rather than the entire corpus, while always
     // pinning `ref.locator` so duplicate native IDs never resolve to the wrong
-    // file version (A02).
+    // file version.
     const summaryIndex = await loadCodexSummaryIndex(input)
     const selectedSummary = summaryIndex.byLocator.get(ref.locator)
     let directSelected: ParsedSession | undefined

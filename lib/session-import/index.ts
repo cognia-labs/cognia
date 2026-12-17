@@ -38,7 +38,7 @@ const SCAN_SOURCE_CONCURRENCY = 4
 
 /**
  * In-process write serialization keyed by database name so manual imports and
- * background Live Sync watch writes cannot interleave transactions (A29).
+ * background Live Sync watch writes cannot interleave transactions.
  */
 const importWriteLocks = new Map<string, Promise<void>>()
 
@@ -173,7 +173,7 @@ export async function resolveScanInput(
   const fs = partial.fs ?? realSessionFs()
   const home = partial.home ?? (await resolveHome()) ?? ""
   // Local desktop history reads run against this machine's `session_import_fs`,
-  // so always resolve local vendor roots instead of a paired remote Host's (A18).
+  // so always resolve local vendor roots instead of a paired remote Host's.
   const roots = partial.roots ?? (await resolveVendorRoots({ local: true }))
   const pickedFiles = partial.pickedFiles
     ? normalizePickedSessionFiles(partial.pickedFiles)
@@ -200,7 +200,7 @@ export interface SessionScanError {
 }
 
 export interface ScanAllSourcesOptions {
-  /** Called progressively as each source finishes scanning (A21). */
+  /** Called progressively as each source finishes scanning. */
   onSourceComplete?: (chunk: {
     sourceId: string
     summaries: SessionSummary[]
@@ -484,7 +484,7 @@ export async function parseSessions(
  */
 /**
  * Fold one converted conversation's loss report into the per-source aggregate
- * the import returns (ADR-0090 Phase 8), which the fidelity report shows.
+ * the import returns (ADR-0090), which the fidelity report shows.
  */
 function foldCanonicalLoss(
   conversion: import("./codec-types").SessionCodecConversion,
@@ -531,7 +531,7 @@ export async function importSessions(
   const sourceSnapshotAt = Date.now()
 
   // Pin the active account database & runtime target scope at import start so
-  // mid-import account switches can never split one import across two DBs (A05).
+  // mid-import account switches can never split one import across two DBs.
   const pinnedRuntimeScope = getRuntimeTargetScopeKey()
   let pinnedDb: ReturnType<typeof getDb> | undefined
   let pinnedDbScope: ReturnType<typeof captureDatabaseScope> | undefined
@@ -607,7 +607,7 @@ export async function importSessions(
     if (signal?.aborted) break
     const parsedRef = await parseRefConversations(ref, input, projectId, singleFile)
     // Check abort AFTER the async parse returns so a cancelled in-flight read
-    // never appends new writes to the buffer or Dexie (A12).
+    // never appends new writes to the buffer or Dexie.
     if (signal?.aborted) break
     assertScopeUnchanged()
     if (parsedRef.failure) failures.push(parsedRef.failure)
@@ -661,7 +661,7 @@ export async function importSessions(
     parsed += 1
     onProgress?.({ phase: "parsing", done: parsed, total })
     // Chunk by ref count AND message/byte budgets so one huge session flushes
-    // promptly without ballooning a single Dexie transaction (A24).
+    // promptly without ballooning a single Dexie transaction.
     if (
       parsed - flushed >= size ||
       bufferedMessages >= maxMessagesPerChunk ||
@@ -671,7 +671,7 @@ export async function importSessions(
     }
   }
   // Persist work already parsed and buffered BEFORE cancellation; any in-flight
-  // parse that completed after abort was discarded above (A12).
+  // parse that completed after abort was discarded above.
   await flush()
   return { sessions, messages, lossBySource, details, ...(failures.length ? { failures } : {}) }
 }

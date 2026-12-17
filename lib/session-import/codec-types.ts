@@ -1,4 +1,4 @@
-// Session codec contract (ADR-0090 Phase 8).
+// Session codec contract (ADR-0090).
 //
 // EXTENDS — does not replace — `AgentSessionSourceAdapter`: an adapter that
 // declares a `codec` can convert its parsed `ImportedConversation` into the

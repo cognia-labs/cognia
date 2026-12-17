@@ -31,7 +31,7 @@ async function readNativeHistory<K extends keyof HistoryFsResults>(
 }
 
 /**
- * Check whether a native-resume working directory (`cwd`) exists on disk (A07).
+ * Check whether a native-resume working directory (`cwd`) exists on disk.
  *
  * Uses the dedicated local-UI `session_resume_cwd_exists` Tauri command on
  * desktop because ordinary project repositories live outside `session_import_fs`'s

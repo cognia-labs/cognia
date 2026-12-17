@@ -98,7 +98,7 @@ interface SessionIndex {
   entries: IndexedOpencodeSession[]
   sessions: OpencodeSession[]
   byLocator: Map<string, OpencodeSession>
-  /** Single coherent winner per native ID so conversation and structured state never mix versions (A02). */
+  /** Single coherent winner per native ID so conversation and structured state never mix versions. */
   byId: Map<string, OpencodeSession>
   locatorBySession: Map<OpencodeSession, string>
   childrenByParent: Map<string, OpencodeSession[]>
@@ -217,7 +217,7 @@ export const opencodeSessionSource: AgentSessionSourceAdapter = {
   async listSessions(input: SessionScanInput) {
     if (!input.pickedFiles?.length) {
       // On desktop without a custom reader, list from lightweight SQLite
-      // summaries so discovery and watch checks skip the `part` table (A23).
+      // summaries so discovery and watch checks skip the `part` table.
       const lightweight = await readOpencodeSessionSummaries(input.home)
       if (lightweight !== null) {
         const byId = new Map(lightweight.map((row) => [row.id, row]))

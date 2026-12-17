@@ -381,7 +381,7 @@ export function SessionImportDialog({ trigger, sourceId }: SessionImportDialogPr
           )}
           {state.status === "error" && (
             // When an import run failed, retry re-invokes `onImport` on the
-            // failed refs; for scan/unrecognized-pick errors, return to idle (A14).
+            // failed refs; for scan/unrecognized-pick errors, return to idle.
             <Button
               size="sm"
               variant="ghost"

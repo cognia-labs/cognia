@@ -1,3 +1,10 @@
+/**
+ * Generic session-import source adapter for portable external agent logs.
+ *
+ * Scans local agent directories and desktop store projections, parses JSON,
+ * JSONL, or Markdown transcripts into canonical sessions, and builds session graphs.
+ */
+
 import type { ImportedConversation } from "@/lib/data/importers/types"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import { redactText } from "@cognia/redact"
@@ -608,7 +615,7 @@ function mergeParsedSessions(
 
 /**
  * Stream-parse each artifact as it is read instead of buffering every raw file
- * body alongside the parsed graph in memory simultaneously (A23).
+ * body alongside the parsed graph in memory simultaneously.
  */
 async function collectParsed(
   config: PortableSourceConfig,

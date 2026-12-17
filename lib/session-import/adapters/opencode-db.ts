@@ -77,7 +77,7 @@ export function hasCustomOpencodeReader(): boolean {
 
 /**
  * Lightweight session summary scan on desktop that avoids reading the `part`
- * table during discovery and watch watermark checks (A23). Returns `null` when
+ * table during discovery and watch watermark checks. Returns `null` when
  * a custom reader is installed or outside Tauri so callers fall back cleanly.
  */
 export async function readOpencodeSessionSummaries(
@@ -90,7 +90,7 @@ export async function readOpencodeSessionSummaries(
 
 /**
  * Read only the requested OpenCode session IDs (plus descendants) on desktop
- * so importing 1 session does not transfer the entire SQLite corpus over IPC (A23).
+ * so importing 1 session does not transfer the entire SQLite corpus over IPC.
  */
 export async function readOpencodeSessionsByIds(
   home: string,

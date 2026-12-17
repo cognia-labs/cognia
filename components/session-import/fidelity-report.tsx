@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Session conversion fidelity report (ADR-0090 Phase 8).
+ * Session conversion fidelity report (ADR-0090).
  *
  * Renders a `SessionLossReport` honestly: the five-level fidelity badge with
  * its meaning, a provenance marker for rebuilt records, and every loss entry

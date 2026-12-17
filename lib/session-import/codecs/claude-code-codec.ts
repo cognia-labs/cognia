@@ -1,4 +1,4 @@
-// Claude Code session codec (ADR-0090 Phase 8).
+// Claude Code session codec (ADR-0090).
 //
 // Import: the JSONL transcripts parse into full text+tool parts, so
 // `toCanonical` is `structured`. Materialize: per the R1 spike verdict

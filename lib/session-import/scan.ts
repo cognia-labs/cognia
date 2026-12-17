@@ -27,7 +27,7 @@ const SCAN_READ_LANES = 8
  * selected file (and directory picks or manual callers can occasionally supply
  * duplicate paths). Using a stable synthetic locator when `path` is empty or
  * duplicated guarantees each picked file keeps a distinct identity across
- * listing, UI selection, and parsing (A01).
+ * listing, UI selection, and parsing.
  */
 export function pickedFileLocator(
   file: PickedSessionFile,

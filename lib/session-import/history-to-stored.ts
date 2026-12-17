@@ -45,7 +45,7 @@ export function historyPartToStoredPart(part: HistoryPart): Part {
         built.output = part.result.output
         // Rollout-imported `image_generation_call` carries base64 bytes inside
         // `output.base64`; project a rich `mcpContent` image block so the tool
-        // card renders the generated image instead of raw base64 JSON (F02).
+        // card renders the generated image instead of raw base64 JSON.
         if (
           part.name === "image_generation" &&
           part.result.output &&

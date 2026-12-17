@@ -261,11 +261,11 @@ export const SESSION_IMPORT_GENERATION_FIXTURES: readonly SessionImportGeneratio
   fixture(
     "gemini-cli",
     "current",
-    "0.72.0",
-    "https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/services/chatRecordingService.ts",
+    "0.74.0",
+    "https://github.com/google-gemini/gemini-cli/blob/v0.74.0/packages/core/src/services/chatRecordingService.ts",
     ["set", "rewindTo", "patch", "agentId", "structured-memory", "reasoning", "usage"],
     { artifact: "gemini-0.61.0-session.jsonl", sessionId: "gemini-0.61.0-acceptance" },
-    "2026-10-25"
+    "2026-12-16"
   ),
   fixture(
     "gemini-cli",

@@ -82,7 +82,7 @@ function updateWatchStatus(patch: Partial<SessionImportWatchStatus>): void {
   for (const listener of statusListeners) listener()
 }
 
-/** Snapshot of Live Sync runtime health for UI status indicators (A11). */
+/** Snapshot of Live Sync runtime health for UI status indicators. */
 export function getSessionImportWatchStatus(): SessionImportWatchStatus {
   return watchStatus
 }
@@ -281,7 +281,7 @@ export function stopSessionImportWatch(deps: SessionImportWatchDeps = {}): Promi
     const record = active
     active = null
     if (record) safeUnlisten(record.unlisten)
-    // Cancel in-flight and queued watch imports immediately on stop (A11).
+    // Cancel in-flight and queued watch imports immediately on stop.
     if (typeof cancelAllWatchImports === "function") cancelAllWatchImports()
     updateWatchStatus({
       state: "stopped",

@@ -52,7 +52,7 @@ export interface SessionImportDetail {
   loss: SessionLossReport
 }
 
-/* ── Usage scanning (ADR-0165 Phase 0) ────────────────────────────────── */
+/* ── Usage scanning (ADR-0165) ────────────────────────────────── */
 
 /** Phase of an in-flight import, for progress reporting. */
 export type ImportPhase = "parsing" | "writing"
@@ -83,14 +83,14 @@ export interface ImportOptions {
    * Each ref is parsed from its own file only — set by the fs-watch live-sync
    * path, where one changed transcript must not re-scan the source's whole
    * corpus. Forwarded to `parseGraph` and marks the persistence call as a
-   * partial graph so missing children are not tombstoned (A04).
+   * partial graph so missing children are not tombstoned.
    */
   singleFile?: boolean
   /** Conflict handling when a deterministic session id already exists. */
   conflictStrategy?: import("@/lib/data/importers/types").ChatImportConflictStrategy
-  /** Max messages per Dexie transaction chunk before flushing early (A24). */
+  /** Max messages per Dexie transaction chunk before flushing early. */
   maxMessagesPerChunk?: number
-  /** Max estimated payload bytes per Dexie transaction chunk before flushing early (A24). */
+  /** Max estimated payload bytes per Dexie transaction chunk before flushing early. */
   maxBytesPerChunk?: number
 }
 

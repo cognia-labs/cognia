@@ -1,4 +1,4 @@
-// Codex session codec (ADR-0090 Phase 8).
+// Codex session codec (ADR-0090).
 //
 // Import: Codex rollout files parse into text+tool parts (`structured`).
 // No `materialize`: Codex has no public path to seed one of its sessions

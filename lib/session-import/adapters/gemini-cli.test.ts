@@ -210,10 +210,10 @@ describe("parseGeminiChat", () => {
 })
 
 describe("geminiCliSessionSource", () => {
-  it("pins its validation to the certified 0.72.0 format and remains compatible with the bundled 0.61.0 artifact", () => {
+  it("pins its validation to the bundled 0.74.0 format and remains compatible with historical 0.61.0 artifacts", () => {
     const bundled = bundledVersions.runtimes.find((runtime) => runtime.id === "gemini-cli")!
-    expect(geminiCliSessionSource.verifiedVersion).toBe("0.72.0")
-    expect(bundled.version).toBe("0.61.0")
+    expect(geminiCliSessionSource.verifiedVersion).toBe("0.74.0")
+    expect(bundled.version).toBe("0.74.0")
     const content = readFileSync(
       path.join(process.cwd(), "lib/session-import/fixtures/gemini-0.61.0-session.jsonl"),
       "utf8"

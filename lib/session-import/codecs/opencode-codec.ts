@@ -1,4 +1,4 @@
-// OpenCode session codec (ADR-0090 Phase 8).
+// OpenCode session codec (ADR-0090).
 //
 // Import: OpenCode storage parses into text+tool parts (`structured`). No
 // `materialize` — no public seed-from-external path; honestly import-only.

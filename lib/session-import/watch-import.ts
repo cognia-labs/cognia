@@ -61,13 +61,13 @@ let watchGeneration = 0
 /**
  * Tracks `(sourceId, locator) -> sessionId` observed on single-file watch
  * imports so a subsequent file deletion can identify the vanished mirror row
- * without guessing from filename alone (A10).
+ * without guessing from filename alone.
  */
 const observedSingleFileSessionIds = new Map<string, string>()
 
 /**
  * Abort any in-flight watch import and drop all queued watch jobs immediately
- * when Live Sync is stopped (A11).
+ * when Live Sync is stopped.
  */
 export function cancelAllWatchImports(): void {
   watchGeneration += 1
@@ -135,7 +135,7 @@ function pruneVanishedWatermarks(sourceId: string, presentSummaries: SessionSumm
  * If a Claude Code subagent transcript (`<dir>/<sessionId>/subagents/<subId>.jsonl`)
  * triggers a watch event, resolve back to its parent `<dir>/<sessionId>.jsonl`
  * so the subagent is re-imported inside its parent graph rather than as a
- * standalone root (A04).
+ * standalone root.
  */
 function resolveWatchTranscriptPath(sourceId: string, changedPath: string): string {
   if (sourceId !== "claude-code") return changedPath
@@ -182,7 +182,7 @@ async function markVanishedSourceRoots(
 ): Promise<void> {
   if (activeDatabaseName() === null || roots.length === 0) return
   // Only treat absent sessions as deleted when at least one scan root actually
-  // exists on disk — protects against unmounted drives or temporary root loss (A10).
+  // exists on disk — protects against unmounted drives or temporary root loss.
   let anyRootExists = false
   for (const root of roots) {
     try {
@@ -318,7 +318,7 @@ async function runWatchImportNow(
         if (!isSourceWatchTranscriptPath(source, targetPath, input.home, input.roots)) {
           return EMPTY
         }
-        // Distinguish source file deletion from transient read errors (A10).
+        // Distinguish source file deletion from transient read errors.
         let fileExists = true
         if (typeof input.fs?.exists === "function") {
           try {
@@ -333,7 +333,7 @@ async function runWatchImportNow(
         }
         // One-file-one-session: re-parse just the changed transcript.
         // `singleFile` keeps `parseGraph` from undoing the narrowing AND tells
-        // `applyImportedMerged` not to tombstone omitted sibling children (A04).
+        // `applyImportedMerged` not to tombstone omitted sibling children.
         const ref = { sourceId: source.id, originalSessionId: "", locator: targetPath }
         const res = await importSessions([ref], input, opts.projectId, {
           singleFile: true,
