@@ -30,10 +30,6 @@ import {
   type DescribeCollabNotificationDeps,
 } from "./notifications-sync"
 
-jest.mock("@cognia/logging", () => ({
-  loggers: { shell: { info: jest.fn(), warn: jest.fn() } },
-}))
-
 // The store's persistence: the read-propagation tests drive the real store.
 const mockPatchNotification = jest.fn(async () => undefined)
 jest.mock("@/lib/db/notifications", () => ({
@@ -627,12 +623,13 @@ describe("read propagation", () => {
     for (let i = 0; i < 5; i += 1) await new Promise((done) => setTimeout(done, 0))
   }
 
-  function propagation(account: string) {
+  function propagation(account: string, assertPartition?: () => void) {
     const local = memoryStorage()
     const flushed: CollabNotificationsScope[] = []
     const records = new Map<string, NotificationRecord>()
     const stop = installCollabNotificationReadPropagation(account, {
       local,
+      assertPartition,
       flush: async (scope) => {
         flushed.push(scope)
       },
@@ -711,6 +708,21 @@ describe("read propagation", () => {
     p.stop()
   })
 
+  it("drops an outstanding archive lookup when the partition changes", async () => {
+    let active = true
+    const p = propagation("acct-switch", () => {
+      if (!active) throw new Error("partition changed")
+    })
+    useNotificationStore.setState({ items: [record({ id: "rec_1" })] })
+    p.records.set("rec_1", record({ id: "rec_1", readState: "done" }))
+    useNotificationStore.setState({ items: [] })
+    active = false
+    await flushPromises()
+    expect(p.pending()).toEqual([])
+    expect(p.flushed).toEqual([])
+    p.stop()
+  })
+
   it("stops watching once detached", async () => {
     const p = propagation("acct-stop")
     p.stop()
@@ -783,6 +795,25 @@ describe("installCollabNotificationsSync", () => {
     expect(detachReads).toHaveBeenCalled()
     expect(win.listeners.size).toBe(0)
     expect(doc.listeners.size).toBe(0)
+  })
+
+  it("uses the installed partition guard when forwarding local reads", async () => {
+    const h = harness("acct-read-pin")
+    let active = true
+    const stop = installCollabNotificationsSync("acct-read-pin", {
+      ...h.deps,
+      assertPartition: () => {
+        if (!active) throw new Error("partition changed")
+      },
+    })
+    await settle()
+    useNotificationStore.setState({ items: [record({ id: "rec_1" })] })
+    active = false
+    await useNotificationStore.getState().markRead("rec_1")
+    await settle()
+    expect(h.server.markCalls).toEqual([])
+    expect(loadCollabNotificationsState(h.scope, h.deps).pendingReadIds).toEqual([])
+    stop()
   })
 
   it("writes only into the account database it was installed for", async () => {

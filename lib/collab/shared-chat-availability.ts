@@ -226,7 +226,7 @@ function installTriggers(): void {
   }
 }
 
-/** Hear every change of the answer. The first listener installs the refresh triggers. */
+/** Subscribe to every change of the answer. The first listener installs the refresh triggers. */
 export function subscribeSharedChatAvailability(listener: () => void): () => void {
   listeners.add(listener)
   installTriggers()

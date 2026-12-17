@@ -2,7 +2,7 @@
 
 /**
  * The shared workspaces this person can open without a folder on this device,
- * live (F30): the current collaboration org's directory mirror minus every
+ * live: the current collaboration org's directory mirror minus every
  * workspace a local row already stands for.
  *
  * Empty with no collaboration org, before the org is read, and before the

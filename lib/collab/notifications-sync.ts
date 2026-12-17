@@ -1,5 +1,4 @@
 "use client"
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 
 /**
  * The client half of ADR-0207: collaboration notifications reach the local
@@ -65,6 +64,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
  * Concurrent requests coalesce: one pull in flight, at most one queued rerun.
  */
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { loggers } from "@cognia/logging"
 
 import type {
@@ -469,7 +469,7 @@ export interface CollabNotificationsSyncDeps extends CollabNotificationsStorageD
     row: CollabNotification,
     context: { orgId: string; endpoint: string }
   ) => Promise<CollabNotificationPresentation>
-  /** Cancellation fence when an account sync listener is disposed mid-pull (F09). */
+  /** Cancellation fence when an account sync listener is disposed mid-pull. */
   signal?: AbortSignal
   now?: () => number
 }
@@ -850,6 +850,7 @@ export interface CollabNotificationReadPropagationDeps extends CollabNotificatio
   /** Post the queued reads for one scope now; defaults to resolve + flush. */
   flush?: (scope: CollabNotificationsScope) => Promise<void>
   resolve?: CollabNotificationsSyncDeps["resolve"]
+  assertPartition?: CollabNotificationsSyncDeps["assertPartition"]
   /** The store to watch; defaults to the app's notification store. */
   store?: Pick<typeof useNotificationStore, "subscribe">
 }
@@ -882,11 +883,23 @@ export function installCollabNotificationReadPropagation(
   deps: CollabNotificationReadPropagationDeps = {}
 ): () => void {
   const store = deps.store ?? useNotificationStore
+  const assertPartition = deps.assertPartition ?? pinActivePartition()
+  const partitionCurrent = (): boolean => {
+    try {
+      assertPartition()
+      return true
+    } catch {
+      return false
+    }
+  }
   const getRecord =
     deps.getRecord ??
     (async (id: string) => {
+      if (!partitionCurrent()) return undefined
       const { getNotification } = await import("@/lib/db/notifications")
-      return getNotification(id)
+      if (!partitionCurrent()) return undefined
+      const record = await getNotification(id)
+      return partitionCurrent() ? record : undefined
     })
   const resolve = deps.resolve ?? defaultResolve
   const flush =
@@ -923,7 +936,7 @@ export function installCollabNotificationReadPropagation(
   }
 
   const unsubscribe = store.subscribe((state, previous) => {
-    if (stopped || state.items === previous.items) return
+    if (stopped || state.items === previous.items || !partitionCurrent()) return
     const now = new Map(state.items.map((item) => [item.id, item]))
     const readHere: NotificationRecord[] = []
     const left: NotificationRecord[] = []
@@ -942,7 +955,7 @@ export function installCollabNotificationReadPropagation(
     if (left.length > 0) {
       void Promise.all(left.map((record) => getRecord(record.id).catch(() => undefined))).then(
         (records) => {
-          if (stopped) return
+          if (stopped || !partitionCurrent()) return
           enqueue(
             records.filter(
               (record): record is NotificationRecord =>
@@ -1028,6 +1041,7 @@ export function installCollabNotificationsSync(
     deps.installReadPropagation ??
     (() =>
       installCollabNotificationReadPropagation(localAccountId, {
+        assertPartition: pullDeps.assertPartition,
         ...(deps.local ? { local: deps.local } : {}),
         ...(deps.resolve ? { resolve: deps.resolve } : {}),
       }))

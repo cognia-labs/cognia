@@ -1,6 +1,6 @@
 /**
  * The local half of whether this app uses the server-authoritative shared
- * chat plane: a per-installation preference (ADR-0252 §6, ADR-0177 batch 5).
+ * chat plane: a per-installation preference (ADR-0252 §6, ADR-0177).
  *
  * # Detected, not flagged
  *

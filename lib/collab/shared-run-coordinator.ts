@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Client-side coordinator for collaborative shared-session runs.
+ * Manages run leases and heartbeats, outbound send/run journals, live assistant
+ * frame publishing, shared approval bridging, and personal-visibility filtering.
+ */
+
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
@@ -127,7 +133,7 @@ interface ActiveSharedRun {
    * corrections and the live frames must read the same shareable form.
    */
   projector?: SharedAssistantProjector
-  /** The session's tool-detail tier and its revision, read once per run and again when stale (D18). */
+  /** The session's tool-detail tier and its revision, read once per run and again when stale. */
   toolDetail?: SharedToolDetail
   toolDetailRevision?: number
   toolDetailLoaded?: boolean
@@ -868,7 +874,7 @@ export function getSharedRunRequester(localSessionId: string): string | undefine
   return active && !active.leaseLost ? active.requestedByUserId : undefined
 }
 
-/** Drop the run's tier and projector: the next pass reads the tier again and re-projects (D18). */
+/** Drop the run's tier and projector: the next pass reads the tier again and re-projects. */
 function invalidateToolDetail(active: ActiveSharedRun): void {
   active.toolDetailLoaded = false
   active.projector = undefined
@@ -1146,7 +1152,7 @@ export async function publishSharedSessionRun(localSessionId: string): Promise<v
             continue
           }
           if (reason === "tool_detail_stale") {
-            // The tier changed under this run (ADR-0241 D18): read it again,
+            // The tier changed under this run (ADR-0241): read it again,
             // re-project everything under it, and publish once more.
             invalidateToolDetail(active)
             active.republish = true

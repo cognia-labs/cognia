@@ -176,7 +176,7 @@ export async function resolveCollabClient(
  * of us" (offboarded, or the org suspended), not a failed request. Everything
  * mirrored for that org stops being this person's to see. Only these two steps
  * qualify: a 403 on a later listing can be a paused feature, which says nothing
- * about standing. A transient failure leaves the mirror as it was (F35).
+ * about standing. A transient failure leaves the mirror as it was.
  */
 async function forgettingRefusedOrg<T>(orgId: string, step: () => Promise<T>): Promise<T> {
   try {

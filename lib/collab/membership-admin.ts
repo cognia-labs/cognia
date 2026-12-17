@@ -63,9 +63,9 @@ export interface InviteToWorkspaceInput {
   role: WorkspaceRole
   reason: string
   expiresInDays?: number
-  /** F06: only this recipient's verified email redeems it. */
+  /** Only this recipient's verified email redeems it. */
   recipientEmail?: string
-  /** F06: the seat ends this many days after issue; longer than the link. */
+  /** The seat ends this many days after issue; longer than the link. */
   seatExpiresInDays?: number
 }
 
@@ -73,7 +73,7 @@ export interface InviteToOrgInput {
   role: OrgRole
   reason: string
   expiresInDays?: number
-  /** F06: only this recipient's verified email redeems it. */
+  /** Only this recipient's verified email redeems it. */
   recipientEmail?: string
 }
 
@@ -227,7 +227,7 @@ export interface RenewWorkspaceSeatInput {
   reason: string
 }
 
-/** Give a seat an end, renew it, or make it last, then re-pull (F06). */
+/** Give a seat an end, renew it, or make it last, then re-pull. */
 export async function renewWorkspaceSeat(
   context: CurrentCollabContext,
   input: RenewWorkspaceSeatInput,
@@ -329,7 +329,7 @@ export interface LeaveWorkspaceInput {
 /**
  * Give up one's own seat, then re-pull: the roster, the switcher and the
  * caller's access all come from the mirror the refresh rewrites. Coming back
- * takes a fresh invitation (F29).
+ * takes a fresh invitation.
  */
 export async function leaveWorkspace(
   context: CurrentCollabContext,
@@ -350,7 +350,7 @@ export interface CreateSharedWorkspaceInput {
   reason?: string
 }
 
-/** F01: create a shared workspace. The org's owners and admins only. */
+/** Create a shared workspace. The org's owners and admins only. */
 export async function createSharedWorkspace(
   context: CurrentCollabContext,
   input: CreateSharedWorkspaceInput,
@@ -373,7 +373,7 @@ export interface ChangeSharedWorkspaceInput {
 }
 
 /**
- * F01: rename, archive, restore or retire a shared workspace. Archived and
+ * Rename, archive, restore or retire a shared workspace. Archived and
  * retired workspaces stay readable and refuse every write; a retired one is
  * purged once its grace period ends.
  */

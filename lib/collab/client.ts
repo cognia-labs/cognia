@@ -89,13 +89,13 @@ export interface CollabMemberships {
   userId: string
   orgId: string
   orgRole?: OrgRole
-  /** `expiresAt` is when the seat ends (F06); absent for a seat without an end. */
+  /** `expiresAt` is when the seat expires; absent for a permanent seat. */
   workspaces: { workspaceId: string; role: WorkspaceRole; expiresAt?: number }[]
 }
 
 /** A workspace as the plane knows it — ADR-0149 §6. */
 /**
- * Where a shared workspace stands (F01): `archived` and `retired` stay
+ * Lifecycle status of a shared workspace: `archived` and `retired` stay
  * readable and refuse every write; a retired one is purged at `purgeAfter`.
  */
 export type CollabWorkspaceState = "active" | "archived" | "retired"
@@ -115,9 +115,9 @@ export interface CollabWorkspace {
   retiredAt?: number
   /** When a retired workspace's content is purged. */
   purgeAfter?: number
-  /** Included when requested with `?include=teamFiles` (F05). */
+  /** Included when requested with `?include=teamFiles`. */
   workspaceRole?: WorkspaceRole | null
-  /** Included when requested with `?include=teamFiles` (F05). */
+  /** Included when requested with `?include=teamFiles`. */
   teamFilesFeatureState?: "available" | "existing-only" | "read-only" | "off" | null
 }
 
@@ -135,7 +135,7 @@ export interface CollabWorkspaceMember {
   orgMember: boolean
   /** Only present when the caller can read organizational roles. */
   orgRole?: OrgRole | null
-  /** When the seat ends (F06); absent for a seat without an end. */
+  /** When the seat expires; absent for a permanent seat. */
   expiresAt?: number
 }
 
@@ -633,9 +633,9 @@ export interface CollabInvitation {
   redeemedBy?: string
   revokedAt?: number
   createdAt: number
-  /** F06: only the person whose verified email this is may redeem it. */
+  /** Only the user with this verified email address may redeem the invitation. */
   recipientEmail?: string
-  /** F06: when the seat it gives ends; the link's own end is `expiresAt`. */
+  /** When the seat it gives ends; the link's own end is `expiresAt`. */
   seatExpiresAt?: number
 }
 
@@ -651,7 +651,7 @@ export interface CollabPageCursor {
 /**
  * What an invitation page narrows to. The server applies every filter before
  * it cuts the page, so an older outstanding invitation is never pushed out by
- * newer ones (F37). Someone who manages no org gets their own whatever
+ * newer ones. Someone who manages no org gets their own whatever
  * `createdBy` says.
  */
 export interface CollabInvitationQuery {
@@ -665,7 +665,7 @@ export interface CollabInvitationQuery {
 }
 
 /**
- * What an audit read narrows to (F05). Every filter runs on the server before
+ * Filter options for an audit query. Every filter runs on the server before
  * the page is cut.
  */
 export interface CollabAuditFilter {
@@ -725,9 +725,9 @@ export interface CreateCollabInvitationInput {
   /** The server defaults to 7. */
   expiresInDays?: number
   reason: string
-  /** F06: bind it to this recipient's verified email. */
+  /** Bind it to this recipient's verified email. */
   recipientEmail?: string
-  /** F06: the seat ends this many days after issue; longer than the link. */
+  /** The seat ends this many days after issue; longer than the link. */
   seatExpiresInDays?: number
 }
 
@@ -774,12 +774,12 @@ export interface CollabOrgRosterSeat {
   workspaceId: string
   workspaceName: string
   role: WorkspaceRole
-  /** When the seat ends (F06). */
+  /** When the seat expires. */
   expiresAt?: number
 }
 
 /**
- * One person in `GET /v1/orgs/{org}/members` (F04): org role (absent for a
+ * One member entry in `GET /v1/orgs/{org}/members`: org role (absent for a
  * guest), every workspace seat, and the shared conversations they own.
  */
 export interface CollabOrgRosterPerson {
@@ -924,6 +924,8 @@ export class CollabClient {
   ) => Promise<PlatformWebSocket>
   /** Cached per org: a grant is scoped to one, so one slot would thrash. */
   private readonly grants = new Map<string, MintedGrant>()
+  /** Single-flight deduplication for concurrent cold/expiring grant exchanges per org. */
+  private readonly inFlightGrants = new Map<string, Promise<string>>()
 
   constructor(options: CollabClientOptions) {
     this.baseUrl = normalizeServiceUrl(options.baseUrl)
@@ -935,8 +937,13 @@ export class CollabClient {
 
   /** Drop a cached grant, e.g. after signing out. */
   forgetGrant(orgId?: string): void {
-    if (orgId === undefined) this.grants.clear()
-    else this.grants.delete(orgId)
+    if (orgId === undefined) {
+      this.grants.clear()
+      this.inFlightGrants.clear()
+    } else {
+      this.grants.delete(orgId)
+      this.inFlightGrants.delete(orgId)
+    }
   }
 
   /** Resolve the server-owned person id without exposing the bearer grant. */
@@ -950,7 +957,7 @@ export class CollabClient {
   // ── Account control plane ───────────────────────────────────────────────
   //
   // These three take the Logto access token DIRECTLY rather than a grant: a
-  // grant is scoped to an org, and each of these runs before the person has
+  // grant is scoped to an org, and each of these runs before the user has
   // one. They are the only routes that do.
 
   /** Every org this subject belongs to, with the canonical `usr_` in each. */
@@ -1013,9 +1020,11 @@ export class CollabClient {
     resource: "issues" | "plans" | "runs",
     query: Record<string, string | boolean | undefined>
   ): Promise<T[]> {
+    const MAX_LIST_ALL_PAGES = 500
     const items: T[] = []
     let cursor: string | undefined
-    do {
+    const seenCursors = new Set<string>()
+    for (let pages = 0; pages < MAX_LIST_ALL_PAGES; pages += 1) {
       const suffix = searchSuffix({ ...query, limit: "200", cursor })
       const page: T[] | { items: T[]; nextCursor?: string } = await this.json(
         orgId,
@@ -1024,9 +1033,15 @@ export class CollabClient {
       // Older servers ignore limit and return the complete array.
       if (Array.isArray(page)) return page
       items.push(...page.items)
+      if (!page.nextCursor) return items
+      // Mirror replacement needs a complete snapshot, never a prefix.
+      if (seenCursors.has(page.nextCursor)) {
+        throw new CollabError(502, `The ${resource} cursor did not advance.`)
+      }
+      seenCursors.add(page.nextCursor)
       cursor = page.nextCursor
-    } while (cursor)
-    return items
+    }
+    throw new CollabError(502, `The ${resource} list exceeded ${MAX_LIST_ALL_PAGES} pages.`)
   }
 
   async listIssues(
@@ -1063,7 +1078,7 @@ export class CollabClient {
   }
 
   /**
-   * Create a shared workspace (F01). The org's owners and admins only. `id`
+   * Create a shared workspace. Restricted to org owners and admins. `id`
    * names the local workspace it stands for; without one the server mints it.
    * A taken id is refused with reason `workspace_exists`.
    */
@@ -1078,7 +1093,7 @@ export class CollabClient {
   }
 
   /**
-   * Rename, archive, restore or retire a shared workspace (F01). The org's
+   * Rename, archive, restore, or retire a shared workspace. The org's
    * owners and admins only. Refusals carry a reason: `workspace_archived` /
    * `workspace_retired` (a rename needs an active workspace) and
    * `invalid_transition` (a retired workspace is restored before archiving).
@@ -1172,7 +1187,7 @@ export class CollabClient {
   }
 
   /**
-   * The org's people (F04): every member and guest with every seat, what each
+   * List all members and guests in the organization with their seats, what each
    * owns, and the conversations waiting for a new owner. Owners and admins
    * only, with an org-wide grant; anybody else is refused 403.
    */
@@ -1234,7 +1249,7 @@ export class CollabClient {
   }
 
   /**
-   * Remove every standing the person holds in the org: membership, workspace
+   * Remove all access the user holds in the org: membership, workspace
    * seats, and the invitations they minted. One server transaction.
    */
   async offboardOrgMember(orgId: string, userId: string, reason?: string): Promise<void> {
@@ -1263,7 +1278,7 @@ export class CollabClient {
   }
 
   /**
-   * Give a seat an end, renew it, or make it last (`expiresAt: null`) (F06).
+   * Set, renew, or clear (`expiresAt: null`) a seat's expiration timestamp.
    * Judged like any change to that seat; the server removes it once its end
    * has passed.
    */
@@ -1294,7 +1309,7 @@ export class CollabClient {
   }
 
   /**
-   * Give up the caller's own seat in a workspace (F29). Needs no management
+   * Leave the caller's own seat in a workspace. Needs no management
    * right. Holding the last maintainer seat, the caller names a successor: a
    * seated org member who becomes maintainer in the same server write. The
    * server answers 409 with `reason` `last_maintainer` or
@@ -1319,7 +1334,7 @@ export class CollabClient {
   /**
    * Authorization audit events, newest first. Org management can read all org
    * events; a workspace Maintainer can pass `workspaceId` to inspect that
-   * workspace's Team Files activity trail (F11a).
+   * workspace's Team Files activity trail.
    */
   async listAuthorizationAudit(
     orgId: string,
@@ -1455,7 +1470,7 @@ export class CollabClient {
     input: {
       title?: string
       status?: SharedSession["status"]
-      /** Owner/maintainer only (ADR-0241 D18). */
+      /** Owner/maintainer only (ADR-0241). */
       toolDetail?: SharedToolDetail
       operationId: string
       baseRevision: number
@@ -1469,7 +1484,7 @@ export class CollabClient {
   }
 
   /**
-   * Change a shared room's reply mode or instructions (ADR-0177 batch 5).
+   * Change a shared room's reply mode or instructions (ADR-0177).
    * Owners and maintainers only; travels on its own, apart from
    * {@link updateSharedSession}, because it bumps `roomSettingsRevision` and
    * never the policy revision.
@@ -2162,7 +2177,7 @@ export class CollabClient {
       operationId: string
       /**
        * The tool-detail revision a `message.*` publication was projected
-       * under (ADR-0241 D18); the server refuses an older one.
+       * under (ADR-0241); the server refuses an older one.
        */
       toolDetailRevision?: number
     }
@@ -2551,28 +2566,50 @@ export class CollabClient {
       return cached.grant
     }
 
-    const token = await this.accessToken()
-    if (signal?.aborted) {
-      throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError")
-    }
-    if (!token) {
-      // Not an error state: a profile nobody has signed in on simply has no
-      // collaboration plane, and the board shows its local issues.
-      throw new CollabError(401, "not signed in")
+    let pending = this.inFlightGrants.get(orgId)
+    if (!pending) {
+      pending = (async () => {
+        const token = await this.accessToken()
+        if (!token) {
+          // Not an error state: a profile nobody has signed in on simply has no
+          // collaboration plane, and the board shows its local issues.
+          throw new CollabError(401, "not signed in")
+        }
+        const response = await this.fetchImpl(
+          `${this.baseUrl}/v1/orgs/${encodeURIComponent(orgId)}/grants`,
+          {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+            body: "{}",
+          }
+        )
+        const minted = await readJson<MintedGrant>(response)
+        this.grants.set(orgId, minted)
+        return minted.grant
+      })().finally(() => {
+        if (this.inFlightGrants.get(orgId) === pending) {
+          this.inFlightGrants.delete(orgId)
+        }
+      })
+      this.inFlightGrants.set(orgId, pending)
     }
 
-    const response = await this.fetchImpl(
-      `${this.baseUrl}/v1/orgs/${encodeURIComponent(orgId)}/grants`,
-      {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: "{}",
-        ...(signal ? { signal } : {}),
-      }
-    )
-    const minted = await readJson<MintedGrant>(response)
-    this.grants.set(orgId, minted)
-    return minted.grant
+    if (!signal) return pending
+    return new Promise<string>((resolve, reject) => {
+      const onAbort = () =>
+        reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"))
+      signal.addEventListener("abort", onAbort, { once: true })
+      pending!.then(
+        (grant) => {
+          signal.removeEventListener("abort", onAbort)
+          resolve(grant)
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort)
+          reject(error)
+        }
+      )
+    })
   }
 
   /** A request authenticated by the Logto access token itself, not a grant. */

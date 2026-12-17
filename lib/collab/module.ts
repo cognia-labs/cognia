@@ -35,7 +35,7 @@ export default defineHostModule({
     "collabChatInvites",
     "collabChatSessions",
   ],
-  // Every file another module imports (G3): the client and its runtime
+  // Every file another module imports: the client and its runtime
   // context, the connection and org scope, shared-chat availability, sync,
   // conversion, publishing and live frames for the chat surface, the shared
   // run coordinator the chat hooks drive, room settings and catch-up, invite

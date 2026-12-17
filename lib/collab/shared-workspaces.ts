@@ -1,5 +1,5 @@
 /**
- * Shared workspaces this person can open without a folder on this device (F30).
+ * Shared workspaces this person can open without a folder on this device.
  *
  * Somebody invited into a workspace they did not create holds a seat on the
  * collaboration plane but no local `projects` row for it, so the ordinary
@@ -17,7 +17,7 @@ import type { CollabWorkspaceMirrorRow } from "@/lib/db/collab-workspace-mirror-
 /**
  * Where a shared workspace stands on the server. `active` is the only state a
  * server without workspace lifecycle reports; `archived` keeps it readable and
- * `retired` marks it on its way out (F01).
+ * `retired` marks it on its way out.
  */
 export const SHARED_WORKSPACE_STATES = ["active", "archived", "retired"] as const
 export type SharedWorkspaceState = (typeof SHARED_WORKSPACE_STATES)[number]

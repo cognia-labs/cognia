@@ -1,5 +1,5 @@
 /**
- * "What did I miss": a shared room's catch-up (ADR-0177 batch 5, ADR-0252 §6).
+ * "What did I miss": a shared room's catch-up (ADR-0177, ADR-0252 §6).
  *
  * A person coming back to a shared room finds messages they have not read,
  * written by several people and the assistant. The catch-up card offers one

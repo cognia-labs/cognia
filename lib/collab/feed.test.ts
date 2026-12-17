@@ -14,10 +14,6 @@ import {
 } from "./feed"
 import { isCollabFeedLive, requestCollabRefresh } from "./refresh-scheduler"
 
-jest.mock("@cognia/logging", () => ({
-  loggers: { shell: { info: jest.fn(), warn: jest.fn() } },
-}))
-
 const ORG = "org_acme"
 
 describe("parseFeedFrame / legsForFrame", () => {
@@ -115,6 +111,81 @@ describe("installCollabFeed", () => {
     stop()
     expect(isCollabFeedLive("acct-burst")).toBe(false)
     expect(h.closed).toHaveBeenCalled()
+  })
+
+  it("backs off failed reads separately from fresh frames and stops retrying on teardown", async () => {
+    const h = harness()
+    const stop = h.install("acct-backoff")
+    await jest.advanceTimersByTimeAsync(0)
+    h.refreshLegs.mockResolvedValueOnce(null as never)
+    h.handlers[0]!.onMessage!(frame("issue"))
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    h.handlers[0]!.onMessage!(frame("plan"))
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith("acct-backoff", ["activity"])
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(0) - FEED_COALESCE_MS - 1)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(2)
+    h.refreshLegs.mockResolvedValue(null as never)
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS + 1)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith("acct-backoff", ["issues"])
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(1) - FEED_COALESCE_MS - 1)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(3)
+    stop()
+    await jest.advanceTimersByTimeAsync(FEED_RECONNECT_MAX_MS)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(3)
+  })
+
+  it("keeps the backoff when an unrelated refresh finishes after a retry becomes due", async () => {
+    const h = harness()
+    const stop = h.install("acct-overlap")
+    await jest.advanceTimersByTimeAsync(0)
+    let finish!: (value: never) => void
+    h.refreshLegs
+      .mockResolvedValue(null as never)
+      .mockResolvedValueOnce(null as never)
+      .mockImplementationOnce(
+        () =>
+          new Promise<never>((resolve) => {
+            finish = resolve
+          })
+      )
+    h.handlers[0]!.onMessage!(frame("issue"))
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS)
+    h.handlers[0]!.onMessage!(frame("plan"))
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(0) + FEED_COALESCE_MS)
+    finish({ status: "refreshed", legs: ["activity"], orgId: ORG } as never)
+    await jest.advanceTimersByTimeAsync(feedReconnectDelay(1) - 1)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(3)
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS + 1)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(4)
+    stop()
+  })
+
+  it("retains the targeted roster scope when retrying a partial refresh", async () => {
+    const h = harness()
+    const stop = h.install("acct-roster")
+    await jest.advanceTimersByTimeAsync(0)
+    h.refreshLegs.mockResolvedValueOnce({
+      status: "partial",
+      legs: ["workspaces", "issues"],
+      failedLegs: ["workspaces"],
+      orgId: ORG,
+    } as never)
+    h.handlers[0]!.onMessage!(
+      JSON.stringify({
+        kind: "invalidate",
+        entity: "membership",
+        userId: "peer",
+        workspaceId: "a",
+        id: "peer",
+      })
+    )
+    h.handlers[0]!.onMessage!(frame("issue"))
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS + feedReconnectDelay(0) - 1)
+    expect(h.refreshLegs).toHaveBeenCalledTimes(1)
+    await jest.advanceTimersByTimeAsync(FEED_COALESCE_MS + 1)
+    expect(h.refreshLegs).toHaveBeenLastCalledWith("acct-roster", ["workspaces"], ["a"])
+    stop()
   })
 
   it("groups peer seat changes by workspace and broadens to a full read when my own seat changes", async () => {

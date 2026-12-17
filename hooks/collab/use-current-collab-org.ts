@@ -5,7 +5,7 @@
  *
  * The org-keyed mirrors (`collabOrgWorkspaces`, the rosters, plans, runs and
  * issues) answer only for a named org: the server keys a workspace by
- * `(org_id, id)`, and the same workspace id can exist in two orgs (F25). A
+ * `(org_id, id)`, and the same workspace id can exist in two orgs. A
  * component that shows a workspace's shared rows reads the org from here and
  * passes it with the workspace id.
  *

@@ -1,5 +1,5 @@
 /**
- * A shared room's own settings (ADR-0177 batch 5, ADR-0252 §6).
+ * A shared room's own settings (ADR-0177, ADR-0252 §6).
  *
  * # Where they live
  *

@@ -118,7 +118,7 @@ export function createSharedSessionSteerLane(
       if (shared.kind === "unreachable") return { status: "degraded", reason: "no_active_run" }
       // Remote shared steer carries one plain user string only; refuse
       // non-text blocks or multi-block payloads (e.g. extracted document text
-      // ahead of user text) instead of silently truncating or stripping (A09).
+      // ahead of user text) instead of silently truncating or stripping.
       if (
         steerBlocksOf(request.content).length > 0 ||
         (Array.isArray(request.content) && request.content.length > 1)
@@ -178,7 +178,7 @@ export async function steerSharedFollowUp(
   const heldHere = Boolean((deps.heldRunId ?? activeSharedRunId)(localSessionId))
   // Live shared steer carries text only; a message with attachments must queue
   // by `messageId` when a run is active (or fall through to normal shared
-  // reply when idle) so media parts are never silently dropped (A09).
+  // reply when idle) so media parts are never silently dropped.
   if (message.hasAttachments) {
     let runActive = heldHere
     if (!runActive) {
@@ -252,7 +252,7 @@ export async function applySharedRunSteer(
   if (appliedSteers.size > 2048) appliedSteers.delete(appliedSteers.values().next().value!)
   const messageId = typeof input.messageId === "string" ? input.messageId : undefined
   // Defense in depth for older clients: if the synced message carries file/media
-  // parts, queue the full messageId instead of injecting text-only steer (A09).
+  // parts, queue the full messageId instead of injecting text-only steer.
   if (
     messageId &&
     messageCarriesAttachments(await lookupSharedMessage(localSessionId, messageId, deps))

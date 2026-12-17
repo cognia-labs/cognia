@@ -2,7 +2,7 @@
 
 /**
  * Whether this member may change a shared room's settings, and the one call
- * that does (ADR-0177 batch 5).
+ * that does (ADR-0177).
  *
  * The role is read from the membership mirror the sync keeps
  * (`collabChatMemberships`), keyed the way the sync keys it, for the user the

@@ -226,11 +226,38 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
   let socket: PlatformWebSocket | null = null
   let reconnectTimer: unknown = null
   let coalesceTimer: unknown = null
+  let retryTimer: unknown = null
   let attempt = 0
+  let retryAttempt = 0
   const pending = new Set<CollabRefreshLeg>()
   // A full workspace refresh dominates scoped seat updates in the same batch.
   let rosterScope: Set<string> | null = new Set()
   let draining: Promise<void> | null = null
+
+  // Keep failures out of the live frame queue until their backoff expires.
+  const retryLegs = new Set<CollabRefreshLeg>()
+  let retryRosters: Set<string> | null = new Set()
+  const scheduleFailedLegRetry = (failedLegs: readonly CollabRefreshLeg[], rosters?: string[]) => {
+    if (stopped || failedLegs.length === 0) return
+    for (const leg of failedLegs) retryLegs.add(leg)
+    if (failedLegs.includes("workspaces")) {
+      if (!rosters) retryRosters = null
+      else for (const id of rosters) retryRosters?.add(id)
+    }
+    if (retryTimer !== null) return
+    const delay = feedReconnectDelay(retryAttempt)
+    retryAttempt += 1
+    retryTimer = setTimer(() => {
+      retryTimer = null
+      if (stopped) return
+      if (retryRosters === null) rosterScope = null
+      else for (const id of retryRosters) rosterScope?.add(id)
+      for (const leg of retryLegs) pending.add(leg)
+      retryLegs.clear()
+      retryRosters = new Set()
+      invalidate([])
+    }, delay)
+  }
 
   const drain = async () => {
     while (pending.size > 0 && !stopped) {
@@ -242,12 +269,28 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
         continue
       }
       const legs = [...pending]
+      // A retry timer may fire while this unrelated refresh is in flight.
+      const waitingForRetry = retryTimer !== null
       const rosters = rosterScope?.size ? [...rosterScope] : undefined
       rosterScope = new Set()
       pending.clear()
-      await requestCollabRefresh(localAccountId, (id) =>
-        rosters ? refreshLegs(id, legs, rosters) : refreshLegs(id, legs)
-      )
+      try {
+        const result = await requestCollabRefresh(localAccountId, (id) =>
+          rosters ? refreshLegs(id, legs, rosters) : refreshLegs(id, legs)
+        )
+        if (result === null) {
+          scheduleFailedLegRetry(legs, rosters)
+          break
+        }
+        if (result.status === "partial" && result.failedLegs && result.failedLegs.length > 0) {
+          scheduleFailedLegRetry(result.failedLegs, rosters)
+          break
+        }
+        if (!waitingForRetry) retryAttempt = 0
+      } catch {
+        scheduleFailedLegRetry(legs, rosters)
+        break
+      }
     }
   }
 
@@ -352,7 +395,10 @@ export function installCollabFeed(localAccountId: string, deps: CollabFeedDeps =
     stopped = true
     setCollabFeedLive(localAccountId, false)
     if (reconnectTimer !== null) clearTimer(reconnectTimer)
+    if (retryTimer !== null) clearTimer(retryTimer)
     if (coalesceTimer !== null) clearTimer(coalesceTimer)
+    retryLegs.clear()
+    retryRosters?.clear()
     pending.clear()
     const open = socket
     socket = null

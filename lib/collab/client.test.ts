@@ -1687,3 +1687,48 @@ describe("encodeReasonHeader", () => {
     expect(encodeReasonHeader("line\nbreak")).toBe("UTF-8''line%0Abreak")
   })
 })
+
+describe("grantFor single-flight & bounded listAll pagination", () => {
+  it("coalesces 20 concurrent cold grant requests into a single /grants HTTP call", async () => {
+    let grantCalls = 0
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith("/grants")) {
+        grantCalls += 1
+        await new Promise((r) => setTimeout(r, 10))
+        return jsonResponse({ grant: "g-shared", userId: ADA, orgId: ORG, expiresAt: 10_000 })
+      }
+      return jsonResponse({ workspaces: [] })
+    }
+    const c = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "jwt",
+      fetchImpl: fetchImpl as never,
+      now: () => 1_000,
+    })
+    await Promise.all(Array.from({ length: 20 }, () => c.listWorkspaces(ORG)))
+    expect(grantCalls).toBe(1)
+  })
+
+  it.each([
+    ["repeated cursor", 2],
+    ["page limit", 500],
+  ] as const)("rejects incomplete snapshots on %s", async (reason, limit) => {
+    let pages = 0
+    const fetchImpl = async (url: string) => {
+      if (url.endsWith("/grants")) {
+        return jsonResponse({ grant: "g-1", userId: ADA, orgId: ORG, expiresAt: 10_000 })
+      }
+      pages += 1
+      const nextCursor = reason === "repeated cursor" ? "stuck-cursor" : String(pages)
+      return jsonResponse({ items: [{ id: `i-${pages}` }], nextCursor })
+    }
+    const c = new CollabClient({
+      baseUrl: "https://collab.test",
+      accessToken: async () => "jwt",
+      fetchImpl: fetchImpl as never,
+      now: () => 1_000,
+    })
+    await expect(c.listIssues(ORG)).rejects.toBeInstanceOf(CollabError)
+    expect(pages).toBe(limit)
+  })
+})

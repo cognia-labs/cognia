@@ -7,7 +7,7 @@
  * Kept apart from `runtime-client.ts` on purpose: that file builds a client
  * (token reader, platform fetch, the HTTP client), and the readers here sit in
  * the shell's eager bundle (the workspace switcher's "Shared with you" group,
- * F30) and on every org-keyed mirror read (F25). Knowing WHICH org needs none
+ * F30) and on every org-keyed mirror read. Knowing WHICH org needs none
  * of that.
  */
 
@@ -53,7 +53,7 @@ export interface ReadCurrentCollabOrgIdDeps {
  * Reads the binding only: no client, no token, no network. For the readers of
  * the org-keyed mirrors (`collabOrgWorkspaces`, the rosters, plans, runs and
  * issues), which must never answer for a workspace id without saying which
- * org's workspace it is (F25).
+ * org's workspace it is.
  */
 export async function readCurrentCollabOrgId(
   deps: ReadCurrentCollabOrgIdDeps = {}

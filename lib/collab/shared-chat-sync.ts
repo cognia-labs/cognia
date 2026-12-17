@@ -1,3 +1,10 @@
+/**
+ * Pull synchronization and realtime streaming for collaborative shared chats.
+ *
+ * Mirrors shared session metadata, membership, and event logs into local Dexie
+ * storage, projects remote messages and attachments, and handles revocation cleanup.
+ */
+
 import type {
   AuthorRef,
   ChatSession,
@@ -201,7 +208,7 @@ async function ensureLocalProjection(
       title: remote.title,
       projectId: remote.workspaceId,
       // The server's reply mode and instructions over this machine's own
-      // memory switch (ADR-0177 batch 5).
+      // memory switch (ADR-0177).
       roomSettings: sharedRoomSettingsFromRemote(remote, existing.roomSettings),
       collaboration: {
         ...existing.collaboration!,

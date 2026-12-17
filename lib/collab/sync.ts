@@ -43,7 +43,7 @@ import {
  * one: 403 (no standing, or the org suspended) and 404 (hidden from this
  * person). A dropped connection or a 5xx says nothing about access and leaves
  * the mirror alone; one of these says the mirrored rows are no longer this
- * person's to see (F35).
+ * person's to see.
  */
 export function isAccessRefusal(cause: unknown): boolean {
   return cause instanceof CollabError && (cause.status === 403 || cause.status === 404)
@@ -196,7 +196,7 @@ export interface PullCollabWorkspacesResult {
  * A roster that fails leaves that workspace's rows alone and does not abort the
  * rest: one workspace losing read access must not blank the others. A roster
  * the server refuses (403/404) is an answer, not a failure: that workspace
- * leaves the directory with its roster (F35).
+ * leaves the directory with its roster.
  *
  * `scope.callerId` is the person this refresh is for. Their own seats are
  * `pullCollabMemberships`'s to keep (`memberships/me` is the authority on
@@ -221,7 +221,7 @@ export async function pullCollabWorkspaces(
       name: workspace.name,
       createdAt: workspace.createdAt,
       updatedAt: workspace.updatedAt,
-      // F01: the lifecycle the shared view and the switcher read; a server
+      // The lifecycle the shared view and the switcher read; a server
       // without it sends neither field.
       ...(workspace.state ? { state: workspace.state } : {}),
       ...(workspace.purgeAfter !== undefined ? { purgeAfter: workspace.purgeAfter } : {}),
@@ -229,7 +229,7 @@ export async function pullCollabWorkspaces(
     }))
   await replaceCollabWorkspaces(scope.orgId, rows)
   // The directory IS the set this person can see. Rosters of workspaces it no
-  // longer lists describe access the person cannot observe any more (F35).
+  // longer lists describe access the person cannot observe any more.
   await pruneWorkspaceRosters({
     orgId: scope.orgId,
     listed: new Set(rows.map((row) => row.id)),
@@ -317,7 +317,7 @@ export async function pullCollabRosters(
  * suspended): its directory, rosters, issues, plans and runs are no longer
  * theirs to see, and keeping them on screen would be the projection outliving
  * the revocation. Rebuildable caches only; a later successful refresh puts back
- * whatever the server shows again (F35).
+ * whatever the server shows again.
  */
 export async function forgetCollabOrg(orgId: string): Promise<void> {
   await replaceCollabWorkspaces(orgId, [])
