@@ -2,7 +2,7 @@
  * The vector store client config the retrieval settings describe (ADR-0115
  * §12.2). `null` while the chosen backend is incomplete (no URL, index or
  * address), and by default also while the embedding is not ready: a store
- * that cannot embed cannot serve the vector leg.
+ * that cannot embed cannot serve the vector search path.
  *
  * Deleting a corpus's vectors needs no embedding, so cleanup paths pass
  * `requireEmbeddingCredentials: false` and still reach the store.

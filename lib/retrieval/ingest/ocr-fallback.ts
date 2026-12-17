@@ -12,7 +12,7 @@
  * Each page records where its text came from (`DocumentPageStatus`) and,
  * when the provider reports block confidences, their mean; a page OCR cannot
  * read keeps its text-layer text and reads `ocr-failed`, and tables the
- * provider recognised are kept as typed grids located by page (G2).
+ * provider recognised are kept as typed grids located by page.
  * Best-effort: a document the router cannot read at all keeps the text
  * layer, except on cancellation, which stops the job with the signal's reason.
  */

@@ -3,11 +3,11 @@
  *
  * DingTalk's mobile export is plain text. Each message is rendered as:
  *
- *   [YYYY-MM-DD HH:mm:ss] 昵称
+ *   [YYYY-MM-DD HH:mm:ss] <nickname>
  *   message body line 1
  *   message body line 2
  *
- *   [YYYY-MM-DD HH:mm:ss] 昵称
+ *   [YYYY-MM-DD HH:mm:ss] <nickname>
  *   ...
  *
  * The desktop "Export chat history" feature also offers a JSON shape:

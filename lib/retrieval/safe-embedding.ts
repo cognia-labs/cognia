@@ -5,7 +5,7 @@ import {
   type RetrievalVectorBackend,
   type SafeEmbeddingResult,
 } from "@cognia/rag"
-import { generateEmbedding, type EmbeddingConfig } from "@cognia/provider-embedding/embedding"
+import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { providerNameFromId } from "@cognia/agent-trace"
@@ -52,10 +52,11 @@ export async function generateSafeEmbedding(
   const gateway = createSafeEmbeddingGateway({
     redact: redactText,
     isSafe: hasNoLeakingPii,
-    embed: async (safeText) =>
-      options.transport
-        ? options.transport(safeText)
-        : (await generateEmbedding(safeText, options.embedding)).embedding,
+    embed: async (safeText) => {
+      if (options.transport) return options.transport(safeText)
+      const { generateEmbedding } = await import("@cognia/provider-embedding/embedding")
+      return (await generateEmbedding(safeText, options.embedding)).embedding
+    },
   })
   // `embeddings` is an OTel GenAI well-known operation, and embedding calls are
   // billed spend that produced no span at all before — an embed-heavy ingest

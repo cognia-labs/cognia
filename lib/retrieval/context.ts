@@ -1,22 +1,15 @@
 /**
- * The turn's automatic retrieval, as the retrieval module's context
- * contribution (ADR-0115 §12, D7; ADR-0250 §14 `context` amendment).
+ * Automatic per-turn retrieval context contributions (ADR-0115, ADR-0250).
  *
- * `search` is a turn section in the `retrieval` slot. Every injected domain
- * (the run's workspace knowledge, the agent's knowledge bases) says which
- * scope this turn reads; all of them are searched in one kernel pass, ranked
- * together and cut to the one budget the retrieval settings set. Each domain
- * labels its own hits and reports them for the UI under
- * `contextSources["retrieval.search"]`. A row whose text leaks PII is left
- * out before it is scored, so the other rows still reach the prompt; the
- * kernel's PII gate then checks the section as a whole.
- *
- * `reader` adds no text. It captures what this run's `retrieval_*` tools may
- * search and read (`./tools-state.ts`): every domain in the run's scope, code
- * included, with its reader and the run's one reading budget. The kernel
- * keeps it as the conversation's session state, which the tools
- * (`./agent-tools.ts`) read back. It always answers, so a run that reaches
- * nothing still replaces a wider capture a previous run left.
+ * Exports two context contributions:
+ * - `reader`: emits no prompt text; captures the permitted retrieval domains
+ *   and shared reading budget into conversation `sessionState` so `retrieval_*`
+ *   agent tools (`./agent-tools.ts`) enforce the current turn's scope. Always
+ *   writes a fresh snapshot so narrower turns replace wider previous captures.
+ * - `search`: queries all auto-injected retrieval domains (workspace knowledge
+ *   and agent knowledge bases) in a single shared-kernel pass, ranks hits
+ *   together within the configured token budget, filters PII-leaking rows
+ *   before scoring, and records UI citations in `contextSources["retrieval.search"]`.
  */
 
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -67,6 +60,7 @@ async function turnDomains(ctx: ContextTurnContext): Promise<TurnDomain[]> {
 
 export const contributions: readonly ContextContribution[] = [
   {
+    // Captures permitted tool domains & reading budget into sessionState (intentionally emits no prompt text).
     id: "reader",
     cache: "turn",
     produce: async (ctx) => ({ text: "", sessionState: await captureRetrievalToolsState(ctx) }),

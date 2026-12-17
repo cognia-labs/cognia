@@ -11,7 +11,7 @@
  *   retrieval profile change does not touch it (the code domain has no
  *   vectors), so it lists no corpora.
  * - **No turn injection.** Code is searched only when an agent calls a tool
- *   (D16): the `retrieval_*` tools search the run's working directory while
+ *  : the `retrieval_*` tools search the run's working directory while
  *   Code Graph is on (Settings → Tools), on the desktop, the CLI and a Host.
  *
  * A hit's details (the whole node, its callers, its blast radius) are the

@@ -1,8 +1,8 @@
 import { defineUiModule } from "@/lib/modules/define"
 
-// The retrieval module's UI layer (ADR-0250 §14). Its host layer is
-// `lib/retrieval/module.ts`. The 检索 section holds the embedding model,
-// vector store, reranker and query expansion every retrieval domain shares.
+// UI manifest for the retrieval module (ADR-0250; host layer: `lib/retrieval/module.ts`).
+// Registers the Settings -> Retrieval section for the shared embedding model,
+// vector store, reranker, and query expansion configuration.
 export default defineUiModule({
   id: "retrieval",
   settingsSections: [

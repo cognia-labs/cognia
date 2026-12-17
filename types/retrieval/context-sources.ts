@@ -16,7 +16,7 @@ import type { RetrievalDomainSourcesMap } from "@/types/modules/ports/retrieval-
 export interface RetrievalSearchSources extends Partial<RetrievalDomainSourcesMap> {
   /** The shared budget and what the excerpts took of it. */
   budget: { limit: number; used: number; truncated: boolean }
-  /** True when the answer is worse than the corpus allows (vector leg down, say). */
+  /** True when the answer is worse than the corpus allows (vector search path down, say). */
   degraded: boolean
   /** Why the search was partial or degraded, in kernel terms. */
   reasons: RetrievalDegradeCode[]

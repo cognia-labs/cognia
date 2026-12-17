@@ -1,17 +1,17 @@
 "use client"
 
 /**
- * Settings → 检索 (ADR-0115 §12.2): the one embedding model, vector store,
- * reranker and query expansion every retrieval domain shares — workspace
- * knowledge, knowledge bases, Digital Twins and memory — and the one budget a
- * turn's automatic retrieval of workspace knowledge and knowledge bases takes
- * (D7, D21).
+ * Settings -> Retrieval section (ADR-0115).
  *
- * Nothing here is required: without an embedding model every source is still
- * indexed and searched by keyword. Saving a change of model or vector store
- * queues a rebuild of every index from its stored originals
- * (`saveRetrievalSettings`), so the page says so when it happens. Keys go to
- * the keyring, never into the settings row.
+ * Configures the shared embedding model, vector store, reranker, query
+ * expansion, and per-turn automatic retrieval budget used across workspace
+ * knowledge, agent knowledge bases, Digital Twins, and memory.
+ *
+ * All fields are optional: without an embedding model, sources are still
+ * indexed and searched by keyword. Changing the embedding model or vector
+ * store queues a background rebuild of all indexes from stored originals
+ * (`saveRetrievalSettings`). API keys are persisted in the platform keyring,
+ * never inside the settings row.
  */
 
 import { useEffect, useRef, useState } from "react"

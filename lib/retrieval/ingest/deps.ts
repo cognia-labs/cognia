@@ -1,6 +1,6 @@
 /**
  * What every domain's ingest takes (ADR-0115 §12.4): the vector backend the
- * rows are stamped with, the vector leg when an embedding is configured, and
+ * rows are stamped with, the vector search path when an embedding is configured, and
  * the store old vectors are retired from. Always available — without an
  * embedding, ingest writes keyword rows only.
  */

@@ -65,7 +65,6 @@ import type {
 } from "@/types/modules/ports/retrieval-domain"
 import { filterByGrade } from "./corrective"
 import { domainFailureReason } from "./domain-errors"
-import { RETRIEVAL_EXPANSION_FEATURE } from "./models"
 import { rerank } from "./rerank"
 import { buildRetrievalRuntime, type RetrievalRuntime } from "./runtime"
 import { generateSafeEmbedding } from "./safe-embedding"
@@ -243,6 +242,7 @@ async function expansionSeam(
     return undefined
   }
   if (routerFusionGate(settings, "utilityLedger") !== "on") return undefined
+  const { RETRIEVAL_EXPANSION_FEATURE } = await import("./models")
   return resolveLedgeredGenerationSeam({
     surface: "utilityLedger",
     settings,

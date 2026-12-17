@@ -12,7 +12,7 @@ import { defineHostModule } from "@/lib/modules/define"
 // automatic retrieval is its context contribution. The kernel reaches its
 // adapters through the `retrieval-runtime` port.
 // Its settings live in their own row of the `settings` table, not in
-// `AppSettings`, so it claims no settings keys; the 检索 section is in its UI
+// `AppSettings`, so it claims no settings keys; the Retrieval section is in its UI
 // manifest (`components/retrieval/module.ui.ts`).
 export default defineHostModule({
   id: "retrieval",
@@ -28,7 +28,7 @@ export default defineHostModule({
     "lib/retrieval/code-search.ts",
     "lib/retrieval/domain-errors.ts",
     "lib/retrieval/embedding-readiness.ts",
-    // The retrieval_* tools for the External Bridge's MCP clients (D26–D29).
+    // The retrieval_* tools for the External Bridge's MCP clients.
     "lib/retrieval/external.ts",
     "lib/retrieval/fingerprint.ts",
     "lib/retrieval/ingest/chunk.ts",
@@ -65,7 +65,7 @@ export default defineHostModule({
   // Its `reader` captures what the run's `retrieval_*` tools may reach.
   context: { load: () => import("./context") },
   // One search and four progressive reads over every domain the run reaches
-  // (D12). Reads only; no rule of their own, so they keep the default
+  //. Reads only; no rule of their own, so they keep the default
   // permission path.
   tools: {
     when: { requires: ["session"] },
@@ -80,7 +80,7 @@ export default defineHostModule({
   },
   // The shared vector adapters and query embedding, for the kernel's send
   // paths. The code domain is its own member: a session's repository through
-  // its Code Graph index, searched only by tool calls (D16).
+  // its Code Graph index, searched only by tool calls.
   provides: [
     { port: "retrieval-runtime", load: () => import("./runtime-port") },
     { port: "retrieval-domain", load: () => import("./code-domain") },

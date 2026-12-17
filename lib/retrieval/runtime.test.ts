@@ -152,6 +152,18 @@ describe("tryBuildRetrievalVectorDeps", () => {
 })
 
 describe("tryBuildRetrievalReranker", () => {
+  it("keeps the optional reranker disabled if lazy client construction rejects", async () => {
+    jest.mocked(getRetrievalSettings).mockResolvedValueOnce(
+      settings({
+        reranker: { enabled: true, model: { providerOverride: "openai", model: "gpt-4o-mini" } },
+      })
+    )
+    jest.mocked(buildRetrievalRerankClient).mockImplementationOnce(() => {
+      throw new Error("client unavailable")
+    })
+    await expect(tryBuildRetrievalReranker()).resolves.toBeUndefined()
+  })
+
   it("is the settings' rerank pass, even without a vector leg", async () => {
     jest
       .mocked(getRetrievalSettings)

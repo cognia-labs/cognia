@@ -1,7 +1,7 @@
 /**
  * Retrieval for a caller outside any conversation: the External Bridge's MCP
  * clients (ADR-0115 §12, D13, D26–D29) and the workflow `retrieval.search`
- * node (D30–D32).
+ * node.
  *
  * In a conversation the tools answer from what the `reader` contribution
  * captured for the run (`./tools-state.ts`): its workspace, its agent's
@@ -13,11 +13,11 @@
  * - **project**: the knowledge files of the project that root belongs to;
  * - **kb**: knowledge bases, every source checked by the caller's ACL rule:
  *   the `mcp` entrypoint for a client, so only public sources are readable
- *   (D29); a workflow run's own entrypoint, trigger and pinned revisions;
- * - **twin**: a twin the client names; hits are its redacted text (D20). No
+ *  ; a workflow run's own entrypoint, trigger and pinned revisions;
+ * - **twin**: a twin the client names; hits are its redacted text. No
  *   session proves who reads the results, so a search that includes the twin
  *   is not reranked by a model (the twin's guard drops the reranker).
- * - **memory**: a workflow run's read of long-term memory (D35), governed by
+ * - **memory**: a workflow run's read of long-term memory, governed by
  *   the run's trigger binding. Only a workflow step selects it; the bridge's
  *   tools never reach memory.
  *
@@ -25,7 +25,7 @@
  * that selection, and the same tool code answers, so the bridge offers
  * nothing a conversation could not. A domain the selection names but cannot
  * reach (no granted root, no such twin, a scope not granted) is reported
- * under `degraded` with its reason, and the others still answer (D27). Each
+ * under `degraded` with its reason, and the others still answer. Each
  * call captures afresh, on its own reading budget: a client's later calls see
  * the project's current files, and a long-running client is never locked out
  * by a budget that only an idle hour would reset.
@@ -78,7 +78,7 @@ export interface ExternalRetrievalCall {
   /** The tool's own arguments, as a conversation's tool takes them. */
   args: Record<string, unknown>
   selection: ExternalRetrievalSelection
-  /** Domains the caller asked for that its grants do not open, with why (D27). */
+  /** Domains the caller asked for that its grants do not open, with why. */
   refused?: Partial<Record<RetrievalDomainId, string>>
   /** Where the call runs; the desktop (the bridge's renderer) when absent. */
   host?: ToolSurfaceHost

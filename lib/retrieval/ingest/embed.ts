@@ -13,7 +13,6 @@
 
 import type { RagEmbeddingProvider } from "@cognia/provider-embedding/embedding-catalog"
 import { createEmbeddingCache } from "@cognia/rag/embedding-cache"
-import { generateEmbeddings } from "@cognia/vector/embedding"
 import type { BedrockConnectionSettings } from "@cognia/provider-types"
 import { providerNameFromId } from "@cognia/agent-trace"
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -81,6 +80,9 @@ export async function embedRedactedChunks(
   }
 
   // 2. Embed the cache-miss texts in batches; populate cache + resolved map.
+  const inInputOrder = () => redactedTexts.map((text) => resolved.get(text) as number[])
+  if (!toEmbed.length) return { embeddings: inInputOrder(), tokensUsed: 0 }
+  const { generateEmbeddings } = await import("@cognia/vector/embedding")
   let tokensUsed = 0
   for (let i = 0; i < toEmbed.length; i += batchSize) {
     signal?.throwIfAborted()
@@ -118,8 +120,7 @@ export async function embedRedactedChunks(
   }
 
   // 3. Reassemble exactly one vector per input, in original order.
-  const embeddings = redactedTexts.map((text) => resolved.get(text) as number[])
-  return { embeddings, tokensUsed }
+  return { embeddings: inInputOrder(), tokensUsed }
 }
 
 /** A chunk handed to {@link embedGatedChunks} still leaks PII. */

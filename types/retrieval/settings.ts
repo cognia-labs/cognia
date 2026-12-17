@@ -6,7 +6,7 @@
  * keyring; see `lib/retrieval/settings-store.ts`.
  *
  * Embedding is optional. Without a ready embedding model every corpus is
- * indexed and searched by keyword only, and the vector leg reports that it is
+ * indexed and searched by keyword only, and the vector search path reports that it is
  * not configured.
  */
 

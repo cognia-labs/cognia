@@ -33,7 +33,7 @@ function picked(choice: RetrievalModelChoice | undefined): choice is RetrievalMo
 /**
  * The reranker's client: the picked model through the utility-model rail,
  * which resolves the provider's key and reserves and settles every call on
- * the utility ledger (ADR-0188 D27).
+ * the utility ledger (ADR-0188).
  */
 export function buildRetrievalRerankClient(
   choice: RetrievalModelChoice | undefined,

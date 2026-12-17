@@ -16,7 +16,6 @@ import { createVectorStore, type IVectorStore } from "@cognia/vector/store"
 import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
 import type { RetrievalSettings } from "@/types/retrieval/settings"
 import { isRetrievalEmbeddingReady } from "./embedding-readiness"
-import { buildRetrievalExpansionModel, buildRetrievalRerankClient } from "./models"
 import { createLlmRerankScorer, lexicalRerankScorer } from "./rerank"
 import { getRetrievalSettings } from "./settings-store"
 import { deriveRetrievalVectorStoreConfig } from "./vector-store-config"
@@ -59,7 +58,7 @@ export async function buildRetrievalRuntime(
 ): Promise<RetrievalRuntime> {
   const settings = input.settings ?? (await getRetrievalSettings())
   const appSettings = input.appSettings !== undefined ? input.appSettings : await readAppSettings()
-  const reranker = buildReranker(settings, appSettings)
+  const reranker = await buildReranker(settings, appSettings)
   const cleanupStore = buildCleanupStore(settings)
   const runtime: RetrievalRuntime = {
     settings,
@@ -84,7 +83,7 @@ export async function buildRetrievalRuntime(
       },
     }
   }
-  const expansion = buildExpansion(settings, appSettings)
+  const expansion = await buildExpansion(settings, appSettings)
   return {
     ...runtime,
     vector: {
@@ -116,7 +115,7 @@ export async function tryBuildRetrievalVectorDeps(): Promise<RetrievalVectorDeps
  */
 export async function tryBuildRetrievalReranker(): Promise<RetrievalVectorDeps["reranker"]> {
   try {
-    return buildReranker(await getRetrievalSettings(), await readAppSettings())
+    return await buildReranker(await getRetrievalSettings(), await readAppSettings())
   } catch {
     return undefined
   }
@@ -147,12 +146,15 @@ function buildCleanupStore(settings: RetrievalSettings): IVectorStore | undefine
  * be resolved) the key-free lexical scorer runs instead of silently dropping
  * the pass the user turned on.
  */
-function buildReranker(
+async function buildReranker(
   settings: RetrievalSettings,
   appSettings: AppSettings | null
-): RetrievalVectorDeps["reranker"] {
+): Promise<RetrievalVectorDeps["reranker"]> {
   if (!settings.reranker.enabled) return undefined
-  const llm = buildRetrievalRerankClient(settings.reranker.model, appSettings)
+  const choice = settings.reranker.model
+  const llm = choice?.providerOverride?.trim()
+    ? (await import("./models")).buildRetrievalRerankClient(choice, appSettings)
+    : undefined
   if (!llm) return { model: "lexical", overFetch: 3, scorer: lexicalRerankScorer }
   return {
     model: settings.reranker.model?.model ?? llm.providerId,
@@ -168,12 +170,13 @@ function buildReranker(
  * The LLM expansion leg, or `undefined` when expansion is off or no model is
  * picked; heuristic synonym expansion still runs per domain without it.
  */
-function buildExpansion(
+async function buildExpansion(
   settings: RetrievalSettings,
   appSettings: AppSettings | null
-): RetrievalVectorDeps["expansion"] {
+): Promise<RetrievalVectorDeps["expansion"]> {
   const qe = settings.queryExpansion
-  if (!qe.enabled) return undefined
+  if (!qe.enabled || !qe.model?.providerOverride?.trim()) return undefined
+  const { buildRetrievalExpansionModel } = await import("./models")
   const built = buildRetrievalExpansionModel(qe.model, appSettings)
   if (!built) return undefined
   return { model: built.model, providerId: built.providerId, strategy: qe.strategy }
