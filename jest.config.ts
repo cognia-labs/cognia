@@ -263,6 +263,9 @@ const projectCommon: Config = {
     "^@cognia/ocr(.*)$": "<rootDir>/packages/ocr/src$1",
     "^@cognia/plugin-ui(.*)$": "<rootDir>/packages/plugin-ui/src$1",
 
+    // The AI SDK imports the ESM locale by extension. Use Zod's matching CJS build in Jest.
+    "^zod/v4/locales/en\\.js$": "<rootDir>/node_modules/zod/v4/locales/en.cjs",
+
     // cheerio's package exports prefer the ESM browser build under jsdom.
     // The HTML parser uses dynamic import("cheerio"), so map Jest to the CJS
     // build that the CommonJS runtime can execute.

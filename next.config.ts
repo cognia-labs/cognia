@@ -1,10 +1,15 @@
 import { execSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { createRequire } from "node:module"
 import path from "node:path"
 
 import createBundleAnalyzer from "@next/bundle-analyzer"
 import createNextIntlPlugin from "next-intl/plugin"
 import withSerwistInit from "@serwist/next"
 import type { NextConfig } from "next"
+import type { webpack as Webpack } from "next/dist/compiled/webpack/webpack"
+import { devAsyncChunks, devWebviewCss } from "./scripts/build/dev-async-chunks.mjs"
+import { createDevLazyCompilation } from "./scripts/build/dev-lazy-compilation.mjs"
 import { publicPrecacheEntries } from "./scripts/build/sw-precache-policy.mjs"
 
 const withNextIntl = createNextIntlPlugin("./i18n/request.ts")
@@ -28,6 +33,20 @@ const isProd = process.env.NODE_ENV === "production"
  * dev`, where the frontend is just `pnpm dev`.
  */
 const isMobileBuild = process.env.NEXT_PUBLIC_PLATFORM === "mobile"
+const useRspack =
+  process.env.NODE_ENV === "development" &&
+  !isMobileBuild &&
+  process.env.COGNIA_DEV_BUNDLER === "rspack"
+
+// Local desktop WebViews share the browser's same-origin Next HMR connection.
+// Keep remote dev hosts, static exports and eager test runs independent of it.
+const lazyClient =
+  useRspack &&
+  !process.env.TAURI_DEV_HOST &&
+  process.env.NEXT_PUBLIC_E2E !== "1" &&
+  (process.env.NEXT_PUBLIC_COGNIA_BOOT_PROFILE ?? "main") === "main"
+    ? createDevLazyCompilation()
+    : undefined
 
 /**
  * Platform extensions, the React Native / metro convention applied to webpack:
@@ -99,7 +118,8 @@ const withSerwist = withSerwistInit({
   swSrc: "app/sw.ts",
   swDest: "public/sw.js",
   register: false,
-  cacheOnNavigation: true,
+  // Navigation requests are already handled by app/sw.ts on the web.
+  cacheOnNavigation: false,
   reloadOnOnline: false,
   disable: disableSerwist,
   additionalPrecacheEntries: disableSerwist
@@ -260,7 +280,9 @@ const NODE_ONLY_MODULES = [
 // don't reject runtime navigation to dynamic routes whose params aren't pre-listed
 // (see vercel/next.js#56477). Production export behavior is unchanged.
 const nextConfig: NextConfig = {
-  distDir,
+  ...(lazyClient && { rewrites: lazyClient.rewrites }),
+  // In export mode Next uses a custom distDir as the output and locks .next internally.
+  distDir: isProd && process.env.COGNIA_PROFILE_EXPORT === "1" ? "out-profile" : distDir,
   output: isProd ? "export" : undefined,
   // Next 16.3's Turbopack dev runtime can attach more than ten `drain`
   // listeners to one Gzip stream while concurrent RSC responses are under
@@ -318,6 +340,7 @@ const nextConfig: NextConfig = {
     // in has to be named too or the CJS runtime trips on its `export` keyword.
     "@standard-schema/spec",
     "@workflow/serde",
+    "@jitl/quickjs-singlefile-browser-release-sync",
   ],
   // Tauri and local browser tooling may address the same dev server through
   // the IPv4 loopback alias while Next starts it as `localhost`. Allow only
@@ -371,8 +394,12 @@ const nextConfig: NextConfig = {
     // this repo has fought before; the trade-off is slower cold starts (no
     // cross-session cache restore), which also makes the predev
     // `clean-stale-turbopack-cache.mjs` purge largely redundant for dev.
-    // Opt in only through the explicit cached development commands.
-    turbopackFileSystemCacheForDev: process.env.COGNIA_TURBOPACK_CACHE === "1",
+    // Cached mode applies to the selected compiler. Keep the legacy override.
+    turbopackFileSystemCacheForDev:
+      process.env.COGNIA_DEV_CACHE === "1" || process.env.COGNIA_TURBOPACK_CACHE === "1",
+    // Emitted chunks are independent of the compiler cache. On an explicit
+    // Turbopack run, expire old outputs under Next's own startup lock.
+    ...(!isProd ? { turbopackStaleOutputMaxAge: 0 } : {}),
   },
   // Build-time metadata for the About page. Inlined as NEXT_PUBLIC_* envs.
   env: {
@@ -383,6 +410,7 @@ const nextConfig: NextConfig = {
     // are set at build time; an unset one stays a runtime read of the empty
     // `process.env` polyfill, and the whole test bridge ships in every build.
     NEXT_PUBLIC_E2E: process.env.NEXT_PUBLIC_E2E ?? "",
+    NEXT_PUBLIC_COGNIA_LAZY_COMPILATION: lazyClient ? "1" : "0",
     NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST: process.env.NEXT_PUBLIC_COGNIA_SAME_ORIGIN_HOST ?? "",
   },
   // Note: This feature is required to use the Next.js Image component in SSG mode.
@@ -396,7 +424,7 @@ const nextConfig: NextConfig = {
   // asset host; preserve that path without forcing every dev session to :3000.
   assetPrefix:
     !isProd && !isMobileBuild && internalHost ? `http://${internalHost}:3000` : undefined,
-  // Turbopack (pnpm dev): alias Node.js built-ins to the empty stub so none of
+  // Turbopack (pnpm dev --turbopack): alias Node.js built-ins to the empty stub so none of
   // their (third-party) callers enter the browser bundle.
   turbopack: {
     // Pin the workspace root to this project. Without it, Next.js infers the
@@ -443,24 +471,242 @@ const nextConfig: NextConfig = {
       [MONACO_API_LEGACY_SPECIFIER]: MONACO_API_SHIM_REL,
     },
   },
-  // Webpack (pnpm build): client-side fallbacks for Node built-ins.
+  // Rspack and Webpack share platform aliases and client-side Node fallbacks.
   webpack: (config, { dev, isServer, webpack }) => {
-    // Next.js sets `optimization.splitChunks = false` for the client compiler
-    // in webpack dev (`pnpm dev:webpack`, `pnpm tauri:debug:agent`). With 200+
-    // dynamic `import()` sites, that duplicates shared multi-megabyte graphs
-    // (plus inline eval-source-map payloads) into 100+ separate async chunks
-    // (12+ GB in `.next/dev/static/chunks`). Deduplicating async chunks keeps
-    // initial entry / HMR chunks untouched while collapsing shared async code
-    // to one copy.
-    if (dev) {
-      config.optimization = config.optimization ?? {}
+    const webpackDev = process.env.COGNIA_DEV_BUNDLER === "webpack" && !isMobileBuild
+    if (dev && isServer && (useRspack || webpackDev)) {
+      // Only the app layout imports the development frame. Its own
+      // browser import still resolves to the original AppFrame.
+      config.module.rules.push({
+        test: /[\\/]app[\\/]\(app\)[\\/]layout\.tsx$/,
+        resolve: {
+          alias: { "./app-frame$": path.resolve(__dirname, "app/(app)/app-frame.dev.tsx") },
+        },
+      })
+      // The development frame renders the account gate until hydration.
+      // Next also creates an SSR entry per client page under that gate,
+      // including route-body.tsx when page.tsx re-exports a client page.
+      // Keep the original page for the Flight manifest and browser build.
+      config.module.rules.push({
+        enforce: "pre",
+        issuerLayer: "ssr",
+        include: path.resolve(__dirname, "app/(app)") + path.sep,
+        test: /[\\/](?:page|route-body)\.tsx$/,
+        loader: path.resolve(__dirname, "scripts/build/dev-page-ssr-loader.mjs"),
+      })
+      // Transparent windows wait for client settings and messages. Avoid
+      // compiling their browser-only dependency trees a second time in SSR.
+      config.module.rules.push({
+        enforce: "pre",
+        issuerLayer: "ssr",
+        test: /[\\/](?:app[\\/]\(window\)[\\/].+[\\/]page|components[\\/]providers[\\/]lightweight-providers)\.tsx$/,
+        loader: path.resolve(__dirname, "scripts/build/dev-page-ssr-loader.mjs"),
+      })
+    }
+    // Next disables client splitting in Webpack dev. With thousands of
+    // import() sites the async request cap also prevents shared code and
+    // inline source maps from being extracted. Keep the initial request cap.
+    if (dev && useRspack) {
+      // Work on compiled JS so TS, React Refresh and Next's dynamic import
+      // analysis still see the original source. Server imports stay native.
       if (!isServer) {
+        lazyClient?.configure(config)
+        if (process.env.TAURI_ENV_PLATFORM && !process.env.TAURI_DEV_HOST) {
+          // Next's insert callback hands React a queryless URL and leaves the
+          // replacement link detached. Rspack then removes the active sheet
+          // during HMR. Let its runtime insert the new link next to the old one.
+          const css = config.plugins.find(
+            (plugin: { constructor?: { pluginName?: string } }) =>
+              plugin?.constructor?.pluginName === "css-extract-rspack-plugin"
+          )
+          if (css) {
+            delete css.options.insert
+            config.plugins.push(devWebviewCss)
+          }
+          // A second window can receive a new route's import list before
+          // its runtime knows the chunk names. Both runtimes know the IDs.
+          if (config.output.chunkFilename === "static/chunks/[name].js") {
+            config.output.chunkFilename = "static/chunks/[id].js"
+          }
+        }
+        config.module.rules.push({
+          enforce: "post",
+          test: /\.[jt]sx?$/,
+          exclude: /[\\/]node_modules[\\/]/,
+          loader: path.resolve(__dirname, "scripts/build/dev-import-loader.mjs"),
+          options: { catalog: Boolean(lazyClient) },
+        })
+        // Keep full source maps available to debuggers without shipping each
+        // module's source and base64 mappings inside every browser response.
+        const maps = config.plugins.findIndex(
+          (plugin: { name?: string }) => plugin?.name === "EvalSourceMapDevToolPlugin"
+        )
+        if (maps !== -1) {
+          config.plugins[maps] = new webpack.SourceMapDevToolPlugin({
+            filename: "[file].map",
+            moduleFilenameTemplate: config.output.devtoolModuleFilenameTemplate,
+          })
+        }
+        // Keep module identities stable across hot updates. Only shorten
+        // the chunk lists repeated at thousands of import sites.
+        config.optimization.chunkIds = "deterministic"
+        // The packaged UMD build includes the audio context implementation.
+        // Treat it as UMD even though Tone's package declares ESM.
+        config.resolve.alias = {
+          ...config.resolve.alias,
+          tone$: path.resolve(__dirname, "node_modules/tone/build/Tone.js"),
+        }
+        config.module.rules.push({
+          test: /[\\/]tone[\\/]build[\\/]Tone\.js$/,
+          type: "javascript/auto",
+        })
+        // Preserve static imports for offline use. Redirect only the owning
+        // component's imports so each dev wrapper can load its real peers.
+        if (lazyClient) {
+          // In web dev there is no tree shaking. The packages' own CJS
+          // entries provide the same exports without hundreds of ESM files.
+          const resolve = createRequire(path.resolve(__dirname, "next.config.ts")).resolve
+          config.resolve.alias["motion/react$"] = resolve("motion/react")
+          config.resolve.alias.culori$ = resolve("culori")
+          config.module.rules.push({
+            enforce: "post",
+            test: /[\\/]next[\\/]dist[\\/]client[\\/]dev[\\/]hot-reloader[\\/]app[\\/](web-socket|hot-reloader-app)\.js$/,
+            loader: path.resolve(__dirname, "scripts/build/dev-import-loader.mjs"),
+          })
+          const transcripts = path.resolve(__dirname, "components/chat/transcripts.dev.ts")
+          const platformControls = path.resolve(
+            __dirname,
+            "components/inbox/platform-controls.dev.ts"
+          )
+          config.module.rules.push({
+            test: /[\\/]components[\\/]chat[\\/]chat-view\.tsx$/,
+            resolve: {
+              alias: {
+                "./message-list$": transcripts,
+                "./companion-transcript-messages$": transcripts,
+              },
+            },
+          })
+          config.module.rules.push({
+            test: /[\\/]components[\\/]a2ui[\\/]a2ui-surface\.tsx$/,
+            resolve: {
+              alias: {
+                "./a2ui-renderer$": path.resolve(
+                  __dirname,
+                  "components/a2ui/a2ui-renderer.dev.tsx"
+                ),
+              },
+            },
+          })
+          config.module.rules.push({
+            test: /[\\/]components[\\/]inbox[\\/]platform-conversation-context\.tsx$/,
+            resolve: {
+              alias: {
+                "./conversation-header$": platformControls,
+                "./history-load-earlier$": platformControls,
+                "./notices/notice-area$": platformControls,
+              },
+            },
+          })
+          config.module.rules.push({
+            test: /[\\/](?:lib[\\/]icons[\\/]lucide-catalog\.generated|protocol[\\/]companion-commands)\.json$/,
+            issuer:
+              /[\\/]lib[\\/](?:icons[\\/]lucide-catalog\.tsx|tauri[\\/]command-descriptors\.ts)$/,
+            type: "javascript/auto",
+            loader: path.resolve(__dirname, "scripts/build/dev-catalog-loader.mjs"),
+          })
+          const chips = path.resolve(__dirname, "components/chat/composer/context-chips.dev.tsx")
+          config.module.rules.push({
+            test: /[\\/]components[\\/]chat[\\/]composer[\\/]context-chip-bar\.tsx$/,
+            resolve: {
+              alias: {
+                "./attachment-preview$": chips,
+                "./artifact-selection-chips$": chips,
+              },
+            },
+          })
+        }
+      }
+      config.optimization.splitChunks = {
+        chunks: isServer ? "all" : "async",
+        cacheGroups: {
+          default: false,
+          defaultVendors: false,
+          shared: { minChunks: 2, enforce: true, reuseExistingChunk: true },
+          // A new consumer changes Rspack's automatic shared chunk IDs.
+          // Keep the async groups stable across lazy builds so another tab
+          // opening mid-build can still use the original import lists.
+          ...(!isServer &&
+            lazyClient && {
+              // Root-alias import helpers all use the loader as their resource.
+              // Share their tiny HMR boundaries across async desktop chunks.
+              // The imported features keep their own on-demand entries.
+              ...(process.env.TAURI_ENV_PLATFORM && {
+                importHelpers: {
+                  test: /[\\/]scripts[\\/]build[\\/]dev-import-loader\.mjs$/,
+                  name: "dev-import-helpers",
+                  priority: 20,
+                  enforce: true,
+                },
+              }),
+              // Error and loading entries also render icons. Share their
+              // data without moving the React entrypoints across chunks.
+              icons: {
+                test: /[\\/]icons[\\/]lucide-(?:catalog|icon-names)\.generated\.json$/,
+                chunks: "all",
+                name: "dev-icons",
+                priority: 20,
+                enforce: true,
+              },
+              common: {
+                test: /^(?!.*[\\/]node_modules[\\/]).*[\\/](lib|components|hooks|stores|packages)[\\/]/,
+                minChunks: 1,
+                name(module: Webpack.Module) {
+                  const file = path.relative(__dirname, module.nameForCondition())
+                  const group = path.dirname(file).split(path.sep).slice(0, 3)
+                  return `dev-${group.join("-")}`
+                },
+                priority: 10,
+                enforce: true,
+              },
+              vendor: {
+                test: /[\\/]node_modules[\\/]/,
+                minChunks: 30,
+                name: "dev-vendor",
+                priority: 10,
+                enforce: true,
+              },
+            }),
+        },
+      }
+    } else if (dev) {
+      config.optimization = config.optimization ?? {}
+      // Even a small helper can have hundreds of async consumers. Webpack's
+      // size estimate excludes the inline source map repeated in each copy.
+      const sharedAsyncLocal = {
+        chunks: "async" as const,
+        minChunks: 2,
+        minSize: 0,
+        priority: -10,
+        reuseExistingChunk: true,
+      }
+      if (!isServer) {
+        // Next adds and evicts route entries on demand. Keep each module's
+        // placement stable during this compiler's lifetime so those changes
+        // don't turn a live standalone import into a different shared chunk.
+        const placements = new Map<string, boolean>()
+        type SplitContext = {
+          moduleGraph: {
+            getIncomingConnections(
+              module: Webpack.Module
+            ): Iterable<{ dependency: { type: string } | null }>
+          }
+        }
+        config.plugins.push(devAsyncChunks)
         config.optimization.splitChunks = {
-          chunks: "all",
-          minChunks: 2,
-          minSize: 50_000,
+          chunks: "async",
           maxInitialRequests: 12,
-          maxAsyncRequests: 30,
+          maxAsyncRequests: Infinity,
           cacheGroups: {
             ideValidator: {
               test: /ide-manifest-validator\.generated\.cjs$/,
@@ -470,28 +716,42 @@ const nextConfig: NextConfig = {
               enforce: true,
               reuseExistingChunk: true,
             },
-            // Split initial and async node_modules separately so lazy chunks
-            // (recharts, @ai-sdk/*, mermaid, etc.) never merge into the
-            // initial vendor chunk while still deduplicating shared modules
-            // across layout/page/error/not-found entries.
-            initialVendors: {
-              test: /[\\/]node_modules[\\/]/,
-              chunks: "initial",
-              minChunks: 2,
-              priority: -5,
-              reuseExistingChunk: true,
+            default: false,
+            defaultVendors: false,
+            // Webpack's ignored Node built-ins have no source path. Without
+            // their own group they get copied into hundreds of chunks, and
+            // a newly compiled route can invalidate the running app via fs.
+            browserStubs: {
+              test: (module: Webpack.Module) => module.identifier().startsWith("ignored|"),
+              chunks: "all",
+              name: "dev-browser-stubs",
+              enforce: true,
             },
-            asyncVendors: {
-              test: /[\\/]node_modules[\\/]/,
-              chunks: "async",
-              minChunks: 2,
-              priority: -10,
-              reuseExistingChunk: true,
-            },
-            default: {
-              minChunks: 2,
-              priority: -20,
-              reuseExistingChunk: true,
+            // Group async dependencies by source directory from the first
+            // consumer. Regrouping by the currently open routes invalidates
+            // live importers and forces a full page reload on navigation.
+            sharedAsyncLocal: {
+              ...sharedAsyncLocal,
+              minChunks: 1,
+              test(module: Webpack.Module, { moduleGraph }: SplitContext) {
+                if (!module.nameForCondition()) return false
+                const key = module.identifier()
+                const previous = placements.get(key)
+                if (previous !== undefined) return previous
+                // Keep the standalone import() targets independently lazy.
+                for (const { dependency } of moduleGraph.getIncomingConnections(module)) {
+                  if (dependency && dependency.type !== "import()") {
+                    placements.set(key, true)
+                    return true
+                  }
+                }
+                placements.set(key, false)
+                return false
+              },
+              name(module: Webpack.Module) {
+                const directory = path.dirname(module.nameForCondition())
+                return `dev-shared-${createHash("sha256").update(directory).digest("hex").slice(0, 16)}`
+              },
             },
           },
         }
@@ -503,6 +763,7 @@ const nextConfig: NextConfig = {
         // `default: false`, so large workspace files like
         // `ide-manifest-validator.generated.cjs` (10 MB raw) still duplicate
         // across every async SSR chunk. Extract shared async local code once.
+        config.optimization.splitChunks.maxAsyncRequests = Infinity
         config.optimization.splitChunks.cacheGroups = {
           ...config.optimization.splitChunks.cacheGroups,
           ideValidator: {
@@ -513,18 +774,25 @@ const nextConfig: NextConfig = {
             enforce: true,
             reuseExistingChunk: true,
           },
-          sharedAsyncLocal: {
-            chunks: "async",
-            minChunks: 2,
-            minSize: 100_000,
-            priority: -10,
-            reuseExistingChunk: true,
+          sharedAsyncLocal,
+          // Each compiled route includes the app layout on the server.
+          // Extract the common layout even when it has many vendor chunks.
+          sharedServerEntries: {
+            ...sharedAsyncLocal,
+            chunks: "initial",
+            maxInitialRequests: Infinity,
           },
         }
       }
     }
-    // Allow builds on disk-constrained machines without persisting the cache.
-    if (process.env.COGNIA_DISABLE_WEBPACK_CACHE === "1") {
+    // Next already installs MemoryWithGcCachePlugin for incremental dev builds.
+    // Avoid a second compiler cache unless disk persistence was requested.
+    if (dev && useRspack) {
+      config.cache = true // Rspack's in-memory incremental cache
+    } else if (
+      process.env.COGNIA_DISABLE_WEBPACK_CACHE === "1" ||
+      (dev && process.env.COGNIA_DEV_CACHE !== "1")
+    ) {
       config.cache = false
     }
     // Platform extensions ahead of the plain ones, so `foo.mobile.tsx` wins
@@ -574,4 +842,11 @@ const nextConfig: NextConfig = {
   },
 }
 
-export default withBundleAnalyzer(withNextIntl(withSerwist(nextConfig)))
+// Select the bundler before next-intl reads TURBOPACK to choose its alias API.
+// Loading next-rspack mutates the process-wide stack trace limit, so keep
+// even its module initialization out of exports, mobile and Webpack sessions.
+const withRspack: typeof import("next-rspack") | undefined = useRspack
+  ? createRequire(path.resolve(__dirname, "next.config.ts"))("next-rspack")
+  : undefined
+const selected = withRspack ? withRspack(nextConfig) : nextConfig
+export default withBundleAnalyzer(withNextIntl(withSerwist(selected)))
