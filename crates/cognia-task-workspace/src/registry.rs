@@ -713,7 +713,7 @@ impl WorkspaceRegistry {
     /// `Removing` first — this call finalizes it to `Removed` and deletes
     /// the row.
     ///
-    /// Imported rows are refused; use [`forget_imported`] instead.
+    /// Imported rows are refused; use [`Self::forget_imported`] instead.
     pub fn remove_workspace(
         &self,
         workspace_id: &str,

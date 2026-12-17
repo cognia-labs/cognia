@@ -1,3 +1,6 @@
+//! Persistent SQLite metadata store and gzip-compressed content-addressed
+//! blob store for task workspaces, runs, captured resources, and patch state.
+
 use crate::{
     PatchState, ResourceCaptureClass, ResourceChange, ResourceEvent, ResourceEventCounts,
     ResourceEventKind, ResourceTimelineCompleteness, RunState, TaskResourceSummary, TaskRun,
@@ -14,6 +17,8 @@ use std::{
 };
 use uuid::Uuid;
 
+/// SQLite and filesystem-backed store for task-workspace metadata and
+/// content-addressed file blobs.
 pub struct WorkspaceStore {
     pub(crate) connection: Connection,
     blob_dir: PathBuf,
@@ -54,6 +59,8 @@ pub struct BlobSlice {
 }
 
 impl WorkspaceStore {
+    /// Opens (or initializes) the task-workspace SQLite database and blob
+    /// directory under `data_dir`.
     pub fn open(data_dir: &Path, max_blob_bytes: u64) -> Result<Self, String> {
         fs::create_dir_all(data_dir)
             .map_err(|error| format!("create data dir {}: {error}", data_dir.display()))?;
@@ -253,7 +260,7 @@ impl WorkspaceStore {
         Ok(record)
     }
 
-    /// Best-of-N kept its ledger here until ADR-0268 P3 deleted the feature.
+    /// Best-of-N kept its ledger here until ADR-0268 deleted the feature.
     /// Dropping the tables on open removes them from databases that had them.
     fn drop_retired_tables(&self) -> Result<(), String> {
         self.connection
@@ -967,7 +974,7 @@ impl WorkspaceStore {
     /// `length` bytes of a blob from `offset`, without holding all of it
     /// where that can be avoided: an uncompressed blob is read in place, a
     /// compressed one is decoded once and kept for the next slice (up to
-    /// [`DECODED_BLOB_CACHE_MAX_BYTES`]) or decoded streaming past `offset`.
+    /// `DECODED_BLOB_CACHE_MAX_BYTES`) or decoded streaming past `offset`.
     /// Reading at or past the end is an empty slice. The first slice marks the
     /// blob used, as a whole read does, so GC keeps what is being read.
     pub fn read_blob_range(

@@ -99,7 +99,7 @@ pub enum BundleError {
 ///
 /// Given `n` root requests the composer emits `n` leases, one per logical
 /// root. Requests that share a `common_dir` all point at the same physical
-/// `alias_path` — [`compose_alias_path`] chooses a deterministic path so a
+/// `alias_path` — `compose_alias_path` chooses a deterministic path so a
 /// re-compose after restart produces the same shape.
 ///
 /// The bundle is not persisted here; the caller writes leases + record rows

@@ -3592,6 +3592,21 @@ mod lifecycle_contract {
     }
 
     #[test]
+    fn sensitive_paths_match_the_protocol_fixtures() {
+        let lifecycle = lifecycle();
+        let cases = lifecycle["sensitivePaths"]["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let path = case["path"].as_str().expect("a path");
+            assert_eq!(
+                is_sensitive_resource(path),
+                case["sensitive"].as_bool().expect("a verdict"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn eligibility_matches_the_protocol_fixtures() {
         let lifecycle = lifecycle();
         let fixtures = &lifecycle["eligibility"];

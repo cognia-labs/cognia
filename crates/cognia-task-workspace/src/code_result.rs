@@ -1,7 +1,7 @@
-//! Bring a handed-over conversation's work back (ADR-0224 A11c).
+//! Bring a handed-over conversation's work back (ADR-0224).
 //!
 //! A conversation continued on an always-on host works in a checkout of its
-//! own (A11b): a worktree on a `cognia/handoff-…` branch, or the unpacked
+//! own: a worktree on a `cognia/handoff-…` branch, or the unpacked
 //! files of a folder without git. This module is both ends of the return.
 //!
 //! # On the host: the export

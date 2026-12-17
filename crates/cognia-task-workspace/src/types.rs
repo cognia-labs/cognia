@@ -1,5 +1,9 @@
+//! Shared wire and persistence types for isolated task workspaces, resource
+//! timelines, patch sets, and workspace environment records.
+
 use serde::{Deserialize, Serialize};
 
+/// Lifecycle state of an isolated task workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum TaskWorkspaceState {
@@ -10,6 +14,7 @@ pub enum TaskWorkspaceState {
     Expired,
 }
 
+/// Execution status of a single task run inside a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RunState {
@@ -20,6 +25,7 @@ pub enum RunState {
     Cancelled,
 }
 
+/// Mechanism used to isolate a task workspace from the host project tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum IsolationKind {
@@ -28,6 +34,7 @@ pub enum IsolationKind {
     Observed,
 }
 
+/// Filesystem mutation type recorded for a tracked resource or patch entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ChangeKind {
@@ -37,6 +44,7 @@ pub enum ChangeKind {
     Renamed,
 }
 
+/// Actor category credited with introducing a workspace change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContributionOrigin {
@@ -45,6 +53,7 @@ pub enum ContributionOrigin {
     Unknown,
 }
 
+/// Filesystem object kind represented by a resource change or event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
@@ -52,6 +61,7 @@ pub enum ResourceKind {
     Symlink,
 }
 
+/// Policy classification controlling how a modified resource is captured in the blob store.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -62,6 +72,7 @@ pub enum ResourceCaptureClass {
     Generated,
 }
 
+/// Configuration controlling which workspace file changes are captured and persisted during a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -86,6 +97,7 @@ impl Default for ResourceTrackingPolicy {
     }
 }
 
+/// Observation source that produced a recorded `ResourceEvent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceEventEvidence {
@@ -94,6 +106,7 @@ pub enum ResourceEventEvidence {
     Reconcile,
 }
 
+/// Indicates whether a run's resource event timeline captured every change or suffered truncation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceTimelineCompleteness {
@@ -102,6 +115,7 @@ pub enum ResourceTimelineCompleteness {
     Reconciled,
 }
 
+/// Application lifecycle state of a generated `PatchSet`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PatchState {
@@ -111,6 +125,7 @@ pub enum PatchState {
     Conflict,
 }
 
+/// Strategy chosen by the user to resolve a patch application or undo conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ConflictResolution {
@@ -119,6 +134,7 @@ pub enum ConflictResolution {
     KeepCurrent,
 }
 
+/// Request payload for starting a new task run within an isolated workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -153,6 +169,7 @@ pub struct BeginTaskRun {
     pub tracking_policy: ResourceTrackingPolicy,
 }
 
+/// Persistent metadata for an isolated task workspace and its base repository location.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -167,6 +184,7 @@ pub struct TaskWorkspace {
     pub pinned: bool,
 }
 
+/// Metadata and lifecycle timestamps for a single agent run inside a task workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -214,6 +232,7 @@ pub struct TaskRun {
     pub settled_at: Option<i64>,
 }
 
+/// Aggregated file-level change summary observed for a task run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -242,6 +261,7 @@ pub struct ResourceChange {
     pub content_captured: bool,
 }
 
+/// Individual timestamped filesystem event captured in a run's resource timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -269,6 +289,7 @@ pub struct ResourceEvent {
     pub reconciled: bool,
 }
 
+/// Totals of created, modified, deleted, and renamed resource events for a run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -281,6 +302,7 @@ pub struct ResourceEventCounts {
     pub generated: u64,
 }
 
+/// High-level summary of resource changes and timeline completeness for a task run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -292,6 +314,7 @@ pub struct TaskResourceSummary {
     pub completeness: ResourceTimelineCompleteness,
 }
 
+/// Serialized manifest capturing a run's resource summary, changes, and event log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -305,6 +328,7 @@ pub struct TaskResourceManifest {
     pub summaries: Vec<TaskResourceSummary>,
 }
 
+/// Single unified diff hunk within a `PatchFile` that can be selectively applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -321,6 +345,7 @@ pub struct PatchHunk {
     pub deletions: u32,
 }
 
+/// Diff metadata and hunks for one file included in a `PatchSet`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -345,6 +370,7 @@ fn unknown_contribution_origin() -> ContributionOrigin {
     ContributionOrigin::Unknown
 }
 
+/// Record of a single file written to the target repository during patch application.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -367,6 +393,7 @@ pub enum ConflictOperation {
     Undo,
 }
 
+/// Complete reviewable diff bundle generated from a task workspace for apply or undo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -479,6 +506,7 @@ fn default_true() -> bool {
     true
 }
 
+/// Caller selection specifying which file or subset of hunk IDs to apply from a `PatchSet`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -488,6 +516,7 @@ pub struct PatchSelection {
     pub hunk_ids: Vec<String>,
 }
 
+/// Per-file conflict detail reported when a patch cannot be cleanly applied or reverted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -496,6 +525,7 @@ pub struct PatchConflict {
     pub reason: String,
 }
 
+/// Result returned after attempting to apply or revert a `PatchSet`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -517,6 +547,7 @@ pub enum SessionNetFileKind {
 
 /// One path a conversation's applied runs changed, compared from before the
 /// earliest of those runs touched it to what is on disk now (ADR-0267).
+/// Net file-level delta accumulated across all runs in a session for a single workspace path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -532,6 +563,7 @@ pub struct SessionNetFile {
 }
 
 /// A conversation's net change across every applied ledger run (ADR-0267).
+/// Aggregated net file changes across a session's applied and pending workspaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -546,6 +578,7 @@ pub struct SessionNetChanges {
     pub missing_baseline_paths: Vec<String>,
 }
 
+/// Summary of expired task workspaces and reclaimed storage removed by a prune pass.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
@@ -582,6 +615,7 @@ pub enum WorkspaceOwnerType {
 }
 
 /// Product lifecycle of a physical execution environment.
+/// Execution environment backing a managed workspace (local worktree, container, or remote).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -760,6 +794,7 @@ pub enum WorkspaceBaseKind {
 /// `execution_root` is the on-disk path handed to executors. For Git
 /// workspaces it is the worktree path; for `Shadow` it is the materialized
 /// scratch directory. Trust is a separate axis and is not encoded here.
+/// Canonical persisted record for a managed workspace environment in the workspace catalog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_sparse_object)]
@@ -845,6 +880,7 @@ pub enum WorkspaceEnvironmentAction {
 /// Canonical inventory row joining Git's worktree porcelain with Registry
 /// ownership. Callers must use `allowed_actions` rather than reimplementing
 /// lifecycle policy in a UI or transport adapter.
+/// Compact UI-facing summary of a workspace environment, its ownership, and allowed actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_sparse_object)]

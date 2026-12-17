@@ -5161,6 +5161,31 @@ mod lifecycle_contract {
     }
 
     #[test]
+    fn dependency_order_matches_the_protocol_fixtures() {
+        let lifecycle = lifecycle();
+        let base = &lifecycle["eligibility"]["base"];
+        let cases = lifecycle["dependencyOrder"]["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let changesets: Vec<AgentChangeset> = case["changesets"]
+                .as_array()
+                .expect("changesets")
+                .iter()
+                .map(|patch| {
+                    let mut record = base.clone();
+                    for (key, value) in patch.as_object().expect("a patch") {
+                        record[key] = value.clone();
+                    }
+                    serde_json::from_value(record).expect("a changeset fixture")
+                })
+                .collect();
+            let order: Vec<String> = list(&case["order"]);
+            let cycles: Vec<Vec<String>> = list(&case["cycles"]);
+            assert_eq!(dependency_order(&changesets), (order, cycles), "{}", case["name"]);
+        }
+    }
+
+    #[test]
     fn check_gaps_match_the_protocol_fixtures() {
         let lifecycle = lifecycle();
         let cases = lifecycle["checkGaps"]["cases"].as_array().expect("cases");

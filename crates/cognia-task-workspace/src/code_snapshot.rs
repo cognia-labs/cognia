@@ -1,4 +1,4 @@
-//! Hand a working copy to an always-on host (ADR-0224 A11b).
+//! Hand a working copy to an always-on host (ADR-0224).
 //!
 //! A conversation that continues on the host needs the code exactly as it was
 //! on the desktop, uncommitted edits included, not a fresh clone of whatever
@@ -31,7 +31,7 @@
 //! checked: regular files, directories and symlinks that stay inside it only.
 //!
 //! The checkout lives under the execution root, so a containerised run on the
-//! host (ADR-0224 A8) mounts it like any other run's worktree.
+//! host (ADR-0224) mounts it like any other run's worktree.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -75,7 +75,7 @@ pub enum CodeSnapshotKind {
     Tar,
     /// A git bundle of the commits a handed-over checkout made on top of its
     /// base: how the work comes back when the host cannot push it
-    /// (ADR-0224 A11c). Never applied as a snapshot.
+    /// (ADR-0224). Never applied as a snapshot.
     GitBundle,
 }
 
@@ -1315,7 +1315,7 @@ impl CodeSnapshotInbox {
         Ok(checkout)
     }
 
-    /// Record a checkout [`check_out_patch`] made.
+    /// Record a checkout created by `check_out_patch`.
     pub fn record_patch_checkout(
         &self,
         input: &ApplyCodeSnapshot,

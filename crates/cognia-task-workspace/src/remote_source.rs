@@ -168,7 +168,7 @@ fn requested_ref(base: &WorkspaceBaseSpec) -> Option<String> {
 /// per-repository lock around it (`service::git_admin_lock`), since two
 /// concurrent supplies of the same remote would otherwise race on one directory.
 ///
-/// Test-only since ADR-0176 A1: production supplies go through
+/// Test-only since ADR-0176: production supplies go through
 /// `TaskWorkspaceService::ensure_remote_source`, which registers the
 /// acquisition for cancel and records it.
 #[cfg(test)]
@@ -263,7 +263,7 @@ pub fn ensure_remote_source_within(
     // checkout's behalf, so a commit it learned of after the derive has no
     // file contents behind it, and a worktree added there fails with
     // `upload-pack: not our ref`. Backfill the commit this supply serves,
-    // narrowed to the caller's cone when it sent one (ADR-0176 A2, D26).
+    // narrowed to the caller's cone when it sent one (ADR-0176).
     if let Some(commit) = served_commit(&mirror, &source_root, &input.base) {
         let cone = Some(cone.as_slice()).filter(|paths| !paths.is_empty());
         backfill_commit(&request, &mirror, &commit, cone).map_err(|failure| {
@@ -316,7 +316,7 @@ fn is_git_checkout(path: &Path) -> bool {
 /// a better error than this could. An explicit refspec is not best effort,
 /// because it is the thing the caller specifically asked for.
 /// Make `commit` checkout-ready in a source [`ensure_remote_source`]
-/// supplied (ADR-0224 A11b): in the mirror, with its file contents, and in the
+/// supplied (ADR-0224): in the mirror, with its file contents, and in the
 /// source checkout, so a worktree can be added at it.
 ///
 /// `branch` is the remote branch the commit was seen on. When the mirror does

@@ -1,11 +1,11 @@
-//! Where a project's work happens on an always-on host (ADR-0224 A11).
+//! Where a project's work happens on an always-on host (ADR-0224).
 //!
 //! A project names its folders as its owner's device sees them
 //! (`/Users/me/repo`), and since A11 the repository those folders check out.
 //! On the host the folders usually do not exist, so the host works in a clone
 //! of the repository instead: supplied through the shared mirror cache
 //! ([`crate::remote_source`], ADR-0176) with the git credential a paired
-//! device stored for that git host (ADR-0224 A6).
+//! device stored for that git host (ADR-0224).
 //!
 //! The order is fixed: a folder that exists on this host wins (a project
 //! created on the host, or a host that shares the disk), then the clone, and

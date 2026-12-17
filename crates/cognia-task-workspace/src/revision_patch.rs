@@ -1,5 +1,5 @@
 //! Revision-bound compare-and-swap apply, confined reads, and report
-//! extraction for a workspace root (ADR-0188 B4: DEL-04, DEL-05).
+//! extraction for a workspace root (ADR-0188: DEL-04).
 //!
 //! # Why this is not the ledger's apply
 //!
@@ -10,7 +10,7 @@
 //! delivery, which the user approves against one reviewed diff at one
 //! revision. There the contract is a compare-and-swap: the workspace is still
 //! at the revision the patch was cut from, or **nothing is written at all**
-//! (DEL-04). A merge would silently deliver something nobody reviewed.
+//!. A merge would silently deliver something nobody reviewed.
 //!
 //! # What a revision is
 //!
@@ -159,7 +159,7 @@ pub struct RevisionFileList {
 pub enum RevisionApplyStatus {
     /// Every file was written; `revision` is what the workspace is at now.
     Applied,
-    /// The workspace had moved; nothing was written (DEL-04).
+    /// The workspace had moved; nothing was written.
     Conflict,
     /// The patch was refused before anything was written (DEL-05, limits).
     Refused,

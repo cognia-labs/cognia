@@ -46,6 +46,8 @@ impl PreviewPort {
 #[serde(rename_all = "camelCase")]
 #[schemars(transform = cognia_problem::wire_schema::closed_object)]
 pub struct PreviewGrantV1 {
+    #[serde(serialize_with = "serialize_preview_version")]
+    #[schemars(schema_with = "preview_grant_version")]
     pub version: u32,
     pub id: String,
     pub project_id: String,
@@ -63,6 +65,27 @@ pub struct PreviewGrantV1 {
     pub revoked: bool,
     pub origin: String,
 }
+
+const PREVIEW_VERSION: u32 = 1;
+
+// A stored record can be from a different host version. Never publish that
+// record under the V1 contract or silently rewrite its version.
+fn serialize_preview_version<S: serde::Serializer>(
+    version: &u32,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if *version != PREVIEW_VERSION {
+        return Err(serde::ser::Error::custom(
+            "unsupported preview grant version",
+        ));
+    }
+    serializer.serialize_u32(*version)
+}
+
+fn preview_grant_version(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "const": PREVIEW_VERSION })
+}
+
 /// Internal record: never serialized through a Host command response.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredPreviewGrant {
@@ -148,6 +171,23 @@ mod tests {
             bootstrap_hash: Some("a".repeat(64)),
             bootstrap_expires_at: 61000,
             session_hash: None,
+        }
+    }
+
+    #[test]
+    fn v1_wire_schema_pins_the_serialized_grant_version() {
+        let schema = serde_json::to_value(schemars::schema_for!(PreviewGrantV1)).unwrap();
+        let grant = serde_json::to_value(record().grant).unwrap();
+        assert_eq!(grant["version"], 1);
+        assert_eq!(schema["properties"]["version"]["const"], grant["version"]);
+    }
+
+    #[test]
+    fn preview_v1_rejects_other_versions_on_output() {
+        let mut grant = record().grant;
+        for version in [0, 2] {
+            grant.version = version;
+            assert!(serde_json::to_value(&grant).is_err());
         }
     }
 

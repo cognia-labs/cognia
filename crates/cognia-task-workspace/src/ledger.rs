@@ -1,3 +1,7 @@
+//! Patch ledger for task workspaces: builds unified-diff patch sets from
+//! captured resource changes, validates preflight state, and applies or
+//! reverts selected files and hunks with conflict reporting.
+
 use crate::{
     snapshot::detect_binary, store::WorkspaceStore, AppliedFile, ApplyOutcome, ChangeKind,
     ConflictOperation, ContributionOrigin, PatchConflict, PatchFile, PatchHunk, PatchSelection,
@@ -33,18 +37,20 @@ struct PreflightContext<'a> {
     now: i64,
 }
 
+/// Parameters controlling a patch-apply operation.
 pub struct ApplyOptions {
     pub revision: u64,
     pub now: i64,
     pub allow_irreversible: bool,
 }
 
+/// Parameters controlling a patch-undo operation.
 pub struct UndoOptions {
     pub revision: u64,
     pub now: i64,
     /// When true, any conflict aborts the entire undo without writing clean
     /// files (used by multi-root bundle compensation). Interactive undo leaves
-    /// conflicts per file per ADR-0267 §3.
+    /// conflicts reported per file (ADR-0267).
     pub atomic_preflight: bool,
 }
 
@@ -62,6 +68,8 @@ struct UndoUnit {
     remaining_hunks: Vec<String>,
 }
 
+/// Builds a [`PatchSet`] with line-level hunks for text files from a run's
+/// captured [`ResourceChange`] list.
 pub fn build_patch_set(
     task_id: &str,
     run_id: &str,
@@ -1317,7 +1325,7 @@ fn fill_applied_patch(
     }
 
     // Preserve earlier applied files and their original `before_apply_*`
-    // inverse records (F02, A08). On sequential hunk apply onto an already
+    // inverse records. On sequential hunk apply onto an already
     // applied file, reconstruct pure `before_apply + applied_hunks` so
     // interleaved manual user edits `U` are never folded into `after_apply_hash`
     // and silently lost on a later Undo (R1-P1 #1).

@@ -1,4 +1,4 @@
-//! Filesystem confinement for revision-bound patches and reads (ADR-0188 B4).
+//! Filesystem confinement for revision-bound patches and reads (ADR-0188).
 //!
 //! The delegate workflow hands a worker's patch and a reviewer's reads to the
 //! host as workspace-relative strings. Three things make that dangerous, and

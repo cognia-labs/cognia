@@ -1,3 +1,7 @@
+//! Task workspace service managing isolated execution working copies,
+//! run lifecycle, file snapshots, patch application/undo, git mirror
+//! backfills, and chunked file transfers.
+
 use crate::{
     ledger,
     resource::{is_sensitive_resource, media_type_for},
@@ -27,32 +31,41 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Moves execution working copies out of the data directory (ADR-0224 A8):
-/// an absolute directory that holds `executions/` and the `scratch/` beside
-/// it. An always-on Host whose sandbox pool mounts workspaces from one volume
-/// points this into that volume, so the runtime a turn's tools run in can
-/// mount the working copy the turn runs on.
+/// Environment variable overriding the root directory for execution working
+/// copies (`executions/` and sibling `scratch/`).
+///
+/// An always-on Host whose sandbox pool mounts workspaces from a shared volume
+/// points this variable into that volume so tool runtimes can mount the active
+/// working copy (ADR-0224).
 pub const EXECUTION_ROOT_ENV: &str = "COGNIA_TASK_WORKSPACE_EXECUTION_ROOT";
 
+/// Configuration for [`TaskWorkspaceService`].
 #[derive(Debug, Clone)]
 pub struct ServiceConfig {
+    /// Base directory for the SQLite database, blob store, and default
+    /// task-workspace storage.
     pub data_dir: PathBuf,
+    /// How long completed workspace runs and blobs are retained before pruning.
     pub retention: Duration,
+    /// Maximum compressed size in bytes accepted for a single stored blob.
     pub max_blob_bytes: u64,
-    /// See [`EXECUTION_ROOT_ENV`]. Absent: `<data_dir>/task-workspaces`.
+    /// Optional override for the execution root directory; see
+    /// [`EXECUTION_ROOT_ENV`]. Defaults to `<data_dir>/task-workspaces`.
     pub execution_root: Option<PathBuf>,
-    /// The largest working-copy snapshot this host accepts (ADR-0224 A11b,
-    /// [`crate::CODE_SNAPSHOT_MAX_BYTES_ENV`]).
+    /// Maximum working-copy snapshot size in bytes accepted by this host
+    /// (see [`crate::CODE_SNAPSHOT_MAX_BYTES_ENV`]; ADR-0224).
     pub code_snapshot_max_bytes: u64,
-    /// How a worktree's own mirror backfill authenticates (ADR-0176 A2).
-    /// Absent: unauthenticated, which is all a public repository needs.
+    /// Optional credential lookup used when backfilling a worktree's git
+    /// mirror from a private upstream repository. When `None`, fetches run
+    /// unauthenticated (ADR-0176).
     pub mirror_credentials: Option<MirrorCredentials>,
 }
 
-/// The git token for a mirror's upstream, looked up by its credential-free
-/// URL (ADR-0176 A2). The Host passes its stored git credential, so a
-/// worktree over a private repository's supplied checkout can fetch the files
-/// its mirror does not hold yet.
+/// Callback that resolves a git authentication token for a mirror's upstream
+/// remote, keyed by its credential-free URL (ADR-0176).
+///
+/// The Host supplies its stored git credential lookup so a worktree backed by
+/// a private repository can fetch objects missing from its local mirror.
 #[derive(Clone)]
 pub struct MirrorCredentials(Arc<dyn Fn(&str) -> Option<String> + Send + Sync>);
 
@@ -114,6 +127,8 @@ pub fn execution_root_from(raw: Option<&str>) -> Result<Option<PathBuf>, String>
     }
 }
 
+/// Primary service entry point for creating, snapshotting, diffing, applying,
+/// and cleaning up isolated task workspaces.
 pub struct TaskWorkspaceService {
     pub(crate) store: Arc<Mutex<WorkspaceStore>>,
     pub(crate) registry: WorkspaceRegistry,
@@ -166,11 +181,11 @@ pub struct TaskWorkspaceService {
     /// of those reads is a slice of this one fold.
     resource_index: Mutex<Option<ResourceIndexFold>>,
     /// Working-copy snapshots this device made for an always-on host
-    /// (ADR-0224 A11b).
+    /// (ADR-0224).
     code_snapshot_outbox: crate::CodeSnapshotOutbox,
     /// Snapshots arriving on this host and the checkouts they became.
     code_snapshot_inbox: crate::CodeSnapshotInbox,
-    /// Work a handed-over checkout exported, waiting to be read (A11c).
+    /// Work a handed-over checkout exported, waiting to be read.
     code_result_outbox: crate::CodeSnapshotOutbox,
     /// Work coming back to this device, and the worktrees it became.
     code_result_inbox: crate::CodeSnapshotInbox,
@@ -179,7 +194,7 @@ pub struct TaskWorkspaceService {
     open_recovery_failures: Mutex<Vec<String>>,
     /// Latest non-authoritative discovery failure per cwd, exposed by snapshots.
     port_discovery_diagnostics: Mutex<BTreeMap<PathBuf, crate::PortLeaseDiagnostic>>,
-    /// Cancel tokens of the acquisitions in flight (ADR-0176 A1).
+    /// Cancel tokens of the acquisitions in flight (ADR-0176).
     acquisitions: crate::acquisition::InFlightAcquisitions,
 }
 
@@ -569,7 +584,7 @@ impl TaskWorkspaceService {
         }
     }
 
-    /// Stop the acquisition in flight under the named key (ADR-0176 A1).
+    /// Stop the acquisition in flight under the named key (ADR-0176).
     ///
     /// The git it is waiting on is killed, and the acquisition rolls back the
     /// way it does for any other failure.
@@ -611,7 +626,7 @@ impl TaskWorkspaceService {
 
     /// The directory a project's work runs in on this host: one of its own
     /// folders when one exists here, else a clone of its repository supplied
-    /// through [`Self::ensure_remote_source`] (ADR-0224 A11).
+    /// through [`Self::ensure_remote_source`] (ADR-0224).
     pub fn ensure_project_source(
         &self,
         input: &crate::project_source::EnsureProjectSource,
@@ -882,7 +897,7 @@ impl TaskWorkspaceService {
     }
 
     /// Snapshot a working copy on this device for an always-on host
-    /// (ADR-0224 A11b). The bytes stay here until read out chunk by chunk.
+    /// (ADR-0224). The bytes stay here until read out chunk by chunk.
     pub fn create_code_snapshot(
         &self,
         input: &crate::CreateCodeSnapshot,
@@ -941,7 +956,7 @@ impl TaskWorkspaceService {
         self.code_snapshot_inbox.checkout(checkout_id)
     }
 
-    /// Turn a staged snapshot into a checkout on this host (ADR-0224 A11b).
+    /// Turn a staged snapshot into a checkout on this host (ADR-0224).
     ///
     /// Idempotent per snapshot: applying one that already became a checkout
     /// answers with that checkout, so a caller that lost the first response
@@ -1038,7 +1053,7 @@ impl TaskWorkspaceService {
             .record_patch_checkout(input, &dest, branch, remote_url)
     }
 
-    /// Export the work a handed-over checkout holds (ADR-0224 A11c): pushed
+    /// Export the work a handed-over checkout holds (ADR-0224): pushed
     /// as `cognia/<agent>-…` when the repository takes it, else staged here
     /// as a bundle (or a tar for a folder without git) to be read out.
     pub fn export_code_checkout(
@@ -5939,7 +5954,7 @@ impl TaskWorkspaceService {
                 // A path whose pre-conversation baseline blob was never stored
                 // (e.g. irreversible apply under ledger capacity limits) or was
                 // evicted cannot be diffed truthfully; record its path so the
-                // UI can disclose that the net diff is incomplete (F03).
+                // UI can disclose that the net diff is incomplete.
                 NetBaseline::MissingBlob(_) => {
                     missing_baseline_paths.push(path);
                     continue;
@@ -6548,7 +6563,7 @@ impl TaskWorkspaceService {
     /// the root in append-only chunks ([`Self::write_upload_chunk`]), and
     /// [`Self::commit_workspace_upload`] publishes them under `rel_path` only
     /// if the length and SHA-256 match. Team file run inputs and the agent's
-    /// team file downloads land this way (ADR-0262 S6). Nothing is recorded
+    /// team file downloads land this way (ADR-0262). Nothing is recorded
     /// in a run's resource ledger: no run owns the write.
     pub fn open_workspace_upload(
         &self,
@@ -7012,7 +7027,7 @@ fn link_and_copy_within(
 }
 
 /// Make the mirror behind a supplied checkout hold what a worktree at
-/// `commit` with `cone` checks out (ADR-0176 A2, D29).
+/// `commit` with `cone` checks out (ADR-0176).
 ///
 /// A checkout a remote supply derived takes its file contents from one of this
 /// host's mirrors, and the mirror never fetches on its behalf, so `worktree
@@ -19042,7 +19057,7 @@ mod tests {
         )
         .unwrap();
 
-        // D25: a deletion inside the cone stays deleted. Applying sparse after
+        // A deletion inside the cone stays deleted. Applying sparse after
         // the overlay used to check the file out again.
         assert!(!execution_root.join("app/run.sh").exists());
         assert_eq!(
@@ -19845,7 +19860,7 @@ mod tests {
         );
     }
 
-    /// ADR-0176 A2, D29: a worktree over a supplied checkout no longer depends
+    /// ADR-0176: a worktree over a supplied checkout no longer depends
     /// on the cone the last supply was told. Its own base and cone are
     /// backfilled into the mirror before `worktree add`.
     #[test]
@@ -20862,7 +20877,7 @@ gamma
         assert_eq!(patch.applied_files.len(), 1);
         assert_eq!(patch.applied_files[0].path, "busy.txt");
 
-        // A01: user manually restores busy.txt to baseline and clicks RetryMerge -> must NOT
+        // User manually restores busy.txt to baseline and clicks RetryMerge -> must NOT
         // forward-apply back to "agent\n", must finish Undo as Reverted.
         fs::write(workspace.path().join("busy.txt"), "baseline\n").unwrap();
         let retried = service
@@ -20874,7 +20889,7 @@ gamma
             "baseline\n"
         );
 
-        // A06 + A08: Reapply from Reverted, induce Undo conflict, manually restore busy.txt
+        // Reapply from Reverted, induce Undo conflict, manually restore busy.txt
         // to the agent version, and RetryMerge -> must revert to baseline (original inverse
         // must never be overwritten by a no-op).
         assert_eq!(
@@ -21057,7 +21072,7 @@ gamma
         let workspace = TempDir::new().unwrap();
         // A07 case 1: no-trailing-newline single line where user appends "0" on the same line.
         fs::write(workspace.path().join("flag.ini"), "enabled=1").unwrap();
-        // A09: file with two separate conflict regions.
+        // File with two separate conflict regions.
         fs::write(
             workspace.path().join("multi.txt"),
             "h1\nbase-1\nc1\nc2\nc3\nc4\nh2\nbase-2\nend\n",
@@ -21084,7 +21099,7 @@ gamma
             "enabled=01"
         );
 
-        // A09: two separate conflict regions -> git merge-file exits 2 -> must return Conflict, not Err.
+        // Two separate conflict regions -> git merge-file exits 2 -> must return Conflict, not Err.
         let r2 = service
             .begin_run(input(&workspace, "task-a09", "run-a09"))
             .unwrap();
