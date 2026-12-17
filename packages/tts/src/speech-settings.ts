@@ -52,10 +52,12 @@ type LooseField<T> = T extends string
       ? boolean
       : T
 
+/** Loose partial settings view accepted from host persistence layers before default filling. */
 export type SpeechSettingsSource = {
   [K in keyof SpeechSettings]?: LooseField<SpeechSettings[K]> | null
 }
 
+/** Projects a raw host settings object into a complete, normalized `SpeechSettings` value. */
 export function selectSpeechSettings(
   settings: SpeechSettingsSource | null | undefined
 ): SpeechSettings {
@@ -181,6 +183,7 @@ export function selectSpeechSettings(
   }
 }
 
+/** Strips `sttLanguage` from `SpeechSettings` to produce a `TTSSettings` object. */
 export function toTTSSettings(s: SpeechSettings): TTSSettings {
   // SpeechSettings already extends TTSSettings; just strip sttLanguage.
   const tts = { ...s } as Partial<SpeechSettings>
@@ -188,6 +191,7 @@ export function toTTSSettings(s: SpeechSettings): TTSSettings {
   return tts as TTSSettings
 }
 
+/** Extracts the provider-specific runtime option bag for the selected TTS provider. */
 export function getProviderRuntimeOptions(
   s: SpeechSettings,
   provider: TTSProvider

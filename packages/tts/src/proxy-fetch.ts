@@ -20,6 +20,7 @@
 
 import { getTtsHost } from "./host"
 
+/** Request options accepted by `proxyFetch` for both native proxy and browser fetch paths. */
 export interface ProxyFetchInit {
   method?: "GET" | "POST" | "PUT" | "DELETE"
   headers?: Record<string, string>
@@ -35,6 +36,7 @@ export interface ProxyFetchInit {
   timeoutMs?: number
 }
 
+/** Normalized binary response envelope returned by `proxyFetch`. */
 export interface ProxyFetchResult {
   status: number
   ok: boolean
@@ -49,6 +51,7 @@ export interface ProxyFetchResult {
 
 const utf8Decoder = new TextDecoder("utf-8")
 
+/** Sends an HTTP request through the host's native TTS proxy when available, otherwise browser `fetch`. */
 export async function proxyFetch(
   url: string,
   init: ProxyFetchInit = {}

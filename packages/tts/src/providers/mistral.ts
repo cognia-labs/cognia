@@ -18,6 +18,7 @@ import {
 
 const MISTRAL_TTS_URL = "https://api.mistral.ai/v1/audio/speech"
 
+/** Request parameters for synthesizing speech with Mistral Voxtral TTS. */
 export interface MistralTTSOptions {
   apiKey: string
   voiceId?: string
@@ -27,6 +28,7 @@ export interface MistralTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio from `text` via Mistral's `/v1/audio/speech` endpoint using a configured voice ID. */
 export async function generateMistralTTS(
   text: string,
   options: MistralTTSOptions

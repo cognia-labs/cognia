@@ -19,6 +19,7 @@ import {
 
 const XIAOMI_TTS_URL = "https://api.xiaomimimo.com/v1/chat/completions"
 
+/** Request parameters for synthesizing speech with Xiaomi MiMo TTS. */
 export interface XiaomiTTSOptions {
   apiKey: string
   voice?: XiaomiTTSVoice
@@ -29,6 +30,7 @@ export interface XiaomiTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes WAV audio from `text` via Xiaomi MiMo's chat-completions audio endpoint. */
 export async function generateXiaomiTTS(
   text: string,
   options: XiaomiTTSOptions

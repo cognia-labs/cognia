@@ -18,11 +18,13 @@ const CACHE_TTL = 24 * 60 * 60 * 1000
 const MAX_CACHE_SIZE = 100 * 1024 * 1024
 const DEFAULT_CACHE_NAMESPACE = "default"
 
+/** Returns the active account cache namespace from the TTS host, or `"default"` if unset. */
 export function currentCacheNamespace(): string {
   const ns = getTtsHost().cacheNamespace?.()?.trim()
   return ns || DEFAULT_CACHE_NAMESPACE
 }
 
+/** IndexedDB record storing a cached synthesized audio blob and its retention metadata. */
 export interface TTSCacheEntry {
   key: string
   /** Account/database namespace that owns this cached entry. */
@@ -321,6 +323,7 @@ class TTSCacheManager {
 
 export const ttsCache = new TTSCacheManager()
 
+/** Returns cached audio for `key` when present, otherwise runs `generateFn` and caches its output. */
 export async function getCachedOrGenerate(
   key: string,
   generateFn: () => Promise<{

@@ -7,6 +7,7 @@
 import { proxyFetch } from "../proxy-fetch"
 import { ttsFailure, TTS_PROVIDERS, type HumeTTSVoice, type TTSResponse } from "../types"
 
+/** Request parameters for synthesizing expressive speech with Hume AI TTS. */
 export interface HumeTTSOptions {
   apiKey: string
   voice?: HumeTTSVoice
@@ -17,6 +18,7 @@ export interface HumeTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio from `text` via Hume's `/v0/tts` JSON endpoint and decodes the base64 payload. */
 export async function generateHumeTTS(text: string, options: HumeTTSOptions): Promise<TTSResponse> {
   const { apiKey, voice = "kora", actingInstructions, version = 1 } = options
 

@@ -1,3 +1,7 @@
+/**
+ * Audio MIME normalization and PCM-to-WAV framing helpers for buffered TTS playback.
+ */
+
 import { ttsFailure, type BufferedTTSResponseFormat, type TTSResponse } from "./types"
 
 const FORMAT_MIME: Record<BufferedTTSResponseFormat, string> = {
@@ -8,6 +12,7 @@ const FORMAT_MIME: Record<BufferedTTSResponseFormat, string> = {
   wav: "audio/wav",
 }
 
+/** Returns the canonical MIME type for a buffered TTS audio container format. */
 export function mimeForBufferedFormat(format: BufferedTTSResponseFormat): string {
   return FORMAT_MIME[format]
 }
@@ -32,6 +37,7 @@ export function normalizeAudioMime(
   })
 }
 
+/** Wraps raw little-endian 16-bit PCM samples in a standard 44-byte RIFF/WAVE header. */
 export function pcmToWav(pcmData: ArrayBuffer, sampleRate = 24000, channels = 1): ArrayBuffer {
   const bytesPerSample = 2
   const dataLength = pcmData.byteLength

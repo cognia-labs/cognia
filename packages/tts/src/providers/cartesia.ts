@@ -15,6 +15,7 @@ import {
 const CARTESIA_API_BASE = "https://api.cartesia.ai"
 const CARTESIA_API_VERSION = "2025-04-16"
 
+/** Request parameters for synthesizing speech with Cartesia Sonic TTS. */
 export interface CartesiaTTSOptions {
   apiKey: string
   voice?: CartesiaTTSVoice
@@ -27,6 +28,7 @@ export interface CartesiaTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio bytes from `text` via Cartesia's `/tts/bytes` endpoint. */
 export async function generateCartesiaTTS(
   text: string,
   options: CartesiaTTSOptions

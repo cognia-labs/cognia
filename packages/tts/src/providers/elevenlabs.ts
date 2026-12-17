@@ -13,6 +13,7 @@ import {
   type TTSResponse,
 } from "../types"
 
+/** Request parameters for synthesizing speech with ElevenLabs TTS. */
 export interface ElevenLabsTTSOptions {
   apiKey: string
   voice?: ElevenLabsTTSVoice
@@ -25,12 +26,14 @@ export interface ElevenLabsTTSOptions {
   requestId?: string
 }
 
+/** Voice entry returned by the ElevenLabs voice catalogue API. */
 export interface ElevenLabsVoice {
   id: string
   name: string
   description?: string
 }
 
+/** Fetches available voices from the ElevenLabs v2 voices endpoint. */
 export async function listElevenLabsVoices(
   apiKey: string,
   signal?: AbortSignal
@@ -57,6 +60,7 @@ export async function listElevenLabsVoices(
     }))
 }
 
+/** Synthesizes audio bytes from `text` via ElevenLabs' text-to-speech REST API. */
 export async function generateElevenLabsTTS(
   text: string,
   options: ElevenLabsTTSOptions

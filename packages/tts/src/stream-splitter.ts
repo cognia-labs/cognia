@@ -32,6 +32,7 @@
  * caller's gate flags waits for the sentence to end.
  */
 
+/** Boundary separators, length thresholds, and safety gate options for `SentenceStreamSplitter`. */
 export interface StreamSplitterOptions {
   /** Wide set used only for the first fragment (grab first audio fast). */
   firstFragmentSeparators?: string
@@ -71,6 +72,7 @@ const DEFAULTS: SplitterTuning = {
   forcedCutLookahead: 40,
 }
 
+/** Incremental buffer that emits speakable text fragments as streamed tokens arrive. */
 export class SentenceStreamSplitter {
   private buffer = ""
   private isFirst = true

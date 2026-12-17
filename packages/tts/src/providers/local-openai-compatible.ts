@@ -1,3 +1,8 @@
+/**
+ * Local OpenAI-compatible TTS provider restricted to loopback HTTP/HTTPS endpoints
+ * (such as LocalAI, Kokoro, or Piper) implementing `/audio/speech`.
+ */
+
 import { normalizeAudioMime } from "../audio-response"
 import { proxyFetch } from "../proxy-fetch"
 import {
@@ -7,6 +12,7 @@ import {
   type TTSResponse,
 } from "../types"
 
+/** Request parameters for synthesizing speech from a local OpenAI-compatible `/audio/speech` server. */
 export interface LocalOpenAICompatibleTTSOptions {
   baseUrl: string
   model: string
@@ -39,6 +45,7 @@ function isAllowedLoopbackBaseUrl(baseUrl: string): boolean {
   }
 }
 
+/** Validates loopback endpoint rules and synthesizes audio from a local OpenAI-compatible TTS server. */
 export async function generateLocalOpenAICompatibleTTS(
   text: string,
   options: LocalOpenAICompatibleTTSOptions

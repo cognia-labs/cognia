@@ -5,6 +5,7 @@
  * `SpeechRecognition.lang` field. `flag` is purely decorative.
  */
 
+/** Display metadata for a supported speech recognition language tag. */
 export interface SpeechLanguage {
   code: SpeechLanguageCode
   name: string
@@ -31,6 +32,7 @@ export type SpeechLanguageCode = (typeof SPEECH_LANGUAGES)[number]["code"]
 
 export const DEFAULT_SPEECH_LANGUAGE: SpeechLanguageCode = "en-US"
 
+/** Looks up the speech language catalogue entry for a BCP-47 code, defaulting to US English. */
 export function getSpeechLanguage(code: SpeechLanguageCode): SpeechLanguage {
   return SPEECH_LANGUAGES.find((l) => l.code === code) ?? SPEECH_LANGUAGES[0]
 }

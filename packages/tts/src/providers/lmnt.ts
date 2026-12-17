@@ -6,6 +6,7 @@
 import { proxyFetch } from "../proxy-fetch"
 import { ttsFailure, TTS_PROVIDERS, type LMNTTTSVoice, type TTSResponse } from "../types"
 
+/** Request parameters for synthesizing speech with LMNT TTS. */
 export interface LMNTTTSOptions {
   apiKey: string
   voice?: LMNTTTSVoice
@@ -17,6 +18,7 @@ export interface LMNTTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio bytes from `text` via LMNT's `/v1/ai/speech/bytes` endpoint. */
 export async function generateLMNTTTS(text: string, options: LMNTTTSOptions): Promise<TTSResponse> {
   const {
     apiKey,

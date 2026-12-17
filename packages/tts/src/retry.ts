@@ -18,6 +18,7 @@ const RETRYABLE_MESSAGES = new Set<string>([
 /** HTTP statuses worth retrying with backoff — transient upstream conditions. */
 const RETRYABLE_STATUS = new Set<number>([408, 429, 500, 502, 503, 504])
 
+/** Determines whether a failed `TTSResponse` represents a transient error safe to retry. */
 export function isRetryableTtsFailure(response: TTSResponse): boolean {
   if (response.success) return false
   // Structured classification (W14): a permanent 4xx (invalid key, quota, not
@@ -32,6 +33,7 @@ export function isRetryableTtsFailure(response: TTSResponse): boolean {
   return !!response.error && RETRYABLE_MESSAGES.has(response.error)
 }
 
+/** Retry count, backoff schedule, and cancellation options for `withTtsRetry`. */
 export interface TtsRetryOptions {
   /** Max retry attempts after the first try. Default 2. */
   retries?: number

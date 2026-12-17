@@ -13,6 +13,7 @@
  * sequential loop.
  */
 
+/** Producer, consumer, cancellation, and prefetch callbacks for `runChunkPipeline`. */
 export interface ChunkPipelineOptions<A> {
   /** Number of chunks. */
   count: number
@@ -26,6 +27,7 @@ export interface ChunkPipelineOptions<A> {
   prefetch: boolean
 }
 
+/** Executes a sequential or depth-1 prefetched synthesis-and-playback pipeline across chunks. */
 export async function runChunkPipeline<A>(opts: ChunkPipelineOptions<A>): Promise<void> {
   const { count, produce, consume, isCancelled, prefetch } = opts
   if (count <= 0) return

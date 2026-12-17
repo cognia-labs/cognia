@@ -13,6 +13,7 @@ import { ttsFailure, TTS_PROVIDERS, type GeminiTTSVoice, type TTSResponse } from
 const GEMINI_TTS_MODEL = "gemini-3.1-flash-tts-preview"
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
+/** Request parameters for synthesizing speech with Google Gemini native TTS. */
 export interface GeminiTTSOptions {
   apiKey: string
   voice?: GeminiTTSVoice
@@ -21,6 +22,7 @@ export interface GeminiTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio from `text` via Gemini's `generateContent` audio modality and wraps PCM output as WAV. */
 export async function generateGeminiTTS(
   text: string,
   options: GeminiTTSOptions

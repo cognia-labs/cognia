@@ -10,6 +10,7 @@
  * (it needs a complete, container-framed file), hence a separate player.
  */
 
+/** Configuration and lifecycle callbacks for `PcmPlayer`. */
 export interface PcmPlayerOptions {
   /** Sample rate of the incoming PCM (OpenAI Realtime emits 24000). */
   sampleRate?: number
@@ -52,19 +53,23 @@ export interface AudioContextLike {
   setSinkId?(sinkId: string): Promise<void>
 }
 
+/** Minimal Web Audio `AudioNode` interface required for graph wiring. */
 export interface AudioNodeLike {
   connect(target: AudioNodeLike): void
   disconnect(): void
 }
 
+/** Minimal Web Audio `GainNode` interface for controlling playback volume. */
 export interface GainNodeLike extends AudioNodeLike {
   gain: { value: number }
 }
 
+/** Minimal Web Audio `AudioBuffer` interface exposing per-channel PCM data. */
 export interface AudioBufferLike {
   getChannelData(channel: number): Float32Array
 }
 
+/** Minimal Web Audio `AudioBufferSourceNode` interface for scheduled chunk playback. */
 export interface AudioBufferSourceLike extends AudioNodeLike {
   buffer: AudioBufferLike | null
   onended: (() => void) | null
@@ -107,6 +112,7 @@ interface ScheduledRun {
   duration: number
 }
 
+/** Gapless Web Audio player that schedules incoming PCM16 audio deltas on the audio clock. */
 export class PcmPlayer {
   private readonly sampleRate: number
   private readonly onProgress?: (progress: number) => void

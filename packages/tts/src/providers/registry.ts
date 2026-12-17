@@ -26,6 +26,7 @@ import { generateXiaomiTTS } from "./xiaomi"
 import { generateMistralTTS } from "./mistral"
 import type { TTSProviderAdapter } from "./adapter"
 
+/** Registry mapping each selectable TTS provider ID to its runtime adapter. */
 export const TTS_ADAPTERS: Record<SelectableTTSProvider, TTSProviderAdapter> = {
   system: {
     info: TTS_PROVIDERS.system,
@@ -189,6 +190,7 @@ export const TTS_ADAPTERS: Record<SelectableTTSProvider, TTSProviderAdapter> = {
   },
 }
 
+/** Resolves the runtime adapter for `provider`, normalizing retired or unknown IDs to `"system"`. */
 export function getAdapter(provider: TTSProvider): TTSProviderAdapter {
   return TTS_ADAPTERS[normalizeTTSProvider(provider) as SelectableTTSProvider]
 }

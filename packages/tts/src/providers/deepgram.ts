@@ -8,6 +8,7 @@ import { ttsFailure, TTS_PROVIDERS, type DeepgramTTSVoice, type TTSResponse } fr
 
 const DEEPGRAM_API_BASE = "https://api.deepgram.com/v1/speak"
 
+/** Request parameters for synthesizing speech with Deepgram Aura-2 TTS. */
 export interface DeepgramTTSOptions {
   apiKey: string
   voice?: DeepgramTTSVoice
@@ -18,6 +19,7 @@ export interface DeepgramTTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio bytes from `text` via Deepgram's `/v1/speak` endpoint. */
 export async function generateDeepgramTTS(
   text: string,
   options: DeepgramTTSOptions

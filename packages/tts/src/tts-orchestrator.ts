@@ -51,8 +51,10 @@ function allowsRemoteSystemVoiceText(text: string): boolean {
   return getTtsHost().allowCloudText?.(text, "system") === true
 }
 
+/** UI surface identifier indicating which part of the app initiated TTS playback. */
 export type TTSActiveSource = "chat" | "chat-widget" | "selection" | "settings" | "pet" | "unknown"
 
+/** Observable playback snapshot broadcast to `TTSOrchestrator` subscribers. */
 export interface TTSOrchestratorState {
   playbackState: TTSPlaybackState
   progress: number
@@ -77,6 +79,7 @@ export interface TTSOrchestratorState {
   activeSourceId?: string
 }
 
+/** Per-invocation configuration and lifecycle callbacks for `TTSOrchestrator.speak` and `speakStream`. */
 export interface TTSOrchestratorSpeakOptions {
   provider?: TTSProvider
   source?: TTSActiveSource
@@ -94,6 +97,7 @@ export interface TTSOrchestratorSpeakOptions {
   splitterOptions?: StreamSplitterOptions
 }
 
+/** Options for headless audio synthesis via `TTSOrchestrator.synthesize`. */
 export interface TTSSynthesisOptions extends Pick<
   TTSOrchestratorSpeakOptions,
   "provider" | "speechSettings" | "providerSettings" | "cacheEnabled"
@@ -102,6 +106,7 @@ export interface TTSSynthesisOptions extends Pick<
   /** Additional sink policy, including local/cached audio exported elsewhere. */
   approveText?: (text: string) => boolean
 }
+/** Synthesis response annotated with the provider used and billable character count. */
 export type TTSSynthesisResult = TTSResponse & {
   provider: TTSProvider
   billedCharacters: number
@@ -123,6 +128,7 @@ const DEFAULT_STATE: TTSOrchestratorState = {
 
 const PII_BLOCKED_MESSAGE = ttsFailure("pii-blocked").error
 
+/** Single-owner coordinator for text normalization, chunking, caching, synthesis, fallback, and audio playback. */
 export class TTSOrchestrator {
   private state: TTSOrchestratorState = { ...DEFAULT_STATE }
   private subscribers = new Set<Subscriber>()

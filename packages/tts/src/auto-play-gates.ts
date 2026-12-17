@@ -7,6 +7,7 @@
  * module just centralises the predicate so the rule lives in one place.
  */
 
+/** Live TTS configuration and message stream flags evaluated before auto-play starts. */
 export interface TTSAutoPlayGateInput {
   ttsEnabled: boolean
   ttsAutoPlay: boolean
@@ -14,6 +15,7 @@ export interface TTSAutoPlayGateInput {
   isStreaming: boolean
 }
 
+/** Returns true when TTS auto-play is enabled and the assistant response has finished streaming. */
 export function canAutoPlayTTS({
   ttsEnabled,
   ttsAutoPlay,

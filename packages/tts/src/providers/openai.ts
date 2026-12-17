@@ -16,6 +16,7 @@ import {
 
 const OPENAI_TTS_URL = "https://api.openai.com/v1/audio/speech"
 
+/** Request parameters for synthesizing speech with OpenAI `/v1/audio/speech`. */
 export interface OpenAITTSOptions {
   apiKey: string
   voice?: OpenAITTSVoice
@@ -27,6 +28,7 @@ export interface OpenAITTSOptions {
   requestId?: string
 }
 
+/** Synthesizes audio bytes from `text` via OpenAI's `/v1/audio/speech` REST endpoint. */
 export async function generateOpenAITTS(
   text: string,
   options: OpenAITTSOptions

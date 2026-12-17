@@ -34,6 +34,7 @@ export interface TtsProviderKeyRow {
   value?: string
 }
 
+/** Static capability metadata describing a TTS provider in the provider catalogue. */
 export interface TTSProviderInfo {
   id: TTSProvider
   name: string
@@ -667,6 +668,7 @@ export const DEFAULT_TTS_SETTINGS: TTSSettings = {
   ttsPronunciationDictionary: {},
 }
 
+/** Generic TTS synthesis request payload shared across provider boundaries. */
 export interface TTSRequest {
   text: string
   provider: TTSProvider
@@ -678,6 +680,7 @@ export interface TTSRequest {
   volume?: number
 }
 
+/** Result envelope returned by TTS providers carrying synthesized audio or structured failure details. */
 export interface TTSResponse {
   success: boolean
   audioData?: ArrayBuffer | Blob
@@ -695,6 +698,7 @@ export interface TTSResponse {
   providerMessage?: string
 }
 
+/** Normalized error record with HTTP status, error code, and retryability classification. */
 export interface TTSNormalizedError {
   error: string
   provider: TTSProvider | "unknown"
@@ -716,6 +720,7 @@ export type TTSErrorType =
   | "pii-blocked"
   | "cancelled"
 
+/** Structured TTS error pairing a typed failure category with its canonical message. */
 export interface TTSError {
   type: TTSErrorType
   message: string
@@ -752,19 +757,23 @@ export function ttsFailure(
   }
 }
 
+/** Builds a `TTSError` object from a canonical `TTSErrorType` and optional detail string. */
 export function getTTSError(type: TTSErrorType, details?: string): TTSError {
   return { type, message: ERROR_MESSAGES[type], details }
 }
 
+/** Filters the legacy Edge voice catalogue to voices matching the base language of `langCode`. */
 export function getEdgeVoicesByLanguage(langCode: string): (typeof EDGE_TTS_VOICES)[number][] {
   const lang = langCode.split("-")[0]
   return EDGE_TTS_VOICES.filter((v) => v.language.startsWith(lang))
 }
 
+/** Returns true when `provider` requires a configured API key before synthesis. */
 export function providerRequiresApiKey(provider: TTSProvider): boolean {
   return TTS_PROVIDERS[provider].requiresApiKey
 }
 
+/** Returns the keyring provider ID whose API key authenticates `provider`, if any. */
 export function getApiKeyProvider(provider: TTSProvider): string | undefined {
   return TTS_PROVIDERS[provider].apiKeyProvider
 }
@@ -807,6 +816,7 @@ export const RETIRED_TTS_PROVIDERS = [
 
 const warnedRetiredProviders = new Set<string>()
 
+/** Coerces a persisted or untrusted provider ID to a currently selectable provider, falling back to `"system"`. */
 export function normalizeTTSProvider(value: unknown): SelectableTTSProvider {
   if (
     typeof value === "string" &&
@@ -846,6 +856,7 @@ export const ORDERED_TTS_PROVIDERS: SelectableTTSProvider[] = [
 
 export type TTSConfigurationField = "apiKey" | "endpoint" | "model" | "voice"
 
+/** Declarative metadata describing which settings fields and voice catalogues a provider exposes. */
 export interface TTSProviderSettingsDescriptor {
   id: SelectableTTSProvider
   voiceSettingKey: keyof TTSSettings

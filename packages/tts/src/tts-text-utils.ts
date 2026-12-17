@@ -7,6 +7,7 @@
 import type { TTSProvider } from "./types"
 import { TTS_PROVIDERS } from "./types"
 
+/** Splits long text into provider-sized chunks at natural sentence, clause, or word boundaries. */
 export function splitTextForTTS(
   text: string,
   provider: TTSProvider,
@@ -51,6 +52,7 @@ function findBestSplitPoint(text: string, maxLength: number): string {
   return text.substring(0, maxLength)
 }
 
+/** Strips Markdown syntax and expands common abbreviations and symbols into speakable plain text. */
 export function normalizeTextForTTS(text: string): string {
   // Order is load-bearing. Structure must be stripped BEFORE whitespace is
   // collapsed (the /gm line anchors only work while newlines survive) and
@@ -124,22 +126,26 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+/** Estimates spoken playback duration in seconds assuming 150 words per minute at `rate = 1.0`. */
 export function estimateSpeechDuration(text: string, rate = 1.0): number {
   const words = text.split(/\s+/).length
   const baseWPM = 150
   return (words / (baseWPM * rate)) * 60
 }
 
+/** Counts whitespace-delimited words in `text`. */
 export function getWordCount(text: string): number {
   return text.split(/\s+/).filter((w) => w.length > 0).length
 }
 
+/** Returns true when more than 30% of characters in `text` fall in CJK Unicode blocks. */
 export function isCJKText(text: string): boolean {
   const cjk = /[一-鿿㐀-䶿豈-﫿぀-ゟ゠-ヿ가-힯]/g
   const matches = text.match(cjk) || []
   return matches.length > text.length * 0.3
 }
 
+/** Heuristically detects a BCP-47 speech language tag from script and diacritic characters. */
 export function detectLanguage(text: string): string {
   // Kana and hangul are checked BEFORE han/kanji: most Japanese (and some
   // Korean) text also contains kanji/hanja, so a han-first test would misroute
@@ -154,6 +160,7 @@ export function detectLanguage(text: string): string {
   return "en-US"
 }
 
+/** Normalizes text and applies provider-specific character escaping or tag stripping. */
 export function preprocessTextForProvider(text: string, provider: TTSProvider): string {
   let processed = normalizeTextForTTS(text)
   switch (provider) {
@@ -185,6 +192,7 @@ export function preprocessTextForProvider(text: string, provider: TTSProvider): 
   return processed
 }
 
+/** Wraps XML-escaped text in an SSML `<speak>` document with prosody and optional voice tags. */
 export function generateSSML(
   text: string,
   options: {

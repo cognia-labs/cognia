@@ -15,6 +15,7 @@
 import type { ProxyFetchInit, ProxyFetchResult } from "./proxy-fetch"
 import type { TTSProvider } from "./types"
 
+/** Platform capability hooks injected by the embedding shell for native proxy, privacy, and telemetry. */
 export interface TtsHost {
   /**
    * Native proxy fetch (Tauri `tts_proxy_fetch`). Return `null` to fall
@@ -62,6 +63,7 @@ export interface TtsHost {
   }
 }
 
+/** Accounting record emitted whenever a cloud or local provider actually synthesizes audio. */
 export interface TtsSynthesisRecord {
   /** The provider that generated the audio (never `system`). */
   provider: TTSProvider
@@ -75,10 +77,12 @@ export interface TtsSynthesisRecord {
 
 let host: TtsHost = {}
 
+/** Replaces the active host bindings used by TTS synthesis, caching, and notifications. */
 export function setTtsHost(next: TtsHost): void {
   host = next
 }
 
+/** Returns the currently installed TTS host bindings. */
 export function getTtsHost(): TtsHost {
   return host
 }

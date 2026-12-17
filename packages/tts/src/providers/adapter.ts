@@ -19,6 +19,7 @@ import type { SpeechSettings, TTSProviderInfo, TTSResponse, TTSSettings } from "
  */
 export type TTSProviderKind = "system" | "http"
 
+/** Common option bag passed to every buffered HTTP provider's `generate` method. */
 export interface TTSBufferedGenerateOptions extends Record<string, unknown> {
   apiKey: string
   /** Aborts browser/native transport, retries, and prefetched synthesis. */
@@ -27,6 +28,7 @@ export interface TTSBufferedGenerateOptions extends Record<string, unknown> {
   requestId?: string
 }
 
+/** Unified runtime adapter connecting a TTS provider's metadata, settings, cache key, and synthesizer. */
 export interface TTSProviderAdapter {
   /** Metadata catalog entry (single source of truth in `TTS_PROVIDERS`). */
   info: TTSProviderInfo
