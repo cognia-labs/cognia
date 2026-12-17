@@ -194,6 +194,58 @@ describe("acceptChatTurn", () => {
     expect(await getWorkSubmission("work:run-1")).toBeDefined()
   }, 30_000)
 
+  it("commits a framed background result whose marks come from its child run", async () => {
+    // A background result is framed as a user row bound to the child run that
+    // produced it. Its marks are read from `executionRuns`, which this
+    // transaction already holds: read around it, the write waited for its own
+    // transaction to commit and every delivery turn was refused.
+    await getDb().sessions.put({
+      id: "session-1",
+      title: "T",
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as never)
+    const { ensureDirectChatExecutionRun } = await import("@/lib/execution/direct-chat-run")
+    await ensureDirectChatExecutionRun({ sessionId: "session-1", runId: "background-child" })
+    const mark = { person: { kind: "local-person" as const }, source: "github-user", markedAt: 1 }
+    await getDb().executionRuns.update("background-child", { personalMarks: [mark] })
+    const { bindPersonalMessageRun } = await import("@/lib/execution/personal-marks")
+    bindPersonalMessageRun("message-framed", ["background-child"])
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stalled = new Promise<"stalled">((resolve) => {
+      timer = setTimeout(() => resolve("stalled"), 10_000)
+    })
+    const accepted = acceptChatTurn(
+      {
+        ...turn,
+        messageId: "message-framed",
+        visibleMessageIds: ["message-framed"],
+        writeTranscript: () =>
+          commitMessageDelta("session-1", {
+            upserts: [
+              {
+                id: "message-framed",
+                role: "user",
+                parts: [{ type: "text", text: "[background task update] done" }],
+              } as never,
+            ],
+          }),
+      },
+      deps()
+    )
+    try {
+      await expect(Promise.race([accepted, stalled])).resolves.toMatchObject({
+        state: "accepted",
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+    expect((await getDb().messages.get("message-framed"))?.metadata).toMatchObject({
+      personalMarks: [mark],
+    })
+  }, 30_000)
+
   it("rolls the user message back when the submission cannot be written", async () => {
     // The guarantee stated the other way round: no visible message without a
     // record of the work that owes it an answer.

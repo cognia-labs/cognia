@@ -287,11 +287,26 @@ export function personalMessageMetadata(
     return finish(marks)
   }
   return (async () => {
-    return Dexie.currentTransaction &&
-      !Dexie.currentTransaction.storeNames.includes("executionRuns")
+    return Dexie.currentTransaction && !transactionCoversExecutionRuns(Dexie.currentTransaction)
       ? await Dexie.waitFor(Dexie.ignoreTransaction(read))
       : await read()
   })()
+}
+
+/**
+ * Whether the transaction a write runs in can read `executionRuns` itself. A
+ * Dexie sub-transaction shares its parent's IndexedDB transaction, so the
+ * whole chain counts, not only the narrower scope the innermost one named.
+ * Reading around a chain that holds the store waits for that chain to commit
+ * while the chain waits for the read: durable chat acceptance commits a
+ * framed background result's transcript row exactly that way.
+ */
+function transactionCoversExecutionRuns(transaction: Dexie.Transaction): boolean {
+  for (let current: Dexie.Transaction | undefined | null = transaction; current;) {
+    if (current.storeNames.includes("executionRuns")) return true
+    current = current.parent
+  }
+  return false
 }
 
 /** Materialize a legacy read-time mark on a portable copy, never on its source row.
