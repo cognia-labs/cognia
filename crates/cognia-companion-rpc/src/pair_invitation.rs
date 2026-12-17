@@ -1,4 +1,4 @@
-//! How `cognia-server pair` presents an invitation in a terminal (ADR-0224 A2):
+//! How `cognia-server pair` presents an invitation in a terminal (ADR-0224):
 //! the `cgnp…` string, a QR code a phone can scan off the screen, and when the
 //! invitation stops working.
 

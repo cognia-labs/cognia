@@ -1,3 +1,9 @@
+//! Companion RPC plugin, code-server, and LSP host command dispatcher.
+//!
+//! Handles plugin installation/updates/permissions, Python/JS/VS Code plugin
+//! runtimes, code-server lifecycle and editor actions, and language-server
+//! host RPC forwarding.
+
 use std::sync::Arc;
 
 use super::*;
@@ -316,13 +322,13 @@ pub(super) async fn dispatch(
                 .map(|_| Value::Null)
                 .map_err(|e| RpcError::internal(e.to_string()))
         }
-        // ── Plugins carried to an always-on host (ADR-0224 A5) ──────────────
+        // ── Plugins carried to an always-on host (ADR-0224) ──────────────
         // A paired device uploads one cogpack in chunks under the device
         // plane's body limit, staged and owned per device in
         // `cognia_plugin_runtime::cogpack_transfer`. The install is decided by
         // the host's TypeScript (signature, its own plugin policy), which then
         // installs from the staged bytes: the renderer through the Tauri
-        // command, the headless brain through `plugin_cogpack_install_staged`.
+        // command, the headless Node backend through `plugin_cogpack_install_staged`.
         "plugin_cogpack_upload_open" => {
             let byte_length: u64 = required(&args, "byteLength")?;
             let sha256: String = required(&args, "sha256")?;
@@ -374,7 +380,7 @@ pub(super) async fn dispatch(
                 .map_err(|error| super::map_desktop_write_bridge_error(name, error))
         }
         "plugin_cogpack_install_staged" => {
-            // Internal transport only: the headless brain's half of
+            // Internal transport only: the headless Node backend's half of
             // `plugin_cogpack_transfer_install`, after it accepted the cogpack.
             let upload_id: String = required(&args, "uploadId")?;
             let manifest_sha256: String = required(&args, "manifestSha256")?;

@@ -1,3 +1,9 @@
+//! Project environment script execution and cancellation for local and cloud hosts.
+//!
+//! Serializes per-workspace environment runs, resolves keyring secrets without
+//! leaking them across RPC boundaries, runs commands under sandbox policies, and
+//! tracks active operations for graceful cancellation.
+
 use crate::shell::{shell_exec_with_cancel, ShellResult};
 use cognia_exec_sandbox::types::{NetworkPolicy, SandboxCommand, SandboxPolicy};
 use once_cell::sync::Lazy;
@@ -19,7 +25,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 60 * 60 + 5;
 const CANCEL_WAIT_BUDGET: Duration = Duration::from_secs(3);
 
-/// Server-side acknowledgement for cancelling an in-flight setup/action (F5).
+/// Server-side acknowledgement for cancelling an in-flight setup/action.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectEnvironmentCancelOutcome {
@@ -459,7 +465,7 @@ where
     // Serialize concurrent setup/action invocations targeting the same
     // canonical workspace directory (across profiles, windows, paired clients,
     // and symlink aliases) while letting a cancelled waiter exit immediately
-    // without acquiring the directory (F3, F5).
+    // without acquiring the directory.
     let workspace_mutex = workspace_mutex_for(&workspace_root);
     let _workspace_guard = {
         let cancel_notify = op.cancel_notify();
@@ -523,7 +529,7 @@ where
                 reference.variable
             ));
         }
-        // F4: resolve strictly from the isolated project-secrets namespace with
+        // Resolve strictly from the isolated project-secrets namespace with
         // explicit canonical-workspace authorization; never read connector keyring.
         let (secret, _revision) = cognia_secrets::project_secrets::resolve_for_workspace(
             Path::new(&cwd),
@@ -711,7 +717,7 @@ pub async fn project_environment_execute_cloud(
 
 /// Cancel an in-flight `project_environment_execute` operation by its
 /// client-assigned `operation_id`, waiting up to the cleanup budget for
-/// server-side process-tree teardown (F5).
+/// server-side process-tree teardown.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn project_environment_cancel(
     operation_id: String,
@@ -756,7 +762,7 @@ pub async fn project_environment_cancel(
     })
 }
 
-/// Value-free listing of project secrets stored on this Host (F3).
+/// Value-free listing of project secrets stored on this Host.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn project_environment_secret_list(
 ) -> Result<Vec<cognia_secrets::project_secrets::ProjectSecretEntry>, String> {
@@ -767,7 +773,7 @@ pub async fn project_environment_secret_list(
 }
 
 /// Value-free preflight status and revision check for a workspace's declared
-/// project secret references (F3, F21). Never returns secret values.
+/// project secret references. Never returns secret values.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn project_environment_secret_preflight(
     cwd: String,
@@ -780,7 +786,7 @@ pub async fn project_environment_secret_preflight(
     .map_err(|error| error.to_string())
 }
 
-/// Create or rotate a project secret on this Host and bind it to `cwd` when provided (F3, F4).
+/// Create or rotate a project secret on this Host and bind it to `cwd` when provided.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn project_environment_secret_set(
     name: String,
@@ -814,7 +820,7 @@ pub async fn project_environment_secret_set_with_writer(
     .map_err(|error| error.to_string())
 }
 
-/// Authorize `cwd` to read an existing Host project secret (F3, F4).
+/// Authorize `cwd` to read an existing Host project secret.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn project_environment_secret_grant(
     name: String,
@@ -828,7 +834,7 @@ pub async fn project_environment_secret_grant(
     .map_err(|error| error.to_string())
 }
 
-/// Delete a project secret and its workspace grants from this Host (F3, F4).
+/// Delete a project secret and its workspace grants from this Host.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn project_environment_secret_delete(name: String) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || cognia_secrets::project_secrets::delete(&name))

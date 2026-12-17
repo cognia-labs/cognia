@@ -50,7 +50,7 @@ pub struct OwnerInvitationIssue {
     /// in which case the invitation is a plain `cgnp3`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay: Option<cognia_companion::signaling::pairing::PairingRoomIssue>,
-    /// Why `relay` is absent, for the operator (ADR-0224 A2): `pair` refuses
+    /// Why `relay` is absent, for the operator (ADR-0224): `pair` refuses
     /// a relay-less invitation unless asked for a direct one, and says why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay_unavailable: Option<String>,

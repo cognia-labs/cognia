@@ -1,4 +1,4 @@
-//! Headless Gateway host adapter (ADR-0090 Phase 2).
+//! Headless Gateway host adapter (ADR-0090).
 //!
 //! Bridges the gateway's host seam onto the companion EventBus so
 //! `gateway://request-log` / `gateway://request-outcome` /
@@ -17,7 +17,7 @@ pub struct HeadlessGatewayHost {
 
 impl cognia_gateway::host::GatewayHost for HeadlessGatewayHost {
     fn emit(&self, event: &str, payload: serde_json::Value) -> bool {
-        // P6c: AccountBoundHost stamps this from the redeemed member ticket.
+        // AccountBoundHost stamps this from the redeemed member ticket.
         // Never infer a member from request arguments or provider identifiers.
         let person = payload
             .get("personPartitionAccountId")

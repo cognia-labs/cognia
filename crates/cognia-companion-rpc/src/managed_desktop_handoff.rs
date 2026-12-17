@@ -1,4 +1,4 @@
-//! ADR-0233 P3 metadata admission. Production execution stays dormant until
+//! ADR-0233 metadata admission. Production execution stays dormant until
 //! durable results/deletion and provider qualification ship. No RPC spends.
 use cognia_automation::cua_sandbox::managed::{
     handoff::{parse_launch, validate_acceptance_paths},

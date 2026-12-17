@@ -1,4 +1,4 @@
-//! The [`CompanionRuntime`] the RPC dispatch table serves (ADR-0196 P9).
+//! The [`CompanionRuntime`] the RPC dispatch table serves (ADR-0196).
 //!
 //! A companion server needs a runtime to answer two questions the core cannot:
 //! which host an RPC arm runs on, and which routes it cannot name itself (the

@@ -223,7 +223,7 @@ async fn ensure_terminal_rpc_authorized(
 /// silently bypass the 404 path.
 /// The hand-typed allowlist this dispatcher used to read at runtime.
 ///
-/// ADR-0175 B2: the runtime allowlist is now `command_manifest::remote_command_names()`,
+/// ADR-0175: the runtime allowlist is now `command_manifest::remote_command_names()`,
 /// rendered from the contract, and this array is a test-only parity fixture.
 /// `legacy_allowlist_equals_the_generated_remote_set` holds the two equal so a
 /// command added to one side and not the other is caught while both exist. The
@@ -398,13 +398,13 @@ const KNOWN_COMMANDS: &[&str] = &[
     "companion_tunnel_route_set",
     "companion_tunnel_route_clear",
     "companion_server_status",
-    // ADR-0224 A10 — the host's own updates.
+    // ADR-0224 — the host's own updates.
     "host_update_status",
     "host_update_refresh",
     "host_update_configure",
     "host_update_install",
     "host_update_install_checked",
-    // ADR-0059 W2 — the brain's headless runtimes.
+    // ADR-0059 — the brain's headless runtimes.
     "host_runtime_status",
     "host_runtime_restart",
     // ADR-0260 §8: what this Host's start holds, for paired clients.
@@ -435,7 +435,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "read_agent_config",
     "read_project_mcp_config",
     "write_agent_config",
-    // Generic encrypted secret-store facade for the headless brain.
+    // Generic encrypted secret-store facade for the headless Node backend.
     "secret_store_get",
     "secret_store_set",
     "connectors_google_docs_auth",
@@ -507,7 +507,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "provider_local_engine_read",
     "provider_local_engine_mutate",
     // Full-text conversation history search and permalink message location from
-    // a paired device whose local Dexie only holds a bounded recent window (F6 / F16).
+    // a paired device whose local Dexie only holds a bounded recent window.
     "session_history_search",
     "session_message_find",
     // `@msg:` / `@prompt:` / `^` from a paired device — reads answered through
@@ -567,7 +567,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "kill_external_agent",
     "external_agent_delete_gateway_task",
     "get_external_agent_status",
-    // ADR-0224 A8 — a Host task's tool command in its runtime environment.
+    // ADR-0224 — a Host task's tool command in its runtime environment.
     // Service-scope only, same SpawnPolicy workspace rule and audit trail.
     "environment_task_shell_exec",
     "environment_task_shell_release",
@@ -631,7 +631,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "task_workspace_project_source_ensure",
     "task_workspace_session_scratch_ensure",
     "code_snapshot_checkout_get",
-    // ADR-0090 Phase 1 — Provider Profile Store admin plane (service scope;
+    // ADR-0090 — Provider Profile Store admin plane (service scope;
     // redacted docs only, secrets never transit these arms).
     "provider_profiles_list",
     "provider_profiles_import",
@@ -654,7 +654,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "agent_gateway_host_task_prepare",
     "agent_gateway_host_task_renew",
     "agent_gateway_host_task_revoke",
-    // ADR-0059 T-A5 — connector command plane for the headless brain's
+    // ADR-0059 — connector command plane for the headless Node backend's
     // connector-runtime. Same names as the Tauri commands; each arm
     // delegates to the same free function the command wraps.
     "connectors_health",
@@ -662,7 +662,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "connectors_keyring_get",
     "connectors_keyring_delete",
     "connectors_keyring_list",
-    // ADR-0224 A6 — secrets a paired device keeps on this host. The writes
+    // ADR-0224 — secrets a paired device keeps on this host. The writes
     // are `approval: interactive` in the manifest; the load is service-only.
     "host_secret_list",
     "person_agent_policy_get",    // P6e member-safe policy read.
@@ -729,7 +729,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "connector_enqueue_outbound",
     "connector_approve_draft",
     "connector_reject_draft",
-    // ADR-0131: moved off the client plane so a headless brain can run them.
+    // ADR-0131: moved off the client plane so a headless Node backend can run them.
     "connectors_discord_upload",
     "connectors_onebot_probe",
     "workflow_trigger_manual",
@@ -852,7 +852,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     // elevation as the team controls above.
     "execution_run_control",
     "execution_run_detail",
-    // ADR-0224 A7: the approvals unattended runs are parked on, and a paired
+    // ADR-0224: the approvals unattended runs are parked on, and a paired
     // device's answer to one. The answer is the approval itself, like
     // `agent_resolve_permission`, so it takes no admin lease; it goes through the same
     // control gate as `execution_run_control`, as the stamped device.
@@ -1132,14 +1132,14 @@ const KNOWN_COMMANDS: &[&str] = &[
     "fs_workspace_file_upload_write_chunk",
     "fs_workspace_file_upload_commit",
     "fs_workspace_file_upload_abort",
-    // A working copy handed to this always-on host (ADR-0224 A11b).
+    // A working copy handed to this always-on host (ADR-0224).
     "code_snapshot_limits_get",
     "code_snapshot_upload_open",
     "code_snapshot_upload_write_chunk",
     "code_snapshot_upload_commit",
     "code_snapshot_upload_cancel",
     "code_snapshot_apply",
-    // Its work coming back (ADR-0224 A11c).
+    // Its work coming back (ADR-0224).
     "code_checkout_export",
     "code_result_read_chunk",
     "code_result_discard",
@@ -1218,7 +1218,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "plugin_install",
     "plugin_install_from_github",
     "plugin_uninstall",
-    // ADR-0224 A5 — plugins a paired device carries to an always-on host.
+    // ADR-0224 — plugins a paired device carries to an always-on host.
     "plugin_cogpack_upload_open",
     "plugin_cogpack_upload_write",
     "plugin_cogpack_upload_abort",
@@ -1359,14 +1359,14 @@ const KNOWN_COMMANDS: &[&str] = &[
     "background_monitor_list",
     "background_monitor_cancel",
     "background_monitor_register_scheduled",
-    // ── Workflow approval gate (ADR-0061 P2) ────────────────────────────────
+    // ── Workflow approval gate (ADR-0061) ────────────────────────────────
     // Pending approvals live in the host-owned workflow SQLite mirror, so
     // list/respond remain available while the renderer is suspended.
     "workflow_approval_list",
     "workflow_approval_respond",
     "workflow_human_input_list",
     "workflow_human_input_submit",
-    // ── Remote step execution (ADR-0061 P3) ─────────────────────────────────
+    // ── Remote step execution (ADR-0061) ─────────────────────────────────
     // A paired device answers a desktop-issued `workflow://step-execute`
     // request with a (chunked) result. Only meaningful for a pending request
     // addressed to that device — the TS broker verifies the JWT-injected
@@ -1573,7 +1573,7 @@ const KNOWN_COMMANDS: &[&str] = &[
 ];
 
 /// Public read-only accessor for the dispatch allowlist. Used by the
-/// `spec_parity` test (Wave 3.6) to assert that every command in this
+/// `spec_parity` test to assert that every command in this
 /// list has a matching `/internal/_rpc/<name>` path in the OpenAPI spec.
 #[allow(dead_code)] // referenced from `spec_parity::tests` only.
 /// Every name the shared dispatcher accepts. Read from the generated command
@@ -1929,10 +1929,10 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "companion_browser_access_get",
     "companion_push_status",
     "companion_server_status",
-    // ADR-0224 A10: the host's update state, and a fresh look at the catalog.
+    // ADR-0224: the host's update state, and a fresh look at the catalog.
     "host_update_status",
     "host_update_refresh",
-    // ADR-0059 W2: the brain's runtimes as they are now.
+    // ADR-0059: the brain's runtimes as they are now.
     "host_runtime_status",
     // ADR-0260 §8: what this Host's start holds, for paired clients.
     "recovery_startup_status",
@@ -2209,7 +2209,7 @@ const CONTROL_COMMANDS: &[&str] = &[
     "code_snapshot_upload_commit",
     "code_snapshot_upload_cancel",
     "code_snapshot_apply",
-    // Its work coming back (ADR-0224 A11c).
+    // Its work coming back (ADR-0224).
     "code_checkout_export",
     "code_result_read_chunk",
     "code_result_discard",
@@ -2441,7 +2441,7 @@ const STEP_UP_COMMANDS: &[&str] = &[
     "managed_desktop_control_renew",
     "managed_desktop_control_release",
     "managed_desktop_control_input",
-    // Recipe-8 guest operations (ADR-0233 A8) read or change a desktop's files
+    // Recipe-8 guest operations (ADR-0233) read or change a desktop's files
     // and clipboard; every one needs a live human administrator.
     "managed_desktop_files_read",
     "managed_desktop_files_write",
@@ -2479,7 +2479,7 @@ const STEP_UP_COMMANDS: &[&str] = &[
     // ADR-0222 — what the host exposes on the network: the built-in WebDAV /
     // SFTP listener (port, LAN or tunnel exposure) and the SFTPGo provider's
     // admin key. A paired device needs a fresh admin lease, as for the relay.
-    // So does registering the host with a collaboration server (P3): the
+    // So does registering the host with a collaboration server: the
     // server it names decides which members' requests this host answers.
     "file_share_listener_set",
     "file_share_sftpgo_set",
@@ -2566,7 +2566,7 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     // it becomes the operator the control gate authorizes and the actor the
     // receipt names, so a payload must not be able to borrow another one.
     "execution_run_control",
-    // ADR-0224 A7: the approver of a parked run is the device that answered.
+    // ADR-0224: the approver of a parked run is the device that answered.
     "execution_run_approval_respond",
     // ADR-0188 companion RPC. The Run API actor of a companion run is the
     // authenticated device (`device:<id>`): only it may read, resume or stop
@@ -2826,7 +2826,7 @@ fn inject_caller_device_grants(
                 Value::String(opaque_host_id(state)),
             );
         }
-        // ADR-0253 D05: absent means unknown, empty means the device holds
+        // ADR-0253: absent means unknown, empty means the device holds
         // nothing. A store that cannot be read (or no tenant to read it for)
         // leaves the field out, and a client-supplied one never survives; an
         // inactive device holds nothing.
@@ -2848,8 +2848,8 @@ fn inject_caller_device_grants(
     args
 }
 
-/// RCE-grade commands that ONLY the headless brain's service token may call
-/// (ADR-0059 W4/D6). A public device principal presenting one is rejected with
+/// RCE-grade commands that ONLY the headless Node backend's service token may call
+/// (ADR-0059). A public device principal presenting one is rejected with
 /// 403. The external-agent arms are remote code execution by construction, and
 /// every decision is also written to the audit log.
 ///
@@ -2918,7 +2918,7 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "task_workspace_remote_source_ensure",
     "task_workspace_project_source_ensure",
     "task_workspace_session_scratch_ensure",
-    // The checkout a handed-over conversation works in (ADR-0224 A11b): the
+    // The checkout a handed-over conversation works in (ADR-0224): the
     // brain binds the continued session to it by id.
     "code_snapshot_checkout_get",
     "environment_task_shell_exec",
@@ -2927,7 +2927,7 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "fleet_project_managed_session",
     "fleet_project_worker_load",
     "fleet_remove_managed_session",
-    // ADR-0059 T-A5 — the connector command plane carries arbitrary outbound
+    // ADR-0059 — the connector command plane carries arbitrary outbound
     // HTTP and raw socket control; only the brain's service token may touch
     // it. The four `connectors_keyring_*` arms left this list in ADR-0152:
     // they are the ones an operator has to reach to configure a bot from a
@@ -3032,7 +3032,7 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "plugin_vscode_uninstall",
     "plugin_invoke_vscode_rpc",
     "plugin_vscode_send_response",
-    // ADR-0090 Phase 1 — Provider Profile Store admin plane. Exports are
+    // ADR-0090 — Provider Profile Store admin plane. Exports are
     // redacted (references only), but imports rewrite the routing control
     // plane, so the whole surface is service-scope.
     "provider_profiles_list",
@@ -3084,7 +3084,7 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "file_share_activate",
     "file_space_sync",
     "file_share_policy_set",
-    // ADR-0224 A5 — the brain's half of a plugin transfer it accepted. A
+    // ADR-0224 — the brain's half of a plugin transfer it accepted. A
     // device reaches the install only through `plugin_cogpack_transfer_install`,
     // which runs the host's own signature and policy checks first.
     "plugin_cogpack_install_staged", // ADR-0224 A6 — the provider keys sealed on this host, for its own
@@ -3265,7 +3265,7 @@ fn lan_base_url(bind_lan: Option<bool>, data_dir: Option<&std::path::Path>) -> O
 use cognia_companion::settings_sync_generated::APP_SETTINGS_MOBILE_ALLOWED_KEYS;
 
 /// Public read-only accessor for the mobile-side `app_settings_update`
-/// allowlist. Used by the OpenAPI `spec_parity` test (Wave 3.6) and by the
+/// allowlist. Used by the OpenAPI `spec_parity` test and by the
 /// in-file tests below to assert the allowlist stays in lockstep with
 /// what the phone UI actually writes.
 #[allow(dead_code)] // referenced from tests / spec_parity only.
@@ -3416,8 +3416,8 @@ pub async fn rpc_handler(
     // `dispatch` directly, bypassing this handler — stays gated too. Failing
     // here means an unauthorized device never burns a rate-limit token or
     // touches the sidecar.
-    // Service-scope gate (ADR-0059 W4): RCE-grade commands are reachable only
-    // with the headless brain's `"service"` token, never a device JWT. Live,
+    // Service-scope gate (ADR-0059): RCE-grade commands are reachable only
+    // with the headless Node backend's `"service"` token, never a device JWT. Live,
     // over the 122 commands the manifest marks `target: "service"`. This used
     // to say the gate was a no-op "until R11/R12 populate
     // SERVICE_ONLY_COMMANDS", which stopped being true two waves ago and is
@@ -3622,7 +3622,7 @@ fn required<T: DeserializeOwned>(
 /// Extract a field that may arrive under either of two keys. The headless
 /// brain's acp-client sends the desktop Tauri arg shape (camelCase, which
 /// Tauri converts at the command boundary); the RPC arms parse snake_case -
-/// accept both so the two hosts share one client (ADR-0059 T-A10).
+/// accept both so the two hosts share one client (ADR-0059).
 fn required_aliased<T: DeserializeOwned>(
     args: &Value,
     primary: &str,
@@ -3735,7 +3735,7 @@ fn authorize_workspace_read(
 /// Serialize a command result into the JSON [`Value`] envelope, mapping any
 /// serde failure to a `500 internal_error`. Cuts the repeated
 /// `serde_json::to_value(x).map_err(...)` boilerplate across the native arms.
-/// The paging half of a request (ADR-0175 B3). A legacy spelling or a token
+/// The paging half of a request (ADR-0175). A legacy spelling or a token
 /// this host did not issue is a 400 that names the parameter.
 fn page_request(
     args: &Value,
@@ -4209,7 +4209,7 @@ pub(super) async fn dispatch(
     }
 
     if crate::remote_desktops::COMMANDS.contains(&name) {
-        // ADR-0234 Phase 3: the router re-checks pairing, refuses agents and
+        // ADR-0234: the router re-checks pairing, refuses agents and
         // requires the admin lease for a control open; identity comes only
         // from the authenticated envelope.
         return crate::remote_desktops::dispatch(
@@ -4374,7 +4374,7 @@ fn p6a_org_commands_have_matching_generated_and_service_dispatch_descriptors() {
             cognia_companion::org_policy::CAPABILITY
         );
         // Org writes rest on live owner/admin standing and the signed request
-        // alone (P6b): no command asks for Host consent or an admin lease.
+        // alone: no command asks for Host consent or an admin lease.
         assert_eq!(
             descriptor.approval,
             cognia_companion::command_manifest::CommandApproval::None

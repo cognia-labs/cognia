@@ -1,4 +1,4 @@
-//! Host-neutral companion command execution (ADR-0196 P8).
+//! Host-neutral companion command execution (ADR-0196).
 pub mod codeserver_host;
 pub mod command_services;
 pub mod companion_runtime;

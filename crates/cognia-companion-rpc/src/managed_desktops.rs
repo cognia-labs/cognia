@@ -80,7 +80,7 @@ pub const COMMANDS: &[&str] = &[
     "managed_desktop_clipboard_get",
     "managed_desktop_clipboard_set",
 ];
-/// Recipe-8 guest operations (ADR-0233 A8): the subset of [`COMMANDS`] that
+/// Recipe-8 guest operations (ADR-0233): the subset of [`COMMANDS`] that
 /// needs the live control runtime and a current recipe-8 receipt.
 pub const OPERATION_COMMANDS: &[&str] = &[
     "managed_desktop_files_read",

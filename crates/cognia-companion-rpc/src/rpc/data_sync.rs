@@ -1,3 +1,10 @@
+//! Companion RPC data-sync, messaging, and application-state command
+//! dispatcher.
+//!
+//! Handles push token registration, remote notifications, table sync pulls,
+//! session/message operations, background jobs and monitors, workflow
+//! approvals/human input, and host-state mutations.
+
 use super::*;
 
 static DEFAULT_SYNC_REGISTRY: std::sync::LazyLock<
@@ -585,7 +592,7 @@ pub(super) async fn dispatch(
             Ok(result)
         }
 
-        // Paging (ADR-0175 B3): the wire takes pageSize and pageToken and
+        // Paging (ADR-0175): the wire takes pageSize and pageToken and
         // answers {items, nextPageToken}. Both data planes still page by
         // offset underneath, so the token carries the offset and the page
         // keeps the count the direct store answers.
@@ -899,7 +906,7 @@ pub(super) async fn dispatch(
         // lease is checked before the arm, and the TS side keeps secrets out.
         | "adapter_instance_mutate"
         // A copy of another device's workspace for the always-on work bound
-        // to it (ADR-0224 A11). Interactive, like the move it belongs to.
+        // to it (ADR-0224). Interactive, like the move it belongs to.
         | "project_mutate"
         | "twin_profile_get"
         | "host_capabilities"
@@ -917,7 +924,7 @@ pub(super) async fn dispatch(
         | "provider_local_engine_read"
         | "provider_local_engine_mutate"
         // Full-text conversation history search and permalink message lookup from
-        // a paired device (F6 / F16). Server stamps `pairedReader` before bridging.
+        // a paired device. Server stamps `pairedReader` before bridging.
         | "session_history_search"
         | "session_message_find"
         // `@msg:` / `@prompt:` / `^` from a paired device, which syncs only the
@@ -973,7 +980,7 @@ pub(super) async fn dispatch(
         // Remote pet care (ADR-0219): a paired phone reads and drives the
         // DESKTOP pet. The TS arms (`lib/pet/remote/host-dispatch.ts`) run in
         // the renderer that owns the pet controller, so an award happens once,
-        // there; a headless brain answers every one of them `headless-host`.
+        // there; a headless Node backend answers every one of them `headless-host`.
         // Each carries an explicit request schema, and the caller id is
         // injected below because the arms key their idempotency on it.
         | "pet_get"
@@ -987,7 +994,7 @@ pub(super) async fn dispatch(
         | "pet_chat_clear"
         // A paired device's Files page (ADR-0223 §9): the host's library, read
         // and managed by its own writers in the renderer
-        // (`lib/files-library/remote/host-dispatch.ts`); a headless brain
+        // (`lib/files-library/remote/host-dispatch.ts`); a headless Node backend
         // answers every arm `headless_host`. Each carries an explicit request
         // schema, and the caller id is injected below: the keyed writes and
         // the upload staging are scoped to the device.
@@ -1024,7 +1031,7 @@ pub(super) async fn dispatch(
         // queries on for a vault account. The arms
         // (`lib/glance/remote/host-dispatch.ts`) run in the renderer whose
         // publisher builds the snapshots, which then ride `glance://update`;
-        // a headless brain answers every one `headless_host`. Each carries an
+        // a headless Node backend answers every one `headless_host`. Each carries an
         // explicit request schema. Only the subscribe has the caller id
         // injected: the renderer keys each lease on the verified device plus
         // the phone's consumer id.
@@ -1084,7 +1091,7 @@ pub(super) async fn dispatch(
         // paired device, through the same TS gate. Gated by CONTROL_COMMANDS.
         | "execution_run_control"
         | "execution_run_detail"
-        // ADR-0224 A7: parked approvals. The TS arms (`lib/execution/run-approvals.ts`)
+        // ADR-0224: parked approvals. The TS arms (`lib/execution/run-approvals.ts`)
         // serve only pending tool and Bot approvals, and answer through the
         // same control gate as the arm above.
         | "execution_run_approval_list"
@@ -1143,9 +1150,9 @@ pub(super) async fn dispatch(
         | "scheduled_task_import"
         | "scheduled_task_cleanup"
         | "scheduled_task_emit_event"
-        // ADR-0061 P2 — HITL approval gate; respond gets callerDeviceId
+        // ADR-0061 — HITL approval gate; respond gets callerDeviceId
         // injected below so the responder identity is spoof-proof.
-        // ADR-0061 P3 — chunked result for a desktop-issued remote step.
+        // ADR-0061 — chunked result for a desktop-issued remote step.
         | "workflow_step_result"
         | "twin_delete"
         | "twin_source_list"
@@ -1309,7 +1316,7 @@ pub(super) async fn dispatch(
             } else {
                 args
             };
-            // Paging (ADR-0175 B3): the wire shape is pageSize/pageToken and
+            // Paging (ADR-0175): the wire shape is pageSize/pageToken and
             // {items, nextPageToken}. The TS arms behind the bridge still take
             // limit/offset, so the translation lives here, on the host.
             let (args, paging) = bridged_page_args(name, args)?;
@@ -2387,7 +2394,7 @@ mod p5_tests {
     async fn p5d_dispatch_binds_partition_manifest_and_attach_without_changing_legacy() {
         use cognia_companion::ws_bridge::{self, test_support};
         let _slot = test_support::lock_slot().await;
-        // ADR-0253 D05: caller grants come from a readable security store, and a
+        // ADR-0253: caller grants come from a readable security store, and a
         // device the store does not hold has none (`[]`). Without a store the
         // field is left out, so the Host-derived empty set needs a real store.
         let _security = cognia_companion::security_store::test_guard();

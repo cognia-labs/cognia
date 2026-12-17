@@ -1,3 +1,8 @@
+//! Companion RPC command handlers for chat sessions, agent control, and host config.
+//!
+//! Dispatches paired-device requests for agent turns, session control, sidecar
+//! credentials, agent configuration files, and secret-store operations.
+
 use super::*;
 
 pub(super) const COMMANDS: &[&str] = &[
@@ -755,7 +760,7 @@ async fn abandon_paired_turn(state: &SharedState, submission_id: &str, error_cod
 
 #[allow(clippy::too_many_arguments)]
 /// Give a turn that names a provider but carries no key the key an owner
-/// device sealed on this Host for it (ADR-0224 A6). A phone keeps its provider
+/// device sealed on this Host for it (ADR-0224). A phone keeps its provider
 /// keys to itself and cannot read the Host's, so without this a paired phone
 /// could not chat on a key it sealed. Only a caller that may manage the Host's
 /// secrets runs on them: a member device granted chat must not spend the

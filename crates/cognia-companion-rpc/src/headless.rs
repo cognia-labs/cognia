@@ -1,4 +1,4 @@
-//! Headless services registry (ADR-0059 W4).
+//! Headless services registry (ADR-0059).
 //!
 //! When `cognia-server` runs without a Tauri runtime, the process-wide
 //! services the RPC dispatch arms need are collected here instead of Tauri's
@@ -101,7 +101,7 @@ pub use cognia_sidecar::supervisor::spawn as spawn_sidecar;
 
 const ACCOUNT_CONTENT_KEY_SERVICE: &str = "com.cognia.account-content";
 
-/// Resolve the stable DEK injected into the headless brain. The value lives in
+/// Resolve the stable DEK injected into the headless Node backend. The value lives in
 /// the server's encrypted secret store, so rotating the store master key
 /// re-wraps this key without changing the content-encryption identity.
 pub fn get_or_create_account_content_key(local_account_id: &str) -> Result<String, String> {
@@ -175,11 +175,11 @@ pub struct HeadlessServices {
     /// Host-neutral workflow timing, webhook ingress, and encrypted
     /// Integration spool. Desktop owns the same state through Tauri.
     pub workflow: Arc<cognia_scheduling::workflow::WorkflowState>,
-    /// ADR-0090 Phase 1 — the headless Provider Profile Store (same-port
+    /// ADR-0090 — the headless Provider Profile Store (same-port
     /// SQLite mirror of the renderer's Dexie v121 tables). Feeds the Phase 2
     /// Gateway snapshot projection; secret-free by construction.
     pub profiles: Arc<dyn cognia_agent_state::provider_profiles::ProviderProfileStore>,
-    /// ADR-0090 Phase 2 — the SAME Gateway crate/state the desktop manages,
+    /// ADR-0090 — the SAME Gateway crate/state the desktop manages,
     /// started by `cognia-server` when enabled. Snapshots come from the
     /// profile-store projection (authority: profile-store), not a renderer.
     pub gateway: Arc<cognia_gateway::GatewayState>,

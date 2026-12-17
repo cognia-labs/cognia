@@ -1,4 +1,4 @@
-//! ADR-0233 P4 authenticated evidence access. No command creates a desktop or
+//! ADR-0233 authenticated evidence access. No command creates a desktop or
 //! grants acceptance delegation. Owner and decision principals are Host-derived.
 use base64::Engine;
 use cognia_automation::cua_sandbox::managed::{evidence::*, *};

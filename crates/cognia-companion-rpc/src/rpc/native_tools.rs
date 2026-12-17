@@ -1,3 +1,8 @@
+//! Companion RPC command handlers for host-local native tools and services.
+//!
+//! Dispatches requests for native OCR backends, external agent runtime probing,
+//! Pi session discovery, skill installation, external bridge management, and MCP control.
+
 use super::*;
 
 pub(super) const COMMANDS: &[&str] = &[

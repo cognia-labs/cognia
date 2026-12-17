@@ -24,7 +24,7 @@ const MAX_TIMEOUT_SECS: u64 = 5 * 60;
 /// interrupts promptly without busy-spinning.
 const WAIT_POLL_SLICE: Duration = Duration::from_millis(50);
 /// Hard budget for process-tree teardown plus output pipe EOF after exit,
-/// timeout, or cancellation (F8).
+/// timeout, or cancellation.
 const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Serialize, Deserialize)]

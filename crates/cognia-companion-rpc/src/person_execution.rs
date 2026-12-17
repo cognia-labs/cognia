@@ -151,7 +151,7 @@ fn person_policy_view(
     keyed: &[String],
     models: &dyn Fn(&str) -> Vec<ServedModel>,
 ) -> Value {
-    // P6g: per provider an allowed agent can use, the models its deployment
+    // Per provider an allowed agent can use, the models its deployment
     // serves, so a member's device can seed a conversation the lease accepts.
     // Then every other provider the org holds a key for and this Host serves:
     // tool-less chat mints on any of them (`person_mint`), so a member's chat
@@ -1147,7 +1147,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(view["execution"], "sandboxed");
-        // P6g: the member's own month rides along (null without a usage ledger).
+        // The member's own month rides along (null without a usage ledger).
         assert!(view
             .get("usage")
             .is_some_and(|usage| usage.is_null() || usage["month"].is_string()));

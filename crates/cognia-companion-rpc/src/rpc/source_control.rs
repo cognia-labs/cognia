@@ -1,3 +1,10 @@
+//! Companion RPC source-control (Git) command dispatcher and workspace root
+//! resolver.
+//!
+//! Resolves tenant-authorized Git workspaces for both desktop (renderer-backed
+//! root registry) and headless (policy-owned workspace root) hosts, and
+//! dispatches Git status, diff, branch, commit, and remote commands.
+
 use super::*;
 
 #[derive(Clone)]
@@ -34,17 +41,13 @@ fn relative_path_from_args(
 
 /// Where a host's remote Git workspaces come from.
 ///
-/// The desktop's are the account-scoped roots its renderer registers through
-/// `fs_set_allowed_roots` (`lib/files/allowed-roots-sync.ts`). That command is
-/// `target=client` and the brain never runs the renderer, so on the headless
-/// host that registry is empty forever — which is why Source Control used to
-/// be a desktop-only host feature although not one git arm is host-gated.
-/// The headless host instead treats every directory directly under its
-/// policy-owned workspaces root as a Git workspace: the same trust boundary
-/// `authorize_workspace_root` already applies to `workspace.files`, so a
-/// remote client can `git_status` exactly what it can `fs_read_workspace_file`.
-/// The workspace file commands resolve a request's `workspaceId` through it
-/// too (ADR-0245 §3, `filesystem::workspace_command_root`).
+/// On desktop, workspaces are the account-scoped roots the renderer registers
+/// via `fs_set_allowed_roots` (`lib/files/allowed-roots-sync.ts`). Because
+/// that command targets the client renderer and the headless backend never
+/// runs a renderer, the headless host instead treats every directory directly
+/// under its policy-owned workspaces root as a Git workspace—sharing the same
+/// trust boundary that `authorize_workspace_root` applies to workspace file
+/// commands (`filesystem::workspace_command_root`, ADR-0245).
 #[derive(Clone)]
 pub(super) enum GitWorkspaceSource {
     DesktopRegistry,
@@ -1146,7 +1149,7 @@ pub(super) async fn dispatch(
             let path: String = required(&args, "path")?;
             let branch: String = required(&args, "branch")?;
             let base_ref: Option<String> = optional(&args, "baseRef")?;
-            // Who asked, for the `WorktreeCreate` the Host reports (F33).
+            // Who asked, for the `WorktreeCreate` the Host reports.
             let hook_context: Option<
                 cognia_task_workspace_host::host_surface::ManualWorktreeHookContext,
             > = optional(&args, "hookContext")?;
@@ -1563,7 +1566,7 @@ mod tests {
 
     /// An installed in-memory security store that binds local accounts to
     /// tenants the way the Host does, so a request carries a **tenant** while
-    /// the desktop registry is keyed by the **account** (A06). Holds the
+    /// the desktop registry is keyed by the **account**. Holds the
     /// store's test lock and leaves no store installed when dropped.
     struct Accounts {
         store: std::sync::Arc<cognia_companion::security_store::SecurityStore>,
@@ -1744,13 +1747,13 @@ mod tests {
                 // History alone opens this workspace without any file grant.
                 grant("workspace-a", "sessions.read", None, identity(alpha.path())),
                 grant("workspace-a", "files.read", Some(9), identity(alpha.path())),
-                // Made on another directory under this id (A07), or before
+                // Made on another directory under this id, or before
                 // grants were bound to one: not in effect here.
                 grant("workspace-a", "files.write", None, identity(beta.path())),
                 grant("workspace-a", "files.read", None, None),
                 // No longer registered on the Host.
                 grant("workspace-gone", "files.read", None, identity(alpha.path())),
-                // A temporary grant past its expiry (D2), not yet swept.
+                // A temporary grant past its expiry, not yet swept.
                 cognia_companion::security_store::WorkspaceGrantRecord {
                     expires_at: Some(1),
                     ..grant("workspace-a", "files.write", None, identity(alpha.path()))
@@ -1946,7 +1949,7 @@ mod tests {
         .is_ok());
     }
 
-    /// A04 (D1): the class change answers what changed, ends the device's
+    /// A04: the class change answers what changed, ends the device's
     /// workspace grants, and refuses a device that is not restricted with its
     /// own code.
     #[test]

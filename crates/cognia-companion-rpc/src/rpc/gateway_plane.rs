@@ -1,4 +1,4 @@
-//! Gateway management plane over the shared dispatcher (ADR-0163 Phase 2).
+//! Gateway management plane over the shared dispatcher (ADR-0163).
 //!
 //! One namespace, two hosts. On the desktop the arms read the Tauri-managed
 //! `GatewayState`. On `cognia-server` they read `HeadlessServices::gateway`.
@@ -154,7 +154,7 @@ pub(super) fn authorize_task_spawn(
     Ok(Some(authority))
 }
 
-/// A service-scope spawn carrying a gateway task is the headless brain
+/// A service-scope spawn carrying a gateway task is the headless Node backend
 /// launching a Host-run turn (`agent_gateway_host_task_prepare`). On
 /// `cognia-server` its lease must be live for exactly the task and device the
 /// payload names, and every endpoint must be this Host's listener: the same

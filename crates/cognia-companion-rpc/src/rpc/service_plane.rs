@@ -1,7 +1,14 @@
+//! Companion RPC service-plane command dispatcher.
+//!
+//! Handles host-side commands invoked by paired clients and the headless Node
+//! backend, including paired browser extension control, external agent
+//! lifecycle, connector adapters/ingress, workflow triggers and waitpoints,
+//! provider catalogs, and host-stored credentials.
+
 use super::*;
 
 pub(super) const COMMANDS: &[&str] = &[
-    // ADR-0228 — the brain asking after, driving and hinting a paired browser.
+    // Paired browser extension status, read, action execution, and notifications (ADR-0228).
     "companion_browser_extension_status",
     "companion_browser_extension_read",
     "companion_browser_extension_call",
@@ -69,7 +76,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "connectors_webhook_inbound_list",
     "connectors_webhook_inbound_claim",
     "connectors_webhook_inbound_ack",
-    // ADR-0224 A6 — secrets a paired device keeps on this host.
+    // Host-managed secrets and org credentials stored on behalf of paired devices (ADR-0224).
     "host_secret_list",
     "org_model_credential_list",
     "org_model_credential_set",
@@ -618,7 +625,7 @@ fn map_langfuse_ingest_error(detail: String) -> (StatusCode, Json<RpcError>) {
 ///
 /// Both hosts run the same cron daemon, webhook router, file-watch daemon and
 /// run-state mirror; what differed was only who could reach them. The desktop
-/// renderer invokes the Tauri commands directly, and the headless brain has no
+/// renderer invokes the Tauri commands directly, and the headless Node backend has no
 /// `invoke`, so until these arms existed its `tauri-bridge.ts` dropped every
 /// call on the floor and cognia-server ran daemons nobody registered with.
 /// The desktop's computer-use runtime, or the historical per-arm
@@ -649,7 +656,7 @@ pub(super) async fn dispatch(
     scope: Option<&str>,
 ) -> Result<Value, (StatusCode, Json<RpcError>)> {
     let _ = (state, host, device_id, tenant_id, scope);
-    // P6d: all execution controls share purge's partition fence.
+    // All execution controls share purge's partition fence.
     let person = if scope == Some("person-brain") {
         Some(crate::person_execution::person_caller(
             scope, tenant_id, name,
@@ -1359,10 +1366,10 @@ pub(super) async fn dispatch(
             }
         }
 
-        // ── Connector webhook ingress registry (ADR-0059 F4 / R12) ───────────
+        // ── Connector webhook ingress registry (ADR-0059 / R12) ───────────
         // The brain registers its adapters here so the public `/connectors`
         // routes on the front door can verify + forward platform webhooks.
-        // ── Host task shells (ADR-0224 A8) ───────────────────────────────────
+        // ── Host task shells (ADR-0224) ───────────────────────────────────
         // A built-in turn's sandboxed tool command on an always-on Host runs
         // in a retained runtime of the task's environment, never on the Host.
         // Service-only: the brain stamps the placement it resolved; the
@@ -1485,7 +1492,7 @@ pub(super) async fn dispatch(
 
         // ── Workflow mirror, trigger daemons and webhook router ─────────────
         // The `_for_state` bodies the Tauri commands wrap, served to the
-        // headless brain over the internal plane. Argument names are the
+        // headless Node backend over the internal plane. Argument names are the
         // Tauri command's, so `lib/workflow/runtime/tauri-bridge.ts` sends one
         // payload shape to both hosts.
         "workflow_register_trigger" => {
@@ -1753,7 +1760,7 @@ pub(super) async fn dispatch(
                 .and_then(to_json)
         }
 
-        // ADR-0224 A11: where a project's work runs on an always-on host, a
+        // ADR-0224: where a project's work runs on an always-on host, a
         // clone of its repository when none of its folders exists here.
         // Service-only for the same reason as the arm above: it clones with
         // the host's stored git credential.
@@ -1774,7 +1781,7 @@ pub(super) async fn dispatch(
                 .and_then(to_json)
         }
 
-        // ADR-0224 A11b: the checkout a handed-over conversation works in.
+        // ADR-0224: the checkout a handed-over conversation works in.
         // Service-only, so the brain resolves it by id and no device ever
         // names a path on this host.
         "code_snapshot_checkout_get" => {
@@ -1840,7 +1847,7 @@ pub(super) async fn dispatch(
             result.map(|_| Value::Null).map_err(RpcError::internal)
         }
 
-        // ── Provider Profile Store admin plane (ADR-0090 Phase 1) ───────────
+        // ── Provider Profile Store admin plane (ADR-0090) ───────────
         // Service-scope only (SERVICE_ONLY_COMMANDS). The store is sync
         // rusqlite behind a parking_lot Mutex — each arm runs the whole
         // operation inside spawn_blocking so no guard crosses an .await.
@@ -1945,7 +1952,7 @@ pub(super) async fn dispatch(
                 .map_err(|e| RpcError::internal(format!("catalog refresh serialization: {e}")))
         }
 
-        // ── Connector command plane for the headless brain (ADR-0059 T-A5) ──
+        // ── Connector command plane for the headless Node backend (ADR-0059) ──
         // The brain's connector-runtime routes the `connectors_*` TS wrappers
         // here (same names, camelCase args verbatim). Every arm delegates to
         // the SAME free function its Tauri command wraps — the desktop path
@@ -1969,7 +1976,7 @@ pub(super) async fn dispatch(
             })
         }
 
-        // ── Keyring arms: host-neutral on purpose (ADR-0152 D6) ──
+        // ── Keyring arms: host-neutral on purpose (ADR-0152) ──
         // These four are the only `connectors_*` commands raised to the device
         // plane (`target: host-admin`, http/ws/webrtc transports, `host.admin`
         // capability, step-up lease). The manifest therefore advertises them to
@@ -1987,7 +1994,7 @@ pub(super) async fn dispatch(
             let adapter_id: String = required_aliased(&args, "adapter_id", "adapterId")?;
             let credential: String = required(&args, "credential")?;
             let value: String = required(&args, "value")?;
-            // Indexed under the writing device (ADR-0224 A6), so the
+            // Indexed under the writing device (ADR-0224), so the
             // credential is listed under "Secrets on this host" and goes when
             // that device is revoked.
             let writer = secret_writer(device_id, tenant_id, scope);
@@ -2123,7 +2130,7 @@ pub(super) async fn dispatch(
             Ok(Value::Null)
         }
 
-        // ── Host secrets (ADR-0224 A6) ─────────────────────────────────────
+        // ── Host secrets (ADR-0224) ─────────────────────────────────────
         // Provider keys and git tokens a paired owner device seals on this
         // host for unattended work. Values go in and never come back out to a
         // device: the list carries names, kinds and who set them, and only
@@ -2975,7 +2982,7 @@ pub(super) async fn dispatch(
 }
 
 // ---------------------------------------------------------------------------
-// Host secrets (ADR-0224 A6)
+// Host secrets (ADR-0224)
 // ---------------------------------------------------------------------------
 
 use cognia_secrets::host_secrets::{HostSecretKind, SecretWriter};

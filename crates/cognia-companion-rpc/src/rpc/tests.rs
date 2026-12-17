@@ -733,7 +733,7 @@ async fn headless_dispatch_serves_the_data_plane_from_the_store() {
     )
     .await
     .expect("session_list must work on a headless host");
-    // The page envelope (ADR-0175 B3): the direct store counts the table,
+    // The page envelope (ADR-0175): the direct store counts the table,
     // and an empty store issues no token.
     assert_eq!(result["items"], json!([]));
     assert_eq!(result["total"], 0);
@@ -1521,7 +1521,7 @@ fn service_only_commands_are_known_and_not_control_gated() {
         "connectors_register",
         "connectors_unregister",
         "connectors_list_adapters",
-        // ADR-0059 T-A5 — connector command plane. The four
+        // ADR-0059 — connector command plane. The four
         // `connectors_keyring_*` arms left this tier in ADR-0152; see
         // `connector_keyring_arms_are_step_up_not_service_only`.
         "connectors_health",
@@ -1675,7 +1675,7 @@ fn managed_desktop_mutations_require_admin_leases_but_observation_does_not() {
     }
 }
 
-/// ADR-0234 Phase 3: changing what the Host reaches is admin with an
+/// ADR-0234: changing what the Host reaches is admin with an
 /// interactive lease; viewing and keeping one's own session alive is the
 /// observe baseline, and a control open escalates by payload. Phase 5: opening
 /// a web console or RustDesk binding hands out its link, so it is `host.admin`
@@ -1881,7 +1881,7 @@ async fn headless_node_plugin_exchange_rejects_stale_generations() {
     }
 }
 
-// ── Connector attachment-cache upkeep arms (ADR-0059 T-A5) ───────────────
+// ── Connector attachment-cache upkeep arms (ADR-0059) ───────────────
 
 /// `lib/connectors/housekeeping-scheduler.ts` drives these every cycle. With
 /// no arms behind them the whole "Connector attachment cache upkeep" task
@@ -2291,7 +2291,7 @@ async fn github_workspace_housekeeping_arms_reach_the_headless_host() {
     assert!(!workspace.exists());
 }
 
-// ── Host secrets (ADR-0224 A6) ───────────────────────────────────────────
+// ── Host secrets (ADR-0224) ───────────────────────────────────────────
 
 /// The host-secret store is process-global. A test that compares two list
 /// snapshots must not see another test's write land between them.
@@ -2359,7 +2359,7 @@ async fn host_secret_arms_seal_attribute_and_never_return_values() {
     assert_eq!(provider["setBy"]["deviceId"], "hs-phone");
     assert!(provider["setAt"].is_i64());
 
-    // The list pages by token (ADR-0175 B3): one entry a page walks to the
+    // The list pages by token (ADR-0175): one entry a page walks to the
     // second and stops, and every entry of the whole list is on some page.
     let total = listed["items"].as_array().unwrap().len();
     assert!(total >= 2, "{listed}");
@@ -2455,7 +2455,7 @@ async fn host_secret_writes_from_the_service_plane_are_unattributed() {
     assert!(refused.is_err());
 }
 
-/// ADR-0224 A6: secret writes and the host configuration that was ungated
+/// ADR-0224: secret writes and the host configuration that was ungated
 /// (push credentials, Bot installation changes, trigger arming) need an
 /// interactive admin lease; reading names does not, and the only command that
 /// returns values never leaves the loopback plane.
@@ -2504,7 +2504,7 @@ fn host_secret_and_host_configuration_approval_classes_are_pinned() {
     assert!(is_service_only_command("host_provider_credentials_load"));
 }
 
-// ── Connector command plane arms (ADR-0059 T-A5) ─────────────────────────
+// ── Connector command plane arms (ADR-0059) ─────────────────────────
 
 /// Keyring set → list → get → delete through the dispatch arms, mixing
 /// the camelCase TS-wrapper arg shape with the snake_case alias — both
@@ -2567,7 +2567,7 @@ async fn connectors_keyring_arms_round_trip_camel_and_snake() {
     assert_eq!(got, Value::Null);
 }
 
-/// The headless brain's canonical secret-store facade is service-only.
+/// The headless Node backend's canonical secret-store facade is service-only.
 #[tokio::test]
 async fn secret_store_arms_share_the_headless_backend() {
     let state = test_state();
@@ -4783,7 +4783,7 @@ fn host_feature_manifest_rejects_client_reported_grants_without_an_authority_sna
         None,
     );
 
-    // ADR-0253 D05: no snapshot to read is "unknown", so the field is left
+    // ADR-0253: no snapshot to read is "unknown", so the field is left
     // out rather than claiming the device holds nothing; the client's own
     // claim never survives.
     assert!(out.get("callerDeviceGrants").is_none());
@@ -5297,7 +5297,7 @@ fn mobile_allowlist_includes_agent_default_keys() {
 
 #[test]
 fn mobile_allowlist_includes_conversation_keys() {
-    // ADR-0056 (Wave 2) — the phone's conversation page + `/me/agent`
+    // ADR-0056 — the phone's conversation page + `/me/agent`
     // compaction toggle write these. Missing any → 400 on save.
     for key in [
         "composerBehavior",
@@ -5310,7 +5310,7 @@ fn mobile_allowlist_includes_conversation_keys() {
             "conversation key '{key}' missing from APP_SETTINGS_MOBILE_ALLOWED_KEYS"
         );
     }
-    // ADR-0056 (Wave 3) — instructions + surface-skills toggle.
+    // ADR-0056 — instructions + surface-skills toggle.
     for key in ["instructions", "surfaceSkillsEnabled"] {
         assert!(
             APP_SETTINGS_MOBILE_ALLOWED_KEYS.contains(&key),
@@ -5331,7 +5331,7 @@ fn mobile_allowlist_includes_conversation_keys() {
 
 #[test]
 fn mobile_allowlist_includes_speech_voice_keys() {
-    // ADR-0056 (Wave 2) — the phone's `/me/speech` page writes the active
+    // ADR-0056 — the phone's `/me/speech` page writes the active
     // provider's flat voice key. Missing any → 400 on save.
     for key in [
         "systemVoice",
@@ -5355,7 +5355,7 @@ fn mobile_allowlist_includes_speech_voice_keys() {
 
 #[test]
 fn mobile_allowlist_includes_web_search_and_notification_keys() {
-    // ADR-0056 (Wave 2) — `/me/web-search` preferred provider + fallback,
+    // ADR-0056 — `/me/web-search` preferred provider + fallback,
     // and `/me/notifications` preference object. Provider API keys
     // (`searchProviders`) must stay OUT (credentials). Missing any → 400.
     for key in [
@@ -5721,7 +5721,7 @@ fn command_families_cover_known_non_browser_commands_once() {
     assert!(missing.is_empty(), "unrouted known commands: {missing:?}");
 }
 
-// ── Generated allowlist parity (ADR-0175 B2) ─────────────────────────────
+// ── Generated allowlist parity (ADR-0175) ─────────────────────────────
 //
 // The runtime allowlist is `command_manifest::remote_command_names()`, rendered
 // from the contract. `KNOWN_COMMANDS` survives as a test-only fixture until the
@@ -5758,7 +5758,7 @@ fn execution_run_detail_is_read_only_and_scoped_to_agent_authority() {
 
 #[test]
 fn run_approval_commands_are_lease_free_and_bound_to_the_device() {
-    // ADR-0224 A7: a phone answers a parked unattended run the way it answers
+    // ADR-0224: a phone answers a parked unattended run the way it answers
     // a paired chat's permission request. No admin lease (a headless host has
     // nobody to approve one), the Control grant's `agent.run`, and the
     // approver is the authenticated device, never one the payload names.

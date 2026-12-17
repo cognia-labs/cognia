@@ -1,3 +1,10 @@
+//! Companion RPC filesystem, project-environment, and task-workspace command
+//! dispatcher.
+//!
+//! Handles confined file read/write/search operations, project environment
+//! execution and secrets, task-workspace bundle/changeset/integration
+//! lifecycles, and port-lease management.
+
 use super::*;
 
 pub(super) const COMMANDS: &[&str] = &[
@@ -111,12 +118,12 @@ pub(super) const COMMANDS: &[&str] = &[
     "task_resource_upload_commit",
     "task_resource_upload_abort",
     // A verified, chunked write into an authorized workspace root: team file
-    // run inputs and agent downloads (ADR-0262 S6).
+    // run inputs and agent downloads (ADR-0262).
     "fs_workspace_file_upload_open",
     "fs_workspace_file_upload_write_chunk",
     "fs_workspace_file_upload_commit",
     "fs_workspace_file_upload_abort",
-    // A working copy handed to this always-on host (ADR-0224 A11b).
+    // A working copy handed to this always-on host (ADR-0224).
     "code_snapshot_limits_get",
     "code_snapshot_upload_open",
     "code_snapshot_upload_write_chunk",

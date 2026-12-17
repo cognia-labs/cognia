@@ -60,14 +60,14 @@ pub(super) const COMMANDS: &[&str] = &[
     "companion_device_promote",
 ];
 
-/// This host's updater (ADR-0224 A10); the desktop app has none.
+/// This host's updater (ADR-0224); the desktop app has none.
 fn host_updater(
     name: &str,
 ) -> Result<Arc<cognia_companion::host_update::HostUpdater>, (StatusCode, Json<RpcError>)> {
     cognia_companion::host_update::installed().ok_or_else(|| RpcError::headless_host_required(name))
 }
 
-/// The brain's headless runtimes (ADR-0059 W2): what it holds, or the error a
+/// The brain's headless runtimes (ADR-0059): what it holds, or the error a
 /// caller can act on. A desktop has no brain to ask.
 async fn brain_runtimes(
     name: &str,
@@ -391,7 +391,7 @@ pub(super) async fn dispatch(
             })
         }
 
-        // ── Self-update (ADR-0224 A10) ─────────────────────────────────────
+        // ── Self-update (ADR-0224) ─────────────────────────────────────
         "host_update_status" => {
             Ok(cognia_companion::host_update::status_value_live(env!("CARGO_PKG_VERSION")).await)
         }
@@ -439,7 +439,7 @@ pub(super) async fn dispatch(
                 .and_then(to_json)
         }
 
-        // ── Headless runtimes (ADR-0059 W2) ────────────────────────────────
+        // ── Headless runtimes (ADR-0059) ────────────────────────────────
         "host_runtime_status" => {
             brain_runtimes(
                 name,
