@@ -1,6 +1,6 @@
 /**
  * The workspace manager's writes, routed the way the conversation list's are
- * (F13): written here when this device is its own Host, sent to the Host as a
+ *: written here when this device is its own Host, sent to the Host as a
  * HostState intent (`project.update` / `project.archive` / `project.remove`)
  * when it is a paired client.
  *
@@ -38,7 +38,7 @@ import { normalizeRoots } from "./roots"
 
 /**
  * True when this device is acting as a paired client whose `projects` table is
- * a Host-synced mirror rather than the local authoritative store (F13).
+ * a Host-synced mirror rather than the local authoritative store.
  * Uses the same authority rule as `memoryWriteAuthority`: either a desktop
  * driving a selected remote Host or a companion shell paired to a Host.
  */
@@ -64,7 +64,7 @@ export function useIsPairedWorkspaceClient(): boolean {
 export type WorkspaceHostManagedOperation =
   "create" | "capabilityOverlay" | "update" | "archive" | "remove"
 
-/** Raised when a paired client attempts a workspace write only the Host owns (F13). */
+/** Raised when a paired client attempts a workspace write only the Host owns. */
 export class WorkspaceHostManagedWriteError extends Error {
   readonly operation: WorkspaceHostManagedOperation
   constructor(operation: WorkspaceHostManagedOperation) {
@@ -177,7 +177,7 @@ export async function saveWorkspaceChanges(
       return { kind: "sent-to-host" }
     }
   }
-  // Never fall back to mutating a paired client's synced mirror locally (F13):
+  // Never fall back to mutating a paired client's synced mirror locally:
   // e.g. when a desktop is driving a remote Host without companion HostState
   // negotiation or before the session-index channel snapshot confirms.
   if (isPairedWorkspaceClient()) {
@@ -229,7 +229,7 @@ export async function removeWorkspace(
 
 /**
  * Create a new workspace on this Host. Refused on a paired client so it cannot
- * write a local-only orphan row that never reaches the Host (F13).
+ * write a local-only orphan row that never reaches the Host.
  */
 export async function createWorkspace(options: CreateProjectOptions): Promise<Project> {
   if (isPairedWorkspaceClient()) {
@@ -240,7 +240,7 @@ export async function createWorkspace(options: CreateProjectOptions): Promise<Pr
 
 /**
  * Persist a workspace's capability overlay durably on its owning Host. Refused
- * on a paired client whose `projects` rows are synced from the Host (F13).
+ * on a paired client whose `projects` rows are synced from the Host.
  */
 export async function saveWorkspaceCapabilities(
   id: string,

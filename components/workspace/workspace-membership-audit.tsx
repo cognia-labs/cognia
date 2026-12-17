@@ -8,7 +8,7 @@
  * like the invitation list: nothing mirrors it, and an audit that could be
  * stale would not be worth reading.
  *
- * # Finding an event, however old (F05)
+ * # Finding an event, however old
  *
  * The filters (what kind of change, whose, which period, this workspace or
  * the whole org) are sent to the server, which applies them before it cuts a
@@ -16,7 +16,7 @@
  * the export, which the server itself records in the audit before it sends
  * a row. Each row says which workspace it touched, or that it was org-wide.
  *
- * # Whose answer (F17)
+ * # Whose answer
  *
  * A page belongs to the org, person and server it was asked for. Switching
  * any of them hides the old rows at once and drops an answer that arrives

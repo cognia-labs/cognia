@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The data class of one workspace, on its Environments tab (ADR-0188 D30,
+ * The data class of one workspace, on its Environments tab (ADR-0188,
  * ADR-0268).
  *
  * Router + Fusion decides which providers may receive a run's content from its

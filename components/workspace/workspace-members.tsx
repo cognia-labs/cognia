@@ -136,7 +136,7 @@ export interface WorkspaceMembersProps {
   workspaceId: string | null
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
-  /** Fired once the current user has left this workspace on the server (F29/F30). */
+  /** Fired once the current user has left this workspace on the server. */
   onLeft?: () => void
 }
 
@@ -174,7 +174,7 @@ export function WorkspaceMembers({
   const [writes, setWrites] = useState(0)
   const admin = useMembershipAdmin(workspaceId, adminDeps)
   // The roster is read for the current collaboration org only: the server keys
-  // a workspace by `(org_id, id)`, and another org may hold the same id (F25).
+  // a workspace by `(org_id, id)`, and another org may hold the same id.
   // `undefined` while the binding is read keeps the skeleton up.
   const currentOrgId = useCurrentCollabOrgId()
   const orgId = currentOrgId ?? null
@@ -537,7 +537,7 @@ export function WorkspaceMembers({
               const isSelf = selfUserIds.includes(entry.membership.userId)
               // What the server would accept for THIS person, read off the
               // published actions: an admin reaches plain members only, a
-              // maintainer below maintainer, a guest maintainer nobody (F23).
+              // maintainer below maintainer, a guest maintainer nobody.
               const seat: RoleChoices<WorkspaceRole> = isSelf
                 ? NO_CHOICES
                 : workspaceRoleChoices(admin.authority, entry.membership.role)
@@ -728,7 +728,7 @@ export function WorkspaceMembers({
                       </Button>
                     ) : null}
                     {/* Anyone may give up their own seat; the server decides
-                        whether a successor is owed (F29). */}
+                        whether a successor is owed. */}
                     {isSelf && admin.status === "ready" ? (
                       <Button
                         size="icon-sm"

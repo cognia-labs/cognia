@@ -92,7 +92,7 @@ export async function remoteGitTargetForHostPath(
  * The no-target short-circuit is the same one `runWorkspaceUserAction` makes
  * and for the same reason: with no client target this shell IS the execution
  * host, so there is no host to mint a lease from. `runGitUserAction` gates on
- * `isTauri()` instead, which is also false in the headless brain, and asking
+ * `isTauri()` instead, which is also false in the headless Node backend, and asking
  * that process for a lease would fail a call that needs none.
  *
  * A throw here is not fatal to workspace creation:

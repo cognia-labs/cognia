@@ -2,7 +2,7 @@
 
 /**
  * `/workspace/shared?org=…&id=…`: a shared workspace this person can see but
- * has no folder for on this device (F30).
+ * has no folder for on this device.
  *
  * An invitee holds a seat on the collaboration plane and no local `projects`
  * row, so `/workspace` (the active local workspace) can never be about it.
@@ -14,7 +14,7 @@
  * have.
  *
  * The org is part of the address because the server keys a workspace by
- * `(org_id, id)` (F25): a link for another org's workspace says so instead of
+ * `(org_id, id)`: a link for another org's workspace says so instead of
  * showing whatever this org holds under the same id. A workspace a local row
  * stands for opens as itself.
  */
@@ -215,7 +215,7 @@ export function SharedWorkspaceView({ orgId, workspaceId, renewal }: SharedWorks
               onLeft={() => {
                 // Drop the local mirror immediately so the read-only shared view
                 // transitions away from stale membership data without waiting for
-                // the background collab refresh (F29/F30).
+                // the background collab refresh.
                 void removeCollabWorkspace(orgId, workspaceId).catch(() => undefined)
               }}
             />

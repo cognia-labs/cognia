@@ -1,5 +1,5 @@
 /**
- * What an archived workspace means for background work (F02).
+ * What an archived workspace means for background work.
  *
  * Archiving a workspace hides it from every picker AND stops it starting new
  * background runs: its scheduled tasks, the bots installed in it and the IM
@@ -8,7 +8,7 @@
  * them run again: nothing is paused or rewritten, each entry point asks here
  * when a run would start.
  *
- * Read from Dexie rather than `useProjectStore`: the headless brain and a
+ * Read from Dexie rather than `useProjectStore`: the headless Node backend and a
  * timer firing before the renderer hydrates have no store to read.
  */
 

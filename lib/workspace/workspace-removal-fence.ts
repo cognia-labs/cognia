@@ -1,5 +1,5 @@
 /**
- * The admission a workspace removal holds while it runs (F27).
+ * The admission a workspace removal holds while it runs.
  *
  * Removing a workspace moves or deletes every conversation in it across
  * several awaits: the dialog's check that nothing runs there, the issue-run

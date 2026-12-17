@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The shared conversations of a workspace this person has no folder for (F30).
+ * The shared conversations of a workspace this person has no folder for.
  *
  * Asked of the server when the view opens (the same listing the shared-chat
  * lifecycle runs for the active workspace, which this one never is), and each

@@ -52,7 +52,7 @@ async function openInScope(
   const matching = projects.filter((p) => primaryRootOf(p)?.path === trimmed)
   const existing = matching.find((p) => !p.isArchived) ?? matching[0]
   if (isPairedWorkspaceClient()) {
-    // Paired clients mirror the Host's `projects` rows (F13): switching to an
+    // Paired clients mirror the Host's `projects` rows: switching to an
     // already-live Host workspace is safe, but creating an orphan row or
     // locally unarchiving an archived Host workspace would diverge from Host.
     if (existing && !existing.isArchived) {

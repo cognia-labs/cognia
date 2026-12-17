@@ -2,7 +2,7 @@
 
 /**
  * `/workspace/shared?org=…&id=…`: a shared workspace with no folder on this
- * device, opened from the switcher's "Shared with you" group (F30).
+ * device, opened from the switcher's "Shared with you" group.
  *
  * Query parameters, not a `[id]` segment: the app is a static export consumed
  * by Tauri and Capacitor, so dynamic segments do not exist at runtime. The

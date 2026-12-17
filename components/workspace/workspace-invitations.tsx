@@ -15,7 +15,7 @@
  *
  * # Who sees what, and which page
  *
- * The server narrows and filters before it cuts a page (F37): an owner or
+ * The server narrows and filters before it cuts a page: an owner or
  * admin may see every invitation the org has minted, anybody else only the
  * ones they minted themselves. The filters (state, this workspace or the
  * whole org, mine) are sent to the server, and "Load more" pages on from the
@@ -23,7 +23,7 @@
  *
  * # Whose answer
  *
- * Every page belongs to the org, person and server it was asked for (F17).
+ * Every page belongs to the org, person and server it was asked for.
  * Switching any of them hides the old rows at once and drops an answer that
  * arrives late, so one org's tokens never show under another's name.
  */
@@ -422,7 +422,7 @@ export function WorkspaceInvitations({
                         }),
                       })}
                     </span>
-                    {/* F06: the seat's end is a different date from the
+                    {/* The seat's end is a different date from the
                         link's, so it is said separately. */}
                     {invitation.seatExpiresAt ? (
                       <span

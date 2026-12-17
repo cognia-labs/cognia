@@ -16,7 +16,7 @@
  *
  * The card says when the server last confirmed the answer, and says so loudly
  * when the latest recheck failed: an answer kept on screen across a failed
- * refresh is the last known state, not the current one (F07).
+ * refresh is the last known state, not the current one.
  *
  * # Mirror only
  *
@@ -83,7 +83,7 @@ const STATE_TONE: Record<CollabFeatureState, string> = {
 export interface WorkspaceAccessSummaryProps {
   workspaceId: string | null
   deps?: UseOrgCapabilitiesDeps
-  /** Optional shared-workspace lifecycle state when viewing a folderless shared workspace (F07/F30). */
+  /** Optional shared-workspace lifecycle state when viewing a folderless shared workspace. */
   sharedWorkspaceState?: "active" | "archived" | "retired"
   /** Optional override for tests; otherwise derived from `useHostTrust` over the workspace's roots. */
   folderTrustOverride?: "trusted" | "restricted" | "no-folders" | "unknown"
@@ -146,7 +146,7 @@ export function WorkspaceAccessSummary({
 
   // Not configured is the ordinary case for a workspace nobody shares; stay out
   // of the way unless another layer (folder trust, archive, paired client) is
-  // actively restricting this workspace (F07).
+  // actively restricting this workspace.
   if (
     view.status === "unavailable" &&
     view.reason === "not-configured" &&

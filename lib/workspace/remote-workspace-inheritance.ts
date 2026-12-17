@@ -23,8 +23,11 @@
  * unknown must never start with the local tools. A launcher that resumes a
  * child on a session that already exists checks that the session still carries
  * the binding it was launched with ({@link assertSessionRemoteWorkspace}).
- * Work that cannot follow the conversation to the remote folder (a Squad,
- * whose members work in local worktrees) is refused by its launcher instead.
+ * A Squad follows the conversation too: each member's session is bound to its
+ * own Git worktree on the host, below the folder, which the folder's trust
+ * covers (ADR-0082, 2026-12-17 amendment). Work that cannot follow it (an
+ * external CLI agent, a Router + Fusion engine role) is refused by its
+ * launcher instead.
  */
 
 import type { SessionExecutionContext, SessionSshWorkspaceBinding } from "@/types/execution-context"

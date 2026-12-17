@@ -1,5 +1,5 @@
 /**
- * The durable record of a workspace removal that has not finished (F03, F28).
+ * The durable record of a workspace removal that has not finished.
  *
  * Removing a workspace is several commits, not one: its contents move to
  * Default or are deleted (one transaction), the cleanup a deletion leaves
@@ -39,7 +39,7 @@ export type ProjectRemovalStage = (typeof PROJECT_REMOVAL_STAGES)[number]
 /**
  * Cross-process lease stamped onto the durable removal marker while a removal
  * is actively executing (F27 / X11). Prevents another process sharing the same
- * database (e.g. Headless brain + Desktop) from writing into, moving sessions
+ * database (e.g. Headless Node backend + Desktop) from writing into, moving sessions
  * into, freezing handoffs in, or starting a competing removal on the workspace.
  */
 export interface ProjectRemovalLease {
@@ -172,7 +172,7 @@ export function metadataWithRemovalMarker(
 export type WorkspaceBusyReason = "session-running" | "session-locked"
 
 /**
- * Refused at the removal's admission (F27): a conversation of the workspace
+ * Refused at the removal's admission: a conversation of the workspace
  * has a turn in flight, or is frozen for a cross-host handoff. Nothing was
  * moved or deleted.
  */

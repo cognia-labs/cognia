@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Acceptance profiles of one workspace, on its Environments tab (ADR-0188 B4,
+ * Acceptance profiles of one workspace, on its Environments tab (ADR-0188,
  * D15; ADR-0268).
  *
  * A change is accepted only on a report produced by a command the project

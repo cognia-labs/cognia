@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Give a workspace seat an end, renew it, or make it last (F06).
+ * Give a workspace seat an end, renew it, or make it last.
  *
  * A seat's end is a different date from its invitation link's: the link only
  * lets somebody in, the seat is what they keep. The server removes a seat

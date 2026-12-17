@@ -33,7 +33,7 @@ export interface SessionCwdDeps {
   getDefaultWorkingDir: () => Promise<string | undefined>
   /**
    * On an always-on host, the directory in the workspace's clone when its
-   * folder is not here (ADR-0224 A11); the directory itself elsewhere.
+   * folder is not here (ADR-0224); the directory itself elsewhere.
    */
   onHost?: (
     cwd: string | undefined,

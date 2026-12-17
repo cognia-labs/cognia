@@ -21,7 +21,7 @@
  *
  * The server keys a workspace by `(org_id, id)`, and the same workspace id can
  * exist in two orgs, so the panel reads the current collaboration org's rows
- * only (F25).
+ * only.
  *
  * # What is deliberately not here
  *

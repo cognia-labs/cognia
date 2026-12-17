@@ -244,7 +244,7 @@ export function WorkspacePickerList({
   // project id to "has any untrusted root".
   const [trust, setTrust] = useState<{ scope: string; version: number; restricted: Set<string> }>()
   // Workspaces somebody shared with this person that have no folder here
-  // (F30). Only the generic switcher lists them: a controlled list (the Lark
+  //. Only the generic switcher lists them: a controlled list (the Lark
   // workbench) shows exactly the rows its caller's authority supplied.
   const sharedWorkspaces = useSharedWorkspaces()
   const shared = selection ? NO_SHARED : sharedWorkspaces

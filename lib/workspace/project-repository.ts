@@ -1,5 +1,5 @@
 /**
- * A workspace's repository, read from its checkout (ADR-0224 A11).
+ * A workspace's repository, read from its checkout (ADR-0224).
  *
  * A workspace names folders on the device that created it. An always-on host
  * usually has none of them, so it needs the repository instead: it clones it

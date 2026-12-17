@@ -126,17 +126,17 @@ export interface MembershipAdminState {
   assignWorkspaceSeats: (input: AssignWorkspaceSeatsInput) => Promise<SeatAssignmentResult[]>
   changeWorkspaceRole: (input: Omit<ChangeWorkspaceRoleInput, "workspaceId">) => Promise<void>
   removeFromWorkspace: (input: Omit<RemoveFromWorkspaceInput, "workspaceId">) => Promise<void>
-  /** Give a seat here an end, renew it, or make it last (F06). */
+  /** Give a seat here an end, renew it, or make it last. */
   renewWorkspaceSeat: (input: Omit<RenewWorkspaceSeatInput, "workspaceId">) => Promise<void>
-  /** Give up the signed-in person's own seat here (F29). */
+  /** Give up the signed-in person's own seat here. */
   leaveWorkspace: (input: Omit<LeaveWorkspaceInput, "workspaceId">) => Promise<void>
   changeOrgRole: (input: Omit<ChangeOrgRoleInput, "workspaceId">) => Promise<void>
   setOrgMemberPaused: (input: SetOrgMemberPausedInput) => Promise<void>
   offboardFromOrg: (input: OffboardFromOrgInput) => Promise<void>
   transferOwnership: (input: TransferOrgOwnershipInput) => Promise<void>
-  /** Create a shared workspace (F01). The org's owners and admins only. */
+  /** Create a shared workspace. The org's owners and admins only. */
   createSharedWorkspace: (input: CreateSharedWorkspaceInput) => Promise<CollabWorkspace>
-  /** Rename, archive, restore or retire a shared workspace (F01). */
+  /** Rename, archive, restore or retire a shared workspace. */
   changeSharedWorkspace: (input: ChangeSharedWorkspaceInput) => Promise<CollabWorkspace>
   /**
    * One filtered page, read from the server each time: invitations are not
@@ -355,7 +355,7 @@ export function useMembershipAdmin(
   // then refuses, never authorize one. It names the same actions the contract
   // gives these roles (`protocol/collab-capabilities-v1.json`): owner and admin
   // manage members, only the owner manages admins and hands the org over, and
-  // a guest never manages a workspace's members whatever its seat (F23).
+  // a guest never manages a workspace's members whatever its seat.
   const fromServer = capabilities.status === "ready" ? capabilities.capabilities : null
   const authority = useMemo<CollabAuthority>(() => {
     if (fromServer) return { actions: fromServer.actions, via: fromServer.standing.via }

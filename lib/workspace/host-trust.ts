@@ -1,6 +1,6 @@
 /**
  * Workspace trust, as the Host decides it (ADR-0040, 2026-11-24 amendment,
- * D07–D09, D23, T01, T04).
+ * D09, D23, T01, T04).
  *
  * The Host keeps one trust file (`~/.cognia/trusted-folders.json`) that the
  * desktop, the CLI and every agent tool call read. This module is the
@@ -270,7 +270,7 @@ export function revokeHostTrust(path: string): Promise<HostTrustRevocation> {
   )
 }
 
-/** Switch trust enforcement for every runner on the Host (D23). */
+/** Switch trust enforcement for every runner on the Host. */
 export function setHostTrustEnforced(enforce: boolean): Promise<HostTrustListing> {
   return changing(hostCall<HostTrustListing>("workspace_trust_set_enforce", { enforce }))
 }

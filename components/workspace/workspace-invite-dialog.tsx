@@ -86,7 +86,7 @@ export function invitationLink(
 }
 
 const EXPIRY_DAYS = [1, 7, 30] as const
-/** F06: how long a seat lasts; each choice must outlast the link. */
+/** How long a seat lasts; each choice must outlast the link. */
 export const SEAT_TERM_DAYS = [7, 30, 90, 180] as const
 
 /** The seat terms on offer for a link that lasts `linkDays`. */

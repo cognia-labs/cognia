@@ -17,7 +17,7 @@
  * - delete-data: a task that posts into one of the workspace's conversations
  *   (`payload.sessionId`) is paused and loses that conversation: the
  *   conversation is deleted, and a schedule left enabled on it would fail at
- *   every fire with "Session not found" (F09). Whatever workspace owns it. A
+ *   every fire with "Session not found". Whatever workspace owns it. A
  *   task the workspace owns that starts its own conversations is unbound,
  *   because an unbound schedule is listed in every workspace, which is where
  *   the user can see it and decide. Deleting a schedule is not a side effect
@@ -34,7 +34,7 @@
  * "remote-host"`): a record of where the task went. The Host runs it against
  * its own copy of the workspace, which this removal does not touch, and
  * `updateTask` refuses to edit a placeholder. It is reported, never written,
- * and never interrupts the rest (F34). A task that vanished between the plan
+ * and never interrupts the rest. A task that vanished between the plan
  * and the write is reported as such, not counted as settled.
  *
  * The writes go through `TaskScheduler.updateTask`, the path the task detail

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Give up one's own seat in a shared workspace (F29).
+ * Give up one's own seat in a shared workspace.
  *
  * # Why a successor, and who may be one
  *

@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Workspace environment list component (`WorkspaceEnvironmentList`) and status
+ * classification helpers (`bandOf`, `pulseOf`).
+ *
+ * Displays local, worktree, and remote environments for a workspace along with
+ * provisioning, conflict, and attention indicators and lifecycle actions.
+ */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -154,14 +161,11 @@ const COMPACT_WIDTH = 560
 const SEARCH_THRESHOLD = 6
 
 /**
- * Which band a row belongs to.
+ * Grouping band for a workspace environment row.
  *
- * The list used to be one flat run ordered by whatever the host returned, so a
- * conflicted worktree and a healthy one read the same until you got to the
- * fourth column. Every comparable tool sorts by "does a human need to do
- * something here" first (GitKraken's agent cards, Vibe Kanban's
- * Needs-Attention / Running / Idle accordion), and it is the one ordering a
- * directory list can derive without extra round trips.
+ * Groups rows by action priority (`attention` -> `active` -> `dormant`) from
+ * the directory listing alone without extra round trips, keeping conflicted or
+ * attention-needed worktrees visibly separated from healthy ones.
  */
 type EnvironmentBand = "attention" | "active" | "dormant"
 
@@ -416,14 +420,12 @@ export function WorkspaceEnvironmentList({
   }, [canList, rootDir, refreshKey, setError])
 
   /**
-   * Every managed action is `approval: "interactive"`, so from a paired phone
-   * or browser it needs an admin lease. These used to be bare `transport.call`
-   * and answered `interactive_approval_required` remotely while the list they
-   * sat in rendered fine, because the reads need no approval.
+   * Every managed action requires `approval: "interactive"`, so from a paired
+   * phone or browser it runs with an admin lease (unlike list reads, which need
+   * no approval).
    *
-   * The command name is a parameter rather than derived, because the lease is
-   * bound to one exact command and a wrong name mints a lease the host will
-   * reject.
+   * The command name is passed explicitly rather than derived because the lease
+   * is bound to one exact command and the host rejects mismatched names.
    */
   const runManagedAction = async (
     row: WorkspaceEnvironmentSummary,
@@ -657,12 +659,7 @@ export function WorkspaceEnvironmentList({
             diagnostics={portInventory.data?.diagnostics}
           />
         </div>
-        {/*
-          Branch and HEAD used to be invisible here: `branch` only appeared as a
-          fallback in the Base column when there was no base, so a worktree with
-          a branch was exactly the case that did not show one, and `head` was
-          projected by the host and never rendered at all.
-        */}
+        {/* Show the worktree branch and projected HEAD directly on the row. */}
         {row.branch || head ? (
           <div className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11px] text-muted-foreground">
             {row.branch ? (
@@ -754,16 +751,11 @@ export function WorkspaceEnvironmentList({
   )
 
   /**
-   * Everything this row offers beyond "open", in menu order.
+   * Secondary actions for this row beyond "open", in menu order.
    *
-   * Built as data rather than as nine conditional buttons for two reasons. The
-   * row used to render up to nine icon-only ghost buttons, of which two pairs
-   * were the SAME glyph with different meanings — `Trash2` for both "delete the
-   * archived environment" and "remove the worktree", `ShieldCheck` for both
-   * "adopt" and "make permanent" — so the most destructive controls on the
-   * surface were the two you could not tell apart. A labelled menu ends that by
-   * construction. It also collapses the action column, which is what let the
-   * table survive down to a much narrower pane.
+   * Rendered as a labelled menu rather than inline icon-only buttons so
+   * destructive and similar-icon actions stay unambiguous and the action column
+   * fits comfortably in narrow panes.
    */
   const rowActions = (row: WorkspaceEnvironmentSummary): RowAction[] => {
     const actions: RowAction[] = []
@@ -1476,11 +1468,9 @@ export function WorkspaceEnvironmentList({
   )
 
   /*
-    On the page this is a console card like every other section of the tab; in
-    the sheet it is frameless because the Sheet already drew a header and a
-    border around it. The frame used to be hand-rolled here — a bare `<section>`
-    with an uppercase `<h2>` — which is why the `/workspace` Environments tab
-    read as one unfinished block stacked on two finished cards.
+    On the page, wrap in `ConsoleSection` to match sibling sections on the
+    `/workspace` Environments tab; in the sheet, render frameless because the
+    Sheet provides its own header and border.
   */
   if (presentation === "page") {
     return (

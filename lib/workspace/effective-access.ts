@@ -1,5 +1,5 @@
 /**
- * Cross-layer effective workspace access explanation (F07).
+ * Cross-layer effective workspace access explanation.
  *
  * A workspace's actual standing is the intersection of four independent layers:
  *   1. Collaboration standing (org/workspace role, stale/refused refresh)
@@ -38,7 +38,7 @@ export interface EffectiveWorkspaceAccessInput {
   collabRefreshError?: string | null
   collabActionCount?: number
   workspaceArchived?: boolean
-  /** Shared-workspace lifecycle state from the collaboration mirror (F01/F07). */
+  /** Shared-workspace lifecycle state from the collaboration mirror. */
   sharedWorkspaceState?: "active" | "archived" | "retired"
   folderTrust: "trusted" | "restricted" | "no-folders" | "unknown"
   pairedClient?: boolean

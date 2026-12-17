@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The shared issues of a workspace this person has no folder for (F30).
+ * The shared issues of a workspace this person has no folder for.
  *
  * Read off the collaboration issue mirror for that org and workspace, newest
  * first. Read-only on purpose: the board (`/issues`) is scoped to a local

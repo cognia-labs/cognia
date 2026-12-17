@@ -1,6 +1,6 @@
 /**
  * A workspace moving to an always-on host with the work bound to it
- * (ADR-0224 A11).
+ * (ADR-0224).
  *
  * Workspaces do not sync between devices, so a scheduled task or Bot bound to
  * one used to be refused on the way to a host: the host had no such workspace,
@@ -15,7 +15,7 @@
  * and settings stay where they are. The Default workspace never moves: every
  * device has its own under the same id.
  *
- * A conversation continued on the host (A11b) takes its workspace too, with or
+ * A conversation continued on the host takes its workspace too, with or
  * without a repository: its code travels as a snapshot, so the copy only has
  * to exist for the conversation to belong to it. Such a copy without a
  * repository leaves the host's existing repository alone.
@@ -70,7 +70,7 @@ export function transferredProject(project: Project): TransferredProject | null 
 }
 
 /**
- * The copy a conversation continued on the host takes along (A11b): any
+ * The copy a conversation continued on the host takes along: any
  * workspace but the Default one, which every device has already.
  */
 export function handoffProject(project: Project): TransferredProject | null {
