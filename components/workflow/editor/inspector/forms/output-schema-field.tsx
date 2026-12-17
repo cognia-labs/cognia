@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Output-schema builder (D3). Authors the JSON *object* schema a typed node
+ * Output-schema builder. Authors the JSON *object* schema a typed node
  * must satisfy — a list of {name, type, required, description} rows that
  * serialize to `{ type:"object", properties, required }`, plus a raw
  * JSON-Schema escape hatch. Reused by `action.agent.turn` / `ai.prompt`

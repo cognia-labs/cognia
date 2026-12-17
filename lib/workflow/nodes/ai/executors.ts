@@ -288,7 +288,7 @@ registerNodeExecutor({
     ctx.signal?.throwIfAborted()
     // Lift the REQUIRED field names into a presence-only JSON object schema so
     // the inner v2 turn validates the completion and auto-fixes ONCE when a
-    // required field is missing (D3). Deliberately presence-only: this node
+    // required field is missing. Deliberately presence-only: this node
     // coerces type hints AFTER parsing (`coerceToType`), so a model returning
     // `"42"` for a number hint is fine — a type-strict schema would burn the
     // retry on completions the coercion already handles. `soft` mode on

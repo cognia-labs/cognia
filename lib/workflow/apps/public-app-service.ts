@@ -1,3 +1,5 @@
+import { loggers } from "@cognia/logging"
+import { toError } from "@/lib/error/serialize-error"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import {
   resolvePublishedWorkflowApp,
@@ -345,7 +347,13 @@ async function dispatch(command: PublicWorkflowAppBridgeCommand, payload: Record
         ...(concurrency !== undefined ? { concurrency } : {}),
         ...(deadlineMs !== undefined ? { deadlineMs } : {}),
       })
-      if (job.status === "queued") void runWorkflowBatch(session.accountId, job.id).catch(() => {})
+      if (job.status === "queued") {
+        void runWorkflowBatch(session.accountId, job.id).catch((err: unknown) => {
+          loggers.app.error("public workflow app batch execution failed", toError(err), {
+            jobId: job.id,
+          })
+        })
+      }
       return job
     }
     case "workflow_app_batch_get":
@@ -368,7 +376,9 @@ async function dispatch(command: PublicWorkflowAppBridgeCommand, payload: Record
     case "workflow_app_batch_resume": {
       const jobId = requiredString(payload, "jobId")
       const job = await authorizeWorkflowBatch({ ...session, jobId })
-      void resumeWorkflowBatch(session.accountId, jobId).catch(() => {})
+      void resumeWorkflowBatch(session.accountId, jobId).catch((err: unknown) => {
+        loggers.app.error("public workflow app batch resume failed", toError(err), { jobId })
+      })
       return job
     }
     case "workflow_app_batch_cancel": {

@@ -1,5 +1,5 @@
 /**
- * Admission receipts for plain `trigger.webhook` ingress (WF-08).
+ * Admission receipts for plain `trigger.webhook` ingress.
  *
  * The Rust router used to answer 2xx the moment it had emitted the trigger
  * event — before Execution Authority had reserved anything. A request that was
@@ -55,7 +55,7 @@ export function webhookAdmissionIdOf(event: TriggerEvent): string | undefined {
 /**
  * Whether the router is holding this request open for an `io.webhook.respond`
  * reply. Only the Host whose router holds it can answer, so such a run must be
- * admitted here (WF-09).
+ * admitted here.
  */
 export function webhookHoldsResponse(event: TriggerEvent): boolean {
   const id = webhookPayload(event)?.correlationId

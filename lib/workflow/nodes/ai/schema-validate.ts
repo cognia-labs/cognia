@@ -1,5 +1,5 @@
 /**
- * JSON-Schema → zod validation for typed node output (D3).
+ * JSON-Schema → zod validation for typed node output.
  *
  * This is a TS twin of the sidecar's `jsonSchemaToZodShape` /
  * `jsonSchemaPropToZod` (`sidecar/src/tools/plugin/json-schema-zod.ts`).

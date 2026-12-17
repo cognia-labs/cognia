@@ -1,6 +1,6 @@
 /**
  * Cross-host placement of a Workflow App's async HTTP run (ADR-0136
- * placement contract, WF-13).
+ * placement contract).
  *
  * The serving Host stays the App's authority. One local transaction reserves
  * everything the App owns: the access decision (already made), the quota
@@ -445,12 +445,12 @@ export function workflowAppRunRefusal(code: string): { code: string; message: st
  * outcome the delivery could not record (exhausted attempts, deadline,
  * cancellation, a write lost between the job and the ledger).
  */
-/** Durable cancel dispatch id for a placed Workflow App invocation (A11). */
+/** Durable cancel dispatch id for a placed Workflow App invocation. */
 export function workflowAppRunCancelDispatchId(invocationId: string): string {
   return `${invocationId}:cancel`
 }
 
-/** Enqueue a durable remote-cancel job so late-ack or uncertain cancels retry until reconciled (A11). */
+/** Enqueue a durable remote-cancel job so late-ack or uncertain cancels retry until reconciled. */
 export async function enqueueWorkflowAppRunCancel(input: {
   invocationId: string
   runId: string
@@ -492,7 +492,7 @@ async function reconcileFromDispatch(
     await recordWorkflowAppRunPlacementAccepted(invocation.id, job.remoteRunId, now)
     return (await db.workflowInvocations.get(invocation.id)) ?? invocation
   }
-  // A11: when a cancel is pending reconciliation against an uncertain remote
+  // When a cancel is pending reconciliation against an uncertain remote
   // admission, do not prematurely settle to `refused` while the cancel job is
   // still in flight or queued.
   if (placement.cancelRequestedAt !== undefined) {
@@ -807,7 +807,7 @@ export async function cancelPlacedWorkflowAppRun(
         }
         const job = await db.hostDispatchQueue.get(latest.dispatchId)
         const cancelAt = latest.cancelRequestedAt ?? now
-        // A11: only when the create job is still `pending` with 0 prior
+        // Only when the create job is still `pending` with 0 prior
         // attempts and no `remoteRunId` can we prove nothing ever hit the wire.
         if (job && job.status === "pending" && job.attempts === 0 && !job.remoteRunId) {
           await db.hostDispatchQueue.update(job.id, {
@@ -836,7 +836,7 @@ export async function cancelPlacedWorkflowAppRun(
         if (job?.status === "inflight") {
           // Keep the inflight create job and its lease intact so crash
           // recovery and `reconcileFromDispatch` never discard uncertainty
-          // before the target confirms acceptance or non-existence (A11).
+          // before the target confirms acceptance or non-existence.
           return { kind: "cancel-pending" as const }
         }
         // Prior attempt(s) already hit the wire (lost ack) or job vanished:

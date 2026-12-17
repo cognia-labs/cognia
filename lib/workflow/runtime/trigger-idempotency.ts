@@ -1,5 +1,5 @@
 /**
- * Occurrence keys for triggers (ADR-0136 §4, ADR-0224 A9).
+ * Occurrence keys for triggers (ADR-0136 §4, ADR-0224).
  *
  * The invocation ledger in `execution-authority.ts` is sound — deterministic
  * primary key, single-transaction insert, duplicate `add` resolving to the

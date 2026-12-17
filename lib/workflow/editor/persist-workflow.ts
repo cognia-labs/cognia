@@ -82,7 +82,7 @@ export async function persistEditorWorkflow(
   // On a paired client the row just written is a mirror; the Host owns the
   // workflow. Queue the same definition to it before reporting the save, so
   // a queue failure leaves the editor dirty instead of "saved" on the phone
-  // only. The queue carries it across reloads and retries (WF-10).
+  // only. The queue carries it across reloads and retries.
   const hostWrite = workflowWriteAuthority() === "host"
   if (hostWrite) await queueWorkflowSaveOnHost(persisted.workflow, persisted.workflow.name)
   store.getState().markSaved(persisted.workflow, { revision })

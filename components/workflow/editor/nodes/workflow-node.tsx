@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * React Flow node renderer for steps and annotations in the visual workflow editor.
+ *
+ * Displays category styling, input/output and error handles, live execution status,
+ * validation diagnostics, body summaries, last-run metrics, and floating actions.
+ */
+
 import "./workflow-node.css"
 
 import { createElement, memo, useMemo } from "react"
@@ -264,7 +271,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
   const showInput = !data.kind.startsWith("trigger.")
   const showOutput = data.kind !== "annotation.note" && data.kind !== "annotation.group"
 
-  // (A4) Per-node decoration — runStatus / validation / lastRun — is read
+  // Per-node decoration — runStatus / validation / lastRun — is read
   // via fine-grained Zustand selectors so unrelated status/validation
   // mutations elsewhere in the graph DO NOT re-render this node. Falls
   // back to the legacy `data.*` fields when a store provider isn't
@@ -281,7 +288,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
   const tRoot = useTranslations() as unknown as ((key: string) => string) & {
     has?: (key: string) => boolean
   }
-  // (A9) Catalog lookup + label translation are stable per (kind, label) —
+  // Catalog lookup + label translation are stable per (kind, label) —
   // memoized so hover/selection re-renders skip the registry + i18n walk.
   const catalogEntry = useMemo(() => nodeCatalogEntry(data.kind), [data.kind])
   const displayLabel = useMemo(
@@ -305,7 +312,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
   const errorTooltip = validationSummary ?? data.validationErrors
   const effectiveLastRun = decoration.lastRun ?? data.lastRun
 
-  // (A4) Diagnostics supersede the param-only badge when a store is mounted:
+  // Diagnostics supersede the param-only badge when a store is mounted:
   // they're the superset (param errors PLUS expression-ref / orphan /
   // credential / desktop-only issues) and carry severity. Without a store
   // (headless renders) we fall back to the legacy `data.*` validation fields.
@@ -344,13 +351,13 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
         .join("\n")
     : (errorTooltip?.join("\n") ?? `${errorCount} validation issue(s)`)
 
-  // (A3/A5) Narrow selector — drops `nodes` and `edges` arrays from the
+  // Narrow selector — drops `nodes` and `edges` arrays from the
   // subscription so node identity changes (the most frequent mutations
   // during editing) no longer re-render every node. Per-render reads of
   // those arrays go through `store.getState()` + the indexed helpers in
   // `edge-index.ts`, which are O(1).
   //
-  // (A9) The global signals (`hoveredNodeId`, `spotlightedNodeId`,
+  // The global signals (`hoveredNodeId`, `spotlightedNodeId`,
   // `hoveredEdgeId`, `connectionState`) are derived to *per-node booleans*
   // INSIDE the selector: hovering one node used to flip the raw id in every
   // node's slice and re-render the whole graph; now only the two nodes whose
@@ -367,7 +374,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
       if (cs && cs.sourceId !== id && showInput) {
         isActiveCandidate = cs.candidate?.nodeId === id
         const kindOk = !data.kind.startsWith("trigger.") && data.kind !== "annotation.note"
-        // (A5) Disallow self / multi-incoming-cycle creation cheaply via the
+        // Disallow self / multi-incoming-cycle creation cheaply via the
         // indexed edge lookup. The canonical gate runs through
         // `validateConnection` when the actual drop happens.
         const wouldCycle = hasEdgeBetween(s.edges, id, cs.sourceId)
@@ -574,7 +581,7 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
           motionEnabled={motionEnabled}
           onRun={() => storeBits.requestRunFromStep(id)}
           onCopy={async () => {
-            // (A3) Read node freshly from the store on click instead of
+            // Read node freshly from the store on click instead of
             // subscribing to the entire `nodes` array. Same data, no
             // per-mutation re-render.
             const node = store?.getState().nodes.find((n) => n.id === id)

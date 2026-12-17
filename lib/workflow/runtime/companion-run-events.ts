@@ -23,7 +23,7 @@
  * APNs/FCM. Phones resolve names from their synced Dexie mirror.
  *
  * All emission is best-effort through the host-neutral publisher: Tauri emits
- * directly, while a headless brain publishes through its authenticated bridge.
+ * directly, while a headless Node backend publishes through its authenticated bridge.
  * A lost frame degrades to the existing foreground/resume/network sync triggers.
  */
 

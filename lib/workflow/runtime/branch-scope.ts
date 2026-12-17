@@ -1,5 +1,5 @@
 /**
- * Branch-scope computation for `flow.join` race cancellation (P3).
+ * Branch-scope computation for `flow.join` race cancellation.
  *
  * When a race join proceeds on its first completed input, the still-running
  * sibling branches must be cancelled — but ONLY the losing branches: shared

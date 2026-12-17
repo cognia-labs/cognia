@@ -1,5 +1,5 @@
 /**
- * A workflow library's Run on a phone (WF-10): a formal run of the PUBLISHED
+ * A workflow library's Run on a phone: a formal run of the PUBLISHED
  * workflow, where it lives.
  *
  * On a paired phone the run is queued to the Host (`workflow_trigger_manual`),

@@ -1,5 +1,5 @@
 /**
- * Cross-workflow unified approvals operations query & summary layer (Gap 6, Phase 1).
+ * Cross-workflow unified approvals operations query & summary layer (Gap 6).
  *
  * Joins `workflowWaitpoints` (kinds `approval` and `risk_gate`, both pending
  * and historical) with live native pending approvals and batched `workflows`

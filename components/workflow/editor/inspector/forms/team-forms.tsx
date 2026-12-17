@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Workflow editor inspector forms for character, agent-turn, external-agent,
+ * group-chat, and agent-team action nodes, including entity pickers, structured
+ * JSON inputs, output schemas, and PII gate controls.
+ */
+
 import { useTranslations } from "next-intl"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"

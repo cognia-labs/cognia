@@ -1,4 +1,3 @@
-import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 /**
  * Notification-centre action nodes: `action.notify.{send,list,resolve}`
  * (ADR-0042).
@@ -28,6 +27,7 @@ import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
  * instead of predicted by a capability.
  */
 
+import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import {
   captureNotificationStore,
   type NotificationListFilter,

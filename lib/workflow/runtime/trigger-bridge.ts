@@ -143,7 +143,7 @@ async function dispatchSingleTrigger(
   })
   // A webhook request is held by the router until admission is confirmed:
   // its 2xx must name a durably reserved run (or handoff), and a refusal
-  // must reach the sender instead of a success it never earned (WF-08).
+  // must reach the sender instead of a success it never earned.
   const ack = (deps.admissionAck ?? webhookAdmissionAck)(normalizedEvent)
   let notifiedCaller = false
   try {

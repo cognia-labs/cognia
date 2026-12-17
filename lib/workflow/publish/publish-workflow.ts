@@ -1,5 +1,5 @@
 /**
- * Publish a workflow as a typed callable unit (D5) — the n8n `ToolWorkflow` /
+ * Publish a workflow as a typed callable unit — the n8n `ToolWorkflow` /
  * Dify `WORKFLOW` provider pattern.
  *
  * The declared interface (input/output JSON Schemas) is authored on the canvas:
@@ -53,7 +53,7 @@ export async function publishWorkflow(
 /**
  * Register the now-active version's triggers, keeping the operator's pause
  * overrides: a publish or a rollback must not silently resume a schedule the
- * Scheduler paused (WF-07). A projection failure is recorded per trigger in
+ * Scheduler paused. A projection failure is recorded per trigger in
  * the registration health and retried by the next boot reconcile; it never
  * undoes the publication that already committed.
  */

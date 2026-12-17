@@ -83,7 +83,7 @@ function isHttpUrlOrExpression(value: string): boolean {
 // ── Triggers ────────────────────────────────────────────────────────────────
 
 const ManualTriggerParams = z.object({
-  // Declared input schema for the published interface (D5).
+  // Declared input schema for the published interface.
   inputSchema: z.record(z.string(), z.unknown()).optional(),
 })
 
@@ -245,7 +245,7 @@ const AgentTurnParams = z.object({
   toolsEnabled: z.boolean().optional(),
   requireTools: z.boolean().optional(),
   cwd: optionalString,
-  // Typed output (D3): JSON object schema the reply must satisfy.
+  // Typed output: JSON object schema the reply must satisfy.
   outputSchema: z.record(z.string(), z.unknown()).optional(),
   onSchemaViolation: z.enum(["fail", "soft"]).optional(),
   piiGate: z.enum(["block", "redact"]).optional(),
@@ -965,7 +965,7 @@ const KnowledgeSourceParams = z
 const KnowledgeArtifactParams = z.object({ artifactId: requiredString("required") })
 const KnowledgeParseParams = z.object({ sourceId: requiredString("required") })
 /**
- * `retrieval.search` (D30): each domain it names needs what reaches it —
+ * `retrieval.search`: each domain it names needs what reaches it —
  * knowledge base ids for `kb`, a twin for `twin`. The workspace (project,
  * code) is the run's own.
  */
@@ -1402,11 +1402,11 @@ const AiPromptParams = z.object({
   // Structured output (B1): "json" parses the completion into output.structured.
   responseFormat: z.enum(["text", "json"]).optional(),
   jsonSchema: optionalString,
-  // Typed output (D3): validated JSON object schema + auto-fix retry.
+  // Typed output: validated JSON object schema + auto-fix retry.
   outputSchema: z.record(z.string(), z.unknown()).optional(),
   onSchemaViolation: z.enum(["fail", "soft"]).optional(),
   /**
-   * Router + Fusion action (ADR-0188 B5). `auto` (or absent) is one ordinary
+   * Router + Fusion action (ADR-0188). `auto` (or absent) is one ordinary
    * call; the other values run the step as a fusion run on the
    * `agentsWorkflows` surface. The enum is all this schema can decide — that
    * the account's settings allow the value, and that `delegate` has a
@@ -1418,7 +1418,7 @@ const AiPromptParams = z.object({
    * How a `delegate` action delivers its verified change. `patch_only` (or
    * absent) hands back a patch; `workspace_updated` writes it into the run's
    * project checkout after a person approves exactly that patch on exactly
-   * that base (ADR-0188 B4, DEL-04). Read only when `action` is `delegate`.
+   * that base (ADR-0188). Read only when `action` is `delegate`.
    */
   delegateDelivery: z.enum(DELEGATE_DELIVERY_CHOICES).optional(),
 })
@@ -2622,7 +2622,7 @@ export const PARAMS_SCHEMAS = {
     tipBranch: z.string().optional(),
     remote: z.string().optional(),
   }),
-  // Embedded code-server "Pro IDE" (ADR-0088 Phase 3). `root` is optional on
+  // Embedded code-server "Pro IDE" (ADR-0088). `root` is optional on
   // every kind — it defaults to the bound Pro IDE at run time. `autoStart` is
   // opt-in per node because bringing code-server up is a visible, potentially
   // several-hundred-megabyte act, not something addressing should do silently.

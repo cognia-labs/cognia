@@ -8,7 +8,7 @@ import "../data/ocr"
 // Optional browser-local Transformers.js inference. The module only registers
 // an executor; the runtime itself is dynamically imported when the node runs.
 import "../ai/browser-model"
-// Pro IDE editor nodes (ADR-0088 Phase 3) — open / reveal / diff / read / edit
+// Pro IDE editor nodes (ADR-0088) — open / reveal / diff / read / edit
 // / save against the bound embedded code-server.
 import "../editor"
 // Workspace filesystem nodes. Until these existed a graph could not read or

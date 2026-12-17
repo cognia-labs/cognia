@@ -17,7 +17,6 @@
 
 import { resolveCharacterById } from "@/lib/db/characters"
 import { recordTwinInject } from "@/lib/twin/runtime/inject-log"
-import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 
 export interface TwinInjectionInput {
   characterId?: string
@@ -73,6 +72,7 @@ export async function injectTwinContext(input: TwinInjectionInput): Promise<Twin
         degradedReason: result.degradedReason,
       }
     }
+    const { estimateFallbackTokens } = await import("@/lib/ai/tokens/fallback-estimator")
     const systemPrompt = result.applied.systemPrompt
     await recordTwinInject({
       ts: Date.now(),

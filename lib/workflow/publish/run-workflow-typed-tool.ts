@@ -1,5 +1,5 @@
 /**
- * Shared execution core for the typed workflow runner (D5).
+ * Shared execution core for the typed workflow runner.
  *
  * Resolves a published workflow by name/id, validates the caller's `input`
  * against the declared input schema, runs the graph, and validates the output

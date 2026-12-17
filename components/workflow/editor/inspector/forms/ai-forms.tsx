@@ -90,7 +90,7 @@ export function AiPromptConfig({ params, onChange }: ConfigProps) {
         allowOff
       />
 
-      {/* Router + Fusion action (ADR-0188 D3). Auto — the default — leaves the
+      {/* Router + Fusion action (ADR-0188). Auto — the default — leaves the
           node exactly as it was; the other modes run the step as a fusion run. */}
       <Field label={tFusion("field.label")} htmlFor="ai-fusion-action" name="action">
         {/* No `projectId`: a workflow run is stamped with the active project

@@ -223,7 +223,7 @@ async function deliverAppRunHandoff(
     appLedger: WorkflowAppRunHandoffLedger
   }
 ): Promise<"succeeded"> {
-  // A11: if the invocation was cancelled before this retry started (e.g. after
+  // If the invocation was cancelled before this retry started (e.g. after
   // crash recovery of an earlier inflight attempt), do not issue a fresh
   // create — reconcile/cancel on the target if a prior attempt may have landed.
   if (
@@ -270,7 +270,7 @@ async function deliverAppRunHandoff(
       const { cancelRequested } = await deps.appLedger.accepted(payload.invocationId, reply.runId)
       // A caller cancelled while this job was in flight: cancel on the target
       // immediately, and if that RPC fails enqueue a durable retry job instead
-      // of silently dropping the cancel (A11).
+      // of silently dropping the cancel.
       if (cancelRequested) {
         try {
           await target.transport.call("workflow_handoff_run_cancel", { runId: reply.runId })

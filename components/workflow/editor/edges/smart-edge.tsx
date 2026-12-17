@@ -186,7 +186,7 @@ export const SmartEdge = memo(function SmartEdge(props: EdgeProps) {
     return typeof v === "string" && v.trim() ? v : null
   }, [data])
 
-  // (A4) Edge diagnostics — dangling endpoints, container-boundary crossings,
+  // Edge diagnostics — dangling endpoints, container-boundary crossings,
   // duplicate ids — colour the edge so structural problems are visible on the
   // canvas, not just in the Problems panel.
   const edgeDiagnostics = useEdgeDiagnostics(id)

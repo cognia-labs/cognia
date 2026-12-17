@@ -613,7 +613,7 @@ registerNodeExecutor({
 })
 
 // ── io.output ──────────────────────────────────────────────────────────────
-// Declares a workflow's terminal output (D5). The resolved `value` (or the
+// Declares a workflow's terminal output. The resolved `value` (or the
 // first upstream when omitted) is validated against the node's `outputSchema`
 // — the published interface's output contract — then returned as the run's
 // terminal output. `onSchemaViolation: "fail"` (default) rejects a contract

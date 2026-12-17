@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Inspector configuration forms for workflow trigger nodes.
+ *
+ * Covers manual input schemas, cron schedules, connector inbound/system events,
+ * integration events, chat, goal, subworkflow, webhook, team, desktop, and pet triggers.
+ */
+
 import { useTranslations } from "next-intl"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -43,7 +50,7 @@ export function ManualTriggerConfig({ params, onChange }: ConfigProps) {
   return (
     <FieldGroup>
       <p className="text-xs text-muted-foreground">{t("intro")}</p>
-      {/* Declared input schema (D5): the published interface's run payload,
+      {/* Declared input schema: the published interface's run payload,
           surfaced to nodes as $trigger.payload. */}
       <Field label={t("inputSchema.label")} hint={t("inputSchema.hint")} name="inputSchema">
         <OutputSchemaField

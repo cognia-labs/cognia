@@ -1,5 +1,5 @@
 /**
- * The `ai.prompt` node's Router + Fusion action (ADR-0188 B5; master plan D3).
+ * The `ai.prompt` node's Router + Fusion action (ADR-0188; master plan D3).
  *
  * An `ai.prompt` node makes one model call. A node whose `action` names a
  * fusion mode makes a fusion run instead: `cascade` escalates from a cheap
@@ -80,7 +80,7 @@ export interface FusionNodeOutputTrace {
 
 /**
  * Why a stored choice cannot run at execution time. `routerFusionOff` is not
- * here: Router + Fusion switched off is not an error, it is the existing path (D37).
+ * here: Router + Fusion switched off is not an error, it is the existing path.
  */
 const ISSUE_MESSAGE: Record<string, string> = {
   workspaceRequired: "the delegate action needs a workspace to work in",
@@ -102,7 +102,7 @@ export interface RunFusionActionDeps {
  * Throws a non-retryable error when the node's own configuration cannot run:
  * an explicitly chosen action is a decision the author made about what this
  * step costs and checks, so quietly making one plain call instead would be the
- * wrong answer (D38). An infrastructure fault surfaces from the gate as
+ * wrong answer. An infrastructure fault surfaces from the gate as
  * `RouterFusionUnavailableError`, which the runtime's error policy handles
  * like any other step failure.
  */
@@ -206,7 +206,7 @@ export async function runAiPromptFusionAction(
   }
   ctx.emitStream?.(outcome.text)
   // The Fusion run books its calls as its own usage rows: the step reports
-  // them for the Runs UI and books none itself (F28).
+  // them for the Runs UI and books none itself.
   const report: HostStepUsage = {
     ...usage,
     costUsd: outcome.spentMicrousd / 1_000_000,

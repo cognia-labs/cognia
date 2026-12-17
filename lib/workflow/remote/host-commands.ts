@@ -1,28 +1,23 @@
 /**
- * The Host side of a paired client's workflow runs (WF-10, WF-15, WF-23).
+ * Host-side RPC handlers for workflow runs initiated by a paired mobile or web client.
  *
- * Three answers a companion RPC arm (`lib/companion/desktop-write-source.ts`)
- * hands back:
+ * Exposes three operations called by `lib/companion/desktop-write-source.ts`:
  *
- *  - {@link startWorkflowPreviewRun} — the phone editor's Run, "Run from here"
- *    and "Run only this node". A draft PREVIEW of this Host's saved copy, with
- *    the desktop canvas's semantics (pinned data honoured, `startStepId` for
- *    run-from-here, the ancestor cone for run-one-step). It answers with the
- *    run id once the run row exists, never after the run.
- *  - {@link triggerPublishedWorkflowRun} — the library's Run: a formal run of
- *    the published deployment through the placed admission path. A workflow
- *    that is not deployed is refused here instead of being swallowed (the
- *    trigger bridge treats an undeployed event as "nothing to do", which made
- *    the phone's queue mark the run sent while no run existed).
- *  - {@link listWorkflowRunEventsPage} — one page of a run's step events. The
- *    events stay on the Host (they are never part of companion sync); a paired
- *    run detail reads them through this controlled, paged read.
+ * - {@link startWorkflowPreviewRun} — Runs a draft preview of the host's saved
+ *   workflow for editor actions ("Run", "Run from here", and "Run only this node"),
+ *   honoring pinned node data, `startStepId`, and upstream ancestor selection.
+ *   Resolves with the `runId` as soon as the run record is persisted.
+ * - {@link triggerPublishedWorkflowRun} — Starts a formal run of a published
+ *   workflow deployment through the standard admission path. Explicitly rejects
+ *   undeployed workflows instead of silently dropping the trigger so queued
+ *   client requests receive a clear error.
+ * - {@link listWorkflowRunEventsPage} — Returns a paginated slice of step events
+ *   for a run. Step events remain on the host rather than syncing eagerly, so
+ *   paired clients fetch them on demand here.
  *
- * A refusal is a {@link WorkflowRunRejectedError} (`./run-rejection.ts`). The
- * companion RPC maps it onto a 422 `workflow_run_rejected`
- * (`crates/cognia-companion-rpc/src/rpc.rs`), so a queued run that cannot
- * happen is given up on at once rather than retried, and the client can show
- * why.
+ * Rejections throw {@link WorkflowRunRejectedError} (`./run-rejection.ts`),
+ * which companion RPC maps to HTTP 422 `workflow_run_rejected` so clients stop
+ * retrying invalid runs and display the reason.
  */
 
 import { nanoid } from "nanoid"

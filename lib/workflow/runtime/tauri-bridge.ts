@@ -6,14 +6,14 @@
  *
  * Every native call goes through the shared `transport`, and only on a host
  * that owns a workflow state: the desktop (`TauriTransport`, so `invoke`) or
- * the headless brain (`CompanionTransport` on cognia-server's internal plane,
+ * the headless Node backend (`CompanionTransport` on cognia-server's internal plane,
  * answered by the service-scope arms in `rpc/service_plane.rs`). A paired
  * phone or browser and a standalone web tab have no such state, so there the
  * wrappers answer `null` and the orchestrator runs without triggers and
  * without crash-resume.
  *
  * This file used to import `@tauri-apps/api/core` directly and treat
- * everything that was not a Tauri webview as "web mode". On the headless brain
+ * everything that was not a Tauri webview as "web mode". On the headless Node backend
  * that made every mirror write vanish, so cognia-server ran a cron daemon and
  * a webhook router nobody ever registered a trigger with. Host reachability
  * is decided on the host profile now, the same way the agent chain decides it.
@@ -241,7 +241,7 @@ export async function getWebhookUrl(workflowId: string, triggerId: string): Prom
  *
  * Host neutrality: on the Tauri desktop this is a Tauri event listener; on
  * every other host it subscribes through the active `Transport` — the
- * headless brain's `CompanionTransport` (`/internal/events`) subscribes to the
+ * headless Node backend's `CompanionTransport` (`/internal/events`) subscribes to the
  * `workflow:trigger` channel that cognia-server's Rust cron daemon and webhook
  * router publish (`HeadlessWorkflowEmitter`), and a companion device on
  * `/ws/events` likewise. Hosts whose transport has no event plane (the web

@@ -51,7 +51,7 @@ const errorHandlingSchema = z.object({
     .optional(),
   onError: z.enum(["fail", "continue", "errorBranch", "defaultValue"]).optional(),
   defaultValue: z.unknown().optional(),
-  // Per-node circuit breaker (A4). MUST stay here — the orchestrator reads it
+  // Per-node circuit breaker. MUST stay here — the orchestrator reads it
   // off the VALIDATED snapshot, so omitting it would strip the breaker config
   // before the step-executor ever consults it.
   circuitBreaker: z
@@ -123,7 +123,7 @@ const placementConstraintSchema = z.discriminatedUnion("mode", [
 ])
 
 const settingsSchema = z.object({
-  // ADR-0070 Phase 3. Must be declared or zod strips it and the engine sees an
+  // ADR-0070 Must be declared or zod strips it and the engine sees an
   // ungated workflow — the schema is what the orchestrator actually reads
   // (`validated`), not the caller's object.
   riskGating: z.boolean().optional(),
@@ -149,7 +149,7 @@ const settingsSchema = z.object({
   retryDefaults: retryPolicySchema,
   timezone: z.string().optional(),
   /**
-   * Terminal-failure safety net (A1/A2). MUST stay here — the orchestrator
+   * Terminal-failure safety net. MUST stay here — the orchestrator
    * reads it off the VALIDATED snapshot to decide whether to run the catch
    * phase / append a notify event.
    */

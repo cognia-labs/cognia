@@ -106,7 +106,7 @@ export function createWorkflowVersion(input: {
     published: undefined,
     pinData: undefined,
     // Operator pause overrides and cron runtime watermarks live on the draft
-    // row, never inside an immutable artifact (WF-07).
+    // row, never inside an immutable artifact.
     triggerPauses: undefined,
     triggerCronState: undefined,
   })

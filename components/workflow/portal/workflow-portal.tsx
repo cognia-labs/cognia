@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Standalone workflow and chatflow portal UI for published workflow apps.
+ * Bootstraps portal manifests and session tokens, renders dynamic input forms
+ * and chat/batch execution views, and handles human-in-the-loop prompts.
+ */
+
 import { Surface } from "@/components/surface/surface"
 import { NativeSelect } from "@/components/ui/native-select"
 import { useEffect, useMemo, useState } from "react"

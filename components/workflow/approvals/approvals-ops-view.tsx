@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Unified cross-workflow Approvals Operations View (Gap 6, Phase 1).
+ * Unified cross-workflow Approvals Operations View (Gap 6).
  *
  * Aggregates pending and historical `approval` and `risk_gate` waitpoints
  * across every workflow, surfaces KPI counts (pending, expiring soon, risk

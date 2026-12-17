@@ -68,7 +68,7 @@ export interface StepUsageTokens {
  * A node's usage report as the host runtime reads it. `bookedElsewhere` is the
  * part a ledger already wrote as its own rows (Router + Fusion's ledgered
  * calls, a Fusion run): the step's billing row books only the rest, so the
- * same call is never counted twice (F28). The run's own `step_usage` event
+ * same call is never counted twice. The run's own `step_usage` event
  * still carries the whole usage for the Runs UI.
  */
 export interface HostStepUsage extends StepUsage {

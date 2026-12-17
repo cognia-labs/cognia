@@ -3,7 +3,7 @@
 /**
  * Per-kind inspector config forms for the Pro IDE editor nodes
  * (`action.editor.{open,reveal,showDiff,readActive,applyEdit,saveAll}`,
- * ADR-0088 Phase 3).
+ * ADR-0088).
  *
  * Pattern mirrors `./git-ocr-forms.tsx`: every form takes `params` + `onChange`
  * and uses the shared `Field`/`FieldGroup`/`patchParam` helpers, with

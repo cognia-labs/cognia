@@ -1,5 +1,5 @@
 /**
- * Workflow cron catch-up & watermark controller (F03).
+ * Workflow cron catch-up & watermark controller.
  *
  * Dedicated runtime module owning per-account durable watermarks
  * (`VisualWorkflow.triggerCronState`) and missed-slot reconciliation for

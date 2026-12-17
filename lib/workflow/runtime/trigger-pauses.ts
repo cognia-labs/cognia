@@ -1,5 +1,5 @@
 /**
- * Runtime pause overrides for PUBLISHED workflow triggers (WF-07).
+ * Runtime pause overrides for PUBLISHED workflow triggers.
  *
  * The Scheduler's pause used to flip `node.data.disabled` on the DRAFT and
  * then register that draft natively. Both halves were wrong: a draft is not

@@ -6,7 +6,7 @@
  * registry imports them as named exports.
  *
  * Forms intentionally do NOT validate at the field level; the orchestrator
- * runs the kind's zod schema (Phase 6) on save. Field-level errors land in
+ * runs the kind's zod schema on save. Field-level errors land in
  * Phase 9 polish.
  */
 import { useEffect, useState } from "react"

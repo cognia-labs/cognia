@@ -8,7 +8,7 @@
  * store, so importing it would pull both into every executor graph.
  *
  * `requires: ["webview"]`. `canRasterize()` needs `OffscreenCanvas` or a
- * `document`, and the headless brain shims neither, so decode and encode are
+ * `document`, and the headless Node backend shims neither, so decode and encode are
  * impossible there and the pure middle is unreachable without them. `webview`
  * is on tauri, mobile and web and absent from the server-backed baseline,
  * which is exactly the membership wanted: the brain fails at t=0 with a named

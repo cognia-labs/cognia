@@ -1,4 +1,4 @@
-/** Durable Host half of `action.mobile.*` execution (ADR-0061 P3 / ADR-0136). */
+/** Durable Host half of `action.mobile.*` execution (ADR-0061 / ADR-0136). */
 
 import Dexie from "dexie"
 

@@ -86,7 +86,7 @@ const edgeTypes: EdgeTypes = {
 }
 
 // Lifted to module scope so React Flow doesn't see a fresh array/object
-// identity on every render and re-initialize internal state. (A2)
+// identity on every render and re-initialize internal state.
 const SNAP_GRID: [number, number] = [16, 16]
 const DELETE_KEY_CODE: string[] = ["Backspace", "Delete"]
 const MULTI_SELECTION_KEY_CODE: string[] = ["Shift", "Meta", "Control"]
@@ -267,7 +267,7 @@ export function FlowCanvas({
   )
 
   // Stabilized connect handlers — React Flow re-attaches its prop listeners
-  // when the callback identity changes. (A2)
+  // when the callback identity changes.
   const handleConnectStart = useCallback<OnConnectStart>(
     (_e, params) => {
       if (!params.nodeId) return
@@ -496,7 +496,7 @@ export function FlowCanvas({
           nodesDraggable={interactive && !readOnly}
           nodesConnectable={interactive && !readOnly}
           elementsSelectable={interactive}
-          // (A1) Tier-aware viewport culling.
+          // Tier-aware viewport culling.
           onlyRenderVisibleElements={
             nodes.length >= perfTier.flags.cullingThreshold || perfTier.effective !== "high"
           }

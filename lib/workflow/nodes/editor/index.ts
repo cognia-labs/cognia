@@ -1,5 +1,5 @@
 /**
- * Embedded code-server "Pro IDE" workflow action nodes (ADR-0088 Phase 3):
+ * Embedded code-server "Pro IDE" workflow action nodes (ADR-0088):
  * `action.editor.{open,reveal,showDiff,readActive,applyEdit,saveAll}`.
  *
  * These let a workflow drive the editor the user is actually looking at —

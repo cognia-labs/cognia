@@ -11,7 +11,7 @@
  * the same run id with that driver restored.
  *
  * Installed by each composition root that resumes runs (the renderer's
- * workflow runtime provider and the headless brain), before the scan.
+ * workflow runtime provider and the headless Node backend), before the scan.
  */
 
 import { getPlanRuntime } from "@/lib/agent/plan/runtime"

@@ -414,7 +414,7 @@ function prependWorkflowRefs(
   if (typeof content === "string") return prefix + content
   // Merge into the first user-authored text block AFTER the attachment prefix,
   // or append a new text block after all attachments so `manifest[0..N-1]` stays
-  // aligned with `content[0..N-1]` and video downgrade never overwrites refs (A03).
+  // aligned with `content[0..N-1]` and video downgrade never overwrites refs.
   const idx = content.findIndex((b, index) => index >= attachmentCount && b.type === "text")
   if (idx >= 0) {
     const next = content.slice()

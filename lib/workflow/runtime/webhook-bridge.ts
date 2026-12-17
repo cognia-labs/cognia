@@ -236,7 +236,7 @@ function validateTriggerForSync(node: WorkflowNode): void {
  * disk and fire on churn that has nothing to do with its own run.
  *
  * Only a pin to ANOTHER Host is refused: a pin to `"local"` or to this Host's
- * own id is exactly where the watch belongs (WF-21). `colocate` and `auto`
+ * own id is exactly where the watch belongs. `colocate` and `auto`
  * both mean "wherever this runs", and this is where it is running.
  */
 function watchesTheWrongDisk(workflow: VisualWorkflow): boolean {

@@ -9,7 +9,7 @@
  *   - Streams deltas through `ctx.emitStream` (live output in the run UI).
  *   - Reports token/cost usage through `ctx.reportUsage` (`step_usage`).
  *
- * Structured output (D3): when JSON mode declares an `outputSchema`, the
+ * Structured output: when JSON mode declares an `outputSchema`, the
  * completion is validated against it with ONE bounded auto-fix retry
  * (`runStructuredTurn`), and `onSchemaViolation` decides whether a persistent
  * violation throws (`fail`, default — feeds the node's errorPolicy machinery)
@@ -60,7 +60,7 @@ export interface AiPromptParams {
   /** Legacy JSON shape HINT (string) — never validated. */
   jsonSchema?: string
   /**
-   * JSON object schema the JSON-mode output must satisfy (D3). When set on a
+   * JSON object schema the JSON-mode output must satisfy. When set on a
    * real (non-stub) call, the completion is validated and auto-fixed once;
    * `schemaValid` / `schemaErrors` ride the output.
    */
@@ -291,7 +291,7 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     const { runRoutedPrompt, defaultRoutedPromptDeps, workflowNodeLedger } =
       await import("./ai-prompt-routed")
     // Every candidate and fallback attempt is its own `agentsWorkflows`
-    // reservation (ADR-0188 D27); off, the clients are exactly as built.
+    // reservation (ADR-0188); off, the clients are exactly as built.
     const deps = await defaultRoutedPromptDeps({
       ledger: workflowNodeLedger(ctx),
       executionRunId: workflowExecutionRunId(ctx.runId),
@@ -299,7 +299,7 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     // Sum usage/cost across the auto-fix retry so `step_usage` reflects what
     // the node actually spent, not just the last call.
     const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
-    // What Router + Fusion booked of it as its own rows (F28).
+    // What Router + Fusion booked of it as its own rows.
     let booked: StepUsageTokens | undefined
     let totalCostUsd: number | undefined = 0
     const callOnce = async (user: string): Promise<PromptReply> => {
@@ -388,8 +388,8 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     defaultTemperature: params.temperature,
   })
   // Router + Fusion reserves and settles each call — the auto-fix retry
-  // included — when the `agentsWorkflows` switch is on (ADR-0188 D27). Off, the default, `ledgerUtilityCalls` returns `built` itself.
-  // The settings read works on the headless brain too, which never loads the
+  // included — when the `agentsWorkflows` switch is on (ADR-0188). Off, the default, `ledgerUtilityCalls` returns `built` itself.
+  // The settings read works on the headless Node backend too, which never loads the
   // settings store.
   // The run-tree hold sits inside, so a call the utility ledger refuses never
   // reserves from the tree.

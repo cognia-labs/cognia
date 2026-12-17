@@ -121,7 +121,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   const breakpoint = useBreakpoint()
   const isTablet = breakpoint === "tablet"
 
-  // (A8) Chrome slice — everything the editor *frame* needs that does NOT
+  // Chrome slice — everything the editor *frame* needs that does NOT
   // change on every drag frame. Crucially this NO LONGER subscribes to
   // `nodes` / `edges`: those churn ~60×/s during a drag and used to re-render
   // this whole component (and its toolbars/sidebars/dialogs) with them. The
@@ -180,7 +180,7 @@ function CanvasInner({ store, onRequestRun, onReady }: CanvasInnerProps) {
   // node; runs in parallel with the live bridge above.
   const lastRunByStepId = useLastRunSummaryByStep(workflowId)
 
-  // (A4) Mirror the Dexie-derived `lastRunByStepId` into the editor store
+  // Mirror the Dexie-derived `lastRunByStepId` into the editor store
   // so per-node `useNodeDecoration` can pick it up via fine-grained
   // subscriptions. Identity comparison inside the action prevents churn
   // when liveQuery returns an unchanged snapshot.

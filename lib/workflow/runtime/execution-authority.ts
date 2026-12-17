@@ -1,3 +1,8 @@
+/**
+ * Workflow execution authority responsible for run admission, capacity and
+ * queue-depth checks, locked deployment resolution, input schema validation,
+ * and launching runs through the workflow orchestrator.
+ */
 import { nanoid } from "nanoid"
 import { generateTraceId } from "@cognia/logging"
 import Dexie from "dexie"
@@ -459,7 +464,7 @@ export async function executeDeployedWorkflow(
       : undefined
   const scopedProjectId =
     explicitProjectId ?? (await resolveScopeProjectId().catch(() => undefined))
-  // F02: Archived workspaces accept no new background runs (webhooks, cron,
+  // Archived workspaces accept no new background runs (webhooks, cron,
   // issue/memory triggers, IM/API triggers, bots). Check before admission writes
   // any invocation or pending run row, or acknowledges the trigger.
   const isBackgroundEntrypoint =

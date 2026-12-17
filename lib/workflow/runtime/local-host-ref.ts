@@ -6,7 +6,7 @@
  * and the Host's own identity (`COGNIA_HOST_ID`, the id a paired Host is known
  * by). Placement and trigger registration must agree on that answer — a file
  * watch that registered only for unpinned workflows refused a pin to this
- * very Host, so the watch never armed anywhere (WF-21).
+ * very Host, so the watch never armed anywhere.
  */
 
 /** This Host's placement ref; `"local"` when it has no published identity. */

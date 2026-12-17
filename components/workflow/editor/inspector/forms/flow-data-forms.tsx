@@ -6,7 +6,7 @@
  * registry imports them as named exports.
  *
  * Forms intentionally do NOT validate at the field level; the orchestrator
- * runs the kind's zod schema (Phase 6) on save. Field-level errors land in
+ * runs the kind's zod schema on save. Field-level errors land in
  * Phase 9 polish.
  */
 import { useState } from "react"
@@ -710,7 +710,7 @@ export function SubworkflowConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.subworkflow")
   const workflowId = readString(params, "workflowId")
   const inputJson = readString(params, "inputJson", "{}")
-  // Typed input fields (D3b/D5): when the selected target is PUBLISHED with a
+  // Typed input fields: when the selected target is PUBLISHED with a
   // declared object inputSchema, render schema-driven fields instead of the
   // raw JSON textarea. Unpublished / schema-less targets keep the fallback —
   // the user is never stranded. Live query so publishing the target while

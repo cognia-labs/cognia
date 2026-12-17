@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Per-node decoration hook for the workflow editor canvas. (A4)
+ * Per-node decoration hook for the workflow editor canvas.
  *
  * The decoration is the live-state fringe a node renders around its
  * static `data`: run status (running / succeeded / failed / …), validation

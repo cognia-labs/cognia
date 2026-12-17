@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * WorkflowPublishSection — publish a workflow as a typed callable unit (D5).
+ * WorkflowPublishSection — publish a workflow as a typed callable unit.
  *
  * Publishing reads the SAVED workflow from Dexie, derives the interface from
  * the `trigger.manual` input schema + `io.output` output schema, stamps

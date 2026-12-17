@@ -1,5 +1,5 @@
 /**
- * `runStructuredTurn` — the typed-output contract for a harness unit (D3).
+ * `runStructuredTurn` — the typed-output contract for a harness unit.
  *
  * Wraps a model turn (`runOnce`) with: parse → validate against a JSON object
  * schema → on violation, ONE bounded auto-fix retry (re-prompt carrying the

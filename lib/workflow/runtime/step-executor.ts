@@ -1,10 +1,10 @@
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 /**
  * Step executor — runs one node, with retries, timeout, and idempotency.
  * The orchestrator owns the queue + edge logic; this module owns "given a
  * resolved context, run the executor and persist the result".
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import type {
   StepExecutionContext,
   TriggerEvent,
@@ -377,7 +377,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     assertWorkflowPluginDependencyLock(input.executionBinding, plugin)
   }
 
-  // Circuit breaker (A4): if this node has tripped its breaker, fail fast
+  // Circuit breaker: if this node has tripped its breaker, fail fast
   // BEFORE consuming an attempt. The CircuitOpenError is non-retryable, so it
   // flows straight through the orchestrator's onError / error-edge path.
   const breaker = node.data.errorHandling?.circuitBreaker

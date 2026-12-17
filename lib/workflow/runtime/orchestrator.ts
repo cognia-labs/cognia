@@ -1,30 +1,28 @@
-import { syncWorkflowExecutionRun, workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
-import { RunAuthorityError } from "@/lib/execution/run-authority"
 /**
- * Workflow orchestrator. Top-level entry point for executing a workflow.
+ * Workflow orchestrator — top-level entry point for executing a visual workflow.
  *
  *     const result = await runWorkflow({ workflow, trigger })
  *
- * Responsibilities (per the architecture diagram in the plan):
- *   1. Clone the workflow definition into a frozen run snapshot.
- *   2. Validate (zod + graph integrity).
- *   3. Resolve secrets / credentials at the boundary.
- *   4. Topo-sort the graph; identify back-edges for loop/wait nodes.
- *   5. Schedule ready nodes up to `maxConcurrency` (ADR-0022 §1 Decision).
- *      Absent values are backfilled to `DEFAULT_MAX_CONCURRENCY` by the
- *      settings schema; independent nodes run concurrently up to the cap.
- *   6. Persist the WorkflowRunRow + every WorkflowRunEventRow to Dexie.
- *   7. Mirror the run state to the Rust SQLite shadow (Tauri only — web mode
- *      uses Dexie alone for crash recovery).
+ * Execution pipeline:
+ *   1. Clone the workflow definition into an immutable run snapshot.
+ *   2. Validate the schema (Zod) and graph integrity.
+ *   3. Resolve secrets and credentials at the execution boundary.
+ *   4. Topologically sort the graph and identify back-edges for loop/wait nodes.
+ *   5. Schedule ready nodes concurrently up to `maxConcurrency` (defaulting to
+ *      `DEFAULT_MAX_CONCURRENCY` when unset; ADR-0022).
+ *   6. Persist the `WorkflowRunRow` and every `WorkflowRunEventRow` to Dexie.
+ *   7. Mirror run state to the Rust SQLite store on desktop (web mode relies on
+ *      Dexie alone for crash recovery).
  *
- * The orchestrator emits typed events through `event-log.ts`. The editor +
- * Runs UI bind via `useLiveQuery` so live progress is automatic.
- *
- * Crash recovery: on app boot, `resumeInFlightRuns()` (separate file) finds
- * runs whose status is still `running` in Dexie and re-invokes the
- * orchestrator with the existing runId — the IdempotencyCache hydrates from
- * the event log and skips already-completed steps.
+ * Typed step events are emitted via `event-log.ts` so the editor and Runs views
+ * stay live through `useLiveQuery`. On app startup, `resumeInFlightRuns()` finds
+ * runs still marked `running` in Dexie and re-invokes the orchestrator with the
+ * existing `runId`, rebuilding the idempotency cache from the event log to skip
+ * already-completed steps.
  */
+
+import { syncWorkflowExecutionRun, workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
+import { RunAuthorityError } from "@/lib/execution/run-authority"
 
 import { nanoid } from "nanoid"
 import Dexie from "dexie"
@@ -225,7 +223,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       })
   }
 
-  // Which run and attempt a plugin hook event belongs to (F32). The attempt is
+  // Which run and attempt a plugin hook event belongs to. The attempt is
   // counted on the run row at admission; until then it is the next one.
   let attempt = 1
   const hookRun = (
@@ -360,7 +358,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       ? triggerPayloadRecord.projectId.trim()
       : undefined
   const projectId = existingRow?.projectId ?? payloadProjectId ?? activeProjectId
-  // F02: Archived workspaces accept no new background runs (webhooks, issue
+  // Archived workspaces accept no new background runs (webhooks, issue
   // events, memory triggers, IM/API/bot/schedule triggers). Runs already running
   // finish, and interactive UI/desktop/chat runs stay untouched (`isInteractiveRun`).
   const effectiveEntrypoint =
@@ -837,7 +835,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     await logger.log("info", "Workflow run resumed", { attempt })
   }
   // Plugin host hook: this executor admitted the run and holds its lease, and
-  // no step has executed yet (F32). Once per attempt.
+  // no step has executed yet. Once per attempt.
   getPluginEventHooks().dispatchWorkflowStart(workflow.id, workflow.name, hookRun())
 
   // 2b. Capability preflight (ADR 0060): fail the run at t=0 — one structured,
@@ -1079,7 +1077,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     stepDeps.get(edge.target)?.add(edge.source)
   }
 
-  // flow.join fan-in policy (P3). "any"/"race" joins become ready on their
+  // flow.join fan-in policy. "any"/"race" joins become ready on their
   // FIRST completed dependency; "race" additionally cancels the losing
   // branches. TOP-LEVEL joins only — a join inside a loop body falls back to
   // "all" (the loop runtime has its own readiness; documented limitation).
@@ -1321,7 +1319,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           node.type,
           hookRun(cache.has(stepId) ? "replay" : "native")
         )
-        // ── Pre-step risk gate (ADR-0070 Phase 3) ──
+        // ── Pre-step risk gate (ADR-0070) ──
         // Ask a human before a risky node runs, unless the workflow already asks
         // one upstream. Low-risk nodes and non-gated workflows return
         // immediately; a rejection (or any headless risky node) throws and lands
@@ -1392,7 +1390,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         // A join-cancel may have raced this step's own completion — keep the
         // completed/skipped sets disjoint so progress counting stays exact.
         skipped.delete(stepId)
-        // P3: a race join cancels the losing branches the moment it proceeds.
+        // A race join cancels the losing branches the moment it proceeds.
         if (node.type === "flow.join" && joinPolicyOf(stepId) === "race") {
           cancelLosingBranches(stepId)
         }
@@ -1812,7 +1810,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       hookRun("native", "failed")
     )
 
-    // Terminal-failure safety net (A1/A2). Skipped when this IS a catch sub-run
+    // Terminal-failure safety net. Skipped when this IS a catch sub-run
     // (`suppressCatch`) so a failing recovery path can't recurse. Best-effort:
     // a thrown handler must never mask the original failure or leak the run.
     if (!scope.suppressCatch) {

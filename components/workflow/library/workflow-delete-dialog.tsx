@@ -7,16 +7,21 @@
 import { useState } from "react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
+import { Trash2Icon } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { deleteWorkflow, getWorkflow } from "@/lib/db/workflows"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
@@ -51,27 +56,32 @@ export function WorkflowDeleteDialog() {
     <AlertDialog
       open={target !== null}
       onOpenChange={(next) => {
-        if (!next) close()
+        if (!next && !busy) close()
       }}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("deleteConfirm.title", { count: ids.length })}</AlertDialogTitle>
-          <AlertDialogDescription>{t("deleteConfirm.description")}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
+      <AlertDialogContent className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}>
+        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("deleteConfirm.title", { count: ids.length })}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {t("deleteConfirm.description")}
+          </AlertDialogDescription>
+        </DecisionDialogHeader>
+        <DecisionDialogFooter>
           <AlertDialogCancel disabled={busy}>{t("deleteConfirm.cancel")}</AlertDialogCancel>
           <AlertDialogAction
+            variant="destructive"
+            disabled={busy}
             onClick={(e) => {
               e.preventDefault()
               void handleDelete()
             }}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             data-testid="workflow-delete-confirm"
           >
             {t("deleteConfirm.confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

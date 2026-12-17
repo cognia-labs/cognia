@@ -1,4 +1,3 @@
-import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 /**
  * Fan-out for `action.approval.request` (ADR 0061 P2).
  *
@@ -19,11 +18,12 @@ import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
  *
  * Notification copy is English by precedent (runtime notifications — see
  * TeamNotifier / handoff.ts). Companion delivery uses the host-neutral event
- * publisher, so both a desktop and a headless brain reach paired devices. All
+ * publisher, so both a desktop and a headless Node backend reach paired devices. All
  * delivery is best-effort: a lost frame degrades to the pending-approvals RPC
  * (`workflow_approval_list`) the mobile card polls on mount / refresh.
  */
 
+import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import { registerNotificationCommand } from "@/lib/notifications/action-registry"
 import { emitCompanionEvent } from "./companion-run-events"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"

@@ -1,3 +1,10 @@
+/**
+ * Workflow publication, staging promotion, and unpublish lifecycle operations.
+ *
+ * Derives callable input/output schemas, creates version snapshots and deployments,
+ * runs promotion preflight checks, and synchronizes backing skill-catalog entries.
+ */
+
 import { WorkflowSaveConflictError } from "./save-conflict-error"
 export { WorkflowSaveConflictError } from "./save-conflict-error"
 import type { Skill } from "@cognia/agent-config-types"
@@ -666,7 +673,7 @@ export async function updateWorkflowWithPublication(
       published: _ignoredPublished,
       // Pause overrides and cron runtime watermarks are set only through their
       // runtime controllers; an editor snapshot loaded earlier must not erase
-      // them on save (WF-07).
+      // them on save.
       triggerPauses: _ignoredTriggerPauses,
       triggerCronState: _ignoredTriggerCronState,
       // Only the compiler that owns a derived row sets these; an ordinary

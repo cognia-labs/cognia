@@ -16,7 +16,7 @@
  *   pins or the run's dependency lock froze. A pinned search that fails
  *   fails the step: a frozen run never goes on without its knowledge;
  * - **twin**: the twin `twinId` names; hits are always its redacted text;
- * - **memory**: long-term memory as the run may read it (D35), governed by
+ * - **memory**: long-term memory as the run may read it, governed by
  *   its trigger binding: personal memories and the run workspace's project
  *   records, optionally narrowed to one character (`memoryCharacterId`) and
  *   to some memory types (`memoryTypes`). Memory ranks its own hits (recency,

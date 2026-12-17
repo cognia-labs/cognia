@@ -65,7 +65,7 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
   const router = useRouter()
   // On a paired client the run belongs to the Host: its step events never
   // reach this device's tables, so they are read from the Host page by page,
-  // and the Host's row stands in for a mirror that has not synced yet (WF-23).
+  // and the Host's row stands in for a mirror that has not synced yet.
   const onHost = workflowWriteAuthority() === "host"
   const [eventLimitState, setEventLimitState] = useState<{ runId: string; limit: number }>({
     runId,

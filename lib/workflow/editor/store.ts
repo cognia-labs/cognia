@@ -175,7 +175,7 @@ export interface EditorState extends EditorStateSnapshot {
    * Aggregated outcome of the most recent terminal event for each step.
    * Mirrored into the store by the canvas (which subscribes via Dexie
    * liveQuery `useLastRunSummaryByStep`) so that `useNodeDecoration` can
-   * read per-node decorations with O(1) fine-grained subscriptions. (A4)
+   * read per-node decorations with O(1) fine-grained subscriptions.
    */
   lastRunByStepId: Record<string, LastRunSummary>
   /**

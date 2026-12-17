@@ -2,8 +2,8 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { toast } from "sonner"
 import { useTranslations } from "next-intl"
+import { useDiagnosticToast } from "@/hooks/diagnostics/use-diagnostic-toast"
 import {
   Dialog,
   DialogContent,
@@ -34,6 +34,7 @@ export function WorkflowCreateDialog({
   const t = useTranslations("workflows.library.createDialog")
   const tToolbar = useTranslations("workflows.toolbar")
   const router = useRouter()
+  const showDiagnosticToast = useDiagnosticToast()
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [busy, setBusy] = useState(false)
@@ -64,7 +65,11 @@ export function WorkflowCreateDialog({
       setDescription("")
       router.push(`/workflows/editor?id=${encodeURIComponent(wf.id)}`)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("create"))
+      showDiagnosticToast(err, {
+        source: "workflow",
+        title: t("createFailed"),
+        onRetry: () => void handleCreate(),
+      })
     } finally {
       setBusy(false)
     }

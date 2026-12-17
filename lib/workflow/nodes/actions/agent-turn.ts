@@ -70,7 +70,7 @@ export interface AgentTurnParams {
   /** Working directory the tool-enabled run is scoped to. */
   cwd?: string
   /**
-   * Optional JSON object schema the turn's output must satisfy (D3). When set,
+   * Optional JSON object schema the turn's output must satisfy. When set,
    * the turn parses + validates its reply, performs one bounded auto-fix retry
    * on violation, and surfaces a validated `object` alongside `text`.
    */
@@ -247,7 +247,7 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
         : {}),
     }
 
-    // Typed-output path (D3): parse + validate + one bounded auto-fix retry.
+    // Typed-output path: parse + validate + one bounded auto-fix retry.
     // Usage is accumulated across every model call (the retry counts).
     const outputSchema = params.outputSchema
     let result: ExecuteAgentResult

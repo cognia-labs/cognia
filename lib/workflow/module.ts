@@ -82,8 +82,8 @@ export default defineHostModule({
     "lib/workflow/nodes/shared/executor-support.ts",
     "lib/workflow/nodes/teams/team-runtime-port.ts",
     "lib/workflow/publish/publication-lifecycle.ts",
-    // The Host side of a paired client's runs and edits (companion arms) and
-    // the paired pull's hold on rows a queued edit has not reached yet.
+    // Host-side RPC handlers for paired-client workflow runs/edits and the
+    // sync-pull guard that prevents stale pulls from overwriting queued edits.
     "lib/workflow/remote/host-commands.ts",
     "lib/workflow/remote/host-writes.ts",
     "lib/workflow/runs/step-breakdown.ts",

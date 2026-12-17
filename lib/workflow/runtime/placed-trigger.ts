@@ -172,7 +172,7 @@ export async function dispatchPlacedWorkflowTrigger(
 
   const constraint = resolved.version.definition.settings.runOn ?? { mode: "colocate" as const }
   // A webhook awaiting an `io.webhook.respond` reply is held open on THIS
-  // Host's router: only a run admitted here can answer it (WF-09). Publishing
+  // Host's router: only a run admitted here can answer it. Publishing
   // refuses a remote pin for such a workflow; an older version published
   // before that check still runs where its caller is waiting.
   if (constraint.mode === "colocate" || webhookHoldsResponse(input.event)) {

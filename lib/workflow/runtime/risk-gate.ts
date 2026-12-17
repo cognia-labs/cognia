@@ -1,5 +1,5 @@
 /**
- * Engine-level risk gate for workflow nodes (ADR-0070 Phase 3).
+ * Engine-level risk gate for workflow nodes (ADR-0070).
  *
  * Before the orchestrator runs a risky node, this asks a human — unless the
  * workflow already asks one upstream. It is the workflow surface's expression of

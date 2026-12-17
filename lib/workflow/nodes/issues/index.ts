@@ -1,4 +1,3 @@
-import { assertPersonalSink } from "@/lib/execution/personal-sink"
 /**
  * `action.issue.*` and `trigger.issue.event` (spec 2026-09-06 D9).
  *
@@ -13,6 +12,7 @@ import { assertPersonalSink } from "@/lib/execution/personal-sink"
  * round-trips the trigger payload when a workflow runs manually.
  */
 
+import { assertPersonalSink } from "@/lib/execution/personal-sink"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 import type { StepExecutionContext } from "@/types/workflow/visual"

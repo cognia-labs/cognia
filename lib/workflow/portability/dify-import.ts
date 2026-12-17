@@ -1,3 +1,12 @@
+/**
+ * Dify YAML DSL workflow preflight and import (`preflightDifyDslImport`,
+ * `importDifyDsl`).
+ *
+ * Parses Dify workflow exports, resolves plugin and model dependencies,
+ * translates nodes and edges into a Cognia `VisualWorkflow`, and reports
+ * validation blockers and warnings.
+ */
+
 import { parse as parseYaml } from "yaml"
 
 import { getModelConfig } from "@cognia/provider-types/provider"

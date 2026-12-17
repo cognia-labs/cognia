@@ -1,4 +1,3 @@
-import { safePatternTest } from "@/lib/utils/safe-pattern"
 /**
  * Pure evaluation of the structured condition language (`flow.branch` /
  * `flow.switch` — see `types/workflow/conditions.ts`).
@@ -17,6 +16,7 @@ import { safePatternTest } from "@/lib/utils/safe-pattern"
  *   • There is intentionally NO `eval` — operators are a closed enumeration.
  */
 
+import { safePatternTest } from "@/lib/utils/safe-pattern"
 import type {
   WorkflowConditionCombinator,
   WorkflowConditionOperator,

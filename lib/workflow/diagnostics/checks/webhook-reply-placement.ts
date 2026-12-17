@@ -1,5 +1,5 @@
 /**
- * Webhook-reply placement check (WF-09).
+ * Webhook-reply placement check.
  *
  * A workflow with an `io.webhook.respond` node asks the receiver to hold the
  * inbound request open until the run replies. Only the Host that received the

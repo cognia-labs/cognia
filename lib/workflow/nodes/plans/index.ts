@@ -218,7 +218,7 @@ registerNodeExecutor({
       appSettings: useSettingsStore.getState().settings,
       featureId: "plan-refine",
       // A workflow step's call: agentsWorkflows, not the utility surface
-      // (ADR-0188 D27). The plan is its conversation's data, so that
+      // (ADR-0188). The plan is its conversation's data, so that
       // workspace's data-class rules apply; the workflow's own is the fallback.
       ledgerSurface: "agentsWorkflows",
       workspaceId: sessionWorkspaceId(session) ?? ctx.projectId ?? null,

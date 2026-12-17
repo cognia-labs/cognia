@@ -1,5 +1,5 @@
 /**
- * Node-kind → risk surfaces for the Visual Workflow engine (ADR-0070 Phase 3).
+ * Node-kind → risk surfaces for the Visual Workflow engine (ADR-0070).
  *
  * The workflow counterpart of the Team/goal risk adapters. Those two classify a
  * whole run from its roster or objective; a workflow is a DAG whose nodes each

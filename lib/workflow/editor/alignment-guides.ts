@@ -68,7 +68,7 @@ function horizontalAnchors(
   ]
 }
 
-// (A6) Per-anchor entry in the sorted index. Stored by axis value so the
+// Per-anchor entry in the sorted index. Stored by axis value so the
 // inner loop can binary-search the matching range [target-tol, target+tol]
 // instead of scanning every peer.
 interface VerticalAnchorEntry {

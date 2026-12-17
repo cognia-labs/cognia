@@ -12,7 +12,7 @@
  * wires the production singletons lazily so headless runs (no hydrated
  * stores) degrade to priority-order routing instead of crashing.
  *
- * Every attempt is ledgered (ADR-0188 D27): the production `makeClient` wraps
+ * Every attempt is ledgered (ADR-0188): the production `makeClient` wraps
  * each candidate's client with `ledgerUtilityCalls`, so each attempt — the
  * primary and every fallback — is its own reservation, sent with no hidden SDK
  * retries and settled from its own usage. The caller names the surface (e.g.
@@ -112,7 +112,7 @@ export interface RoutedPromptOutput {
   routingReason: string
 }
 
-/** Who a routed prompt's ledgered attempts belong to (ADR-0188 D27, D30). */
+/** Who a routed prompt's ledgered attempts belong to (ADR-0188). */
 export interface RoutedPromptLedger {
   surface: Extract<RouterFusionSurface, "utilityLedger" | "agentsWorkflows">
   origin: UtilityRunOrigin

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * A paired client's view of one run's step events (WF-23).
+ * A paired client's view of one run's step events.
  *
  * Companion sync carries a run's summary row to a paired client, never its
  * step events: those stay on the Host that ran it. A run detail on a phone
