@@ -28,6 +28,7 @@ export const IDEMPOTENCY_MAX_ENTRIES = 512
 interface Entry {
   value: Promise<unknown>
   expiresAt: number
+  settled: boolean
 }
 
 export interface IdempotencyLedger {
@@ -58,7 +59,15 @@ export function createIdempotencyLedger(
 
   const sweep = (at: number) => {
     for (const [key, entry] of entries) {
-      if (entry.expiresAt <= at) entries.delete(key)
+      if (entry.settled && entry.expiresAt <= at) entries.delete(key)
+    }
+  }
+
+  const evictSettledOverflow = () => {
+    if (entries.size <= maxEntries) return
+    for (const [key, entry] of entries) {
+      if (entries.size <= maxEntries) break
+      if (entry.settled) entries.delete(key)
     }
   }
 
@@ -71,17 +80,22 @@ export function createIdempotencyLedger(
       if (existing) return existing.value as Promise<T>
 
       const value = fn()
-      entries.set(key, { value, expiresAt: at + ttlMs })
-      value.catch(() => {
-        // Only forget the attempt that failed, never a newer one that reused
-        // the slot after a sweep.
-        if (entries.get(key)?.value === value) entries.delete(key)
-      })
-      while (entries.size > maxEntries) {
-        const oldest = entries.keys().next().value
-        if (oldest === undefined) break
-        entries.delete(oldest)
-      }
+      const entry: Entry = { value, expiresAt: at + ttlMs, settled: false }
+      entries.set(key, entry)
+      value.then(
+        () => {
+          entry.settled = true
+          evictSettledOverflow()
+        },
+        () => {
+          entry.settled = true
+          // Only forget the attempt that failed, never a newer one that reused
+          // the slot after a sweep.
+          if (entries.get(key)?.value === value) entries.delete(key)
+          evictSettledOverflow()
+        }
+      )
+      evictSettledOverflow()
       return value
     },
     size: () => entries.size,

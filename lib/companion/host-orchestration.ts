@@ -206,7 +206,19 @@ export function renameCompanionHost(
 }
 
 /** Persist a newly registered device identity, then activate its stable Host. */
-export async function pairAndActivateCompanionHost(
+export function pairAndActivateCompanionHost(
+  input: PairAndActivateCompanionHostInput,
+  dependencies?: HostOrchestrationDependencies
+): Promise<CompanionHostRecord> {
+  // Serialize pairing + rollback through `transitionTail` so it cannot race
+  // concurrent host switches or renames on the same credential book/registry.
+  const run = () => pairAndActivateCompanionHostNow(input, dependencies)
+  const next = transitionTail.then(run, run)
+  transitionTail = next.catch(() => undefined)
+  return next
+}
+
+async function pairAndActivateCompanionHostNow(
   input: PairAndActivateCompanionHostInput,
   dependencies?: HostOrchestrationDependencies
 ): Promise<CompanionHostRecord> {

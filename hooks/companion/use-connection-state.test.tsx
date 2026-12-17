@@ -57,11 +57,13 @@ function swapTo(next: Transport) {
   for (const handler of swapHandlers) handler()
 }
 
+import { setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { effectiveConnectionState, useConnectionState } from "./use-connection-state"
 
 beforeEach(() => {
   swapHandlers.clear()
   current = makeStubTransport()
+  setRuntimeSnapshot({ target: null, vaultState: "unavailable", connectionState: "offline" })
 })
 
 describe("useConnectionState", () => {
@@ -160,6 +162,41 @@ describe("useConnectionState", () => {
     expect(tierListeners.size).toBe(0)
     expect(live.listenerCount()).toBe(0)
   })
+  it("does not report connected over relay while the companion Host handshake is still connecting or offline", async () => {
+    const live = makeStatefulTransport("offline")
+    const withTier = Object.assign(live, {
+      onTierChange(cb: (next: string) => void) {
+        cb("relay")
+        return () => {}
+      },
+    })
+    current = withTier
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "mobile", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "connecting",
+    })
+    const { result } = renderHook(() => useConnectionState())
+    await waitFor(() => expect(result.current).toBe("reconnecting"))
+
+    act(() => {
+      setRuntimeSnapshot({
+        target: { id: "host-1", kind: "companion", platform: "mobile", hostKind: "desktop" },
+        vaultState: "unlocked",
+        connectionState: "offline",
+      })
+    })
+    expect(result.current).toBe("offline")
+
+    act(() => {
+      setRuntimeSnapshot({
+        target: { id: "host-1", kind: "companion", platform: "mobile", hostKind: "desktop" },
+        vaultState: "unlocked",
+        connectionState: "online",
+      })
+    })
+    expect(result.current).toBe("connected")
+  })
 })
 
 describe("effectiveConnectionState", () => {
@@ -176,5 +213,14 @@ describe("effectiveConnectionState", () => {
     expect(effectiveConnectionState("reconnecting", "ws-lan")).toBe("reconnecting")
     expect(effectiveConnectionState("connected", "ws-lan")).toBe("connected")
     expect(effectiveConnectionState("unauthenticated", "relay")).toBe("unauthenticated")
+    expect(effectiveConnectionState("unauthenticated", "relay", "online")).toBe("unauthenticated")
+  })
+
+  it("downgrades a transport-level connected state while the companion runtime snapshot is connecting or offline", () => {
+    expect(effectiveConnectionState("offline", "relay", "connecting")).toBe("reconnecting")
+    expect(effectiveConnectionState("offline", "rtc-direct", "connecting")).toBe("reconnecting")
+    expect(effectiveConnectionState("connected", "ws-lan", "connecting")).toBe("reconnecting")
+    expect(effectiveConnectionState("offline", "relay", "offline")).toBe("offline")
+    expect(effectiveConnectionState("offline", "relay", "online")).toBe("connected")
   })
 })

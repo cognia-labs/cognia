@@ -56,3 +56,17 @@ it("ignores a stale unregister callback after a newer owner mounts", async () =>
   await expect(restarting).resolves.toBeUndefined()
   unregisterNew()
 })
+
+it("rejects with a timeout instead of deadlocking when the provider never settles", async () => {
+  const unregister = registerWebHostBindingOwner()
+  try {
+    await expect(restartWebHostBindings({ timeoutMs: 15 })).rejects.toThrow(
+      "Web Host binding restart timed out after 15 ms."
+    )
+    const retry = restartWebHostBindings()
+    notifyWebHostBindingsReady()
+    await expect(retry).resolves.toBeUndefined()
+  } finally {
+    unregister()
+  }
+})

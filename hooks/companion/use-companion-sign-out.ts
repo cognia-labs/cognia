@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Composite "退出登录" hook for the mobile profile screen. One press:
+ * Composite "Sign Out" hook for the mobile profile screen. One press:
  *   • settles WHICH pairing is being signed out (account + Host, and the Host
  *     that takes over when others are saved) before anything is asked;
  *   • gates on `verify()` from `lib/capacitor/biometric.ts` when

@@ -1,8 +1,8 @@
 /**
- * Host-side event publisher seam (ADR-0131 cross-shell inbox relay, Slice 2.4).
+ * Host-side event publisher seam for the cross-shell inbox relay (ADR-0131).
  *
  * The connector runtime runs on exactly one host at a time — the Tauri
- * desktop webview or the headless brain — and both need to fan events out to
+ * desktop webview or the headless Node backend — and both need to fan events out to
  * paired thin clients through the Rust companion event bus
  * (`crates/cognia-companion-bus/src/event_channels.rs`). The two hosts reach that
  * bus differently:
@@ -10,7 +10,7 @@
  *  - Desktop webview: a plain Tauri `emit(topic, payload)`; the Rust side
  *    forwards every `tauri_forwarded` channel to WS subscribers and push
  *    triggers (`register_default_event_channels`).
- *  - Headless brain: no Tauri runtime. The first headless runtime,
+ *  - Headless Node backend: no Tauri runtime. The first headless runtime,
  *    `lib/headless/runtimes/host-event-publisher.ts`, registers a publisher
  *    that pipes `{ topic, event }` through `ctx.bridge` as the
  *    `companion_event_publish` route, which `ws_bridge.rs:route_respond`
@@ -51,7 +51,7 @@ export function getHostEventPublisher(): HostEventPublisher | null {
 
 /**
  * Publish one host event and let the caller see a failure. Resolution order:
- * registered publisher (headless brain) → Tauri `emit` (desktop webview) →
+ * registered publisher (headless Node backend) → Tauri `emit` (desktop webview) →
  * no-op.
  *
  * For callers whose events ARE the data rather than a hint to re-sync: a

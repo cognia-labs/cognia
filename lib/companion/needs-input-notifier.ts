@@ -28,7 +28,7 @@
  *
  * **It is host-neutral.** The emit goes through `publishHostEvent`, which is
  * a Tauri `emit` on the desktop and the `companion_event_publish` bridge
- * route on the headless brain (`ws_bridge.rs` allowlists this topic). It used
+ * route on the headless Node backend (`ws_bridge.rs` allowlists this topic). It used
  * to import `@tauri-apps/api/event` behind an `isTauri()` guard, so a phone
  * attached to a cloud Host never got the "approval needed" alert — the one
  * place a backgrounded device most needs it. Failures are swallowed by the
@@ -87,7 +87,7 @@ export interface ExternalDecisionNeedsInputPayload {
   runId?: string
 }
 
-/** Deep link that opens the chat session for a pending external-agent decision (F3). */
+/** Deep link that opens the chat session for a pending external-agent decision. */
 export function externalNeedsInputHref(
   sessionId: string,
   decisionId: string,

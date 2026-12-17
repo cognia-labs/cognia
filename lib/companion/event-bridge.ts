@@ -119,10 +119,19 @@ export function installCompanionEventBridge(): () => void {
     "companion://device-lifecycle",
     (payload) => {
       if (!payload?.deviceId) return
+      if (payload.tenantId !== undefined) {
+        try {
+          assertPayloadAccountMatchesActiveAccount(payload.tenantId)
+        } catch (err) {
+          console.warn("companion event-bridge: ignoring cross-account device-lifecycle event", err)
+          return
+        }
+      }
       // A forget another shell made (an owner phone, over the Host's route)
       // reaches this desktop only here, and the mirror row is all that would
       // keep the device on its lists. Its authority ended at revocation.
       if (payload.action === FORGET_ACTION) {
+        pruneDeviceSeenThrottle(payload.deviceId)
         void forgetPairedDevice(payload.deviceId).catch(() => undefined)
         return
       }
@@ -221,7 +230,15 @@ export async function announceDevicePaired(
  * IPC churn.
  */
 export const DEVICE_SEEN_PERSIST_INTERVAL_MS = 60_000
+const DEVICE_SEEN_THROTTLE_MAX_ENTRIES = 512
 const lastPersistedSeenAt = new Map<string, number>()
+
+function pruneDeviceSeenThrottle(deviceId: string): void {
+  const suffix = `\u0000${deviceId}`
+  for (const key of lastPersistedSeenAt.keys()) {
+    if (key.endsWith(suffix)) lastPersistedSeenAt.delete(key)
+  }
+}
 
 /** Test seam: clear the per-device `device-seen` Dexie write throttle. */
 export function resetDeviceSeenPersistThrottle(): void {
@@ -242,8 +259,15 @@ async function handleDeviceSeen(payload: DeviceSeenPayload): Promise<void> {
     ) {
       return
     }
-    lastPersistedSeenAt.set(throttleKey, payload.seen_at_ms)
     await touchPairedDevice(payload.device_id, payload.seen_at_ms)
+    if (
+      !lastPersistedSeenAt.has(throttleKey) &&
+      lastPersistedSeenAt.size >= DEVICE_SEEN_THROTTLE_MAX_ENTRIES
+    ) {
+      const oldest = lastPersistedSeenAt.keys().next().value
+      if (oldest !== undefined) lastPersistedSeenAt.delete(oldest)
+    }
+    lastPersistedSeenAt.set(throttleKey, payload.seen_at_ms)
   } catch (err) {
     console.warn("companion event-bridge: touchPairedDevice failed", err)
   }

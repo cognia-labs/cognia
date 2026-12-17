@@ -17,7 +17,7 @@ export interface CompanionRoute {
    */
   direct: CompanionDirectRoute | null
   /**
-   * Independent direct-route verdict for the WebSocket live event stream (F4).
+   * Independent direct-route verdict for the WebSocket live event stream.
    * `null` when the transport does not expose an independent WS verdict.
    */
   eventsDirect?: CompanionDirectRoute | null

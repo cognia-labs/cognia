@@ -3,7 +3,7 @@
  * a companion driving a team room (ADR-0177, batch 1; ADR-0252 §4).
  *
  * Both arms run on whichever host installed `desktop-write-source.ts`, the
- * desktop renderer or the headless brain, against the process-wide runner
+ * desktop renderer or the headless Node backend, against the process-wide runner
  * from `lib/chat/room/runner-host.ts`. That sharing is the point: a phone's
  * turn and a local turn on one room go through one steer queue and one
  * interrupt set.
@@ -244,7 +244,7 @@ function readCitations(value: unknown): ContextRef[] | undefined {
   return refs.length > 0 ? refs : undefined
 }
 
-/** The composer's pick (ADR-0177 batch 3): member ids, or nothing. */
+/** The composer's pick (ADR-0177): member ids, or nothing. */
 function readTargetMemberIds(value: unknown): string[] | undefined {
   if (value === undefined) return undefined
   if (!Array.isArray(value) || !value.every((id) => typeof id === "string" && id)) {
@@ -254,7 +254,7 @@ function readTargetMemberIds(value: unknown): string[] | undefined {
 }
 
 /**
- * Stop the room, or with `characterId` (ADR-0177 batch 3) one member of it
+ * Stop the room, or with `characterId` (ADR-0177) one member of it
  * while the rest of the round goes on.
  */
 export async function roomStop(

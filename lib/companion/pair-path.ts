@@ -2,7 +2,7 @@
  * Which route a pairing registration takes to the Host (ADR-0170): directly to
  * the invitation's `baseUrl`, or through the one-shot relay room it carries.
  *
- * Shared by the app's pair screen and `cognia-agent host login` (ADR-0224 A2),
+ * Shared by the app's pair screen and `cognia-agent host login` (ADR-0224),
  * so a phone, a desktop and the CLI all prefer the same path.
  */
 

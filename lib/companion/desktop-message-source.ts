@@ -1,10 +1,5 @@
 "use client"
 
-import {
-  preparePairedHistory,
-  projectPersonalSessionHistory,
-} from "@/lib/execution/personal-visibility"
-
 /**
  * Desktop-side counterpart of the Rust
  * `companion::desktop_messages_bridge` (mobile completeness Phase 2).
@@ -25,6 +20,10 @@ import {
  * guard, same bridge-injection pattern for tests.
  */
 
+import {
+  preparePairedHistory,
+  projectPersonalSessionHistory,
+} from "@/lib/execution/personal-visibility"
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { messageRepository } from "@/lib/plugin/api/message-repository"
@@ -895,7 +894,7 @@ export async function readTranscriptTimeline(
       completeRowCount = rowsDescending.length
     }
     if (completeRowCount === 0 && oldest) {
-      // Single oversized turn spanning > TRANSCRIPT_MAX_SCANNED_MESSAGES rows (F9):
+      // Single oversized turn spanning > TRANSCRIPT_MAX_SCANNED_MESSAGES rows:
       // instead of throwing INVALID_PARAMS and stranding every older turn, walk
       // past the rest of this single turn in O(1) extra memory to locate its true
       // oldest row (and user prompt anchor) so we emit one complete turn summary
@@ -941,7 +940,7 @@ export async function readTranscriptTimeline(
   }
   const rows = rowsDescending.reverse()
 
-  // Cross-page branch context (F18): when any row carries edit/branch metadata or
+  // Cross-page branch context: when any row carries edit/branch metadata or
   // the session tracks active branches, load all branch-tagged rows of the session
   // so `visibleThread` hides unselected cross-turn edit branches consistently even
   // when siblings straddle timeline page boundaries.
@@ -1141,7 +1140,7 @@ export async function readTranscriptTurnMessages(
     if (page.length > 0 && approximateBytes + messageBytes > TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT)
       break
     if (page.length === 0 && messageBytes > TRANSCRIPT_DETAIL_PAGE_BYTE_LIMIT) {
-      // Single row exceeds the 2 MiB per-page detail limit (F31): return a
+      // Single row exceeds the 2 MiB per-page detail limit: return a
       // bounded omitted-message placeholder instead of failing with INVALID_PARAMS
       // so the client receives a continuation cursor and can read subsequent rows.
       message = {
@@ -1202,7 +1201,7 @@ export async function readTranscriptTurnMessages(
 
 /**
  * Full-text history search from a paired device whose local Dexie only holds a
- * bounded recent window (F6 / F16). The Host searches its whole history; a
+ * bounded recent window. The Host searches its whole history; a
  * shared conversation stays invisible unless the reader passes the same
  * shared-session read check every paired transcript read here applies.
  */
@@ -1222,7 +1221,7 @@ export interface SessionMessageLocation {
 }
 
 /**
- * Locate a message inside a Host session's timeline projection (F6).
+ * Locate a message inside a Host session's timeline projection.
  *
  * Returns the turn identity, turn `detailRevision`, position within that turn,
  * and an optional `pageCursor` positioned immediately after the turn so a paired

@@ -71,4 +71,25 @@ describe("companion idempotency ledger", () => {
     ledger.clear()
     expect(ledger.size()).toBe(0)
   })
+
+  it("never evicts an in-flight intent under burst load above maxEntries", async () => {
+    const ledger = createIdempotencyLedger({ now: () => 0, maxEntries: 2 })
+    const resolvers: Array<() => void> = []
+    let k0Runs = 0
+    const pending = (track: boolean) => () =>
+      new Promise<string>((resolve) => {
+        if (track) k0Runs += 1
+        resolvers.push(() => resolve("ok"))
+      })
+    const p0 = ledger.run("p", "k0", pending(true))
+    const p1 = ledger.run("p", "k1", pending(false))
+    const p2 = ledger.run("p", "k2", pending(false))
+    const p0Retry = ledger.run("p", "k0", pending(true))
+    expect(p0Retry).toBe(p0)
+    expect(k0Runs).toBe(1)
+    for (const r of resolvers) r()
+    await Promise.all([p0, p1, p2, p0Retry])
+    // Once settled, overflow is trimmed back down to maxEntries.
+    expect(ledger.size()).toBe(2)
+  })
 })

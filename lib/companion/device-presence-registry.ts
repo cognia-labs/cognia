@@ -43,7 +43,7 @@ export const RECENTLY_ACTIVE_WINDOW_MS = 5 * 60_000
 /**
  * Where a device stands on the event plane.
  *
- * `degraded` has a producer since ADR-0170 batch 4: a device that lost every
+ * `degraded` has a producer since ADR-0170: a device that lost every
  * event stream, kept making authenticated requests afterwards, and has been
  * without a stream for longer than one lease renewal interval. That is the
  * "RPC answers, events do not" shape a user experiences as changes made

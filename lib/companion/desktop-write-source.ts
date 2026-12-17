@@ -1,8 +1,5 @@
 "use client"
 
-import { personChatCapability } from "@/lib/headless/person-chat"
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Host-side counterpart of the Rust `companion::desktop_writes_bridge`.
  *
@@ -15,7 +12,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  *
  * Installed by BOTH hosts, so one implementation serves both:
  *   - desktop renderer — `components/providers/desktop-message-source-provider.tsx`
- *   - headless brain   — `lib/headless/runtimes/desktop-message-source.ts`
+ *   - headless Node backend   — `lib/headless/runtimes/desktop-message-source.ts`
  *
  * The command surface is not a fixed list. `dispatchCommand` owns the arms
  * enumerated in its own switch and delegates eight families wholesale:
@@ -38,7 +35,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  *   - `crates/cognia-companion-rpc/src/rpc/service_plane.rs` (`app_settings_update`)
  *   - `src-tauri/src/companion_api/workflow_api.rs` (`workflow_api_*`)
  *   - `src-tauri/src/gateway_brain_bridge.rs` (`router_fusion_run_*` and
- *     `router_fusion_passthrough_*`, ADR-0188 B2)
+ *     `router_fusion_passthrough_*`, ADR-0188)
  *   - `crates/cognia-companion-rpc/src/rpc/chat.rs` (`paired_turn_*`, a paired
  *     device's direct turn admitted before the sidecar sees it)
  * An arm with no counterpart there is unreachable; a Rust route with no arm
@@ -53,6 +50,8 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  *   - `desktop-write-source.workflow-api.test.ts` — the `workflow_api_*` delegation
  */
 
+import { personChatCapability } from "@/lib/headless/person-chat"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
 import {
   dispatchRouterFusionBridgeCommand,
@@ -235,7 +234,7 @@ const hostStateRuntimeDispatcher = createAgentRpcHostStateDispatcher()
 /**
  * Project a runtime observation the brain made itself into HostState, on the
  * same queue as the sidecar's `agent://message` envelopes. A member partition's
- * sandboxed agent (P6e) has no sidecar: its runner reports turn start, queue
+ * sandboxed agent has no sidecar: its runner reports turn start, queue
  * delivery and settle here. Inert until a HostState authority exists.
  */
 export function projectBrainRuntimeEnvelope(envelope: unknown): Promise<void> {
@@ -357,7 +356,7 @@ export async function dispatchCommand(
     return dispatchPerformanceHostCommand(command, payload)
   }
   // Remote pet care (ADR-0219). The arms run where the pet controller runs,
-  // so a phone's care action is awarded once, here; on the headless brain
+  // so a phone's care action is awarded once, here; on the headless Node backend
   // they answer `headless-host`. The name check is the leaf `commands` module;
   // the arms (and the chat and hatch stacks behind them) load on a `pet_*` call.
   if (isPetRemoteCommand(command)) {
@@ -365,7 +364,7 @@ export async function dispatchCommand(
     return dispatchPetHostCommand(command, payload)
   }
   // A paired device's Files page (ADR-0223 §9). The arms run on the library's
-  // own writers here, where Dexie is authoritative; on the headless brain they
+  // own writers here, where Dexie is authoritative; on the headless Node backend they
   // answer `headless_host`. Same split as `pet_*`: a leaf name check, and the
   // arms load on a `files_library_*` call.
   if (isFilesRemoteCommand(command)) {
@@ -373,14 +372,14 @@ export async function dispatchCommand(
     return dispatchFilesHostCommand(command, payload)
   }
   // A paired phone's glance (ADR-0225 §9): leases and light requests for the
-  // snapshot the main window's publisher builds. On the headless brain the
+  // snapshot the main window's publisher builds. On the headless Node backend the
   // arms answer `headless_host`. Same split as `pet_*`: a leaf name check,
   // and the arms load on a `glance_*` call.
   if (isGlanceRemoteCommand(command)) {
     const { dispatchGlanceHostCommand } = await import("@/lib/glance/remote/host-dispatch")
     return dispatchGlanceHostCommand(command, payload)
   }
-  // Router + Fusion's Run API (ADR-0188 B2). The gateway serves `/v1/runs` and
+  // Router + Fusion's Run API (ADR-0188). The gateway serves `/v1/runs` and
   // round-trips every request here, where Dexie is authoritative. The gate
   // module is the only Router + Fusion module this dispatcher may reach: with
   // the surface off it refuses without loading anything else.
@@ -390,7 +389,7 @@ export async function dispatchCommand(
     })
   }
   // The gateway's OTHER Router + Fusion lane: reserve/settle around a plain
-  // proxy request (D13). Its own gate module because its failure answer is the
+  // proxy request. Its own gate module because its failure answer is the
   // opposite one — ordinary traffic is never refused over a ledger fault.
   if (isRouterFusionPassthroughCommand(command)) {
     const outcome = await dispatchRouterFusionPassthroughCommand(command, payload, {
@@ -403,7 +402,7 @@ export async function dispatchCommand(
     // as a broken contract and turn every request into "brain unavailable".
     return { ok: true, value: outcome }
   }
-  // Router + Fusion for a paired phone or browser (ADR-0188 D25, the
+  // Router + Fusion for a paired phone or browser (ADR-0188, the
   // `companion` surface): the Run API as `execution_run_*`, and the relay
   // verdict for a companion's `claude_call_reserve_respond`. Same rule as the
   // two families above: with the companion switch off the gate module refuses
@@ -517,7 +516,7 @@ export async function dispatchCommand(
     case "mcp_set_tool_rules":
       return mcpSetToolRules(payload)
     // A copy of another device's workspace for the always-on work bound to it
-    // (ADR-0224 A11): the host clones its repository when it lacks the
+    // (ADR-0224): the host clones its repository when it lacks the
     // folders. Interactive: the RPC layer has already checked the admin lease.
     case "project_mutate": {
       const { applyProjectMutate } = await import("@/lib/workspace/project-transfer")
@@ -591,7 +590,7 @@ export async function dispatchCommand(
       return handleLocalEngineMutate(payload)
     }
     // Full-text conversation history search and permalink message lookup from
-    // a paired device whose local Dexie only holds a bounded recent window (F6 / F16).
+    // a paired device whose local Dexie only holds a bounded recent window.
     case "session_history_search": {
       const { searchSessionHistory } = await import("@/lib/companion/desktop-message-source")
       return searchSessionHistory(payload)
@@ -661,10 +660,10 @@ export async function dispatchCommand(
     case "workflow_trigger_manual":
       return workflowTriggerManual(payload)
     // A paired editor's Run / Run from here / Run only this node: a preview
-    // of THIS Host's saved draft, answered with its run id (WF-10, WF-15).
+    // of THIS Host's saved draft, answered with its run id.
     case "workflow_preview_run":
       return workflowPreviewRun(payload)
-    // A paired run detail's step events, one page at a time (WF-23). They
+    // A paired run detail's step events, one page at a time. They
     // stay on this Host; companion sync never carries them.
     case "workflow_run_events_list": {
       const { listWorkflowRunEventsPage } = await import("@/lib/workflow/remote/host-commands")
@@ -674,10 +673,10 @@ export async function dispatchCommand(
         limit: payload.limit,
       })
     }
-    // Durable workflow approval gates (ADR-0061 P2). Host-split by design:
+    // Durable workflow approval gates (ADR-0061). Host-split by design:
     // a Tauri host answers these natively from the Rust waitpoint mirror the
     // renderer writes through, so a paired device can decide while the WebView
-    // is asleep. A headless brain has no such mirror — nothing there can call
+    // is asleep. A headless Node backend has no such mirror — nothing there can call
     // the `workflow_waitpoint_create` Tauri command — so Rust diverts both
     // commands here, where this host's Dexie is the only authority. See the
     // guard in `crates/cognia-companion-rpc/src/rpc/data_sync.rs`.
@@ -810,7 +809,7 @@ export async function dispatchCommand(
       return handleTeamRunStart(payload)
     // The one remote control seam for a run: the cockpit's own command,
     // revision-checked and idempotent, through the same gate.
-    // ADR-0224 A7: the approvals unattended runs are parked on, and a paired
+    // ADR-0224: the approvals unattended runs are parked on, and a paired
     // device's answer to one. The answer is the approval itself (no lease); the
     // host stamped `callerDeviceId`, and it goes through the control gate.
     case "execution_run_approval_list": {
@@ -851,7 +850,7 @@ export async function dispatchCommand(
       return handleAgentTaskComment(payload)
     case "agent_task_move":
       return handleAgentTaskMove(payload)
-    // Workflow CRUD (ADR-0027 Wave 4.1). Definitions live in Dexie; these
+    // Workflow CRUD (ADR-0027). Definitions live in Dexie; these
     // mirror the desktop editor's create/update/delete + schedule pause/resume
     // and a run listing + remote cancel.
     case "workflow_create":
@@ -922,7 +921,7 @@ export async function dispatchCommand(
       return memoryMutateRpc(payload, partition)
     case "retrieval_profile_dek_export":
       return retrievalProfileDekExport(payload, partition)
-    // External agents (ADR-0056, Wave 4). The desktop's external-agent config
+    // External agents (ADR-0056). The desktop's external-agent config
     // lives in the `cognia-external-agents` Zustand/localStorage store (NOT a
     // Dexie table, so no sync mirror) — these arms project + mutate it for the
     // phone's `/me/external-agents` page.
@@ -1034,9 +1033,8 @@ async function resolveHostStateService(
   const callerAccountId = payload.callerAccountId
   const authoritativeHostId = payload.authoritativeHostId
   const runtimeTargetId = payload.runtimeTargetId
-  // One refusal used to stand for six causes, so a mismatch on the wire was
-  // indistinguishable from a Host that had no runtime target at all. Name the
-  // one that fired — the caller only ever sees this string.
+  // Name the specific scope mismatch in the error message so callers can
+  // distinguish missing runtime targets from missing or mismatched identifiers.
   if (!active) throw new Error("host_state_scope_mismatch: host has no active runtime target")
   if (typeof callerAccountId !== "string") {
     throw new Error("host_state_scope_mismatch: caller account is missing")
@@ -1614,7 +1612,7 @@ async function goalSubgoalsGenerate(
   const { generateGoalSubgoals } = await import("@/lib/goal/subgoal-generation")
   const { useSettingsStore } = await import("@/stores/settings")
   // The store is what the tab reads; a renderer that has not hydrated it yet
-  // (the headless brain at boot) falls back to the persisted row.
+  // (the headless Node backend at boot) falls back to the persisted row.
   const appSettings =
     useSettingsStore.getState().settings ?? (await getSettings().catch(() => null))
   const answer = await settleWithinAnswerWindow(
@@ -1725,8 +1723,8 @@ async function goalCreate(payload: Record<string, unknown>): Promise<{ goal: unk
     startPaused: payload.startPaused === true,
     appSettings,
     // A paired device drives this — the operator is not at the desktop's
-    // Continue button, so treat it as headless for manual-continue (ADR-0070
-    // Phase 2). The acceptance gate still applies and resolves from either end.
+    // Continue button, so treat it as headless for manual-continue (ADR-0070).
+    // The acceptance gate still applies and resolves from either end.
     origin: "remote",
   })
   return { goal }
@@ -2055,7 +2053,7 @@ async function skillSetEnabled(payload: Record<string, unknown>): Promise<null> 
   if (!id) throw new Error("skill_set_enabled.id is required")
   if (typeof enabled !== "boolean") throw new Error("skill_set_enabled.enabled must be boolean")
   // Skill carries `status: "enabled" | "disabled"` (see `lib/claude/types.ts`),
-  // not a boolean field — the Wave 2 RPC accepts a boolean for ergonomics
+  // not a boolean field — this RPC accepts a boolean for ergonomics
   // and translates here.
   await getDb().skills.update(id, {
     status: enabled ? "enabled" : "disabled",
@@ -2334,7 +2332,7 @@ async function twinProfileGet(payload: Record<string, unknown>): Promise<unknown
  *
  * Answered here rather than in Rust deliberately: the capability vocabulary
  * lives in `lib/platform/capabilities.ts`, and this handler is installed by both
- * the desktop renderer and the headless brain, so one implementation serves both
+ * the desktop renderer and the headless Node backend, so one implementation serves both
  * kinds of host and there is no second list to drift.
  */
 async function hostCapabilities(): Promise<unknown> {
@@ -2346,7 +2344,7 @@ async function hostCapabilities(): Promise<unknown> {
 }
 
 /**
- * The member's agent choices for their device (P6g), read from the Host the
+ * The member's agent choices for their device, read from the Host the
  * same way turns resolve them. A Host that cannot answer leaves the field out,
  * and the device keeps showing what it showed before rather than a guess.
  */
@@ -2382,7 +2380,7 @@ async function hostFeatureManifest(
   ])
   // The Host injects the caller's grants when it could read them; without
   // them the manifest names none, so the device reads its grants as unknown
-  // rather than as a default it may not hold (ADR-0253 D05).
+  // rather than as a default it may not hold (ADR-0253).
   const callerDeviceGrants = payload.callerDeviceGrants
   const deviceGrants =
     Array.isArray(callerDeviceGrants) &&
@@ -2516,7 +2514,7 @@ async function hostFeatureManifest(
       }
     }
   }
-  // Router + Fusion for companions (ADR-0188 D36: a companion reads the
+  // Router + Fusion for companions (ADR-0188: a companion reads the
   // effective state). The operations are always declared by a host that has
   // the arms; whether this host will run them right now is their health, read
   // from the companion switch through the gate — nothing else loads.
@@ -2691,10 +2689,9 @@ async function connectorSend(payload: Record<string, unknown>): Promise<{ messag
 /** Run the PUBLISHED workflow from a paired device (the library's Run).
  *  A formal run through the placed admission path, answered on admission
  *  with its run id, or with the handoff when placement chose another Host.
- *  Refusals (not deployed, schema violation, capacity) are thrown as
- *  `workflow_run_rejected`, so the device's queue gives up and says why;
- *  this used to go through the trigger bridge, which treats an undeployed
- *  event as "nothing to do", and the queue marked a run sent that never was. */
+ *  Refusals (not deployed, schema violation, capacity) throw
+ *  `workflow_run_rejected` so the device queue surfaces the failure instead
+ *  of silently treating an undeployed workflow as accepted. */
 async function workflowTriggerManual(payload: Record<string, unknown>): Promise<unknown> {
   const workflowId = payload.workflowId as string | undefined
   if (!workflowId) throw new Error("workflow_trigger_manual.workflowId is required")
@@ -3127,7 +3124,7 @@ async function workflowHumanInputSubmit(
     : { ok: false, reason: result.reason, ...(result.message ? { message: result.message } : {}) }
 }
 
-/** Feed one chunk of a remote-step result into the broker (ADR-0061 P3).
+/** Feed one chunk of a remote-step result into the broker (ADR-0061).
  *  The responder identity is the JWT-injected `callerDeviceId`; the broker
  *  rejects answers from any device other than the request's target. */
 async function workflowStepResult(
@@ -3205,7 +3202,7 @@ async function twinIngestSource(payload: Record<string, unknown>): Promise<{ job
 }
 
 // ---------------------------------------------------------------------------
-// Workflow CRUD (Wave 4.1)
+// Workflow CRUD
 // ---------------------------------------------------------------------------
 
 /** Top-level `null` means "cleared": JSON cannot carry `undefined`, and an
@@ -3237,8 +3234,7 @@ async function workflowUpdate(payload: Record<string, unknown>): Promise<{ workf
     throw new Error("workflow_update.patch is required")
   }
   const workflow = await updateWorkflow(id, withClearedFields(patch))
-  // A missing row used to answer `null` as success, so the device's queue
-  // marked the save delivered while the Host kept nothing.
+  // Throw on a missing row so the device queue does not treat a no-op save as delivered.
   if (!workflow) throw new Error(`workflow_update: workflow ${id} not found`)
   return { workflow }
 }
@@ -3277,7 +3273,7 @@ async function workflowScheduleSet(
   const triggerId = payload.triggerId as string | undefined
   const workflowId = payload.workflowId as string | undefined
   if (!triggerId) throw new Error(`${command}.triggerId is required`)
-  // A pause is an override on the PUBLISHED trigger (WF-07). A caller that
+  // A pause is an override on the PUBLISHED trigger. A caller that
   // sends only the node id is resolved against the published schedules, and
   // refused when that is ambiguous (copied workflows keep their node ids).
   const published = (await listWorkflowSchedules()).filter(
@@ -3305,7 +3301,7 @@ async function workflowScheduleSet(
 }
 
 // ---------------------------------------------------------------------------
-// Twin source CRUD + job control (Wave 4.1)
+// Twin source CRUD + job control
 // ---------------------------------------------------------------------------
 
 async function twinDelete(payload: Record<string, unknown>): Promise<{ result: unknown }> {
@@ -3699,7 +3695,7 @@ async function twinJobAction(
 }
 
 // ---------------------------------------------------------------------------
-// External agents (ADR-0056, Wave 4)
+// External agents (ADR-0056)
 // ---------------------------------------------------------------------------
 
 /** Compact, wire-safe projection of one external agent for the phone list. */
@@ -3817,11 +3813,11 @@ function isAcpPermissionMode(value: unknown): value is AcpPermissionMode {
 }
 
 // ---------------------------------------------------------------------------
-// Settings — per-conversation overrides (Wave 4.1)
+// Settings — per-conversation overrides
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// App-data backup (Wave 4.1)
+// App-data backup
 // ---------------------------------------------------------------------------
 
 async function backupExport(
