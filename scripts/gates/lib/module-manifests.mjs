@@ -125,7 +125,7 @@ export const WELCOME_STARTER_FIELDS = [
   "order",
 ]
 /** A dotted path into `AppSettings`: `artifacts.agentAuthoring`. */
-const SETTING_PATH = /^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*$/
+const SETTING_PATH = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/
 /** `WelcomeStarterContext` (`lib/modules/manifest-types.ts`). */
 export const WELCOME_STARTER_CONTEXTS = ["workspace", "general", "any"]
 /** Fields of `ModulePortProvision`. */
@@ -153,6 +153,7 @@ export const STAGES = ["kernel", "stable", "beta", "experimental", "deprecated"]
 /** Where the generator writes. Gitignored: a committed aggregate would conflict in a shared tree. */
 export const GENERATED_HOST = "lib/modules/generated/host.ts"
 export const GENERATED_TABLE_OWNERS = "lib/modules/generated/table-owners.ts"
+export const GENERATED_DEV_IMPORTS = "lib/modules/generated/dev-lazy.json"
 export const GENERATED_UI = "components/modules/generated/ui.ts"
 /** One runtime registry per host, holding only that host's adapters. */
 export const GENERATED_RUNTIMES = {
@@ -188,6 +189,7 @@ export const GENERATED_PLUGIN_API = "lib/modules/generated/plugin-api.ts"
 export const GENERATED_FILES = [
   GENERATED_HOST,
   GENERATED_TABLE_OWNERS,
+  GENERATED_DEV_IMPORTS,
   ...Object.values(GENERATED_RUNTIMES),
   GENERATED_PROMPTS,
   GENERATED_CAPABILITIES,
@@ -665,24 +667,27 @@ function welcomeNoticeErrors(notices) {
   return errors
 }
 
-/** The message at a dotted key of a locale's catalog, when it is one. */
+/** The message at a dotted key of a locale's catalog, when it is non-empty text. */
 function messageAt(catalog, key) {
   let node = catalog
   for (const part of key.split(".")) {
     if (!node || typeof node !== "object" || Array.isArray(node)) return undefined
     node = node[part]
   }
-  return typeof node === "string" ? node : undefined
+  return typeof node === "string" && node.trim().length > 0 ? node : undefined
 }
 
 /**
  * A UI manifest's `welcomeStarters` (ADR-0270 amendment A4). Plain data the
  * welcome draws itself, so the icon must be one the catalog can draw, both
  * keys must have a message in every locale (`messages`) and a `setting` must
- * start at an `AppSettings` key (`appSettingsKeys`), when the caller can read
- * them.
+ * resolve in `AppSettings` (`appSettingsKeys` / `appSettingsPaths`), when the
+ * caller can read them.
  */
-function welcomeStarterErrors(starters, { iconNames, messages, appSettingsKeys } = {}) {
+function welcomeStarterErrors(
+  starters,
+  { iconNames, messages, appSettingsKeys, appSettingsPaths } = {}
+) {
   if (!Array.isArray(starters)) return ["welcomeStarters is a list of starters"]
   const errors = []
   const ids = new Set()
@@ -718,6 +723,12 @@ function welcomeStarterErrors(starters, { iconNames, messages, appSettingsKeys }
         )
       else if (appSettingsKeys && !appSettingsKeys.has(starter.setting.split(".")[0]))
         errors.push(`${at}.setting "${starter.setting}" does not start at an AppSettings key`)
+      else if (
+        appSettingsPaths &&
+        starter.setting.includes(".") &&
+        !appSettingsPaths.has(starter.setting)
+      )
+        errors.push(`${at}.setting "${starter.setting}" is not an AppSettings path`)
     }
     if (!Number.isInteger(starter.order) || starter.order < 1)
       errors.push(`${at}.order is a positive integer; the built-in starters hold 10, 20, 30 and 40`)
@@ -1083,6 +1094,43 @@ function renderTableOwners(modules) {
   return `${HEADER("lib/<id>/module.ts")}\n\nexport const MODULE_TABLE_OWNERS = ${JSON.stringify(claims)} as const\n`
 }
 
+// The dev compiler sees the lazy targets of *all* manifests, even on an empty
+// chat. Derive the optional targets alongside their registries so predev need
+// only parse each manifest once. Registration and policy data stay synchronous.
+const OPTIONAL_CONTRIBUTIONS = new Set([
+  "builtinSkills",
+  "capabilityContributions",
+  "context",
+  "hostWriteCommands",
+  "pluginApi",
+  "prompts",
+  // Search opens all providers together. Keep their import() boundaries but
+  // avoid overlapping HMR rebuilds while another tab is fetching the shell.
+  "settingsSections",
+  "slashCommands",
+  "slots",
+  "syncHandlers",
+  "taskExecutors",
+  "tools",
+])
+
+function renderDevImports(host, ui) {
+  const optional = new Set()
+  const startup = new Set()
+  // Runtime adapters are plain specifiers, unlike the other lazy entries.
+  for (const { load } of runtimeEntries("desktop", host)) startup.add(load.slice(2))
+  for (const { file, value } of [...host, ...ui]) {
+    for (const [field, contribution] of Object.entries(value ?? {})) {
+      const targets = OPTIONAL_CONTRIBUTIONS.has(field) ? optional : startup
+      for (const { spec } of lazyEntries(contribution)) {
+        targets.add(adapterImport(file, spec).slice(2))
+      }
+    }
+  }
+  // Rspack matches the resolved target. A second use during boot wins.
+  return JSON.stringify([...optional].filter((path) => !startup.has(path)).sort()) + "\n"
+}
+
 /** An adapter specifier as the `@/` import a registry writes: `./x` is beside the manifest. */
 export function adapterImport(manifestFile, spec) {
   if (spec.startsWith("@/")) return spec
@@ -1423,6 +1471,7 @@ function renderLazyRegistry(registry, modules) {
 export function renderRegistries({ host, ui }) {
   return {
     [GENERATED_TABLE_OWNERS]: renderTableOwners(host),
+    [GENERATED_DEV_IMPORTS]: renderDevImports(host, ui),
     [GENERATED_HOST]: `${HEADER("lib/<id>/module.ts")}\n//\n// Host-neutral: per-host runtime adapters are in ./brain.ts, ./desktop.ts and ./mobile.ts.\n\n${renderList("HOST_MODULES", host, "Module")}\n`,
     ...Object.fromEntries(
       Object.entries(GENERATED_RUNTIMES).map(([name, file]) => [file, renderRuntimes(name, host)])

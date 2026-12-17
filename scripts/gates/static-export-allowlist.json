@@ -25,16 +25,6 @@
     "reason": "stdio transport only loads in the standalone Node MCP server process."
   },
   {
-    "file": "lib/external-bridge/orchestration-proxy-client.ts",
-    "module": "node:net",
-    "reason": "Orchestration proxy client runs in the Node host process; lazy import behind runtime guard."
-  },
-  {
-    "file": "lib/external-bridge/orchestration-proxy-client.ts",
-    "module": "node:crypto",
-    "reason": "Orchestration proxy client runs in the Node host process; guarded require with fallback."
-  },
-  {
     "file": "lib/plugin/contracts/contract-path-audit.ts",
     "module": "node:fs",
     "reason": "Contract-path audit is a dev/CI tool executed under Node, not bundled into pages."

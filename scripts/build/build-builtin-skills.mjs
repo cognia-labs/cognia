@@ -88,7 +88,8 @@ export function parseSkillFile(id, text) {
   const body = content.trim()
   if (!body) throw new Error(`skill "${id}": empty body`)
 
-  const categoryRaw = strOrUndef(fm.category)?.toLowerCase()
+  // Also read the portable metadata emitted by lib/skills/markdown-io.ts.
+  const categoryRaw = strOrUndef(fm.category ?? fm.metadata?.["cognia.category"])?.toLowerCase()
   const category = categoryRaw && VALID_CATEGORIES.has(categoryRaw) ? categoryRaw : undefined
 
   const defaultEnabledRaw = fm?.metadata?.["default-enabled"]
@@ -165,7 +166,10 @@ export function parseSkillFile(id, text) {
   const description = strOrUndef(fm.description)
   if (description) entry.description = description
   if (category) entry.category = category
-  const tags = parseList(fm.tags)
+  const portableTags = fm.metadata?.["cognia.tags"]
+  const tags =
+    parseList(fm.tags) ??
+    (typeof portableTags === "string" ? parseList(JSON.parse(portableTags)) : undefined)
   if (tags) entry.tags = tags
   const allowedTools = parseList(fm["allowed-tools"]) ?? parseList(fm.allowedTools)
   if (allowedTools) entry.allowedTools = allowedTools

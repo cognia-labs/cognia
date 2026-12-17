@@ -81,7 +81,6 @@
   "components/chat/session-execution-workspace.tsx": 2,
   "components/chat/template-launch-diff-bar.tsx": 1,
   "components/chat/ui/hover-scroll-text.tsx": 1,
-  "components/chat/welcome/welcome-stats.tsx": 1,
   "components/chat/workspace-changes-card.tsx": 1,
   "components/connectivity/pair/discover-step.tsx": 1,
   "components/connectivity/pair/pair-failure-panel.tsx": 1,

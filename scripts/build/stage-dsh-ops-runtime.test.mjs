@@ -38,7 +38,7 @@ test("browser-only development may omit Rust while native packaging fails closed
 })
 
 test("the root patch retains no-follow opens and refuses outside-workspace paths", () => {
-  const source = "prefix\n    let mut anchor = PathBuf::new(); let mut names = Vec::new();\nold root traversal\n    let mut parent = Dir::open_ambient_dir(&anchor, ambient_authority())?;\nparent.open_dir_nofollow(&component)?;\nsuffix"
+  const source = "prefix\n    let mut anchor = PathBuf::new();\n    let mut names = Vec::new();\nold root traversal\n    let mut parent = Dir::open_ambient_dir(&anchor, ambient_authority())?;\nparent.open_dir_nofollow(&component)?;\nsuffix"
   const patched = patchOpsPaths(source)
   assert.ok(patched.startsWith("prefix\n"))
   assert.ok(patched.endsWith("\nsuffix"))
@@ -58,10 +58,11 @@ test("recursive native scans reject nested multi-component credential stores", (
   assert.throws(() => patchOpsCredentials("unknown source"), /policy changed/)
 })
 
-test("the native protocol refuses mutations, storage and tools outside the reader surface", () => {
+test("the native protocol refuses mutations, storage, index cache and tools outside the reader surface", () => {
   const patched = patchOpsReader("        let mut decoded = envelope::decode(&bytes)?;")
   assert.match(patched, /!decoded.request.read_only/)
   assert.match(patched, /decoded.request.storage.is_some/)
+  assert.match(patched, /decoded.request.cache_dir.is_some/)
   assert.match(patched, /POLICY_DENIED/)
   assert.throws(() => patchOpsReader("unknown source"), /protocol changed/)
 })

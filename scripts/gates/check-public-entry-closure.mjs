@@ -44,20 +44,32 @@ export const PUBLIC_ROUTE_GROUPS = ["app/(public)"]
 
 const ROUTE_FILE = /^(layout|page|loading|error|not-found|template|default)\.(tsx|ts|jsx|js)$/
 
-/**
- * What a public entry must never load. `except` names the single files under
- * a forbidden prefix that a public page legitimately uses.
- */
-export const FORBIDDEN = [
+/** Both public documents and secondary windows must avoid the main frame. */
+const MAIN_RUNTIME = [
+  { prefix: "app/(app)/app-frame.", reason: "the main application frame" },
   { path: "components/runtime/app-runtime.tsx", reason: "the application runtime" },
-  { prefix: "components/shell/", reason: "the platform chrome" },
   {
     prefix: "components/providers/initializers/",
     except: ["components/providers/initializers/web-vitals-reporter.tsx"],
     reason: "an application initializer",
   },
+]
+
+export const FORBIDDEN = [
+  ...MAIN_RUNTIME,
+  { prefix: "components/shell/", reason: "the platform chrome" },
   { prefix: "stores/settings/", reason: "the settings store, which opens the app database" },
   { prefix: "lib/db/", reason: "the app database" },
+]
+
+/** Windows hydrate settings. The tray panel also shares two Glance UI controls. */
+export const WINDOW_FORBIDDEN = [
+  ...MAIN_RUNTIME,
+  {
+    prefix: "components/shell/",
+    except: ["components/shell/navigation-icon.tsx", "components/shell/nav-sortable.tsx"],
+    reason: "the platform chrome",
+  },
 ]
 
 /** The rule `file` breaks, or null. */
@@ -95,6 +107,10 @@ export function publicEntries(
     ...roots.filter((file) => ctx.exists(file)),
     ...groups.flatMap((dir) => routeFilesUnder(ctx.root, dir)),
   ]
+}
+
+export function windowEntries(ctx) {
+  return routeFilesUnder(ctx.root, "app/(window)")
 }
 
 /** Static, code-carrying edges: imports, re-exports and `require`, never `import()`. */
@@ -174,16 +190,20 @@ function main(argv) {
     return
   }
   const entries = publicEntries(ctx)
-  const violations = closureViolations(ctx, entries)
+  const windows = windowEntries(ctx)
+  const violations = [
+    ...closureViolations(ctx, entries),
+    ...closureViolations(ctx, windows, WINDOW_FORBIDDEN),
+  ]
   if (argv.includes("--json")) {
-    process.stdout.write(`${JSON.stringify({ entries, violations }, null, 2)}\n`)
+    process.stdout.write(`${JSON.stringify({ entries, windows, violations }, null, 2)}\n`)
   } else if (violations.length === 0) {
     process.stdout.write(
-      `[public-entry] OK — ${entries.length} public entries reach no application runtime module\n`
+      `[public-entry] OK — ${entries.length} public entries and ${windows.length} window entries avoid the main runtime\n`
     )
   } else {
     process.stderr.write(
-      `[public-entry] ${violations.length} public entr${violations.length === 1 ? "y reaches" : "ies reach"} application code through a static import.\n` +
+      `[public-entry] ${violations.length} forbidden static import paths from public or window entries.\n` +
         "Load it with next/dynamic or import() behind the interaction that needs it, or move the shared part out of the forbidden module.\n"
     )
     for (const violation of violations) {

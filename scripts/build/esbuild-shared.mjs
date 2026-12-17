@@ -145,6 +145,17 @@ export function createCliEsbuildPlugins(root) {
   ]
 }
 
+// The CLI and its workers do not render browser assets. esbuild's more
+// specific CSS Modules loader wins over ".css" unless overridden as well.
+export const CLI_ASSET_LOADERS = {
+  ".ttf": "empty",
+  ".css": "empty",
+  ".module.css": "empty",
+  ".svg": "empty",
+  ".woff": "empty",
+  ".woff2": "empty",
+}
+
 /**
  * The shared esbuild option set. `entry`, `outdir` and `entryNames` vary per
  * caller; everything else is the shipped CLI's configuration.
@@ -171,14 +182,7 @@ export function cliEsbuildOptions({ root, entry, outdir, entryNames, banner = tr
     // npm deps stay external runtime imports (resolved from node_modules) — keeps
     // the bundle small and browser-only packages out of the eager graph.
     packages: "external",
-    // Drop any statically-imported assets rather than fail the build.
-    loader: {
-      ".ttf": "empty",
-      ".css": "empty",
-      ".svg": "empty",
-      ".woff": "empty",
-      ".woff2": "empty",
-    },
+    loader: CLI_ASSET_LOADERS,
     plugins: createCliEsbuildPlugins(root),
     logLevel: "info",
   }

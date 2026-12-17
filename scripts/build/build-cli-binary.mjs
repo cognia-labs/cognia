@@ -36,6 +36,7 @@ import path from "node:path"
 
 import { missingNativeHosts, nativeHostFiles } from "./native-host-files.mjs"
 import { ensureModuleRegistries } from "./gen-module-registry.mjs"
+import { CLI_ASSET_LOADERS as ASSET_LOADERS } from "./esbuild-shared.mjs"
 import fs from "node:fs"
 import {
   createMcpHostBridgePlugin,
@@ -227,8 +228,6 @@ const stubNextPlugin = {
     }))
   },
 }
-
-const ASSET_LOADERS = { ".ttf": "empty", ".css": "empty", ".svg": "empty", ".woff": "empty", ".woff2": "empty" }
 
 // Load the i18n aggregate messages as DEFAULT-ONLY JSON modules — same fix as
 // build-cli.mjs: the messages contain an `eval` top-level namespace, and

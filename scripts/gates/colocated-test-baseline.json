@@ -192,7 +192,6 @@
     "lib/workflow/diagnostics/diagnostic-id.ts",
     "lib/workflow/runtime/idempotency.ts",
     "lib/workflow/runtime/secret-resolver.ts",
-    "src-tauri/src/perf/mod.rs",
     "src-tauri/src/shortcuts/commands.rs",
     "src-tauri/src/shortcuts/mod.rs"
   ]

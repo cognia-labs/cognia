@@ -315,3 +315,31 @@ test("Webpack retires prior server output without discarding its cache, and expl
   await cleanAllNextCaches({ nextDir })
   assert.ok(!existsSync(index))
 })
+
+test("only a small Rspack retirement with space for both generations can overlap startup", async (t) => {
+  const root = tmpRoot()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dev = join(root, ".next/dev")
+  const cache = join(dev, "cache")
+  const GiB = 1024 ** 3
+  let free = 2 * GiB + 4096
+  t.mock.method(fs, "statfsSync", () => ({ bsize: 4096, bavail: free / 4096 }))
+  for (const size of [64, 8192, 64]) {
+    const dir = join(dev, "static")
+    mkdirSync(dir, { recursive: true })
+    const asset = join(dir, "app.js")
+    writeFileSync(asset, "ok")
+    fs.truncateSync(asset, size)
+    await prepareNextDev({ root, env: {}, bundler: "rspack" })
+    assert.equal(existsSync(dir), false)
+    const retired = fs.readdirSync(cache).some((name) => name.startsWith("cognia-retired-"))
+    assert.equal(retired, free > size + 2 * GiB)
+    if (retired) {
+      for (let i = 0; i < 100 && fs.readdirSync(cache).length > 1; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.deepEqual(fs.readdirSync(cache), ["cognia-session.json"])
+    }
+    if (size > 4096) free = GiB
+  }
+})

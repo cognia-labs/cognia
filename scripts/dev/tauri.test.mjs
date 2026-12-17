@@ -11,15 +11,91 @@ import {
   cargoPrepareScripts,
   devPrepareScripts,
   devPreparePort,
+  editorPrepareCommand,
   isDevLaunch,
   resolveBeforeDevCommand,
+  runTauri,
   withDefaultFeatures,
   withFailFastDev,
 } from "./tauri.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 
-test("clears the configured stale frontend port before Tauri's readiness probe", () => {
+async function editorConfig(name) {
+  const json = await readFile(path.join(root, ".vscode", name), "utf8")
+  return JSON.parse(json.replace(/^\s*\/\/.*$/gm, ""))
+}
+
+test("VS Code uses the configured Tauri hooks and never stops a listener by port", async () => {
+  const { tasks } = await editorConfig("tasks.json")
+  const { configurations } = await editorConfig("launch.json")
+  const { build } = JSON.parse(await readFile(path.join(root, "src-tauri/tauri.conf.json"), "utf8"))
+  for (const mode of ["prepare-build", "prepare-dev"]) {
+    const task = tasks.find(({ label }) => label === `tauri:${mode}`)
+    assert.equal(task.command, "node")
+    assert.deepEqual(task.args, ["scripts/dev/tauri.mjs", mode])
+    const expected =
+      mode === "prepare-build"
+        ? build.beforeBuildCommand
+        : build.beforeDevCommand.split(" && node scripts/dev/free-port.mjs")[0]
+    assert.equal(editorPrepareCommand(mode, build), expected)
+  }
+  assert.doesNotMatch(JSON.stringify(tasks), /\.ui-dev\.lock|Stop-Process|lsof|kill -9/)
+  assert.ok(configurations.every(({ postDebugTask }) => postDebugTask !== "ui:stop"))
+  const ui = tasks.find(({ label }) => label === "ui:dev")
+  assert.equal(ui.dependsOn, "ui:check-port")
+  assert.equal(ui.isBackground, true)
+  const { beginsPattern, endsPattern } = ui.problemMatcher.background
+  assert.match("✓ Ready in 800ms", new RegExp(endsPattern))
+  assert.doesNotMatch("GET / 200", new RegExp(beginsPattern))
+  for (const entry of configurations.filter(
+    ({ preLaunchTask }) => preLaunchTask === "ui:prepare"
+  )) {
+    assert.match(entry.program, /with-plugin-artifacts\.mjs$/)
+    assert.deepEqual(entry.args, ["--", "next", "dev", "--port", "3000"])
+  }
+  const sign = configurations
+    .flatMap((entry) => entry.osx?.initCommands ?? [])
+    .filter((command) => command.includes("dev-codesign.sh"))
+  assert.equal(sign.length, 2)
+  for (const command of sign) assert.match(command, /--sign-only .*cognia-next"$/)
+})
+
+test(
+  "editor preparation executes the build hooks in order and stops on errors",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "editor-prepare-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const log = path.join(dir, "calls")
+    await writeFile(
+      path.join(dir, "pnpm"),
+      `#!/bin/sh
+echo "$*" >> "$CALLS"
+if [ "$1" = "$FAIL" ]; then exit 13; fi
+`,
+      { mode: 0o755 }
+    )
+    const env = { ...process.env, PATH: dir, CALLS: log }
+    assert.equal((await runTauri(["prepare-build"], { env })).code, 0)
+    const calls = (await readFile(log, "utf8")).trim().split("\n")
+    assert.ok(calls.includes("agent-desktop:prepare"))
+    assert.equal(calls.filter((s) => s === "desktop:prepare:build").length, 1)
+    assert.deepEqual(calls.slice(-4), [
+      "build",
+      "sidecar:tauri:stage",
+      "tauri:frontend:check",
+      "tauri:frontend:stage",
+    ])
+    const failed = await runTauri(["prepare-build"], {
+      env: { ...env, FAIL: "sidecar:tauri:stage" },
+    })
+    assert.equal(failed.code, 13)
+    assert.match(await readFile(log, "utf8"), /sidecar:tauri:stage\n$/)
+  }
+)
+
+test("checks the configured frontend port before Tauri's readiness probe", () => {
   assert.equal(devPreparePort(["dev"], root), 3000)
   assert.equal(devPreparePort(["build"], root), null)
   assert.equal(devPreparePort(["dev", "--help"], root), null)
@@ -34,6 +110,24 @@ test("clears the configured stale frontend port before Tauri's readiness probe",
   )
   assert.equal(devPreparePort(override("pnpm other:dev"), root), null)
   assert.equal(devPreparePort(override("node scripts/dev/free-port.mjs 99999"), root), null)
+})
+
+test("dev stops before preparation when a different session owns devUrl", async (t) => {
+  const listener = net.createServer((socket) => socket.end())
+  t.after(() => listener.close())
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject)
+    listener.listen(0, "127.0.0.1", resolve)
+  })
+  const { port } = listener.address()
+  const beforeDevCommand = `node scripts/dev/free-port.mjs ${port} && pnpm dev`
+  await assert.rejects(
+    runTauri(["dev", "--config", JSON.stringify({ build: { beforeDevCommand } })], {
+      env: { ...process.env, COGNIA_SKIP_CLI_BUILD: "1" },
+    }),
+    new RegExp(`:${port} is already in use`)
+  )
+  assert.equal(await canConnect(port), true)
 })
 
 async function reservePort() {
@@ -276,10 +370,19 @@ test("the desktop terminal host shares every cargo unit with tauri dev", async (
   }
 })
 
-test("the real dev chain pre-builds every cargo helper ahead of the frontend wait", () => {
+test("the real dev chain pre-builds every cargo helper ahead of the frontend wait", async () => {
   const scripts = devPrepareScripts(["dev"], root)
 
-  assert.ok(scripts.includes("terminal-host:prepare:dev"), scripts.join(", "))
+  assert.deepEqual(scripts, ["desktop:helpers:dev"])
+  assert.deepEqual(
+    devPrepareScripts(["dev", "--config", "src-tauri/tauri.agent-debug.conf.json"], root),
+    scripts
+  )
+  const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))
+  assert.equal(
+    pkg.scripts[scripts[0]],
+    "cargo build -p cognia-terminal -p cognia-exec-sandbox -p cognia-bootstrap-agent --bin cognia-terminal-host --bin cognia-external-agent-launcher --bin cognia-bootstrap"
+  )
   assert.deepEqual(devPrepareScripts(["dev", "--", "--profile", "dev-full"], root), scripts)
 })
 

@@ -88,7 +88,7 @@
     },
     "audio": {
       "class": "module",
-      "api": ["lib/audio/transcode.ts"]
+      "api": ["lib/audio/formats.ts", "lib/audio/transcode.ts"]
     },
     "auth-providers": {
       "class": "kernel"
@@ -193,6 +193,8 @@
         "components/chat/message-parts/kept-copy-source-badge.tsx",
         "components/chat/message-parts/mcp-renderers/common.tsx",
         "components/chat/message-parts/squad-run-part.tsx",
+        "components/chat/message-parts/subagent-tree.tsx",
+        "components/chat/message-parts/tool-call-view.tsx",
         "components/chat/message-parts/tool-row.tsx",
         "components/chat/message-parts/use-a2ui-chat-binding.ts",
         "components/chat/motion/motion-reveal.tsx",
@@ -566,7 +568,10 @@
     },
     "initializers": {
       "class": "shell",
-      "api": ["components/providers/full-messages-gate.tsx"]
+      "api": [
+        "components/providers/full-messages-gate.tsx",
+        "components/providers/lightweight-providers.tsx"
+      ]
     },
     "integrations": {
       "class": "module",
@@ -622,7 +627,7 @@
     },
     "logging": {
       "class": "module",
-      "api": ["hooks/logging/use-theme-colors.ts"]
+      "api": ["components/logging/agent-trace-tree.tsx", "hooks/logging/use-theme-colors.ts"]
     },
     "logto": {
       "class": "kernel"
@@ -946,6 +951,7 @@
     "source-control": {
       "class": "module",
       "api": [
+        "components/source-control/agent-changes/agent-changes-view.tsx",
         "components/source-control/branch-header.tsx",
         "components/source-control/changes-view.tsx",
         "components/source-control/commit-box.tsx",
@@ -1429,7 +1435,7 @@
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },
     {
-      "prefix": "app/(app)/recorder-controller/",
+      "prefix": "app/(window)/recorder-controller/",
       "owner": "skill-recorder",
       "why": "Route shell owned by its module (analysis §11.3 C)."
     },

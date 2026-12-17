@@ -257,6 +257,7 @@ function collectManifests(ctx, files) {
     ports: declaredPorts(files, (file) => ctx.read(file)),
     messages: messageCatalogs(ctx),
     appSettingsKeys: ctx.exists(APP_SETTINGS_FILE) ? appSettingsKeys(ctx) : undefined,
+    appSettingsPaths: ctx.exists(APP_SETTINGS_FILE) ? appSettingsPaths(ctx) : undefined,
     ...pluginContractVocabulary(ctx),
   }
   for (const file of files) {
@@ -997,6 +998,126 @@ function appSettingsKeys(ctx) {
           keys.add(name.text)
       }
   return keys
+}
+
+/**
+ * Dotted property paths reachable under `interface AppSettings` (including
+ * inline type literals and interfaces/type aliases declared in the same file).
+ * External imported types and index signatures open their prefix so nested
+ * lookups into them do not false-positive.
+ */
+function appSettingsPaths(ctx) {
+  const paths = new Set()
+  const openPrefixes = new Set()
+  if (!ctx.exists(APP_SETTINGS_FILE)) return { has: () => false }
+  const ast = ctx.ast(APP_SETTINGS_FILE)
+  const interfaces = new Map()
+  const aliases = new Map()
+  for (const statement of ast.statements) {
+    if (ts.isInterfaceDeclaration(statement)) interfaces.set(statement.name.text, statement)
+    else if (ts.isTypeAliasDeclaration(statement)) aliases.set(statement.name.text, statement)
+  }
+  const memberName = (member) =>
+    member.name && (ts.isIdentifier(member.name) || ts.isStringLiteralLike(member.name))
+      ? member.name.text
+      : null
+  const walkMembers = (members, prefix, seen) => {
+    for (const member of members) {
+      if (ts.isIndexSignatureDeclaration(member)) {
+        if (prefix) openPrefixes.add(prefix)
+        continue
+      }
+      if (!ts.isPropertySignature(member)) continue
+      const name = memberName(member)
+      if (!name || (!prefix && name === "id")) continue
+      const next = prefix ? `${prefix}.${name}` : name
+      paths.add(next)
+      if (member.type) walkType(member.type, next, seen)
+    }
+  }
+  const walkInterface = (iface, prefix, seen) => {
+    walkMembers(iface.members, prefix, seen)
+    for (const clause of iface.heritageClauses ?? [])
+      for (const base of clause.types) {
+        if (ts.isIdentifier(base.expression)) {
+          const baseName = base.expression.text
+          if (seen.has(baseName)) continue
+          const baseIface = interfaces.get(baseName)
+          if (baseIface) {
+            const nextSeen = new Set(seen)
+            nextSeen.add(baseName)
+            walkInterface(baseIface, prefix, nextSeen)
+          } else if (prefix) {
+            openPrefixes.add(prefix)
+          }
+        } else if (prefix) {
+          openPrefixes.add(prefix)
+        }
+      }
+  }
+  const walkType = (typeNode, prefix, seen) => {
+    if (ts.isParenthesizedTypeNode(typeNode)) {
+      walkType(typeNode.type, prefix, seen)
+      return
+    }
+    if (ts.isTypeLiteralNode(typeNode)) {
+      walkMembers(typeNode.members, prefix, seen)
+      return
+    }
+    if (ts.isUnionTypeNode(typeNode) || ts.isIntersectionTypeNode(typeNode)) {
+      for (const branch of typeNode.types) walkType(branch, prefix, seen)
+      return
+    }
+    if (ts.isImportTypeNode(typeNode) || ts.isIndexedAccessTypeNode(typeNode)) {
+      if (prefix) openPrefixes.add(prefix)
+      return
+    }
+    if (ts.isTypeReferenceNode(typeNode)) {
+      if (!ts.isIdentifier(typeNode.typeName)) {
+        if (prefix) openPrefixes.add(prefix)
+        return
+      }
+      const ref = typeNode.typeName.text
+      if (
+        (ref === "Partial" || ref === "Readonly" || ref === "Required") &&
+        typeNode.typeArguments?.[0]
+      ) {
+        walkType(typeNode.typeArguments[0], prefix, seen)
+        return
+      }
+      if (ref === "Record") {
+        if (prefix) openPrefixes.add(prefix)
+        return
+      }
+      if (seen.has(ref)) return
+      const nextSeen = new Set(seen)
+      nextSeen.add(ref)
+      const iface = interfaces.get(ref)
+      if (iface) {
+        walkInterface(iface, prefix, nextSeen)
+        return
+      }
+      const alias = aliases.get(ref)
+      if (alias) {
+        walkType(alias.type, prefix, nextSeen)
+        return
+      }
+      // Type imported from another file: cannot inspect its nested keys here.
+      if (prefix) openPrefixes.add(prefix)
+    }
+  }
+  const root = interfaces.get("AppSettings")
+  if (root) walkInterface(root, "", new Set(["AppSettings"]))
+  return {
+    has(path) {
+      if (paths.has(path)) return true
+      const parts = path.split(".")
+      for (let i = 1; i < parts.length; i += 1) {
+        if (openPrefixes.has(parts.slice(0, i).join("."))) return true
+      }
+      return false
+    },
+  }
 }
 
 /** Every settings key a manifest claims, with its claimant (the first, when two claim one). */

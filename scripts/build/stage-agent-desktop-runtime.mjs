@@ -181,9 +181,15 @@ export function bundleAgentDesktopRuntime({ root = defaultRoot, ...options } = {
     fs.renameSync(temporary, path.join(output, name))
   }
   fs.chmodSync(path.join(output, "agent-desktop"), 0o755)
-  const digestFile = path.join(output, `agent-desktop.sha256.${randomUUID()}`)
-  fs.writeFileSync(digestFile, result.receipt.sha256 + "\n")
-  fs.renameSync(digestFile, path.join(output, "agent-desktop.sha256"))
+  // Cargo tracks the digest's mtime. Keep atomic replacement for changed inputs.
+  const digestFile = path.join(output, "agent-desktop.sha256")
+  const contents = result.receipt.sha256 + "\n"
+  if (!fs.lstatSync(digestFile, { throwIfNoEntry: false })?.isFile() ||
+      fs.readFileSync(digestFile, "utf8") !== contents) {
+    const temporary = `${digestFile}.${randomUUID()}`
+    fs.writeFileSync(temporary, contents)
+    fs.renameSync(temporary, digestFile)
+  }
   return result
 }
 

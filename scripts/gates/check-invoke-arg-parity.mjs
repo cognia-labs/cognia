@@ -17,7 +17,7 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 import {
-  COMMAND_ROOTS,
+  listRustFiles,
   extractBalanced,
   normalizeField,
   parseTauriCommands,
@@ -171,14 +171,10 @@ export function selectRegisteredCommands(definitions, source, owners = new Map()
 export function collectRegisteredCommands() {
   const definitions = []
   const sources = new Map()
-  for (const file of gitFiles(["*.rs"]).filter((f) =>
-    COMMAND_ROOTS.some((root) => f.startsWith(root))
-  )) {
-    if (existsSync(join(REPO_ROOT, file))) {
-      const source = read(file)
-      sources.set(file, source)
-      definitions.push(...parseInvokeCommands(source, file))
-    }
+  for (const file of listRustFiles()) {
+    const source = read(file)
+    sources.set(file, source)
+    definitions.push(...parseInvokeCommands(source, file))
   }
   return selectRegisteredCommands(
     definitions,

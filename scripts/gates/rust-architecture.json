@@ -237,7 +237,7 @@
       "proxy_config",
       "recorder_window",
       "recovery",
-      "selection_toolbar.rs",
+      "selection_toolbar",
       "server_ops.rs",
       "session_import.rs",
       "session_import_watch.rs",

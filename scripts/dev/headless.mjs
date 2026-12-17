@@ -268,10 +268,10 @@ function secretConfig(dataDir, env) {
 
 /**
  * The headless server is built with `workspace-runtime-exec` (ADR-0085: the
- * remote browser runs against a workspace runtime), so it has its own script;
- * the desktop's `terminal-host:prepare:dev` builds the release feature set and
- * shares every unit with `tauri dev`. No `TAURI_CONFIG` is exported: in a
- * development build `src-tauri/build.rs` skips the resource and sidecar
+ * remote browser runs against a workspace runtime), so it has its own script.
+ * The desktop builds the terminal host via `desktop:helpers:dev`.
+ * No `TAURI_CONFIG` is exported. In a development build
+ * `src-tauri/build.rs` skips the resource and sidecar
  * staging itself, and an extra value would only split the build-script
  * fingerprint from the other dev entry points.
  */

@@ -6,6 +6,7 @@ import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createServer } from "node:http"
 import { pathToFileURL } from "node:url"
+import { resolveBeforeDevCommand } from "../dev/tauri.mjs"
 import * as debug from "./agent-debug.mjs"
 
 test("native smoke selects a same-origin static document without compiling the app route", () => {
@@ -496,13 +497,16 @@ test("launch uses the lean agent-debug config and checkout runtimes", () => {
   assert.equal(environment.COGNIA_MCP_SIDECAR_PATH, "/repo/sidecar/cognia-mcp.mjs")
 })
 
-test("native debug frontend preserves lifecycle preparation and selects webpack", () => {
-  const root = new URL("../../", import.meta.url)
-  const base = JSON.parse(fs.readFileSync(new URL("src-tauri/tauri.conf.json", root), "utf8"))
-  const config = JSON.parse(
-    fs.readFileSync(new URL("src-tauri/tauri.agent-debug.conf.json", root), "utf8")
-  )
-  assert.equal(config.build?.beforeDevCommand, `${base.build.beforeDevCommand} --webpack`)
+test("native debug inherits all desktop preparation and the shared dev bundler", () => {
+  const root = path.resolve(import.meta.dirname, "../..")
+  const base = JSON.parse(fs.readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"))
+  assert.match(base.build.beforeDevCommand, / && pnpm dev$/)
+  for (const options of [{}, { "native-smoke": true, "no-watch": true }]) {
+    const args = tauriDevArgs(options, base.build.devUrl).slice(1)
+    assert.equal(resolveBeforeDevCommand(args, base, root), base.build.beforeDevCommand)
+  }
+  const fallback = agentDebugEnvironment({ COGNIA_DEV_BUNDLER: "webpack" }, root)
+  assert.equal(fallback.COGNIA_DEV_BUNDLER, "webpack")
 })
 
 test("resolves the Rust directories config path on every desktop platform", () => {

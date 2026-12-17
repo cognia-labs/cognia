@@ -7,8 +7,17 @@ import {
   stripSourceConditions,
   declarationDependencies,
   readAuthoringKit,
+  packedFilename,
 } from "./authoring-kit.mjs"
 import { sha256 } from "../build/plugin-artifact-contract.mjs"
+
+test("reads the package archive from both list and package-keyed npm pack output", () => {
+  const name = "@cognia/plugin-sdk"
+  const entry = { name, filename: "cognia-plugin-sdk-0.3.0.tgz" }
+  assert.equal(packedFilename([entry], name), entry.filename)
+  assert.equal(packedFilename({ [name]: entry }, name), entry.filename)
+  assert.throws(() => packedFilename({}, name), /@cognia\/plugin-sdk/)
+})
 
 test("the distributed export map cannot select Host source", () => {
   assert.deepEqual(

@@ -105,6 +105,22 @@ test("the option set is the shipped CLI configuration", () => {
   )
 })
 
+test("the Ink bundle ignores CSS module assets in lazy renderer imports", async (t) => {
+  const esbuild = await loadEsbuild()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-module-css-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const entry = path.join(dir, "entry.mjs")
+  fs.writeFileSync(entry, 'export const load = () => import("./renderer.mjs")')
+  fs.writeFileSync(path.join(dir, "renderer.mjs"), 'import "./renderer.module.css"')
+  fs.writeFileSync(path.join(dir, "renderer.module.css"), '.image { background: url("/pets/probe.webp") }')
+  const result = await esbuild.build({
+    ...cliEsbuildOptions({ root, entry, outdir: path.join(dir, "out"), entryNames: "entry" }),
+    write: false,
+    logLevel: "silent",
+  })
+  assert.ok(result.outputFiles.every((file) => !file.path.endsWith(".css")))
+})
+
 test("the fixture variant drops the shebang and keeps every plugin", () => {
   const options = cliEsbuildOptions({
     root,

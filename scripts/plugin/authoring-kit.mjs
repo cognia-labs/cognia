@@ -96,6 +96,12 @@ export function declarationDependencies(directory) {
   return dependencies
 }
 
+export function packedFilename(packed, name) {
+  const entry = Array.isArray(packed) ? packed.find((file) => file.name === name) : packed[name]
+  if (!entry?.filename) throw new Error(`npm pack did not return an archive for ${name}`)
+  return entry.filename
+}
+
 async function packageDistribution({ root, stage, outDir, name, entries, sdk = false }) {
   const owner = path.join(root, "packages", name)
   const original = json(path.join(owner, "package.json"))
@@ -208,7 +214,7 @@ async function packageDistribution({ root, stage, outDir, name, entries, sdk = f
   return {
     name: manifest.name,
     version: manifest.version,
-    file: packed[0].filename,
+    file: packedFilename(packed, manifest.name),
     dependencies: exactDependencies,
     files: packageFiles,
     inputs: Object.keys(result.metafile.inputs).map((file) => path.resolve(root, file)),

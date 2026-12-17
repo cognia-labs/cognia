@@ -138,13 +138,20 @@ function removeOutputs(dir, keep, log) {
 
 // Webpack and Rspack discard these outputs. Avoid a second recursive size scan
 // on startup. On a tight volume reclaim the space before another compile.
-function retireDevOutputs(devDir, cache) {
+function retireDevOutputs(devDir, cache, bundler) {
   const old = ["static", "server"].filter((name) => stat(join(devDir, name))?.isDirectory())
   if (!old.length) return
   const { bavail, bsize } = fs.statfsSync(devDir)
   const retired = mkdtempSync(join(cache, "cognia-retired-"))
   for (const name of old) renameSync(join(devDir, name), join(retired, name))
-  if (bavail * bsize < DEV_OUTPUT_WARNING_GIB * BYTES_PER_GB) {
+  const free = bavail * bsize
+  // A small browser rebuild can overlap cleanup even below the diagnostic
+  // warning threshold. Require room for another copy plus 2 GiB headroom.
+  // Measure the old tree only when it can change the decision.
+  const overlap =
+    free >= DEV_OUTPUT_WARNING_GIB * BYTES_PER_GB ||
+    (bundler === "rspack" && free > 2 * BYTES_PER_GB && free - 2 * BYTES_PER_GB > dirSizeBytes(retired))
+  if (!overlap) {
     rmSync(retired, { recursive: true, force: true })
   } else {
     void rm(retired, { recursive: true, force: true }).catch((error) => console.warn(error.message))
@@ -176,7 +183,7 @@ export async function prepareNextDev({ root, env, bundler, log = console.log }) 
     const webpackDisabled = env.COGNIA_DISABLE_WEBPACK_CACHE === "1"
     const cacheRequested = env.COGNIA_DEV_CACHE === "1"
     const persistentTurbo = env.COGNIA_TURBOPACK_CACHE === "1" || (turbo && cacheRequested)
-    if (!turbo || hasWebpackCache) retireDevOutputs(devDir, cache)
+    if (!turbo || hasWebpackCache) retireDevOutputs(devDir, cache, bundler)
     if (hasWebpackCache && (turbo || webpackDisabled)) {
       rmSync(webpackCache, { recursive: true, force: true })
     }

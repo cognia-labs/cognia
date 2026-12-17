@@ -1,5 +1,66 @@
 import { createHash } from "node:crypto"
 
+// Next can insert a versioned link ahead of the last Rspack replacement.
+// Rspack then retires only Next's link. Drop our older copy on successful
+// activation so it cannot override new rules or retain a sheet per edit.
+function activateWebviewSheet(tag) {
+  if (!tag.sheet) return
+  tag.sheet.disabled = false
+  const url = tag.href.split("?")[0]
+  const links = document.getElementsByTagName("link")
+  for (let i = links.length - 1; i >= 0; i--) {
+    const link = links[i]
+    if (link !== tag && link.dataset.cogniaHmr === url) link.parentNode.removeChild(link)
+  }
+  tag.dataset.cogniaHmr = url
+}
+
+// Rspack skips dispose/apply if any download fails. The CSS handler keeps
+// both arrays across updates, so leaving a failed batch staged also lets
+// the next dispose remove sheets that are still in use.
+function watchWebviewUpdate(promises, oldTags, newTags) {
+  if (!newTags.length) return
+  Promise.all(promises).catch(() => {
+    // The original promise still reports the failure to Rspack. Complete
+    // pending siblings through its error handler to release their callbacks.
+    oldTags.length = 0
+    for (const tag of newTags.splice(0)) {
+      if (tag.onerror) tag.onerror({ type: "abort", target: tag })
+      else if (tag.parentNode) tag.parentNode.removeChild(tag)
+    }
+  })
+}
+
+// Rspack 2.0 stages a loaded HMR link by switching rel to preload and back.
+// WKWebView can reload the sheet after the old link is gone, even when
+// staging with media. Toggle the loaded sheet without mutating the link.
+export const devWebviewCss = {
+  apply(compiler) {
+    const plugin = "CogniaDevWebviewCss"
+    compiler.hooks.thisCompilation.tap(plugin, (compilation) => {
+      compilation.hooks.runtimeModule.tap(plugin, (module) => {
+        if (module.name !== "css loading") return
+        const source = module.source.source.toString("utf8")
+        const stage = /tag\.as = "style";\s*tag\.rel = "preload";/
+        const activate = 'newTags[i].rel = "stylesheet";'
+        const register = "applyHandlers.push(applyHandler);"
+        // Only change a recognized pair, never one half of the HMR protocol.
+        if (!stage.test(source) || !source.includes(activate) || !source.includes(register)) return
+        module.source.source = Buffer.from(
+          source
+            // Wait for all chunk loaders to append to the shared promise list.
+            .replace(
+              register,
+              `${register}\nqueueMicrotask(() => (${watchWebviewUpdate})(promises, oldTags, newTags));`
+            )
+            .replace(stage, "if (tag.sheet) tag.sheet.disabled = true;")
+            .replace(activate, `(${activateWebviewSheet})(newTags[i]);`)
+        )
+      })
+    })
+  },
+}
+
 // Webpack normally inlines the list of chunks in every import() call. Next
 // adds routes to the same compilation on demand. That changes which modules
 // are already available to a lazy chunk and rewrites live importers, forcing

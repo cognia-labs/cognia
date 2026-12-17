@@ -103,8 +103,8 @@ export function writeStamp(host, repoRoot = root) {
   fs.writeFileSync(stamp, `${new Date().toISOString()}\n`)
 }
 
-function main() {
-  const { skipped, stale } = plan()
+export function ensureNativeHosts({ repoRoot = root, env = process.env, run = spawnSync } = {}) {
+  const { skipped, stale } = plan(repoRoot, env)
   if (skipped) {
     console.log("ensure-native-hosts: skipped (COGNIA_SKIP_NATIVE_HOSTS=1)")
     return 0
@@ -113,17 +113,21 @@ function main() {
     console.log("ensure-native-hosts: release binaries are newer than their sources, nothing to build")
     return 0
   }
-  for (const host of stale) {
-    console.log(`ensure-native-hosts: building ${host.bin} (${host.crate})`)
-    const result = spawnSync("cargo", ["build", "-p", host.crate, "--bin", host.bin, "--release"], {
-      cwd: root,
-      stdio: "inherit",
-    })
-    if (result.status !== 0) return result.status ?? 1
-    writeStamp(host)
-  }
+  // Keep the same unified features as cli:native-hosts:build even when only
+  // one helper changed. Cargo reuses the fresh binaries in this graph.
+  const crates = new Set(NATIVE_HOSTS.map((host) => host.crate))
+  const args = [
+    "build",
+    ...[...crates].flatMap((crate) => ["-p", crate]),
+    ...NATIVE_HOSTS.flatMap((host) => ["--bin", host.bin]),
+    "--release",
+  ]
+  console.log(`ensure-native-hosts: refreshing ${stale.map((host) => host.bin).join(", ")}`)
+  const result = run("cargo", args, { cwd: repoRoot, env, stdio: "inherit" })
+  if (result.status !== 0) return result.status ?? 1
+  for (const host of stale) writeStamp(host, repoRoot)
   return 0
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-if (isDirectRun) process.exit(main())
+if (isDirectRun) process.exit(ensureNativeHosts())

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { checkPort } from "./free-port.mjs"
 import { buildCogniaCli } from "./ensure-cognia-cli.mjs"
 import { runWithPluginArtifacts } from "../build/with-plugin-artifacts.mjs"
 
@@ -50,7 +51,7 @@ export function withDefaultFeatures(args) {
 /**
  * `tauri dev` starts its fixed 180s frontend wait the moment it spawns
  * `beforeDevCommand`, and that chain cargo-builds the helper binaries
- * (`cognia-server`, the external-agent launcher, the bootstrap agent) before
+ * (`cognia-terminal-host`, external-agent launcher and bootstrap agent) before
  * `pnpm dev` ever binds the port. When the Rust cache is cold or a shared crate
  * changed, compiling them spends the whole budget and the CLI aborts with
  * "Could not connect to `http://localhost:3000/` after 180s" while cargo is
@@ -135,7 +136,7 @@ export function devPrepareScripts(args, root) {
   return cargoPrepareScripts(resolveBeforeDevCommand(args, config, root), scripts ?? {})
 }
 
-/** Clear the frontend listener before Tauri can mistake it for this run's server. */
+/** Check the frontend port before Tauri can mistake it for this run's server. */
 export function devPreparePort(args, root) {
   if (!isDevLaunch(args)) return null
   const config = JSON.parse(readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"))
@@ -162,8 +163,35 @@ function runPnpmScript(name, { cwd, env }) {
   })
 }
 
+/** CodeLLDB invokes Cargo directly. VS Code owns the long-lived UI task separately. */
+export function editorPrepareCommand(mode, build) {
+  if (mode === "prepare-build") return build.beforeBuildCommand
+  const match = /^(.*) && node scripts\/dev\/free-port\.mjs \d+ && pnpm dev$/.exec(
+    build.beforeDevCommand
+  )
+  if (!match) throw new Error("Expected the Tauri dev hook to end with a port check and pnpm dev")
+  return match[1]
+}
+
 export async function runTauri(args, { env = process.env } = {}) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+  if (args[0] === "prepare-build" || args[0] === "prepare-dev") {
+    const { build } = JSON.parse(readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"))
+    const child = spawn(editorPrepareCommand(args[0], build), {
+      cwd: root,
+      env,
+      shell: true,
+      stdio: "inherit",
+    })
+    return new Promise((resolve, reject) => {
+      child.once("error", reject)
+      child.once("close", (code, signal) => resolve({ code, signal }))
+    })
+  }
+
+  const frontendPort = devPreparePort(args, root)
+  if (frontendPort !== null) await checkPort(frontendPort)
+
   // `src-tauri/build.rs` drops `bundle.resources` / `bundle.externalBin` from
   // every development build itself, so no `TAURI_CONFIG` is exported here: an
   // extra value would split this build's fingerprint from rust-analyzer's and
@@ -172,36 +200,19 @@ export async function runTauri(args, { env = process.env } = {}) {
     const result = await runPnpmScript(name, { cwd: root, env })
     if (result.signal || result.code !== 0) return result
   }
-  // `predev` (inside `beforeDevCommand`, so inside the 180s wait) builds the
+  // `desktop:prepare:dev` (inside `beforeDevCommand`, so inside the 180s wait) builds the
   // plugin-author CLI. Warm it here first; it stays best-effort there and here.
   if (isDevLaunch(args)) {
     try {
       buildCogniaCli(env)
     } catch (error) {
-      console.warn("[tauri] cognia CLI warm-up failed; predev will retry:", error)
+      console.warn("[tauri] cognia CLI warm-up failed; desktop preparation will retry:", error)
     }
   }
 
-  const frontendPort = devPreparePort(args, root)
-  if (frontendPort !== null) {
-    // beforeDevCommand repeats this check, but by then the CLI has already
-    // decided whether its devUrl is ready. Clearing it here prevents launching
-    // the webview against a server that the preparation chain is about to stop.
-    const child = spawn(
-      process.execPath,
-      [path.join(root, "scripts/dev/free-port.mjs"), String(frontendPort)],
-      {
-        cwd: root,
-        env,
-        stdio: "inherit",
-      }
-    )
-    const result = await new Promise((resolve, reject) => {
-      child.once("error", reject)
-      child.once("close", (code, signal) => resolve({ code, signal }))
-    })
-    if (result.signal || result.code !== 0) return result
-  }
+  // A different session may have started while the cargo helpers compiled.
+  // Tauri probes devUrl as soon as it spawns the hook.
+  if (frontendPort !== null) await checkPort(frontendPort)
 
   const require = createRequire(import.meta.url)
   const tauriCli = require.resolve("@tauri-apps/cli/tauri.js")

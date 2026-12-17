@@ -1,8 +1,8 @@
 /**
  * Coverage for scripts/gates/check-rust-architecture.mjs.
  *
- * Everything that decides a finding is pure, so the tests build small
- * `cargo metadata`-shaped workspaces by hand instead of shelling out to cargo.
+ * Most tests use small in-memory `cargo metadata` workspaces.
+ * Shell discovery runs against an isolated temporary Git repository.
  * Two tests read the committed config and baseline to pin their shape.
  *
  * Run with: node --test scripts/gates/check-rust-architecture.test.mjs
@@ -10,7 +10,10 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import {
   BASELINE_FILE,
@@ -24,6 +27,7 @@ import {
   indexWorkspace,
   isTauriPackage,
   matchesPattern,
+  readAppShell,
   resolveClosure,
   tauriHostFeatureList,
 } from "./check-rust-architecture.mjs"
@@ -347,6 +351,31 @@ test("CI turns on every standard tauri-host feature and nothing else", () => {
   const config = baseConfig({ app: "app", gateway: "domain", obs: "domain", plain: "domain" })
   config.tauri.hostFeatureOverrides = { obs: "desktop-host" }
   assert.deepEqual(ciHostFeatureList(ws, config), ["gateway/tauri-host"])
+})
+
+test("the working shell counts new Rust files once and excludes removed or ignored files", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cognia-shell-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, "src")
+  mkdirSync(join(dir, "tray"), { recursive: true })
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
+  )
+  const git = (...args) => execFileSync("git", args, { cwd: root, env })
+  git("init", "--quiet")
+  writeFileSync(join(root, ".gitignore"), "/src/generated/\n")
+  writeFileSync(join(dir, "lib.rs"), "mod tray;\n")
+  writeFileSync(join(dir, "old.rs"), "removed\n")
+  git("add", "--", "src/lib.rs", "src/old.rs")
+  rmSync(join(dir, "old.rs"))
+  mkdirSync(join(dir, "generated"))
+  writeFileSync(join(dir, "generated", "ignored.rs"), "generated\n")
+  writeFileSync(join(dir, "tray", "mod.rs"), "mod menu;\nmod state;")
+  writeFileSync(join(dir, "tray", "README.md"), "outside the Rust count")
+  assert.deepEqual(readAppShell({ srcDir: "src" }, root, env), {
+    entries: ["lib.rs", "tray"],
+    loc: 3,
+  })
 })
 
 test("app shell entries are the first path segment under the source dir", () => {

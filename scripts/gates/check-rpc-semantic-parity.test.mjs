@@ -1371,7 +1371,7 @@ test("an emitted channel missing from the catalog is reported, host-local ones a
         ["plan://status", "lib/agent/plan/notify.ts"],
         ["connectors://onebot/a/event", "crates/cognia-connectors/src/ws_server.rs"],
         ["tray://open-logs", "src-tauri/src/tray/mod.rs"],
-        ["selection://stage", "src-tauri/src/selection_toolbar.rs"],
+        ["selection://stage", "src-tauri/src/selection_toolbar/mod.rs"],
       ]),
     })
   )

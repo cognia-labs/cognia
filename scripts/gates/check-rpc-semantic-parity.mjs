@@ -51,6 +51,7 @@
  *   pnpm audit:rpc-semantic-parity -- --write-baseline # after paying debt down
  */
 
+import { workingFiles } from "./lib/working-files.mjs"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -1431,17 +1432,12 @@ export function analyze(input) {
 // I/O + baseline
 // ---------------------------------------------------------------------------
 
-/** @returns {string[]} tracked Rust files that may define a command */
-function listRustFiles() {
-  return execFileSync("git", ["ls-files", "*.rs"], {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-    maxBuffer: 64e6,
-  })
-    .split("\n")
-    .filter(Boolean)
-    .filter((f) => COMMAND_ROOTS.some((root) => f.startsWith(root)))
-    .filter((f) => existsSync(join(REPO_ROOT, f)))
+/** Rust sources for both the desktop invoke inventory and RPC parity. */
+export function listRustFiles() {
+  return workingFiles(
+    REPO_ROOT,
+    COMMAND_ROOTS.map((root) => root + "*.rs")
+  )
 }
 
 const read = (p) => readFileSync(join(REPO_ROOT, p), "utf8")
@@ -1503,9 +1499,10 @@ export function selectArmFiles(trackedRpcFiles, options = {}) {
 
 /** Gather every input the analysis needs from disk. */
 export function collectInputs() {
-  const emitSources = listEmitSourceFiles()
+  const rustFiles = listRustFiles()
+  const emitSources = listEmitSourceFiles(rustFiles)
   const tauriCommands = new Map()
-  for (const file of listRustFiles()) {
+  for (const file of rustFiles) {
     for (const command of parseTauriCommands(read(file), file)) {
       // Duplicate names can exist across crates; the one that matters is
       // whichever `generate_handler!` registers, and duplicate shapes are
@@ -1580,8 +1577,8 @@ export function collectInputs() {
  *
  * @returns {Array<{file: string, source: string}>}
  */
-function listEmitSourceFiles() {
-  const files = execFileSync("git", ["ls-files", "*.rs", "*.ts", "*.tsx"], {
+function listEmitSourceFiles(rustFiles) {
+  const files = execFileSync("git", ["ls-files", "*.ts", "*.tsx"], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     maxBuffer: 64e6,
@@ -1595,7 +1592,7 @@ function listEmitSourceFiles() {
     )
     .filter((f) => !/\.(test|spec|stories)\.[cm]?tsx?$/.test(f))
     .filter((f) => existsSync(join(REPO_ROOT, f)))
-  return files.map((file) => ({ file, source: read(file) }))
+  return [...rustFiles, ...files].map((file) => ({ file, source: read(file) }))
 }
 
 /**

@@ -8,8 +8,8 @@ import { cargoBuildEnvironment, parseRustHost } from "./build-terminal-host-side
 import { withSqliteMutex } from "./plugin-artifact-lease.mjs"
 import { sha256 } from "./source-fingerprint.mjs"
 
-export const OPS_SOURCE_REVISION = "fc11890f7668c9912fcde1df1ca89810e1cbc031"
-export const OPS_SOURCE_SHA256 = "5ea69c53e94f07e9c15ea387fc7c5ce216cdd8a4290a2ae1b6fb06bee7978de4"
+export const OPS_SOURCE_REVISION = "c875f13e13b1e3a378ccbc3ed160462da039b7d9"
+export const OPS_SOURCE_SHA256 = "56da4c4fcfd3ee9b1559e16645bcc5159ac63b9fe97ee80f2d79540173f146cd"
 export const OPS_PATCH_VERSION = 1
 const rootDefault = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 
@@ -44,7 +44,7 @@ export function syncVerifiedSource(source, destination) {
 
 /** Keep upstream no-follow traversal, starting at the authorized cwd rather than '/'. */
 export function patchOpsPaths(source) {
-  const start = source.indexOf("    let mut anchor = PathBuf::new(); let mut names = Vec::new();")
+  const start = source.indexOf("    let mut anchor = PathBuf::new();\n    let mut names = Vec::new();")
   const end = source.indexOf("    let mut parent = Dir::open_ambient_dir", start)
   if (start < 0 || end < start) throw new Error("Pinned dsh-ops path implementation changed")
   return source.slice(0, start) + `    let anchor = std::env::current_dir()?;
@@ -74,9 +74,9 @@ export function patchOpsReader(source) {
   const needle = "        let mut decoded = envelope::decode(&bytes)?;"
   if (!source.includes(needle)) throw new Error("Pinned dsh-ops worker protocol changed")
   return source.replace(needle, needle + `
-        if !decoded.request.read_only || decoded.request.storage.is_some()
+        if !decoded.request.read_only || decoded.request.storage.is_some() || decoded.request.cache_dir.is_some()
             || !matches!(decoded.request.tool.as_str(), "inspect_local_file" | "read_files" | "read_table" | "read_docx" | "read_pdf" | "glob" | "grep" | "diff" | "stat") {
-            return Err(Failure::new("POLICY_DENIED", "Cognia's worker accepts fixed read-only operations without storage only"));
+            return Err(Failure::new("POLICY_DENIED", "Cognia's worker accepts fixed read-only operations without storage or index cache only"));
         }`)
 }
 
@@ -127,7 +127,7 @@ export async function stageDshOpsRuntime({ root = rootDefault, target = process.
     })
     const output = path.join(root, "packages", "agent-dsh", "runtime")
     const worker = fs.readFileSync(path.join(targetDir, target, "release", "dsh-ops-worker"))
-    const receipt = { schemaVersion: 1, version: "0.4.4", target: platform, sourceRevision: OPS_SOURCE_REVISION,
+    const receipt = { schemaVersion: 1, version: "0.5.8", target: platform, sourceRevision: OPS_SOURCE_REVISION,
       cogniaPatchVersion: OPS_PATCH_VERSION, sha256: sha256(worker) }
     for (const [name, bytes] of [["ops-worker", worker], ["ops-worker.json", JSON.stringify(receipt, null, 2) + "\n"],
       ["ops-worker.LICENSE", fs.readFileSync(path.join(source, "LICENSE"))]]) {

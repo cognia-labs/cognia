@@ -60,17 +60,19 @@ test("warming builds the release helper bins and cache hits never bypass Cargo o
   assert.equal(build.shell, "bash", "every failed Cargo command must fail on Windows too")
   assert.ok(nightly.steps.indexOf(build) > nightly.steps.indexOf(rustCache(nightly)))
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
-  for (const script of [
-    "cli:external-host:build",
-    "cli:sandbox-exec:build",
-    "cli:worker-workspace:build",
-  ]) {
-    assert.ok(
-      build.run.includes(pkg.scripts[script].replace("cargo build ", "cargo build --locked ")),
-      script
-    )
-    assert.ok(pkg.scripts["cli:native-hosts:build"].includes(script))
-  }
+  const batch =
+    "cargo build -p cognia-exec-sandbox -p cognia-task-workspace " +
+    "--bin cognia-external-agent-launcher --bin cognia-sandbox-exec " +
+    "--bin cognia-task-workspace-worker --release"
+  assert.equal(pkg.scripts["cli:native-hosts:build"], batch)
+  assert.equal(build.run.trim(), batch.replace("cargo build ", "cargo build --locked "))
+  for (const [script, crate, bin] of [
+    ["cli:external-host:build", "cognia-exec-sandbox", "cognia-external-agent-launcher"],
+    ["cli:sandbox-exec:build", "cognia-exec-sandbox", "cognia-sandbox-exec"],
+    ["cli:worker-workspace:build", "cognia-task-workspace", "cognia-task-workspace-worker"],
+  ])
+    assert.equal(pkg.scripts[script], `cargo build -p ${crate} --bin ${bin} --release`)
+  assert.equal(pkg.scripts["precli:build"], "pnpm run cli:native-hosts:build")
   assert.match(pkg.scripts["precli:build:binary"], /cli:release:prepare/)
   assert.match(pkg.scripts["cli:release:prepare"], /cli:native-hosts:build/)
   const release = workflow("release").jobs["publish-agent-hosts"]

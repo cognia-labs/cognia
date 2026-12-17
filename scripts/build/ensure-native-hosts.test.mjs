@@ -4,7 +4,15 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { NATIVE_HOSTS, isStale, plan, sourceMtimes } from "./ensure-native-hosts.mjs"
+import {
+  NATIVE_HOSTS,
+  ensureNativeHosts,
+  isStale,
+  outputPath,
+  plan,
+  sourceMtimes,
+  stampPath,
+} from "./ensure-native-hosts.mjs"
 
 test("isStale: missing output, or any newer source, means stale", () => {
   assert.equal(isStale(undefined, [1, 2]), true)
@@ -44,4 +52,34 @@ test("sourceMtimes walks .rs and Cargo.toml and the workspace lock, skipping tar
   const mtimes = sourceMtimes({ dir: "crates/x" }, dir)
   assert.equal(mtimes.length, 3)
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("one stale helper uses the same Cargo graph as a full release and stamps only on success", (t) => {
+  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "native-hosts-"))
+  t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(repoRoot, "target/release"), { recursive: true })
+  const worker = NATIVE_HOSTS[2]
+  const commands = []
+  const options = {
+    repoRoot,
+    env: {},
+    run(command, args, { cwd }) {
+      assert.equal(cwd, repoRoot)
+      commands.push([command, ...args].join(" "))
+      return { status: commands.length === 1 ? 101 : 0 }
+    },
+  }
+  assert.equal(ensureNativeHosts(options), 101)
+  for (const host of NATIVE_HOSTS) assert.equal(fs.existsSync(stampPath(host, repoRoot)), false)
+  for (const host of NATIVE_HOSTS.slice(0, 2)) fs.writeFileSync(outputPath(host, repoRoot), "")
+  assert.deepEqual(plan(repoRoot, {}).stale, [worker])
+  assert.equal(ensureNativeHosts(options), 0)
+  assert.ok(fs.existsSync(stampPath(worker, repoRoot)))
+  fs.writeFileSync(outputPath(worker, repoRoot), "")
+  assert.equal(ensureNativeHosts(options), 0)
+  fs.unlinkSync(outputPath(worker, repoRoot))
+  assert.equal(ensureNativeHosts({ ...options, env: { COGNIA_SKIP_NATIVE_HOSTS: "1" } }), 0)
+  const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"))
+  const batch = pkg.scripts["cli:native-hosts:build"]
+  assert.deepEqual(commands, [batch, batch])
 })

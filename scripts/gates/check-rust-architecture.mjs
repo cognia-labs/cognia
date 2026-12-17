@@ -51,7 +51,8 @@
  *   node scripts/gates/check-rust-architecture.mjs --print-ci-features
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { workingFiles } from "./lib/working-files.mjs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { dirname, join, relative, sep } from "node:path"
@@ -331,7 +332,7 @@ export function collectFindings(ws, config) {
 }
 
 /**
- * The top-level entries of the app shell from a list of tracked file paths.
+ * The top-level entries of the app shell from its working-tree paths.
  * Pure.
  *
  * @param {string[]} trackedFiles  repo-relative paths
@@ -450,24 +451,16 @@ function loadMetadata() {
   return JSON.parse(result.stdout)
 }
 
-function readAppShell(config) {
-  const listed = spawnSync("git", ["ls-files", "-z", "--", config.srcDir], {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-  })
-  if (listed.status !== 0) throw new Error(`git ls-files failed:\n${listed.stderr}`)
-  // `git ls-files` still lists a tracked file whose deletion is not staged yet;
-  // a path that is gone from disk is not part of the shell any more.
-  const files = listed.stdout
-    .split("\0")
-    .filter(Boolean)
-    .filter((file) => existsSync(join(REPO_ROOT, file)))
+export function readAppShell(config, root = REPO_ROOT, env = process.env) {
+  // Review a split before staging it. A new child must count towards the
+  // shell's line budget even when its original tracked parent is now shorter.
+  const files = workingFiles(root, [config.srcDir], env)
   let loc = 0
   for (const file of files) {
     if (!file.endsWith(".rs")) continue
     let text
     try {
-      text = readFileSync(join(REPO_ROOT, file), "utf8")
+      text = readFileSync(join(root, file), "utf8")
     } catch {
       continue // tracked but deleted in the working tree
     }

@@ -139,6 +139,105 @@ static NSString *commandPath;
 }
 @end
 
+// Keep the foreground recipient tests above independent from the AX-only run.
+@interface BackgroundSearchDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
+@property NSMutableArray<NSWindow *> *windows;
+@property NSMutableArray<NSTextField *> *fields;
+@property NSMutableArray<NSTextField *> *labels;
+@property NSMutableArray<NSMutableDictionary *> *records;
+@property NSString *variant;
+@property NSInteger delay, activations, keyChanges;
+@end
+
+@implementation BackgroundSearchDelegate
+- (void)save {
+  for (NSUInteger i = 0; i < self.windows.count; i++) {
+    NSMutableDictionary *record = self.records[i];
+    record[@"title"] = self.windows[i].title;
+    record[@"query"] = [self.variant isEqual:@"secure"] ? @"[REDACTED]" : self.fields[i].stringValue;
+    record[@"result"] = self.labels[i].stringValue;
+  }
+  NSDictionary *data = @{@"pid": @(NSProcessInfo.processInfo.processIdentifier),
+    @"finishedLaunching": (self.windows.count == 2 ? @YES : @NO), @"activations": @(self.activations),
+    @"keyChanges": @(self.keyChanges), @"windows": self.records ?: @[]};
+  [[NSJSONSerialization dataWithJSONObject:data options:0 error:NULL]
+    writeToFile:statePath options:NSDataWritingAtomic error:NULL];
+}
+- (void)addWindow:(NSUInteger)i {
+  BOOL overlap = [self.variant isEqual:@"overlap"];
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(70 + (overlap ? 0 : i * 360), 150, 340, 170)
+    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+  window.title = [self.variant isEqual:@"untitled"] ? @"" : (overlap || !i ? @"Background A" : @"Background B");
+  window.releasedWhenClosed = NO;
+  window.delegate = self;
+  NSTextField *field = [self.variant isEqual:@"secure"] ? [NSSecureTextField new] : [NSSearchField new];
+  field.frame = NSMakeRect(16, 110, 300, 28);
+  field.editable = ![self.variant isEqual:@"readonly"];
+  field.accessibilityIdentifier = @"search-field";
+  field.accessibilityLabel = @"Search";
+  field.tag = i;
+  field.delegate = self;
+  NSButton *button = [NSButton buttonWithTitle:@"Search" target:self action:@selector(search:)];
+  button.frame = NSMakeRect(16, 67, 110, 34);
+  button.tag = i;
+  button.accessibilityIdentifier = @"search-button";
+  button.enabled = ![self.variant isEqual:@"disabled"];
+  NSTextField *label = [NSTextField labelWithString:@"No search yet"];
+  label.frame = NSMakeRect(16, 10, 310, 44);
+  label.accessibilityIdentifier = @"result-label";
+  [window.contentView addSubview:field];
+  [window.contentView addSubview:button];
+  [window.contentView addSubview:label];
+  self.windows[i] = window;
+  self.fields[i] = field;
+  self.labels[i] = label;
+  self.records[i] = [@{@"changes": @0, @"clicks": @0, @"sequence": @0, @"submitted": @""} mutableCopy];
+  [window orderFront:nil];
+  self.records[i][@"nativeWindowId"] = @(window.windowNumber);
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+  self.windows = [NSMutableArray new];
+  self.fields = [NSMutableArray new];
+  self.labels = [NSMutableArray new];
+  self.records = [NSMutableArray new];
+  [self addWindow:0];
+  [self addWindow:1];
+  [self save];
+  [NSTimer scheduledTimerWithTimeInterval:0.04 repeats:YES block:^(NSTimer *timer) {
+    NSData *data = [NSData dataWithContentsOfFile:commandPath];
+    if (!data) return;
+    NSDictionary *cmd = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    [[NSFileManager defaultManager] removeItemAtPath:commandPath error:NULL];
+    [self.windows[1] close];
+    if ([cmd[@"command"] isEqual:@"reopen"]) [self addWindow:1];
+    [self save];
+  }];
+}
+- (void)controlTextDidChange:(NSNotification *)note {
+  NSMutableDictionary *record = self.records[[note.object tag]];
+  record[@"changes"] = @([record[@"changes"] integerValue] + 1);
+  [self save];
+}
+- (void)search:(NSButton *)sender {
+  NSUInteger i = sender.tag;
+  NSMutableDictionary *record = self.records[i];
+  record[@"clicks"] = @([record[@"clicks"] integerValue] + 1);
+  NSString *query = [self.variant isEqual:@"secure"] ? @"[REDACTED]" : self.fields[i].stringValue;
+  record[@"submitted"] = query;
+  [self save];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, self.delay * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    if (self.records[i] != record) return;
+    self.labels[i].stringValue = [@"Results for " stringByAppendingString:query];
+    record[@"sequence"] = @([record[@"sequence"] integerValue] + 1);
+    if ([self.variant isEqual:@"rename"]) self.windows[i].title = @"Renamed";
+    [self save];
+  });
+}
+- (void)applicationDidBecomeActive:(NSNotification *)note { self.activations++; [self save]; }
+- (void)windowDidBecomeKey:(NSNotification *)note { self.keyChanges++; [self save]; }
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return NO; }
+@end
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     if (argc == 2 && strcmp(argv[1], "--session-status") == 0) {
@@ -151,10 +250,21 @@ int main(int argc, const char *argv[]) {
       puts([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding].UTF8String);
       return 0;
     }
-    if (argc != 3) return 2;
+    BOOL background = argc == 8 && strcmp(argv[3], "--background-search") == 0 &&
+      strcmp(argv[4], "--variant") == 0 && strcmp(argv[6], "--delay-ms") == 0;
+    if (!background && argc != 3) return 2;
     statePath = [NSString stringWithUTF8String:argv[1]];
     commandPath = [NSString stringWithUTF8String:argv[2]];
     [NSApplication sharedApplication];
+    if (background) {
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+      BackgroundSearchDelegate *delegate = [BackgroundSearchDelegate new];
+      delegate.variant = [NSString stringWithUTF8String:argv[5]];
+      delegate.delay = atoi(argv[7]);
+      NSApp.delegate = delegate;
+      [NSApp run];
+      return 0;
+    }
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     FixtureDelegate *delegate = [FixtureDelegate new];
     NSApp.delegate = delegate;

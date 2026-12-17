@@ -11,6 +11,8 @@ import {
   forbiddenRule,
   publicEntries,
   staticClosure,
+  WINDOW_FORBIDDEN,
+  windowEntries,
 } from "./check-public-entry-closure.mjs"
 
 function fixture(t, files) {
@@ -53,6 +55,53 @@ test("collects the root files and every route file of the public groups", (t) =>
     "app/(public)/layout.tsx",
     "app/(public)/status/page.tsx",
   ])
+})
+
+test("each secondary WebView has its own route outside the main application layout", () => {
+  const ctx = createContext()
+  const entries = windowEntries(ctx)
+  assert.ok(entries.includes("app/(window)/layout.tsx"))
+  for (const route of [
+    "chat-copilot",
+    "island",
+    "pet-overlay",
+    "pet-popup",
+    "recorder-controller",
+    "selection-toolbar",
+    "selection-toolbar/region-picker",
+    "tray-panel",
+    "usage-dock",
+  ]) {
+    assert.ok(entries.includes(`app/(window)/${route}/page.tsx`), route)
+    assert.equal(ctx.exists(`app/(app)/${route}/page.tsx`), false, route)
+    assert.ok(ctx.exists(`app/(window)/${route}/route-body.mobile.tsx`), route)
+  }
+  assert.deepEqual(closureViolations(ctx, entries, WINDOW_FORBIDDEN), [])
+})
+
+test("window entries hydrate settings without pulling in the main development frame", (t) => {
+  const ctx = fixture(t, {
+    "app/(window)/layout.tsx": [
+      'import "@/stores/settings/settings-store"',
+      'import "../(app)/app-frame.dev"',
+    ].join("\n"),
+    "stores/settings/settings-store.ts": 'import "@/lib/db/schema"',
+    "lib/db/schema.ts": "export const getDb = () => null",
+    "app/(app)/app-frame.dev.tsx": 'export const Frame = () => import("./app-frame")',
+  })
+  const violations = closureViolations(ctx, windowEntries(ctx), WINDOW_FORBIDDEN)
+  assert.deepEqual(
+    violations.map((v) => v.file),
+    ["app/(app)/app-frame.dev.tsx"]
+  )
+  assert.ok(forbiddenRule("components/shell/platform-shell.tsx", WINDOW_FORBIDDEN))
+  assert.ok(
+    forbiddenRule(
+      "components/providers/initializers/plugin-runtime-initializer.tsx",
+      WINDOW_FORBIDDEN
+    )
+  )
+  assert.ok(forbiddenRule("components/shell/navigation-icon.tsx", FORBIDDEN))
 })
 
 test("reports the shortest static chain from an entry to the runtime", (t) => {

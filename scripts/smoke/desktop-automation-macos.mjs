@@ -10,6 +10,25 @@ import { connectTauriPage } from "../tauri/agent-debug-client.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const [outputArgument] = process.argv.slice(process.argv[2] === "--" ? 3 : 2)
+if (outputArgument === "--background-search") {
+  execFileSync(
+    "cargo",
+    [
+      "test",
+      "--locked",
+      "-p",
+      "cognia-automation",
+      "--test",
+      "macos_background_ax_spike",
+      "--",
+      "--ignored",
+      "--nocapture",
+      "--test-threads=1",
+    ],
+    { cwd: root, stdio: "inherit" }
+  )
+  process.exit(0)
+}
 const output = path.resolve(root, outputArgument ?? ".cache/ui-automation-p1-2026-11-02/live")
 assert.equal(process.platform, "darwin", "this fixture requires macOS")
 await fs.mkdir(output, { recursive: true })

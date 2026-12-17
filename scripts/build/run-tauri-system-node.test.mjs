@@ -25,7 +25,8 @@ test("system-node profile skips runtime preparation for build and dev", () => {
   assert.doesNotMatch(override.build.beforeBuildCommand, /plugin-node:prepare/)
   assert.doesNotMatch(override.build.beforeDevCommand, /plugin-node:prepare/)
   assert.match(override.build.beforeBuildCommand, /terminal-host:prepare/)
-  assert.match(override.build.beforeDevCommand, /terminal-host:prepare:dev/)
+  assert.match(override.build.beforeDevCommand, /desktop:helpers:dev/)
+  assert.match(packageJson.scripts["desktop:helpers:dev"], /--bin cognia-terminal-host\b/)
 })
 
 test("system-node profile rejects a base config without the bundled runtime", () => {

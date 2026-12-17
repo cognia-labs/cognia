@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { test } from "node:test"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -338,6 +339,30 @@ test("every bundled resource has an entry point from its skill body", () => {
       )
     }
   }
+})
+
+test("hatch-pet preserves its portable metadata and bundles its offline tools", () => {
+  const entry = buildCatalog().find((candidate) => candidate.id === "hatch-pet")
+  assert.ok(entry)
+  assert.equal(entry.category, "creative-design")
+  assert.ok(entry.tags.includes("桌宠"))
+  assert.deepEqual(entry.resources.map((file) => file.path).sort(), [
+    "references/animation.md",
+    "scripts/pet_atlas.py",
+  ])
+})
+
+test("the offline hatch-pet packer round-trips both atlas formats", (t) => {
+  const python = process.platform === "win32" ? "python" : "python3"
+  const probe = spawnSync(python, [
+    "-B",
+    "-c",
+    "import sys; from PIL import features; sys.exit(0 if features.check('webp') else 1)",
+  ])
+  if (probe.status !== 0) return t.skip("Requires Python and Pillow with WebP support")
+  const suite = fileURLToPath(new URL("./test_pet_atlas.py", import.meta.url))
+  const result = spawnSync(python, ["-B", suite], { encoding: "utf8" })
+  assert.equal(result.status, 0, result.stderr)
 })
 
 test("plugin authoring catalog entry and repository wrapper share one workflow", () => {

@@ -6,6 +6,7 @@ import { test } from "node:test"
 
 import {
   GENERATED_HOST,
+  GENERATED_DEV_IMPORTS,
   GENERATED_TABLE_OWNERS,
   GENERATED_UI,
   findManifestFiles,
@@ -278,7 +279,10 @@ test("a welcome starter's setting is a dotted path from an AppSettings key", () 
     context: "any",
     order: 35,
   }
-  const vocabulary = { appSettingsKeys: new Set(["artifacts"]) }
+  const vocabulary = {
+    appSettingsKeys: new Set(["artifacts"]),
+    appSettingsPaths: new Set(["artifacts", "artifacts.agentAuthoring", "artifacts.agent_mode"]),
+  }
   const ui = (setting) =>
     validateUiManifest(
       { id: "artifact", welcomeStarters: [{ ...starter, setting }] },
@@ -286,7 +290,11 @@ test("a welcome starter's setting is a dotted path from an AppSettings key", () 
       vocabulary
     )
   assert.deepEqual(ui("artifacts.agentAuthoring"), [])
+  assert.deepEqual(ui("artifacts.agent_mode"), [])
   assert.deepEqual(ui("artifacts"), [])
+  assert.deepEqual(ui("artifacts.agentAuthorng"), [
+    'welcomeStarters[0].setting "artifacts.agentAuthorng" is not an AppSettings path',
+  ])
   assert.deepEqual(ui("canvas.enabled"), [
     'welcomeStarters[0].setting "canvas.enabled" does not start at an AppSettings key',
   ])
@@ -294,6 +302,15 @@ test("a welcome starter's setting is a dotted path from an AppSettings key", () 
     assert.deepEqual(ui(bad), [
       'welcomeStarters[0].setting is a dotted path into AppSettings (e.g. "artifacts.agentAuthoring")',
     ])
+  // Blank or whitespace-only i18n messages count as missing.
+  assert.deepEqual(
+    validateUiManifest({ id: "artifact", welcomeStarters: [starter] }, "artifact", {
+      messages: {
+        en: { artifacts: { welcomeStarters: { tool: { title: "   ", prompt: "Do it" } } } },
+      },
+    }),
+    ['welcomeStarters[0].title "artifacts.welcomeStarters.tool.title" has no en message']
+  )
 })
 
 test("renderRegistries imports every manifest in id order and lists it", () => {
@@ -313,6 +330,44 @@ test("renderRegistries imports every manifest in id order and lists it", () => {
   )
   assert.ok(host.endsWith("export const HOST_MODULES = [crewModule, webReaderModule] as const\n"))
   assert.ok(files[GENERATED_UI].endsWith("\n\nexport const UI_MODULES = [] as const\n"))
+})
+
+test("web dev defers only optional implementations, keeping shared boot targets eager", () => {
+  const files = renderRegistries({
+    host: [
+      {
+        id: "crew",
+        file: "lib/crew/module.ts",
+        value: {
+          searchProviders: lazy("./search"),
+          slashCommands: [{ load: lazy("@/lib/crew/command") }, { load: lazy("./desktop") }],
+          runtimes: [{ adapters: { desktop: "./desktop" } }],
+          tools: { declare: { crew_read: { effect: "read" } }, load: lazy("./tools") },
+          builtinSeeds: { load: lazy("./seed") },
+          workflowNodes: { load: lazy("./nodes") },
+          provides: [{ port: "team-files", load: lazy("./port") }],
+        },
+      },
+    ],
+    ui: [
+      {
+        id: "crew",
+        file: "components/crew/module.ui.ts",
+        value: {
+          slots: { badge: lazy("./badge"), shared: lazy("./dialog") },
+          settingsSections: [{ load: lazy("./settings") }],
+          effects: [{ load: lazy("./dialog") }],
+        },
+      },
+    ],
+  })
+  assert.deepEqual(JSON.parse(files[GENERATED_DEV_IMPORTS]), [
+    "components/crew/badge",
+    "components/crew/settings",
+    "lib/crew/command",
+    "lib/crew/tools",
+  ])
+  assert.match(files["lib/modules/generated/tools.ts"], /"crew_read"/)
 })
 
 test("the catalog gets only top-level table claims in host order, without any imports", () => {

@@ -3,6 +3,7 @@
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { execa } from "execa"
+import { frontendAssets } from "./prepare-frontend.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 
@@ -20,13 +21,7 @@ export async function prepareMobile(
     // before changing even the workflow embed, then use a separate checkout.
     ["stage-plugin-artifacts.mjs", "--mobile"],
     ["gen-module-registry.mjs"],
-    ["build-workflow-app-embed.mjs"],
-    ["download-cubism-core.mjs"],
-    ["copy-monaco-assets.mjs"],
-    ["build-artifact-runtime.mjs"],
-    ["copy-ocr-assets.mjs"],
-    ["build-builtin-skills.mjs"],
-    ["build-support-docs.mjs"],
+    ...frontendAssets.map((script) => [script]),
     // Serwist is off for Capacitor and writes no worker, so a `public/sw.js`
     // here is a web build's, naming chunks this export will not have. The
     // export copies `public/` verbatim; drop it first.

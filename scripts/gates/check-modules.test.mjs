@@ -33,6 +33,7 @@ import {
   EFFECT_FIELDS,
   GENERATED_CAPABILITIES,
   GENERATED_CONTEXT,
+  GENERATED_DEV_IMPORTS,
   GENERATED_WORKFLOW_NODES,
   GENERATED_BUILTIN_SKILLS,
   GENERATED_BUILTIN_SEEDS,
@@ -657,8 +658,23 @@ export default defineUiModule({
 
 function moduleTree(extra = {}) {
   const registries = renderRegistries({
-    host: [{ id: "crew", file: "lib/crew/module.ts" }],
-    ui: [{ id: "crew", file: "components/crew/module.ui.ts" }],
+    host: [
+      {
+        id: "crew",
+        file: "lib/crew/module.ts",
+        value: {
+          searchProviders: { $lazy: "./search" },
+          slashCommands: [{ load: { $lazy: "./slash" } }],
+        },
+      },
+    ],
+    ui: [
+      {
+        id: "crew",
+        file: "components/crew/module.ui.ts",
+        value: { settingsSections: [{ load: { $lazy: "./section" } }] },
+      },
+    ],
   })
   return {
     [OWNERSHIP_FILE]: ownership({ modules: "kernel" }),
@@ -678,6 +694,7 @@ test("G5: current generated registries pass, and they are not owned source files
   const result = run(moduleTree())
   assert.deepEqual(result.errors, [])
   assert.equal(result.owners.has(GENERATED_HOST), false)
+  assert.equal(result.owners.has(GENERATED_DEV_IMPORTS), false)
   assert.equal(result.owners.get("lib/crew/module.ts").owner, "crew")
 })
 
@@ -687,6 +704,10 @@ test("G5: a missing or hand-edited registry is an error", () => {
   assert.ok(run(missing).errors.some((e) => e.startsWith(`${GENERATED_UI} is missing`)))
   const edited = moduleTree({ [GENERATED_HOST]: "export const HOST_MODULES = [] as const\n" })
   assert.ok(run(edited).errors.some((e) => e.startsWith(`${GENERATED_HOST} differs from what`)))
+  const stale = moduleTree({ [GENERATED_DEV_IMPORTS]: "[]\n" })
+  assert.ok(
+    run(stale).errors.some((e) => e.startsWith(`${GENERATED_DEV_IMPORTS} differs from what`))
+  )
 })
 
 test("G5: contributions are checked for shape, icon and clashes between modules", () => {
@@ -757,7 +778,12 @@ test("G5: a welcome starter's keys resolve in every locale's message catalog", (
   )
   // A tree without the generated catalogs checks the shape only.
   assert.deepEqual(starterErrors({}), [])
-  // A setting is checked against the AppSettings declaration.
+  // A setting is checked against the AppSettings declaration, including nested fields
+  // and inline `import("...").External` types (which stay open for nested paths).
+  const nestedAppSettings = `${APP_SETTINGS.replace(
+    "}",
+    '  crewConfig?: { enabled?: boolean }\n  extConfig?: import("./ext").ExtSettings\n}'
+  )}`
   const withSetting = (setting) =>
     run(
       moduleTree({
@@ -765,10 +791,15 @@ test("G5: a welcome starter's keys resolve in every locale's message catalog", (
           'context: "any",',
           `context: "any",\n      setting: "${setting}",`
         ),
-        "packages/plugin-contract/src/types/agent-config/index.ts": APP_SETTINGS,
+        "packages/plugin-contract/src/types/agent-config/index.ts": nestedAppSettings,
       })
     ).errors.filter((e) => e.includes("welcomeStarters"))
   assert.deepEqual(withSetting("crewMode"), [])
+  assert.deepEqual(withSetting("crewConfig.enabled"), [])
+  assert.deepEqual(withSetting("extConfig.enabled"), [])
+  assert.deepEqual(withSetting("crewConfig.enabld"), [
+    'components/crew/module.ui.ts: welcomeStarters[0].setting "crewConfig.enabld" is not an AppSettings path',
+  ])
   assert.deepEqual(withSetting("crewBriefs.enabled"), [
     'components/crew/module.ui.ts: welcomeStarters[0].setting "crewBriefs.enabled" does not start at an AppSettings key',
   ])

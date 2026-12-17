@@ -44,12 +44,13 @@ function alias(key, layer) {
 
 /**
  * Route groups that only pick a layout: `app/(app)` holds the routes that boot
- * the application runtime, `app/(public)` the documents that must not (plan
+ * the application runtime, `app/(window)` the secondary Tauri windows,
+ * `app/(public)` the documents that must not boot the runtime (plan
  * docs/plans/2026-12-03-frontend-route-entry-split.md). They name no feature,
  * so a path inside one classifies as if the group were not there:
  * `app/(app)/settings/page.tsx` belongs to `settings`, like `app/settings/…` did.
  */
-export const LAYOUT_ROUTE_GROUPS = ["(app)", "(public)"]
+export const LAYOUT_ROUTE_GROUPS = ["(app)", "(public)", "(window)"]
 const LAYOUT_GROUPS = new Set(LAYOUT_ROUTE_GROUPS)
 
 function withoutLayoutGroups(parts) {
