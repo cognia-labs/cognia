@@ -70,6 +70,41 @@ interface DeviceShape {
 
 export type DeviceLoader = () => Promise<DeviceShape>
 
+/**
+ * Minimum Chromium major version required on Android System WebView so Tailwind
+ * v4 `oklch()` color tokens (`app/globals.css`) and dynamic viewport units
+ * (`dvh`) render properly. Chromium shipped `oklch()` in version 111.
+ */
+export const MIN_ANDROID_WEBVIEW_MAJOR = 111
+
+/**
+ * Extract the leading major version integer from a WebView version string
+ * (e.g. `"114.0.5.302"` → `114`, `"120.0"` → `120`). Returns `null` when empty
+ * or unparseable.
+ */
+export function parseWebViewMajorVersion(webViewVersion?: string | null): number | null {
+  if (!webViewVersion) return null
+  const match = /^\s*(\d+)(?:\.|$)/.exec(webViewVersion)
+  if (!match) return null
+  const major = Number.parseInt(match[1], 10)
+  return Number.isFinite(major) && major > 0 ? major : null
+}
+
+/**
+ * True when running on an Android device whose embedded WebView major version
+ * is below {@link MIN_ANDROID_WEBVIEW_MAJOR}. Returns `false` on iOS/web or
+ * when the version is absent/unparseable so we never emit false positives.
+ */
+export function isAndroidWebViewOutdated(
+  device: Pick<DeviceDetails, "operatingSystem" | "platform" | "webViewVersion"> | null | undefined
+): boolean {
+  if (!device) return false
+  const os = (device.operatingSystem ?? device.platform ?? "").toLowerCase()
+  if (os !== "android") return false
+  const major = parseWebViewMajorVersion(device.webViewVersion)
+  return major !== null && major < MIN_ANDROID_WEBVIEW_MAJOR
+}
+
 const defaultLoader: DeviceLoader = makeDefaultLoader<DeviceShape>("@capacitor/device", "Device")
 
 /**

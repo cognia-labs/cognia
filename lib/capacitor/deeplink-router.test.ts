@@ -2,8 +2,9 @@
  * @jest-environment jsdom
  */
 import { waitFor } from "@testing-library/react"
-import { dispatchRoute, makeRouterNavigators } from "./deeplink-router"
+import { dispatchRoute, makeRouterNavigators, sanitizeDeeplinkForLog } from "./deeplink-router"
 import type { DeeplinkNavigators } from "./deeplink-router"
+import { loggers } from "@cognia/logging"
 import { parseCogniaDeeplink } from "@/lib/navigation/cognia-deeplink"
 import { routeHostAuthCallbackOutcome } from "@/lib/plugin/auth/callback-acceptor"
 jest.mock("@/lib/plugin/auth/callback-acceptor", () => ({
@@ -234,12 +235,53 @@ describe("dispatchRoute", () => {
     expect(navs.openWorkflowRun).not.toHaveBeenCalled()
   })
 
-  it("does nothing for unknown routes (just logs)", () => {
+  it("does nothing for unknown routes (just logs sanitized route without query/fragment)", () => {
+    const warn = jest.spyOn(loggers.shell, "warn").mockImplementation(() => {})
     const navs = makeNavigators()
-    dispatchRoute({ kind: "unknown", raw: "cognia://nope" }, navs)
+    dispatchRoute(
+      {
+        kind: "unknown",
+        raw: "cognia://nope/secret?code=oauth-secret&state=st-1#k=frag-secret",
+      },
+      navs
+    )
     expect(navs.pushSession).not.toHaveBeenCalled()
     expect(navs.openShareTarget).not.toHaveBeenCalled()
     expect(navs.redeemPair).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith("deeplink-router: unknown route", {
+      route: "cognia://nope/secret",
+    })
+    const logged = JSON.stringify(warn.mock.calls)
+    expect(logged).not.toContain("oauth-secret")
+    expect(logged).not.toContain("frag-secret")
+    warn.mockRestore()
+  })
+
+  it.each([
+    "cognia://connector/oauth/lark?code=secret&state=st-1",
+    "cognia://docs-provider/oauth/notion?code=secret&state=st-2",
+    "cognia://provider/oauth/openrouter?code=secret&state=st-3",
+  ])("stays quiet for delegated OAuth deep link %s handled by sibling listeners", (raw) => {
+    const warn = jest.spyOn(loggers.shell, "warn").mockImplementation(() => {})
+    const navs = makeNavigators()
+    dispatchRoute(parseCogniaDeeplink(raw), navs)
+    expect(warn).not.toHaveBeenCalled()
+    expect(navs.pushSession).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("sanitizes deep links for logging across valid and malformed inputs", () => {
+    expect(sanitizeDeeplinkForLog("cognia://pair?payload=cgnp3|secret#frag")).toBe("cognia://pair")
+    expect(sanitizeDeeplinkForLog("cognia://unknown-probe/test?code=1#k=2")).toBe(
+      "cognia://unknown-probe/test"
+    )
+    expect(sanitizeDeeplinkForLog("cn.cognia.app:/auth/callback?code=1&state=2#frag")).toBe(
+      "cn.cognia.app:/auth/callback"
+    )
+    expect(sanitizeDeeplinkForLog("https://user:pass@share.cognia.cn/share/view?c=1#k=2")).toBe(
+      "https://share.cognia.cn/share/view"
+    )
+    expect(sanitizeDeeplinkForLog("not a valid url")).toBe("<unparseable>")
   })
 
   it("routes open_workflow_run with both ids to openWorkflowRun", () => {

@@ -6,7 +6,7 @@ import { detectNativePlatform, makeDefaultLoader, type ValueOutcome } from "./_s
  * `@capgo/capacitor-native-biometric` wrapper (Capacitor 8 maintained fork of
  * the unmaintained `capacitor-native-biometric`). Used by app-level unlock and by
  * sensitive ops (delete pairing, export backup). Default off — opt-in via
- * Settings → Me → 应用安全.
+ * Settings → Me → App Security.
  *
  * Absence on web/desktop is distinct from a failing mobile native bridge.
  * Only a confirmed unsupported platform or no enrollment may bypass an

@@ -1,6 +1,6 @@
 "use client"
 
-import { makeDefaultLoader, withPlugin, type SimpleOutcome } from "./_shared"
+import { asNonThenable, makeDefaultLoader, withPlugin, type SimpleOutcome } from "./_shared"
 
 /**
  * `@capacitor/status-bar` wrapper. Mounted at app boot from
@@ -42,10 +42,29 @@ export async function setStyle(
   })
 }
 
+interface SystemChromeShape {
+  setBackgroundColor(opts: { color: string }): Promise<unknown>
+}
+
+async function syncAndroidWindowBackground(color: string): Promise<void> {
+  const plugin = (
+    globalThis as unknown as {
+      Capacitor?: { Plugins?: { CogniaSystemChrome?: SystemChromeShape } }
+    }
+  ).Capacitor?.Plugins?.CogniaSystemChrome
+  if (!plugin || typeof plugin.setBackgroundColor !== "function") return
+  try {
+    await asNonThenable(plugin).setBackgroundColor({ color })
+  } catch {
+    // Best-effort: absent on iOS, web, or older native shells.
+  }
+}
+
 export async function setBackgroundColor(
   color: string,
   loader: StatusBarLoader = defaultLoader
 ): Promise<SimpleOutcome> {
+  await syncAndroidWindowBackground(color)
   return withPlugin(loader, async (sb) => {
     await sb.setBackgroundColor({ color })
     return { kind: "ok" as const }

@@ -3,7 +3,7 @@
 import { makeDefaultLoader, withPlugin, type SimpleOutcome } from "./_shared"
 
 /**
- * `@capacitor/browser` wrapper. Used by the OAuth flow (Wave 1.8) to open
+ * `@capacitor/browser` wrapper. Used by the OAuth flow to open
  * external login pages without leaving the app — the in-app browser keeps
  * the deeplink callback within Capacitor's lifecycle reach.
  */

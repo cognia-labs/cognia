@@ -1,4 +1,10 @@
-import { getDeviceInfo, type DeviceLoader } from "./device"
+import {
+  getDeviceInfo,
+  isAndroidWebViewOutdated,
+  MIN_ANDROID_WEBVIEW_MAJOR,
+  parseWebViewMajorVersion,
+  type DeviceLoader,
+} from "./device"
 
 function makeLoader(over: Partial<Record<string, unknown>> = {}): DeviceLoader {
   return async () =>
@@ -83,5 +89,33 @@ describe("getDeviceInfo", () => {
     expect(out.kind).toBe("error")
     if (out.kind !== "error") return
     expect(out.message).toMatch(/boom/)
+  })
+})
+
+describe("Android WebView version check", () => {
+  it("parses leading major version numbers cleanly", () => {
+    expect(parseWebViewMajorVersion("114.0.5.302")).toBe(114)
+    expect(parseWebViewMajorVersion("110.0.5481.153")).toBe(110)
+    expect(parseWebViewMajorVersion("120")).toBe(120)
+    expect(parseWebViewMajorVersion("")).toBeNull()
+    expect(parseWebViewMajorVersion(undefined)).toBeNull()
+    expect(parseWebViewMajorVersion("unknown")).toBeNull()
+  })
+
+  it("flags Android WebView below Chromium 111 and stays quiet otherwise", () => {
+    expect(MIN_ANDROID_WEBVIEW_MAJOR).toBe(111)
+    expect(
+      isAndroidWebViewOutdated({ operatingSystem: "android", webViewVersion: "110.0.5481.153" })
+    ).toBe(true)
+    expect(
+      isAndroidWebViewOutdated({ operatingSystem: "android", webViewVersion: "111.0.5563.57" })
+    ).toBe(false)
+    expect(
+      isAndroidWebViewOutdated({ operatingSystem: "android", webViewVersion: "114.0.5.302" })
+    ).toBe(false)
+    // iOS Safari version strings (e.g. "17.4") must never trigger the Android WebView check.
+    expect(isAndroidWebViewOutdated({ operatingSystem: "ios", webViewVersion: "17.4" })).toBe(false)
+    expect(isAndroidWebViewOutdated({ operatingSystem: "android" })).toBe(false)
+    expect(isAndroidWebViewOutdated(null)).toBe(false)
   })
 })

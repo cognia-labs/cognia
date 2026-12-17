@@ -8,6 +8,32 @@ import { shareViewImportHref } from "./share-view-link"
 const log = loggers.shell
 
 /**
+ * OAuth callback deep links handled by dedicated sibling listeners
+ * (`ConnectorDeepLinkRouter` for connector / docs-provider OAuth, and
+ * `OAuthLoginButton` for provider OAuth). Mirror `desktop-deeplink-dispatch.ts`
+ * so the shell does not treat them as unknown routes or log their raw URLs.
+ */
+const DELEGATED_OAUTH_ROUTE_RE = /^cognia:\/\/(?:connector|docs-provider|provider)\/oauth\/[^?#/]+/
+
+/**
+ * Strip query parameters, hash fragments, and credentials from a deep-link URL
+ * before logging it so OAuth codes, states, share keys, and pairing payloads
+ * never land in console output or the local observability spool.
+ */
+export function sanitizeDeeplinkForLog(raw: string): string {
+  try {
+    const parsed = new URL(raw)
+    parsed.username = ""
+    parsed.password = ""
+    parsed.search = ""
+    parsed.hash = ""
+    return parsed.href
+  } catch {
+    return "<unparseable>"
+  }
+}
+
+/**
  * Framework-agnostic deeplink dispatcher.
  *
  * The Capacitor `appUrlOpen` channel and the push-notifications tap path
@@ -99,7 +125,9 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       if (route.workflowId && route.runId) {
         navigators.openWorkflowRun({ workflowId: route.workflowId, runId: route.runId })
       } else {
-        log.warn("deeplink-router: workflow-run missing ids", { raw: route.raw })
+        log.warn("deeplink-router: workflow-run missing ids", {
+          route: sanitizeDeeplinkForLog(route.raw),
+        })
       }
       return
     case "oauth_callback":
@@ -126,7 +154,10 @@ export function dispatchRoute(route: DeeplinkRoute, navigators: DeeplinkNavigato
       // Desktop-owned routes; the mobile shell intentionally has no action.
       return
     case "unknown":
-      log.warn("deeplink-router: unknown route", { raw: route.raw })
+      if (DELEGATED_OAUTH_ROUTE_RE.test(route.raw)) return
+      log.warn("deeplink-router: unknown route", {
+        route: sanitizeDeeplinkForLog(route.raw),
+      })
       return
   }
 }

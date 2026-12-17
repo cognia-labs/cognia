@@ -4,7 +4,7 @@ import { makeDefaultLoader, withPlugin, type SimpleOutcome, type ValueOutcome } 
 
 /**
  * `@capacitor/local-notifications` wrapper. Used by the offline backstop
- * (Wave 3) to alert the user when the outbound queue has stale entries
+ * to alert the user when the outbound queue has stale entries
  * and by Backup to remind users when an automatic backup is due.
  */
 

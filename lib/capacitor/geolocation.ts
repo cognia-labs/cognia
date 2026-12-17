@@ -4,7 +4,7 @@ import { makeDefaultLoader, type ValueOutcome } from "./_shared"
 
 /**
  * `@capacitor/geolocation` wrapper. Used by location-aware workflow triggers
- * (Phase 5b) and a small minority of connector flows. Most of the app does
+ * and a small minority of connector flows. Most of the app does
  * NOT use this — keep the surface narrow.
  */
 

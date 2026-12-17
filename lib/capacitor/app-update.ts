@@ -23,7 +23,7 @@ export type AppUpdateAvailability = "unknown" | "available" | "not-available" | 
 export interface AppUpdateInfo {
   availability: AppUpdateAvailability
   currentVersionName?: string
-  /** Installed Android build code when reported by Play Core (P03). */
+  /** Installed Android build code when reported by Play Core. */
   currentVersionCode?: string
   availableVersionName?: string
   /** Android exposes the available build code, not a version name. */

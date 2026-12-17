@@ -1,16 +1,18 @@
 "use client"
 
+/**
+ * Capacitor camera and photo-library wrapper with web `<input type="file">` fallback.
+ *
+ * Used by mobile and desktop callers to capture photos or select images from
+ * the gallery, returning base64 or data URL payloads for upload or local ingest.
+ */
+
 import { dataUrlToBase64, makeDefaultLoader, readFileAsDataUrl } from "./_shared"
 import { beginCameraRecovery, type CameraRecoveryTarget } from "./camera-recovery"
 
-/**
- * `@capacitor/camera` wrapper. Inbox composer + Twin source ingest call this
- * to capture a photo or pick from the gallery. Returns a base64 string so
- * the caller can route into either the upload pipeline or the on-device
- * twin chunker without re-encoding.
- */
-
+/** Media source passed to the native camera or photo library picker. */
 export type CameraSource = "camera" | "photos" | "prompt"
+/** Output encoding requested from the Capacitor camera plugin. */
 export type ResultType = "base64" | "uri" | "dataUrl"
 
 interface CameraShape {
@@ -127,6 +129,7 @@ function formatOf(file: File): string {
   return fromName || "jpeg"
 }
 
+/** Options for capturing or picking a single photo via {@link pickPhoto}. */
 export interface PickPhotoOptions {
   recoveryTarget?: CameraRecoveryTarget
   source?: CameraSource
@@ -141,6 +144,7 @@ export interface PickPhotoOptions {
   picker?: WebFilePicker
 }
 
+/** Normalized outcome returned by {@link pickPhoto}. */
 export type PhotoOutcome =
   | { kind: "captured"; base64?: string; dataUrl?: string; uri?: string; format: string }
   | { kind: "permission_denied" }
@@ -148,6 +152,7 @@ export type PhotoOutcome =
   | { kind: "unsupported" }
   | { kind: "error"; message: string }
 
+/** Capture a photo or pick a single image from the gallery with web fallback. */
 export async function pickPhoto(opts: PickPhotoOptions = {}): Promise<PhotoOutcome> {
   const {
     source = "prompt",
@@ -271,6 +276,7 @@ async function webPickPhoto(
   }
 }
 
+/** Options for selecting multiple photos via {@link pickMultiplePhotos}. */
 export interface PickMultipleOptions {
   recoveryTarget?: CameraRecoveryTarget
   quality?: number
@@ -281,6 +287,7 @@ export interface PickMultipleOptions {
   picker?: WebFilePicker
 }
 
+/** Normalized outcome returned by {@link pickMultiplePhotos}. */
 export type PickMultipleOutcome =
   | { kind: "picked"; photos: Array<{ uri: string; format: string }> }
   | { kind: "permission_denied" }
@@ -288,6 +295,7 @@ export type PickMultipleOutcome =
   | { kind: "unsupported" }
   | { kind: "error"; message: string }
 
+/** Select multiple images from the photo library with web file-picker fallback. */
 export async function pickMultiplePhotos(
   opts: PickMultipleOptions = {}
 ): Promise<PickMultipleOutcome> {

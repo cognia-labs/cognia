@@ -1,15 +1,17 @@
 "use client"
 
+/**
+ * Capacitor ML Kit barcode and QR code scanner wrapper for mobile shells.
+ *
+ * Handles camera permission checks, Android on-demand Google Barcode Scanner
+ * module installation, custom scan-view sessions, and normalized scan outcomes.
+ */
+
 import { makeDefaultLoader } from "./_shared"
 import { getGooglePlayServicesStatus } from "./google-play-services"
 import { openBarcodeScanView, waitForBarcodeScanViewHost } from "./barcode-scan-session"
 
-/**
- * Barcode/QR scan via `@capacitor-mlkit/barcode-scanning`.
- *
- * Canonical wrapper shared by mobile callers and the legacy QR facade.
- */
-
+/** Normalized outcome returned by {@link scan}. */
 export type ScanOutcome =
   | { kind: "scanned"; raw: string }
   | { kind: "permission_denied" }
@@ -77,6 +79,7 @@ const defaultLoader: BarcodeScannerLoader = makeDefaultLoader<BarcodeScannerShap
   "BarcodeScanner"
 )
 
+/** Options controlling barcode format filtering and scanner plugin loading. */
 export interface ScanOptions {
   formats?: string[]
   loader?: BarcodeScannerLoader
@@ -399,6 +402,7 @@ async function scanOnce(opts: ScanOptions): Promise<ScanOutcome> {
   }
 }
 
+/** Launch the native barcode/QR scanner and return the normalized scan outcome. */
 export async function scan(opts: ScanOptions = {}): Promise<ScanOutcome> {
   if (opts.signal?.aborted) return { kind: "cancelled" }
   if (scanInFlight || pendingNativeStarts > 0)

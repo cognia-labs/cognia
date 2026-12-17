@@ -11,7 +11,7 @@ import { writeFile } from "./filesystem"
 
 /**
  * `@capacitor/share` wrapper. Surfaces the system share sheet for the chat
- * forward menu (Wave 2) and per-message export. Falls back to navigator.share
+ * forward menu and per-message export. Falls back to navigator.share
  * on web when available.
  */
 

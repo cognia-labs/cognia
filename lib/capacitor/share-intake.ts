@@ -4,7 +4,7 @@ import { asNonThenable } from "./_shared"
 import { parseShareId } from "./share-intent"
 
 /**
- * Files a system share carried (F6), through the app-local `CogniaShareIntake` plugin
+ * Files a system share carried, through the app-local `CogniaShareIntake` plugin
  * (Android `CogniaShareIntakePlugin.java`, iOS `CogniaShareIntake.swift`).
  *
  * The shell copies the shared streams into its own cache under the share id the deep link

@@ -26,6 +26,29 @@ describe("status-bar", () => {
     expect(sb.setBackgroundColor).toHaveBeenCalledWith({ color: "#ff0000" })
   })
 
+  it("syncWithTheme also repaints the Android DecorView window via CogniaSystemChrome when available", async () => {
+    const setWinBg = jest.fn().mockResolvedValue({ applied: true })
+    ;(
+      globalThis as unknown as {
+        Capacitor?: { Plugins?: { CogniaSystemChrome?: { setBackgroundColor: typeof setWinBg } } }
+      }
+    ).Capacitor = {
+      Plugins: {
+        CogniaSystemChrome: { setBackgroundColor: setWinBg },
+      },
+    }
+    try {
+      const sb = makeSb()
+      const out = await syncWithTheme("light", "#ffffff", async () => sb)
+      expect(out).toEqual({ kind: "ok" })
+      expect(sb.setStyle).toHaveBeenCalledWith({ style: "LIGHT" })
+      expect(setWinBg).toHaveBeenCalledWith({ color: "#ffffff" })
+      expect(sb.setBackgroundColor).toHaveBeenCalledWith({ color: "#ffffff" })
+    } finally {
+      delete (globalThis as { Capacitor?: unknown }).Capacitor
+    }
+  })
+
   it("show / hide call the right method", async () => {
     const sb = makeSb()
     await show(async () => sb)

@@ -3,7 +3,7 @@
 import { makeDefaultLoader, withPlugin, type ValueOutcome } from "./_shared"
 
 /**
- * `@capacitor/filesystem` wrapper. Used by the Backup module (Wave 3) to
+ * `@capacitor/filesystem` wrapper. Used by the Backup module to
  * write encrypted backup files into `Documents/cognia/backups/` and to
  * import them back. Encoding defaults to base64 so binary payloads round-
  * trip safely.
