@@ -7,7 +7,9 @@ import "fake-indexeddb/auto"
  * assert that the right commands are invoked with the right payload.
  */
 
-import type { PluginManifest } from "@/types/plugin"
+import { addTransport, removeTransport } from "@cognia/logging"
+import { withGovernedPluginContext } from "@/lib/plugin/contracts/governed-context"
+import type { PluginContext, PluginManifest } from "@/types/plugin"
 import {
   HOST_BACKGROUND,
   pluginExecutionContext,
@@ -65,6 +67,16 @@ function setTauri(present: boolean) {
     // @ts-ignore
     delete (window as Record<string, unknown>).__TAURI_INTERNALS__
   }
+}
+
+function wasmContext(platform: "desktop" | "web") {
+  return withGovernedPluginContext(
+    {
+      logger: { warn: jest.fn(), info: jest.fn(), debug: jest.fn(), error: jest.fn() },
+      config: { foo: "bar" },
+    } as unknown as PluginContext,
+    { pluginId: baseManifest.id, platform, runtime: "wasm", hasPermission: () => false }
+  )
 }
 
 beforeEach(() => {
@@ -416,11 +428,9 @@ describe("loadWasmDefinition", () => {
     invokeMock.mockResolvedValueOnce({ pluginApiVersion: "0.1.0", generation: "wasm-gen-1" }) // load
     invokeMock.mockResolvedValueOnce({ exports: ["init"] }) // activate
     const def = await loadWasmDefinition(baseManifest, "/p")
-    const fakeCtx = {
-      logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
-      config: { foo: "bar" },
-    } as unknown as Parameters<typeof def.activate>[0]
-    await def.activate(fakeCtx)
+    const ctx = wasmContext("desktop")
+    expect(() => ctx.logger.info("guest")).toThrow(/logger\.info.*runtime/)
+    await def.activate(ctx)
     expect(invokeMock).toHaveBeenLastCalledWith(
       "plugin_wasm_activate",
       expect.objectContaining({ pluginId: "demo.wasm", generation: "wasm-gen-1" })
@@ -433,12 +443,21 @@ describe("loadWasmDefinition", () => {
     setTauri(false)
     const def = await loadWasmDefinition(baseManifest, "/p")
     expect(invokeMock).not.toHaveBeenCalled()
-    const ctx = {
-      logger: { warn: jest.fn(), info: jest.fn(), debug: jest.fn(), error: jest.fn() },
-      config: {},
-    } as unknown as Parameters<typeof def.activate>[0]
-    await def.activate(ctx)
-    expect(ctx.logger.warn).toHaveBeenCalledWith(expect.stringContaining("native Cognia host"))
+    const ctx = wasmContext("web")
+    expect(() => ctx.logger.warn("guest")).toThrow(/logger\.warn.*runtime/)
+    const log = jest.fn()
+    addTransport({ name: "wasm-loader-test", log })
+    try {
+      await def.activate(ctx)
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: "warn",
+          message: expect.stringContaining("WASM plugin demo.wasm requires a native Cognia host"),
+        })
+      )
+    } finally {
+      removeTransport("wasm-loader-test")
+    }
   })
 })
 

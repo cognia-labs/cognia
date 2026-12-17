@@ -42,7 +42,7 @@ import { initializePluginPermissions } from "./permission-api"
 import { transport } from "@/lib/tauri"
 import { isTauri } from "@/lib/utils"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
-import { generateProviderImage } from "@/lib/ai/media/provider-generation"
+import { activatePluginRuntimeAccount } from "../security/account-runtime-gate"
 import { getVideoJobEngine, getVideoJobHost } from "@/lib/ai/media/video-jobs/host"
 import {
   clearAllPluginPointDiagnostics,
@@ -79,9 +79,9 @@ jest.mock("@/lib/network/proxy-fetch", () => ({
   proxyFetch: jest.fn(),
 }))
 
-jest.mock("@/lib/ai/media/provider-generation", () => ({
-  generateProviderImage: jest.fn(),
-}))
+const mockGenerateProviderImage = jest.fn()
+const mockLoadGeneration = jest.fn(() => ({ generateProviderImage: mockGenerateProviderImage }))
+jest.mock("@/lib/ai/media/provider-generation", () => mockLoadGeneration())
 
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: {
@@ -174,6 +174,24 @@ Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
 })
 
 describe("Media Registry", () => {
+  it("creates media tools without initializing provider clients", () => {
+    jest.isolateModules(() => {
+      const loadProviders = jest.fn(() => {
+        throw new Error("unavailable provider SDK")
+      })
+      jest.doMock("@/lib/ai/provider-consumption", loadProviders)
+      try {
+        const { createMediaAPI } = jest.requireActual<typeof import("./media-api")>("./media-api")
+        const api = createMediaAPI("local-media", {} as never)
+        expect(api.ai.generateImage).toEqual(expect.any(Function))
+        expect(loadProviders).not.toHaveBeenCalled()
+        expect(mockLoadGeneration).not.toHaveBeenCalled()
+      } finally {
+        jest.dontMock("@/lib/ai/provider-consumption")
+      }
+    })
+  })
+
   const testPluginId = "test-plugin"
 
   // Helper to create prefixed IDs
@@ -843,8 +861,23 @@ describe("Media Registry", () => {
   })
 
   describe("AI image processing implementation", () => {
+    it.each(["cancel", "account switch"])(
+      "stops pending image generation on %s",
+      async (reason) => {
+        const api = createMediaAPI(testPluginId, {} as never)
+        const controller = new AbortController()
+        const pending = api.ai.generateImage("A porcelain whale", {
+          abortSignal: controller.signal,
+        })
+        if (reason === "cancel") controller.abort()
+        else activatePluginRuntimeAccount("next-account")
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+        expect(mockGenerateProviderImage).not.toHaveBeenCalled()
+      }
+    )
+
     it("generates an image through the unified provider execution layer", async () => {
-      ;(generateProviderImage as jest.Mock).mockResolvedValue({
+      mockGenerateProviderImage.mockResolvedValue({
         image: {
           uint8Array: new Uint8Array([1, 2, 3]),
           base64: "AQID",
@@ -860,7 +893,7 @@ describe("Media Registry", () => {
       })
 
       expect(result).toBeInstanceOf(ImageData)
-      expect(generateProviderImage).toHaveBeenCalledWith(
+      expect(mockGenerateProviderImage).toHaveBeenCalledWith(
         expect.objectContaining({
           prompt: "A porcelain whale",
           providerId: "doubao",
@@ -878,7 +911,7 @@ describe("Media Registry", () => {
         providerOptions: { bytedance: { watermark: false } },
         abortSignal: new AbortController().signal,
       })
-      expect(generateProviderImage).toHaveBeenNthCalledWith(
+      expect(mockGenerateProviderImage).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({
           prompt: expect.objectContaining({
@@ -985,7 +1018,7 @@ describe("Media Registry", () => {
           providerOptions: { fal: { negative_prompt: "bob@example.com" } },
         })
       ).rejects.toMatchObject({ name: "PluginPiiError" })
-      expect(generateProviderImage).not.toHaveBeenCalled()
+      expect(mockGenerateProviderImage).not.toHaveBeenCalled()
       expect((getVideoJobEngine() as unknown as { start: jest.Mock }).start).not.toHaveBeenCalled()
     })
 

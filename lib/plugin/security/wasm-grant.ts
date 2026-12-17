@@ -168,7 +168,7 @@ export async function applyWasmCapabilityGrant(
  */
 /**
  * Append user-approved WASM preopen paths to a plugin's grant ledger without
- * disturbing its existing permissions or previously approved preopens (A11).
+ * disturbing its existing permissions or previously approved preopens.
  */
 /**
  * Replace a plugin's persisted WASM preopen ledger with an exact set without

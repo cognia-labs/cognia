@@ -1,6 +1,3 @@
-import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
-import { withLogEgressSource } from "@cognia/logging/context"
-import { personalLogEgressSource } from "@/lib/execution/personal-egress"
 /**
  * Plugin IPC (Inter-Plugin Communication)
  *
@@ -11,6 +8,9 @@ import { personalLogEgressSource } from "@/lib/execution/personal-egress"
  * - Typed event subscriptions
  */
 
+import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
+import { withLogEgressSource } from "@cognia/logging/context"
+import { personalLogEgressSource } from "@/lib/execution/personal-egress"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 import type { PluginLibraryMethod } from "@/types/plugin/plugin-library"
 import {
@@ -1328,35 +1328,6 @@ export class PluginIPC {
   // ===========================================================================
   // Message Delivery
   // ===========================================================================
-
-  private deliverMessage(message: IPCMessage): void {
-    if (message.targetId) {
-      // Direct message
-      const subs = this.subscriptions.get(message.channel)
-      if (subs) {
-        for (const sub of subs) {
-          if (sub.pluginId === message.targetId) {
-            if (
-              !sub.filter ||
-              withPluginExecutionContext(sub.pluginId, HOST_BACKGROUND, () =>
-                sub.filter!(message.senderId)
-              )
-            ) {
-              try {
-                withPluginExecutionContext(sub.pluginId, HOST_BACKGROUND, () =>
-                  sub.handler(message.payload, message.senderId)
-                )
-              } catch (error) {
-                loggers.manager.error(`[IPC] Delivery error to ${message.targetId}:`, error)
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // ===========================================================================
   // Utilities
   // ===========================================================================
 
@@ -1365,7 +1336,7 @@ export class PluginIPC {
   }
 
   private validateMessage(data: unknown): void {
-    const serialized = JSON.stringify(data)
+    const serialized = JSON.stringify(data) ?? ""
     const size =
       typeof Buffer !== "undefined"
         ? Buffer.byteLength(serialized, "utf8")

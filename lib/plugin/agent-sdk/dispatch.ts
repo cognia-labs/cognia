@@ -1,5 +1,3 @@
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
-import { observeActingAuthority, snapshotActingAuthority } from "@/lib/execution/acting-authority"
 /**
  * Plugin Agent SDK — programmatic subagent / team dispatch (Package C).
  *
@@ -22,6 +20,8 @@ import { observeActingAuthority, snapshotActingAuthority } from "@/lib/execution
  * load and unit-testable.
  */
 
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
+import { observeActingAuthority, snapshotActingAuthority } from "@/lib/execution/acting-authority"
 import { normalizeAgentModelRoleOverrides } from "@cognia/agent-contracts/external-agent"
 import { mergeModelRoleLayers } from "@/lib/ai/agent/external/config/model-plan"
 import type { AgentTeam } from "@/types/agent/agent-team"
@@ -294,7 +294,7 @@ export async function dispatchSubagent(
   // user's `SubagentStart` hook fires for some subagents and silently not for
   // the ones cognia itself dispatches. Both routes, the built-in executor and
   // an external CLI agent, are bracketed once the dispatch is admitted, and
-  // every way out of the run, a throw included, reports `SubagentStop` (F33).
+  // every way out of the run, a throw included, reports `SubagentStop`.
   // Observational and best-effort: a broken hook bridge must never fail a
   // dispatch.
   const hookCtx: AgentHookContext = {
@@ -338,7 +338,7 @@ export async function dispatchSubagent(
       : (def.maxDepth ?? options._maxDepth)
   const childChain = [...parentChain, thisId]
 
-  // ADR-0090 Phase 6: the unified authority resolves the child's frozen spec
+  // ADR-0090: the unified authority resolves the child's frozen spec
   // (surface "plugin") behind the resolver flag; legacy executeAgent otherwise.
   const { executeAgentTurnFromRenderer } =
     await import("@/lib/ai/agent/execution/agent-execution-service").catch(stoppedByThrow)
@@ -440,7 +440,7 @@ export async function dispatchSubagent(
   })
   subagentStopped(outcome.finishReason !== "error")
 
-  // ADR-0090 Phase 7: classify this dispatch's delegation mode at RUNTIME
+  // ADR-0090: classify this dispatch's delegation mode at RUNTIME
   // (not just in the editor preview). The parent baseline and the child spec
   // implied by the def resolve through the same authority; a def that pins a
   // different provider/runtime is an orchestrated child by construction —
@@ -490,7 +490,7 @@ export async function dispatchSubagent(
 }
 
 /**
- * Settings-level dispatch policy over the projected subagent id (F07).
+ * Settings-level dispatch policy over the projected subagent id.
  * Fail-closed: an unreadable settings store refuses dispatch rather than
  * bypassing configured deny rules. An existing store with no `subagentRules`
  * configured remains allowed.
@@ -622,7 +622,7 @@ async function runExternalSubagent(
   const onEvent = options._onEvent ? pipeExternalEventsToCapture(options._onEvent) : undefined
 
   // An always-on Host starts the subagent in its project's runtime
-  // environment (ADR-0224 A8); a refusal stops it before it starts.
+  // environment (ADR-0224); a refusal stops it before it starts.
   const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
   await placeDispatchedAgent(agentId, options.cwd, manager)
 

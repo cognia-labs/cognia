@@ -1,14 +1,13 @@
 import { resolveEvalSettings } from "@/lib/ai/eval/settings"
-import { createBrowserEvalOrchestrator } from "@/lib/ai/eval/browser-execution"
 import { runCalibration as runCalibrationService } from "@/lib/ai/eval/calibration/runner"
 import { loadOrCreateEvalArtifactKey } from "@/lib/ai/eval/artifact-crypto"
 import { EvalProjectService } from "@/lib/ai/eval/project-service"
 import { SCORING_VERSION } from "@cognia/eval-core"
 import { loadEvalAppSettings, loadEvalRuntimeContext } from "@/lib/ai/eval/runtime-context"
 import { deterministicScorers } from "@cognia/eval-core"
-import { getRunDetail, listDatasetSummaries, runEvalService } from "@/lib/ai/eval/service"
 import { APP_VERSION } from "@/lib/app-version"
 import type { TargetSpec } from "@/types/eval/run-config"
+import { capturePluginAccountGuard } from "../security/account-runtime-gate"
 import { openWorkspaceRoots } from "./workspace-api"
 import type {
   PluginEvalAPI,
@@ -27,19 +26,42 @@ async function knownWorkspaceRoot(cwd: string): Promise<boolean> {
   return roots.some((root) => root.replace(/[\\/]+$/, "") === normalized)
 }
 
+async function withEvalService<T>(
+  run: (service: typeof import("@/lib/ai/eval/service")) => Promise<T>
+) {
+  const assertCurrent = capturePluginAccountGuard()
+  const service = await import("@/lib/ai/eval/service")
+  assertCurrent()
+  return run(service)
+}
+
+// Resolve execution before changing durable state. Loading the chunk can fail
+// or take long enough for the caller to cancel or switch accounts.
+async function loadProjectExecution(signal?: AbortSignal) {
+  const assertAccount = capturePluginAccountGuard()
+  const assertCurrent = () => {
+    assertAccount()
+    if (signal?.aborted) throw new DOMException("eval_project_v2 aborted", "AbortError")
+  }
+  const { createBrowserEvalOrchestrator } = await import("@/lib/ai/eval/browser-execution")
+  assertCurrent()
+  const runtime = await loadEvalRuntimeContext()
+  if (!runtime) throw new Error("eval_project_v2: an unlocked account and settings are required")
+  return { ...runtime, createBrowserEvalOrchestrator, assertCurrent }
+}
+
 async function launchOrchestratorWithSignal(
   service: EvalProjectService,
   experimentId: string,
-  runtime: {
-    settings: Parameters<typeof createBrowserEvalOrchestrator>[0]["appSettings"]
-    localAccountId: string
-  },
+  runtime: Awaited<ReturnType<typeof loadProjectExecution>>,
   signal?: AbortSignal
 ): Promise<void> {
-  const runPromise = createBrowserEvalOrchestrator({
-    appSettings: runtime.settings,
-    artifactKey: await loadOrCreateEvalArtifactKey(runtime.localAccountId),
-  }).run(experimentId)
+  const runPromise = runtime
+    .createBrowserEvalOrchestrator({
+      appSettings: runtime.settings,
+      artifactKey: await loadOrCreateEvalArtifactKey(runtime.localAccountId),
+    })
+    .run(experimentId)
   if (!signal) {
     void runPromise
     return
@@ -83,16 +105,20 @@ async function buildTarget(args: PluginRunDatasetArgs): Promise<TargetSpec> {
 
 export function createEvalAPI(): PluginEvalAPI {
   return {
-    listDatasets: listDatasetSummaries,
-    getRun: getRunDetail,
+    listDatasets: () => withEvalService((service) => service.listDatasetSummaries()),
+    getRun: (runId) => withEvalService((service) => service.getRunDetail(runId)),
     runDataset: async (args) => {
       if (!args.datasetId) throw new Error("eval_run_dataset: datasetId is required")
       if (args.signal?.aborted) {
         throw new DOMException("eval_run_dataset aborted", "AbortError")
       }
+      const assertCurrent = capturePluginAccountGuard()
       const appSettings = await loadEvalAppSettings()
       const defaults = resolveEvalSettings(appSettings)
       const target = await buildTarget(args)
+      const { runEvalService } = await import("@/lib/ai/eval/service")
+      assertCurrent()
+      if (args.signal?.aborted) throw new DOMException("eval_run_dataset aborted", "AbortError")
       const result = await runEvalService({
         ...(args.forceDeterministic ? { forceDeterministic: true } : {}),
         ...(args.judgeModel ? { judgeModel: args.judgeModel } : {}),
@@ -161,11 +187,10 @@ export function createEvalAPI(): PluginEvalAPI {
       }
       if (args.action === "start") {
         if (!args.projectId) throw new Error("eval_project_v2: projectId is required")
-        const runtime = await loadEvalRuntimeContext()
-        if (!runtime)
-          throw new Error("eval_project_v2: an unlocked account and settings are required")
+        const runtime = await loadProjectExecution(args.signal)
         const verified = await service.verifiedPreflight(args.projectId)
         if (!verified.result.ok) return verified
+        runtime.assertCurrent()
         const experiment = await service.start(args.projectId, {
           appVersion: APP_VERSION,
           scorerVersions: Object.fromEntries(
@@ -187,9 +212,8 @@ export function createEvalAPI(): PluginEvalAPI {
         await service.extendBudget(args.experimentId, args.budgetCap)
       }
       if (args.action === "resume") {
-        const runtime = await loadEvalRuntimeContext()
-        if (!runtime)
-          throw new Error("eval_project_v2: an unlocked account and settings are required")
+        const runtime = await loadProjectExecution(args.signal)
+        runtime.assertCurrent()
         await service.resume(args.experimentId)
         await launchOrchestratorWithSignal(service, args.experimentId, runtime, args.signal)
       }

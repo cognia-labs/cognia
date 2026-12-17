@@ -1,4 +1,3 @@
-import { withPluginCommandExecution } from "@/lib/plugin/core/invocation-identity"
 /**
  * `ctx.commands`: the slash-command surface, for plugins whose command set is
  * only known at runtime.
@@ -30,6 +29,7 @@ import { withPluginCommandExecution } from "@/lib/plugin/core/invocation-identit
  * matter can widen the tool surface of every run of that command.
  */
 
+import { withPluginCommandExecution } from "@/lib/plugin/core/invocation-identity"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import { getActiveWorkspaceRoot } from "@/lib/plugin/api/workspace-root"
 import {

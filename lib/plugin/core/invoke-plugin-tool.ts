@@ -1,6 +1,3 @@
-import { copyPersonalOperation } from "@/lib/execution/personal-operation"
-import { withPluginExecutionContext, withPluginContentDispatch } from "./invocation-identity"
-import { allowsOcrToolCall } from "@/lib/claude/ocr-tool-gate"
 /**
  * Unified plugin-tool invocation seam.
  *
@@ -31,6 +28,9 @@ import { allowsOcrToolCall } from "@/lib/claude/ocr-tool-gate"
  * that need a never-throws contract (IPC) catch and collapse it.
  */
 
+import { copyPersonalOperation } from "@/lib/execution/personal-operation"
+import { withPluginExecutionContext, withPluginContentDispatch } from "./invocation-identity"
+import { allowsOcrToolCall } from "@/lib/claude/ocr-tool-gate"
 import type {
   PluginPermission,
   PluginResilienceConfig,
@@ -384,7 +384,7 @@ async function invokeBoundPluginTool(
   const guard = deps.getGuard()
   const broker = deps.getBroker()
 
-  // Dual-principal cross-plugin gate (P01): when another plugin invokes this
+  // Dual-principal cross-plugin gate: when another plugin invokes this
   // tool through `invokeDependencyTool`, the caller must independently hold
   // the tool's required permissions (falling back to the target plugin's
   // manifest permissions when a tool does not declare a narrower subset).

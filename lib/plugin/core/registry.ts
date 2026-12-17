@@ -1,4 +1,3 @@
-import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Registry - Central registry for plugin contributions.
  *
@@ -18,6 +17,7 @@ import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-iden
  * components.
  */
 
+import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 import type {
   PluginTool,
   PluginA2UIComponent,

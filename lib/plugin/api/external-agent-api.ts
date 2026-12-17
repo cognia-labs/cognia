@@ -247,7 +247,7 @@ async function dispatchPluginExternalAgent(
       { manager, createAgentFromPreset, registerCleanup }
     )
     // An always-on Host starts the agent in its project's runtime environment
-    // (ADR-0224 A8); a refusal stops it before it starts.
+    // (ADR-0224); a refusal stops it before it starts.
     const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
     await placeDispatchedAgent(agentId, options.workingDirectory, manager)
     const result = await executeBound(agentId, prompt, { ...options, permissionMode })
@@ -408,7 +408,7 @@ async function dispatchPluginExternalAgent(
   const agentId = checkpoint?.agentId ?? priorSession?.agentId ?? `bot-${crypto.randomUUID()}`
   ownTransientAgent(agentId)
   // Before the agent starts and its session opens: an always-on Host starts
-  // it in its project's runtime environment (ADR-0224 A8), and a restart
+  // it in its project's runtime environment (ADR-0224), and a restart
   // after the session opened would lose the session.
   const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
   await placeDispatchedAgent(agentId, workspace.root, manager).catch(failSessionSetup)

@@ -23,7 +23,7 @@ export type ContractEnvironment =
   | "desktop-rollback"
   | "cli-update"
   | "vscode-install"
-  /** The headless brain catching up with a package that changed on disk (`plugin-runtime-adapter.ts`). */
+  /** The headless Node backend catching up with a package that changed on disk (`plugin-runtime-adapter.ts`). */
   | "headless-reconcile"
   /** A package change a paired device or remote caller asks a Host for (`host-package-change.ts`). */
   | "host-package-change"

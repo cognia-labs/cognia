@@ -12,20 +12,18 @@
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, FolderOpenIcon, KeyRoundIcon, ShieldCheckIcon } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import { ScrollArea } from "@/components/ui/scroll-area"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Separator } from "@/components/ui/separator"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
 import {
   DANGEROUS_PERMISSIONS,
   WASM_UNIMPLEMENTED_PERMISSIONS,
@@ -186,110 +184,111 @@ export function WasmCapabilityGrantSheet({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-w-2xl"
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-2xl")}
         data-testid="wasm-capability-grant-sheet"
         aria-describedby="wasm-grant-description"
       >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldCheckIcon className="size-5 text-emerald-500" aria-hidden />
+        <DecisionDialogHeader
+          tone="success"
+          icon={<ShieldCheckIcon />}
+          meta={
+            <>
+              <DecisionPill>
+                <KeyRoundIcon className="size-3" aria-hidden="true" />
+                {manifest.author?.name ?? t("unsignedAuthor")}
+              </DecisionPill>
+              <DecisionPill mono>
+                {authorFingerprint && authorFingerprint.length > 0
+                  ? authorFingerprint
+                  : t("noSignature")}
+              </DecisionPill>
+            </>
+          }
+        >
+          <DialogTitle className="text-[15px] leading-snug font-semibold">
             {t("title", { name: manifest.name })}
           </DialogTitle>
-          <DialogDescription id="wasm-grant-description">{t("description")}</DialogDescription>
-        </DialogHeader>
+          <DialogDescription id="wasm-grant-description" className="text-[12.5px] leading-relaxed">
+            {t("description")}
+          </DialogDescription>
+        </DecisionDialogHeader>
 
-        <ScrollArea className="max-h-[60vh] pr-4">
-          <div className="space-y-4">
-            {/* Author identity */}
-            <Card className="p-3 flex items-start gap-3">
-              <KeyRoundIcon className="size-4 mt-0.5 text-muted-foreground" aria-hidden />
-              <div className="text-sm space-y-0.5">
-                <div className="font-medium">{manifest.author?.name ?? t("unsignedAuthor")}</div>
-                <div className="font-mono text-xs text-muted-foreground break-all">
-                  {authorFingerprint && authorFingerprint.length > 0
-                    ? authorFingerprint
-                    : t("noSignature")}
-                </div>
-              </div>
-            </Card>
+        <DecisionDialogBody className="space-y-4">
+          {/* Required permissions */}
+          {groupsDeclared.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t("noSensitivePermissions")}</p>
+          ) : (
+            <PermissionGroupList
+              title={t("requestedPermissions")}
+              groups={groupsDeclared}
+              granted={granted}
+              onToggle={toggle}
+            />
+          )}
 
-            {/* Required permissions */}
-            {groupsDeclared.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t("noSensitivePermissions")}</p>
-            ) : (
+          {/* Optional permissions */}
+          {groupsOptional.length > 0 && (
+            <>
+              <Separator />
               <PermissionGroupList
-                title={t("requestedPermissions")}
-                groups={groupsDeclared}
+                title={t("optionalPermissions")}
+                groups={groupsOptional}
                 granted={granted}
                 onToggle={toggle}
               />
-            )}
+            </>
+          )}
 
-            {/* Optional permissions */}
-            {groupsOptional.length > 0 && (
-              <>
-                <Separator />
-                <PermissionGroupList
-                  title={t("optionalPermissions")}
-                  groups={groupsOptional}
-                  granted={granted}
-                  onToggle={toggle}
-                />
-              </>
-            )}
-
-            {/* Filesystem preopens beyond the plugin data dir */}
-            {preopens.length > 0 && (
-              <>
-                <Separator />
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold">
-                    <FolderOpenIcon className="size-4 text-amber-500" aria-hidden />
-                    {t("extraFilesystem")}
-                  </div>
-                  <p className="text-xs text-muted-foreground">{t("extraFilesystemDescription")}</p>
-                  <ul className="space-y-1.5">
-                    {preopens.map((path) => (
-                      <li
-                        key={path}
-                        className="flex items-center gap-2 text-sm rounded-md border px-2 py-1.5"
-                      >
-                        <Checkbox
-                          id={`preopen-${path}`}
-                          checked={grantedPreopens.has(path)}
-                          onCheckedChange={() => togglePreopen(path)}
-                          aria-label={t("allowFsAriaLabel", { path })}
-                        />
-                        <label
-                          htmlFor={`preopen-${path}`}
-                          className="font-mono text-xs cursor-pointer break-all"
-                        >
-                          {path}
-                        </label>
-                      </li>
-                    ))}
-                  </ul>
+          {/* Filesystem preopens beyond the plugin data dir */}
+          {preopens.length > 0 && (
+            <>
+              <Separator />
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <FolderOpenIcon className="size-4 text-warning-ink" aria-hidden />
+                  {t("extraFilesystem")}
                 </div>
-              </>
-            )}
+                <p className="text-xs text-muted-foreground">{t("extraFilesystemDescription")}</p>
+                <ul className="space-y-1.5">
+                  {preopens.map((path) => (
+                    <li
+                      key={path}
+                      className="flex items-center gap-2 rounded-lg bg-muted/70 px-3 py-2 text-sm"
+                    >
+                      <Checkbox
+                        id={`preopen-${path}`}
+                        checked={grantedPreopens.has(path)}
+                        onCheckedChange={() => togglePreopen(path)}
+                        aria-label={t("allowFsAriaLabel", { path })}
+                      />
+                      <label
+                        htmlFor={`preopen-${path}`}
+                        className="cursor-pointer break-all font-mono text-xs"
+                      >
+                        {path}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </>
+          )}
 
-            {dangerousCount > 0 && (
-              <Card className="border-amber-500/40 bg-amber-50/40 dark:bg-amber-950/20 p-3 flex items-start gap-2">
-                <AlertTriangleIcon className="size-4 mt-0.5 text-amber-600" aria-hidden />
-                <p className="text-xs">{t("dangerousWarning", { count: dangerousCount })}</p>
-              </Card>
-            )}
-          </div>
-        </ScrollArea>
+          {dangerousCount > 0 && (
+            <DecisionCallout tone="warning" icon={<AlertTriangleIcon />}>
+              {t("dangerousWarning", { count: dangerousCount })}
+            </DecisionCallout>
+          )}
+        </DecisionDialogBody>
 
-        <DialogFooter>
+        <DecisionDialogFooter>
           <Button variant="outline" onClick={handleCancel} data-testid="wasm-grant-cancel">
             {t("cancel")}
           </Button>
           <Button onClick={handleConfirm} data-testid="wasm-grant-confirm">
             {t("install")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )
@@ -310,12 +309,12 @@ function PermissionGroupList({ title, groups, granted, onToggle }: PermissionGro
       <div className="text-sm font-semibold">{title}</div>
       {groups.map((group) => (
         <div key={group.id} className="space-y-1.5">
-          <div className="text-xs uppercase tracking-wide text-muted-foreground flex items-center gap-2">
+          <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-muted-foreground">
             {t(`groups.${group.id}`)}
             {group.dangerous && (
-              <Badge variant="destructive" className="text-[10px] uppercase">
+              <DecisionPill tone="danger" className="uppercase">
                 {t("sensitiveBadge")}
-              </Badge>
+              </DecisionPill>
             )}
           </div>
           <ul className="space-y-1.5">
@@ -325,38 +324,37 @@ function PermissionGroupList({ title, groups, granted, onToggle }: PermissionGro
                 <li
                   key={perm}
                   className={cn(
-                    "flex items-start gap-2 rounded-md border px-2 py-1.5",
+                    "flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2",
                     unimplemented
-                      ? "border-dashed opacity-60"
+                      ? "opacity-55"
                       : granted.has(perm)
-                        ? "border-foreground/20"
-                        : "border-dashed opacity-70"
+                        ? "ring-1 ring-foreground/15"
+                        : "opacity-75"
                   )}
                 >
                   <Checkbox
                     id={`perm-${perm}`}
+                    className="mt-0.5"
                     checked={!unimplemented && granted.has(perm)}
                     disabled={unimplemented}
                     onCheckedChange={() => onToggle(perm)}
                     aria-label={t("togglePermissionAriaLabel", { permission: perm })}
                   />
-                  <div className="text-sm">
+                  <div className="min-w-0 space-y-0.5 text-sm">
                     <label
                       htmlFor={`perm-${perm}`}
                       className={cn(
-                        "font-mono",
+                        "block text-xs font-medium",
                         unimplemented ? "cursor-default" : "cursor-pointer"
                       )}
                     >
-                      {perm}
+                      <span>{describePermission(perm, t("customPermission"))}</span>{" "}
+                      <DecisionPill mono className="ml-1 bg-popover">
+                        {perm}
+                      </DecisionPill>
                     </label>
-                    <p className="text-xs text-muted-foreground">
-                      {describePermission(perm, t("customPermission"))}
-                    </p>
                     {unimplemented && (
-                      <p className="text-xs text-amber-600 dark:text-amber-500">
-                        {t("unimplementedHint")}
-                      </p>
+                      <p className="text-xs text-warning-ink">{t("unimplementedHint")}</p>
                     )}
                   </div>
                 </li>

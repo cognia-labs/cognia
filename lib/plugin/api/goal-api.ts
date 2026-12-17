@@ -71,7 +71,7 @@ export function createGoalAPI(pluginId: string): PluginGoalAPI {
         config: input.config,
         startPaused: input.startPaused,
         appSettings: useSettingsStore.getState().settings,
-        // Headless: no operator to hold turns for (ADR-0070 Phase 2).
+        // Headless: no operator to hold turns for (ADR-0070).
         origin: "plugin",
       }),
     updateObjective: async (goalId, rawObjective) => {

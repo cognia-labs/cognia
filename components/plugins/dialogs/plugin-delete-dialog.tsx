@@ -20,20 +20,25 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { Surface } from "@/components/surface/surface"
+import { Trash2Icon } from "lucide-react"
 import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
 
 interface Props {
   open: boolean
@@ -59,14 +64,19 @@ export function PluginDeleteDialog({
   const t = useTranslations("plugins.delete")
   const [cascade, setCascade] = useState(false)
   const [pending, setPending] = useState(false)
+  const [wasOpen, setWasOpen] = useState(open)
+  if (wasOpen !== open) {
+    setWasOpen(open)
+    if (!open) setCascade(false)
+  }
 
   const confirm = async () => {
     setPending(true)
     try {
       await onConfirm({ cascade })
+      setCascade(false)
     } finally {
       setPending(false)
-      setCascade(false)
     }
   }
 
@@ -79,56 +89,64 @@ export function PluginDeleteDialog({
         onCancel()
       }}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("title")}</AlertDialogTitle>
-          <AlertDialogDescription>
+      <AlertDialogContent className={DECISION_DIALOG_CONTENT_CLASS}>
+        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("title")}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {t("body", { name: pluginName })}{" "}
             {t(providesAuth ? "providerAccess" : "consumerAccess")}
           </AlertDialogDescription>
-        </AlertDialogHeader>
+        </DecisionDialogHeader>
 
-        {(requiredDependents.length > 0 ||
-          serviceConsumers.length > 0 ||
-          libraryExportCount > 0) && (
-          <Surface
-            className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-xs"
-            role="note"
-            data-testid="plugin-delete-impact-warning"
-          >
-            {requiredDependents.length > 0 && (
-              <p className="font-medium text-destructive">
-                {t("requiredDependentsWarning", { dependents: requiredDependents.join(", ") })}
-              </p>
-            )}
-            {serviceConsumers.length > 0 && (
-              <p className="text-amber-700 dark:text-amber-400">
-                {t("serviceConsumersWarning", { consumers: serviceConsumers.join(", ") })}
-              </p>
-            )}
-            {libraryExportCount > 0 && (
-              <p className="text-muted-foreground">
-                {t("libraryExportsWarning", { count: libraryExportCount })}
-              </p>
-            )}
-          </Surface>
-        )}
+        <DecisionDialogBody>
+          {(requiredDependents.length > 0 ||
+            serviceConsumers.length > 0 ||
+            libraryExportCount > 0) && (
+            <DecisionCallout
+              tone={requiredDependents.length > 0 ? "danger" : "warning"}
+              data-testid="plugin-delete-impact-warning"
+            >
+              <div className="space-y-1" role="note">
+                {requiredDependents.length > 0 && (
+                  <p className="font-medium text-destructive">
+                    {t("requiredDependentsWarning", { dependents: requiredDependents.join(", ") })}
+                  </p>
+                )}
+                {serviceConsumers.length > 0 && (
+                  <p className="text-warning-ink">
+                    {t("serviceConsumersWarning", { consumers: serviceConsumers.join(", ") })}
+                  </p>
+                )}
+                {libraryExportCount > 0 && (
+                  <p className="text-muted-foreground">
+                    {t("libraryExportsWarning", { count: libraryExportCount })}
+                  </p>
+                )}
+              </div>
+            </DecisionCallout>
+          )}
 
-        <div className="flex items-start gap-2 rounded-md border p-3">
-          <Checkbox
-            id="plugin-delete-cascade"
-            checked={cascade}
-            disabled={pending}
-            onCheckedChange={(v) => setCascade(v === true)}
-            className="mt-0.5"
-          />
-          <Label htmlFor="plugin-delete-cascade" className="space-y-1">
-            <div className="text-sm font-medium">{t("cascadeLabel")}</div>
-            <p className="text-xs text-muted-foreground font-normal">{t("cascadeHint")}</p>
-          </Label>
-        </div>
+          <div className="flex items-start gap-2.5 rounded-lg bg-muted/70 p-3">
+            <Checkbox
+              id="plugin-delete-cascade"
+              checked={cascade}
+              disabled={pending}
+              onCheckedChange={(v) => setCascade(v === true)}
+              className="mt-0.5"
+            />
+            <Label
+              htmlFor="plugin-delete-cascade"
+              className="cursor-pointer flex-col items-start gap-0.5"
+            >
+              <div className="text-sm font-medium">{t("cascadeLabel")}</div>
+              <p className="text-xs font-normal text-muted-foreground">{t("cascadeHint")}</p>
+            </Label>
+          </div>
+        </DecisionDialogBody>
 
-        <AlertDialogFooter>
+        <DecisionDialogFooter>
           <AlertDialogCancel disabled={pending}>{t("cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
@@ -144,7 +162,7 @@ export function PluginDeleteDialog({
             {pending ? <Spinner className="size-3.5" /> : null}
             {pending ? t("confirming") : t("confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

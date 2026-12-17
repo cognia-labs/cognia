@@ -27,10 +27,16 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import type { PythonInstaller, PythonLockSummary } from "@/lib/plugin/python/readiness"
 
 export interface PythonPrepareDialogProps {
@@ -71,13 +77,15 @@ export function PythonPrepareDialog({
         else onLater()
       }}
     >
-      <AlertDialogContent data-testid="python-prepare-dialog">
-        <AlertDialogHeader>
-          <AlertDialogTitle className="flex items-center gap-2">
-            <PackageIcon className="size-4 shrink-0 text-muted-foreground" />
+      <AlertDialogContent
+        className={DECISION_DIALOG_CONTENT_CLASS}
+        data-testid="python-prepare-dialog"
+      >
+        <DecisionDialogHeader tone="info" icon={<PackageIcon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
             {t("title", { name: pluginName })}
           </AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {lock
               ? t("bodyLocked", {
                   name: pluginName,
@@ -90,31 +98,32 @@ export function PythonPrepareDialog({
                   installer: installer ?? "unknown",
                 })}
           </AlertDialogDescription>
-        </AlertDialogHeader>
-        <div className="space-y-2 text-sm">
+        </DecisionDialogHeader>
+
+        <DecisionDialogBody>
           {needsUv && (
-            <p className="text-xs" data-testid="python-prepare-needs-uv">
+            <DecisionCallout tone="info" data-testid="python-prepare-needs-uv">
               {t("needsUv")}
-            </p>
+            </DecisionCallout>
           )}
-          <p className="text-xs font-medium text-muted-foreground">
-            {lock ? t("packagesLocked") : t("packages")}
-          </p>
-          <ul
-            className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs"
-            data-testid="python-prepare-dependencies"
-          >
-            {dependencies.map((dependency) => (
-              <li key={dependency} className="break-all">
-                {dependency}
-              </li>
-            ))}
-          </ul>
+          <DecisionSurfaceBox label={lock ? t("packagesLocked") : t("packages")}>
+            <ul
+              className="max-h-40 space-y-0.5 overflow-y-auto px-3 py-2 font-mono text-xs"
+              data-testid="python-prepare-dependencies"
+            >
+              {dependencies.map((dependency) => (
+                <li key={dependency} className="break-all">
+                  {dependency}
+                </li>
+              ))}
+            </ul>
+          </DecisionSurfaceBox>
           <p className="text-xs text-muted-foreground">
             {lock?.offline ? t("impactOffline") : t("impact")}
           </p>
-        </div>
-        <AlertDialogFooter>
+        </DecisionDialogBody>
+
+        <DecisionDialogFooter>
           <AlertDialogCancel>{t("later")}</AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
@@ -124,7 +133,7 @@ export function PythonPrepareDialog({
           >
             {needsUv ? t("confirmWithUv") : t("confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

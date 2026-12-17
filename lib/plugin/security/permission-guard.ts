@@ -1,8 +1,3 @@
-import { personalOperationSources } from "@/lib/execution/personal-operation"
-import {
-  pluginEgressContextResolver,
-  withPluginExecutionContext,
-} from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Permission Guard
  *
@@ -10,6 +5,11 @@ import {
  * Validates permissions before allowing access to protected APIs.
  */
 
+import { personalOperationSources } from "@/lib/execution/personal-operation"
+import {
+  pluginEgressContextResolver,
+  withPluginExecutionContext,
+} from "@/lib/plugin/core/invocation-identity"
 import type { PluginPermission } from "@/types/plugin"
 import { CANONICAL_PLUGIN_PERMISSION_IDS } from "@cognia/plugin-contract/contracts/generated"
 

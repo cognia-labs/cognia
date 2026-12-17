@@ -1,10 +1,10 @@
-import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Artifact API Implementation
  *
  * Provides artifact management capabilities to plugins.
  */
 
+import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"

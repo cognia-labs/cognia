@@ -6,8 +6,8 @@
  * with `getCliBridgeStatus` (is the desktop's dev bridge listening).
  *
  * Drives the DevTools CLI status card and the toolbar status chip. The
- * poll only runs while a consumer is mounted; it refreshes every 30s and
- * on an explicit `refresh()` (used right after a download finishes).
+ * poll runs every 30s while visible and again when the window returns.
+ * An explicit `refresh()` still works right after a download finishes.
  *
  * On web / Capacitor both probes return their "not available" sentinels
  * so the UI renders the desktop-only state without crashing.
@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { detectCli, type BinaryDetectionResult } from "@/lib/cli-bridge/detect-cli"
 import { getCliBridgeStatus, type CliBridgeStatus } from "@/lib/cli-bridge/status"
 import { isTauri } from "@/lib/tauri"
@@ -39,30 +40,41 @@ export interface CogniaCliStatus {
 
 export function useCogniaCliStatus(): CogniaCliStatus {
   const supported = isTauri()
+  const hidden = useDocumentHidden()
   const [loading, setLoading] = useState(supported)
   const [detection, setDetection] = useState<BinaryDetectionResult | null>(null)
   const [bridge, setBridge] = useState<CliBridgeStatus | null>(null)
-  const mountedRef = useRef(true)
+  const activeProbe = useRef<symbol | null>(null)
 
   const probe = useCallback(async () => {
     if (!supported) return
+    const id = Symbol()
+    activeProbe.current = id
     const [det, br] = await Promise.all([detectCli("cognia"), getCliBridgeStatus()])
-    if (!mountedRef.current) return
+    if (id !== activeProbe.current) return
     setDetection(det)
     setBridge(br)
     setLoading(false)
   }, [supported])
 
   useEffect(() => {
-    mountedRef.current = true
-    void probe()
-    if (!supported) return
-    const id = setInterval(() => void probe(), POLL_INTERVAL_MS)
-    return () => {
-      mountedRef.current = false
-      clearInterval(id)
+    // The hook starts with a hydration-safe visible snapshot. Check the DOM
+    // on the first effect too, before starting a native binary search.
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      await probe()
+      if (!stopped) timer = setTimeout(poll, POLL_INTERVAL_MS)
     }
-  }, [probe, supported])
+    if (supported && !hidden && document.visibilityState !== "hidden") {
+      void poll()
+    }
+    return () => {
+      stopped = true
+      activeProbe.current = null
+      clearTimeout(timer)
+    }
+  }, [probe, supported, hidden])
 
   const refresh = useCallback(() => {
     void probe()

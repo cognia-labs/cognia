@@ -47,7 +47,7 @@ export interface ReportAdapterErrorOptions {
 /**
  * Dispatch an adapter error through the shared plugin error bus. This is
  * the single sink used by the CLI executor, the process supervisor
- * (Phase 3), and the automation session (Phase 4). Bodies are never
+ *, and the automation session. Bodies are never
  * logged here — the adapter caller must redact argv / secrets before
  * building the message (see `packages/redact` sentinels).
  */

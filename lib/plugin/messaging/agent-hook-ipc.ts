@@ -1,4 +1,3 @@
-import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
 /**
  * Renderer-side handler for `plugin_hook_exec` — the settings.json ⇄ plugin
  * lifecycle-hook bridge.
@@ -25,6 +24,7 @@ import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
  * own agent. Only a decision the plugin itself returned can block.
  */
 
+import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
 import { getPluginHookHandler, listHookContributors } from "@/lib/plugin/registries/hook-registry"
 import { mergePreCompactResults } from "@/lib/plugin/messaging/hooks-system"
 import type { PreCompactResult } from "@/types/plugin/plugin-hooks"

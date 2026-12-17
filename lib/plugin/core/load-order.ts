@@ -242,7 +242,7 @@ export interface CrossGraphPluginInput {
 
 /**
  * Detect cycles across BOTH `manifest.dependencies` AND `requiresServices -> providesServices`
- * edges (P06). Services already satisfied by a host provider do not create plugin-to-plugin edges.
+ * edges. Services already satisfied by a host provider do not create plugin-to-plugin edges.
  */
 export function findCrossGraphCycles(
   plugins: readonly CrossGraphPluginInput[],

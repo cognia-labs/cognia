@@ -1,7 +1,7 @@
 /**
  * Plugin SecretStorage API — an encrypted, per-plugin secret store.
  *
- * - Native execution host (local Tauri, headless brain, or active remote):
+ * - Native execution host (local Tauri, headless Node backend, or active remote):
  *   routes through the plugin gateway (`plugin_api_invoke` →
  *   `handle_secrets`), which enforces the `secrets:read`/`secrets:write`
  *   permission tier host-side and persists to the OS keyring, namespaced

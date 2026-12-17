@@ -39,6 +39,68 @@ beforeEach(() => {
 })
 
 describe("useCogniaCliStatus", () => {
+  it("suspends automatic probes while hidden and refreshes on return", async () => {
+    jest.useFakeTimers()
+    const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+    mockDetect.mockResolvedValue({ available: false, version: null, path: null, error: null })
+    const { result, unmount } = renderHook(() => useCogniaCliStatus())
+    try {
+      await act(async () => jest.advanceTimersByTimeAsync(90_000))
+      expect(mockDetect).not.toHaveBeenCalled()
+      expect(mockBridge).not.toHaveBeenCalled()
+      await act(async () => {
+        visibility.mockReturnValue("visible")
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      expect(result.current.loading).toBe(false)
+      expect(mockBridge).toHaveBeenCalledTimes(1)
+      await act(async () => jest.advanceTimersByTimeAsync(30_000))
+      expect(mockDetect).toHaveBeenCalledTimes(2)
+      act(() => {
+        visibility.mockReturnValue("hidden")
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      await act(async () => jest.advanceTimersByTimeAsync(60_000))
+      expect(mockBridge).toHaveBeenCalledTimes(2)
+      await act(async () => result.current.refresh())
+      expect(mockBridge).toHaveBeenCalledTimes(3)
+    } finally {
+      unmount()
+      visibility.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
+  it("ignores a slow probe from before the window was hidden", async () => {
+    jest.useFakeTimers()
+    let finish!: () => void
+    mockDetect.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ available: false, version: null, path: null, error: null })
+      })
+    )
+    mockDetect.mockResolvedValue({ available: true, version: "1.0", path: "/x", error: null })
+    const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+    const { result, unmount } = renderHook(() => useCogniaCliStatus())
+    try {
+      await act(async () => jest.advanceTimersByTimeAsync(60_000))
+      expect(mockDetect).toHaveBeenCalledTimes(1)
+      for (const state of ["hidden", "visible"] as const) {
+        await act(async () => {
+          visibility.mockReturnValue(state)
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+      }
+      expect(result.current.installed).toBe(true)
+      await act(async () => finish())
+      expect(result.current.installed).toBe(true)
+    } finally {
+      unmount()
+      visibility.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
   it("reports installed + version when the probe succeeds", async () => {
     mockDetect.mockResolvedValue({
       available: true,

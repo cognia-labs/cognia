@@ -67,7 +67,7 @@ function buildSession(
     }
     // Refuse the turn when the cumulative budget is already exhausted.
     budget?.assertWithin()
-    // ADR-0090 Phase 6: unified authority (surface "plugin") behind the flag.
+    // ADR-0090: unified authority (surface "plugin") behind the flag.
     const [{ executeAgentTurnFromRenderer }, messagesDb] = await Promise.all([
       import("@/lib/ai/agent/execution/agent-execution-service"),
       import("@/lib/db/messages"),

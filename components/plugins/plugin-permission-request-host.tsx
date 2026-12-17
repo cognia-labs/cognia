@@ -37,11 +37,19 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Badge } from "@/components/ui/badge"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import {
@@ -74,48 +82,68 @@ export function PluginPermissionRequestHost() {
         if (!open) resolvePluginPermission(request.id, false)
       }}
     >
-      <AlertDialogContent data-testid="plugin-permission-request">
-        <AlertDialogHeader>
-          <AlertDialogTitle className="flex items-center gap-2">
-            <KeyRoundIcon className="size-4 shrink-0" />
-            <span className="min-w-0 break-words">{t("title", { plugin: pluginName })}</span>
-          </AlertDialogTitle>
-          <AlertDialogDescription asChild>
-            <div className="space-y-2 text-sm">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted-foreground">{t("permissionLabel")}</span>
-                <Badge variant="outline" className="font-mono text-xs">
-                  {request.permission}
-                </Badge>
-              </div>
-              {description !== request.permission ? (
-                <p className="text-xs break-words" data-testid="plugin-permission-description">
-                  {description}
-                </p>
-              ) : null}
+      <AlertDialogContent
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+        data-testid="plugin-permission-request"
+      >
+        <DecisionDialogHeader
+          tone="warning"
+          icon={<KeyRoundIcon />}
+          badge={
+            state.queue.length > 0 ? (
+              <DecisionPill tone="warning" data-testid="plugin-permission-queued">
+                {t("queued", { count: state.queue.length })}
+              </DecisionPill>
+            ) : null
+          }
+          meta={
+            <>
+              <DecisionPill mono>{request.permission}</DecisionPill>
               {pluginName !== request.pluginId ? (
-                <p className="text-[11px] break-all text-muted-foreground">{request.pluginId}</p>
+                <DecisionPill mono>{request.pluginId}</DecisionPill>
               ) : null}
-              <div className="space-y-1">
-                <span className="text-xs text-muted-foreground">{t("reasonLabel")}</span>
-                <p className="text-xs">{request.reason || t("noReason")}</p>
-              </div>
-              {/* A manifest-declared permission and one invented at runtime are
-                  very different asks, and the queue already distinguishes them. */}
-              <p className="text-xs text-muted-foreground">
-                {request.kind === "manifest" ? t("manifestHint") : t("apiHint")}
-              </p>
-              <p className="text-xs text-muted-foreground">{t("denyOnDismissHint")}</p>
-              {state.queue.length > 0 && (
-                <p className="text-xs text-muted-foreground" data-testid="plugin-permission-queued">
-                  {t("queued", { count: state.queue.length })}
-                </p>
-              )}
-            </div>
+            </>
+          }
+        >
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {t("title", { plugin: pluginName })}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {t("denyOnDismissHint")}
           </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel onClick={() => resolvePluginPermission(request.id, false)}>
+        </DecisionDialogHeader>
+
+        <DecisionDialogBody>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              {description !== request.permission ? (
+                <DecisionKeyValueRow
+                  label={t("permissionLabel")}
+                  value={description}
+                  mono={false}
+                  valueTestId="plugin-permission-description"
+                />
+              ) : null}
+              <DecisionKeyValueRow
+                label={t("reasonLabel")}
+                value={request.reason || t("noReason")}
+                mono={false}
+              />
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
+
+          {/* A manifest-declared permission and one invented at runtime are
+              very different asks, and the queue already distinguishes them. */}
+          <p className="text-xs text-muted-foreground">
+            {request.kind === "manifest" ? t("manifestHint") : t("apiHint")}
+          </p>
+        </DecisionDialogBody>
+
+        <DecisionDialogFooter>
+          <AlertDialogCancel
+            className="text-destructive hover:text-destructive"
+            onClick={() => resolvePluginPermission(request.id, false)}
+          >
             {t("deny")}
           </AlertDialogCancel>
           <AlertDialogAction
@@ -124,7 +152,7 @@ export function PluginPermissionRequestHost() {
           >
             {t("allow")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

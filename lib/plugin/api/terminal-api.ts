@@ -1,5 +1,3 @@
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Terminal API (`ctx.terminal`) — imperative access to the
  * integrated terminal dock for plugins (build runners, dev-server
@@ -25,6 +23,8 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
  *    transport is available (plain browser).
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { spawnFromDock, killFromDock } from "@/lib/terminal/spawn-orchestrator"
 import { getLiveSession } from "@/lib/terminal/session-registry"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"

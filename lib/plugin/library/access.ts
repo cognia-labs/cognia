@@ -25,7 +25,7 @@ export interface LibraryAccessOptions {
    */
   allowOptional?: boolean
   /**
-   * Service-interface access (G01): authorizes access when the caller declares
+   * Service-interface access: authorizes access when the caller declares
    * `requiresServices[serviceId]` or `optionalServices[serviceId]` and `providerId`
    * is the active provider of `serviceId` satisfying the declared semver range.
    */

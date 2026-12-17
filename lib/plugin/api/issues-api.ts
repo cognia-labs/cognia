@@ -1,9 +1,3 @@
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import {
-  assertPersonalSink,
-  explicitHostPersonalSinkContext,
-  personalSinkContextForRun,
-} from "@/lib/execution/personal-sink"
 /**
  * Plugin Issues API (spec 2026-09-06 D9): `ctx.issues`.
  *
@@ -30,6 +24,12 @@ import {
  * cancelling runs and `agent:control` for completion holds.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import {
+  assertPersonalSink,
+  explicitHostPersonalSinkContext,
+  personalSinkContextForRun,
+} from "@/lib/execution/personal-sink"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { loadPort } from "@/lib/modules/ports"
 import {

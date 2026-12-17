@@ -21,6 +21,7 @@ import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import "fake-indexeddb/auto"
 import type { Transaction } from "dexie"
+import { PLUGIN_ENABLE_FAILED_EVENT, PLUGIN_ERROR_EVENT } from "@/lib/plugin/error-bus"
 
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
@@ -5246,6 +5247,82 @@ describe("PluginManager", () => {
       await manager.handleActivationEvent("onView:settings.plugins")
       expect(enableSpy).not.toHaveBeenCalled()
     })
+
+    it.each([false, true])(
+      "reports a startup enable rollback once per affected plugin (dependency=%s)",
+      async (dependency) => {
+        const id = dependency ? "startup-consumer" : "startup-notifications"
+        const failedId = dependency ? "startup-provider" : id
+        const plugin: Plugin = {
+          manifest: {
+            ...createManifest(id),
+            activationEvents: ["startup"],
+            ...(dependency && { dependencies: { [failedId]: "*" } }),
+          },
+          status: "installed",
+          source: "dev",
+          path: `/plugins/${id}`,
+          config: {},
+        }
+        const plugins: Record<string, Plugin> = { [id]: plugin }
+        if (dependency) {
+          plugins[failedId] = {
+            ...plugin,
+            manifest: createManifest(failedId),
+            path: `/plugins/${failedId}`,
+          }
+        }
+        const setPluginError = jest.fn()
+        mockGetState.mockReturnValue({ plugins, setPluginError })
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        const failure = new Error("configuration.onChange requires settings:read")
+        jest
+          .spyOn(
+            manager as unknown as { loadPluginInner(id: string): Promise<void> },
+            "loadPluginInner"
+          )
+          .mockRejectedValueOnce(failure)
+
+        const previous = Object.getOwnPropertyDescriptor(globalThis, "window")
+        const events = new EventTarget()
+        const notices: unknown[] = []
+        for (const type of [PLUGIN_ENABLE_FAILED_EVENT, PLUGIN_ERROR_EVENT]) {
+          events.addEventListener(type, (e) => notices.push((e as CustomEvent).detail))
+        }
+        Object.defineProperty(globalThis, "window", { configurable: true, value: events })
+        try {
+          await manager.handleActivationEvent("startup")
+          expect(notices).toEqual([
+            expect.objectContaining({ pluginId: failedId, errorMessage: failure.message }),
+            ...(dependency
+              ? [
+                  expect.objectContaining({
+                    pluginId: id,
+                    stage: "activation",
+                    message: expect.stringContaining(failure.message),
+                  }),
+                ]
+              : []),
+          ])
+          expect(getRecentActivationFailures().some((entry) => entry.pluginId === id)).toBe(true)
+          expect(setPluginError).toHaveBeenCalledWith(id, expect.stringContaining(failure.message))
+
+          jest.spyOn(manager, "enablePlugin").mockRejectedValueOnce(new Error("preflight failed"))
+          await manager.handleActivationEvent("startup")
+          expect(notices).toHaveLength(dependency ? 3 : 2)
+          expect(notices.at(-1)).toMatchObject({
+            pluginId: id,
+            stage: "activation",
+            message: "preflight failed",
+          })
+        } finally {
+          if (previous) Object.defineProperty(globalThis, "window", previous)
+          else Reflect.deleteProperty(globalThis, "window")
+          __resetRegistryForTesting()
+          __resetResilienceTelemetryForTesting()
+        }
+      }
+    )
 
     it("surfaces an activation failure (no silent swallow) and opens the breaker", async () => {
       __resetRegistryForTesting()

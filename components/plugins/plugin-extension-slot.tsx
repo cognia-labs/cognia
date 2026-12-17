@@ -30,17 +30,13 @@ import {
   type CanonicalExtensionPoint,
 } from "@/lib/plugin/contracts/plugin-points"
 import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
-import {
-  ensureBootCapability,
-  isBootCapabilityRequested,
-  subscribeBootCapabilities,
-} from "@/lib/boot/capabilities"
+import { isBootCapabilityReady, subscribeBootCapabilities } from "@/lib/boot/capabilities"
 import { usePluginStore } from "@/stores/plugin-runtime"
 
 /** Hoisted so the slot wrapper's style prop keeps a stable identity. */
 const INLINE_SIZE_CONTAINER = { containerType: "inline-size" } as const
 
-const getRuntimeRequested = () => isBootCapabilityRequested("plugin-runtime")
+const getRuntimeReady = () => isBootCapabilityReady("plugin-runtime")
 
 /**
  * Deduplicate `onView:<point>` lazy activation dispatches per manager instance
@@ -144,35 +140,33 @@ function PluginExtensionSlotActive({
 export function useLazySlotActivation(point: CanonicalExtensionPoint): void {
   // Primitive boolean selector avoids re-rendering every chat message slot on
   // unrelated boot capability updates.
-  const runtimeRequested = useSyncExternalStore(
+  const runtimeReady = useSyncExternalStore(
     subscribeBootCapabilities,
-    getRuntimeRequested,
-    getRuntimeRequested
+    getRuntimeReady,
+    getRuntimeReady
   )
 
   useEffect(() => {
+    // An empty slot is not a request to boot plugins. The initializer
+    // publishes readiness after discovery, including on startup activation.
+    if (!runtimeReady) return
     let cancelled = false
     void import("@/lib/plugin/core/manager")
       .then(async ({ getPluginManager }) => {
         if (cancelled) return undefined
-        if (runtimeRequested) {
-          await ensureBootCapability("plugin-runtime")
-          if (cancelled) return undefined
-        }
         const manager = getPluginManager()
         const pluginCount = Object.keys(usePluginStore.getState().plugins).length
-        const key = `${point}:${runtimeRequested ? "1" : "0"}`
         let seen = dispatchedViewPoints.get(manager)
         if (!seen) {
           seen = new Map()
           dispatchedViewPoints.set(manager, seen)
         }
-        if (seen.get(key) === pluginCount) return undefined
-        seen.set(key, pluginCount)
+        if (seen.get(point) === pluginCount) return undefined
+        seen.set(point, pluginCount)
         try {
           return await manager.handleActivationEvent(`onView:${point}`)
         } catch (error) {
-          if (seen.get(key) === pluginCount) seen.delete(key)
+          if (seen.get(point) === pluginCount) seen.delete(point)
           throw error
         }
       })
@@ -182,7 +176,7 @@ export function useLazySlotActivation(point: CanonicalExtensionPoint): void {
     return () => {
       cancelled = true
     }
-  }, [point, runtimeRequested])
+  }, [point, runtimeReady])
 }
 
 export function PluginExtensionSlot({ point, className, limit, fallback, context }: Props) {

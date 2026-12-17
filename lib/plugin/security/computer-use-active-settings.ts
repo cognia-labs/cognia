@@ -1,5 +1,5 @@
 /**
- * ADR-0020 W1+W3 audit — per-session active Computer Use settings cache.
+ * ADR-0020 audit — per-session active Computer Use settings cache.
  *
  * The renderer-side `applyComputerUseTools` runs at chat-send time
  * with full access to the character's `computerUseSettings`. The plugin

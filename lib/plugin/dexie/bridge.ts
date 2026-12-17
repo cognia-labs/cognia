@@ -232,7 +232,7 @@ export async function restorePluginTables(
      * those tables in a SINGLE patch, so it lands on `+1`, a lower number
      * describing the identical store set. On a real IndexedDB that difference
      * is invisible, because `nativeVerno` carries the previous session's
-     * number forward. On the headless brain it is not: fake-indexeddb starts
+     * number forward. On the headless Node backend it is not: fake-indexeddb starts
      * empty on every boot, `nativeVerno` is 0, and the restored database ends
      * up one version BELOW the snapshot that this very process wrote, which
      * `restoreTableStore` refuses as incompatible, moving the manifest aside

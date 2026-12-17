@@ -1,10 +1,3 @@
-import { withPluginContentDispatch } from "@/lib/plugin/core/invocation-identity"
-import { copyPersonalOperation } from "@/lib/execution/personal-operation"
-import {
-  bindPluginCallbacks,
-  withPluginCommandExecution,
-} from "@/lib/plugin/core/invocation-identity"
-import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 /**
  * Plugin Hooks System - Unified hook management
  *
@@ -16,6 +9,13 @@ import type { PersonalCredentialContext } from "@/lib/execution/personal-credent
  * was never instantiated outside tests; removed 2026-06-10.)
  */
 
+import { withPluginContentDispatch } from "@/lib/plugin/core/invocation-identity"
+import { copyPersonalOperation } from "@/lib/execution/personal-operation"
+import {
+  bindPluginCallbacks,
+  withPluginCommandExecution,
+} from "@/lib/plugin/core/invocation-identity"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type {
   PluginHooks,
   PluginUpdateInfo,

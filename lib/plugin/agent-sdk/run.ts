@@ -1,6 +1,3 @@
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
-import { personalOperationSources } from "@/lib/execution/personal-operation"
 /**
  * Plugin Agent SDK runtime — `runPluginAgent` (one-shot) and
  * `runPluginAgentStreamed` (async-iterable). Both adapt the typed
@@ -15,6 +12,9 @@ import { personalOperationSources } from "@/lib/execution/personal-operation"
  * so it stays unit-testable without the plugin manager.
  */
 
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
+import { personalOperationSources } from "@/lib/execution/personal-operation"
 import type {
   ExecuteAgentConfig,
   ExecuteAgentResult,
@@ -198,7 +198,7 @@ function newAgentId(meta?: RunPluginAgentMeta): string {
 }
 
 /**
- * Execute one turn through the unified authority (ADR-0090 Phase 6). Behind
+ * Execute one turn through the unified authority (ADR-0090). Behind
  * the resolver flag the service resolves the frozen spec with surface
  * "plugin" and stamps runtime/routeKind/degradedReason onto the result;
  * otherwise the legacy executor path runs unchanged.

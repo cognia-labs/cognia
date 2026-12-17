@@ -1,5 +1,3 @@
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin-facing view of the USER's scheduled tasks.
  *
@@ -32,6 +30,8 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
  * module graph, and the agent tool that does call these runs long after boot.
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import type {
   CreateScheduledTaskInput,
   ScheduledTask,

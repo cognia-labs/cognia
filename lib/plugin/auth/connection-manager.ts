@@ -1,3 +1,10 @@
+/**
+ * Auth connection manager (`AuthConnectionManager`) and host connection driver
+ * registry for plugin and integration credentials.
+ *
+ * Manages credential creation, refresh, revocation, identity conflict checks,
+ * change subscriptions, tombstone sweeps, and host-scoped authorization.
+ */
 import {
   pluginExecutionContext,
   pluginDispatchContext,
@@ -865,7 +872,7 @@ export class AuthConnectionManager {
     return credentials
   }
 
-  /** ADR-0243 phase 5 owns explicit operator Bot bindings; reverify, never trust a label. */
+  /** ADR-0243 owns explicit operator Bot bindings; reverify, never trust a label. */
   async getCredentialsForBotBinding(
     ref: AuthConnectionRef,
     pluginId: string,

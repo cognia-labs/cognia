@@ -1,6 +1,11 @@
 import { streamText } from "ai"
 import { generateEmbeddings } from "@cognia/vector/embedding"
-import { createFeatureProviderModel, resolveFeatureProvider } from "@/lib/ai/provider-consumption"
+import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
+import { resolveFeatureProvider } from "@/lib/ai/provider-resolution"
+import {
+  activatePluginRuntimeAccount,
+  blockPluginRuntimeAccount,
+} from "@/lib/plugin/security/account-runtime-gate"
 import type { WebToolRunDeps } from "@/lib/web/agent-tools"
 
 import {
@@ -54,7 +59,7 @@ jest.mock("@cognia/vector/embedding", () => ({
   },
 }))
 
-jest.mock("@/lib/ai/provider-consumption", () => ({
+jest.mock("@/lib/ai/provider-resolution", () => ({
   resolveFeatureProvider: jest.fn(() => ({
     kind: "resolved",
     providerId: "openai",
@@ -62,6 +67,8 @@ jest.mock("@/lib/ai/provider-consumption", () => ({
     modelId: "gpt-4o",
   })),
   createProviderSettingsSnapshot: jest.fn((value: unknown) => value),
+}))
+jest.mock("@/lib/ai/provider-consumption", () => ({
   createFeatureProviderModel: jest.fn(() => ({ id: "gpt-4o" })),
 }))
 
@@ -82,6 +89,7 @@ function textStream(chunks: string[]) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  activatePluginRuntimeAccount("account-a")
   mockResolve.mockReturnValue({
     kind: "resolved",
     providerId: "openai",
@@ -92,6 +100,18 @@ beforeEach(() => {
 })
 
 describe("chat", () => {
+  it("does not use the previous account's model after a switch during SDK loading", async () => {
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+    const pending = runtime
+      .chat([{ role: "user", content: "hi" }])
+      [Symbol.asyncIterator]()
+      .next()
+    activatePluginRuntimeAccount("account-b")
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockModel).not.toHaveBeenCalled()
+    expect(mockStreamText).not.toHaveBeenCalled()
+  })
+
   it("streams content and a trailing usage chunk", async () => {
     mockStreamText.mockReturnValue(textStream(["he", "llo"]))
     const runtime = createRendererHostRuntime({ pluginId: "p" })
@@ -217,6 +237,24 @@ describe("chat", () => {
 })
 
 describe("embed", () => {
+  it("invalidates the embedding request even if the same account unlocks again", async () => {
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+    const pending = runtime.embed(["a"])
+    blockPluginRuntimeAccount("account-a")
+    activatePluginRuntimeAccount("account-a")
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockEmbeddings).not.toHaveBeenCalled()
+  })
+
+  it("honors cancellation while loading the embedding adapter", async () => {
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+    const controller = new AbortController()
+    const pending = runtime.embed(["a"], { signal: controller.signal })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockEmbeddings).not.toHaveBeenCalled()
+  })
+
   it("does not dispatch cancelled inputs and propagates the signal for live requests", async () => {
     const runtime = createRendererHostRuntime({ pluginId: "p" })
     const cancelled = new AbortController()
@@ -245,6 +283,21 @@ describe("embed", () => {
       ["a"],
       expect.objectContaining({ provider: "openai", model: "text-embedding-3-small" }),
       "sk-openai"
+    )
+  })
+
+  it("maps Bedrock to the embedding catalog after loading the adapter", async () => {
+    mockResolve.mockReturnValue({ kind: "resolved", providerId: "bedrock", apiKey: "" })
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+    await expect(runtime.embed(["a"])).resolves.toEqual([[0.1, 0.2]])
+    expect(mockEmbeddings).toHaveBeenCalledWith(
+      ["a"],
+      expect.objectContaining({
+        provider: "amazon-bedrock",
+        model: "amazon.titan-embed-text-v2:0",
+        dimensions: 1024,
+      }),
+      ""
     )
   })
 
@@ -330,6 +383,22 @@ jest.mock("@/lib/router-fusion/gate/current-settings", () => ({
 jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
   loadRouterFusionHost: async () => ({ beginLedgeredUtilityCall: mockReserve }),
 }))
+
+it("settles a reservation without dispatch if the account locks during admission", async () => {
+  const failed = jest.fn()
+  mockReserve.mockImplementation(async () => {
+    blockPluginRuntimeAccount()
+    return { kind: "granted", handle: { maxOutputTokens: 20, failed } }
+  })
+  const runtime = createRendererHostRuntime({ pluginId: "p" })
+  const pending = runtime
+    .chat([{ role: "user", content: "hi" }])
+    [Symbol.asyncIterator]()
+    .next()
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+  expect(mockStreamText).not.toHaveBeenCalled()
+  expect(failed).toHaveBeenCalledWith("not_sent", null)
+})
 
 it("holds the reservation when a plugin abandons a stream after one chunk", async () => {
   const unknown = jest.fn()

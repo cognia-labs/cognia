@@ -40,14 +40,24 @@ describe("withGovernedPluginContext", () => {
 
   it("classifies the standalone CLI as a headless host", () => {
     jest.mocked(isCliHost).mockReturnValue(true)
+    const info = jest.fn(() => "logged")
+    const listSkills = jest.fn(() => [])
     const context = withGovernedPluginContext(
-      { recorder: { getAvailability: jest.fn() } },
+      {
+        recorder: { getAvailability: jest.fn() },
+        logger: { info },
+        resources: { listSkills },
+      },
       { pluginId: "demo", hasPermission: () => true }
     )
 
     expect(() => context.recorder.getAvailability()).toThrow(
       'cannot call "recorder.getAvailability": platform'
     )
+    expect(context.logger.info()).toBe("logged")
+    expect(context.resources.listSkills()).toEqual([])
+    expect(info).toHaveBeenCalledTimes(1)
+    expect(listSkills).toHaveBeenCalledTimes(1)
   })
 
   it("maps Tauri to the desktop contract platform", () => {
@@ -277,5 +287,60 @@ describe("new namespace policy refusals", () => {
     )
     expect(() => context.files.save()).toThrow("platform")
     expect(implementation).not.toHaveBeenCalled()
+  })
+})
+
+describe("remoteDesktop web and mobile compatibility (ADR-0234)", () => {
+  it.each(["web", "mobile"] as const)(
+    "allows remoteDesktop.registerProvider on %s when remote-desktop:provide is granted",
+    (platform) => {
+      const registerProvider = jest.fn((_provider: unknown) => () => {})
+      const context = withGovernedPluginContext(
+        { remoteDesktop: { registerProvider } },
+        {
+          pluginId: "cognia-remote-desktop-web-console",
+          platform,
+          hasPermission: (perm) => perm === "remote-desktop:provide",
+        }
+      )
+
+      const dispose = context.remoteDesktop.registerProvider({ id: "guacamole" })
+      expect(typeof dispose).toBe("function")
+      expect(registerProvider).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("still enforces remote-desktop:provide permission on mobile", () => {
+    const registerProvider = jest.fn((_provider: unknown) => () => {})
+    const context = withGovernedPluginContext(
+      { remoteDesktop: { registerProvider } },
+      {
+        pluginId: "cognia-remote-desktop-web-console",
+        platform: "mobile",
+        hasPermission: () => false,
+      }
+    )
+
+    expect(() => context.remoteDesktop.registerProvider({ id: "guacamole" })).toThrow(
+      /remote-desktop:provide/
+    )
+    expect(registerProvider).not.toHaveBeenCalled()
+  })
+
+  it("still blocks remoteDesktop.registerProvider on headless hosts", () => {
+    const registerProvider = jest.fn((_provider: unknown) => () => {})
+    const context = withGovernedPluginContext(
+      { remoteDesktop: { registerProvider } },
+      {
+        pluginId: "cognia-remote-desktop-web-console",
+        platform: "headless",
+        hasPermission: () => true,
+      }
+    )
+
+    expect(() => context.remoteDesktop.registerProvider({ id: "guacamole" })).toThrow(
+      'cannot call "remoteDesktop.registerProvider": platform'
+    )
+    expect(registerProvider).not.toHaveBeenCalled()
   })
 })

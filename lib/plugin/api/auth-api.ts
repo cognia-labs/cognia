@@ -1,12 +1,3 @@
-import { currentExternalServiceRuntimeContext } from "@/lib/external-services/runtime-profile"
-import {
-  createPluginCredentialAccess,
-  pluginExecutionContext,
-  bindPluginCallbacks,
-  HOST_BACKGROUND,
-  withPluginExecutionContext,
-  type PluginCredentialAccess,
-} from "@/lib/plugin/core/invocation-identity"
 /**
  * `ctx.auth` — native auth/OAuth provider API (C1).
  *
@@ -20,6 +11,15 @@ import {
  * Raycast OAuth / `withAccessToken`.
  */
 
+import { currentExternalServiceRuntimeContext } from "@/lib/external-services/runtime-profile"
+import {
+  createPluginCredentialAccess,
+  pluginExecutionContext,
+  bindPluginCallbacks,
+  HOST_BACKGROUND,
+  withPluginExecutionContext,
+  type PluginCredentialAccess,
+} from "@/lib/plugin/core/invocation-identity"
 import {
   registerAuthenticationProvider,
   getSession as registryGetSession,

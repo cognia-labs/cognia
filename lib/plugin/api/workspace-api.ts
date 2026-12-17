@@ -1,5 +1,3 @@
-import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Workspace Backend API.
  *
@@ -24,6 +22,8 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
  * See `lib/plugin/workspace/acquire.ts` for the containment rules.
  */
 
+import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { createPluginSystemLogger } from "../core/logger"
 import {
   registerWorkspaceBackend,

@@ -196,7 +196,7 @@ export async function queryTwinMemory(
       import("@/lib/modules/ports"),
       import("@/lib/twin/runtime/apply-twin-context"),
     ])
-    // The shared vector leg when one is configured; keyword search otherwise.
+    // The shared vector search path when one is configured; keyword search otherwise.
     const deps = await (await loadPort("retrieval-runtime"))?.vectorDeps()
     // Honor an explicit topK by overriding the character's ragTopK setting.
     const scoped =

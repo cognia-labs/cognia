@@ -71,7 +71,43 @@ jest.mock("@/components/modules/registry", () => ({
 
 import { PluginExtensionSlot, usePluginSlotHasExtensions } from "./plugin-extension-slot"
 import { __resetModuleSlotsForTests } from "@/components/modules/slots"
+import {
+  __resetBootCapabilitiesForTesting,
+  ensureBootCapability,
+  markBootCapabilityReady,
+} from "@/lib/boot/capabilities"
 import type { CanonicalExtensionPoint } from "@/lib/plugin/contracts/plugin-points"
+
+const mockLoadManager = jest.fn()
+const mockActivate = jest.fn()
+jest.mock("@/lib/plugin/core/manager", () => {
+  mockLoadManager()
+  const manager = { handleActivationEvent: mockActivate }
+  return { getPluginManager: () => manager }
+})
+
+it("keeps slots light until plugin boot and activates each point once after readiness", async () => {
+  __resetBootCapabilitiesForTesting("main")
+  try {
+    render(
+      <>
+        <PluginExtensionSlot point="chat.input.above" />
+        <PluginExtensionSlot point="chat.input.above" />
+      </>
+    )
+    await act(async () => {})
+    expect(mockLoadManager).not.toHaveBeenCalled()
+    act(() => {
+      void ensureBootCapability("plugin-runtime")
+    })
+    expect(mockActivate).not.toHaveBeenCalled()
+    await act(async () => markBootCapabilityReady("plugin-runtime"))
+    await waitFor(() => expect(mockActivate).toHaveBeenCalledWith("onView:chat.input.above"))
+    expect(mockActivate).toHaveBeenCalledTimes(1)
+  } finally {
+    act(() => __resetBootCapabilitiesForTesting("eager"))
+  }
+})
 
 beforeEach(() => {
   mockRegistrations = []

@@ -1,4 +1,4 @@
-// ADR-0028 Phase 5 / T2 — re-exec a plugin JS entry under the verified,
+// ADR-0028 / T2 — re-exec a plugin JS entry under the verified,
 // bundled Node 26.3.1+ runtime
 // `--permission` so the entry's filesystem / network / child-process
 // surface is bounded by the manifest's declared `PluginPermission[]`.

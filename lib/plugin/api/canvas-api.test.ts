@@ -403,6 +403,7 @@ describe("Canvas API", () => {
         title: "Original",
         content: "original content",
         type: "text",
+        language: "markdown",
       })
       api.updateDocument(docId, {
         title: "Updated Title",
@@ -435,6 +436,7 @@ describe("Canvas API", () => {
         title: "To Delete",
         content: "",
         type: "text",
+        language: "markdown",
       })
       api.deleteDocument(docId)
       expect(mockCanvasDocuments[docId]).toBeUndefined()
@@ -553,6 +555,7 @@ describe("Canvas API", () => {
         title: "Set Content",
         content: "old content",
         type: "text",
+        language: "markdown",
       })
       mockActiveCanvasId = docId
 
@@ -651,6 +654,7 @@ describe("Canvas API", () => {
         title: "Version Test",
         content: "content",
         type: "text",
+        language: "markdown",
       })
     })
 

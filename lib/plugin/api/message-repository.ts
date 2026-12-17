@@ -1,4 +1,3 @@
-import { personalMessageMetadata } from "@/lib/execution/personal-marks"
 /**
  * Plugin-facing Dexie bridge.
  *
@@ -17,6 +16,7 @@ import { personalMessageMetadata } from "@/lib/execution/personal-marks"
  * convenience for the common case.
  */
 
+import { personalMessageMetadata } from "@/lib/execution/personal-marks"
 import { isTauri } from "@/lib/platform/detect"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type { UIMessage } from "@/types"

@@ -1374,4 +1374,14 @@ describe("IPC call context forwarding and streaming RPC (G04)", () => {
     ac.abort()
     await expect(pendingNext).rejects.toMatchObject({ name: "AbortError" })
   })
+
+  it("handles undefined payloads in send without throwing Buffer.byteLength TypeError in Node", async () => {
+    const ipc = new PluginIPC()
+    ipc.registerPlugin("sender", [])
+    ipc.registerPlugin("receiver", [])
+    const received: unknown[] = []
+    ipc.subscribe("receiver", "ch", (data) => received.push(data))
+    await expect(ipc.send("sender", "receiver", "ch", undefined)).resolves.toBeUndefined()
+    expect(received).toEqual([undefined])
+  })
 })

@@ -6,8 +6,13 @@ import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import { makeSpan } from "@/lib/observability/fixtures"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
+import type { StructuredLogEntry } from "@cognia/logging"
 
-const getLogs = jest.fn(async (..._a: unknown[]) => [{ id: "l1" }, { id: "l2" }])
+function logEntry(id: string): StructuredLogEntry {
+  return { id, timestamp: new Date(0).toISOString(), level: "error", module: "chat", message: id }
+}
+
+const getLogs = jest.fn(async (..._a: unknown[]) => [logEntry("l1"), logEntry("l2")])
 const getStats = jest.fn(async () => ({ total: 2, byLevel: {}, byModule: {} }))
 const exportLogs = jest.fn(async () => '[{"id":"l1"}]')
 let logsUpdatedHandler: ((count: number) => void) | null = null
@@ -18,6 +23,7 @@ const onLogsUpdated = jest.fn((handler: (count: number) => void) => {
 })
 
 jest.mock("@cognia/logging", () => ({
+  ...jest.requireActual("@cognia/logging"),
   IndexedDBTransport: class {
     static onLogsUpdated(handler: (count: number) => void) {
       return onLogsUpdated(handler)
@@ -161,11 +167,11 @@ describe("createLogsAPI", () => {
       await Promise.resolve()
       expect(handler).not.toHaveBeenCalled()
 
-      getLogs.mockResolvedValueOnce([{ id: "l3" }, { id: "l1" }])
+      getLogs.mockResolvedValueOnce([logEntry("l3"), logEntry("l1")])
       logsUpdatedHandler?.(2)
       await Promise.resolve()
       await Promise.resolve()
-      expect(handler).toHaveBeenCalledWith([{ id: "l3" }])
+      expect(handler).toHaveBeenCalledWith([logEntry("l3")])
 
       dispose()
       expect(onLogsUpdatedDispose).toHaveBeenCalled()
@@ -291,7 +297,7 @@ describe("createLogsAPI", () => {
       getLogs.mockResolvedValueOnce([
         {
           id: "log-pii",
-          timestamp: Date.now(),
+          timestamp: new Date().toISOString(),
           level: "info",
           module: "auth",
           message: "Contact alice@example.com for details",

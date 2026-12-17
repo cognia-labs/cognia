@@ -1,3 +1,7 @@
+/**
+ * Plugin Context - Runtime context provided to plugins
+ */
+
 import { markPluginSynchronousCallback } from "./invocation-identity"
 import { withLogEgressSource } from "@cognia/logging/context"
 import { withPluginPersonalReads } from "./personal-read-projection"
@@ -7,10 +11,6 @@ import {
   installPersonalLogEgressPolicy,
   runPersonalEgressOperation,
 } from "@/lib/execution/personal-egress"
-/**
- * Plugin Context - Runtime context provided to plugins
- */
-
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { nanoid } from "nanoid"

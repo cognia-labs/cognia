@@ -5264,10 +5264,7 @@ describe("F2 retained plugin instance exposure", () => {
     it("P0-10: fs.appendText invokes atomic fs:appendText directly without readText", async () => {
       mockIsTauri.mockReturnValue(true)
       resetPermissionGuard()
-      getPermissionGuard().grant("write-only-fs", "filesystem:write", {
-        grantedBy: "user",
-        tier: "silent",
-      })
+      getPermissionGuard().grant("write-only-fs", "filesystem:write", { grantedBy: "user" })
       const ctx = createPluginContext(
         createMockPlugin({ manifest: { ...mockManifest, id: "write-only-fs" } }),
         mockManager
@@ -5304,14 +5301,8 @@ describe("F2 retained plugin instance exposure", () => {
     it("P0-11: db.transaction generates unique txIds and preserves original error when rollback fails", async () => {
       mockIsTauri.mockReturnValue(true)
       resetPermissionGuard()
-      getPermissionGuard().grant("tx-plugin", "database:read", {
-        grantedBy: "user",
-        tier: "silent",
-      })
-      getPermissionGuard().grant("tx-plugin", "database:write", {
-        grantedBy: "user",
-        tier: "silent",
-      })
+      getPermissionGuard().grant("tx-plugin", "database:read", { grantedBy: "user" })
+      getPermissionGuard().grant("tx-plugin", "database:write", { grantedBy: "user" })
       const ctx = createPluginContext(
         createMockPlugin({ manifest: { ...mockManifest, id: "tx-plugin" } }),
         mockManager
@@ -5339,10 +5330,7 @@ describe("F2 retained plugin instance exposure", () => {
     it("P0-12: desktop network.fetch honors AbortSignal and decodes base64 binary responses", async () => {
       mockIsTauri.mockReturnValue(true)
       resetPermissionGuard()
-      getPermissionGuard().grant("net-plugin", "network:fetch", {
-        grantedBy: "user",
-        tier: "silent",
-      })
+      getPermissionGuard().grant("net-plugin", "network:fetch", { grantedBy: "user" })
       const ctx = createPluginContext(
         createMockPlugin({ manifest: { ...mockManifest, id: "net-plugin" } }),
         mockManager
@@ -5445,14 +5433,8 @@ describe("F2 retained plugin instance exposure", () => {
 
       mockIsTauri.mockReturnValue(true)
       resetPermissionGuard()
-      getPermissionGuard().grant("bin-plugin", "filesystem:read", {
-        grantedBy: "user",
-        tier: "silent",
-      })
-      getPermissionGuard().grant("bin-plugin", "filesystem:write", {
-        grantedBy: "user",
-        tier: "silent",
-      })
+      getPermissionGuard().grant("bin-plugin", "filesystem:read", { grantedBy: "user" })
+      getPermissionGuard().grant("bin-plugin", "filesystem:write", { grantedBy: "user" })
       const binCtx = createPluginContext(
         createMockPlugin({ manifest: { ...mockManifest, id: "bin-plugin" } }),
         mockManager

@@ -1,7 +1,3 @@
-import {
-  markPluginSynchronousRenderer,
-  markPluginSynchronousCallback,
-} from "@/lib/plugin/core/invocation-identity"
 /**
  * View bridge (B2).
  *
@@ -16,6 +12,10 @@ import {
  * message-renderer bridge shape so it plugs into MODULE_BRIDGE_CAPABILITIES.
  */
 
+import {
+  markPluginSynchronousRenderer,
+  markPluginSynchronousCallback,
+} from "@/lib/plugin/core/invocation-identity"
 import type React from "react"
 import type { PluginManifest } from "@/types/plugin/plugin"
 import type {

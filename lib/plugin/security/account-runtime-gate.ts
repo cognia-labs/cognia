@@ -40,6 +40,16 @@ export function getPluginRuntimeAccountRevision(): number {
   return revision
 }
 
+/** Recheck after an asynchronous load, before using profile data or dispatching work. */
+export function capturePluginAccountGuard(): () => void {
+  const expected = revision
+  return () => {
+    if (expected !== revision || !pluginRuntimeAccountAvailable()) {
+      throw new DOMException("Plugin runtime account changed", "AbortError")
+    }
+  }
+}
+
 export function pluginRuntimeAccountAvailable(): boolean {
   // Existing isolated unit tests construct permission guards without the app
   // account lifecycle. Production enables enforcement before plugin boot.

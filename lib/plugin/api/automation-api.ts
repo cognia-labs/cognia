@@ -23,7 +23,7 @@
  * UNSUPPORTED_PLATFORM.
  */
 
-import { desktop, type CallContext } from "@/lib/automation/client"
+import { backgroundWindow, desktop, type CallContext } from "@/lib/automation/client"
 import { useChatStore } from "@/stores/chat"
 import { getActiveComputerUseSettings } from "@/lib/plugin/security/computer-use-active-settings"
 import { captureScreenshot } from "@/lib/ui/screenshot"
@@ -113,6 +113,40 @@ async function hostPinnedElements(
   }
 }
 
+function requireUnboundSession(sessionId?: string) {
+  if (sessionId && backgroundWindow.reserved({ source: "chat", sessionId })) {
+    throw new Error("WINDOW_HOST_ONLY")
+  }
+}
+
+// A legacy Host can silently ignore unknown fields. Reject window mode at
+// the plugin boundary, including a handle nested in an action target.
+function appOnly<T>(input: T, depth = 0): T {
+  if (!input || typeof input !== "object") return input
+  for (const field of [
+    "windowRef",
+    "candidateId",
+    "strictBackgroundWindow",
+    "strictBackgroundWindowSlots",
+    "strictBackgroundWindowFind",
+    "findText",
+    "slot",
+    "bindingGeneration",
+    "includeScreenshot",
+    "operationId",
+    "waitId",
+    "goal",
+    "alias",
+  ]) {
+    if (field in input) throw new Error("WINDOW_HOST_ONLY")
+  }
+  if (depth < 3)
+    for (const key of ["state", "target", "handle", "action", "from", "opts", "elementRef"]) {
+      if (key in input) appOnly((input as Record<string, unknown>)[key], depth + 1)
+    }
+  return input
+}
+
 async function buildComputerUseCallContext(
   pluginId: string,
   origin: PluginComputerUseOrigin | undefined,
@@ -128,6 +162,8 @@ async function buildComputerUseCallContext(
   const focusedSessionId = runtime.focusedSessionId()
   const consentSessionId =
     origin?.sessionId ?? (fallbackScope ? fallbackScope.sessionId : focusedSessionId)
+  appOnly(origin)
+  requireUnboundSession(consentSessionId)
   if (consentSessionId) {
     context.sessionKey = consentSessionId
     // A plugin-provided session id is provenance, not authority: it may not be
@@ -159,7 +195,9 @@ async function buildComputerUseCallContext(
     runtime.sandbox.hostFallbackRuntimeRef
   // Preserve the bound record's characterId as well as its routing id. The
   // focused session scopes consent only and cannot supply delegation identity.
-  return runtime.sandbox.decorateComputerUseContext(runtimeRef, context)
+  const resolved = await runtime.sandbox.decorateComputerUseContext(runtimeRef, context)
+  requireUnboundSession(consentSessionId)
+  return resolved
 }
 
 /** Push a captured frame to the live view, skipping withheld (deduped) ones. */
@@ -198,8 +236,15 @@ export function createAutomationAPI(
   // The plugin never supplies the call context — we always stamp the plugin
   // surface + id so it can neither impersonate another surface nor drop its id.
   const ctx = { surface: "plugin", pluginId } as const
-  const legacyActivity = <T>(action: string, run: () => Promise<T>) =>
-    withPipActivity(runtime.focusedSessionId(), action, run, null)
+  const legacyActivity = async <T>(action: string, run: () => Promise<T>) => {
+    const sessionId = runtime.focusedSessionId()
+    requireUnboundSession(sessionId)
+    return withPipActivity(sessionId, action, run, null)
+  }
+  const legacyRead = async <T>(run: () => Promise<T>) => {
+    requireUnboundSession(runtime.focusedSessionId())
+    return run()
+  }
 
   const appActivity = <T>(
     action: string,
@@ -234,20 +279,24 @@ export function createAutomationAPI(
   const api: PluginAutomationAPI = {
     // read
     capabilities: () => runtime.desktop.capabilities(),
-    getFocus: () => runtime.desktop.getFocus(ctx),
-    readTree: (root = null, opts = {}) => runtime.desktop.readTree(root, opts, ctx),
-    find: (locator) => runtime.desktop.find(locator, ctx),
-    cursorPosition: () => runtime.desktop.cursorPosition(ctx),
-    pickAtPoint: (point) => runtime.desktop.pickAtPoint(point, ctx),
+    getFocus: () => legacyRead(() => runtime.desktop.getFocus(ctx)),
+    readTree: (root = null, opts = {}) =>
+      legacyRead(() => runtime.desktop.readTree(appOnly(root), appOnly(opts), ctx)),
+    find: (locator) => legacyRead(() => runtime.desktop.find(appOnly(locator), ctx)),
+    cursorPosition: () => legacyRead(() => runtime.desktop.cursorPosition(ctx)),
+    pickAtPoint: (point) => legacyRead(() => runtime.desktop.pickAtPoint(appOnly(point), ctx)),
     // screenshot
-    screenshot: (opts = {}) => {
+    screenshot: async (opts = {}) => {
       const sessionKey = runtime.focusedSessionId()
+      requireUnboundSession(sessionKey)
+      appOnly(opts)
       return withPipActivity(
         sessionKey,
         "screenshot",
         async (activityId) => {
           const release = await suppressComputerUsePipForCapture(sessionKey, "local-desktop")
           try {
+            requireUnboundSession(sessionKey)
             const screenshot = await runtime.desktop.screenshot(opts, ctx)
             publishFrame(sessionKey, screenshot, activityId)
             return screenshot
@@ -258,7 +307,7 @@ export function createAutomationAPI(
         null
       )
     },
-    captureDisplay: () => runtime.captureDisplay(),
+    captureDisplay: () => legacyRead(() => runtime.captureDisplay()),
     listApps: async (origin) =>
       runtime.desktop.listApps(await buildComputerUseCallContext(pluginId, origin, runtime)),
     getAppState: (sessionId, locator, options = {}, origin) =>
@@ -266,6 +315,8 @@ export function createAutomationAPI(
         "get_app_state",
         origin,
         async (callCtx, activityId) => {
+          appOnly(locator)
+          appOnly(options)
           const release = await suppressComputerUsePipForCapture(
             callCtx.sessionKey,
             callCtx.sandboxConnectionId ? "none" : "local-desktop"
@@ -277,6 +328,7 @@ export function createAutomationAPI(
             pinnedElements.length > 0 ? { ...callerOptions, pinnedElements } : callerOptions
           let revision
           try {
+            requireUnboundSession(callCtx.sessionKey)
             revision = await runtime.desktop.getAppState(sessionId, locator, hostOptions, callCtx)
           } finally {
             release()
@@ -300,8 +352,8 @@ export function createAutomationAPI(
       ),
     queryElements: async (state, locator, limit = 100, origin) =>
       runtime.desktop.queryElements(
-        state,
-        locator,
+        appOnly(state),
+        appOnly(locator),
         limit,
         await buildComputerUseCallContext(pluginId, origin, runtime)
       ),
@@ -309,14 +361,14 @@ export function createAutomationAPI(
       appActivity(
         "find_text",
         origin,
-        (ctx, activityId) => findScreenText({ ...args, ctx }, activityId),
+        (ctx, activityId) => findScreenText({ ...appOnly(args), ctx }, activityId),
         args.state?.sessionId
       ),
     clickText: (args, origin) =>
       appActivity(
         "click_text",
         origin,
-        (ctx, activityId) => clickScreenText({ ...args, ctx }, activityId),
+        (ctx, activityId) => clickScreenText({ ...appOnly(args), ctx }, activityId),
         args.state?.sessionId
       ),
     zoom: (state, region, origin) =>
@@ -324,7 +376,7 @@ export function createAutomationAPI(
         "zoom",
         origin,
         async (callCtx, activityId) => {
-          const zoomed = await runtime.desktop.zoom(state, region, callCtx)
+          const zoomed = await runtime.desktop.zoom(appOnly(state), appOnly(region), callCtx)
           publishFrame(
             callCtx.sessionKey,
             zoomed.screenshot,
@@ -337,7 +389,7 @@ export function createAutomationAPI(
       ),
     expandElement: async (handle, continuationToken = null, limit = 250, origin) =>
       runtime.desktop.expandElement(
-        handle,
+        appOnly(handle),
         continuationToken,
         limit,
         await buildComputerUseCallContext(pluginId, origin, runtime)
@@ -346,7 +398,7 @@ export function createAutomationAPI(
       appActivity(
         "perform_action",
         origin,
-        (ctx) => runtime.desktop.performAction(request, ctx),
+        (ctx) => runtime.desktop.performAction(appOnly(request), ctx),
         request.target?.kind === "element"
           ? request.target.handle.sessionId
           : request.target?.kind === "pixel"
@@ -355,26 +407,34 @@ export function createAutomationAPI(
       ),
     // click
     click: (target, opts = {}) =>
-      legacyActivity("left_click", () => runtime.desktop.click(target, opts, ctx)),
+      legacyActivity("left_click", () =>
+        runtime.desktop.click(appOnly(target), appOnly(opts), ctx)
+      ),
     mouseButton: (button, transition) =>
       legacyActivity(transition === "down" ? "left_mouse_down" : "left_mouse_up", () =>
         runtime.desktop.mouseButton(button, transition, ctx)
       ),
     // type
-    type: (text, opts = {}) => legacyActivity("type", () => runtime.desktop.type(text, opts, ctx)),
+    type: (text, opts = {}) =>
+      legacyActivity("type", () => runtime.desktop.type(appOnly(text), appOnly(opts), ctx)),
     paste: (text) => legacyActivity("type", () => runtime.desktop.paste(text, ctx)),
     keys: (chord) => legacyActivity("key", () => runtime.desktop.keys(chord, ctx)),
     holdKey: (chord, durationMs) =>
       legacyActivity("hold_key", () => runtime.desktop.holdKey(chord, durationMs, ctx)),
     // pointer
-    mouseMove: (point) => legacyActivity("mouse_move", () => runtime.desktop.mouseMove(point, ctx)),
+    mouseMove: (point) =>
+      legacyActivity("mouse_move", () => runtime.desktop.mouseMove(appOnly(point), ctx)),
     drag: (from, to, opts = {}) =>
-      legacyActivity("left_click_drag", () => runtime.desktop.drag(from, to, opts, ctx)),
+      legacyActivity("left_click_drag", () =>
+        runtime.desktop.drag(appOnly(from), appOnly(to), appOnly(opts), ctx)
+      ),
     scroll: (target, opts = {}) =>
-      legacyActivity("scroll", () => runtime.desktop.scroll(target, opts, ctx)),
+      legacyActivity("scroll", () => runtime.desktop.scroll(appOnly(target), appOnly(opts), ctx)),
     // window
     windowOp: (target, op) =>
-      legacyActivity("perform_action", () => runtime.desktop.windowOp(target, op, ctx)),
+      legacyActivity("perform_action", () =>
+        runtime.desktop.windowOp(appOnly(target), appOnly(op), ctx)
+      ),
     launchApp: (app, action) =>
       legacyActivity("perform_action", () => runtime.desktop.launchApp(app, action, ctx)),
   }

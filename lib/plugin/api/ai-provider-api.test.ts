@@ -3,7 +3,8 @@
  */
 
 import { streamText } from "ai"
-import { createFeatureProviderModel, resolveFeatureProvider } from "@/lib/ai/provider-consumption"
+import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
+import { resolveFeatureProvider } from "@/lib/ai/provider-resolution"
 import { generateEmbeddings } from "@cognia/vector/embedding"
 import {
   createAIProviderAPI,
@@ -38,7 +39,7 @@ jest.mock("@/stores/settings/settings-store", () => ({
           defaultModel: "gpt-4o",
         },
       },
-      customProviders: {},
+      customProviders: [],
     })),
   },
 }))
@@ -59,9 +60,12 @@ jest.mock("@cognia/vector/embedding", () => ({
   generateEmbeddings: jest.fn(),
 }))
 
-jest.mock("@/lib/ai/provider-consumption", () => ({
-  createProviderSettingsSnapshot: jest.fn((input) => input),
+jest.mock("@/lib/ai/provider-resolution", () => ({
+  ...jest.requireActual("@/lib/ai/provider-resolution"),
   resolveFeatureProvider: jest.fn(),
+}))
+
+jest.mock("@/lib/ai/provider-consumption", () => ({
   createFeatureProviderModel: jest.fn(),
 }))
 
@@ -108,6 +112,7 @@ describe("AI Provider API", () => {
     })
     mockCreateFeatureProviderModel.mockReturnValue({ id: "built-in-chat-model" } as never)
     mockStreamText.mockReturnValue({
+      finishReason: Promise.resolve("stop"),
       textStream: (async function* () {
         yield "Hello"
         yield " from built-in"
@@ -399,7 +404,11 @@ describe("AI Provider API", () => {
 
       const chunks = await collectChunks(api.chat(messages))
 
-      expect(chunks.map((chunk) => chunk.content)).toEqual(["Hello", " from built-in"])
+      expect(chunks).toEqual([
+        { content: "Hello" },
+        { content: " from built-in" },
+        { content: "", finishReason: "stop" },
+      ])
       expect(mockCreateFeatureProviderModel).toHaveBeenCalled()
       expect(mockStreamText).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -542,6 +551,7 @@ describe("AI Provider API", () => {
 
     it("should surface end-of-stream token usage on a trailing chunk", async () => {
       mockStreamText.mockReturnValue({
+        finishReason: Promise.resolve("stop"),
         textStream: (async function* () {
           yield "Hi"
         })(),
@@ -551,7 +561,8 @@ describe("AI Provider API", () => {
       const api = createAIProviderAPI(testPluginId)
       const chunks = await collectChunks(api.chat([{ role: "user", content: "Hello" }]))
 
-      const usageChunk = chunks.find((c) => c.usage)
+      const usageChunk = chunks.at(-1)
+      expect(usageChunk?.finishReason).toBe("stop")
       expect(usageChunk?.usage).toEqual({
         promptTokens: 12,
         completionTokens: 4,
@@ -561,6 +572,7 @@ describe("AI Provider API", () => {
 
     it("should not emit a usage chunk when the provider reports none", async () => {
       mockStreamText.mockReturnValue({
+        finishReason: Promise.resolve("length"),
         textStream: (async function* () {
           yield "Hi"
         })(),
@@ -571,7 +583,7 @@ describe("AI Provider API", () => {
       const chunks = await collectChunks(api.chat([{ role: "user", content: "Hello" }]))
 
       expect(chunks.every((c) => c.usage === undefined)).toBe(true)
-      expect(chunks.map((c) => c.content)).toEqual(["Hi"])
+      expect(chunks).toEqual([{ content: "Hi" }, { content: "", finishReason: "length" }])
     })
 
     it("should throw a structured NO_PROVIDER_AVAILABLE error when built-in fallback is unavailable", async () => {
@@ -629,7 +641,7 @@ describe("AI Provider API", () => {
             name: "Custom Embed",
             provider: "embed-provider",
             contextLength: 2048,
-            capabilities: ["embed"],
+            capabilities: ["embedding"],
           },
         ],
         chat: async function* () {

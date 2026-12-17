@@ -1,5 +1,6 @@
 const mockVerifiedPreflight = jest.fn()
 const mockStart = jest.fn()
+const mockResume = jest.fn()
 const mockStatus = jest.fn()
 const mockRun = jest.fn()
 
@@ -35,16 +36,17 @@ jest.mock("@/lib/ai/eval/project-service", () => ({
     verifiedPreflight = mockVerifiedPreflight
     start = mockStart
     pause = jest.fn()
-    resume = jest.fn()
+    resume = mockResume
     cancel = jest.fn()
     status = mockStatus
     report = jest.fn()
     extendBudget = jest.fn()
   },
 }))
-jest.mock("@/lib/ai/eval/browser-execution", () => ({
+const mockLoadExecution = jest.fn(() => ({
   createBrowserEvalOrchestrator: () => ({ run: mockRun }),
 }))
+jest.mock("@/lib/ai/eval/browser-execution", () => mockLoadExecution())
 jest.mock("@/lib/ai/eval/artifact-crypto", () => ({
   loadOrCreateEvalArtifactKey: jest.fn(async () => new Uint8Array(32)),
 }))
@@ -55,9 +57,8 @@ jest.mock("@cognia/eval-core", () => ({
 }))
 jest.mock("@/lib/app-version", () => ({ APP_VERSION: "test" }))
 
-import { runEvalService } from "@/lib/ai/eval/service"
-import { useProjectStore } from "@/stores/project/project-store"
-import { createEvalAPI } from "./eval-api"
+import { activatePluginRuntimeAccount } from "../security/account-runtime-gate"
+const { createEvalAPI } = jest.requireActual<typeof import("./eval-api")>("./eval-api")
 
 describe("createEvalAPI", () => {
   beforeEach(() => {
@@ -70,11 +71,70 @@ describe("createEvalAPI", () => {
     mockStatus.mockResolvedValue({ experiment: { state: "running" } })
   })
 
+  it("aborts a pending read when the active account changes", async () => {
+    const pending = createEvalAPI().getRun("run")
+    activatePluginRuntimeAccount("next-account")
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+  })
+
+  it.each(["start", "resume"] as const)(
+    "keeps status usable if %s cannot load execution",
+    async (action) => {
+      jest.resetModules()
+      const unavailable = new Error("execution chunk unavailable")
+      mockLoadExecution.mockImplementationOnce(() => {
+        throw unavailable
+      })
+      const api = createEvalAPI()
+      await expect(
+        api.runProject({ action: "status", experimentId: "experiment" })
+      ).resolves.toEqual({ experiment: { state: "running" } })
+      await expect(
+        api.runProject({ action, projectId: "project", experimentId: "experiment" })
+      ).rejects.toBe(unavailable)
+      expect(mockResume).not.toHaveBeenCalled()
+      expect(mockStart).not.toHaveBeenCalled()
+      expect(mockRun).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["start", "resume"] as const)("cancels %s while execution loads", async (action) => {
+    jest.resetModules()
+    const controller = new AbortController()
+    mockLoadExecution.mockImplementationOnce(() => {
+      controller.abort()
+      return { createBrowserEvalOrchestrator: () => ({ run: mockRun }) }
+    })
+    await expect(
+      createEvalAPI().runProject({
+        action,
+        projectId: "project",
+        experimentId: "experiment",
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(mockStart).not.toHaveBeenCalled()
+    expect(mockResume).not.toHaveBeenCalled()
+    expect(mockRun).not.toHaveBeenCalled()
+  })
+
+  it("cancels pending dataset requests before execution", async () => {
+    const controller = new AbortController()
+    const pending = createEvalAPI().runDataset({
+      datasetId: "dataset",
+      model: "model",
+      signal: controller.signal,
+    })
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect((await import("@/lib/ai/eval/service")).runEvalService).not.toHaveBeenCalled()
+  })
+
   it("runs a dataset through the canonical service", async () => {
     await expect(
       createEvalAPI().runDataset({ datasetId: "dataset", model: "model" })
     ).resolves.toEqual(expect.objectContaining({ runIds: ["run"], passAt1: 1, gatePassed: true }))
-    expect(runEvalService).toHaveBeenCalledWith(
+    expect((await import("@/lib/ai/eval/service")).runEvalService).toHaveBeenCalledWith(
       expect.objectContaining({
         datasetId: "dataset",
         config: expect.objectContaining({
@@ -84,12 +144,22 @@ describe("createEvalAPI", () => {
     )
   })
 
+  it("lists datasets and reads runs without starting an experiment", async () => {
+    const api = createEvalAPI()
+    await expect(api.listDatasets()).resolves.toEqual([{ id: "dataset" }])
+    await expect(api.getRun("run")).resolves.toEqual({ runId: "run" })
+    await expect(api.getRun("missing")).resolves.toBeUndefined()
+    expect(mockStart).not.toHaveBeenCalled()
+    expect(mockRun).not.toHaveBeenCalled()
+  })
+
   it("runs a chat target in a workspace root and refuses any other directory", async () => {
+    const { useProjectStore } = await import("@/stores/project/project-store")
     useProjectStore.setState({
       projects: [{ id: "ws", name: "Repo", roots: [{ id: "r", path: "/repo", isPrimary: true }] }],
     } as never)
     await createEvalAPI().runDataset({ datasetId: "dataset", model: "model", cwd: "/repo/" })
-    expect(runEvalService).toHaveBeenCalledWith(
+    expect((await import("@/lib/ai/eval/service")).runEvalService).toHaveBeenCalledWith(
       expect.objectContaining({
         config: expect.objectContaining({
           targets: [expect.objectContaining({ kind: "chat", cwd: "/repo/" })],
@@ -131,7 +201,7 @@ it("accepts a pinned version and an explicit judge override", async () => {
     targetKind: "workflow",
     judgeModel: "judge-2",
   })
-  expect(runEvalService).toHaveBeenCalledWith(
+  expect((await import("@/lib/ai/eval/service")).runEvalService).toHaveBeenCalledWith(
     expect.objectContaining({
       judgeModel: "judge-2",
       config: expect.objectContaining({ targets: [expect.objectContaining({ versionId: "v1" })] }),

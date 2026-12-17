@@ -14,20 +14,21 @@ import { transport } from "@/lib/tauri"
 import { saveExport } from "@/lib/files/save-export"
 import { invokePluginApi } from "@/lib/plugin/core/transport"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
+import { capturePluginAccountGuard } from "@/lib/plugin/security/account-runtime-gate"
 import { callMediaBinary } from "@/lib/media/transport"
 import { getActiveRemoteEndpoint } from "@/lib/tauri/transport-routing"
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import {
   IMAGE_EDIT_PROVIDER_IDS,
   isImageEditProvider,
   resolveImageModel,
   type ImageEditProviderId,
 } from "@/lib/ai/media/image-generation-sdk"
-import { generateProviderImage } from "@/lib/ai/media/provider-generation"
+import type { ProviderImageGenerationRequest } from "@/lib/ai/media/provider-generation"
 import { getVideoJobEngine, getVideoJobHost } from "@/lib/ai/media/video-jobs/host"
 import { ensureRendererVideoJobHost } from "@/lib/ai/media/video-jobs/renderer-host"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
@@ -1258,6 +1259,7 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
       ): Promise<ImageData> => {
         assertNoLeakingPii(pluginId, "ctx.media.ai.generateImage", [prompt])
         return runGeneratedMediaAi(pluginId, "ai.generateImage", async () => {
+          options?.abortSignal?.throwIfAborted()
           const referenceImages = options?.referenceImages?.map((image) =>
             imageDataToDataUrl(image)
           )
@@ -1269,7 +1271,7 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
                   ...(options?.mask ? { mask: imageDataToDataUrl(options.mask) } : {}),
                 }
               : prompt
-          const result = await generateProviderImage({
+          const request: ProviderImageGenerationRequest = {
             snapshot: currentProviderSettingsSnapshot(),
             prompt: generationPrompt,
             ...(options?.providerId ? { providerId: options.providerId } : {}),
@@ -1279,7 +1281,12 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
             ...(options?.seed !== undefined ? { seed: options.seed } : {}),
             ...(options?.providerOptions ? { providerOptions: options.providerOptions } : {}),
             ...(options?.abortSignal ? { abortSignal: options.abortSignal } : {}),
-          })
+          }
+          const assertCurrent = capturePluginAccountGuard()
+          const { generateProviderImage } = await import("@/lib/ai/media/provider-generation")
+          assertCurrent()
+          request.abortSignal?.throwIfAborted()
+          const result = await generateProviderImage(request)
           return dataUrlToImageData(`data:${result.image.mediaType};base64,${result.image.base64}`)
         })
       },

@@ -1097,6 +1097,9 @@ export class PluginManager {
    * "enabled"` early-return races the late `store.enablePlugin` flip.
    */
   private enableInFlight: Map<string, Promise<void>> = new Map()
+  // A rollback may propagate through another plugin's dependency activation.
+  // Only the plugin that already emitted the dedicated notice owns that error.
+  private readonly notifiedEnableFailures = new WeakMap<Error, string>()
 
   /**
    * Tail of the per-plugin `reloadPlugin` queue. Each step of a reload is
@@ -5634,6 +5637,8 @@ export class PluginManager {
       // for, translates via next-intl, and renders via sonner. SSR
       // and Tauri-isolated worker contexts where `window` is missing
       // are safe no-ops.
+      const failure =
+        error instanceof PluginDataVersionError ? error : new PluginEnableError(pluginId, error)
       if (typeof window !== "undefined") {
         const detail: PluginEnableFailedEventDetail = {
           pluginId,
@@ -5642,9 +5647,9 @@ export class PluginManager {
           reason,
         }
         window.dispatchEvent(new CustomEvent(PLUGIN_ENABLE_FAILED_EVENT, { detail }))
+        this.notifiedEnableFailures.set(failure, pluginId)
       }
-      if (error instanceof PluginDataVersionError) throw error
-      throw new PluginEnableError(pluginId, error)
+      throw failure
     }
   }
 
@@ -7185,14 +7190,16 @@ export class PluginManager {
         const message = error instanceof Error ? error.message : String(error)
         recordActivationFailure(pluginId, event, error, Date.now())
         usePluginStore.getState().setPluginError(pluginId, message)
-        dispatchPluginError({
-          pluginId,
-          pluginName: plugin.manifest.name || pluginId,
-          stage: "activation",
-          message,
-          severity: "error",
-          recoverable: true,
-        })
+        if (!(error instanceof Error && this.notifiedEnableFailures.get(error) === pluginId)) {
+          dispatchPluginError({
+            pluginId,
+            pluginName: plugin.manifest.name || pluginId,
+            stage: "activation",
+            message,
+            severity: "error",
+            recoverable: true,
+          })
+        }
         recordSilentFailure(
           pluginId,
           {

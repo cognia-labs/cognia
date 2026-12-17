@@ -1,4 +1,3 @@
-import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Tool-Result Renderer API.
  *
@@ -16,6 +15,7 @@ import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-iden
  * warning below says so.
  */
 
+import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 import { createPluginSystemLogger } from "../core/logger"
 import { pluginHasApiPermission } from "./permission-api"
 import {

@@ -1,4 +1,3 @@
-import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Message Part Renderer API.
  *
@@ -8,6 +7,7 @@ import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-iden
  * surfaces feel consistent.
  */
 
+import { markPluginSynchronousRenderer } from "@/lib/plugin/core/invocation-identity"
 import { createPluginSystemLogger } from "../core/logger"
 import { pluginHasApiPermission } from "./permission-api"
 import {

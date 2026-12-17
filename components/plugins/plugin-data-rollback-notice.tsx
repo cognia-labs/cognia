@@ -57,7 +57,7 @@ export function PluginDataRollbackNotice({ data, checkFailed, name, version, cla
 
   return (
     <p
-      className={cn("flex gap-2 text-sm text-amber-700 dark:text-amber-400", className)}
+      className={cn("flex gap-2 text-sm text-warning-ink", className)}
       data-testid="plugin-data-rollback-restore"
     >
       <DatabaseBackupIcon className="size-4 shrink-0 mt-0.5" aria-hidden="true" />

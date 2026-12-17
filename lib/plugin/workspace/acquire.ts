@@ -1,5 +1,3 @@
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Turns a repository reference into a checkout a plugin can read.
  *
@@ -22,6 +20,8 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
  *   repository, the user opens it.
  */
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import {
   readWorkspaceFile,
   listWorkspaceRoots,
@@ -356,7 +356,7 @@ export function defaultAcquireDeps(
   pluginId: string,
   openRoots: () => string[] | Promise<string[]>
 ): AcquireDeps {
-  // A headless brain is the execution host, using its service transport. The
+  // A headless Node backend is the execution host, using its service transport. The
   // desktop-only plugin-data command cannot serve it. Reuse the host's own
   // filesystem root discovery and confinement instead of returning a Git-only
   // opaque reference that filesystem and process APIs cannot resolve.

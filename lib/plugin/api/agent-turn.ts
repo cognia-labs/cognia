@@ -1,7 +1,3 @@
-import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
-import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
-import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
-import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
 /**
  * A synchronous, tool-enabled agent turn, run headlessly on a plugin's behalf.
  *
@@ -27,7 +23,7 @@ import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
  * un-prompted Edit/Write/Bash to anyone who picks that persona from the
  * character list. Pass `"bypassPermissions"` explicitly, per call.
  *
- * Every turn is unattended (ADR-0224 A7). It carries a permission profile: the
+ * Every turn is unattended (ADR-0224). It carries a permission profile: the
  * host's ceiling, narrowed by any profile the caller's grants declare (a Bot's
  * installation profile arrives that way). Outbound messages, secret use and
  * host configuration changes therefore ask a person even under
@@ -35,6 +31,10 @@ import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
  * than denied, with the turn's wall clock stopped while it waits.
  */
 
+import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
+import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
+import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
+import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
 import {
   PluginAgentTurnError,
   type PluginAgentTurnRequest,
@@ -622,7 +622,7 @@ export async function runPluginAgentTurn(
         }
         const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
         await enforceRunAuthorityOnSendOptions(entry.id, sendOptions)
-        // F05: capture file changes for writable builtin Plugin/Bot turns
+        // Capture file changes for writable builtin Plugin/Bot turns
         // (no-op if caller already opened a lease or no workspace Host exists).
         const { openSendOptionsWorkspaceTurn } = await import("@/lib/task-workspace/run-lease")
         const workspaceTurn = await openSendOptionsWorkspaceTurn(sendOptions, {

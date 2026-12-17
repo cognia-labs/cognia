@@ -1,5 +1,5 @@
 /**
- * ADR-0020 W3 — per-session Computer Use chat-modal grant store.
+ * ADR-0020 — per-session Computer Use chat-modal grant store.
  *
  * Wave 1 plumbed `Character.computerUseSettings.chatConsentMode` onto
  * `SendOptions.computerUseConsentMode`. Wave 3 consumes it: when the

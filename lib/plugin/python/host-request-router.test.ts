@@ -476,4 +476,32 @@ describe("Python streaming RPC", () => {
     expect(await invoke("next")).toMatchObject({ ok: false })
     expect(closed).toHaveBeenCalledTimes(1)
   })
+
+  it("caps concurrent open Python streams at 64 per plugin context", async () => {
+    const lifetime = new AbortController()
+    const context = contextWith({
+      lifecycle: { signal: lifetime.signal },
+      ai: {
+        async *chat() {
+          yield "chunk"
+        },
+      },
+    })
+    for (let i = 0; i < 64; i++) {
+      const open = await routePythonHostRequest(
+        frame("ai.chat", { $stream: { action: "open", id: `s-${i}` }, args: [[]] }),
+        { getContext: () => context }
+      )
+      expect(open).toEqual({ ok: true, result: null })
+    }
+    const overflow = await routePythonHostRequest(
+      frame("ai.chat", { $stream: { action: "open", id: "s-64" }, args: [[]] }),
+      { getContext: () => context }
+    )
+    expect(overflow).toEqual({
+      ok: false,
+      error: expect.stringContaining("concurrency limit (64)"),
+    })
+    lifetime.abort()
+  })
 })

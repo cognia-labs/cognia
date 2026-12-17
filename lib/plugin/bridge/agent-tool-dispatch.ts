@@ -1,8 +1,3 @@
-import {
-  bindPersonalOperationOrigin,
-  personalOperationScope,
-} from "@/lib/execution/personal-operation"
-import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Renderer-side IPC handler for `plugin_tool_exec` events from the SDK
  * sidecar (M2 of the plugin-first Computer Use plan).
@@ -26,6 +21,11 @@ import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identit
  * renderer-side event router.
  */
 
+import {
+  bindPersonalOperationOrigin,
+  personalOperationScope,
+} from "@/lib/execution/personal-operation"
+import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import type {
   PluginToolExecRequest,
   PluginToolExecResponse,
@@ -105,7 +105,8 @@ let resolverOverride: PluginToolResolver | null = null
 /**
  * Resolver for the promoted web tools' host-side dependencies (search provider
  * settings, user agent). Default reads the renderer settings store; the CLI
- * host overrides it from config. Swappable for tests.
+ * host passes its own per-session resolver via `hostDeps.resolveWebToolDeps`.
+ * Swappable for tests.
  */
 let webToolDepsOverride: (() => Promise<WebToolRunDeps> | WebToolRunDeps) | null = null
 
@@ -237,7 +238,7 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
   try {
     const { useSettingsStore } = await import("@/stores/settings")
     const [
-      { readerPolicyFromSettings },
+      { readerPolicyFromSettings, resolveVendorReaderCredential },
       { currentWebScope, webAuthorityRevision },
       { getFetchCache },
     ] = await Promise.all([
@@ -261,7 +262,7 @@ export async function resolveWebToolDeps(): Promise<WebToolRunDeps> {
     const deps: WebToolRunDeps = {
       enabled: s?.webTools?.enabled ?? true,
       readerPolicy: readerPolicyFromSettings(s),
-      credentialFor: (id) => s?.searchProviders?.[id]?.apiKey?.trim() || undefined,
+      credentialFor: (id, opts) => resolveVendorReaderCredential(s, id, opts),
       scope,
       activeScope,
       cache: getFetchCache(),

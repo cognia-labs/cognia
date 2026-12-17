@@ -1,11 +1,11 @@
-import { bindPersonalMessageEgressSource } from "@/lib/execution/personal-marks"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Session API Implementation
  *
  * Provides session management capabilities to plugins.
  */
 
+import { bindPersonalMessageEgressSource } from "@/lib/execution/personal-marks"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { useSessionStore } from "@/stores/chat/session-store"
 import { db, messageRepository } from "./message-repository"

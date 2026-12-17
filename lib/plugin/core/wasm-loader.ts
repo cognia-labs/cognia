@@ -161,8 +161,8 @@ export async function loadWasmDefinition(
   if (!isWasmHostAvailable()) {
     return {
       manifest,
-      activate: async (context) => {
-        context.logger.warn(
+      activate: async () => {
+        wasmLoaderLogger.warn(
           `WASM plugin ${manifest.id} requires a native Cognia host. Running in stub mode.`
         )
         // A `logger.warn` was the ONLY trace this left. The row went on saying
@@ -202,7 +202,8 @@ export async function loadWasmDefinition(
   return {
     manifest,
     activate: async (context) => {
-      context.logger.info(`Activating WASM plugin ${manifest.id}`)
+      // Lifecycle logs belong to the host. WASM guests cannot call ctx.logger.
+      wasmLoaderLogger.info(`Activating WASM plugin ${manifest.id}`)
       try {
         const generation = requireWasmGeneration(manifest.id)
         const result = await invokeWasmHost<WasmActivateResult>("plugin_wasm_activate", {
@@ -210,7 +211,7 @@ export async function loadWasmDefinition(
           generation,
           configJson: JSON.stringify(context.config ?? {}),
         })
-        context.logger.debug("WASM plugin activated", {
+        wasmLoaderLogger.debug("WASM plugin activated", {
           pluginId: manifest.id,
           exports: result?.exports ?? [],
         })

@@ -1,13 +1,13 @@
-import {
-  markPluginSynchronousCallback,
-  markPluginSynchronousRenderer,
-} from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Extension Points API Implementation
  *
  * Provides UI extension point capabilities to plugins.
  */
 
+import {
+  markPluginSynchronousCallback,
+  markPluginSynchronousRenderer,
+} from "@/lib/plugin/core/invocation-identity"
 import type {
   PluginExtensionAPI,
   ExtensionPoint,

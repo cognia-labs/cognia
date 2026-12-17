@@ -1,7 +1,3 @@
-import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-import { copyPersonalOperation } from "@/lib/execution/personal-operation"
-import { personalSinkContextForRun } from "@/lib/execution/personal-sink"
 /**
  * Host-governed workflow authoring and execution façade for plugins.
  *
@@ -11,6 +7,10 @@ import { personalSinkContextForRun } from "@/lib/execution/personal-sink"
  * session and never draws or delivers a channel's card itself.
  */
 
+import { invokeEgressMethod } from "@/lib/plugin/security/permission-guard"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
+import { copyPersonalOperation } from "@/lib/execution/personal-operation"
+import { personalSinkContextForRun } from "@/lib/execution/personal-sink"
 import {
   conversationChannelFor,
   recordConversationCallbackBinding,

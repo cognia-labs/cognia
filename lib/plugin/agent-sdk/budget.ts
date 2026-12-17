@@ -1,7 +1,7 @@
 /**
  * Plugin Agent SDK — cumulative run budget (Package F).
  *
- * ADR-0090 Phase 7: the token LEDGER lives in the one `RunBudgetGovernor`
+ * ADR-0090: the token LEDGER lives in the one `RunBudgetGovernor`
  * (a per-session governor with a silent notifier) instead of a private
  * counter — plugin budgets are no longer a duplicate accounting system. The
  * public `PluginBudget` API (record/exhausted/assertWithin/status and the
@@ -69,7 +69,7 @@ export function createPluginBudget(options: PluginBudgetOptions = {}): PluginBud
   const maxBudgetUsd =
     options.maxBudgetUsd && options.maxBudgetUsd > 0 ? options.maxBudgetUsd : undefined
 
-  // The ONE token ledger (ADR-0090 Phase 7). Exhaustion semantics stay this
+  // The ONE token ledger (ADR-0090). Exhaustion semantics stay this
   // module's own (`>= max`, not the guard's 95% critical threshold).
   pluginBudgetCounter += 1
   const governor = createRunBudgetGovernor({

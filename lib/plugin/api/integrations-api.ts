@@ -48,7 +48,7 @@ type IntegrationPermission =
 
 /**
  * An account as a plugin sees it: without the host-only recipient list
- * (ADR-0239 phase 2), which a plugin may neither read nor widen.
+ * (ADR-0239), which a plugin may neither read nor widen.
  */
 export function toPluginAccount(row: IntegrationAccountRow): IntegrationAccount {
   const { outboundRecipients: _hidden, ...account } = row

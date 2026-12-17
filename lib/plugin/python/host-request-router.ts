@@ -79,9 +79,23 @@ interface PythonStream {
   close: () => Promise<void>
   release: () => void
   pulling: boolean
+  lastActiveAt: number
 }
 
+const MAX_PYTHON_STREAMS = 64
+const PYTHON_STREAM_IDLE_TTL_MS = 5 * 60 * 1000
+const MAX_COLLAPSED_CHUNKS = 4096
+const MAX_COLLAPSED_BYTES = 16 * 1024 * 1024
+
 const pythonStreams = new WeakMap<PluginContext, Map<string, PythonStream>>()
+
+function sweepIdlePythonStreams(streams: Map<string, PythonStream>, now: number): void {
+  for (const stream of [...streams.values()]) {
+    if (!stream.pulling && now - stream.lastActiveAt >= PYTHON_STREAM_IDLE_TTL_MS) {
+      void stream.close().catch(() => undefined)
+    }
+  }
+}
 
 // Chat and streaming RPC share one pull protocol. Only chat also supports
 // aggregation. Each stream allows one pending read and an explicit close.
@@ -98,8 +112,13 @@ async function streamCall(
     throw new Error("Invalid Python stream command")
   const key = JSON.stringify([generation, method, command.id])
   const streams = pythonStreams.get(context) ?? new Map<string, PythonStream>()
+  const now = Date.now()
+  sweepIdlePythonStreams(streams, now)
   if (command.action === "open") {
     if (streams.has(key)) throw new Error("Python stream already open")
+    if (streams.size >= MAX_PYTHON_STREAMS) {
+      throw new Error(`Python stream concurrency limit (${MAX_PYTHON_STREAMS}) exceeded`)
+    }
     const signal = context.lifecycle?.signal
     signal?.throwIfAborted()
     if (!Array.isArray(params.args)) throw new Error("Missing Python stream arguments")
@@ -136,7 +155,7 @@ async function streamCall(
         // The plugin is gone and cannot receive the provider's close error.
       })
     signal?.addEventListener("abort", cancel, { once: true })
-    streams.set(key, { iterator, close, pulling: false, release })
+    streams.set(key, { iterator, close, pulling: false, release, lastActiveAt: now })
     pythonStreams.set(context, streams)
     return null
   }
@@ -148,8 +167,10 @@ async function streamCall(
   if (!stream || command.action !== "next") throw new Error("Unknown Python stream")
   if (stream.pulling) throw new Error("Python stream already has a pending read")
   stream.pulling = true
+  stream.lastActiveAt = now
   try {
     const item = await stream.iterator.next()
+    stream.lastActiveAt = Date.now()
     if (item.done) {
       stream.release()
       return { done: true }
@@ -300,17 +321,42 @@ async function collapseAsyncIterable(result: unknown): Promise<unknown> {
   const rest: unknown[] = []
   let finishReason: unknown
   let usage: unknown
+  let totalChunks = 0
+  let totalBytes = 0
   for await (const chunk of result as AsyncIterable<unknown>) {
+    totalChunks += 1
+    if (totalChunks > MAX_COLLAPSED_CHUNKS) {
+      throw new Error(`Python stream exceeded maximum chunk count (${MAX_COLLAPSED_CHUNKS})`)
+    }
     if (typeof chunk === "string") {
+      totalBytes += chunk.length * 2
+      if (totalBytes > MAX_COLLAPSED_BYTES) {
+        throw new Error(
+          `Python stream exceeded maximum payload size (${MAX_COLLAPSED_BYTES} bytes)`
+        )
+      }
       parts.push(chunk)
       continue
     }
     if (chunk && typeof chunk === "object" && "content" in chunk) {
       const record = chunk as Record<string, unknown>
-      if (typeof record.content === "string") parts.push(record.content)
+      if (typeof record.content === "string") {
+        totalBytes += record.content.length * 2
+        if (totalBytes > MAX_COLLAPSED_BYTES) {
+          throw new Error(
+            `Python stream exceeded maximum payload size (${MAX_COLLAPSED_BYTES} bytes)`
+          )
+        }
+        parts.push(record.content)
+      }
       if (record.finishReason !== undefined) finishReason = record.finishReason
       if (record.usage !== undefined) usage = record.usage
       continue
+    }
+    const approx = JSON.stringify(chunk)?.length ?? 0
+    totalBytes += approx
+    if (totalBytes > MAX_COLLAPSED_BYTES) {
+      throw new Error(`Python stream exceeded maximum payload size (${MAX_COLLAPSED_BYTES} bytes)`)
     }
     rest.push(chunk)
   }

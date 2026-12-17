@@ -1,20 +1,20 @@
 /**
- * Package changes a paired device, or a caller of the Host's remote API, asks
- * a Host for (ADR-0258 §4, paired client).
+ * Package changes requested by a paired device or remote API caller for a Host
+ * to apply locally (ADR-0258).
  *
- * The companion RPC arms for these commands used to swap the package in Rust
- * and only then tell anyone: a headless Host's brain reconciled afterwards by
+ * The companion RPC handlers for these commands used to swap the package in Rust
+ * and only then tell anyone: a headless Node backend reconciled afterwards by
  * enabling the plugin whatever state it had been in, and a desktop Host kept
  * running the old runtime over the new files until its next reload. Now the
- * Rust arm hands a device's request to the Host's own TypeScript (the
+ * Rust handler forwards a device's request to the Host's own TypeScript (the
  * `desktop-write-source` bridge, installed in the desktop renderer and in the
- * headless brain), which runs it through the one replacement every environment
+ * headless Node backend), which runs it through the one replacement every environment
  * shares (`replace-package.ts`): stop the runtime, commit natively, register
  * the manifest on disk, and bring the plugin back to the state it was in, a
  * disabled one staying stopped.
  *
  * The native half is reached as the Host itself: the desktop through its Tauri
- * command, the brain through its service transport, which the Rust arm runs
+ * command, the headless Node backend through its service transport, which the Rust handler runs
  * natively because the caller is the service principal.
  *
  * Identity is checked before the package is touched. A staged update commits
@@ -80,13 +80,16 @@ const requestSchemas = {
       expectedVersion: z.string().min(1),
     })
     .strict(),
-  plugin_backup_restore: z.object({ pluginId: pluginIdSchema, backupId: z.string().min(1) }).strict(),
+  plugin_backup_restore: z
+    .object({ pluginId: pluginIdSchema, backupId: z.string().min(1) })
+    .strict(),
 } satisfies Record<HostPackageCommand, z.ZodType>
 
-/** Thrown with a stable code prefix the Rust arm and the caller read. */
+/** Thrown with a stable code prefix that the Rust handler and caller read. */
 export class HostPackageChangeError extends Error {
   constructor(
-    readonly code: "plugin_change_malformed" | "plugin_identity_mismatch" | "plugin_restart_required",
+    readonly code:
+      "plugin_change_malformed" | "plugin_identity_mismatch" | "plugin_restart_required",
     detail: string,
     options?: { cause?: unknown }
   ) {
@@ -107,7 +110,7 @@ export interface HostPackageChangeDeps {
   /** Make the manager hold the manifest now on disk for `pluginId`. */
   register: (pluginId: string) => Promise<void>
   /**
-   * Tell the headless brain's reconcile that the `plugin://runtime-changed`
+   * Tell the headless Node backend's reconciler that the `plugin://runtime-changed`
    * event this change publishes is already applied. Returns a cancel for a
    * native call that failed (and so published nothing).
    */
@@ -158,7 +161,7 @@ export function __resetExpectedRuntimeEventsForTests(): void {
 let headlessRegistration: ((pluginId: string) => Promise<void>) | undefined
 
 /**
- * The headless brain discovers disk plugins in Node (`cli/src/plugin/host.ts`),
+ * The headless Node backend discovers disk plugins in Node (`cli/src/plugin/host.ts`),
  * which this module cannot import; its plugin runtime provides the lookup.
  */
 export function provideHeadlessPackageRegistration(
@@ -170,7 +173,7 @@ export function provideHeadlessPackageRegistration(
   }
 }
 
-/** This Host's manager, native commands and registration: the desktop's or the headless brain's. */
+/** This Host's manager, native commands, and registration for the desktop or headless Node backend. */
 export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
   const [{ getPluginManager }, { isTauri }] = await Promise.all([
     import("@/lib/plugin/core/manager"),
@@ -322,7 +325,7 @@ async function installFromGithub(
   return { ...staged, transactionId: null }
 }
 
-/** The `desktop-write-source` arm for every {@link HOST_PACKAGE_COMMANDS} command. */
+/** The `desktop-write-source` command handler for every {@link HOST_PACKAGE_COMMANDS} command. */
 export async function applyHostPackageChange(
   command: HostPackageCommand,
   raw: unknown,
@@ -363,8 +366,8 @@ export async function applyHostPackageChange(
     case "plugin_uninstall": {
       const request = parse(command, raw)
       // Through the manager, which unloads the runtime before removing the
-      // package and drops its records afterwards. The brain's reconcile of the
-      // event that follows finds nothing left to do.
+      // package and drops its records afterwards. The headless Node backend's
+      // reconciliation of the event that follows finds nothing left to do.
       if (owner.statusOf(request.pluginId) === undefined) {
         await d.native(command, request)
       } else {

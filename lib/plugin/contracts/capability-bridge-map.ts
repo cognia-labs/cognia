@@ -1,8 +1,3 @@
-import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
-import {
-  registerPluginSubscriptionProvider,
-  unregisterSubscriptionProvidersByPlugin,
-} from "@/lib/subscription/core/provider-registry"
 /**
  * Codified registry: which `PluginCapability` values feed which
  * overlay-registry register/unregister pair (the `createOverlayRegistry`
@@ -34,6 +29,11 @@ import {
  *     drops a registry export fails loudly.
  */
 
+import type { PluginSubscriptionProviderDefinition } from "@/types/subscription/provider-definition"
+import {
+  registerPluginSubscriptionProvider,
+  unregisterSubscriptionProvidersByPlugin,
+} from "@/lib/subscription/core/provider-registry"
 import type {
   PluginCapability,
   PluginManifest,

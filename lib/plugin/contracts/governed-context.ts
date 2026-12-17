@@ -14,6 +14,22 @@ export function resolvePluginApiPlatform(): PluginApiPlatform {
   return platform === "tauri" ? "desktop" : platform
 }
 
+/**
+ * Host-side platform compatibility extensions over the pinned plugin-contract
+ * catalog.
+ *
+ * `remoteDesktop.registerProvider` registers into the in-memory frontend
+ * provider registry (`lib/remote-desktop/provider-registry.ts`), and all three
+ * first-party remote-desktop plugins (`web-console`, `vnc`, `rustdesk`) declare
+ * `"browser"` and `"mobile"` supported per ADR-0234 (while blocking `headless`).
+ * Extending `"web"` and `"mobile"` here keeps runtime, permission
+ * (`remote-desktop:provide`), and `headless` enforcement intact through
+ * `evaluatePluginApiCall` without mutating the authoring-kit-pinned catalog.
+ */
+const HOST_SUPPORTED_PLATFORMS: Readonly<Record<string, readonly PluginApiPlatform[]>> = {
+  "remoteDesktop.registerProvider": ["web", "mobile"],
+}
+
 export class PluginApiPolicyError extends Error {
   constructor(
     readonly pluginId: string,
@@ -112,10 +128,14 @@ export function withGovernedPluginContext<T extends object>(
           const startedAt = globalThis.performance?.now() ?? Date.now()
           const methodId = memberPath.slice("ctx.".length)
           const runtime = options.runtime ?? "frontend"
+          const platform = options.platform ?? resolvePluginApiPlatform()
+          const extendedPlatforms = HOST_SUPPORTED_PLATFORMS[methodId]
+          const effectivePlatform: PluginApiPlatform =
+            extendedPlatforms && extendedPlatforms.includes(platform) ? "desktop" : platform
           const decision = evaluatePluginApiCall({
             methodId,
             runtime,
-            platform: options.platform ?? resolvePluginApiPlatform(),
+            platform: effectivePlatform,
             hasPermission: options.hasPermission,
           })
           let finished = false

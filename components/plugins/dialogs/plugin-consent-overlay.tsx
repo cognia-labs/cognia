@@ -37,10 +37,16 @@ import { useTranslations } from "next-intl"
 import { ShieldAlertIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
+import {
+  DecisionIconBadge,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import { cn } from "@/lib/utils"
@@ -126,6 +132,9 @@ export function PluginConsentOverlay() {
   const titleId = `plugin-consent-title-${current.requestId}`
   const bodyId = `plugin-consent-body-${current.requestId}`
 
+  const totalSeconds = Math.max(1, Math.ceil((current.timeoutMs || 60_000) / 1000))
+  const progressPct = Math.min(100, Math.max(0, (secondsLeft / totalSeconds) * 100))
+
   return (
     <div
       className={cn(
@@ -147,69 +156,82 @@ export function PluginConsentOverlay() {
         aria-labelledby={titleId}
         aria-describedby={bodyId}
         tabIndex={-1}
-        className="pointer-events-auto max-h-[70dvh] overflow-y-auto border-amber-500/30 shadow-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="pointer-events-auto max-h-[70dvh] gap-0 overflow-hidden border-warning/35 p-0 shadow-(--overlay-shadow) outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-testid="plugin-consent-card"
       >
-        <CardHeader className="pb-2">
-          <div className="flex items-start justify-between gap-2">
-            <CardTitle id={titleId} className="flex min-w-0 items-center gap-2 text-sm">
-              <ShieldAlertIcon className="size-4 shrink-0 text-amber-500" aria-hidden />
-              <span className="min-w-0">{t("titleNamed", { plugin: pluginName })}</span>
-            </CardTitle>
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-7 shrink-0 pointer-coarse:size-9"
-              onClick={() => respond(current, false, false)}
-              aria-label={t("actions.close")}
-            >
-              <XIcon className="size-3.5" />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-3 pt-0">
-          <div id={bodyId} className="space-y-1.5 text-xs">
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <span className="text-muted-foreground">{t("fields.plugin")}</span>
-              <span className="min-w-0 font-medium break-words">{pluginName}</span>
-              {pluginName !== current.pluginId ? (
-                <code className="min-w-0 break-all font-mono text-[10px] text-muted-foreground">
-                  {current.pluginId}
-                </code>
-              ) : null}
+        <div className="h-[3px] w-full shrink-0 bg-muted" aria-hidden="true">
+          <div
+            className="h-full bg-warning transition-[width] duration-300 ease-linear"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <div className="flex shrink-0 items-start gap-2.5 px-4 pt-3.5 pb-2.5">
+          <DecisionIconBadge tone="warning" size="sm">
+            <ShieldAlertIcon />
+          </DecisionIconBadge>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-start justify-between gap-2">
+              <h3 id={titleId} className="min-w-0 text-sm leading-snug font-semibold">
+                {t("titleNamed", { plugin: pluginName })}
+              </h3>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="-mt-1 -mr-1 size-7 shrink-0 pointer-coarse:size-9"
+                onClick={() => respond(current, false, false)}
+                aria-label={t("actions.close")}
+              >
+                <XIcon className="size-3.5" />
+              </Button>
             </div>
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-muted-foreground">{t("fields.permission")}</span>
-              <Badge variant="secondary" className="text-[10px]">
-                {current.permission}
-              </Badge>
-              {permissionDescription !== current.permission ? (
-                <span className="basis-full break-words text-[11px]">{permissionDescription}</span>
-              ) : null}
-            </div>
-            <div className="flex min-w-0 items-start gap-2">
-              <span className="shrink-0 text-muted-foreground">{t("fields.reason")}</span>
-              <span className="min-w-0 break-words text-[11px]">{reasonText}</span>
-            </div>
-            {current.binary && (
-              <div className="flex items-start gap-2">
-                <span className="text-muted-foreground">{t("fields.binary")}</span>
-                <code className="font-mono text-[11px] break-all">{current.binary.relPath}</code>
-              </div>
-            )}
-            <div className="pt-1 text-[10px] text-muted-foreground">
-              {t("fields.autoReject", { seconds: secondsLeft })}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <DecisionPill mono>{current.permission}</DecisionPill>
+              <DecisionPill tone="warning" mono>
+                {t("fields.autoReject", { seconds: secondsLeft })}
+              </DecisionPill>
               {remaining > 0 && (
-                <span className="ml-2">{t("fields.morePending", { count: remaining })}</span>
+                <DecisionPill>{t("fields.morePending", { count: remaining })}</DecisionPill>
               )}
             </div>
           </div>
+        </div>
+
+        <div id={bodyId} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 pb-3">
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow
+                label={t("fields.plugin")}
+                value={
+                  <span className="flex flex-wrap items-baseline gap-x-1.5">
+                    <span className="font-sans font-medium">{pluginName}</span>
+                    {pluginName !== current.pluginId ? (
+                      <code className="break-all font-mono text-[10.5px] text-muted-foreground">
+                        {current.pluginId}
+                      </code>
+                    ) : null}
+                  </span>
+                }
+                mono={false}
+              />
+              {permissionDescription !== current.permission && (
+                <DecisionKeyValueRow
+                  label={t("fields.permission")}
+                  value={permissionDescription}
+                  mono={false}
+                />
+              )}
+              <DecisionKeyValueRow label={t("fields.reason")} value={reasonText} mono={false} />
+              {current.binary && (
+                <DecisionKeyValueRow label={t("fields.binary")} value={current.binary.relPath} />
+              )}
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
 
           {/* Binary prompts only: the durable, hash-pinned approval. Off by
               default and answered separately from allow/reject — a session
               "yes" must never imply this one. */}
           {current.binary && (
-            <div className="rounded-md border border-border/60 p-2">
+            <div className="rounded-lg bg-muted/70 p-2.5">
               <div className="flex items-start gap-2">
                 <Checkbox
                   id={`remember-${current.requestId}`}
@@ -222,34 +244,39 @@ export function PluginConsentOverlay() {
                 <div className="space-y-1">
                   <Label
                     htmlFor={`remember-${current.requestId}`}
-                    className="text-xs font-medium leading-none"
+                    className="cursor-pointer text-xs leading-none font-medium"
                   >
                     {t("binary.rememberLabel")}
                   </Label>
-                  <p className="text-[10px] leading-snug text-muted-foreground">
+                  <p className="text-[11px] leading-snug text-muted-foreground">
                     {t("binary.rememberHint")}
                   </p>
                 </div>
               </div>
             </div>
           )}
+        </div>
 
-          <div className="flex flex-col gap-2">
-            <Button size="sm" onClick={() => respond(current, true, false, remember)}>
-              {t("actions.allowOnce")}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => respond(current, true, true, remember)}
-            >
-              {t("actions.allowSession")}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => respond(current, false, false)}>
-              {t("actions.reject")}
-            </Button>
-          </div>
-        </CardContent>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 bg-muted/65 px-4 py-2.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => respond(current, false, false)}
+          >
+            {t("actions.reject")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => respond(current, true, true, remember)}
+          >
+            {t("actions.allowSession")}
+          </Button>
+          <Button size="sm" onClick={() => respond(current, true, false, remember)}>
+            {t("actions.allowOnce")}
+          </Button>
+        </div>
       </Card>
     </div>
   )

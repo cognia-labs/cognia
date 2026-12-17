@@ -14,7 +14,7 @@
  * per-session runtimes instead (see `lib/plugin/runtime/host-runtime.ts`).
  */
 
-import { streamText, type ModelMessage } from "ai"
+import type { ModelMessage } from "ai"
 
 import { beginLedgeredGeneration, usageOfResult } from "@/lib/ai/ledgered-model-call"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
@@ -22,15 +22,13 @@ import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import {
-  createFeatureProviderModel,
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import {
-  DEFAULT_EMBEDDING_MODELS,
-  generateEmbeddings,
-  type EmbeddingProvider,
-} from "@cognia/vector/embedding"
+  isRagEmbeddingProvider,
+  type RagEmbeddingProvider,
+} from "@cognia/provider-embedding/embedding-catalog"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { AIChatChunk, AIChatMessage, AIChatOptions, AIEmbedOptions } from "@/types/plugin"
 import type {
@@ -40,6 +38,7 @@ import type {
 import { isTauri } from "@/lib/platform/detect"
 
 import { getActiveWorkspaceRoot } from "@/lib/plugin/api/workspace-root"
+import { capturePluginAccountGuard } from "@/lib/plugin/security/account-runtime-gate"
 import { runAuthorCallableHostTool } from "./author-host-tools"
 import type { PluginHostRuntime, PluginHostRuntimeRequest } from "./host-runtime"
 
@@ -60,9 +59,9 @@ type PluginAIProviderStructuredError = Error & {
  * the CLI and not the renderer, and `ctx.ai.embed` produced vectors from a
  * different model depending on the shell.
  */
-function embeddingProviderId(providerId: string): EmbeddingProvider | null {
+function embeddingProviderId(providerId: string): RagEmbeddingProvider | null {
   const candidate = providerId === "bedrock" ? "amazon-bedrock" : providerId
-  return candidate in DEFAULT_EMBEDDING_MODELS ? (candidate as EmbeddingProvider) : null
+  return isRagEmbeddingProvider(candidate) ? candidate : null
 }
 
 export function createNoProviderAvailableError(
@@ -137,7 +136,15 @@ async function* streamBuiltInChat(
   messages: AIChatMessage[],
   options?: AIChatOptions
 ): AsyncIterable<AIChatChunk> {
+  const assertAccount = capturePluginAccountGuard()
+  assertAccount()
   const resolution = resolveBuiltInProviderFallback()
+  const [{ streamText }, { createFeatureProviderModel }] = await Promise.all([
+    import("ai"),
+    import("@/lib/ai/provider-consumption"),
+  ])
+  assertAccount()
+  options?.signal?.throwIfAborted()
   const model = createFeatureProviderModel(resolution)
   // Plugin-supplied histories routinely lead with a system turn; AI SDK 7
   // rejects `{ role: "system" }` inside `messages`, so hoist it into the
@@ -184,6 +191,13 @@ async function* streamBuiltInChat(
     signal: options?.signal,
     maxOutputTokens: options?.maxTokens,
   })
+  try {
+    assertAccount()
+    options?.signal?.throwIfAborted()
+  } catch (error) {
+    await lease?.notSent()
+    throw error
+  }
   // Closing a plugin iterator must also stop an in-flight billable request.
   const cancellation = lease ? new AbortController() : undefined
   if (cancellation)
@@ -243,6 +257,8 @@ async function embedWithBuiltInProvider(
   options?: AIEmbedOptions
 ): Promise<number[][]> {
   options?.signal?.throwIfAborted()
+  const assertAccount = capturePluginAccountGuard()
+  assertAccount()
   const resolution = resolveBuiltInProviderFallback("embedding")
   const embeddingProvider = embeddingProviderId(resolution.providerId)
   if (!embeddingProvider) {
@@ -253,6 +269,10 @@ async function embedWithBuiltInProvider(
     )
   }
 
+  // Plugin startup only needs the provider catalog. Load the SDK on first use.
+  const { DEFAULT_EMBEDDING_MODELS, generateEmbeddings } = await import("@cognia/vector/embedding")
+  assertAccount()
+  options?.signal?.throwIfAborted()
   const defaults = DEFAULT_EMBEDDING_MODELS[embeddingProvider]
   const result = await generateEmbeddings(
     texts,

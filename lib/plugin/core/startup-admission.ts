@@ -14,7 +14,7 @@ import type { PluginSource } from "@/types/plugin"
  * boot holds back. Every path that runs plugin code asks this one function
  * with that decision: startup restore, a manual enable, dependency
  * activation, hot reload, restore after an update, activation events and the
- * VS Code activation triggers, on the desktop and on a headless Brain alike.
+ * VS Code activation triggers, on the desktop and on a headless Node backend alike.
  *
  * A `null` decision means the host keeps no startup policy (web, mobile):
  * everything is admitted.
@@ -26,7 +26,7 @@ export type HeldState = SkippedState | "userPluginsHeld"
 export type AdmissionVerdict =
   | {
       admitted: true
-      /** Activate alone, with no other activation in flight (ADR-0260 D6). */
+      /** Activate alone, with no other activation in flight (ADR-0260). */
       isolate: boolean
     }
   | {
@@ -71,8 +71,8 @@ export function admitPlugin(
  * What a host gives the plugin manager for startup admission: this boot's
  * decision and the native writers for its activation marks. The desktop builds
  * it from `recovery_startup_*` IPC; a host without one passes nothing and every
- * plugin is admitted (the headless Brain until cognia-server hands it a
- * decision, ADR-0260 S6).
+ * plugin is admitted (the headless Node backend until cognia-server hands it a
+ * decision, ADR-0260).
  */
 export interface StartupAdmissionPort {
   decision: StartupDecision | null

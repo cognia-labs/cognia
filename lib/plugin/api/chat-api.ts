@@ -1,5 +1,3 @@
-import { bindPersonalMessageEgressSource } from "@/lib/execution/personal-marks"
-import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin Chat API — middleware registration, plus the composer write surface.
  *
@@ -15,6 +13,8 @@ import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
  * ADR-0026 §4 §A.
  */
 
+import { bindPersonalMessageEgressSource } from "@/lib/execution/personal-marks"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { nanoid } from "nanoid"
 import { createPluginSystemLogger } from "../core/logger"
 import {

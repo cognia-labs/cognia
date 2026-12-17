@@ -36,10 +36,16 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -200,16 +206,10 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
               </p>
             )}
 
-            {!tauri && (
-              <Card className="p-3 border-amber-500/50">
-                <p className="text-xs text-muted-foreground">{t("desktopOnlyHint")}</p>
-              </Card>
-            )}
+            {!tauri && <DecisionCallout tone="warning">{t("desktopOnlyHint")}</DecisionCallout>}
 
             {versions.length > 0 && rollbackable.length === 0 && (
-              <Card className="p-3 border-destructive/50">
-                <p className="text-xs text-destructive">{t("canNotRollback")}</p>
-              </Card>
+              <DecisionCallout tone="danger">{t("canNotRollback")}</DecisionCallout>
             )}
 
             <Card className="p-0">
@@ -290,26 +290,30 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
           if (!next) setConfirmVersion(null)
         }}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
+        <AlertDialogContent className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}>
+          <DecisionDialogHeader tone="warning" icon={<RotateCcwIcon />}>
+            <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
               {t("confirmTitle", { version: confirmVersion?.version ?? "" })}
             </AlertDialogTitle>
-            <AlertDialogDescription>
+            <AlertDialogDescription className="text-[12.5px] leading-relaxed">
               {t("confirmBody", {
                 name: pluginName,
                 from: info?.currentVersion ?? "",
                 to: confirmVersion?.version ?? "",
               })}
             </AlertDialogDescription>
-            {confirmVersion?.date && <VersionDate date={confirmVersion.date} />}
-            <PluginDataRollbackNotice
-              data={confirmVersion?.data ?? null}
-              name={pluginName}
-              version={confirmVersion?.version ?? ""}
-            />
-          </AlertDialogHeader>
-          <AlertDialogFooter>
+          </DecisionDialogHeader>
+          {(confirmVersion?.date || confirmVersion?.data) && (
+            <DecisionDialogBody className="empty:hidden">
+              {confirmVersion?.date && <VersionDate date={confirmVersion.date} />}
+              <PluginDataRollbackNotice
+                data={confirmVersion?.data ?? null}
+                name={pluginName}
+                version={confirmVersion?.version ?? ""}
+              />
+            </DecisionDialogBody>
+          )}
+          <DecisionDialogFooter>
             <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
@@ -320,7 +324,7 @@ export function PluginRollbackDialog({ open, pluginId, onClose }: Props) {
             >
               {t("confirmAction")}
             </AlertDialogAction>
-          </AlertDialogFooter>
+          </DecisionDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </>

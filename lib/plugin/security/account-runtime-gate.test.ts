@@ -1,5 +1,6 @@
 import {
   activatePluginRuntimeAccount,
+  capturePluginAccountGuard,
   blockPluginRuntimeAccount,
   clearPluginRuntimeAccount,
   pluginRuntimeAccountAvailable,
@@ -29,4 +30,14 @@ it("does not let a stale account teardown block the current account", () => {
   activatePluginRuntimeAccount("acct_b")
   blockPluginRuntimeAccount("acct_a")
   expect(pluginRuntimeAccountAvailable()).toBe(true)
+})
+
+it("invalidates deferred work even when the same profile unlocks again", () => {
+  expect(capturePluginAccountGuard()).toThrow(expect.objectContaining({ name: "AbortError" }))
+  activatePluginRuntimeAccount("acct_a")
+  const assertCurrent = capturePluginAccountGuard()
+  expect(assertCurrent).not.toThrow()
+  blockPluginRuntimeAccount()
+  activatePluginRuntimeAccount("acct_a")
+  expect(assertCurrent).toThrow(expect.objectContaining({ name: "AbortError" }))
 })

@@ -1,5 +1,3 @@
-import { withLogEgressSource } from "@cognia/logging/context"
-import { personalLogEgressSource } from "@/lib/execution/personal-egress"
 /**
  * Plugin Message Bus
  *
@@ -7,6 +5,8 @@ import { personalLogEgressSource } from "@/lib/execution/personal-egress"
  * Provides typed event handling with namespacing and filtering.
  */
 
+import { withLogEgressSource } from "@cognia/logging/context"
+import { personalLogEgressSource } from "@/lib/execution/personal-egress"
 import { loggers } from "../core/logger"
 import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import { PLUGIN_MESSAGE_HISTORY_MAX, PLUGIN_MESSAGE_MAX_BYTES } from "./constants"

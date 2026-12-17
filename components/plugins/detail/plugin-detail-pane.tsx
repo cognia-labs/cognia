@@ -7,20 +7,14 @@
 //   ├ Overview  Capabilities  Configure  Permissions 6  Data ┤
 //   │ active tab, full height, the pane's only scroller     │
 //
-// Why tabs. This used to be a README-centric column with Capabilities /
-// Configure / Permissions / Data as bordered accordions underneath, one open
-// at a time. The accordions sat below the metadata, the dependencies and the
-// verification group, so "change a setting" meant scrolling past the
-// Overview to find a collapsed row, and an open section drew its content
-// inside its own border (a box in a box in the pane, four levels deep in
-// Data). A tab bar puts every section one click away at a fixed position and
-// gives the active one the whole height. Overview stays the landing tab, so
-// the README is still what a selection opens on.
+// Using a tab bar keeps every section one click away at a fixed position
+// without scrolling past the Overview or nesting bordered accordions inside
+// the pane, while Overview remains the default landing tab for the README.
 //
-// The active tab is the store's `detailSubTab`: `?subtab=` deep links and
-// `openConfigure()` select a tab exactly as they used to expand a section. It
-// is NOT reset when the selection changes, on purpose: stepping through the
-// list on the Permissions tab compares what each plugin holds.
+// The active tab is stored in `detailSubTab`, driven by `?subtab=` deep links
+// and `openConfigure()`. It intentionally persists across plugin selection
+// changes so stepping through the list on Permissions compares grants across
+// plugins.
 //
 // Logs is not a tab. The log panel owns log reading; the header's actions
 // menu links there (or says why a runtime has no log channel).
@@ -160,8 +154,8 @@ function PluginDetailPaneContent({
   }
 
   if (rowState.state === "not-found") {
-    // A dead end used to be a bare sentence. Say what probably happened and
-    // give the one action that gets out of it.
+    // Explain the likely cause of a missing plugin and provide a direct
+    // close action so the detail pane is never a dead end.
     return (
       <div
         className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center"

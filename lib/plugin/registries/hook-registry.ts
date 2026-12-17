@@ -1,4 +1,3 @@
-import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 /**
  * Plugin hook registry — the single home for "which plugin contributes which
  * hook, and is it live right now?".
@@ -26,6 +25,7 @@ import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-iden
  * `getPluginHookHandler`.
  */
 
+import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
 import type { PluginHooksAll } from "@/types/plugin/plugin-hooks"
 import { isPluginHooksEnabled } from "./plugin-liveness"
 import {

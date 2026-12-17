@@ -8,6 +8,7 @@
  */
 
 import { createAutomationAPI } from "./automation-api"
+import { backgroundWindow } from "@/lib/automation/client"
 import {
   getComputerUsePipSnapshot,
   beginComputerUsePipRun,
@@ -60,6 +61,7 @@ const desktop = {
   launchApp: jest.fn(async () => undefined),
 }
 jest.mock("@/lib/automation/client", () => ({
+  backgroundWindow: { reserved: jest.fn(() => false) },
   desktop: new Proxy(
     {},
     {
@@ -79,6 +81,7 @@ describe("createAutomationAPI", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.mocked(backgroundWindow.reserved).mockReset().mockReturnValue(false)
     resetPermissionGuard()
     guard = getPermissionGuard({ confirmDangerousByDefault: false })
   })
@@ -119,6 +122,88 @@ describe("createAutomationAPI", () => {
         "automation:window",
       ])
     )
+
+    it("rejects window-only fields instead of dropping them on an application Host", async () => {
+      const api = createAutomationAPI(PLUGIN)
+      const only = { windowRef: "private" }
+      const origin = { sessionId: "unbound" }
+      const locator = { kind: "displayName", displayName: "Editor" } as const
+      for (const extra of [
+        only,
+        { strictBackgroundWindow: 1 },
+        { strictBackgroundWindowSlots: 4 },
+        { strictBackgroundWindowFind: 1 },
+        { findText: "secret" },
+        { slot: 3 },
+        { candidateId: "candidate" },
+        { includeScreenshot: false },
+      ]) {
+        await expect(api.getAppState("app", locator, extra as never, origin)).rejects.toThrow(
+          "WINDOW_HOST_ONLY"
+        )
+      }
+      await expect(
+        api.performAction(
+          { target: { kind: "element", handle: { ...only, sessionId: "app" } } } as never,
+          origin
+        )
+      ).rejects.toThrow("WINDOW_HOST_ONLY")
+      await expect(api.queryElements(only as never, {}, 10, origin)).rejects.toThrow(
+        "WINDOW_HOST_ONLY"
+      )
+      await expect(api.expandElement(only as never, null, 1, origin)).rejects.toThrow(
+        "WINDOW_HOST_ONLY"
+      )
+      await expect(api.zoom(only as never, {} as never, origin)).rejects.toThrow("WINDOW_HOST_ONLY")
+      await expect(api.click({ kind: "point", x: 1, y: 1, ...only } as never)).rejects.toThrow(
+        "WINDOW_HOST_ONLY"
+      )
+      expect(desktop.click).not.toHaveBeenCalled()
+      for (const operation of [
+        desktop.getAppState,
+        desktop.performAction,
+        desktop.queryElements,
+        desktop.expandElement,
+        desktop.zoom,
+      ])
+        expect(operation).not.toHaveBeenCalled()
+    })
+
+    it("rejects foreground input and capture while a chat reserves a slot, including after expiry", async () => {
+      jest
+        .mocked(backgroundWindow.reserved)
+        .mockImplementation(({ sessionId }) => sessionId === "strict")
+      const runtime = {
+        desktop,
+        captureDisplay: jest.fn(),
+        getComputerUseSettings: jest.fn(),
+        focusedSessionId: () => "strict",
+        sandbox: {
+          hostFallbackRuntimeRef: "local",
+          activeRefForSession: jest.fn(),
+          decorateComputerUseContext: async (_ref: string, context: object) => context,
+        },
+      }
+      const api = createAutomationAPI(PLUGIN, runtime as never)
+      const origin = { sessionId: "strict" }
+      await expect(api.listApps(origin)).rejects.toThrow("WINDOW_HOST_ONLY")
+      await expect(api.performAction({ kind: "click" } as never, origin)).rejects.toThrow(
+        "WINDOW_HOST_ONLY"
+      )
+      await expect(api.type("example")).rejects.toThrow("WINDOW_HOST_ONLY")
+      await expect(api.screenshot()).rejects.toThrow("WINDOW_HOST_ONLY")
+      await expect(api.captureDisplay()).rejects.toThrow("WINDOW_HOST_ONLY")
+      for (const operation of [
+        desktop.listApps,
+        desktop.performAction,
+        desktop.type,
+        desktop.screenshot,
+        runtime.captureDisplay,
+      ])
+        expect(operation).not.toHaveBeenCalled()
+      await api.listApps({ sessionId: "other" })
+      expect(desktop.listApps).toHaveBeenCalledTimes(1)
+    })
 
     it("forwards read calls tagged with the plugin surface", async () => {
       const api = createAutomationAPI(PLUGIN)

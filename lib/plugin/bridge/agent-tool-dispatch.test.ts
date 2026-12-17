@@ -187,7 +187,7 @@ jest.mock("@/lib/web/web-tools-core", () => ({
   buildFetchExtractor: jest.fn(() => async () => "extracted"),
 }))
 jest.mock("@cognia/web-search/search-cache", () => ({
-  opaqueDigest: jest.requireActual("@cognia/web-search/search-cache").opaqueDigest,
+  ...jest.requireActual("@cognia/web-search/search-cache"),
   getSearchCache: jest.fn(() => ({
     setConfig: jest.fn(),
     get: jest.fn(() => null),

@@ -915,7 +915,7 @@ export class PluginUpdater {
         await codeServerClient.activateProxy(stagedProxy)
       }
       // Persist newly approved WASM preopens before restoring/activating so
-      // normal load, restart and recovery share the same approved scope (A11).
+      // normal load, restart and recovery share the same approved scope.
       // Any explicit subset is intersected with the reviewed widened set so
       // unreviewed paths can never enter the ledger, and prior preopens are
       // snapshotted for rollback if post-commit activation fails.
@@ -1212,7 +1212,7 @@ export class PluginUpdater {
     // manifest attaches to it, so a wider command, file, WASM preopen or
     // network scope needs the same review as a new permission. Restoring the
     // runtime afterwards syncs whatever this manifest declares, so nothing wider
-    // may get past here unless explicitly approved for this exact diff (A11).
+    // may get past here unless explicitly approved for this exact diff.
     const widened = listWidenedManifestScopes(current, next)
     let matchedReview: UpdateScopeReview | null = null
     if (widened.length > 0) {
