@@ -29,7 +29,7 @@ pub struct BuiltinHookDef {
     pub event: &'static str,
     pub matcher: Option<&'static str>,
     /// Tool-kind selector (`hooks/tool-kinds.json`): a built-in guard names
-    /// what a call does, never one agent's tool names (D18).
+    /// what a call does, never one agent's tool names.
     pub tool_kinds: Option<&'static str>,
     pub script: &'static str,
     pub default_enabled: bool,
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn tool_scoped_hooks_carry_their_selectors() {
         // pii-safety-guard-tool has no selector in the catalog → none emitted;
-        // command-auth-gate guards every agent's shell by kind (D18), not by
+        // command-auth-gate guards every agent's shell by kind, not by
         // a list of tool names.
         let cfg = build_builtin_hooks(
             Path::new("/b"),
@@ -639,7 +639,7 @@ mod tests {
     }
 
     /// The desktop resource declaration, so a script the registry runs but the
-    /// bundle omits fails here instead of in an installed app (F02).
+    /// bundle omits fails here instead of in an installed app.
     const TAURI_CONF: &str = include_str!("../../../src-tauri/tauri.conf.json");
 
     #[test]

@@ -1,3 +1,8 @@
+//! Hook source discovery and scope-ordered entry merging.
+//!
+//! Loads hook configurations across managed, user, project, local, plugin, and
+//! built-in scopes, merges entries additively per event, and assigns failure policies.
+
 // Where hook entries come from, and how their scopes combine (ADR-0040,
 // 2026-11-24 amendment, D03–D05).
 //
@@ -9,7 +14,7 @@
 // order managed → user → project → local → plugin → built-in, so a managed
 // guard is consulted first and the first block in that order wins. Each
 // source, each event and each entry is read on its own: a broken one is
-// skipped with a diagnostic and never takes the others down (F28).
+// skipped with a diagnostic and never takes the others down.
 //
 // The merge is pure. The readers below find the files: managed settings at the
 // OS path Claude Code uses (plus `managed-settings.d/*.json`, alphabetically),
@@ -63,7 +68,7 @@ impl HookSource {
     }
 }
 
-/// The failure policy of one entry, decided by where it came from (D04): a
+/// The failure policy of one entry, decided by where it came from: a
 /// managed or built-in entry fails closed; a user entry fails closed only when
 /// it asks to (`failClosed: true`); any other source never does. A group with
 /// no source (a caller that built its own config) is a user group.
@@ -665,7 +670,7 @@ pub fn merge_hook_layers(layers: &[HookLayer], builtins: &[BuiltinEntry]) -> Eff
     }
 
     // Built-ins: only the user scope can turn one off; managed, project and
-    // local scopes can only turn one on (D05). One managed settings turned on
+    // local scopes can only turn one on. One managed settings turned on
     // is a managed hook, so nothing below managed switches it off; under a
     // managed lock, only those run.
     let known: HashSet<&str> = builtins.iter().map(|b| b.id.as_str()).collect();

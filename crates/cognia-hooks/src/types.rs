@@ -101,7 +101,7 @@ pub enum HookHandler {
         #[serde(rename = "async", default)]
         is_async: bool,
         /// A user entry asking to fail closed; the merge keeps it only in
-        /// the user scope (D04).
+        /// the user scope.
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
     },
@@ -299,7 +299,7 @@ impl HookOutcome {
 
 /// Where an entry's failures count: `Managed` entries (and entries marked
 /// `fail_closed`) block whenever they fail to reach a decision; any other entry
-/// blocks only by exiting 2 or answering deny (D04, D06).
+/// blocks only by exiting 2 or answering deny.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PolicyClass {
     #[default]
@@ -343,7 +343,7 @@ pub struct HookDecision {
     /// Diagnostic warnings (failures that did not block, and the failures a
     /// fail-closed policy turned into the block).
     pub warnings: Vec<String>,
-    /// One record per configured entry of the event, in config order (F09):
+    /// One record per configured entry of the event, in config order:
     /// unmatched, skipped or ran, under the entry's stable id. Carries no
     /// hook output.
     pub audit: Vec<crate::audit::HookEntryAudit>,

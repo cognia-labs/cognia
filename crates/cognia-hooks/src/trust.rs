@@ -1,5 +1,5 @@
 // Workspace trust: the Host's one trust file (ADR-0040, 2026-11-24 amendment,
-// D07–D09, D23).
+// D09, D23).
 //
 // `~/.cognia/trusted-folders.json` (`$COGNIA_HOME` honoured) is the only trust
 // authority on a machine. The desktop and the standalone CLI read and write
@@ -420,7 +420,7 @@ impl TrustStore {
         Ok(removed)
     }
 
-    /// Turn enforcement on or off (D23).
+    /// Turn enforcement on or off.
     pub fn set_enforce(&self, enforce: bool) -> Result<(), TrustError> {
         self.update(|file| file.enforce = enforce)
     }

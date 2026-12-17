@@ -1,4 +1,4 @@
-//! What the hooks runtime needs from the binary it runs in (ADR-0196 P6c).
+//! What the hooks runtime needs from the binary it runs in (ADR-0196).
 //!
 //! Two things vary by host: where a packaged build ships `hooks/builtin/`
 //! (the desktop's resource dir; the headless server has none), and which

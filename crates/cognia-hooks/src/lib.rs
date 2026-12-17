@@ -150,7 +150,7 @@ fn group_exclusion(
 ///   - anything else → unanchored regex; an invalid regex matches nothing
 ///
 /// The regex is `fancy_regex`, so lookaround and backreferences read as the
-/// JavaScript `RegExp` the TypeScript kernel uses reads them (F10). One edge
+/// JavaScript `RegExp` the TypeScript kernel uses reads them. One edge
 /// stays apart: `\d` and `\w` are Unicode-aware here and ASCII-only there,
 /// which no tool name or event field tells apart.
 ///
@@ -223,7 +223,7 @@ const HOOK_MATCH_FIELDS: &[(&str, &str)] = &[
 ];
 
 /// The string an event's matcher is tested against, read from the hook input
-/// (F10): the tool name for tool events, the event's own discriminator — a
+///: the tool name for tool events, the event's own discriminator — a
 /// session start's `source`, a compaction's `trigger` — for the rest. `None`
 /// for an event that takes no matcher, so every group applies whatever its
 /// matcher says; `Some("")` when the event takes one but the input carries no
@@ -423,7 +423,7 @@ async fn run_event(
     // Every applicable handler runs — none can keep another from running — in
     // parallel, and the outcomes fold in config order (ADR-0040, 2026-11-24
     // amendment, D06; the TypeScript kernel's `runHookGroups`). Every entry,
-    // applicable or not, leaves one record (F09).
+    // applicable or not, leaves one record.
     let payload_json = payload_json.as_str();
     let runs = groups
         .into_iter()
@@ -630,7 +630,7 @@ pub async fn run_tool_scoped(
     fields
         .entry("tool_name")
         .or_insert_with(|| Value::String(tool_name.to_string()));
-    // What the call does (D18). The caller states it from the agent's own
+    // What the call does. The caller states it from the agent's own
     // event; one that sent none gets the native name's kind.
     fields
         .entry("tool_kind")
@@ -681,7 +681,7 @@ impl SettingsRoots {
 /// Scopes add per event in the order managed → user → project → local →
 /// plugin → built-in (ADR-0040, 2026-11-24 amendment, D03): every group is
 /// tagged with its source, which decides its failure policy, and each scope
-/// is read on its own, so one broken file never takes the others down (F28).
+/// is read on its own, so one broken file never takes the others down.
 /// The project and local scopes load only for a trusted folder; the trust gate
 /// is applied here, so no caller can load an untrusted project's hooks.
 ///
@@ -872,7 +872,7 @@ mod tests {
         }
     }
 
-    /// `hooks/tool-kinds.json` (D18), which the TypeScript kernel's suite also
+    /// `hooks/tool-kinds.json`, which the TypeScript kernel's suite also
     /// runs: the kind each call gets and what a `toolKinds` selector matches.
     #[test]
     fn tool_kind_conformance() {
@@ -894,7 +894,7 @@ mod tests {
     }
 
     /// A sub-agent event's matcher reads the `agent_type` the caller put in
-    /// its fields, through the session runner the desktop calls (F33).
+    /// its fields, through the session runner the desktop calls.
     #[test]
     fn a_subagent_matcher_reads_the_agent_type_through_the_session_runner() {
         let effective = EffectiveSettings {
@@ -1167,7 +1167,7 @@ mod tests {
         assert!(groups[0].entries[0].entry.entry_id.starts_with("hk_"));
     }
 
-    // --- entry records (F09) ----------------------------------------------
+    // --- entry records ----------------------------------------------
 
     fn settings_with(hooks: Value) -> EffectiveSettings {
         EffectiveSettings {

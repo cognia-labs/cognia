@@ -29,7 +29,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 5;
 const HARD_TIMEOUT_CAP_SECS: u64 = 30;
 /// An `async: true` command's deadline, default and cap: Claude Code's command
 /// default. Claude Code never times a background hook out; this runner ends one
-/// here rather than letting it run forever (F23).
+/// here rather than letting it run forever.
 const ASYNC_TIMEOUT_SECS: u64 = 600;
 
 #[cfg(windows)]
@@ -53,7 +53,7 @@ pub fn async_timeout_secs(configured: Option<u64>) -> u64 {
         .min(ASYNC_TIMEOUT_SECS)
 }
 
-/// End a command and everything it started (F23). Killing only the child ends
+/// End a command and everything it started. Killing only the child ends
 /// the shell, and the hook's own processes would go on to finish their side
 /// effects after the deadline. On POSIX the command leads its own process
 /// group (`process_group(0)` below), so the whole group is stopped and then
@@ -697,7 +697,7 @@ mod tests {
 
     // --- `hooks/runner-conformance.json` -----------------------------------
     // Read by this suite and by the TypeScript kernel's, so where a hook runs,
-    // for how long, and what a deadline ends cannot drift (F10, F23).
+    // for how long, and what a deadline ends cannot drift.
 
     const RUNNER_CONFORMANCE: &str = include_str!("../../../hooks/runner-conformance.json");
 

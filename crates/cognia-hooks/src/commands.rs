@@ -31,7 +31,7 @@ pub struct HookDecisionDto {
     pub block: Option<String>,
     pub additional_context: Option<String>,
     pub warnings: Vec<String>,
-    /// Each configured entry's record for this fire (F09); the caller refines
+    /// Each configured entry's record for this fire; the caller refines
     /// each effect against the entry point it ran on (`refineEntryEffect`).
     pub audit: Vec<HookEntryAudit>,
 }
@@ -136,7 +136,7 @@ pub async fn run_agent_hook(
     };
 
     // The log keeps each warning's fixed phrase only, never the hook output a
-    // warning names after it (F24); the caller shows the warning itself.
+    // warning names after it; the caller shows the warning itself.
     for w in &decision.warnings {
         let phrase = w.split_once(": ").map_or(w.as_str(), |(phrase, _)| phrase);
         log::warn!("run_agent_hook[{}]: {phrase}", hook_event_name(hook_event));
@@ -193,7 +193,7 @@ pub async fn workspace_trust_revoke(path: String) -> Result<TrustRevocation, Str
 }
 
 /// Turn workspace trust enforcement on or off for every runner on this Host
-/// (D23). Off lets project content run everywhere without trusting anything.
+///. Off lets project content run everywhere without trusting anything.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn workspace_trust_set_enforce(enforce: bool) -> Result<TrustListing, String> {
     on_host_store(move |store| {
