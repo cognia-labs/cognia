@@ -1182,16 +1182,32 @@ export async function workspaceToolCore(input: WorkspaceToolInput): Promise<Work
     result = await HANDLERS[input.tool](ctx)
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err)
-    const roots = await resolveGrantedRoots(ctx.clientId, deps.grants).catch(() => [])
-    const { text, redacted } = deps.redact(scrubHostPaths(raw, roots))
-    if (redacted) ctx.redacted = true
-    const safe = await isPiiFree(deps, text)
-    result = toolFailure(
-      safe ? "host_error" : "pii_blocked",
-      "execution",
-      safe ? text : PII_BLOCKED_ERROR,
-      MUTATING_TOOLS.has(input.tool) ? { outcomeUnknown: true } : {}
-    )
+    let roots: Awaited<ReturnType<typeof resolveGrantedRoots>> | null = null
+    try {
+      roots = await resolveGrantedRoots(ctx.clientId, deps.grants)
+    } catch {
+      // If granted roots cannot be resolved, fail closed rather than returning
+      // an error message whose absolute host paths could not be scrubbed.
+      roots = null
+    }
+    if (roots === null) {
+      result = toolFailure(
+        "host_error",
+        "execution",
+        "workspace operation failed (error detail withheld because granted roots could not be verified)",
+        MUTATING_TOOLS.has(input.tool) ? { outcomeUnknown: true } : {}
+      )
+    } else {
+      const { text, redacted } = deps.redact(scrubHostPaths(raw, roots))
+      if (redacted) ctx.redacted = true
+      const safe = await isPiiFree(deps, text)
+      result = toolFailure(
+        safe ? "host_error" : "pii_blocked",
+        "execution",
+        safe ? text : PII_BLOCKED_ERROR,
+        MUTATING_TOOLS.has(input.tool) ? { outcomeUnknown: true } : {}
+      )
+    }
   }
   if (result.ok !== false && !(await isPiiFree(deps, result))) {
     result = toolFailure("pii_blocked", "execution", PII_BLOCKED_ERROR, {

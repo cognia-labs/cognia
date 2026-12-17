@@ -1,5 +1,5 @@
 /**
- * Node CLI entry — used by the Tauri sidecar and (Phase 2) the bundled
+ * Node CLI entry — used by the Tauri sidecar and the bundled
  * Claude Code plugin. Spins up an MCP server on stdio against a settings
  * source determined by environment:
  *

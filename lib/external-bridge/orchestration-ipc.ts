@@ -99,7 +99,7 @@ async function dispatchRequest(
 
 /**
  * Install the shared orchestration request source in either the Desktop
- * renderer or the Headless Brain's injected Companion bridge.
+ * renderer or the Headless Node backend's injected Companion bridge.
  */
 export async function installOrchestrationDispatchSource(
   options: InstallOrchestrationDispatchOptions = {}

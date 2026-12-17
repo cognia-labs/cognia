@@ -573,6 +573,24 @@ describe("review fixes", () => {
     expect(scrubHostPaths("C:\\Users\\bob\\repo", [])).toBe("~\\repo")
   })
 
+  it("withholds raw host error detail instead of leaking unscrubbed paths when grant resolution fails", async () => {
+    const { deps } = makeDeps()
+    const readError = new Error(`canonicalize ${ROOT}/private/secret.ts: EACCES`)
+    jest.mocked(deps.fs.read).mockRejectedValueOnce(readError)
+    const originalLoadProjects = deps.grants!.loadProjects!
+    let calls = 0
+    deps.grants!.loadProjects = jest.fn(async () => {
+      calls += 1
+      if (calls === 1) return originalLoadProjects()
+      throw new Error("grant store unavailable")
+    })
+    const out = await call("workspace_read", { root: "root-a", path: "src/a.ts" })
+    expect(out.ok).toBe(false)
+    expect(out.code).toBe("host_error")
+    expect(out.error).not.toContain(ROOT)
+    expect(out.error).toContain("withheld")
+  })
+
   it("serves only whole lines when the byte budget truncates a file", async () => {
     const { deps } = makeDeps()
     jest.mocked(deps.fs.stat).mockResolvedValueOnce({

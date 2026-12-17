@@ -6,19 +6,19 @@
  * (`lib/retrieval/external.ts`). What it reaches is decided here, from its
  * grants, never from what it asks for:
  *
- * - **code** and **project** follow the workspace grants (D26): a root
+ * - **code** and **project** follow the workspace grants: a root
  *   granted to the caller (`../workspace/grants`) is the repository the code
  *   domain searches and names the project whose knowledge files the project
  *   domain searches. No granted root reaches nothing; several need `root`.
  * - **kb** reaches the user's knowledge bases, or the ones `knowledgeBaseIds`
- *   names, each source checked by the `mcp` entrypoint's ACL rule (D29).
- * - **twin** reaches the twin `twinId` names (D28);
+ *   names, each source checked by the `mcp` entrypoint's ACL rule.
+ * - **twin** reaches the twin `twinId` names;
  *   `retrieval_list_sources` with domain `twin` and no `twinId` lists the
- *   twins a client may name. Hits are always the redacted text (D20).
+ *   twins a client may name. Hits are always the redacted text.
  *
  * The server's gate has already split the requested domains by the caller's
  * scopes (`checkRetrievalCall`); the refused ones come back under `degraded`
- * (D27). The renderer runs the core; the Node MCP sidecar forwards
+ *. The renderer runs the core; the Node MCP sidecar forwards
  * `retrieval_tool` over the orchestration proxy, like the workspace tools.
  */
 
@@ -186,7 +186,7 @@ export async function retrievalToolCore(
       : known
     selection.kb =
       knowledgeBaseIds.length > 0
-        ? // Only sources public to MCP clients are readable (D29).
+        ? // Only sources public to MCP clients are readable.
           { knowledgeBaseIds, entrypoint: "mcp" }
         : {
             unavailable: selectors.knowledgeBaseIds

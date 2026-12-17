@@ -1262,7 +1262,7 @@ function registerConnectorTools(server: McpServer, settingsGetter: SettingsGette
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// record_lesson / save_skill_draft / ingest_note (inbound write, ADR-0008 P4)
+// record_lesson / save_skill_draft / ingest_note (inbound write, ADR-0008)
 // ─────────────────────────────────────────────────────────────────────────────
 
 function registerInboundTools(server: McpServer, settingsGetter: SettingsGetter) {

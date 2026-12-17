@@ -1,5 +1,5 @@
 /**
- * The External Bridge workspace tool family (roadmap 2026-09-29, Phase 2):
+ * The External Bridge workspace tool family (roadmap 2026-09-29):
  * names and the scope each one needs. Pure — the MCP sidecar bundle, the
  * permission gate's `TOOL_TO_SCOPE` and the renderer core all read it.
  *

@@ -6,14 +6,16 @@
  * sidecar cannot reach. When running inside the Cognia desktop sidecar, the
  * Rust side bound a dedicated `orchestration_proxy` TCP port and passed its
  * address + shared-secret token through the env (`COGNIA_ORCH_PROXY` /
- * `COGNIA_ORCH_PROXY_TOKEN`). This module opens that socket, forwards a JSON
- * envelope, and the Rust proxy bounces it to the renderer and streams the
- * result back. Mirrors the `computer-use.ts` automation-proxy client.
+ * `COGNIA_ORCH_PROXY_TOKEN`). This module delegates connection lifecycle,
+ * single-flight multiplexing, timeouts, and LF framing to
+ * {@link createSharedTcpProxyClient}.
  *
  * When the env is unset (standalone npm plugin, web/mobile — no Cognia desktop
  * runtime), `proxyToRenderer` returns a structured desktop-required error so
  * the external agent sees a clear reason instead of a silent failure.
  */
+
+import { createSharedTcpProxyClient, tcpProxyRequestId } from "./tcp-ndjson-proxy-client"
 
 /** Minimum shape every orchestration handler output shares. */
 interface OrchestrationOutput {
@@ -25,26 +27,10 @@ const DESKTOP_REQUIRED =
   "Orchestration tools require the Cognia desktop renderer — set COGNIA_ORCH_PROXY + " +
   "COGNIA_ORCH_PROXY_TOKEN in the sidecar env. Standalone mode is not supported."
 
-interface ProxyEnvelope {
-  id: string
-  token: string
-  command: string
-  args: Record<string, unknown>
-}
-
-interface ProxyResponse {
-  id: string
-  ok: boolean
-  result?: unknown
-  error?: string
-}
-
-interface ProxyClient {
-  send(envelope: ProxyEnvelope): Promise<ProxyResponse>
-  close(): void
-}
-
-let proxyClient: ProxyClient | null = null
+const sharedClient = createSharedTcpProxyClient({
+  label: "orchestration_proxy",
+  envVarName: "COGNIA_ORCH_PROXY",
+})
 
 /**
  * Forward one orchestration command to the renderer over the proxy socket.
@@ -77,116 +63,21 @@ export async function proxyToHost<T>(command: string, input: Record<string, unkn
     throw new Error(DESKTOP_REQUIRED)
   }
 
-  try {
-    if (!proxyClient) {
-      proxyClient = await openProxyClient(addr)
-    }
-    const resp = await proxyClient.send({
-      id: cryptoRandomId(),
-      token,
-      command,
-      args: input,
-    })
-    if (!resp.ok) {
-      throw new Error(resp.error ?? "host proxy error")
-    }
-    return resp.result as T
-  } catch (err) {
-    // Reset the cached client so the next call retries from scratch (e.g. after
-    // a sidecar / renderer restart on the Rust side).
-    proxyClient = null
-    throw err
-  }
-}
-
-async function openProxyClient(addr: string): Promise<ProxyClient> {
-  // Late-import `node:net` so renderer / test bundles never pull the Node-only
-  // module at parse time (this path only runs in the sidecar).
-  const net = (await import("node:net")) as typeof import("node:net")
-  const [host, portStr] = addr.split(":")
-  const port = Number(portStr)
-  if (!host || !Number.isInteger(port)) {
-    throw new Error(`invalid COGNIA_ORCH_PROXY value: ${addr}`)
-  }
-
-  const socket = net.createConnection({ host, port })
-  await new Promise<void>((resolve, reject) => {
-    socket.once("connect", () => resolve())
-    socket.once("error", reject)
+  const resp = await sharedClient.send(addr, {
+    id: tcpProxyRequestId(),
+    token,
+    command,
+    args: input,
   })
-  socket.setNoDelay(true)
-
-  // Each call gets its own pending entry keyed by id — concurrent orchestration
-  // calls multiplex over the single connection.
-  const pending = new Map<string, (resp: ProxyResponse) => void>()
-  let buffer = ""
-  socket.on("data", (chunk: Buffer) => {
-    buffer += chunk.toString("utf8")
-    let nl = buffer.indexOf("\n")
-    while (nl >= 0) {
-      const line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      if (line.length > 0) {
-        try {
-          const resp = JSON.parse(line) as ProxyResponse
-          const cb = pending.get(resp.id)
-          if (cb) {
-            pending.delete(resp.id)
-            cb(resp)
-          }
-        } catch {
-          // Discard malformed lines — the Rust side never emits them.
-        }
-      }
-      nl = buffer.indexOf("\n")
-    }
-  })
-  const failAll = (message: string) => {
-    for (const cb of pending.values()) {
-      cb({ id: "", ok: false, error: message })
-    }
-    pending.clear()
+  if (!resp.ok) {
+    throw new Error(resp.error ?? "host proxy error")
   }
-  socket.on("close", () => failAll("orchestration_proxy socket closed"))
-  socket.on("error", (err) => failAll(`orchestration_proxy socket error: ${err.message}`))
-
-  return {
-    send(envelope) {
-      return new Promise<ProxyResponse>((resolve) => {
-        pending.set(envelope.id, resolve)
-        socket.write(JSON.stringify(envelope) + "\n")
-      })
-    },
-    close() {
-      try {
-        socket.destroy()
-      } catch {
-        // already closed
-      }
-    },
-  }
-}
-
-function cryptoRandomId(): string {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const cryptoMod = require("node:crypto") as typeof import("node:crypto")
-    return cryptoMod.randomUUID()
-  } catch {
-    return Math.random().toString(16).slice(2) + Date.now().toString(16)
-  }
+  return resp.result as T
 }
 
 /** Exposed for tests so the cached connection can be reset between cases. */
 export const __testing__ = {
   resetProxyClient(): void {
-    if (proxyClient) {
-      try {
-        proxyClient.close()
-      } catch {
-        // ignore — best-effort cleanup
-      }
-    }
-    proxyClient = null
+    sharedClient.reset()
   },
 }

@@ -5,7 +5,7 @@
  * the domains it reaches (`domains` on a search, `domain` on a read), and each
  * needs its own `retrieval:<domain>` scope. A search proceeds with the domains
  * its scopes open and reports the rest under `degraded`; it is refused only
- * when none is open (D27). On top of the in-app arguments a call names what
+ * when none is open. On top of the in-app arguments a call names what
  * its domains reach, since a client has no conversation to take it from:
  * `root` (a workspace root granted to it) for code and project, `twinId` for
  * the twin, `knowledgeBaseIds` to narrow the knowledge bases.

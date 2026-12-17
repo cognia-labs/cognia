@@ -1,4 +1,4 @@
-// MCP tool handlers for the user's own spend (ADR-0165 Phase 4).
+// MCP tool handlers for the user's own spend (ADR-0165).
 //
 //   * `usage_query`: totals for a window, split by provider and model.
 //   * `session_health`: work-unit efficiency for one session or run.

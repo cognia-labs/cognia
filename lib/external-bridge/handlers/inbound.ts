@@ -1,5 +1,5 @@
 /**
- * MCP tool handlers — inbound write tools (ADR-0008 Phase 4).
+ * MCP tool handlers — inbound write tools (ADR-0008).
  *
  * Three write tools let an external coding agent contribute back to Cognia:
  *
