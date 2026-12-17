@@ -1,9 +1,30 @@
 import type { ObservabilityEventV1 } from "./observability-event"
 import { LEVEL_PRIORITY } from "./types"
 
+export type SpoolProtectedOverflowPolicy = "reject" | "evict-oldest"
+
 export interface ObservabilitySpoolLimits {
   maxEvents: number
   maxBytes: number
+  /**
+   * Behavior when capacity is reached and no low-severity (< warn) records
+   * remain to evict:
+   * - `"reject"` (default): preserve existing warn+ records and return
+   *   `capacity-exhausted`.
+   * - `"evict-oldest"`: bounded ring-buffer behavior for local recovery spools
+   *   without an active ACK drainer — evicts the oldest protected records to
+   *   store fresh warn+ events instead of permanently dropping new errors.
+   *   Incoming low-severity events still never evict protected records.
+   */
+  protectedOverflowPolicy?: SpoolProtectedOverflowPolicy
+  /**
+   * Optional retention window in milliseconds. Expired records at the head of
+   * the spool (by `occurredAt`) are pruned before capacity checks on enqueue so
+   * stale warnings from prior days cannot permanently pin capacity.
+   */
+  maxAgeMs?: number
+  /** Clock seam for `maxAgeMs` pruning (defaults to `Date.now`). */
+  now?: () => number
 }
 
 export interface ObservabilitySpoolRecord {
@@ -132,6 +153,19 @@ export class MemoryObservabilitySpoolStore implements ObservabilitySpoolStore {
         }
       }
 
+      if (limits.maxAgeMs && limits.maxAgeMs > 0) {
+        const cutoff = (limits.now ?? Date.now)() - limits.maxAgeMs
+        while (this.state.records.length > 0) {
+          const oldest = this.state.records[0]
+          const ts = Date.parse(oldest.event.occurredAt)
+          if (Number.isNaN(ts) || ts >= cutoff) break
+          this.state.records.shift()
+          this.state.eventCount = Math.max(0, this.state.eventCount - 1)
+          this.state.totalBytes = Math.max(0, this.state.totalBytes - oldest.bytes)
+          evicted.push(oldest)
+        }
+      }
+
       while (
         this.state.eventCount + 1 > limits.maxEvents ||
         this.state.totalBytes + bytes > limits.maxBytes
@@ -139,10 +173,28 @@ export class MemoryObservabilitySpoolStore implements ObservabilitySpoolStore {
         const index = this.state.records.findIndex((record) => !isProtected(record.event))
         if (index < 0) break
         const [removed] = this.state.records.splice(index, 1)
-        this.state.eventCount -= 1
-        this.state.totalBytes -= removed.bytes
+        this.state.eventCount = Math.max(0, this.state.eventCount - 1)
+        this.state.totalBytes = Math.max(0, this.state.totalBytes - removed.bytes)
         this.state.droppedLowSeverityEvents += 1
         evicted.push(removed)
+      }
+
+      if (
+        limits.protectedOverflowPolicy === "evict-oldest" &&
+        isProtected(event) &&
+        (this.state.eventCount + 1 > limits.maxEvents ||
+          this.state.totalBytes + bytes > limits.maxBytes)
+      ) {
+        while (
+          this.state.records.length > 0 &&
+          (this.state.eventCount + 1 > limits.maxEvents ||
+            this.state.totalBytes + bytes > limits.maxBytes)
+        ) {
+          const removed = this.state.records.shift()!
+          this.state.eventCount = Math.max(0, this.state.eventCount - 1)
+          this.state.totalBytes = Math.max(0, this.state.totalBytes - removed.bytes)
+          evicted.push(removed)
+        }
       }
 
       if (

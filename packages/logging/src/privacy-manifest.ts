@@ -2,10 +2,14 @@ import type { ObservabilityEventV1 } from "./observability-event"
 import { isSensitiveLogKey } from "./redaction"
 import {
   AWS_ACCESS_KEY_PATTERN,
+  BEARER_AUTH_PATTERN,
+  KEY_ASSIGNMENT_PATTERN,
   PEM_PRIVATE_KEY_BLOCK_PATTERN,
   PEM_PRIVATE_KEY_HEADER_PATTERN,
   PROVIDER_SECRET_PATTERN,
   RAW_JWT_PATTERN,
+  URL_EMBEDDED_CREDENTIAL_PATTERN,
+  URL_QUERY_SECRET_PATTERN,
 } from "./redaction-patterns"
 
 export interface ClientPrivacyManifest {
@@ -34,6 +38,7 @@ export const CLIENT_PRIVACY_MANIFEST_V1: ClientPrivacyManifest = {
   secretKeys: [
     "password",
     "passwd",
+    "pwd",
     "token",
     "accessToken",
     "refreshToken",
@@ -43,6 +48,7 @@ export const CLIENT_PRIVACY_MANIFEST_V1: ClientPrivacyManifest = {
     "cookie",
     "clientSecret",
     "privateKey",
+    "bearer",
   ],
   replacement: "[REDACTED]",
 }
@@ -83,12 +89,31 @@ const CREDENTIAL_PATTERNS: ReadonlyArray<{
   { kind: "provider-secret", pattern: new RegExp(PROVIDER_SECRET_PATTERN, "g") },
 ]
 
-const TEXT_REDACTIONS: ReadonlyArray<{ pattern: RegExp; replacement: string }> = [
+const TEXT_REDACTIONS: ReadonlyArray<{
+  pattern: RegExp
+  replacement: string
+  preserveGroup1?: boolean
+}> = [
   { pattern: new RegExp(PEM_PRIVATE_KEY_BLOCK_PATTERN, "g"), replacement: "[REDACTED]" },
   { pattern: new RegExp(AWS_ACCESS_KEY_PATTERN, "g"), replacement: "[REDACTED]" },
   { pattern: new RegExp(RAW_JWT_PATTERN, "g"), replacement: "[REDACTED]" },
   { pattern: new RegExp(PROVIDER_SECRET_PATTERN, "g"), replacement: "[REDACTED]" },
-  { pattern: /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, replacement: "[REDACTED]" },
+  { pattern: new RegExp(BEARER_AUTH_PATTERN, "gi"), replacement: "[REDACTED]" },
+  {
+    pattern: new RegExp(URL_QUERY_SECRET_PATTERN, "gi"),
+    replacement: "[REDACTED]",
+    preserveGroup1: true,
+  },
+  {
+    pattern: new RegExp(URL_EMBEDDED_CREDENTIAL_PATTERN, "gi"),
+    replacement: "[REDACTED]",
+    preserveGroup1: true,
+  },
+  {
+    pattern: new RegExp(KEY_ASSIGNMENT_PATTERN, "gi"),
+    replacement: "[REDACTED]",
+    preserveGroup1: true,
+  },
   {
     pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
     replacement: "[REDACTED_EMAIL]",
@@ -110,14 +135,13 @@ function keySet(keys: readonly string[]): Set<string> {
 }
 
 function redactText(value: string, replacement: string): string {
-  return TEXT_REDACTIONS.reduce(
-    (current, rule) =>
-      current.replace(
-        rule.pattern,
-        rule.replacement === "[REDACTED]" ? replacement : rule.replacement
-      ),
-    value
-  )
+  return TEXT_REDACTIONS.reduce((current, rule) => {
+    const token = rule.replacement === "[REDACTED]" ? replacement : rule.replacement
+    if (rule.preserveGroup1) {
+      return current.replace(rule.pattern, (_match, group1: string) => `${group1}${token}`)
+    }
+    return current.replace(rule.pattern, () => token)
+  }, value)
 }
 
 function sanitizeValue(

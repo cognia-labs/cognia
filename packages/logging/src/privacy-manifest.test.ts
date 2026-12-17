@@ -160,4 +160,77 @@ describe("client privacy manifest", () => {
       b: { ok: true },
     })
   })
+
+  it("redacts Basic auth, URL query secrets, embedded credentials, key assignments, and deep payloads", () => {
+    let deep: Record<string, unknown> = { password: "hidden" }
+    for (let i = 0; i < 18; i++) {
+      deep = { child: deep }
+    }
+    const sanitized = applyObservabilityPrivacy({
+      ...event,
+      payload: {
+        message:
+          "Basic dXNlcjpwYXNz https://alice:hunter2@api.example.com/v1?key=AIzaSecret123&sig=abc123&ok=1 api_key=supersecretvalue",
+        data: {
+          usePassword: "pw",
+          allowAuthorization: "auth",
+          passwordSource: "pw-src",
+          cookieName: "sid",
+          tokenCount: 42,
+          hasToken: true,
+          deep,
+        },
+      },
+    })
+
+    expect(sanitized.payload.message).toBe(
+      "[REDACTED] https://[REDACTED]@api.example.com/v1?key=[REDACTED]&sig=[REDACTED]&ok=1 [REDACTED]"
+    )
+    expect(sanitized.payload.data).toMatchObject({
+      usePassword: "[REDACTED]",
+      allowAuthorization: "[REDACTED]",
+      passwordSource: "[REDACTED]",
+      cookieName: "[REDACTED]",
+      tokenCount: 42,
+      hasToken: true,
+    })
+    let cursor: unknown = (sanitized.payload.data as Record<string, unknown>).deep
+    let steps = 0
+    while (cursor && typeof cursor === "object" && "child" in cursor) {
+      cursor = (cursor as Record<string, unknown>).child
+      steps += 1
+    }
+    expect(steps).toBeLessThanOrEqual(16)
+    expect(cursor).toBe("[REDACTED]")
+  })
+
+  it("redacts bearer/pwd keys, ?client_secret=, quoted/short/punctuation passwords, and underscore assignments", () => {
+    const sanitized = applyObservabilityPrivacy({
+      ...event,
+      payload: {
+        message:
+          'https://api.example.com/oauth?client_secret=oauth_sec_12345 db_password=hunter2 password="supersecretvalue" password=p@ssw0rd!123',
+        data: {
+          bearer: "b-1",
+          authBearer: "b-2",
+          useBearer: "b-3",
+          pwd: "p-1",
+          dbPwd: "p-2",
+          cwd: "/safe/dir",
+        },
+      },
+    })
+    expect(sanitized.payload.message).not.toContain("oauth_sec_12345")
+    expect(sanitized.payload.message).not.toContain("hunter2")
+    expect(sanitized.payload.message).not.toContain("supersecretvalue")
+    expect(sanitized.payload.message).not.toContain("p@ssw0rd!123")
+    expect(sanitized.payload.data).toMatchObject({
+      bearer: "[REDACTED]",
+      authBearer: "[REDACTED]",
+      useBearer: "[REDACTED]",
+      pwd: "[REDACTED]",
+      dbPwd: "[REDACTED]",
+      cwd: "/safe/dir",
+    })
+  })
 })

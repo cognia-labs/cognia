@@ -134,6 +134,41 @@ export class IndexedDBObservabilitySpoolStore implements ObservabilitySpoolStore
     }
   }
 
+  private async pruneExpired(
+    store: IDBObjectStore,
+    meta: StoredSpoolMeta,
+    limits: ObservabilitySpoolLimits
+  ): Promise<ObservabilitySpoolRecord[]> {
+    if (!limits.maxAgeMs || limits.maxAgeMs <= 0) return []
+    const cutoff = (limits.now ?? Date.now)() - limits.maxAgeMs
+    const evicted: ObservabilitySpoolRecord[] = []
+
+    await new Promise<void>((resolve, reject) => {
+      const request = store.openCursor(null, "next")
+      request.onerror = () => reject(request.error ?? new Error("Unable to prune expired spool"))
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (!cursor) {
+          resolve()
+          return
+        }
+        const record = cursor.value as StoredSpoolRecord
+        const ts = Date.parse(record.event.occurredAt)
+        if (Number.isNaN(ts) || ts >= cutoff) {
+          resolve()
+          return
+        }
+        cursor.delete()
+        meta.eventCount = Math.max(0, meta.eventCount - 1)
+        meta.totalBytes = Math.max(0, meta.totalBytes - record.bytes)
+        evicted.push(publicRecord(record))
+        cursor.continue()
+      }
+    })
+
+    return evicted
+  }
+
   private async evictLowSeverity(
     store: IDBObjectStore,
     meta: StoredSpoolMeta,
@@ -159,9 +194,42 @@ export class IndexedDBObservabilitySpoolStore implements ObservabilitySpoolStore
 
         const record = cursor.value as StoredSpoolRecord
         cursor.delete()
-        meta.eventCount -= 1
-        meta.totalBytes -= record.bytes
+        meta.eventCount = Math.max(0, meta.eventCount - 1)
+        meta.totalBytes = Math.max(0, meta.totalBytes - record.bytes)
         meta.droppedLowSeverityEvents += 1
+        evicted.push(publicRecord(record))
+        cursor.continue()
+      }
+    })
+
+    return evicted
+  }
+
+  private async evictOldest(
+    store: IDBObjectStore,
+    meta: StoredSpoolMeta,
+    incomingBytes: number,
+    limits: ObservabilitySpoolLimits
+  ): Promise<ObservabilitySpoolRecord[]> {
+    const evicted: ObservabilitySpoolRecord[] = []
+
+    await new Promise<void>((resolve, reject) => {
+      const request = store.openCursor(null, "next")
+      request.onerror = () => reject(request.error ?? new Error("Unable to evict oldest spool"))
+      request.onsuccess = () => {
+        const fits =
+          meta.eventCount + 1 <= limits.maxEvents &&
+          meta.totalBytes + incomingBytes <= limits.maxBytes
+        const cursor = request.result
+        if (fits || !cursor) {
+          resolve()
+          return
+        }
+
+        const record = cursor.value as StoredSpoolRecord
+        cursor.delete()
+        meta.eventCount = Math.max(0, meta.eventCount - 1)
+        meta.totalBytes = Math.max(0, meta.totalBytes - record.bytes)
         evicted.push(publicRecord(record))
         cursor.continue()
       }
@@ -204,7 +272,16 @@ export class IndexedDBObservabilitySpoolStore implements ObservabilitySpoolStore
         }
       }
 
-      const evicted = await this.evictLowSeverity(records, meta, bytes, limits)
+      const expired = await this.pruneExpired(records, meta, limits)
+      const lowEvicted = await this.evictLowSeverity(records, meta, bytes, limits)
+      const evicted = [...expired, ...lowEvicted]
+      if (
+        limits.protectedOverflowPolicy === "evict-oldest" &&
+        isProtected(event) &&
+        (meta.eventCount + 1 > limits.maxEvents || meta.totalBytes + bytes > limits.maxBytes)
+      ) {
+        evicted.push(...(await this.evictOldest(records, meta, bytes, limits)))
+      }
       const fits =
         meta.eventCount + 1 <= limits.maxEvents && meta.totalBytes + bytes <= limits.maxBytes
       if (!fits) {

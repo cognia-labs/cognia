@@ -48,6 +48,20 @@ async function awaitInit(transport: IndexedDBTransport): Promise<void> {
 }
 
 describe("IndexedDBTransport persistence", () => {
+  it("flushes accepted entries when closed before IndexedDB finishes opening", async () => {
+    const transport = new IndexedDBTransport()
+    transport.log(makeEntry("early", "info"))
+    const closing = transport.close()
+    transport.log(makeEntry("late", "info"))
+    await closing
+    const reader = new IndexedDBTransport()
+    try {
+      expect((await reader.getLogs()).map((entry) => entry.id)).toEqual(["early"])
+    } finally {
+      await reader.close()
+    }
+  })
+
   it("buffers logs and flushes them to IndexedDB", async () => {
     const transport = new IndexedDBTransport({ bufferSize: 10, flushInterval: 60_000 })
     transport.log(makeEntry("a", "info"))
@@ -457,5 +471,76 @@ describe("IndexedDBTransport write failures", () => {
       ;(globalThis.indexedDB as { open: typeof originalOpen }).open = originalOpen
       await transport.close()
     }
+  })
+
+  it("cleanup() counts remaining entries only after age-pruning so fresh logs are not evicted", async () => {
+    const transport = new IndexedDBTransport({
+      bufferSize: 50,
+      flushInterval: 60_000,
+      retentionDays: 7,
+      maxEntries: 5,
+    })
+    await awaitInit(transport)
+
+    const expiredTs = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+    const freshBase = Date.now() - 60_000
+    for (let i = 0; i < 3; i++) {
+      transport.log(makeEntry(`expired-${i}`, "info", { timestamp: expiredTs }))
+    }
+    for (let i = 0; i < 4; i++) {
+      transport.log(
+        makeEntry(`fresh-${i}`, "info", { timestamp: new Date(freshBase + i * 1000).toISOString() })
+      )
+    }
+    await transport.flush()
+    // 3 expired + 4 fresh = 7 total (> maxEntries=5), but after age-pruning only 4 remain (<= 5).
+    await (transport as unknown as { cleanup: () => Promise<void> }).cleanup()
+
+    const remaining = await transport.getLogs()
+    expect(remaining.map((e) => e.id).sort()).toEqual(["fresh-0", "fresh-1", "fresh-2", "fresh-3"])
+    await transport.close()
+  })
+
+  it("serializes concurrent error flushes so one outage does not trip MAX_FLUSH_ATTEMPTS immediately", async () => {
+    const transport = new IndexedDBTransport({ bufferSize: 100, flushInterval: 60_000 })
+    await awaitInit(transport)
+    const db = (transport as unknown as { db: IDBDatabase }).db
+    const spy = jest.spyOn(db, "transaction").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError")
+    })
+    const errSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      // Three error logs in the same tick trigger three flush() calls; they
+      // must share one inFlightFlush attempt rather than tripping attempt 3.
+      transport.log(makeEntry("e1", "error"))
+      transport.log(makeEntry("e2", "error"))
+      transport.log(makeEntry("e3", "error"))
+      await transport.flush()
+
+      expect(transport.getHealth().retryCount).toBe(1)
+      expect(transport.getHealth().droppedEntries).toBe(0)
+      expect(transport.getPendingCount()).toBe(3)
+    } finally {
+      spy.mockRestore()
+      errSpy.mockRestore()
+      await transport.close()
+    }
+  })
+
+  it("closes cleanly when close() runs before indexedDB.open() resolves and flushes boot errors on open", async () => {
+    // 1. Boot-buffered error flushes immediately on open (no 60s wait).
+    const bootTransport = new IndexedDBTransport({ bufferSize: 100, flushInterval: 60_000 })
+    bootTransport.log(makeEntry("boot-err", "error"))
+    await new Promise((r) => setTimeout(r, 30))
+    const persisted = await bootTransport.getLogs()
+    expect(persisted.map((e) => e.id)).toEqual(["boot-err"])
+    await bootTransport.close()
+
+    // 2. close() while open() is still pending closes the DB and leaves no active timers.
+    const racing = new IndexedDBTransport({ bufferSize: 100, flushInterval: 60_000 })
+    await racing.close()
+    expect((racing as unknown as { db: IDBDatabase | null }).db).toBeNull()
+    expect((racing as unknown as { flushTimer: unknown }).flushTimer).toBeNull()
+    expect((racing as unknown as { cleanupTimer: unknown }).cleanupTimer).toBeNull()
   })
 })

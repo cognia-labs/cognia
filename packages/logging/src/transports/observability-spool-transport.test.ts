@@ -79,4 +79,42 @@ describe("ObservabilitySpoolTransport", () => {
     ])
     expect(transport.getHealth()).toMatchObject({ status: "degraded", droppedEntries: 1 })
   })
+
+  it("throttles repeated capacity_exhausted diagnostics within the cooldown window", async () => {
+    const diagnostics: TransportDiagnosticEvent[] = []
+    let nowMs = 10_000
+    const spool = new ObservabilitySpool(new MemoryObservabilitySpoolStore(), {
+      maxEvents: 1,
+      maxBytes: 100_000,
+    })
+    const transport = new ObservabilitySpoolTransport({
+      spool,
+      scope: {
+        tenantId: "tenant-1",
+        installationId: "install-1",
+        runtime: "browser",
+        processId: "renderer-1",
+        module: "app",
+        buildId: "build-1",
+        appVersion: "0.1.0",
+      },
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+      diagnosticCooldownMs: 60_000,
+      now: () => nowMs,
+    })
+
+    await transport.log(entry)
+    await transport.log({ ...entry, id: "log-2", level: "error" })
+    nowMs += 1_000
+    await transport.log({ ...entry, id: "log-3", level: "error" })
+    nowMs += 1_000
+    await transport.log({ ...entry, id: "log-4", level: "error" })
+    expect(diagnostics).toHaveLength(1)
+
+    nowMs += 60_000
+    await transport.log({ ...entry, id: "log-5", level: "error" })
+    expect(diagnostics).toHaveLength(2)
+    expect(diagnostics[1].data).toMatchObject({ suppressedCount: 2 })
+    expect(transport.getHealth().droppedEntries).toBe(4)
+  })
 })

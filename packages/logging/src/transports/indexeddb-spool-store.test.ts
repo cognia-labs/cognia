@@ -9,11 +9,15 @@ import type { ObservabilityEventV1 } from "../observability-event"
 import { ObservabilitySpool } from "../spool"
 import { IndexedDBObservabilitySpoolStore } from "./indexeddb-spool-store"
 
-function makeEvent(id: string, severity: ObservabilityEventV1["severity"]): ObservabilityEventV1 {
+function makeEvent(
+  id: string,
+  severity: ObservabilityEventV1["severity"],
+  occurredAt = "2026-08-01T12:30:00.000Z"
+): ObservabilityEventV1 {
   return {
     schemaVersion: 1,
     eventId: id,
-    occurredAt: "2026-08-01T12:30:00.000Z",
+    occurredAt,
     kind: "log",
     severity,
     name: id,
@@ -97,6 +101,47 @@ describe("IndexedDBObservabilitySpoolStore", () => {
       spoolSequence: 2,
       flushWatermark: 1,
     })
+    await spool.close()
+  })
+
+  it("rotates out oldest protected records and prunes expired records in IndexedDB", async () => {
+    const baseMs = Date.parse("2026-08-01T12:30:00.000Z")
+    let nowMs = baseMs
+    const spool = new ObservabilitySpool(
+      new IndexedDBObservabilitySpoolStore({ dbName: "spool-ring-ttl" }),
+      {
+        maxEvents: 2,
+        maxBytes: 100_000,
+        protectedOverflowPolicy: "evict-oldest",
+        maxAgeMs: 60_000,
+        now: () => nowMs,
+      }
+    )
+
+    await spool.enqueue(makeEvent("warn-1", "warn", new Date(baseMs).toISOString()))
+    await spool.enqueue(makeEvent("error-1", "error", new Date(baseMs + 10_000).toISOString()))
+    const rotated = await spool.enqueue(
+      makeEvent("fatal-1", "fatal", new Date(baseMs + 20_000).toISOString())
+    )
+
+    expect(rotated.status).toBe("stored")
+    expect(rotated.evicted.map((record) => record.event.eventId)).toEqual(["warn-1"])
+    expect((await spool.readBatch({ limit: 10 })).map((record) => record.event.eventId)).toEqual([
+      "error-1",
+      "fatal-1",
+    ])
+
+    // Advance past error-1's TTL so a fresh info event can land cleanly.
+    nowMs = baseMs + 75_000
+    const afterExpiry = await spool.enqueue(
+      makeEvent("info-after-ttl", "info", new Date(nowMs).toISOString())
+    )
+    expect(afterExpiry.status).toBe("stored")
+    expect(afterExpiry.evicted.map((record) => record.event.eventId)).toEqual(["error-1"])
+    expect((await spool.readBatch({ limit: 10 })).map((record) => record.event.eventId)).toEqual([
+      "fatal-1",
+      "info-after-ttl",
+    ])
     await spool.close()
   })
 })

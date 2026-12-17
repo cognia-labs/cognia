@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 
-import { configureSampling, logSampler, samplingRate } from "./sampling"
+import { configureSampling, logSampler, replaceSampling, samplingRate } from "./sampling"
 
 beforeEach(() => {
   logSampler.reset()
@@ -66,9 +66,46 @@ describe("logSampler.shouldLog", () => {
     // Different level uses a different bucket.
     expect(logSampler.shouldLog("throttled-mod", "warn")).toBe(true)
   })
+
+  it("enforces burstLimit with a timerless 1-second window that resets cleanly", () => {
+    jest.useFakeTimers()
+    const timerSpy = jest.spyOn(globalThis, "setTimeout")
+    try {
+      configureSampling({ "burst-mod": { rate: 1.0, burstLimit: 2 } })
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(true)
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(true)
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(false)
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(false)
+      expect(timerSpy).not.toHaveBeenCalled()
+
+      jest.advanceTimersByTime(1000)
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(true)
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(true)
+      expect(logSampler.shouldLog("burst-mod", "info")).toBe(false)
+    } finally {
+      timerSpy.mockRestore()
+      jest.useRealTimers()
+    }
+  })
+
+  it("replaceSampling clears removed custom overrides back to defaults", () => {
+    configureSampling({ "custom-drop": { rate: 0 } })
+    expect(logSampler.shouldLog("custom-drop", "info")).toBe(false)
+    replaceSampling({})
+    expect(logSampler.shouldLog("custom-drop", "info")).toBe(true)
+  })
 })
 
 describe("logSampler.checkDedupe", () => {
+  it("bounds cache size during a >1000-unique-message storm within the dedupe window", () => {
+    for (let i = 0; i < 1500; i++) {
+      expect(logSampler.checkDedupe("storm", "error", `unique-${i}`).shouldLog).toBe(true)
+    }
+    // Early entry `unique-0` was evicted to keep the map bounded, so it logs again.
+    expect(logSampler.checkDedupe("storm", "error", "unique-0").shouldLog).toBe(true)
+    // Recent entry `unique-1499` is still retained and deduped.
+    expect(logSampler.checkDedupe("storm", "error", "unique-1499").shouldLog).toBe(false)
+  })
   it("logs the first occurrence and dedupes immediate repeats", () => {
     const r1 = logSampler.checkDedupe("dedupe-mod", "info", "same-message")
     const r2 = logSampler.checkDedupe("dedupe-mod", "info", "same-message")

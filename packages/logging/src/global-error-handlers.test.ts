@@ -406,4 +406,42 @@ describe("installGlobalErrorHandlers — reference counting", () => {
     disposeB()
     expect(target.removed).toHaveLength(2)
   })
+
+  it("attaches independently to distinct targets and clears timers on test reset", () => {
+    jest.useFakeTimers()
+    try {
+      const targetA = new FakeTarget()
+      const targetB = new FakeTarget()
+      installGlobalErrorHandlers({ target: targetA })
+      installGlobalErrorHandlers({ target: targetB })
+
+      expect(targetA.added).toHaveLength(2)
+      expect(targetB.added).toHaveLength(2)
+
+      // Trigger an opaque window timer on targetA and verify resetGlobalErrorHandlersForTest tears it down.
+      targetA.fire("error", {
+        message: "Script error.",
+        error: null,
+        filename: "",
+        lineno: 0,
+        target: targetA,
+      })
+      targetA.fire("error", {
+        message: "Script error.",
+        error: null,
+        filename: "",
+        lineno: 0,
+        target: targetA,
+      })
+
+      resetGlobalErrorHandlersForTest()
+      expect(targetA.removed).toHaveLength(2)
+      expect(targetB.removed).toHaveLength(2)
+      const callsAfterReset = appLogger.error.mock.calls.length
+      jest.advanceTimersByTime(OPAQUE_SCRIPT_ERROR_WINDOW_MS * 2)
+      expect(appLogger.error).toHaveBeenCalledTimes(callsAfterReset)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

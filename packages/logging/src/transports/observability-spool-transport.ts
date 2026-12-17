@@ -13,11 +13,21 @@ import type {
   TransportHealthSnapshot,
 } from "../types"
 
+const DEFAULT_DIAGNOSTIC_COOLDOWN_MS = 60_000
+
 export interface ObservabilitySpoolTransportOptions {
   spool: ObservabilitySpool
   scope: ObservabilityEventScope | (() => ObservabilityEventScope)
   debugSession?: () => LocalDebugCaptureSession | undefined
   onDiagnostic?: (diagnostic: TransportDiagnosticEvent) => void
+  /**
+   * Minimum interval between repeated `capacity_exhausted` diagnostics so a
+   * saturated spool cannot amplify every incoming log call into a diagnostic
+   * storm. Defaults to 60 seconds; set to `0` to report every exhaustion.
+   */
+  diagnosticCooldownMs?: number
+  /** Clock override for diagnostic throttling (defaults to `Date.now`). */
+  now?: () => number
 }
 
 export class ObservabilitySpoolTransport implements Transport {
@@ -27,6 +37,8 @@ export class ObservabilitySpoolTransport implements Transport {
   private lastSuccessAt?: string
   private lastFailureAt?: string
   private lastError?: string
+  private lastCapacityDiagnosticAt = Number.NEGATIVE_INFINITY
+  private suppressedCapacityDiagnostics = 0
 
   constructor(private readonly options: ObservabilitySpoolTransportOptions) {}
 
@@ -57,22 +69,32 @@ export class ObservabilitySpoolTransport implements Transport {
         this.droppedEntries += 1
         this.lastFailureAt = new Date().toISOString()
         this.lastError = result.reason
-        this.options.onDiagnostic?.({
-          code: "observability.spool.capacity_exhausted",
-          message: "The observability spool could not persist an event within its limits.",
-          level:
-            entry.level === "warn" || entry.level === "error" || entry.level === "fatal"
-              ? "error"
-              : "warn",
-          sourceTransport: this.name,
-          data: {
-            reason: result.reason,
-            eventId: entry.id,
-            severity: entry.level,
-            eventCount: result.stats.eventCount,
-            totalBytes: result.stats.totalBytes,
-          },
-        })
+        const nowMs = (this.options.now ?? Date.now)()
+        const cooldownMs = this.options.diagnosticCooldownMs ?? DEFAULT_DIAGNOSTIC_COOLDOWN_MS
+        if (nowMs - this.lastCapacityDiagnosticAt >= cooldownMs) {
+          const suppressedCount = this.suppressedCapacityDiagnostics
+          this.lastCapacityDiagnosticAt = nowMs
+          this.suppressedCapacityDiagnostics = 0
+          this.options.onDiagnostic?.({
+            code: "observability.spool.capacity_exhausted",
+            message: "The observability spool could not persist an event within its limits.",
+            level:
+              entry.level === "warn" || entry.level === "error" || entry.level === "fatal"
+                ? "error"
+                : "warn",
+            sourceTransport: this.name,
+            data: {
+              reason: result.reason,
+              eventId: entry.id,
+              severity: entry.level,
+              eventCount: result.stats.eventCount,
+              totalBytes: result.stats.totalBytes,
+              ...(suppressedCount > 0 ? { suppressedCount } : {}),
+            },
+          })
+        } else {
+          this.suppressedCapacityDiagnostics += 1
+        }
         return
       }
 

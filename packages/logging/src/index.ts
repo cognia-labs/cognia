@@ -121,6 +121,7 @@ export {
   type SpoolCapacityReason,
   type SpoolDrainOptions,
   type SpoolDrainResult,
+  type SpoolProtectedOverflowPolicy,
 } from "./spool"
 
 export {
@@ -211,7 +212,7 @@ export {
 } from "./runtime"
 
 // Sampling exports
-export { logSampler, configureSampling, samplingRate } from "./sampling"
+export { logSampler, configureSampling, replaceSampling, samplingRate } from "./sampling"
 
 // Type exports
 export type {

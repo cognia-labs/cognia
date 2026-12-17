@@ -1,9 +1,9 @@
-import { runLogEgress, stripLogEgressSources } from "../context"
 /**
  * Remote Transport
  * Ships logs to remote endpoints with batching, durable retry queue, and health telemetry.
  */
 
+import { runLogEgress, stripLogEgressSources } from "../context"
 import type {
   StructuredLogEntry,
   Transport,

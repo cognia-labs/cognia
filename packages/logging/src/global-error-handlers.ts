@@ -20,8 +20,12 @@ import { sanitizeUrlForLog } from "./redaction"
 import { logSampler } from "./sampling"
 import type { LogLevel } from "./types"
 
-let activeRefCount = 0
-let activeTeardown: (() => void) | null = null
+interface ActiveHandlerEntry {
+  count: number
+  teardown: () => void
+}
+
+const activeHandlers = new Map<GlobalErrorTarget, ActiveHandlerEntry>()
 
 /** Minimal structural surface we need from `window` (also satisfied by test fakes). */
 export interface GlobalErrorTarget {
@@ -229,19 +233,20 @@ export function installGlobalErrorHandlers(
   const makeDisposer = () => () => {
     if (disposed) return
     disposed = true
-    if (activeRefCount > 0) activeRefCount -= 1
-    if (activeRefCount === 0 && activeTeardown) {
-      const teardown = activeTeardown
-      activeTeardown = null
-      teardown()
+    const current = activeHandlers.get(target)
+    if (!current) return
+    current.count -= 1
+    if (current.count <= 0) {
+      activeHandlers.delete(target)
+      current.teardown()
     }
   }
 
-  if (activeRefCount > 0) {
-    activeRefCount += 1
+  const existing = activeHandlers.get(target)
+  if (existing) {
+    existing.count += 1
     return makeDisposer()
   }
-  activeRefCount = 1
 
   // Opaque "Script error." folding (see `isOpaqueScriptError`). The first
   // occurrence is logged at once and opens a window; occurrences inside it are
@@ -356,25 +361,31 @@ export function installGlobalErrorHandlers(
   // be stopped before framework dev-overlay listeners classify them as crashes.
   target.addEventListener("unhandledrejection", onRejection, true)
 
-  activeTeardown = () => {
-    target.removeEventListener("error", onError, true)
-    target.removeEventListener("unhandledrejection", onRejection, true)
-    if (opaqueTimer) {
-      clearTimeout(opaqueTimer)
-      opaqueTimer = null
-    }
-    // Report what the open window counted rather than lose it on teardown.
-    if (opaqueSuppressed > 0) {
-      reportOpaque(opaqueSuppressed, Date.now() - opaqueWindowStartedAt)
-      opaqueSuppressed = 0
-    }
-  }
+  activeHandlers.set(target, {
+    count: 1,
+    teardown: () => {
+      target.removeEventListener("error", onError, true)
+      target.removeEventListener("unhandledrejection", onRejection, true)
+      if (opaqueTimer) {
+        clearTimeout(opaqueTimer)
+        opaqueTimer = null
+      }
+      // Report what the open window counted rather than lose it on teardown.
+      if (opaqueSuppressed > 0) {
+        reportOpaque(opaqueSuppressed, Date.now() - opaqueWindowStartedAt)
+        opaqueSuppressed = 0
+      }
+    },
+  })
 
   return makeDisposer()
 }
 
-/** Test-only: force the next install to re-arm. */
+/** Test-only: tear down any active handlers (clearing pending timers) and reset state. */
 export function resetGlobalErrorHandlersForTest(): void {
-  activeRefCount = 0
-  activeTeardown = null
+  const entries = [...activeHandlers.values()]
+  activeHandlers.clear()
+  for (const entry of entries) {
+    entry.teardown()
+  }
 }

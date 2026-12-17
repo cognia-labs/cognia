@@ -552,8 +552,12 @@ describe("CoreLogger resilience & error argument ergonomics", () => {
     core.initLogger({ enableConsole: false, minLevel: "trace" }, [memory])
     const rootCause = new Error("disk full") as Error & { code?: string }
     rootCause.code = "ENOSPC"
-    const outer = new Error("save failed", { cause: rootCause }) as Error & { code?: string }
+    const outer = new Error("save failed", { cause: rootCause }) as Error & {
+      code?: string
+      retryable?: boolean
+    }
     outer.code = "E_SAVE"
+    outer.retryable = true
     const cyclic: Record<string, unknown> = { ok: 1 }
     cyclic.self = cyclic
 
@@ -561,19 +565,41 @@ describe("CoreLogger resilience & error argument ergonomics", () => {
     const entry = memory.entries[0]
     expect(entry.data?.outer).toMatchObject({
       code: "E_SAVE",
+      retryable: true,
       cause: expect.objectContaining({ message: "disk full", code: "ENOSPC" }),
     })
     expect((entry.data?.cyclic as Record<string, unknown>).self).toBe("[Circular]")
 
-    // Shared (non-cyclic) DAG references and direct error() Error.code/cause must survive too.
+    // Shared (non-cyclic) DAG references and direct error() Error.code/cause/extras must survive too.
     const shared = { tag: "reused" }
     core.createLogger("db").error("direct failure", outer, { a: shared, b: shared })
     const direct = memory.entries[1]
     expect(direct.data).toMatchObject({
       errorCode: "E_SAVE",
       errorCause: expect.objectContaining({ message: "disk full", code: "ENOSPC" }),
+      retryable: true,
       a: { tag: "reused" },
       b: { tag: "reused" },
+    })
+    expect(direct.data).not.toHaveProperty("code")
+
+    // Throwing getters on Error subclasses must not crash logging or hide sibling fields.
+    const hostErr = new Error("getter fault")
+    Object.defineProperty(hostErr, "code", {
+      enumerable: true,
+      get() {
+        throw new Error("code getter exploded")
+      },
+    })
+    Object.defineProperty(hostErr, "safeField", {
+      enumerable: true,
+      value: "preserved",
+    })
+    expect(() => core.createLogger("db").error("safe", hostErr)).not.toThrow()
+    expect(memory.entries[2].data).toMatchObject({
+      errorName: "Error",
+      errorMessage: "getter fault",
+      safeField: "preserved",
     })
   })
 

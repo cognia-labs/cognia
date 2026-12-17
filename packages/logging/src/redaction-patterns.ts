@@ -25,6 +25,11 @@ export const PEM_PRIVATE_KEY_BLOCK_PATTERN =
 export const AWS_ACCESS_KEY_PATTERN = "\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b"
 export const RAW_JWT_PATTERN = "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b"
 export const PROVIDER_SECRET_PATTERN = "\\b(?:sk|rk)-[A-Za-z0-9_-]{24,}\\b"
+export const URL_QUERY_SECRET_PATTERN =
+  "([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|key|password|sig|signature)=)[^&#\\s\"']+"
+export const URL_EMBEDDED_CREDENTIAL_PATTERN = "(https?:\\/\\/)[^\\s/:@\"']+:[^\\s/@\"']+(?=@)"
+export const KEY_ASSIGNMENT_PATTERN =
+  "(^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token)[\"']?\\s*(?:=\\s*(?:\"[^\"\\r\\n\\[\\]]{4,}\"|'[^'\\r\\n\\[\\]]{4,}'|[^\\s,;\"'&#\\[\\]]{4,})|:\\s*(?:\"[^\"\\r\\n\\[\\]]{4,}\"|'[^'\\r\\n\\[\\]]{4,}'|[^\\s,;\"'&#\\[\\]]{8,}))"
 
 export const DEFAULT_REDACTION_PATTERNS = [
   // Generic bearer/Basic auth header fragments.
@@ -36,11 +41,11 @@ export const DEFAULT_REDACTION_PATTERNS = [
   RAW_JWT_PATTERN,
   PROVIDER_SECRET_PATTERN,
   // Query-string secret parameters (e.g. ?key=AIza..., &api_key=..., &access_token=...).
-  "([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|key|password|sig|signature)=)[^&#\\s\"']+",
+  URL_QUERY_SECRET_PATTERN,
   // Embedded URL credentials (https://user:pass@host).
-  "(https?:\\/\\/)[^\\s/:@\"']+:[^\\s/@\"']+(?=@)",
+  URL_EMBEDDED_CREDENTIAL_PATTERN,
   // API key / token / secret style assignments.
-  "(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)\\s*[:=]\\s*[A-Za-z0-9\\-._~+/=]{8,}",
+  KEY_ASSIGNMENT_PATTERN,
 ] as const
 
 export const CRASH_LOG_TEXT_REDACTION_PATTERNS = [

@@ -122,7 +122,7 @@ export interface StartupDecision {
   plugins: SkippedPlugin[]
   /**
    * Admitted plugins with a recent suspicion: each activates alone, so a
-   * repeat failure names only it (ADR-0260 D6). Absent when empty.
+   * repeat failure names only it (ADR-0260). Absent when empty.
    */
   isolate?: string[]
   replaysHeld: boolean

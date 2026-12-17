@@ -91,7 +91,7 @@ export function isCapacitorNativeShell(): boolean {
 
 /**
  * Read the ambient environment. Guarded on both sides: `window` is absent in
- * the headless brain, and `process` is absent in a browser bundle.
+ * the headless Node backend, and `process` is absent in a browser bundle.
  */
 export function detectConsoleEnvironment(): ConsoleEnvironment {
   if (typeof window !== "undefined") {

@@ -54,6 +54,8 @@ interface DedupeEntry {
 const dedupeCache = new Map<string, DedupeEntry>()
 const DEDUPE_WINDOW = 5000 // 5 seconds
 const DEDUPE_MAX_ENTRIES = 1000
+const BURST_WINDOW_MS = 1000
+let lastDedupeSweepAt = 0
 
 /**
  * Log sampler class
@@ -61,17 +63,25 @@ const DEDUPE_MAX_ENTRIES = 1000
 class LogSampler {
   private config: Record<string, SamplingConfig>
   private lastLogTime: Map<string, number> = new Map()
-  private burstCount: Map<string, number> = new Map()
+  private burstWindows: Map<string, { count: number; resetAt: number }> = new Map()
 
   constructor(config?: Record<string, SamplingConfig>) {
     this.config = { ...DEFAULT_SAMPLING, ...config }
   }
 
   /**
-   * Update sampling configuration
+   * Update sampling configuration (merges onto existing rules).
    */
   updateConfig(config: Record<string, SamplingConfig>): void {
     this.config = { ...this.config, ...config }
+  }
+
+  /**
+   * Replace custom sampling overrides wholesale over `DEFAULT_SAMPLING` so
+   * clearing or removing rules propagates across windows cleanly.
+   */
+  replaceConfig(config: Record<string, SamplingConfig>): void {
+    this.config = { ...DEFAULT_SAMPLING, ...config }
   }
 
   /**
@@ -128,15 +138,18 @@ class LogSampler {
       this.lastLogTime.set(key, now)
     }
 
-    // Check burst limit
+    // Check burst limit using a timerless 1-second fixed window so throttling
+    // never spawns per-call timers and counts below `burstLimit` expire too.
     if (config.burstLimit) {
-      const count = this.burstCount.get(key) || 0
-      if (count >= config.burstLimit) {
-        // Reset after 1 second
-        setTimeout(() => this.burstCount.set(key, 0), 1000)
+      const now = Date.now()
+      const window = this.burstWindows.get(key)
+      if (!window || now >= window.resetAt) {
+        this.burstWindows.set(key, { count: 1, resetAt: now + BURST_WINDOW_MS })
+      } else if (window.count >= config.burstLimit) {
         return false
+      } else {
+        window.count += 1
       }
-      this.burstCount.set(key, count + 1)
     }
 
     // Random sampling
@@ -157,16 +170,6 @@ class LogSampler {
     const key = `${module}:${level}:${message}`
     const now = Date.now()
 
-    // Cleanup old entries
-    if (dedupeCache.size > DEDUPE_MAX_ENTRIES) {
-      const cutoff = now - DEDUPE_WINDOW
-      for (const [k, v] of dedupeCache.entries()) {
-        if (v.lastSeen < cutoff) {
-          dedupeCache.delete(k)
-        }
-      }
-    }
-
     const existing = dedupeCache.get(key)
     if (existing && now - existing.lastSeen < DEDUPE_WINDOW) {
       existing.count++
@@ -180,6 +183,25 @@ class LogSampler {
       }
 
       return { shouldLog: false }
+    }
+
+    // Sweep expired entries at most once per window, then evict oldest entries
+    // in O(1) so a storm of >1,000 unique messages never turns O(N²) or leaks.
+    if (dedupeCache.size >= DEDUPE_MAX_ENTRIES) {
+      if (now - lastDedupeSweepAt >= DEDUPE_WINDOW) {
+        lastDedupeSweepAt = now
+        const cutoff = now - DEDUPE_WINDOW
+        for (const [k, v] of dedupeCache.entries()) {
+          if (v.lastSeen < cutoff) {
+            dedupeCache.delete(k)
+          }
+        }
+      }
+      while (dedupeCache.size >= DEDUPE_MAX_ENTRIES) {
+        const oldestKey = dedupeCache.keys().next().value
+        if (oldestKey === undefined) break
+        dedupeCache.delete(oldestKey)
+      }
     }
 
     dedupeCache.set(key, {
@@ -196,8 +218,9 @@ class LogSampler {
    */
   reset(): void {
     this.lastLogTime.clear()
-    this.burstCount.clear()
+    this.burstWindows.clear()
     dedupeCache.clear()
+    lastDedupeSweepAt = 0
   }
 }
 
@@ -207,10 +230,17 @@ class LogSampler {
 export const logSampler = new LogSampler()
 
 /**
- * Configure sampling for specific modules
+ * Configure sampling for specific modules (merges onto existing rules).
  */
 export function configureSampling(config: Record<string, SamplingConfig>): void {
   logSampler.updateConfig(config)
+}
+
+/**
+ * Replace all custom sampling overrides over defaults.
+ */
+export function replaceSampling(config: Record<string, SamplingConfig>): void {
+  logSampler.replaceConfig(config)
 }
 
 /**

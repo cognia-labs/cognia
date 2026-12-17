@@ -70,6 +70,8 @@ export class IndexedDBTransport implements Transport {
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private cleanupTimer: ReturnType<typeof setInterval> | null = null
   private initPromise: Promise<void> | null = null
+  private inFlightFlush: Promise<void> | null = null
+  private closed = false
   private broadcastChannel: BroadcastChannel | null = null
   private consecutiveFailures = 0
   private droppedEntries = 0
@@ -112,10 +114,18 @@ export class IndexedDBTransport implements Transport {
       }
 
       request.onsuccess = () => {
+        // close() awaits init and needs this connection to flush accepted logs.
         this.db = request.result
+        if (this.closed) {
+          resolve()
+          return
+        }
         this.startFlushTimer()
-        this.cleanup()
+        void this.cleanup()
         this.startCleanupTimer()
+        if (this.buffer.length > 0) {
+          void this.flush()
+        }
         resolve()
       }
 
@@ -173,11 +183,12 @@ export class IndexedDBTransport implements Transport {
    */
   updateOptions(options: Partial<IndexedDBTransportOptions>): void {
     this.options = { ...this.options, ...options }
+    if (this.closed) return
     if (options.flushInterval) {
       this.startFlushTimer()
     }
     if (options.retentionDays || options.maxEntries) {
-      this.cleanup()
+      void this.cleanup()
     }
   }
 
@@ -185,6 +196,7 @@ export class IndexedDBTransport implements Transport {
    * Log entry to buffer
    */
   log(entry: StructuredLogEntry): void {
+    if (this.closed) return
     if (this.buffer.length >= MAX_BUFFERED_ENTRIES) {
       this.buffer.shift()
       this.recordDropped("overflow-evicted", 1)
@@ -203,6 +215,9 @@ export class IndexedDBTransport implements Transport {
   /**
    * Flush buffer to IndexedDB.
    *
+   * Serialized through `inFlightFlush` so overlapping `error`/`fatal` writes
+   * cannot race transactions or multiply `consecutiveFailures`.
+   *
    * The store is keyed by entry `id`, and a log entry is immutable, so a write
    * of an id that is already stored (a replayed span, a re-sent spool row) is
    * an idempotent no-op: the first write wins. It used to fail the request,
@@ -212,75 +227,90 @@ export class IndexedDBTransport implements Transport {
    * (not structured-cloneable, no key) is dropped on its own instead of taking
    * its batch down with it.
    */
-  async flush(): Promise<void> {
-    if (!this.db || this.buffer.length === 0) {
-      return
+  flush(): Promise<void> {
+    if (this.inFlightFlush) {
+      return this.inFlightFlush
     }
-
-    const entries = [...this.buffer]
-    this.buffer = []
-    let rejected = 0
-
-    try {
-      const transaction = this.db.transaction(STORE_NAME, "readwrite")
-      const store = transaction.objectStore(STORE_NAME)
-      const settled = new Promise<void>((resolve, reject) => {
-        transaction.oncomplete = () => resolve()
-        transaction.onerror = () => reject(transaction.error)
-        transaction.onabort = () => reject(transaction.error ?? new Error("log write aborted"))
-      })
-
-      for (const entry of entries) {
-        let request: IDBRequest
-        try {
-          request = store.add(entry)
-        } catch {
-          // DataCloneError / DataError: this entry can never be stored.
-          rejected += 1
-          continue
-        }
-        request.onerror = (event) => {
-          if (request.error?.name !== "ConstraintError") return
-          // Already stored under this id: keep the stored record, and stop
-          // the error from aborting the transaction for its neighbours.
-          event.preventDefault()
-          event.stopPropagation()
-        }
+    if (!this.db || this.buffer.length === 0) {
+      return Promise.resolve()
+    }
+    const run = this.drainFlush().finally(() => {
+      if (this.inFlightFlush === run) {
+        this.inFlightFlush = null
       }
+    })
+    this.inFlightFlush = run
+    return run
+  }
 
-      await settled
+  private async drainFlush(): Promise<void> {
+    while (this.db && this.buffer.length > 0) {
+      const entries = [...this.buffer]
+      this.buffer = []
+      let rejected = 0
 
-      this.recordDropped("entry-rejected", rejected)
-      this.consecutiveFailures = 0
-      this.lastSuccessAt = new Date().toISOString()
-      this.lastError = undefined
+      try {
+        const transaction = this.db.transaction(STORE_NAME, "readwrite")
+        const store = transaction.objectStore(STORE_NAME)
+        const settled = new Promise<void>((resolve, reject) => {
+          transaction.oncomplete = () => resolve()
+          transaction.onerror = () => reject(transaction.error)
+          transaction.onabort = () => reject(transaction.error ?? new Error("log write aborted"))
+        })
 
-      // Notify listeners about new logs
-      if (this.broadcastChannel) {
-        try {
-          this.broadcastChannel.postMessage({ type: "logs-flushed", count: entries.length })
-        } catch {
-          // Ignore broadcast errors
+        for (const entry of entries) {
+          let request: IDBRequest
+          try {
+            request = store.add(entry)
+          } catch {
+            // DataCloneError / DataError: this entry can never be stored.
+            rejected += 1
+            continue
+          }
+          request.onerror = (event) => {
+            if (request.error?.name !== "ConstraintError") return
+            // Already stored under this id: keep the stored record, and stop
+            // the error from aborting the transaction for its neighbours.
+            event.preventDefault()
+            event.stopPropagation()
+          }
         }
-      }
-    } catch (error) {
-      getOriginalConsoleMethod(consoleApi, "error")("Failed to flush logs:", error)
-      this.consecutiveFailures += 1
-      this.lastFailureAt = new Date().toISOString()
-      this.lastError = error instanceof Error ? error.message : String(error)
-      if (this.consecutiveFailures >= MAX_FLUSH_ATTEMPTS) {
-        // The database keeps refusing the batch; holding it only repeats the
-        // failure and grows memory. It is lost, and said so.
+
+        await settled
+
+        this.recordDropped("entry-rejected", rejected)
         this.consecutiveFailures = 0
-        this.recordDropped("ship-failed", entries.length)
+        this.lastSuccessAt = new Date().toISOString()
+        this.lastError = undefined
+
+        // Notify listeners about new logs
+        if (this.broadcastChannel) {
+          try {
+            this.broadcastChannel.postMessage({ type: "logs-flushed", count: entries.length })
+          } catch {
+            // Ignore broadcast errors
+          }
+        }
+      } catch (error) {
+        getOriginalConsoleMethod(consoleApi, "error")("Failed to flush logs:", error)
+        this.consecutiveFailures += 1
+        this.lastFailureAt = new Date().toISOString()
+        this.lastError = error instanceof Error ? error.message : String(error)
+        if (this.consecutiveFailures >= MAX_FLUSH_ATTEMPTS) {
+          // The database keeps refusing the batch; holding it only repeats the
+          // failure and grows memory. It is lost, and said so.
+          this.consecutiveFailures = 0
+          this.recordDropped("ship-failed", entries.length)
+          return
+        }
+        // Re-add to buffer on failure, within the in-memory bound.
+        this.buffer.unshift(...entries)
+        const overflow = this.buffer.length - MAX_BUFFERED_ENTRIES
+        if (overflow > 0) {
+          this.buffer.splice(0, overflow)
+          this.recordDropped("overflow-evicted", overflow)
+        }
         return
-      }
-      // Re-add to buffer on failure, within the in-memory bound.
-      this.buffer.unshift(...entries)
-      const overflow = this.buffer.length - MAX_BUFFERED_ENTRIES
-      if (overflow > 0) {
-        this.buffer.splice(0, overflow)
-        this.recordDropped("overflow-evicted", overflow)
       }
     }
   }
@@ -319,43 +349,52 @@ export class IndexedDBTransport implements Transport {
 
     const cutoff = Date.now() - (this.options.retentionDays || 7) * 24 * 60 * 60 * 1000
     const cutoffDate = new Date(cutoff).toISOString()
+    const maxEntries = this.options.maxEntries || 10000
 
     try {
       const transaction = this.db.transaction(STORE_NAME, "readwrite")
       const store = transaction.objectStore(STORE_NAME)
       const index = store.index("timestamp")
       const range = IDBKeyRange.upperBound(cutoffDate)
+      const settled = new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () => reject(transaction.error)
+        transaction.onabort = () => reject(transaction.error ?? new Error("log cleanup aborted"))
+      })
 
       const request = index.openCursor(range)
       request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest).result
+        const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result
         if (cursor) {
           cursor.delete()
           cursor.continue()
+          return
         }
-      }
 
-      // Also enforce max entries
-      const countRequest = store.count()
-      countRequest.onsuccess = () => {
-        const count = countRequest.result
-        const maxEntries = this.options.maxEntries || 10000
+        // Count only after age-pruning finishes so expired entries never push
+        // the pre-deletion count over `maxEntries` and evict fresh logs.
+        const countRequest = store.count()
+        countRequest.onsuccess = () => {
+          const count = countRequest.result
+          if (count > maxEntries) {
+            const deleteCount = count - maxEntries
+            const oldestRequest = index.openCursor()
+            let deleted = 0
 
-        if (count > maxEntries) {
-          const deleteCount = count - maxEntries
-          const oldestRequest = index.openCursor()
-          let deleted = 0
-
-          oldestRequest.onsuccess = (event) => {
-            const cursor = (event.target as IDBRequest).result
-            if (cursor && deleted < deleteCount) {
-              cursor.delete()
-              deleted++
-              cursor.continue()
+            oldestRequest.onsuccess = (oldestEvent) => {
+              const oldestCursor = (oldestEvent.target as IDBRequest<IDBCursorWithValue | null>)
+                .result
+              if (oldestCursor && deleted < deleteCount) {
+                oldestCursor.delete()
+                deleted++
+                oldestCursor.continue()
+              }
             }
           }
         }
       }
+
+      await settled
     } catch (error) {
       getOriginalConsoleMethod(consoleApi, "error")("Failed to cleanup logs:", error)
     }
@@ -574,7 +613,7 @@ export class IndexedDBTransport implements Transport {
    * Close transport
    */
   async close(): Promise<void> {
-    await this.flush()
+    this.closed = true
 
     if (this.flushTimer) {
       clearInterval(this.flushTimer)
@@ -585,6 +624,16 @@ export class IndexedDBTransport implements Transport {
       clearInterval(this.cleanupTimer)
       this.cleanupTimer = null
     }
+
+    if (this.initPromise) {
+      await this.initPromise
+    }
+
+    if (this.inFlightFlush) {
+      await this.inFlightFlush
+    }
+
+    await this.flush()
 
     if (this.broadcastChannel) {
       this.broadcastChannel.close()

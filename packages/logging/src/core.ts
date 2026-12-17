@@ -225,6 +225,50 @@ function syncBuiltinTransports(): void {
   }
 }
 
+function safeReadProperty(obj: object, key: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: (obj as Record<string, unknown>)[key] }
+  } catch {
+    return { ok: false }
+  }
+}
+
+function readErrorExtras(error: Error): {
+  code?: unknown
+  cause?: unknown
+  extras: Array<[string, unknown]>
+} {
+  const codeRead = safeReadProperty(error, "code")
+  const causeRead = safeReadProperty(error, "cause")
+  const extras: Array<[string, unknown]> = []
+  let keys: string[] = []
+  try {
+    keys = Object.keys(error)
+  } catch {
+    keys = []
+  }
+  for (const key of keys) {
+    if (
+      key === "name" ||
+      key === "message" ||
+      key === "stack" ||
+      key === "code" ||
+      key === "cause"
+    ) {
+      continue
+    }
+    const read = safeReadProperty(error, key)
+    if (read.ok) {
+      extras.push([key, read.value])
+    }
+  }
+  return {
+    code: codeRead.ok ? codeRead.value : undefined,
+    cause: causeRead.ok ? causeRead.value : undefined,
+    extras,
+  }
+}
+
 function normalizeUnknown(
   value: unknown,
   depth = 0,
@@ -258,18 +302,17 @@ function normalizeUnknown(
         message: value.message,
         stack: value.stack,
       }
-      const maybeCode = (value as Error & { code?: unknown }).code
-      if (maybeCode !== undefined) {
+      const { code: maybeCode, cause: maybeCause, extras } = readErrorExtras(value)
+      if (maybeCode !== undefined && depth < 10) {
         errObj.code = normalizeUnknown(maybeCode, depth + 1, seen)
       }
-      const maybeCause = (value as Error & { cause?: unknown }).cause
       if (maybeCause !== undefined && depth < 10) {
         errObj.cause = normalizeUnknown(maybeCause, depth + 1, seen)
       }
       // Preserve enumerable domain properties on Error subclasses (e.g. `reason`,
       // `status`, `retryable`, `digest`) so typed errors do not lose context.
       if (depth < 10) {
-        for (const [key, extra] of Object.entries(value as unknown as Record<string, unknown>)) {
+        for (const [key, extra] of extras) {
           if (!(key in errObj)) {
             errObj[key] = normalizeUnknown(extra, depth + 1, seen)
           }
@@ -699,16 +742,15 @@ class CoreLogger implements Logger {
       errorName: error.name,
       errorMessage: error.message,
     }
-    const maybeCode = (error as Error & { code?: unknown }).code
+    const { code: maybeCode, cause: maybeCause, extras } = readErrorExtras(error)
     if (maybeCode !== undefined) {
       fields.errorCode = maybeCode
     }
-    const maybeCause = (error as Error & { cause?: unknown }).cause
     if (maybeCause !== undefined) {
       fields.errorCause = maybeCause
     }
-    for (const [key, extra] of Object.entries(error as unknown as Record<string, unknown>)) {
-      if (key !== "name" && key !== "message" && key !== "stack" && !(key in fields)) {
+    for (const [key, extra] of extras) {
+      if (!(key in fields)) {
         fields[key] = extra
       }
     }

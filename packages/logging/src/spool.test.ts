@@ -1,11 +1,15 @@
 import type { ObservabilityEventV1 } from "./observability-event"
 import { MemoryObservabilitySpoolStore, ObservabilitySpool } from "./spool"
 
-function makeEvent(id: string, severity: ObservabilityEventV1["severity"]): ObservabilityEventV1 {
+function makeEvent(
+  id: string,
+  severity: ObservabilityEventV1["severity"],
+  occurredAt = "2026-08-01T12:00:00.000Z"
+): ObservabilityEventV1 {
   return {
     schemaVersion: 1,
     eventId: id,
-    occurredAt: "2026-08-01T12:00:00.000Z",
+    occurredAt,
     kind: "log",
     severity,
     name: id,
@@ -110,6 +114,57 @@ describe("ObservabilitySpool", () => {
     expect(result).toEqual({ acknowledged: 2, unfinished: 1, timedOut: true })
     expect((await spool.readBatch({ limit: 10 })).map((record) => record.event.eventId)).toEqual([
       "c",
+    ])
+  })
+
+  it("evicts the oldest protected record for incoming warn+ when protectedOverflowPolicy is evict-oldest", async () => {
+    const spool = new ObservabilitySpool(new MemoryObservabilitySpoolStore(), {
+      maxEvents: 2,
+      maxBytes: 100_000,
+      protectedOverflowPolicy: "evict-oldest",
+    })
+
+    await spool.enqueue(makeEvent("warn-1", "warn"))
+    await spool.enqueue(makeEvent("error-1", "error"))
+    const stored = await spool.enqueue(makeEvent("fatal-1", "fatal"))
+
+    expect(stored.status).toBe("stored")
+    expect(stored.evicted.map((record) => record.event.eventId)).toEqual(["warn-1"])
+    expect((await spool.readBatch({ limit: 10 })).map((record) => record.event.eventId)).toEqual([
+      "error-1",
+      "fatal-1",
+    ])
+
+    // Incoming low-severity events still must not evict protected records.
+    const rejectedInfo = await spool.enqueue(makeEvent("info-1", "info"))
+    expect(rejectedInfo).toMatchObject({
+      status: "capacity-exhausted",
+      reason: "low-severity-capacity",
+    })
+  })
+
+  it("prunes expired records before checking capacity when maxAgeMs is set", async () => {
+    const baseMs = Date.parse("2026-08-01T12:00:00.000Z")
+    let nowMs = baseMs
+    const spool = new ObservabilitySpool(new MemoryObservabilitySpoolStore(), {
+      maxEvents: 2,
+      maxBytes: 100_000,
+      maxAgeMs: 60_000,
+      now: () => nowMs,
+    })
+
+    await spool.enqueue(makeEvent("stale-warn", "warn", new Date(baseMs).toISOString()))
+    await spool.enqueue(makeEvent("fresh-error", "error", new Date(baseMs + 50_000).toISOString()))
+
+    // Advance past stale-warn's 60s TTL while keeping fresh-error valid.
+    nowMs = baseMs + 65_000
+    const stored = await spool.enqueue(makeEvent("new-info", "info", new Date(nowMs).toISOString()))
+
+    expect(stored.status).toBe("stored")
+    expect(stored.evicted.map((record) => record.event.eventId)).toEqual(["stale-warn"])
+    expect((await spool.readBatch({ limit: 10 })).map((record) => record.event.eventId)).toEqual([
+      "fresh-error",
+      "new-info",
     ])
   })
 })

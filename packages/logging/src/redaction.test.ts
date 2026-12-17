@@ -82,6 +82,20 @@ describe("redactStructuredLogEntry", () => {
     expect(out.stack).toBe(`Error: see token ${REPLACEMENT}`)
   })
 
+  it("redacts entry.source.file when path/secret patterns match", () => {
+    const config: LoggerRedactionConfig = {
+      ...REDACTION,
+      redactPatterns: [...REDACTION.redactPatterns, "(?:/Users|/home)(?:/[^\\s\"']+)+"],
+    }
+    const out = redactStructuredLogEntry(
+      makeEntry({
+        source: { file: "/Users/alice/cognia/app.ts", line: 42 },
+      }),
+      config
+    )
+    expect(out.source).toEqual({ file: REPLACEMENT, line: 42 })
+  })
+
   it("reuses compiled regex instances when the same config is redacted repeatedly", () => {
     const config: LoggerRedactionConfig = {
       ...REDACTION,

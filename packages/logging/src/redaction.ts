@@ -205,12 +205,16 @@ function buildPatterns(config: LoggerRedactionConfig): RegExp[] {
 
 function redactText(value: string, config: LoggerRedactionConfig, patterns: RegExp[]): string {
   return patterns.reduce((current, pattern) => {
-    // Preserve leading delimiter capture group (e.g. `?key=` or `https://`) when present.
+    // Preserve leading delimiter capture group (e.g. `?key=`, `https://`, or
+    // the non-alphanumeric boundary before a key assignment) when present.
     return current.replace(pattern, (...args: unknown[]) => {
       const group1 = typeof args[1] === "string" ? args[1] : ""
       if (
         group1 &&
-        (group1.startsWith("?") || group1.startsWith("&") || /^https?:\/\/$/i.test(group1))
+        (group1.startsWith("?") ||
+          group1.startsWith("&") ||
+          /^https?:\/\/$/i.test(group1) ||
+          (group1.length === 1 && /[^A-Za-z0-9]/.test(group1)))
       ) {
         return `${group1}${config.replacement}`
       }
@@ -326,6 +330,14 @@ export function redactStructuredLogEntry(
     ...entry,
     message: redactText(entry.message, config, patterns),
     stack: entry.stack ? redactText(entry.stack, config, patterns) : entry.stack,
+    source: entry.source
+      ? {
+          ...entry.source,
+          file: entry.source.file
+            ? redactText(entry.source.file, config, patterns)
+            : entry.source.file,
+        }
+      : entry.source,
     data:
       entry.data === undefined
         ? undefined
