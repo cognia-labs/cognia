@@ -30,7 +30,7 @@ export function describeToolResult(cell: ToolCell): ToolResultDescriptor | null 
     const preview = resultPreview(cell.result, 72)
     return preview ? { kind: "error", preview, tone: "error" } : null
   }
-  // A cancelled diff must NEVER show a green `+N -M` success chip (P39).
+  // A cancelled diff must NEVER show a green `+N -M` success chip.
   if (cell.status === "cancelled") return null
 
   if (isDiffTool(cell.toolName)) {

@@ -171,7 +171,7 @@ export interface ChatDeps {
     initialCommand?: string
     /** Initial prompt from positional args (`cognia-agent chat "fix bug"`, P01). */
     initialPrompt?: string
-    /** Incognito mode (`--no-session`): no transcript/history/db persistence (P01). */
+    /** Incognito mode (`--no-session`): no transcript/history/db persistence. */
     noSession?: boolean
     sessionOnlyPermissionMode?: ResolvedConfig["permissionMode"]
   }) => Promise<number>

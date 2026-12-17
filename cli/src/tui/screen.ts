@@ -160,7 +160,7 @@ export function enterAltScreen(out: ScreenStream = process.stdout): void {
 export const FOCUS_REPORT_ON = "\x1b[?1004h"
 /** Disable xterm focus reporting (`CSI ?1004l`, P04). */
 export const FOCUS_REPORT_OFF = "\x1b[?1004l"
-/** OSC 11 terminal background-colour query (P04). */
+/** OSC 11 terminal background-colour query. */
 export const OSC_11_QUERY = "\x1b]11;?\x07"
 
 export function enableFocusReporting(out: ScreenStream = process.stdout): void {
@@ -195,7 +195,7 @@ export function parseFocusEvent(chunk: string): "in" | "out" | null {
 }
 
 /** Parse an OSC 11 background-colour reply (`ESC ] 11 ; rgb:RRRR/GGGG/BBBB ST|BEL`)
- * into `"light"` or `"dark"` by relative luminance (P04/P37). */
+ * into `"light"` or `"dark"` by relative luminance. */
 export function parseOsc11Response(chunk: string): "light" | "dark" | null {
   const m = /\x1b\]11;rgb:([0-9a-f]{2,4})\/([0-9a-f]{2,4})\/([0-9a-f]{2,4})(?:\x07|\x1b\\)/i.exec(
     chunk

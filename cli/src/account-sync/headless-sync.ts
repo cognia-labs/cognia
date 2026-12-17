@@ -1,6 +1,6 @@
 /**
  * Account sync for a headless host, as the `cognia-agent account-sync`
- * commands and `cognia-agent serve` both see it (ADR-0215 phase 3a):
+ * commands and `cognia-agent serve` both see it (ADR-0215):
  *
  * - **Who:** the person the local account is bound to (`cognia-agent logto
  *   login --account <id>`, the file session in `~/.cognia/accounts/<id>/`),

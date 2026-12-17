@@ -1,4 +1,3 @@
-import apiFlagNames from "./api-flags.json"
 /**
  * Output conventions shared by the `api` plane and the derived resource
  * commands, modelled on the resource CLIs this one is meant to feel like.
@@ -15,6 +14,7 @@ import apiFlagNames from "./api-flags.json"
  * keeps working.
  */
 
+import apiFlagNames from "./api-flags.json"
 import fs from "node:fs"
 import path from "node:path"
 

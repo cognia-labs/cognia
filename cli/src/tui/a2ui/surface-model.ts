@@ -1,10 +1,17 @@
+/**
+ * Flattened row model and data-binding helpers for rendering A2UI interactive
+ * component trees inside the terminal UI (TUI).
+ */
+
 import { applyA2UIComputedFields, isComputedTargetPath } from "@cognia/a2ui-core/computed"
 import { getValueByPath, setValueByPath } from "@cognia/a2ui-core/data-model"
 import { sanitizeTerminalText } from "../render/terminal-block"
 import { isRecord, type TuiA2UINode, type TuiA2UISurface } from "./surface"
 
+/** Rendering category for one flattened A2UI row in the TUI. */
 export type A2UIRowKind = "display" | "control" | "fallback"
 
+/** One flattened display or interactive control row projected from an A2UI node tree. */
 export interface A2UIRow {
   id: string
   component: string
@@ -16,9 +23,9 @@ export interface A2UIRow {
   destructive?: boolean
   disabled?: boolean
   required?: boolean
-  /** Indentation depth for nested Tabs / Accordion children (P34). */
+  /** Indentation depth for nested Tabs / Accordion children. */
   depth?: number
-  /** Radio button group key for mutual exclusion (P34). */
+  /** Radio button group key for mutual exclusion. */
   radioGroup?: string
   node: TuiA2UINode
 }
@@ -311,7 +318,7 @@ export function buildA2UIRows(
         node,
       })
     }
-    // Recurse into active Tabs / expanded Accordion children (P34).
+    // Recurse into active Tabs / expanded Accordion children.
     const nested = containerChildIds(node, value)
     for (const child of nested) walk(child, depth + 1)
     for (const field of [node.children, node.footer, node.actions]) {

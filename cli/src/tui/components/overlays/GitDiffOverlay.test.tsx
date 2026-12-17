@@ -385,3 +385,27 @@ it("shows localized directory boundaries and does not claim failures are clean",
     )
   }
 })
+
+it("toggles Git whitespace filtering from either pane, even when filtering removes every file", () => {
+  const onRefresh = jest.fn()
+  const tree = (data: GitDiffReview) => (
+    <TuiInputProvider>
+      <GitDiffOverlay review={data} onRefresh={onRefresh} onClose={() => {}} />
+    </TuiInputProvider>
+  )
+  const { rerender, container } = render(tree(review))
+  fire("/", {})
+  fire("w")
+  fire("", { escape: true })
+  fire("", { return: true })
+  fire("/")
+  fire("w")
+  expect(onRefresh).not.toHaveBeenCalled()
+  fire("", { escape: true })
+  fire("w")
+  expect(onRefresh).toHaveBeenCalledWith(true)
+  rerender(tree({ files: [], ignoreWhitespace: true }))
+  expect(container.textContent).toContain("Ignoring whitespace")
+  fire("w")
+  expect(onRefresh).toHaveBeenLastCalledWith(false)
+})

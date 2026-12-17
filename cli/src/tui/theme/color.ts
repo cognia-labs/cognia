@@ -88,7 +88,7 @@ export function normalizeColor(value: string): string | null {
   const v = value.trim()
   if (!v) return null
 
-  // ansi:<name> — validate against Ink's accepted ANSI colour names (P37).
+  // ansi:<name> — validate against Ink's accepted ANSI colour names.
   const ansiName = /^ansi:([a-zA-Z]+)$/.exec(v)
   if (ansiName) return INK_COLOR_NAMES.has(ansiName[1]) ? ansiName[1] : null
 

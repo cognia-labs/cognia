@@ -256,7 +256,7 @@ function convertLatexMath(expr: string): string {
 /**
  * Lightweight Unicode degradation for explicit LaTeX math (`$$...$$` and
  * `$...$` containing LaTeX commands/scripts). Leaves plain currency (`$5`) and
- * shell variables (`$HOME`) untouched (P23).
+ * shell variables (`$HOME`) untouched.
  */
 export function renderMathUnicode(text: string): string {
   if (!text.includes("$")) return text

@@ -1,3 +1,8 @@
+/**
+ * Cross-platform OS service installer/uninstaller (launchd, systemd, Windows Task Scheduler, XDG)
+ * for the Cognia background worker daemon.
+ */
+
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -226,6 +231,7 @@ export function renderXdgSupervisorScript(argv: readonly string[]): string {
   ].join("\n")
 }
 
+/** Install and enable the platform-native OS background service for the worker daemon. */
 export function installWorkerService(
   request: ServiceRequest,
   overrides: ServiceIo = {}
@@ -233,6 +239,7 @@ export function installWorkerService(
   return applyWorkerService(true, request, overrides)
 }
 
+/** Stop and remove the platform-native OS background service for the worker daemon. */
 export function uninstallWorkerService(
   request: ServiceRequest,
   overrides: ServiceIo = {}

@@ -375,7 +375,7 @@ export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
       signal: input.signal,
     })
     if (!outcome.ok) return outcome
-    // The route answers the Operation document (ADR-0175 B3): branch on
+    // The route answers the Operation document (ADR-0175): branch on
     // `done`, then on `error`.
     if (
       !outcome.result ||

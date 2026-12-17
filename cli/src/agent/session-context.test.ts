@@ -17,6 +17,11 @@ import { LOAD_SKILL_RESOURCE_TOOL_NAME, LOAD_SKILL_TOOL_NAME } from "./skill-loa
 import type { BuiltAttachmentContent } from "./attachments/build"
 import type { TwinContextResult } from "../twin/context-client"
 
+jest.mock("@/lib/db/skills", () => {
+  const actual = jest.requireActual<typeof import("@/lib/db/skills")>("@/lib/db/skills")
+  return { ...actual, listSkillsByIds: jest.fn(actual.listSkillsByIds) }
+})
+
 const HOME = "/home/u/.cognia"
 
 function cfg(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
@@ -106,6 +111,32 @@ it("does not call the twin bridge in minimal and re-resolves after a mode change
 })
 
 describe("createCliContextAssembler — session context", () => {
+  it("offers the pet creation skill only on matching turns and honors its stored status", async () => {
+    const db = await import("@/lib/db/skills")
+    const rows = jest.mocked(db.listSkillsByIds).mockResolvedValueOnce([])
+    const assembler = makeAssembler({}, cfg({ skillLoadMode: "name" }))
+    const session = await assembler.resolveSession()
+    const create = await assembler.resolveTurn("帮我创建一只桌宠", session)
+    expect(create.contextualSkillIds).toEqual(["skill_builtin_hatch_pet"])
+    expect(create.content).toContain("hatch-pet")
+    expect((await assembler.resolveTurn("feed my pet", session)).contextualSkillIds).toBeUndefined()
+    rows.mockResolvedValueOnce([
+      {
+        id: "skill_builtin_hatch_pet",
+        name: "hatch-pet",
+        status: "disabled",
+        content: "",
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    ])
+    assembler.invalidate()
+    const disabled = await assembler.resolveSession()
+    expect(
+      (await assembler.resolveTurn("Use $hatch-pet", disabled)).contextualSkillIds
+    ).toBeUndefined()
+  })
+
   it("carries the resolver's injected resource scope without treating it as a user-selected skill", async () => {
     const scope = {
       allowedSkillIds: ["skill_builtin_workflow_authoring"],

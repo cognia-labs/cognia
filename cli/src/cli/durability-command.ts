@@ -1,5 +1,5 @@
 /**
- * `cognia-agent durability …` — operator tooling for the headless brain's
+ * `cognia-agent durability …` — operator tooling for the headless Node backend's
  * SQLite durability store (ADR-0059).
  *
  * ```

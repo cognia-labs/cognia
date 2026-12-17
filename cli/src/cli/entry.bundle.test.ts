@@ -194,11 +194,23 @@ describe("cognia-agent bundle", () => {
   describe("conversation through the shipped entry", () => {
     const REPLY = "OFFLINE_TUI_ANSWER"
 
-    async function withModelServer<T>(run: (baseURL: string) => Promise<T>): Promise<T> {
+    type ModelRequest = {
+      tools?: { function: { name: string; description?: string } }[]
+      messages: unknown[]
+    }
+    type ReplyTool = (
+      request: ModelRequest
+    ) => { name: string; args: Record<string, unknown> } | undefined
+
+    async function withModelServer<T>(
+      run: (baseURL: string) => Promise<T>,
+      replyTool?: ReplyTool
+    ): Promise<T> {
       const server = http.createServer(async (req, res) => {
-        for await (const _chunk of req) {
-          // Drain the request body; the reply does not depend on it.
-        }
+        let body = ""
+        req.setEncoding("utf8")
+        for await (const part of req) body += part
+        const call = replyTool && body ? replyTool(JSON.parse(body)) : undefined
         const chunk = (payload: object) =>
           `data: ${JSON.stringify({
             id: "test-completion",
@@ -209,8 +221,23 @@ describe("cognia-agent bundle", () => {
           })}\n\n`
         res.writeHead(200, { "Content-Type": "text/event-stream" })
         res.end(
-          chunk({ delta: { role: "assistant", content: REPLY }, finish_reason: null }) +
-            chunk({ delta: {}, finish_reason: "stop" }) +
+          chunk({
+            delta: call
+              ? {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      id: "preview-" + call.name,
+                      index: 0,
+                      type: "function",
+                      function: { name: call.name, arguments: JSON.stringify(call.args) },
+                    },
+                  ],
+                }
+              : { role: "assistant", content: REPLY },
+            finish_reason: null,
+          }) +
+            chunk({ delta: {}, finish_reason: call ? "tool_calls" : "stop" }) +
             "data: [DONE]\n\n"
         )
       })
@@ -231,7 +258,8 @@ describe("cognia-agent bundle", () => {
         screen: TerminalScreen
         write: (data: string) => void
         waitFor: (pattern: RegExp, ms?: number) => Promise<boolean>
-      }) => Promise<void>
+      }) => Promise<void>,
+      options: { env?: (home: string) => Record<string, string>; replyTool?: ReplyTool } = {}
     ): Promise<{ cogniaHome: string; dir: string; text: string }> {
       const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-bundle-chat-")))
       const cogniaHome = path.join(dir, "cli")
@@ -281,6 +309,7 @@ describe("cognia-agent bundle", () => {
               COGNIA_EXTERNAL_SKILLS: "0",
               COGNIA_API_KEY: "synthetic",
               COGNIA_PROVIDER: "tui-local",
+              ...options.env?.(cogniaHome),
             },
           }
         )
@@ -315,13 +344,16 @@ describe("cognia-agent bundle", () => {
           // Inspect the home only once the process stopped writing to it.
           const stopped = await Promise.race([
             exited.then(() => true),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000)),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000).unref()),
           ])
           if (!stopped) {
             terminal.kill()
             await exited
           }
         }
+      }, options.replyTool).catch((error) => {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+        throw error
       })
     }
 
@@ -335,6 +367,175 @@ describe("cognia-agent bundle", () => {
           (file) => fs.statSync(file).size < 2_000_000 && fs.readFileSync(file).includes(needle)
         )
     }
+
+    it("browses the bundled registry and keeps a preview URL out of session history", async () => {
+      if (!nodePtyAvailable()) throw new Error("node-pty is required for the TTY bundle test")
+      const marker = "LOCAL_PREVIEW_V01"
+      const run = await driveChat(
+        [],
+        (home) => fs.writeFileSync(path.join(home, "..", "workspace", "index.html"), "<p>test</p>"),
+        async ({ write, waitFor }) => {
+          expect(await waitFor(/Ask, run/)).toBe(true)
+          write("/extensions skills")
+          expect(await waitFor(/\/extensions skills/)).toBe(true)
+          write("\r")
+          expect(await waitFor(/Bundled registry/)).toBe(true)
+          expect(await waitFor(/AI Elements/)).toBe(true)
+          write("\x1b")
+          expect(await waitFor(/Ask, run/)).toBe(true)
+          write("/preview https://example.invalid/?item=" + marker)
+          expect(await waitFor(new RegExp(marker))).toBe(true)
+          write("\r")
+          expect(await waitFor(/current network policy does not allow this URL/)).toBe(true)
+          write("\x1b")
+          expect(await waitFor(/Ask, run/)).toBe(true)
+          write("/preview index.html")
+          expect(await waitFor(/\/preview index\.html/)).toBe(true)
+          write("\r")
+          expect(await waitFor(/terminal-browser/)).toBe(true)
+          write("\x1b")
+          expect(await waitFor(/Ask, run/)).toBe(true)
+        }
+      )
+      try {
+        expect(run.text).not.toContain(REPLY)
+        expect(filesContaining(run.cogniaHome, marker)).toEqual([])
+      } finally {
+        fs.rmSync(run.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
+
+    // The packaged CLI, Ink, sandbox placement, model request and tool dispatcher
+    // are real. Only the companion executable and model endpoint are fixtures.
+    const previewTest = process.platform === "win32" ? it.skip : it
+    previewTest.each([
+      { read: true, share: true },
+      { read: false, share: false },
+      { read: true, share: false },
+    ])(
+      "limits a bound preview to the user's decisions (read=$read, share=$share)",
+      async ({ read, share }) => {
+        const fixture = "LOCAL_PAGE_FROM_COMPANION"
+        let searched = false
+        let offered = false
+        let shared = false
+        const run = await driveChat(
+          [],
+          (home) => {
+            fs.writeFileSync(
+              path.join(home, "..", "workspace", "index.html"),
+              "<main>Preview</main>"
+            )
+            fs.mkdirSync(path.join(home, "bin"))
+            fs.mkdirSync(path.join(home, "terminal-browser"))
+            fs.writeFileSync(path.join(home, "VERSION"), "0.19.0")
+            fs.writeFileSync(path.join(home, "terminal-browser", "setup-version"), "0.19.0 " + home)
+            fs.writeFileSync(
+              path.join(home, "bin", "terminal-browser"),
+              `#!/usr/bin/env node
+const fs = require("node:fs")
+const path = require("node:path")
+const home = process.env.XDG_STATE_HOME
+const current = path.join(home, "active")
+const args = process.argv.slice(2)
+if (args[0] === "--version") { console.log("terminal-browser 0.19.0"); process.exit(0) }
+fs.appendFileSync(path.join(home, "calls"), JSON.stringify(args) + "\\n")
+if (args[0] === "ls") {
+  const browsers = fs.existsSync(current) ? [{key:"4-1",inCurrentTab:true,tabs:[{
+    id:1, active:true, targetId:"abcd", timeOrigin:1234, url:fs.readFileSync(current,"utf8"),
+  }]}] : []
+  console.log(JSON.stringify({browsers}))
+} else if (args[0] === "open") {
+  fs.writeFileSync(current,require("node:url").pathToFileURL(args[1]).href)
+  console.log("opened 4-1 (terminal-browser ls for details)")
+} else if (args.join(" ") === "action --target abcd -- snapshot --json") console.log(JSON.stringify({success:true,data:{snapshot:"${fixture}",refs:{}}}))
+else if (args.join(" ") !== "action --target abcd done") process.exit(1)
+`,
+              { mode: 0o700 }
+            )
+          },
+          async ({ write, waitFor, screen }) => {
+            const see = async (pattern: RegExp) => {
+              if (!(await waitFor(pattern)))
+                throw new Error(
+                  `Missing preview step ${pattern} (tool requested=${offered}, snapshot shared=${shared})`
+                )
+            }
+            await see(/Ask, run/)
+            write("/preview --agent index.html")
+            await see(/--agent index\.html/)
+            write("\r")
+            await see(/Preview in a new right pane/)
+            write("\r")
+            await see(/Each action requires separate approval/)
+            write("y")
+            await see(/Preview opened/)
+            write("\x1b")
+            await see(/Ask, run/)
+            write("Read my local preview")
+            await see(/Read my local preview/)
+            write("\r")
+            await see(/Read the visible preview/)
+            expect(screen.flatText()).not.toContain("Allow always")
+            write(read ? "y" : "\r") // The default is refusal.
+            if (read) {
+              await see(/Send the checked preview/)
+              expect(screen.flatText()).not.toContain("Allow always")
+              expect(shared).toBe(false)
+              write(share ? "y" : "n")
+            }
+            await see(new RegExp(REPLY))
+          },
+          {
+            env: (home) => ({
+              PATH: path.join(home, "bin") + path.delimiter + process.env.PATH,
+              KITTY_WINDOW_ID: "1",
+              XDG_STATE_HOME: home,
+            }),
+            replyTool: (request) => {
+              const name = "terminal_browser_action"
+              const tools = request.tools?.map(({ function: fn }) => fn) ?? []
+              const tool = tools.find((fn) => fn.name === name)
+              const messages = JSON.stringify(request.messages)
+              if (messages.includes(fixture)) shared = true
+              if (!searched && !tool && tools.some((fn) => fn.name === "ToolSearch")) {
+                searched = true
+                return { name: "ToolSearch", args: { query: "select:" + name } }
+              }
+              const id = (tool?.description ?? messages).match(/previewId ([a-f0-9-]+)/)?.[1]
+              if (!offered && id) {
+                offered = true
+                const args = { previewId: id, action: "snapshot" }
+                return tool
+                  ? { name, args }
+                  : { name: "call_deferred_tool", args: { tool_name: name, arguments: args } }
+              }
+              return undefined
+            },
+          }
+        )
+        try {
+          expect(offered).toBe(true)
+          expect(shared).toBe(share)
+          const actions = fs
+            .readFileSync(path.join(run.cogniaHome, "calls"), "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+            .filter((args) => args[0] === "action")
+          expect(actions).toEqual(
+            read
+              ? [
+                  ["action", "--target", "abcd", "--", "snapshot", "--json"],
+                  ["action", "--target", "abcd", "done"],
+                ]
+              : []
+          )
+        } finally {
+          fs.rmSync(run.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+        }
+      }
+    )
 
     it("leaves nothing of a --no-session conversation on disk (T02)", async () => {
       if (!nodePtyAvailable()) throw new Error("node-pty is required for the TTY bundle test")

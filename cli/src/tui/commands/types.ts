@@ -248,7 +248,7 @@ export type CommandEffect =
   | { kind: "setEditor"; command: string }
   /** Show the working-tree git diff (`/diff`) in the scrollable document pager.
    * App shells `git diff` (+ `--staged`) and renders the result. */
-  | { kind: "gitDiff"; baseRef?: string }
+  | { kind: "gitDiff"; baseRef?: string; ignoreWhitespace?: boolean }
   | { kind: "exit" }
 
 /** What `openForm` carries — enough for the App to mount a {@link FormOverlay}. */

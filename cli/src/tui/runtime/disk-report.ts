@@ -53,7 +53,7 @@ function isCogniaCheckout(root: string): boolean {
   }
 }
 
-/** Format a platform-appropriate directory removal hint (P56). */
+/** Format a platform-appropriate directory removal hint. */
 function removeDirCmd(target: string, platform: NodeJS.Platform): string {
   if (platform === "win32") {
     return `Remove-Item -Recurse -Force '${target.replace(/'/g, "''")}'`

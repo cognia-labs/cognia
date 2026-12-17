@@ -1,6 +1,6 @@
 /**
  * Run a message-text search over a list of sessions while it is switched on
- * (G02): a short pause after the last keystroke, then the sliced search,
+ *: a short pause after the last keystroke, then the sliced search,
  * reporting results as they arrive. A new query, a different list or turning
  * it off abandons the search in flight, so only the latest query reports.
  * The caller keeps the results (component state, or the reducer for

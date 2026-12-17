@@ -124,6 +124,8 @@ export interface BackendCapabilities {
   protocol?: ExternalAgentProtocol
   /** True for the built-in sidecar, where everything is reachable. */
   builtin: boolean
+  /** Negotiated bridge support, before the first host status has arrived. */
+  canStartToolHost?: boolean
   features: Record<BackendFeature, FeatureSupport>
 }
 
@@ -387,6 +389,7 @@ export function externalCapabilities(input: ExternalCapabilityInput): BackendCap
     ...(input.presetId ? { presetId: input.presetId } : {}),
     ...(input.protocol ? { protocol: input.protocol } : {}),
     builtin: false,
+    ...(!host && attachable ? { canStartToolHost: true } : {}),
     features: {
       // Was unconditionally SUPPORTED. Only ACP carries MCP servers at
       // `session/new`; Codex reaches the same outcome through a per-thread

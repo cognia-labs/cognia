@@ -19,7 +19,7 @@ import { HOOK_EVENTS, type HookEvent, type HooksConfig } from "../../hooks/types
  * (`@/lib/ai/agent/external/agent-hooks`) decides what each event may do.
  *
  * The scopes are read for each event, so a trust revocation or a settings edit
- * reaches the agent's next event (D08), as the Host's loader does on the
+ * reaches the agent's next event, as the Host's loader does on the
  * desktop. Plugin event hooks (System A) stay with the CLI's external session,
  * which dispatches them itself.
  */
@@ -68,7 +68,7 @@ export function createCliAgentHookPlane(
         ...(ctx.credentialContext ? { credentialContext: ctx.credentialContext } : {}),
       })
       // The decision as the desktop's runtime returns it: the bridge decides
-      // where a block takes effect, and lands each entry's record (F09).
+      // where a block takes effect, and lands each entry's record.
       return {
         block: res.decision.block ?? null,
         additionalContext: res.decision.additionalContext ?? null,

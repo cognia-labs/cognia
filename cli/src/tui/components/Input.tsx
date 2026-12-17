@@ -1,4 +1,3 @@
-import { useCliTranslations } from "../i18n"
 /**
  * The composer: a multiline editor with command history, a `/` command palette,
  * `@` file-path completion, and large-paste collapsing. All editing/keymap logic
@@ -8,6 +7,8 @@ import { useCliTranslations } from "../i18n"
  * Global keys (Ctrl+C exit, Esc-while-busy interrupt) are owned by the App; this
  * handler treats `exit`/`interrupt` intents as no-ops.
  */
+
+import { useCliTranslations } from "../i18n"
 import fs from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -339,7 +340,7 @@ function InputImpl({
    * See `input/vim.ts` for the supported motion/operator subset. */
   vimEnabled?: boolean
   /** Notify parent when Vim switches between insert / normal / replace so
-   * global Ctrl+R doesn't hijack Vim NORMAL redo (P25). */
+   * global Ctrl+R doesn't hijack Vim NORMAL redo. */
   onVimModeChange?: (mode: VimMode) => void
   /** Local (history + slash-command) inline completion. Default on. */
   localSuggestEnabled?: boolean
@@ -522,7 +523,7 @@ function InputImpl({
         ? "mention"
         : "none"
   const popupOpen = popupKind !== "none" && dismissed !== text
-  // Reset highlighted index to 0 whenever the active popup query changes (P31).
+  // Reset highlighted index to 0 whenever the active popup query changes.
   const activePopupKey = popupOpen
     ? popupKind === "slash"
       ? `slash:${sQuery ?? ""}`

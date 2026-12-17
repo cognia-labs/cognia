@@ -28,7 +28,7 @@ export interface CredentialsFs {
   write: (absPath: string, content: string, mode: number, beforePublish?: () => void) => void
   mkdirp: (dir: string) => void
   dirname: (absPath: string) => string
-  /** Optional cross-process lock around read-modify-write mutations (F22). */
+  /** Optional cross-process lock around read-modify-write mutations. */
   withLock?: <T>(lockPath: string, task: (assertHeld?: () => void) => T) => T
 }
 
@@ -44,7 +44,7 @@ function withCredentialsLock<T>(lockPath: string, task: (assertHeld?: () => void
   })
 }
 
-/** Write atomically via a private sibling temp file (0600 from creation) + fsync + rename (F22). */
+/** Write atomically via a private sibling temp file (0600 from creation) + fsync + rename. */
 export function writeAtomicFile(
   target: string,
   content: string,
@@ -104,7 +104,7 @@ export const CREDENTIALS_MODE = 0o600
 
 /**
  * Format a JSON syntax or Zod validation failure for a credential/config file
- * without quoting raw file text, secret fragments, or invalid values (F23).
+ * without quoting raw file text, secret fragments, or invalid values.
  */
 export function formatSafeCredentialsParseError(
   label: string,
@@ -140,7 +140,7 @@ function readCredentials(home: string, fsx: CredentialsFs): CredentialsFile {
     json = JSON.parse(raw)
   } catch {
     // Never include V8's SyntaxError.message, which echoes raw text around the
-    // error and can expose API keys into CLI diagnostics (F23).
+    // error and can expose API keys into CLI diagnostics.
     throw new Error(formatSafeCredentialsParseError("credentials.json", "json"))
   }
   const parsed = credentialsFileSchema.safeParse(json)

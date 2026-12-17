@@ -64,6 +64,16 @@ export interface CommandFailure {
 
 export type CommandOutcome = CommandSuccess | CommandFailure
 
+function companionAuthRefusal(error: CompanionApiError): CommandFailure {
+  return {
+    ok: false,
+    cause: "auth",
+    message: error.message,
+    status: error.status,
+    code: error.code,
+  }
+}
+
 export interface RequestOptions {
   timeoutMs?: number
   /** Idempotency key for commands the manifest marks `required`. */
@@ -473,7 +483,7 @@ export async function deviceTransport(options: DeviceTransportOptions): Promise<
           // never reaching the host is not: that is the host being unreachable,
           // which the relay fallback (ADR-0224 A4) has to be able to see.
           if (error instanceof CompanionApiError) {
-            return { ok: false, cause: "auth", message, status: error.status, code: error.code }
+            return companionAuthRefusal(error)
           }
           if (/malformed/.test(message)) return { ok: false, cause: "auth", message }
           return { ...networkFailure(error), unsent: true }
@@ -493,12 +503,24 @@ export async function deviceTransport(options: DeviceTransportOptions): Promise<
         // a fresh one. Anything past that is a real authorization problem.
         if (!outcome.ok && outcome.status === 401) {
           session.invalidate()
-          const retryAuthorization = await authorizationHeaders(
-            method,
-            routePath,
-            signal,
-            connectTimeoutMs
-          ).catch(() => null)
+          let retryAuthorization: Record<string, string> | null = null
+          try {
+            retryAuthorization = await authorizationHeaders(
+              method,
+              routePath,
+              signal,
+              connectTimeoutMs
+            )
+          } catch (error) {
+            signal.throwIfAborted()
+            // Preserve structured host refusal codes from the refresh exchange
+            // (e.g. `device_revoked` 403) instead of masking them behind the
+            // stale 401 outcome.
+            if (error instanceof CompanionApiError) {
+              return companionAuthRefusal(error)
+            }
+            retryAuthorization = null
+          }
           signal.throwIfAborted()
           if (retryAuthorization) {
             return httpCall({

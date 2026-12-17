@@ -1,5 +1,5 @@
 /**
- * The headless Brain's side of the startup policy (ADR-0260 §4–§5).
+ * The headless Node backend's side of the startup policy (ADR-0260 §4–§5).
  *
  * `cognia-server` owns the policy. Before it spawns a Brain it claims this
  * start's decision and hands it over in `COGNIA_STARTUP_DECISION`, with the

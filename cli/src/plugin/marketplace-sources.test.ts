@@ -60,3 +60,13 @@ describe("marketplace-sources", () => {
     expect(readSources(HOME, fs)).toEqual(["ok", "two"])
   })
 })
+
+it.each(["invalid json", '{"sources":false}', '{"sources":[true]}'])(
+  "never replaces an unreadable source file %s",
+  (initial) => {
+    const fs = fakeFs({ [FILE]: initial })
+    expect(() => addSource(HOME, "owner/repo", fs)).toThrow()
+    expect(() => removeSource(HOME, "owner/repo", fs)).toThrow()
+    expect(fs.files.get(FILE)).toBe(initial)
+  }
+)

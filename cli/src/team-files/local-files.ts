@@ -109,7 +109,7 @@ export interface DownloadedVersion {
 
 export interface LocalDownloadTarget {
   sink: TeamFileByteSink
-  /** Re-verify the active temp file on disk and atomically publish it onto `dest` (A08). */
+  /** Re-verify the active temp file on disk and atomically publish it onto `dest`. */
   commit(): Promise<void>
   /** Save an unfinished partial download back to `<dest>.cognia-part` for later resume. */
   preservePartial(): Promise<void>
@@ -177,7 +177,7 @@ function isErrno(error: unknown, code: string): boolean {
 }
 
 /**
- * A resumable download of `version` to `dest` (A08).
+ * A resumable download of `version` to `dest`.
  *
  * Each active download owns a private `<dest>.cognia-part.<pid>.<uuid>` file so
  * concurrent downloads targeting the same `dest` can never overwrite each

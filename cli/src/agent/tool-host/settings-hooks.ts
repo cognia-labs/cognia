@@ -25,7 +25,7 @@ import type { HookEvent, HooksConfig } from "../../hooks/types"
  *
  * The scopes are read for every call (`resolveCliHooksConfig`: managed, user,
  * a trusted folder's project and local files, plugins and built-ins), so a
- * trust revocation or a settings edit reaches the next call (D08).
+ * trust revocation or a settings edit reaches the next call.
  */
 
 /** What the `PreToolUse` hooks decided about one call. */
@@ -82,7 +82,7 @@ export interface ToolHostSettingsHooksDeps {
 }
 
 /**
- * What the tool host does with each event's decision (F09): a `PreToolUse`
+ * What the tool host does with each event's decision: a `PreToolUse`
  * hook may deny, answer the permission, rewrite the input or add context; a
  * post-tool hook may rewrite the output or add feedback.
  */

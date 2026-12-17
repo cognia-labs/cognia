@@ -18,7 +18,7 @@ export interface AddDirDeps {
   config: { additionalRoots?: string[]; locale?: CliLocale }
   /** Resolve relative paths against the working dir. */
   cwd: string
-  /** Home directory used to expand `~` / `~/` prefixes (P58). Defaults to `os.homedir()`. */
+  /** Home directory used to expand `~` / `~/` prefixes. Defaults to `os.homedir()`. */
   home?: string
   exists: (p: string) => boolean
   isDir: (p: string) => boolean

@@ -12,7 +12,7 @@
  * a child this process would have spawned itself
  * (`./external/node-backend.ts`).
  *
- * The headless brain has the same problem and solves it the same way
+ * The headless Node backend has the same problem and solves it the same way
  * (`cli/src/serve/serve-command.ts` sets `__COGNIA_HEADLESS__`). This is that
  * marker's sibling, kept distinct because the two hosts are not
  * interchangeable: `isHeadlessHost()` also switches credential storage, backup

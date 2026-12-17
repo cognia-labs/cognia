@@ -98,4 +98,15 @@ describe("ScrollView", () => {
     )
     expect(onMeasure).toHaveBeenCalled()
   })
+
+  it("declares flexShrink=1 on its viewport so long transcripts yield space to docked overlays", () => {
+    const { container } = render(
+      <ScrollView offset={0} pinned onMeasure={() => {}}>
+        <span>long transcript</span>
+      </ScrollView>
+    )
+    const viewport = container.firstElementChild as HTMLElement
+    expect(viewport).toHaveAttribute("data-flex-grow", "1")
+    expect(viewport).toHaveAttribute("data-flex-shrink", "1")
+  })
 })

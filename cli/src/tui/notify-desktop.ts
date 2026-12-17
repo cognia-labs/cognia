@@ -34,7 +34,7 @@ const ST = `${ESC}\\`
 
 /**
  * Pick ONE notification protocol per terminal to prevent duplicate alerts on
- * terminals like WezTerm / Ghostty that implement both OSC 9 and OSC 777 (P09):
+ * terminals like WezTerm / Ghostty that implement both OSC 9 and OSC 777:
  *   - Kitty (`KITTY_WINDOW_ID` or `TERM` contains `kitty`) → native OSC 99
  *   - iTerm2 / WezTerm / Ghostty / Windows Terminal → OSC 9
  *   - VTE / urxvt / foot / others → OSC 777

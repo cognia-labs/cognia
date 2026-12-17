@@ -101,7 +101,7 @@ export async function registerDiskPlugins(deps: RegisterDeps): Promise<void> {
   const registered: DiskPluginEntry[] = []
 
   // Phase 1: Register every supported plugin first so dependencies are visible
-  // in the runtime store before any dependent loads or enables (P09).
+  // in the runtime store before any dependent loads or enables.
   for (const entry of discovered) {
     try {
       await deps.manager.registerDiskPlugin(entry.manifest, entry.dir)

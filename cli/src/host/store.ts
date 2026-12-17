@@ -51,7 +51,7 @@ export interface HostRecord {
   label?: string
   /**
    * `device` only. The CLI's own relay room on the host, from registration
-   * (ADR-0224 A4): commands fall back to it when the host's address does not
+   * (ADR-0224): commands fall back to it when the host's address does not
    * answer. `signalingPrivateKeyJwk` is a secret like the device key.
    */
   relay?: HostRelayRecord

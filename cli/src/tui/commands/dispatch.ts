@@ -93,7 +93,7 @@ export function dispatchCommand(line: string, ctx: CommandContext): CommandEffec
     const remaining = args.slice(firstToken.length).trim()
     // `exactOnly` subcommands (e.g. `/loop stop`, `/goal list`) only match
     // when no trailing words follow, so natural-language prompts like
-    // `/loop stop on failure` fall through to the root handler (P41).
+    // `/loop stop on failure` fall through to the root handler.
     if (!(sub.exactOnly && remaining.length > 0)) {
       if (needsForm(sub.args, remaining)) {
         return {

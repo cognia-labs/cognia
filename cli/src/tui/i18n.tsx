@@ -1,3 +1,5 @@
+import enTools from "@/i18n/messages/en/cliUiTools.json"
+import zhTools from "@/i18n/messages/zh-CN/cliUiTools.json"
 import enContext from "@/i18n/messages/en/cliUiContext.json"
 import zhContext from "@/i18n/messages/zh-CN/cliUiContext.json"
 import enHostState from "@/i18n/messages/en/cliHostState.json"
@@ -14,6 +16,10 @@ import enApproval from "@/i18n/messages/en/cliUiApproval.json"
 import zhApproval from "@/i18n/messages/zh-CN/cliUiApproval.json"
 import enCommands from "@/i18n/messages/en/cliUiCommands.json"
 import zhCommands from "@/i18n/messages/zh-CN/cliUiCommands.json"
+import enExtensions from "@/i18n/messages/en/cliUiExtensions.json"
+import zhExtensions from "@/i18n/messages/zh-CN/cliUiExtensions.json"
+import enSkillMarket from "@/i18n/messages/en/cliUiSkillMarket.json"
+import zhSkillMarket from "@/i18n/messages/zh-CN/cliUiSkillMarket.json"
 import enDiff from "@/i18n/messages/en/cliUiDiff.json"
 import zhDiff from "@/i18n/messages/zh-CN/cliUiDiff.json"
 import enStartup from "@/i18n/messages/en/cliUiStartup.json"
@@ -38,11 +44,14 @@ const messages = {
     cliUiApproval: enApproval,
     cliUiCommands: enCommands,
     cliUiDiff: enDiff,
+    cliUiExtensions: enExtensions,
+    cliUiSkillMarket: enSkillMarket,
     cliUiStartup: enStartup,
     cliUiSettings: enSettings,
     cliUiHooks: enHooks,
     cliUiContext: enContext,
     cliUiDiagnostics: enDiagnostics,
+    cliUiTools: enTools,
     cliUiRewind: enRewind,
     cliUiEffects: enEffects,
     cliUiSessionSearch: enSessionSearch,
@@ -54,11 +63,14 @@ const messages = {
     cliUiApproval: zhApproval,
     cliUiCommands: zhCommands,
     cliUiDiff: zhDiff,
+    cliUiExtensions: zhExtensions,
+    cliUiSkillMarket: zhSkillMarket,
     cliUiStartup: zhStartup,
     cliUiSettings: zhSettings,
     cliUiHooks: zhHooks,
     cliUiContext: zhContext,
     cliUiDiagnostics: zhDiagnostics,
+    cliUiTools: zhTools,
     cliUiRewind: zhRewind,
     cliUiEffects: zhEffects,
     cliUiSessionSearch: zhSessionSearch,

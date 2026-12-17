@@ -698,6 +698,10 @@ const searchProviderConfigSchema = z
   .object({
     /** Secret; prefer `credentials.json.searchProviders` or env. */
     apiKey: z.string().min(1).optional(),
+    /** Optional backup keys forming a rotation pool alongside `apiKey`. */
+    apiKeys: z.array(z.string().min(1)).optional(),
+    apiKeyRotationEnabled: z.boolean().optional(),
+    apiKeyRotationStrategy: z.enum(["round-robin", "random", "least-used"]).optional(),
     /** Google Programmable Search Engine id. */
     cx: z.string().min(1).optional(),
     enabled: z.boolean().optional(),
@@ -800,6 +804,18 @@ export const searchConfigSchema = z
           .min(SEARCH_PROVIDER_HEALTH_LIMITS.cooldownMs.min)
           .max(SEARCH_PROVIDER_HEALTH_LIMITS.cooldownMs.max)
           .optional(),
+      })
+      .strict()
+      .optional(),
+    /** Source verification policy (trusted/blocked domains & credibility threshold). */
+    sourceVerification: z
+      .object({
+        enabled: z.boolean().optional(),
+        minimumCredibilityScore: z.number().min(0).max(1).optional(),
+        autoFilterLowCredibility: z.boolean().optional(),
+        showVerificationBadges: z.boolean().optional(),
+        trustedDomains: z.array(z.string().min(1)).optional(),
+        blockedDomains: z.array(z.string().min(1)).optional(),
       })
       .strict()
       .optional(),
@@ -1134,6 +1150,7 @@ export const cliConfigFileSchema = z
     webTools: z.boolean().optional(),
     preferCogniaSearch: z.boolean().optional(),
     preferCogniaFetch: z.boolean().optional(),
+    allowPrivateHosts: z.boolean().optional(),
     webReader: webReaderConfigSchema.optional(),
     /**
      * OS-level sandboxing for the model's shell and file tools (ADR-0028).
@@ -1442,11 +1459,12 @@ export const credentialsFileSchema = z
         z
           .object({
             apiKey: z.string().min(1).optional(),
+            apiKeys: z.array(z.string().min(1)).optional(),
             cx: z.string().min(1).optional(),
           })
           .strict()
-          .refine((v) => Boolean(v.apiKey || v.cx), {
-            message: "search provider credential needs an apiKey or cx",
+          .refine((v) => Boolean(v.apiKey || v.apiKeys?.length || v.cx), {
+            message: "search provider credential needs an apiKey, apiKeys, or cx",
           })
       )
       .superRefine((providers, ctx) => {
@@ -1546,6 +1564,7 @@ export interface ResolvedConfig {
   webTools?: boolean
   preferCogniaSearch?: boolean
   preferCogniaFetch?: boolean
+  allowPrivateHosts?: boolean
   webReader?: CliWebReaderConfig
   /** OS-level sandboxing for the model's shell and file tools. Enabled by default. */
   sandbox?: CliSandboxConfig

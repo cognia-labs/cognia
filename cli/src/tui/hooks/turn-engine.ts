@@ -47,6 +47,7 @@ export interface TurnSession {
       onTwinNotice?: (message: string) => void
       onRestoreNotice?: (message: string) => void
       onDatabaseError?: (error: CliDbSnapshotError) => void
+      canonicalPrompt?: string
       signal?: AbortSignal
       timeoutMs?: number
     }
@@ -274,6 +275,8 @@ export interface RunTurnOptions {
   turnStarted?: boolean
   session: TurnSession
   prompt: string
+  /** Original user text when `prompt` carries injected context (e.g. `<shell_output>`). */
+  canonicalPrompt?: string
   dispatch: (action: TuiAction) => void
   gate: PermissionResponder
   /** Held by the tool host so nothing else runs while an approval is on screen. */
@@ -324,7 +327,8 @@ const reportedDatabaseErrors = new WeakMap<TurnSession, string>()
 export async function runTurn(
   opts: RunTurnOptions
 ): Promise<{ ok: boolean; result?: RunAndCaptureResult; recoverable?: boolean }> {
-  if (!opts.turnStarted) opts.dispatch({ type: "TURN_START", prompt: opts.prompt })
+  if (!opts.turnStarted)
+    opts.dispatch({ type: "TURN_START", prompt: opts.canonicalPrompt ?? opts.prompt })
   // An unsafe-snapshot report arrives mid-turn, but ending the turn on it would
   // discard a response the user already earned — the db failure is orthogonal to
   // the reply. Hold it and append a permanent error cell once the turn commits.
@@ -373,6 +377,7 @@ export async function runTurn(
     sendStarted = true
     const result = await opts.session.send(opts.prompt, {
       gate: opts.gate,
+      ...(opts.canonicalPrompt !== undefined ? { canonicalPrompt: opts.canonicalPrompt } : {}),
       ...(opts.awaitApprovals ? { awaitApprovals: opts.awaitApprovals } : {}),
       onEnvelope: (envelope) => {
         // A stopped turn can finish delivering buffered account events after

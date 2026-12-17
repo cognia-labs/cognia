@@ -68,7 +68,11 @@ function enabledCategories(options: SendOptions): string[] {
  */
 export function contextVersionProjection(input: ContextVersionInput): Record<string, unknown> {
   const o = input.sendOptions
+  // The broker freezes its tool list. A new manual preview rotates the opaque
+  // id in the description even when no tool has been added or removed.
+  const preview = o.pluginTools?.find((tool) => tool.name === "terminal_browser_action")
   return {
+    ...(preview?.description ? { previewVersion: hashHex("sha256", preview.description) } : {}),
     personalEgressFenced: o.personalEgressFenced === true,
     systemPrompt: o.systemPrompt ?? "",
     model: o.model ?? "",

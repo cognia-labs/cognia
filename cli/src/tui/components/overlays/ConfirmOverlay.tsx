@@ -33,6 +33,7 @@ export interface ConfirmOverlayProps {
   format: DocumentFormat
   onConfirm: () => void
   onCancel: () => void
+  onCompanions?: () => void
   /** Offer a separate explicit action that remembers this acknowledgement. */
   onRemember?: () => void
   /** Test seam: viewport height in rows (defaults to the terminal height). */
@@ -46,6 +47,7 @@ export function ConfirmOverlay({
   format,
   onConfirm,
   onCancel,
+  onCompanions,
   onRemember,
   viewportRows,
   columns = 80,
@@ -54,6 +56,7 @@ export function ConfirmOverlay({
   const screenReader = useScreenReader()
   const hyperlinks = React.useMemo(() => !screenReader && supportsHyperlinks(), [screenReader])
   const t = useCliTranslations("cliUiApproval")
+  const tools = useCliTranslations("cliUiTools")
   const [choice, setChoice] = React.useState(0)
   const [scroll, setScroll] = React.useState(0)
 
@@ -98,6 +101,7 @@ export function ConfirmOverlay({
       return onConfirm()
     }
     if (key.escape || input === "q") return onCancel()
+    if (input === "t" && !key.ctrl && !key.meta && onCompanions) return onCompanions()
     if (onRemember && (key.upArrow || key.downArrow)) {
       setChoice((current) => (current + (key.upArrow ? 2 : 1)) % 3)
       return
@@ -140,7 +144,13 @@ export function ConfirmOverlay({
           ))
         : null}
       <Text color={theme.muted} dimColor wrap="truncate-end">
-        {`${positionLabel(start, viewport, total)} · ${t(onRemember ? "bypassActions" : "confirmActions")}`}
+        {[
+          positionLabel(start, viewport, total),
+          onCompanions && tools("toolKey"),
+          t(onRemember ? "bypassActions" : "confirmActions"),
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </Text>
     </Box>
   )

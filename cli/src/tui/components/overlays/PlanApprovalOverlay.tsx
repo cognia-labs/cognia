@@ -44,7 +44,7 @@ export function PlanApprovalOverlay({
   prevPlan?: string
   onMove: (delta: number) => void
   onSelect: (decision: PlanDecision) => void
-  /** Optional inline reject/revise feedback callback (P47). */
+  /** Optional inline reject/revise feedback callback. */
   onRefine?: (feedback: string) => void
   onCancel: () => void
   /** Available overlay rows, including its compact controls. */
@@ -138,7 +138,7 @@ export function PlanApprovalOverlay({
     if (handleMouse(input)) return
     if (input === "d" && prevPlan != null && raw != null) return setShowDiff((v) => !v)
     if (input === "f" && !key.ctrl && !key.meta) return setFeedbackDraft("")
-    // 1-5 quick-select directly chooses a plan approval decision (P47).
+    // 1-5 quick-select directly chooses a plan approval decision.
     if (!key.ctrl && !key.meta && /^[1-5]$/.test(input)) {
       const picked = PLAN_APPROVAL_CHOICES[Number(input) - 1]
       if (picked && (raw?.trim() || !picked.id.startsWith("approve-"))) {

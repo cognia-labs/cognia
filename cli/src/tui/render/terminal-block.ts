@@ -208,7 +208,7 @@ function tokenizePhysicalLine(items: StyledGrapheme[]): WrapToken[] {
  * Wrap a styled run to `width` terminal cells, preserving each span's style
  * across the wrap. By default wraps at word / CJK / path-separator boundaries
  * (UAX #14 style) and falls back to grapheme-level breaks only when a single
- * token exceeds `width` (P16). Pass `{ hard: true }` for preformatted code/diff
+ * token exceeds `width`. Pass `{ hard: true }` for preformatted code/diff
  * lines where exact cell-boundary wrapping is required.
  */
 export function wrapTerminalSpans(

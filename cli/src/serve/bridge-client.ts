@@ -1,5 +1,5 @@
 /**
- * BridgeClient — the brain's side of `/internal/bridge` (ADR-0059 W3 / T-B1).
+ * BridgeClient — the brain's side of `/internal/bridge` (ADR-0059 / T-B1).
  *
  * Implements the `RuntimeBridge` shape the three data-plane installers
  * accept (`listen` + `invoke`), so `installDesktopSyncSource({ bridge })`

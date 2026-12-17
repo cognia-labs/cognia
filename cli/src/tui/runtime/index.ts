@@ -514,6 +514,16 @@ export async function runRuntimeRequest(
         externalSkills: config.externalSkills,
         skillDirs: config.skillDirs,
       }
+      if (req.action === "marketplace" || req.action === "install") {
+        dispatch({
+          type: "OVERLAY_OPEN",
+          overlay: {
+            kind: "skillMarketplace",
+            ...(req.action === "install" ? { installRef: arg } : { query: arg }),
+          },
+        })
+        return
+      }
       if (req.action === "show") return impl.skillShow(arg, sk)
       if (req.action === "files") return impl.skillFiles(arg, sk)
       if (req.action === "enable") return impl.skillSetEnabled(arg, true, sk)
@@ -528,7 +538,7 @@ export async function runRuntimeRequest(
       return impl.skillPanel(sk)
     }
     case "plugin": {
-      const pl = { dispatch, signal, roots: deps.roots, home: deps.home }
+      const pl = { dispatch, signal, roots: deps.roots, home: deps.home, locale: config.locale }
       if (req.action === "show") return impl.pluginShow(arg, pl)
       if (req.action === "tools") return impl.pluginTools(arg, pl)
       if (req.action === "enable") return impl.pluginSetEnabled(arg, true, pl)
@@ -543,6 +553,10 @@ export async function runRuntimeRequest(
         // bare `marketplace` (or `marketplace browse`) browses the catalog.
         const [sub, ...rest] = arg.split(/\s+/)
         const ref = rest.join(" ").trim()
+        if (sub === "connect") {
+          impl.pluginSourcesAdd(ref, pl)
+          return impl.pluginMarketplace(pl)
+        }
         if (sub === "add") return impl.pluginSourcesAdd(ref, pl)
         if (sub === "remove") return impl.pluginSourcesRemove(ref, pl)
         if (sub === "list") return impl.pluginSourcesList(pl)

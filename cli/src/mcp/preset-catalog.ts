@@ -69,7 +69,7 @@ export function findCatalogPreset(catalog: CatalogPreset[], id: string): Catalog
 }
 
 /**
- * Single source of truth for whether a preset field is required (P61).
+ * Single source of truth for whether a preset field is required.
  *
  * - An explicit `required: boolean` on the field wins when present.
  * - Otherwise, an `env` or `header` field that already has a non-empty default

@@ -146,6 +146,7 @@ export interface DoctorDeps {
 /** Runtime dependencies needed for the full `/doctor` overlay (config facts plus
  * cross-platform data-local crash/log discovery). */
 export interface DoctorReportDeps extends DoctorDeps {
+  inspectTools?: () => Promise<DoctorReport["companionTools"]>
   /** Platform / env / homedir for resolving the Tauri data-local directory. */
   os: { platform: () => NodeJS.Platform; homedir: () => string }
   env: Record<string, string | undefined>
@@ -261,6 +262,24 @@ export function collectDoctorReport(deps: DoctorReportDeps): DoctorReport {
 
 export async function runDoctor(deps: DoctorReportDeps): Promise<void> {
   const report = collectDoctorReport(deps)
+  try {
+    const inspect =
+      deps.inspectTools ??
+      (async () => {
+        const { companionReport } = await import("./companion-tools")
+        return companionReport({
+          config: deps.config,
+          home: deps.home,
+          env: deps.env,
+          platform: deps.os.platform(),
+          osHome: deps.os.homedir(),
+        })
+      })
+    report.companionTools = await inspect()
+  } catch {
+    // A companion probe failure cannot hide other diagnostics.
+    report.companionTools = undefined
+  }
   // Read-only: the report names the commands that would reclaim space and
   // runs none of them. A failing walk leaves the section out, never the panel.
   try {

@@ -30,7 +30,7 @@ import { resolveToolProvenance } from "@/lib/ai/agent/execution/hooks/tool-prove
 /**
  * Events owned by the AI-SDK runtime (`sidecar/src/hooks/ai-sdk-lifecycle.ts`).
  * AI-SDK does NOT fire `PostCompact`, `PermissionRequest`, `Notification`, or
- * `PermissionDenied` — those remain owned by the TUI runner (P53).
+ * `PermissionDenied` — those remain owned by the TUI runner.
  */
 const AI_SDK_OWNED_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
   "SessionStart",
@@ -61,7 +61,7 @@ export interface HookRunnerDeps extends ResolveCliHooksDeps {
    */
   sdkNativeHooks?: boolean
   /**
-   * Exact set of events the sidecar/backend already fires natively (P53).
+   * Exact set of events the sidecar/backend already fires natively.
    * Takes precedence over backend/provider inference when supplied.
    */
   sidecarOwnedEvents?: ReadonlySet<HookEvent>
@@ -74,7 +74,7 @@ export interface HookRunnerDeps extends ResolveCliHooksDeps {
 /**
  * Determine which hook events the sidecar/backend owns so the TUI runner
  * neither double-fires SDK-owned hooks nor silently drops hooks that AI-SDK
- * or external backends never emit (P53).
+ * or external backends never emit.
  */
 export function resolveSidecarOwnedEvents(
   deps: Pick<HookRunnerDeps, "sdkNativeHooks" | "sidecarOwnedEvents" | "backend" | "provider">,

@@ -184,7 +184,7 @@ export function FolderPicker({
     if (path.basename(dir).startsWith(".")) setShowHidden(true)
   }
   const onSelect = (i: number) => {
-    // Direct path jump when the user typed/pasted a path containing `/` or `\` (P07).
+    // Direct path jump when the user typed/pasted a path containing `/` or `\`.
     const trimmedFilter = filterQuery.trim()
     if (trimmedFilter && (trimmedFilter.includes("/") || trimmedFilter.includes("\\"))) {
       const candidate = path.resolve(dir, trimmedFilter)
@@ -222,7 +222,7 @@ export function FolderPicker({
 
   // Navigation handled here is disjoint from SelectList's arrows/Enter/Escape.
   // Pressing `/` enters live filter / direct-path entry mode so `.` (toggle hidden)
-  // and `r` (refresh) keep working seamlessly in normal browsing mode (P07).
+  // and `r` (refresh) keep working seamlessly in normal browsing mode.
   useModalInput(
     (input, key) => {
       if (filterMode) {

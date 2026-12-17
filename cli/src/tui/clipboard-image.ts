@@ -29,13 +29,13 @@ import { spawn as nodeSpawn } from "node:child_process"
 import type { Spawn } from "./clipboard"
 export type { Spawn }
 
-/** Default subprocess timeout (ms) for clipboard helpers (P08). */
+/** Default subprocess timeout (ms) for clipboard helpers. */
 export const CLIPBOARD_HELPER_TIMEOUT_MS = 1_500
 
-/** Temp clipboard image files created in this session, cleaned up on exit (P08). */
+/** Temp clipboard image files created in this session, cleaned up on exit. */
 const createdTempImages = new Set<string>()
 
-/** Remove all temp clipboard image files written during this session (P08). */
+/** Remove all temp clipboard image files written during this session. */
 export function cleanupClipboardTempFiles(unlink: (p: string) => void = unlinkSync): number {
   let removed = 0
   for (const file of createdTempImages) {
@@ -361,7 +361,7 @@ export interface HasClipboardImageOpts {
 /**
  * Check whether the system clipboard currently holds an image. Cheap and
  * side-effect free — reads only the advertised type list, bounded by a short
- * timeout so a wedged clipboard helper can never stall the poll loop (P08).
+ * timeout so a wedged clipboard helper can never stall the poll loop.
  */
 export function hasClipboardImage(opts: HasClipboardImageOpts = {}): Promise<boolean> {
   const platform = opts.platform ?? process.platform

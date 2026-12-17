@@ -15,7 +15,7 @@ import type { ToolStat } from "../state/types"
 
 /** Default context size (tokens) above which a turn is "long-context". */
 export const HIGH_CONTEXT_THRESHOLD = 150_000
-/** Default context-window ratio when a model's context window is known (P39). */
+/** Default context-window ratio when a model's context window is known. */
 export const HIGH_CONTEXT_RATIO = 0.7
 
 /** One tool's share of the session's tool activity. */
@@ -49,7 +49,7 @@ export interface AnalyzeSessionInput {
   /** Per-tool call/error tallies. */
   toolStats?: Record<string, ToolStat>
   /** Active model's context window; when supplied without an explicit
-   * `highContextThreshold`, uses 70% of the window so 128k models still trigger (P39). */
+   * `highContextThreshold`, uses 70% of the window so 128k models still trigger. */
   contextWindow?: number
   /** Long-context threshold in tokens (overrides `contextWindow` ratio). */
   highContextThreshold?: number

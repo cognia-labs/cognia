@@ -1,3 +1,7 @@
+/**
+ * Detects CLI package version changes on disk while a long-running worker daemon is active.
+ */
+
 import fs from "node:fs"
 import path from "node:path"
 
@@ -30,6 +34,7 @@ export function findPackageJson(scriptPath: string, io: VersionDriftIo = {}): st
   return null
 }
 
+/** Read the current package version installed on disk for the running CLI entrypoint. */
 export function installedVersion(scriptPath: string, io: VersionDriftIo = {}): string | null {
   const manifest = findPackageJson(scriptPath, io)
   if (!manifest) return null
@@ -51,6 +56,7 @@ export interface VersionDrift {
   installed: string | null
 }
 
+/** Compare the running daemon version against the installed package version on disk. */
 export function detectVersionDrift(
   runningVersion: string,
   scriptPath: string,

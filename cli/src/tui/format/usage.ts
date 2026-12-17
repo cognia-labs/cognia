@@ -26,7 +26,7 @@ export function emptySessionTotals(): SessionTotals {
 
 /**
  * Estimate USD saved by prompt-cache reads versus paying the full input rate
- * (P39). Returns `null` when pricing lacks a base prompt rate or no cache reads
+ *. Returns `null` when pricing lacks a base prompt rate or no cache reads
  * occurred.
  */
 export function cacheSavingsUsd(
@@ -43,7 +43,7 @@ export function cacheSavingsUsd(
 }
 
 /** Unified token total (fresh input + cache read + cache creation + output),
- * matching `modelUsageRows` so footer and usage panel never disagree (P39). */
+ * matching `modelUsageRows` so footer and usage panel never disagree. */
 export function totalUsageTokens(usage: UsageInfo | undefined): number {
   if (!usage) return 0
   return (

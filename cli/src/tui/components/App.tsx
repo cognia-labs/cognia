@@ -158,6 +158,7 @@ import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture
 import { mintSessionId } from "../../agent/run"
 import { iterStoredTranscript, type TranscriptFs } from "../../agent/transcript"
 import { resolveHome } from "../../config/load"
+import { registerAgentPreview } from "../runtime/preview-agent"
 import { configuredContextWindow } from "../../config/context-window"
 import { setCredential, type CredentialKind } from "../../config/credentials"
 import {
@@ -1251,6 +1252,27 @@ function SessionPane({
     state.overlay,
     submitAttachedIntent,
   ])
+  const previewCleanup = useRef<(() => void) | undefined>(undefined)
+  const invalidateSession = agent.invalidate
+  useEffect(
+    () => () => {
+      if (previewCleanup.current) {
+        previewCleanup.current()
+        previewCleanup.current = undefined
+        invalidateSession()
+      }
+    },
+    [
+      active,
+      state.attached,
+      state.sessionId,
+      state.config.cwd,
+      state.config.permissionMode,
+      state.config.sandbox,
+      activeBackend,
+      invalidateSession,
+    ]
+  )
   const busy = isBusy(state)
   const overlayOpen = state.overlay.kind !== "none"
   // Terminal focus from CSI ?1004h reports (CSI I / CSI O, P04/P08/P09). Ink
@@ -2912,10 +2934,11 @@ function SessionPane({
       persistSkillEnabled,
       dispatch,
       home,
-      state.config.cwd,
-      state.config.externalSkills,
-      state.config.skillDirs,
-      state.config.locale,
+      state.config,
+      state.sessionId,
+      agent.prepareForSubagent,
+      agent.requestSubagentPermission,
+      agent.awaitSubagentApprovals,
       osHome,
       mentionProviders,
       te,
@@ -3101,6 +3124,8 @@ function SessionPane({
         return
       }
       runCommandLine(text)
+      // A target may contain a private path or a query, even when it is rejected.
+      if (/^\/preview(?:\s|$)/i.test(text)) return false
     },
     [
       scrollReset,
@@ -3798,6 +3823,49 @@ function SessionPane({
 
   const overlays = (
     <AppOverlays
+      osHome={osHome}
+      onPreview={async (result, allowAgent, signal) => {
+        const previous = previewCleanup.current
+        previous?.()
+        previewCleanup.current = undefined
+        if (
+          active &&
+          !state.attached &&
+          allowAgent &&
+          result.binding &&
+          agent.requestSubagentPermission
+        ) {
+          previewCleanup.current = registerAgentPreview({
+            sessionId: state.sessionId,
+            config: state.config,
+            result,
+            approve: agent.requestSubagentPermission,
+            invalidate: invalidateSession,
+          })
+        }
+        if (previous || previewCleanup.current) invalidateSession()
+        const release = previewCleanup.current
+        if (!release) return false
+        if (isBuiltinBackend(state.config.agentBackend)) return true
+        // Check the current policy on every binding, including retries on a live host.
+        const ready = await standaloneAgent.preparePreviewHost?.(signal).catch(() => false)
+        if (previewCleanup.current !== release) return false
+        if (ready && !signal.aborted) return true
+        release()
+        previewCleanup.current = undefined
+        invalidateSession()
+        return false
+      }}
+      onSkillsChanged={() => {
+        mentionProviders.invalidate?.()
+        persistDb()
+        setEnabledSkillIds(readEnabledSkills(home))
+        agent.invalidate()
+      }}
+      onPluginInstalled={() => {
+        persistDb()
+        agent.invalidate()
+      }}
       state={state}
       dispatch={dispatch}
       agent={agent}

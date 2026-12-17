@@ -48,7 +48,10 @@ import type {
 } from "@cognia/agent-config-types"
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
 import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
-import { normalizeSearchProviderHealthSettings } from "@cognia/web-search/types"
+import {
+  DEFAULT_SOURCE_VERIFICATION_SETTINGS,
+  normalizeSearchProviderHealthSettings,
+} from "@cognia/web-search/types"
 
 import { resolveBuiltinProcessSandbox } from "../runtime/sandbox/builtin-process-sandbox"
 
@@ -226,9 +229,17 @@ export function buildSearchAppSettings(config: ResolvedConfig): Partial<AppSetti
       {
         providerId: id,
         apiKey: provider.apiKey ?? "",
+        ...(provider.apiKeys?.length ? { apiKeys: provider.apiKeys } : {}),
+        ...(provider.apiKeyRotationEnabled !== undefined
+          ? { apiKeyRotationEnabled: provider.apiKeyRotationEnabled }
+          : {}),
+        ...(provider.apiKeyRotationStrategy
+          ? { apiKeyRotationStrategy: provider.apiKeyRotationStrategy }
+          : {}),
         enabled:
           provider.enabled ??
-          (!["deepseek", "tinyfish", "searxng"].includes(id) && Boolean(provider.apiKey)),
+          (!["deepseek", "tinyfish", "searxng"].includes(id) &&
+            Boolean(provider.apiKey || provider.apiKeys?.length)),
         priority: provider.priority ?? index + 1,
         ...(provider.cx ? { cx: provider.cx } : {}),
         ...(provider.engine ? { engine: provider.engine } : {}),
@@ -271,6 +282,14 @@ export function buildSearchAppSettings(config: ResolvedConfig): Partial<AppSetti
     // undefined and the breaker runs on library defaults.
     ...(search.providerHealth
       ? { searchProviderHealth: normalizeSearchProviderHealthSettings(search.providerHealth) }
+      : {}),
+    ...(search.sourceVerification
+      ? {
+          sourceVerificationSettings: {
+            ...DEFAULT_SOURCE_VERIFICATION_SETTINGS,
+            ...search.sourceVerification,
+          },
+        }
       : {}),
     ...(Object.keys(searchProviders ?? {}).length > 0 ? { searchProviders } : {}),
   }
@@ -467,6 +486,9 @@ export function toBuildContext(params: ToBuildContextParams): BuildOptionsContex
         : {}),
       ...(config.preferCogniaFetch !== undefined
         ? { preferCogniaFetch: config.preferCogniaFetch }
+        : {}),
+      ...(config.allowPrivateHosts !== undefined
+        ? { allowPrivateHosts: config.allowPrivateHosts }
         : {}),
     },
     webReader: config.webReader ?? freshInstallWebReader(),

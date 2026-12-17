@@ -2,7 +2,7 @@
  * The `/hooks` panel (ADR-0040, 2026-11-24 amendment, F36): exactly what this
  * CLI runs — every scope, plugin and built-in, read by the resolver execution
  * uses (`resolveCliHooks`) — one row per configured entry under its stable id
- * (F09), and what a hook on each event can change on the agent this CLI talks
+ *, and what a hook on each event can change on the agent this CLI talks
  * to, read from the capability table (`protocol/agent-capabilities.json`).
  */
 import os from "node:os"
@@ -171,7 +171,7 @@ export function readHooksPanel(deps: Omit<HooksDeps, "dispatch">): {
   }
   // The resolver execution uses, so the panel lists exactly what runs: the
   // managed, user, project and local scopes, every enabled plugin, and the
-  // built-ins the merge turned on (D05).
+  // built-ins the merge turned on.
   const resolved = resolveCliHooks({
     home: deps.home,
     osHome: deps.osHome ?? os.homedir(),

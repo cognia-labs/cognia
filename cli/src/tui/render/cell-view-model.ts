@@ -41,7 +41,7 @@ import {
   tailDiffPreview,
   type TailTruncatedDiff,
 } from "../markdown/diff"
-import { langFromPath } from "../markdown/highlight"
+import { diffLanguage } from "../markdown/shiki-terminal"
 import { isSafeHyperlink } from "../markdown/hyperlink"
 import type { DiffLine } from "../markdown/types"
 import { truncateToWidth } from "../markdown/width"
@@ -165,7 +165,7 @@ export function resolveToolCardModel(cell: ToolCell, expanded: boolean): ToolCar
   const hasUsefulResult = cell.result != null && !isUserCancellationResult(cell)
   const diff =
     !isSubagent && isDiffTool(cell.toolName) ? formatEditDiff(cell.toolName, cell.input) : []
-  const diffLang = diff.length > 0 ? langFromPath(diffFilePath(cell.input) ?? "") : undefined
+  const diffLang = diff.length > 0 ? diffLanguage(diffFilePath(cell.input) ?? "") : undefined
   // A large diff keeps its tail, not its head — the newest content of a big
   // write/edit lives at the end, and the card stays bounded.
   const diffPreview = tailDiffPreview(diff)

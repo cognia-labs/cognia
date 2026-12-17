@@ -22,6 +22,7 @@ import {
 import type { AdapterContext } from "@/types/connectors/adapter"
 import { NativeConnectorBridge } from "./connector-native"
 
+/** Captured inbound HTTP request received by the loopback fixture server. */
 export interface WireRequest {
   method: string
   url: URL
@@ -30,11 +31,15 @@ export interface WireRequest {
   raw: string
   bytes: Buffer
 }
+
+/** HTTP response payload returned by a test's `onHttp` fixture handler. */
 export interface WireResponse {
   status?: number
   body: unknown
   rawBytes?: Buffer
 }
+
+/** Parsed JSON WebSocket frame received from a connected client socket. */
 export interface WireFrame {
   socket: WebSocket
   body: Record<string, unknown>
@@ -42,6 +47,7 @@ export interface WireFrame {
 
 const fixtureOwner: { current?: ConnectorLoopback } = {}
 
+/** Create an externally resolvable Promise handle for coordinating async test steps. */
 export function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (error: Error) => void
@@ -52,6 +58,7 @@ export function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+/** Poll `check` every 5 ms until it returns true or throw a timeout error naming `label`. */
 export async function waitFor(check: () => boolean, label: string, timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs
   while (!check()) {
@@ -60,6 +67,10 @@ export async function waitFor(check: () => boolean, label: string, timeoutMs = 4
   }
 }
 
+/**
+ * Local HTTP and WebSocket loopback harness replacing Tauri connector IPC
+ * commands (or bridging to the real Rust binary when `COGNIA_IM_NATIVE=1`).
+ */
 export class ConnectorLoopback {
   readonly reportPath = path.resolve(".cache/test-results/im-loopback", `wire-${randomUUID()}.json`)
   readonly requests: WireRequest[] = []

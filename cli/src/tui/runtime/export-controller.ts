@@ -49,7 +49,7 @@ export interface ExportDeps {
    * throws must leave no file at `absPath`. */
   write?: (absPath: string, chunks: Iterable<string>) => void
   exists?: (absPath: string) => boolean
-  /** Explicitly allow overwriting an existing export file with the same name (A16). */
+  /** Explicitly allow overwriting an existing export file with the same name. */
   overwrite?: boolean
   transcriptFs?: TranscriptFs
 }

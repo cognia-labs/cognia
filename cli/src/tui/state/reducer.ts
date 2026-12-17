@@ -1811,7 +1811,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       const shouldPush =
         !action.replace &&
         !action.clearStack &&
-        (action.push === true || isAgentPrompt) &&
+        (action.push === true || isAgentPrompt || state.overlay.kind === "extensions") &&
         state.overlay.kind !== "none" &&
         action.overlay.kind !== "none" &&
         action.overlay.kind !== state.overlay.kind
@@ -1846,9 +1846,10 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       return {
         ...state,
         overlay: {
-          ...state.overlay,
+          kind: "gitDiff",
+          requestId: action.requestId,
           loading: false,
-          ...(action.review ? { review: action.review } : {}),
+          review: action.review ?? state.overlay.review,
           error: action.error,
         },
       }
@@ -1949,11 +1950,26 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
     case "MARKETPLACE_PATCH_ENTRY": {
       // Live status from an in-place plugin action (enable/disable) — only applies
       // while the marketplace browser is the active overlay.
+      if (state.overlay.kind === "marketplacePreset") {
+        return {
+          ...state,
+          overlayStack: state.overlayStack?.map((overlay) =>
+            overlay.kind === "marketplace"
+              ? {
+                  ...overlay,
+                  entries: overlay.entries.map((entry) =>
+                    entry.installRef === action.ref ? { ...entry, ...action.patch } : entry
+                  ),
+                }
+              : overlay
+          ),
+        }
+      }
       if (state.overlay.kind !== "marketplace") return state
       const entries = state.overlay.entries.map((e) =>
         e.installRef === action.ref ? { ...e, ...action.patch } : e
       )
-      return { ...state, overlay: { kind: "marketplace", entries } }
+      return { ...state, overlay: { ...state.overlay, entries } }
     }
     case "FORM_UPDATE":
       if (state.overlay.kind !== "form") return state

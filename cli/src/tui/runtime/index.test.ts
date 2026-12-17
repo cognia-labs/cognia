@@ -393,3 +393,13 @@ it("routes MCP apply consent and current session configuration to the controller
     true
   )
 })
+
+it("routes the marketplace and direct install to the same skill browser", async () => {
+  const h = harness()
+  await run({ feature: "skill", action: "marketplace", arg: "ui" }, h)
+  await run({ feature: "skill", action: "install", arg: "a/b/c" }, h)
+  expect(h.actions).toEqual([
+    { type: "OVERLAY_OPEN", overlay: { kind: "skillMarketplace", query: "ui" } },
+    { type: "OVERLAY_OPEN", overlay: { kind: "skillMarketplace", installRef: "a/b/c" } },
+  ])
+})

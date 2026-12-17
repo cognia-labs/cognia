@@ -18,6 +18,9 @@ import type {
   PluginToolExecRequest,
   PluginToolExecResponse,
 } from "@/lib/plugin/bridge/agent-tool-types"
+import { getSkill } from "@/lib/db/skills"
+import { getCatalogSkill } from "@/lib/skills/built-in-catalog"
+import { builtInDescriptorSkill } from "@/lib/skills/delivery"
 import {
   createSkillLoadContext,
   getSkillLoadForkState,
@@ -132,6 +135,23 @@ export interface LoadSkillDeps {
   forkSkill?: ForkSkillRunner
 }
 
+// The runtime loader checks session scope before this lookup. Older CLI
+// snapshots replace the seeded table and can omit a newly offered skill.
+// Saved instructions and disabled states always take precedence.
+async function getCliSkill(id: string): Promise<Skill | undefined> {
+  const stored = await getSkill(id)
+  if (stored) return stored
+  const entry = getCatalogSkill(id)
+  if (entry?.delivery !== "catalog" || !entry.defaultEnabled) return undefined
+  return builtInDescriptorSkill({
+    bundleId: entry.id,
+    canonicalId: entry.canonicalId,
+    storageId: id,
+    delivery: entry.delivery,
+    entry,
+  })
+}
+
 /** Register the exact enabled skill set for one resolved CLI session. */
 export function registerCliSkillLoadContext(
   sessionId: string,
@@ -156,7 +176,7 @@ export function registerCliSkillLoadContext(
     allowScriptMaterialization: input.allowScriptMaterialization ?? true,
     forkDepth: input.forkDepth,
     forkChain: input.forkChain,
-    getSkill: input.get,
+    getSkill: input.get ?? getCliSkill,
     listResources: input.listResources,
     recordUsage: input.recordUsage,
     materializeSkill: input.materializeSkill,

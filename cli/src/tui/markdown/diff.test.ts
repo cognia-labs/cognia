@@ -375,3 +375,17 @@ describe("focusedDiffPreview", () => {
     expect(window.lines.some((line) => line.text === "/b")).toBe(true)
   })
 })
+
+it("retains shared context in replacements with an unmatched middle longer than 300 lines", () => {
+  const context = Array.from({ length: 500 }, (_, i) => "line " + i).join("\n")
+  const diff = formatEditDiff("edit", {
+    old_string: "before\n" + context + "\nend",
+    new_string: "after\n" + context + "\nchanged",
+  })
+  expect(diff.filter((row) => row.kind === "del")).toHaveLength(2)
+  expect(diff.find((row) => row.text === "line 499")).toMatchObject({
+    kind: "context",
+    oldNo: 501,
+    newNo: 501,
+  })
+})

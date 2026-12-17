@@ -118,6 +118,23 @@ describe("externalCapabilities", () => {
     ).toBe(true)
   })
 
+  it("distinguishes an unstarted tool host from a stopped one", () => {
+    const connection = { backend: "pi-rpc", protocol: "pi-rpc" as const }
+    expect(externalCapabilities(connection).canStartToolHost).toBe(true)
+    expect(
+      externalCapabilities({
+        ...connection,
+        toolHost: {
+          attachable: true,
+          running: false,
+          hostToolCount: 0,
+          builtinToolCount: 0,
+          subagentDispatch: false,
+        },
+      }).canStartToolHost
+    ).toBeFalsy()
+  })
+
   it("offers model selection through either route the protocol provides", () => {
     // Two different routes to the same affordance: the native app-server
     // enumerates models without a session (`model/list`), while ACP exposes a

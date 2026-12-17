@@ -240,7 +240,7 @@ export function useScroll(): ScrollController {
   const remeasureRef = useRef<(() => void) | null>(null)
   // Track ScrollView's authoritative total measurement separately from settled
   // cell rows so committing a new cell while `Inflight` is mounted below never
-  // snaps `sizes.content` down for one frame (P14).
+  // snaps `sizes.content` down for one frame.
   const measuredContentRef = useRef(0)
   // The newest geometry `sizes` converges to; ahead of it while pinned growth
   // goes uncommitted. Handlers act on it.
@@ -341,7 +341,7 @@ export function useScroll(): ScrollController {
       }
       setBlockIndex(next)
       // Never overwrite a larger ScrollView total (which includes live
-      // Inflight / WorkflowRunPanel rows) down to settled-only `next.totalRows` (P14).
+      // Inflight / WorkflowRunPanel rows) down to settled-only `next.totalRows`.
       const nextContent = Math.max(next.totalRows, measuredContentRef.current)
       latestSizesRef.current = { ...latestSizesRef.current, content: nextContent }
       setState((state) =>

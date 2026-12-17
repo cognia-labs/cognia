@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import type { TerminalEnv } from "./terminal-caps"
 import {
   inMultiplexer,
   inScreen,
@@ -9,6 +10,14 @@ import {
 } from "./multiplexer"
 
 describe("multiplexer DCS passthrough", () => {
+  it("accepts a sparse terminal environment and prioritizes tmux over an inherited STY", () => {
+    const env: TerminalEnv = { TERM: "tmux-256color", STY: "123.pts", TMUX: undefined }
+    expect(inTmux(env)).toBe(true)
+    expect(inScreen(env)).toBe(false)
+    expect(inMultiplexer(env)).toBe(true)
+    expect(wrapForMultiplexer("text", env)).toBe(wrapTmuxPassthrough("text"))
+  })
+
   it("detects tmux from TMUX env or TERM=tmux*", () => {
     expect(inTmux({ TMUX: "/tmp/tmux-1000/default,1,0" })).toBe(true)
     expect(inTmux({ TERM: "tmux-256color" })).toBe(true)

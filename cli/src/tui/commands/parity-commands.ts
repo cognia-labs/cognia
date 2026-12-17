@@ -67,12 +67,18 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
     name: "diff",
     aliases: ["changes"],
     description: "review changed files, or compare this branch against a git ref",
-    argumentHint: "[base-ref]",
+    argumentHint: "[-w] [base-ref]",
     category: "system",
-    handler: (ctx) => ({
-      kind: "gitDiff",
-      ...(ctx.args.trim() ? { baseRef: ctx.args.trim() } : {}),
-    }),
+    handler: (ctx) => {
+      const args = ctx.args.trim()
+      const ignoreWhitespace = /^-w(?:\s|$)/.test(args)
+      const baseRef = ignoreWhitespace ? args.slice(2).trim() : args
+      return {
+        kind: "gitDiff",
+        ...(baseRef ? { baseRef } : {}),
+        ...(ignoreWhitespace ? { ignoreWhitespace } : {}),
+      }
+    },
   },
   {
     name: "analyze",

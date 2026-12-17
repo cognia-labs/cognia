@@ -25,6 +25,15 @@ export interface MarketplaceBrowseEntry {
   installedId?: string
 }
 
+/** Members use the catalog's exact install ref, even for same-name presets in two catalogs. */
+export interface MarketplaceBundle {
+  id: string
+  name: string
+  description?: string
+  members: string[]
+  missingPlugins: string[]
+}
+
 export type MarketplaceSection = "all" | "popular" | "top-rated" | "signed"
 
 /** An in-place action the marketplace browser can request on an entry. */

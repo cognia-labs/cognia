@@ -22,6 +22,10 @@ import type { Dispatch } from "react"
 
 import { SelectList } from "../SelectList"
 import { useTheme } from "../../theme/context"
+import { ExtensionsHub } from "../ExtensionsHub"
+import { SkillMarketplace } from "../SkillMarketplace"
+import { CompanionTools } from "../CompanionTools"
+import { MarketplacePreset } from "../MarketplacePreset"
 import { MarketplaceBrowser } from "../MarketplaceBrowser"
 import { McpPanel } from "../McpPanel"
 import { McpToolsPanel } from "../McpToolsPanel"
@@ -138,6 +142,14 @@ export interface AppOverlaysProps {
   viewportRows: number
   activeModel: string | undefined
   home: string
+  osHome?: string
+  onPreview?: (
+    result: import("../../runtime/preview-controller").PreviewResult,
+    allowAgent: boolean,
+    signal: AbortSignal
+  ) => boolean | Promise<boolean>
+  onSkillsChanged?: () => void
+  onPluginInstalled?: () => void
   resolvePermission: (decision: CapturePermissionDecision) => void
   persist: (key: string, value: string) => boolean
   persistProviderModelFn: (providerId: string, modelId: string) => boolean
@@ -292,6 +304,30 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
   // so statuses/tokens/tool counts move while it is on screen. Unconditional
   // hook (overlay kind varies render-to-render); a no-op unless the panel is up.
   const sourceBashId = state.overlay.kind === "document" ? state.overlay.sourceBashId : undefined
+  const companionProps = {
+    config: state.config,
+    home,
+    osHome: props.osHome,
+    width: columns,
+    maxRows: itemRows,
+    onSkillsChanged: () => props.onSkillsChanged?.(),
+  }
+  const requiredTools =
+    state.overlay.kind === "document" || state.overlay.kind === "confirm"
+      ? state.overlay.requiredTools
+      : undefined
+  const openRequiredTools = requiredTools?.length
+    ? () =>
+        dispatch({
+          type: "OVERLAY_OPEN",
+          push: true,
+          overlay: {
+            kind: "companionTools",
+            requiredTools,
+            initialTool: requiredTools.length === 1 ? requiredTools[0].name : undefined,
+          },
+        })
+    : undefined
   const sourceBash = sourceBashId
     ? state.cells.find((cell) => cell.kind === "bash" && cell.id === sourceBashId)
     : undefined
@@ -901,9 +937,80 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
             />
           )
         })()}
+      {state.overlay.kind === "extensions" && (
+        <ExtensionsHub
+          index={state.overlay.index}
+          onMove={(index) =>
+            dispatch({ type: "OVERLAY_OPEN", overlay: { kind: "extensions", index } })
+          }
+          onSelect={runCommandLine}
+          onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
+        />
+      )}
+      {state.overlay.kind === "companionTools" && (
+        <CompanionTools
+          {...companionProps}
+          initialTool={state.overlay.initialTool}
+          previewTarget={state.overlay.previewTarget}
+          agentPreview={state.overlay.agentPreview}
+          requiredTools={state.overlay.requiredTools}
+          onPreview={(result, signal) =>
+            props.onPreview?.(
+              result,
+              state.overlay.kind === "companionTools" && !!state.overlay.agentPreview,
+              signal
+            ) ?? false
+          }
+          onClose={() => dispatch({ type: "OVERLAY_CLOSE" })}
+        />
+      )}
+      {state.overlay.kind === "skillMarketplace" && (
+        <SkillMarketplace
+          home={home}
+          osHome={props.osHome}
+          cwd={state.config.cwd}
+          externalSkills={state.config.externalSkills}
+          skillDirs={state.config.skillDirs}
+          width={columns}
+          maxRows={itemRows}
+          query={state.overlay.query}
+          installRef={state.overlay.installRef}
+          onChanged={() => props.onSkillsChanged?.()}
+          onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
+        />
+      )}
+      {state.overlay.kind === "marketplacePreset" && (
+        <MarketplacePreset
+          companionProps={companionProps}
+          preset={state.overlay.preset}
+          entries={state.overlay.entries}
+          columns={columns}
+          viewportRows={viewportRows}
+          deps={{ dispatch, home, roots: [state.config.cwd, home], locale: state.config.locale }}
+          onChanged={(ref, id) => {
+            props.onPluginInstalled?.()
+            dispatch({
+              type: "MARKETPLACE_PATCH_ENTRY",
+              ref,
+              patch: { installed: true, installedId: id, updatable: false },
+            })
+          }}
+          onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
+        />
+      )}
       {state.overlay.kind === "marketplace" && (
         <MarketplaceBrowser
           entries={state.overlay.entries}
+          presets={state.overlay.presets}
+          failedSources={state.overlay.failedSources}
+          onPreset={(preset) => {
+            if (state.overlay.kind === "marketplace")
+              dispatch({
+                type: "OVERLAY_OPEN",
+                push: true,
+                overlay: { kind: "marketplacePreset", preset, entries: state.overlay.entries },
+              })
+          }}
           width={columns}
           maxRows={itemRows}
           onAction={(entry, action) => {
@@ -1455,6 +1562,9 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           <GitDiffOverlay
             key={state.overlay.review.baseRef ?? "working"}
             review={state.overlay.review}
+            requestedIgnoreWhitespace={
+              state.overlay.loading ? Boolean(state.overlay.pendingIgnoreWhitespace) : undefined
+            }
             status={state.overlay.loading ? "loading" : state.overlay.error ? "failed" : undefined}
             columns={columns}
             viewportRows={Math.max(
@@ -1462,11 +1572,12 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
               viewportRows - (state.overlay.loading ? 1 : 0) - (state.overlay.error ? 1 : 0)
             )}
             onClose={() => dispatch({ type: "OVERLAY_CLOSE" })}
-            onRefresh={() => {
-              if (state.overlay.kind === "gitDiff" && !state.overlay.loading)
-                runCommandLine(
-                  `/diff${state.overlay.review.baseRef ? ` ${state.overlay.review.baseRef}` : ""}`
-                )
+            onRefresh={(ignoreWhitespace) => {
+              if (state.overlay.kind !== "gitDiff") return
+              if (state.overlay.loading && ignoreWhitespace === undefined) return
+              const { review } = state.overlay
+              const flags = (ignoreWhitespace ?? review.ignoreWhitespace) ? " -w" : ""
+              runCommandLine(`/diff${flags}${review.baseRef ? ` ${review.baseRef}` : ""}`)
             }}
             onCopy={(text) => {
               const copy =
@@ -1481,6 +1592,7 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
       )}
       {state.overlay.kind === "document" && (
         <DocumentViewer
+          onCompanions={openRequiredTools}
           columns={columns}
           title={liveBashDocument?.title ?? state.overlay.title}
           body={liveBashDocument?.body ?? state.overlay.body}
@@ -1571,6 +1683,7 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
       )}
       {state.overlay.kind === "confirm" && (
         <ConfirmOverlay
+          onCompanions={openRequiredTools}
           columns={columns}
           title={state.overlay.title}
           body={state.overlay.body}

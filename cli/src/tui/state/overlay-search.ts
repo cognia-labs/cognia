@@ -29,7 +29,7 @@ export const filterSessionItems = (items: SessionSummary[], query: string): Sess
   filterRowsByQuery(items, query, (s) => s.title)
 
 /** One row of the `/sessions` picker: a session, and its message-text match
- * while the picker searches what was said (G02). */
+ * while the picker searches what was said. */
 export interface SessionOverlayRow {
   session: SessionSummary
   match?: SessionBodyMatch

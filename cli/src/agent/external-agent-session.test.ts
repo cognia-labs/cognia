@@ -1503,6 +1503,53 @@ describe("classifyExternalFailure", () => {
 describe("external-agent turn bounds", () => {
   const baseConfig = { ...DEFAULT_RESOLVED_CONFIG, cwd: "/work", agentBackend: "claude-code" }
 
+  it("checks preview actions against the current policy on both cold and warm hosts", async () => {
+    const { manager } = fakeManager()
+    manager.createSession = jest.fn(async () => ({ id: "preview-session" }))
+    const sessionId = "preview-policy"
+    const action = "terminal_browser_action"
+    const config = { ...baseConfig, disabledTools: [action] }
+    const assembler = createCliContextAssembler({
+      config,
+      sessionId,
+      home: "/home/.cognia",
+      resolveOptions: async () => ({
+        pluginTools: [
+          {
+            name: action,
+            description: "Preview",
+            jsonSchema: {},
+            pluginId: "cognia-terminal-builtin",
+          },
+        ],
+      }),
+      resolveMcpServers: () => [],
+      resolveSkillIds: () => [],
+      ensureDb: async () => undefined,
+    })
+    const session = createExternalAgentSession({
+      config,
+      sessionId,
+      manager,
+      assembler,
+      transcriptFs: memoryTranscript().fs,
+    })
+    const { signal } = new AbortController()
+    try {
+      expect(await session.preparePreviewHost!(signal)).toBe(false)
+      expect(await session.preparePreviewHost!(signal)).toBe(false)
+      session.invalidateOptions!({ disabledTools: [] })
+      expect(await session.preparePreviewHost!(signal)).toBe(true)
+      session.invalidateOptions!({ disabledTools: [action] })
+      expect(await session.preparePreviewHost!(signal)).toBe(false)
+      expect(manager.createSession).toHaveBeenCalledTimes(1)
+      expect(manager.execute).not.toHaveBeenCalled()
+    } finally {
+      await session.close()
+    }
+    expect(await session.preparePreviewHost!(signal)).toBe(false)
+  })
+
   it.each([true, false])(
     "forwards injection protection %s and applies the active policy to steering",
     async (injectionProtection) => {
@@ -3235,5 +3282,32 @@ it("buffers immediate autonomous output until the owned command commits and supp
     success: false,
   })
   expect(events.at(-1)?.event).toMatchObject({ kind: "lifecycle", phase: "interrupted" })
+  await session.close()
+})
+
+it("persists canonicalPrompt in the external transcript while sending the preprocessed prompt to the backend", async () => {
+  const { manager } = fakeManager()
+  const transcript = memoryTranscript()
+  const session = createExternalAgentSession({
+    disableToolHost: true,
+    home: "/h",
+    sessionId: "ext-canonical",
+    config: { ...DEFAULT_RESOLVED_CONFIG, cwd: "/work", agentBackend: "opencode-server" },
+    manager,
+    transcriptFs: transcript.fs,
+  })
+  const injected = '<shell_output command="pwd" exit="0">\n/work\n</shell_output>\n\nFix tests.'
+  await session.send(injected, {
+    gate: async () => ({ decision: "allow" }),
+    canonicalPrompt: "Fix tests.",
+  })
+  expect(manager.execute).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.stringContaining("<shell_output"),
+    expect.anything()
+  )
+  const stored = transcript.lines.filter(Boolean).map((line) => JSON.parse(line))
+  const userRow = stored.find((row) => row.role === "user")
+  expect(userRow?.content).toBe("Fix tests.")
   await session.close()
 })

@@ -5,7 +5,7 @@
  * in `@cognia/plugin-contract/lib/claude/hooks` (ADR-0040, 2026-11-24
  * amendment, D11); the event list is the app's catalog. An untrusted file is
  * validated entry by entry where the scopes are combined (`@cognia/hooks-kernel`
- * `mergeHookLayers`), so a broken entry is skipped alone (F28).
+ * `mergeHookLayers`), so a broken entry is skipped alone.
  *
  * Reference: https://code.claude.com/docs/en/hooks
  */

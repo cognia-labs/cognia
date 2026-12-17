@@ -239,6 +239,8 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     getRuntimeAbort,
     mcpProbeCache,
     sessionOnlyPermissionMode,
+    reloadCaches,
+    renameSession,
     loadGitDiffFn = loadGitDiff,
   } = deps
   const drivenJob = useRef<DrivenJob | null>(null)
@@ -809,7 +811,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           }
           void Promise.resolve()
             .then(async () => {
-              const count = (await deps.reloadCaches?.()) ?? 0
+              const count = (await reloadCaches?.()) ?? 0
               await (agent.reloadHooks ? agent.reloadHooks() : agent.invalidate())
               dispatch({
                 type: "NOTICE",
@@ -825,7 +827,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           break
         }
         case "renameSession": {
-          deps.renameSession?.(effect.title)
+          renameSession?.(effect.title)
           dispatch({ type: "NOTICE", message: t("renamed", { title: effect.title }) })
           break
         }
@@ -1020,13 +1022,17 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               kind: "gitDiff",
               requestId,
               loading: true,
+              ...(effect.ignoreWhitespace ? { pendingIgnoreWhitespace: true } : {}),
               review: previous ?? {
                 files: [],
                 ...(effect.baseRef ? { baseRef: effect.baseRef } : {}),
               },
             },
           })
-          void loadGitDiffFn(state.config.cwd, effect.baseRef).then(
+          const pending = effect.ignoreWhitespace
+            ? loadGitDiffFn(state.config.cwd, effect.baseRef, undefined, { ignoreWhitespace: true })
+            : loadGitDiffFn(state.config.cwd, effect.baseRef)
+          void pending.then(
             (review) => dispatch({ type: "GIT_DIFF_RESULT", requestId, review }),
             (error: unknown) =>
               dispatch({
@@ -1442,7 +1448,8 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
                 MCP_OPTION_MUTATING_ACTIONS.has(effect.runtime.action ?? "")
               if (
                 mcpMutates ||
-                effect.runtime.feature === "skill" ||
+                (effect.runtime.feature === "skill" &&
+                  !["marketplace", "install"].includes(effect.runtime.action ?? "")) ||
                 effect.runtime.feature === "plugin" ||
                 effect.runtime.feature === "permissions"
               ) {
@@ -1540,6 +1547,8 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       getRuntimeAbort,
       mcpProbeCache,
       sessionOnlyPermissionMode,
+      reloadCaches,
+      renameSession,
       state.config,
       getBackendAgentId,
       state.backendCapabilities,

@@ -69,7 +69,7 @@ interface Token {
 }
 
 /** Split a styled line into escape sequences and Intl.Segmenter grapheme clusters
- * so combining accents, variation selectors, and ZWJ emoji stay intact (P27). */
+ * so combining accents, variation selectors, and ZWJ emoji stay intact. */
 function tokenize(line: string): Token[] {
   const tokens: Token[] = []
   let rest = line

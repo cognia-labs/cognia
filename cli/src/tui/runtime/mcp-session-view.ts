@@ -38,7 +38,7 @@ export function sessionMcpRows(
     } else if (backend === "builtin") {
       // Built-in backend relies on local probe status (`row.status`); leaving
       // `sessionStatus` undefined lets healthy connected servers display green
-      // `● connected` instead of being masked as gray `○ unknown` (P61).
+      // `● connected` instead of being masked as gray `○ unknown`.
       sessionStatus = undefined
       sessionError = undefined
     } else if (!applied || live?.pending || applied.configVersion !== mcpConfigVersion(desired)) {

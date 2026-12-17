@@ -46,7 +46,7 @@ export class TerminalScreen {
    * user sees. A large frame reaches the PTY reader in several chunks.
    */
   synchronizedUpdate = false
-  /** Captured OSC payloads (OSC 0/8/9/52/99/777) for protocol assertions (P74). */
+  /** Captured OSC payloads (OSC 0/8/9/52/99/777) for protocol assertions. */
   readonly oscLog: string[] = []
 
   constructor(private options: TerminalScreenOptions) {
@@ -182,7 +182,7 @@ export class TerminalScreen {
     }
     if (next === "]") {
       // OSC. Terminated by BEL or ST. Capture payload for protocol assertions
-      // (OSC 0/8/9/52/99/777) while keeping it out of visible text cells (P74).
+      // (OSC 0/8/9/52/99/777) while keeping it out of visible text cells.
       const rest = data.slice(start)
       const bel = rest.indexOf(BEL)
       const st = rest.indexOf(`${ESC}\\`)

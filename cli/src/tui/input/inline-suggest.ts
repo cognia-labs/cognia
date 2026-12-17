@@ -216,7 +216,7 @@ export function useInlineSuggest(options: UseInlineSuggestOptions): UseInlineSug
   const active = localEnabled || !!aiComplete || !!agentComplete
   const contextKey = JSON.stringify(recentMessages ?? [])
   // Keep recentMessages in a ref so each new turn refreshes context without
-  // tearing down the engine instance (P32); only the async cache is invalidated.
+  // tearing down the engine instance; only the async cache is invalidated.
   const recentMessagesRef = useRef(recentMessages)
   const lastContextKeyRef = useRef(contextKey)
   useEffect(() => {
@@ -288,7 +288,7 @@ export function useInlineSuggest(options: UseInlineSuggestOptions): UseInlineSug
   const view = active ? rawView : EMPTY_VIEW
 
   // Drive the engine off the buffer. When conversation context changes between
-  // turns, invalidate only the async cache without recreating the engine (P32).
+  // turns, invalidate only the async cache without recreating the engine.
   useEffect(() => {
     if (contextKey !== lastContextKeyRef.current) {
       lastContextKeyRef.current = contextKey

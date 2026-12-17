@@ -27,6 +27,18 @@ export const SKILL_COMMANDS: CommandDescriptor[] = [
     handler: rt("skill", "panel"),
     subcommands: [
       {
+        name: "marketplace",
+        description: "browse the bundled registry and search skills.sh",
+        argumentHint: "[query]",
+        handler: rt("skill", "marketplace"),
+      },
+      {
+        name: "install",
+        description: "review and install a skill from skills.sh",
+        argumentHint: "<owner/repo/slug | https://skills.sh/...>",
+        handler: rt("skill", "install"),
+      },
+      {
         name: "panel",
         description: "open the interactive skills panel",
         handler: rt("skill", "panel"),

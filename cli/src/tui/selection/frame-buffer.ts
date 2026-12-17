@@ -74,7 +74,7 @@ export interface FrameBuffer {
 /**
  * Apply an Ink 7 incremental-rendering chunk (`log-update.js`) to an existing
  * row-level virtual screen so `incrementalRendering: true` preserves accurate
- * selection coordinates and copied text (P03):
+ * selection coordinates and copied text:
  * - `CSI n E` (`cursorNextLine`): advances down unchanged rows.
  * - `CSI 1G` (`cursorTo(0)`): starts rewriting the current row from col 0.
  * - `CSI 0K` / `CSI K` (`eraseEndLine` emitted AFTER row text): preserves text

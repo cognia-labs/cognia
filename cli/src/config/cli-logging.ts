@@ -15,7 +15,7 @@
  *   - drops everything below `warn` unless the operator asked for more with
  *     `--verbose` (or `COGNIA_LOG_LEVEL`), mirroring Claude Code's `--verbose`.
  *
- * `serve` (the supervised headless brain) is deliberately NOT routed here: its
+ * `serve` (the supervised headless Node backend) is deliberately NOT routed here: its
  * supervisor consumes the console transport's lines and stamps its own clock.
  */
 import {

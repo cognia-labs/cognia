@@ -1,7 +1,7 @@
 import { isHeadlessHost } from "@/lib/platform/detect"
 
 /**
- * The headless brain's installed CompanionTransport reaches its execution
+ * The headless Node backend's installed CompanionTransport reaches its execution
  * host's ledger. Standalone CLI stdio has no host allocator. Resolve each
  * final cwd independently; never borrow another session's ambient port env.
  */

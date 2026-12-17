@@ -97,7 +97,7 @@ export function formatCapabilitiesDocument(
   return out.join("\n")
 }
 
-/** Escape Markdown table cell delimiters (`|`) and collapse line breaks (P40). */
+/** Escape Markdown table cell delimiters (`|`) and collapse line breaks. */
 function mdCell(value: string | number | undefined | null): string {
   if (value === undefined || value === null) return ""
   return String(value)

@@ -25,6 +25,7 @@
  * rather than duplicates, and an edited SKILL.md is picked up.
  */
 import nodeFs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 
 import { parseSkillMarkdown, nameFromFilename } from "@/lib/skills/markdown-io"
@@ -128,6 +129,12 @@ function idFromName(name: string): string {
   )
 }
 
+/** Discovery, install locking and prior activation must agree on the same disk identity. */
+export function diskSkillIdentity(source: SkillSourceKind, entry: string) {
+  const id = idFromName(entry)
+  return { id, canonicalId: `cli-disk:${source}:${id}` }
+}
+
 function looksBinary(bytes: Uint8Array): boolean {
   const sampleLen = Math.min(bytes.byteLength, 8192)
   for (let i = 0; i < sampleLen; i++) {
@@ -206,8 +213,11 @@ async function readBundledSkillResources(
  */
 export async function discoverDiskSkills(
   dirs: SkillScanDir[],
-  fs: SkillFs = defaultFs
+  fs: SkillFs = defaultFs,
+  onlyName?: string
 ): Promise<DiscoveredSkill[]> {
+  // An install refresh needs one candidate but must still obey scan precedence.
+  const onlyId = onlyName === undefined ? undefined : idFromName(onlyName)
   const byId = new Map<string, DiscoveredSkill>()
   const claimed = new Set<string>()
   // A scan dir reachable under more than one alias (symlinked dirs, a custom
@@ -226,6 +236,8 @@ export async function discoverDiskSkills(
     if (scannedDirs.has(realDir)) continue
     scannedDirs.add(realDir)
     for (const entry of await fs.readDir(dir)) {
+      const { id, canonicalId } = diskSkillIdentity(source, entry)
+      if (onlyId && id !== onlyId) continue
       const full = path.join(dir, entry)
       let filePath: string | null = null
       let skillDir: string | undefined
@@ -243,7 +255,6 @@ export async function discoverDiskSkills(
       }
       if (!filePath) continue
 
-      const id = idFromName(entry)
       if (claimed.has(id)) continue
       claimed.add(id)
 
@@ -252,7 +263,7 @@ export async function discoverDiskSkills(
         const { draft, warnings } = parseSkillMarkdown(text, { fallbackName: fallback })
         const resources = skillDir ? await readBundledSkillResources(skillDir, fs, warnings) : []
         byId.set(id, {
-          canonicalId: `cli-disk:${source}:${id}`,
+          canonicalId,
           id,
           source,
           draft: {
@@ -289,6 +300,25 @@ export interface SkillScanOptions {
   /** Reuse external agent dirs (Claude Code / Codex / OpenCode) + `customDirs`.
    * Defaults to `true`; pass `false` to scan only the CLI's own `.cognia` dirs. */
   external?: boolean
+}
+
+export interface SkillScanDeps {
+  cwd?: string
+  home: string
+  osHome?: string
+  externalSkills?: boolean
+  skillDirs?: string[]
+}
+
+/** Build the disk-scan options from deps — shared by mention providers and `/skill`. */
+export function skillScanOptionsOf(deps: SkillScanDeps): SkillScanOptions {
+  return {
+    cwd: deps.cwd ?? ".",
+    home: deps.home,
+    osHome: deps.osHome ?? os.homedir(),
+    customDirs: deps.skillDirs,
+    external: deps.externalSkills !== false,
+  }
 }
 
 /**
@@ -390,7 +420,7 @@ export interface SkillBundledFile {
  */
 export async function listSkillBundledFiles(
   dir: string,
-  fs: SkillFs = defaultFs,
+  fs: Pick<SkillFs, "readDir" | "realPath" | "isDirectory"> = defaultFs,
   maxDepth = Infinity
 ): Promise<SkillBundledFile[]> {
   const out: SkillBundledFile[] = []

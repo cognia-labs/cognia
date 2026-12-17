@@ -32,7 +32,7 @@ export interface ParsedLoop {
 
 /**
  * Parse `[interval] <prompt> [--n N | --n=N]`. Returns `null` when no prompt
- * remains, or `{ ..., error }` when `--n` carries an invalid value (P41).
+ * remains, or `{ ..., error }` when `--n` carries an invalid value.
  */
 export function parseLoopArgs(args: string): ParsedLoop | null {
   const trimmed = args.trim()

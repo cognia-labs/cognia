@@ -596,6 +596,93 @@ const manifest = (over: Partial<PluginManifest> = {}): PluginManifest =>
     ...over,
   }) as unknown as PluginManifest
 
+describe("plugin binary requirements", () => {
+  it.each(["show", "preview", "install"])(
+    "retains requirements in the %s review without running unknown commands",
+    async (action) => {
+      const { dispatch, actions } = recorder()
+      const requirements = [
+        { name: "gh", minVersion: "3.0.0" },
+        { name: "agent-browser" },
+        { name: "terminal-browser", minVersion: "0.19.0" },
+        { name: "unknown-custom", minVersion: "1.2.3" },
+        { name: "./unsafe --version" },
+      ]
+      const descriptor = manifest({ requires: { binaries: requirements } })
+      const probeBinary = jest.fn(async (name: string, minVersion?: string) => ({
+        name,
+        minVersion,
+        available: name !== "agent-browser",
+        path: null,
+        version: name === "gh" ? "2.1.0" : name === "terminal-browser" ? "0.19.0" : null,
+        satisfiesMin: name === "terminal-browser",
+      }))
+      const deps = {
+        ...base,
+        dispatch,
+        probeBinary,
+        getDisabled: () => new Set<string>(),
+        isInstalled: () => false,
+        isTrusted: () => true,
+        list: async () => [toPluginInfo({ manifest: descriptor, path: "/demo" })],
+        preview: async () => ({ manifest: descriptor, pinnedRef: PINNED }),
+      }
+      if (action === "show") await pluginShow("demo", deps)
+      else if (action === "preview") await pluginPreview("owner/repo", deps)
+      else await pluginInstall("owner/repo", deps)
+      const first = actions[0]
+      if (
+        first.type !== "OVERLAY_OPEN" ||
+        !(first.overlay.kind === "document" || first.overlay.kind === "confirm")
+      )
+        throw new Error("expected plugin overlay")
+      expect(first.overlay.requiredTools).toEqual(requirements.slice(0, 2))
+      expect(first.overlay.body).toMatch(/gh.*3\.0\.0.*2\.1\.0.*[Oo]utdated/)
+      expect(first.overlay.body).toMatch(/agent-browser.*[Mm]issing/)
+      expect(first.overlay.body).toMatch(/terminal-browser.*[Aa]vailable/)
+      expect(first.overlay.body).toMatch(/unknown-custom.*1\.2\.3.*[Uu]nverified/)
+      expect(first.overlay.body).not.toContain("unsafe")
+      expect(probeBinary.mock.calls.map(([name]) => name)).toEqual([
+        "gh",
+        "agent-browser",
+        "terminal-browser",
+      ])
+    }
+  )
+  it("marks inconclusive version probes separately and suppresses stale results", async () => {
+    const { dispatch, actions } = recorder()
+    const controller = new AbortController()
+    const deps = {
+      ...base,
+      dispatch,
+      signal: controller.signal,
+      getDisabled: () => new Set<string>(),
+      list: async () => [
+        { ...plugin("p"), requires: { binaries: [{ name: "gh", minVersion: "2.0.0" }] } },
+      ],
+      probeBinary: async () => ({
+        name: "gh",
+        available: true,
+        version: null,
+        path: null,
+        satisfiesMin: false,
+      }),
+    }
+    await pluginShow("p", deps)
+    expect(actions[0]).toMatchObject({
+      overlay: { body: expect.stringMatching(/gh.*2\.0\.0.*[Uu]nverified/) },
+    })
+    await pluginShow("p", {
+      ...deps,
+      probeBinary: async () => {
+        controller.abort()
+        return undefined
+      },
+    })
+    expect(actions).toHaveLength(1)
+  })
+})
+
 describe("buildPermissionsBlock", () => {
   it("lists declared, optional, and network grants", () => {
     const block = buildPermissionsBlock(
@@ -1204,5 +1291,38 @@ describe("plugin update check failures", () => {
     })
     expect(preview).toHaveBeenCalledTimes(1)
     expect(actions).toEqual([])
+  })
+})
+
+it("opens a guided form when the sources list is empty", async () => {
+  const { dispatch, actions } = recorder()
+  await pluginMarketplace({ ...base, dispatch, getSources: () => [] })
+  expect(actions.at(-1)).toMatchObject({
+    type: "OVERLAY_OPEN",
+    overlay: { kind: "form", form: { commandName: "plugin", subcommand: "marketplace connect" } },
+  })
+})
+it("passes through presets and unmatched members even when one catalog fails", async () => {
+  const { dispatch, actions } = recorder()
+  const preset = {
+    id: "a/r:pack",
+    name: "pack",
+    members: ["a/r/demo"],
+    missingPlugins: ["not-found"],
+  }
+  await pluginMarketplace({
+    ...base,
+    dispatch,
+    getSources: () => ["a/r", "b/r"],
+    getDisabled: () => new Set(),
+    getOrigins: () => ({}),
+    browse: async () => ({
+      entries: [{ name: "demo", installRef: "a/r/demo" }],
+      presets: [preset],
+      errors: [{ repoRef: "b/r", message: "offline" }],
+    }),
+  })
+  expect(actions.at(-1)).toMatchObject({
+    overlay: { kind: "marketplace", presets: [preset], failedSources: ["b/r"] },
   })
 })

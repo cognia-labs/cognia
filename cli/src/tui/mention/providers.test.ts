@@ -203,6 +203,17 @@ describe("createMentionProviders.skills", () => {
     expect(lists).toBe(1)
   })
 
+  it("does not restore stale discovery after installation invalidates an in-flight mention list", async () => {
+    const listSkills = jest.fn().mockResolvedValue([skill({ id: "fresh" })])
+    const provider = createMentionProviders(makeDeps({ listSkills }))
+    listSkills.mockImplementationOnce(async () => {
+      provider.invalidate?.()
+      return [skill({ id: "old" })]
+    })
+    await provider.skills("")
+    expect((await provider.skills("")).map((row) => row.id)).toEqual(["fresh"])
+  })
+
   it("degrades to [] when discovery throws and retries next call", async () => {
     let calls = 0
     const p = createMentionProviders(

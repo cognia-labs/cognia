@@ -37,7 +37,7 @@ export function readSize(stdout: ResizableStdout | undefined): TerminalSize {
 }
 
 /** Whether native terminal cursor positioning (for CJK IME anchoring) is active.
- * Defaults on for interactive non-CI TTYs unless opted out via `COGNIA_TUI_CURSOR=block` (P32). */
+ * Defaults on for interactive non-CI TTYs unless opted out via `COGNIA_TUI_CURSOR=block`. */
 export function isNativeCursorMode(
   isTTY: boolean | undefined,
   env: Record<string, string | undefined> = process.env

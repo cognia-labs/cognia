@@ -12,7 +12,7 @@ import { bareToolName } from "../markdown/diff"
  * Tool names treated as mutating (state-changing on disk/notebook). Observers
  * that only care about destructive operations can gate on `ev.isMutating`.
  * Normalized through `bareToolName` so namespaced (`mcp__cognia-tools__write_file`)
- * and SDK-native (`Write`, `Edit`, `Bash`) tools are all caught (P62).
+ * and SDK-native (`Write`, `Edit`, `Bash`) tools are all caught.
  */
 export const MUTATING_TOOLS = new Set([
   "Edit",

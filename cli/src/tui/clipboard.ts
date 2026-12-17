@@ -51,7 +51,7 @@ export function clipboardCommand(
   return clipboardCommands(platform, env)[0] ?? null
 }
 
-/** Ordered list of native clipboard helpers to try on `platform` (P08). */
+/** Ordered list of native clipboard helpers to try on `platform`. */
 function clipboardCommands(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv

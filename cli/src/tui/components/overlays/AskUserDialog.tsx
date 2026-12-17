@@ -332,6 +332,7 @@ export function AskUserDialog({
     <Box
       ref={boxRef}
       flexDirection="column"
+      flexShrink={0}
       borderStyle={screenReader ? undefined : "round"}
       borderColor={theme.border}
       paddingX={1}

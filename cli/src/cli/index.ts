@@ -283,7 +283,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
   }
 
   // Lazy dynamic imports keep `--version`, `--help`, and interactive `chat`
-  // from parsing all 27 subcommand trees at startup (P02).
+  // from parsing all 27 subcommand trees at startup.
   switch (args.command) {
     case "help":
       out.write(HELP)

@@ -1,6 +1,9 @@
 /**
  * @jest-environment node
  */
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import {
   LOAD_SKILL_TOOL_NAME,
   LOAD_SKILL_RESOURCE_TOOL_NAME,
@@ -147,6 +150,58 @@ describe("renderLoadedSkill", () => {
   it("notes an empty body", () => {
     expect(renderLoadedSkill(skill({ content: "   " }))).toContain("empty body")
   })
+})
+
+it("loads an offered pet skill after restoring a CLI snapshot that predates it", async () => {
+  const { ensureCliDb, disposeOpenCliDb } = await import("../db/bootstrap")
+  const { getDb } = await import("@/lib/db/schema")
+  const id = "skill_builtin_hatch_pet"
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-skill-upgrade-"))
+  const load = () => handleCliLoadSkill(req({ skill_id: "builtin:hatch-pet" }))
+  try {
+    const initial = await ensureCliDb({ home })
+    await initial.dispose()
+    const file = path.join(
+      home,
+      "db.json.tables",
+      `${encodeURIComponent(getDb().name)}--skills.json`
+    )
+    const rows = JSON.parse(fs.readFileSync(file, "utf8")) as Skill[]
+    expect(rows.some((row) => row.id === id)).toBe(true)
+    fs.writeFileSync(file, JSON.stringify(rows.filter((row) => row.id !== id)))
+
+    await ensureCliDb({ home })
+    expect(await getDb().skills.get(id)).toBeUndefined()
+    registerCliSkillLoadContext("sess-1", { allowedSkillIds: [] })
+    expect((await load()).result).toMatchObject({ ok: false, code: "out_of_scope" })
+    registerCliSkillLoadContext("sess-1", {
+      allowedSkillIds: [id],
+      allowScriptMaterialization: false,
+    })
+    const response = await load()
+    expect(response.result).toMatchObject({
+      ok: true,
+      skill: { id, name: "hatch-pet", status: "enabled" },
+      resources: expect.arrayContaining([
+        expect.objectContaining({ path: "scripts/pet_atlas.py" }),
+        expect.objectContaining({ path: "references/animation.md" }),
+      ]),
+    })
+    const resource = await handleCliLoadSkillResource({
+      ...req({ skill_id: id, path: "scripts/pet_atlas.py" }),
+      name: LOAD_SKILL_RESOURCE_TOOL_NAME,
+    })
+    expect(resource.result).toMatchObject({ ok: true, binary: false, content: expect.any(String) })
+    expect(await getDb().skills.get(id)).toBeUndefined()
+    await getDb().skills.put(skill({ id, content: "My instructions", status: "enabled" }))
+    expect((await load()).result).toMatchObject({ ok: true, skill: { content: "My instructions" } })
+    await getDb().skills.update(id, { status: "disabled" })
+    expect((await load()).result).toMatchObject({ ok: false, code: "out_of_scope" })
+  } finally {
+    releaseCliSkillLoadContext("sess-1")
+    await disposeOpenCliDb()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })
 
 describe("handleCliLoadSkill", () => {

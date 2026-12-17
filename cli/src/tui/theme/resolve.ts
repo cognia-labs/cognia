@@ -68,7 +68,7 @@ export interface ResolveThemeDeps {
   read: ThemeFileReader
   /** Process environment for `NO_COLOR` / `COLORFGBG` detection (defaults to `process.env`). */
   env?: Record<string, string | undefined>
-  /** Terminal background tone detected via OSC 11 probe (P04/P37). */
+  /** Terminal background tone detected via OSC 11 probe. */
   terminalBackground?: "light" | "dark"
 }
 
@@ -78,7 +78,7 @@ export const REUSE_THEME_NAMES = ["auto", "claude-code", "codex"] as const
 /** All selectable theme names for the `/theme` picker (excludes `custom:*`). */
 export const THEME_CHOICES: readonly string[] = [...BUILTIN_THEME_NAMES, ...REUSE_THEME_NAMES]
 
-/** Detect whether the terminal has a light background from `COLORFGBG` (P37). */
+/** Detect whether the terminal has a light background from `COLORFGBG`. */
 export function detectTerminalBackground(
   env: Record<string, string | undefined> = process.env
 ): "light" | "dark" {

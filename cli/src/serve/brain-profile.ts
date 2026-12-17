@@ -1,5 +1,5 @@
 /**
- * Which brain this `cognia serve` process is (plan §9a).
+ * Which brain this `cognia serve` process is.
  *
  * cognia-server starts the Host's own brain without a profile, and each
  * member's data partition on a multi-tenant Host with

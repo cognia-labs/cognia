@@ -72,7 +72,7 @@ export interface RenderTuiDeps {
   initialCommand?: string
   /** Initial prompt from positional args (`cognia-agent chat "fix bug"`, P01). */
   initialPrompt?: string
-  /** Incognito mode (`--no-session`): no transcript/history/db persistence (P01). */
+  /** Incognito mode (`--no-session`): no transcript/history/db persistence. */
   noSession?: boolean
   /** Launch-only mode overlay (for example `--bypass`) that must not be persisted. */
   sessionOnlyPermissionMode?: ResolvedConfig["permissionMode"]
@@ -153,7 +153,7 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
       deps.config,
       await selectedModeModel(deps.config.agentMode, { cwd: deps.config.cwd, home })
     )
-    // Seed composer history from disk unless `--no-session` incognito mode is on (P01).
+    // Seed composer history from disk unless `--no-session` incognito mode is on.
     const initialHistory = deps.noSession ? [] : loadHistory(home)
     const transientFs = deps.noSession ? createTransientTranscriptFs() : undefined
     enableBracketedPaste()
@@ -173,7 +173,7 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
     // through a tap that remembers each committed frame. Created unconditionally
     // (it is a transparent passthrough) so `/select` can be switched on mid-session
     // without a restart; the App only wires it up in the fullscreen layout.
-    // Times each frame write and the key-to-echo delay for `/doctor` (G06).
+    // Times each frame write and the key-to-echo delay for `/doctor`.
     const terminalDiagnostics = startTerminalDiagnostics(process.stdout)
     stopTerminalDiagnostics = terminalDiagnostics.stop
     const frames = createFrameBuffer(terminalDiagnostics.stdout, {
@@ -242,7 +242,7 @@ export async function renderTui(deps: RenderTuiDeps): Promise<number> {
       {
         exitOnCtrlC: false,
         stdout: frames.stdout,
-        // FrameBuffer now tracks row-level incremental updates (P03), so Ink 7
+        // FrameBuffer now tracks row-level incremental updates, so Ink 7
         // incremental rendering can stay enabled for lower SSH/tmux bandwidth.
         incrementalRendering: true,
         // Streamed deltas are batched to 30 commits/s, so this cap only lets

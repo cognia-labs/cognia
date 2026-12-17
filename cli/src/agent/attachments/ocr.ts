@@ -27,9 +27,9 @@ import { resolvePrompt } from "@/lib/prompts/resolve"
 export interface OcrRunDeps {
   /** Resolves the Anthropic API key (from CLI config / env). */
   anthropicKey: () => string | null
-  /** Optional OpenAI API key resolver for multi-provider vision OCR (P72). */
+  /** Optional OpenAI API key resolver for multi-provider vision OCR. */
   openaiKey?: () => string | null
-  /** Optional Google/Gemini API key resolver for multi-provider vision OCR (P72). */
+  /** Optional Google/Gemini API key resolver for multi-provider vision OCR. */
   geminiKey?: () => string | null
   /** Preferred active provider id (`"openai"`, `"google"`, `"anthropic"`, etc.). */
   preferredProvider?: string
@@ -53,7 +53,7 @@ export async function ocrExtractText(
   const geminiKey = deps.geminiKey?.() ?? null
 
   // Pick the best available vision OCR provider, preferring the active provider
-  // when configured and falling back across Anthropic/OpenAI/Gemini (P72).
+  // when configured and falling back across Anthropic/OpenAI/Gemini.
   const candidates: Array<{
     providerId: "anthropic-vision" | "openai-vision" | "gemini-vision"
     mainId: "anthropic" | "openai" | "google"

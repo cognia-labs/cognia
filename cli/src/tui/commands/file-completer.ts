@@ -7,7 +7,7 @@ import { fuzzyFilter } from "../runtime/fuzzy-filter"
  * `@path` file-path completion for the composer. Pure single-directory path
  * completion uses an injected `listDir`; repo-wide recursive fuzzy search
  * (`searchRepoFiles`) uses `rg --files` (respecting `.gitignore`) with a
- * bounded fs walk fallback and short TTL cache (P31).
+ * bounded fs walk fallback and short TTL cache.
  */
 export interface DirEntry {
   name: string

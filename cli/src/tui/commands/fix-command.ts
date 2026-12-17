@@ -26,7 +26,7 @@ export interface ParsedFix {
 
 /**
  * Parse `[test command] [--rounds N | --n N]`. Rejects non-integer flag values
- * explicitly instead of leaking them into the shell command (P41).
+ * explicitly instead of leaking them into the shell command.
  */
 export function parseFixArgs(args: string): ParsedFix {
   const tokens = args.trim().split(/\s+/).filter(Boolean)

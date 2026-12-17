@@ -9,7 +9,11 @@ import { useCallback, useEffect, useMemo, useRef } from "react"
 import os from "node:os"
 import path from "node:path"
 
-import { compactSession, sessionControl } from "@/lib/ai/agent/execution/sidecar-client"
+import {
+  compactSession,
+  HOST_OWNED_TRANSCRIPT_CONTROL,
+  sessionControl,
+} from "@/lib/ai/agent/execution/sidecar-client"
 import {
   createAgentExecutionHandle,
   FrozenModelBindingError,
@@ -207,6 +211,8 @@ export interface AgentSessionApi {
   invalidate(patch?: Partial<ResolvedConfig>): void
   /** Bootstrap/reuse this session's sidecar for manual CLI child dispatch. */
   prepareForSubagent?(signal?: AbortSignal): Promise<void>
+  /** Attach an explicitly requested preview to a cold external session without sending a turn. */
+  preparePreviewHost?(signal: AbortSignal): Promise<boolean>
   requestSubagentPermission?: PermissionResponder
   awaitSubagentApprovals?: () => Promise<void>
   reloadHooks?(): Promise<void>
@@ -292,7 +298,10 @@ export function useAgentSession({
   // The process's sidecar transport, which keeps a listener across the
   // sidecar starting (after this mount), crashing and restarting.
   subscribeSidecar = (handler) => cliSidecarTransport.subscribe(SIDECAR_EVENT, handler),
-  requestCompact = compactSession,
+  requestCompact = (sid: string, compactFocus?: string) =>
+    compactSession(sid, compactFocus, {
+      hostOwnedTranscriptControl: HOST_OWNED_TRANSCRIPT_CONTROL,
+    }),
   controlSession = sessionControl,
   createHooks = () =>
     createHookRunner({
@@ -837,6 +846,18 @@ export function useAgentSession({
     return sessionRef.current
   }, [createBoundSession, hookRunner])
 
+  const preparePreviewHost = useCallback(
+    async (signal: AbortSignal) => {
+      if (signal.aborted) return false
+      if (cwdChangeRef.current) await cwdChangeRef.current
+      if (signal.aborted) return false
+      const session = ensureSession()
+      const ready = await session.preparePreviewHost?.(signal)
+      return !!ready && !signal.aborted && session === sessionRef.current
+    },
+    [ensureSession]
+  )
+
   const prepareForSubagent = useCallback(
     async (signal?: AbortSignal) => {
       signal?.throwIfAborted()
@@ -980,6 +1001,7 @@ export function useAgentSession({
       // e.g. an unknown `--backend` id, which used to swallow the prompt whole
       // and leave the composer looking like nothing happened.
       let session: AgentSession
+      const submittedPrompt = prompt
       try {
         // RESET clears the pending prompt too. Start the turn only once the new
         // session owns the transcript, even if a send arrived during teardown.
@@ -996,7 +1018,11 @@ export function useAgentSession({
             ? undefined
             : persistedUserTurns(resolveHome(process.env, os.homedir()), boundId, transcriptFs)
         turnUserTurnsRef.current = turn ?? 0
-        dispatch({ type: "TURN_START", prompt, ...(turn === undefined ? {} : { turn }) })
+        dispatch({
+          type: "TURN_START",
+          prompt: submittedPrompt,
+          ...(turn === undefined ? {} : { turn }),
+        })
         if (flushPendingInput) await flushPendingInput()
         controller.signal.throwIfAborted()
         if (preparePrompt) prompt = await preparePrompt()
@@ -1036,6 +1062,7 @@ export function useAgentSession({
         session,
         turnStarted: true,
         prompt,
+        ...(submittedPrompt !== prompt ? { canonicalPrompt: submittedPrompt } : {}),
         dispatch: turnDispatch,
         gate: gate.responder,
         // The tool host holds this before authorizing anything, so a call that
@@ -1596,14 +1623,23 @@ export function useAgentSession({
       const controller = new AbortController()
       compactAbortRef.current = controller
       try {
+        const boundHandle = executionHandleRef.current
         await runManualCompact({
           signal: controller.signal,
           sessionId: session.sessionId,
           focus,
           subscribe: subscribeSidecar,
           compact: (sessionId, compactFocus) => {
-            const handle = executionHandleRef.current
-            return handle ? handle.compact(compactFocus) : requestCompact(sessionId, compactFocus)
+            const dispatchCompact = () => {
+              if (controller.signal.aborted || sessionRef.current !== session) {
+                return Promise.resolve()
+              }
+              return boundHandle
+                ? boundHandle.compact(compactFocus)
+                : requestCompact(sessionId, compactFocus)
+            }
+            const assertVisibility = session.assertPersonalControlVisibility
+            return assertVisibility ? assertVisibility().then(dispatchCompact) : dispatchCompact()
           },
           // Reuse the capture→reducer mapping so the boundary renders exactly like
           // an in-turn (auto) compaction.
@@ -1909,6 +1945,7 @@ export function useAgentSession({
     changeCwd,
     invalidate,
     prepareForSubagent,
+    preparePreviewHost,
     requestSubagentPermission,
     awaitSubagentApprovals: gate.whenSettled,
     reloadHooks,

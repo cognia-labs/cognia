@@ -214,7 +214,7 @@ export function A2UISurfaceOverlay({
     }
     setValidationError(null)
     if (selected.component === "Radio") {
-      // Radio mutual exclusion within the same `radioGroup` (P34).
+      // Radio mutual exclusion within the same `radioGroup`.
       setValues((current) => {
         const next: Record<string, unknown> = { ...current }
         for (const sibling of rows) {

@@ -40,12 +40,12 @@ export interface CheckpointFs {
    */
   readBytes?(p: string): Uint8Array | null
   writeBytes?(p: string, d: Uint8Array): void
-  /** Optional file permission bits (e.g. `0o755`) for preserving `+x` on restore (P55). */
+  /** Optional file permission bits (e.g. `0o755`) for preserving `+x` on restore. */
   mode?(p: string): number | null
   chmod?(p: string, mode: number): void
-  /** Optional file size probe so huge files are marked `too-large` before reading into RAM (P55). */
+  /** Optional file size probe so huge files are marked `too-large` before reading into RAM. */
   size?(p: string): number | null
-  /** Optional symlink probe so symlinks are never dereferenced outside workspace (P55). */
+  /** Optional symlink probe so symlinks are never dereferenced outside workspace. */
   isSymlink?(p: string): boolean
   /** What stands at `p` (uses `lstat` on real fs to avoid symlink dereference escapes). */
   kind(p: string): PathKind
@@ -76,7 +76,7 @@ export interface ShadowRef {
   before: PathKind
   /** The shadow copy of the original bytes; set exactly when `before` is `file`. */
   shadowPath: string | null
-  /** Original POSIX permission bits (when known) so `+x` survives rewind (P55). */
+  /** Original POSIX permission bits (when known) so `+x` survives rewind. */
   mode?: number
   after: AfterState
 }
@@ -214,7 +214,7 @@ function segmentDir(home: string, sessionId: string, index: number): string {
 
 /**
  * Deterministic, collision-resistant key for an absolute path — 128-bit SHA-256
- * hex prefix replaces the 32-bit FNV-1a hash (P55).
+ * hex prefix replaces the 32-bit FNV-1a hash.
  */
 function hashOfPath(absPath: string): string {
   return createHash("sha256").update(absPath).digest("hex").slice(0, 32)
@@ -614,7 +614,7 @@ export const realCheckpointFs: CheckpointFs = {
   kind: (p) => {
     try {
       // Use lstatSync (matching `remove`) so symlinks are never silently
-      // dereferenced outside the workspace (P55).
+      // dereferenced outside the workspace.
       const st = nodeFs.lstatSync(p)
       return st.isDirectory() ? "directory" : "file"
     } catch (err) {

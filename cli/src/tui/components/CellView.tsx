@@ -743,7 +743,7 @@ export const CellView = React.memo(function CellView({
   cell: Cell
   columns?: number
   todoMaxRows?: number
-  /** Expand collapsible cells (`tool` / `thinking`) without cloning `cell` (P21). */
+  /** Expand collapsible cells (`tool` / `thinking`) without cloning `cell`. */
   forceExpanded?: boolean
 }) {
   const safeCell = sanitizeCell(cell)

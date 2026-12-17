@@ -76,14 +76,14 @@ export function renderResultLines(text: string, opts: RenderResultOptions = {}):
 
   // Strip a single trailing newline before line counting/highlighting so
   // standard file/shell outputs ending in `\n` keep syntax highlighting instead
-  // of triggering a split-length mismatch (P35).
+  // of triggering a split-length mismatch.
   const normalized = text.endsWith("\n") ? text.slice(0, -1) : text
   const rawLines = normalized.split("\n")
   const totalLines = rawLines.length
   const cap = maxLines && maxLines > 0 ? Math.min(maxLines, totalLines) : totalLines
   const hiddenLines = totalLines - cap
 
-  // Slice BEFORE highlighting so 20k-line files with maxLines=20 don't stall (P35).
+  // Slice BEFORE highlighting so 20k-line files with maxLines=20 don't stall.
   const visibleRaw = rawLines.slice(0, cap)
   let displayLines = visibleRaw
   if (highlight && lang && visibleRaw.length > 0) {

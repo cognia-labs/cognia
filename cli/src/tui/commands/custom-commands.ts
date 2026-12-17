@@ -122,7 +122,7 @@ function toDescriptor(
   const description = firstString(data.description) ?? "(custom command)"
   const argumentHint = firstString(data["argument-hint"])
   // Only `user-invocable: false` hides a command from the user; `disable-model-invocation: true`
-  // restricts only the model's SlashCommand tool and must remain user-visible (P43).
+  // restricts only the model's SlashCommand tool and must remain user-visible.
   const hidden = data["user-invocable"] === false
   return {
     name,
@@ -194,7 +194,7 @@ export async function activateCustomCommands(
   return setProjectCommands(descriptors)
 }
 
-/** Clear cached custom-command scans so `/reload` picks up edits from disk (P43/P45). */
+/** Clear cached custom-command scans so `/reload` picks up edits from disk. */
 export function invalidateCustomCommandsCache(): void {
   ready.clear()
   scanning.clear()

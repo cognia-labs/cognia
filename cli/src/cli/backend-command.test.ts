@@ -265,8 +265,8 @@ describe("install", () => {
     const install = jest.fn(
       async () =>
         ({
-          channelId: "dsh-0.2.1-rc.2-12345678",
-          upstreamVersion: "0.2.1-rc.2",
+          channelId: "dsh-0.3.0-rc.2-12345678",
+          upstreamVersion: "0.3.0-rc.2",
         }) as never
     )
     const doctor = jest.fn(() => ({

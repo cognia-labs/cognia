@@ -12,7 +12,7 @@
 /** The fact a `#`-prefixed line captures, or null when it isn't a memory line. */
 export function parseHashMemory(text: string): string | null {
   // Multi-line pastes beginning with `# Heading\n...` are Markdown documents,
-  // not single-line `# fact` quick-memory captures (P32).
+  // not single-line `# fact` quick-memory captures.
   if (text.includes("\n") || text.includes("\r")) return null
   const m = /^#[ \t]+([\s\S]+)$/.exec(text)
   if (!m) return null

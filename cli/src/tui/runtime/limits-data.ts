@@ -360,7 +360,7 @@ export async function buildCliLimits(deps: CliLimitsDeps): Promise<ProviderLimit
   return results
 }
 
-/** Plain node-`fetch` authed GET — bounded by a 15s timeout and HTTP status check (P58). */
+/** Plain node-`fetch` authed GET — bounded by a 15s timeout and HTTP status check. */
 export async function nodeAuthedGet(
   url: string,
   headers: Record<string, string> = {}

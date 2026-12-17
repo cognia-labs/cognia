@@ -232,7 +232,7 @@ export function highlightCode(code: string, lang?: string, theme?: Theme): strin
  * Split an ANSI-styled multiline string into per-line strings while closing
  * active SGR codes at each line break and re-opening them on the next line.
  * Keeps multi-line comments, template strings, and docstrings properly coloured
- * after per-line splitting (P19).
+ * after per-line splitting.
  */
 export function splitAnsiLines(ansi: string): string[] {
   const rawLines = ansi.split("\n")
@@ -266,7 +266,7 @@ export function splitAnsiLines(ansi: string): string[] {
 /**
  * Highlight an entire fenced code block in one pass so highlight.js keeps
  * multi-line lexer state (block comments, template literals, Python docstrings),
- * then split into per-line ANSI-balanced strings (P19).
+ * then split into per-line ANSI-balanced strings.
  */
 export function highlightBlockLines(code: string, lang?: string, theme?: Theme): string[] {
   if (!code) return [""]

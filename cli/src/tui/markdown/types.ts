@@ -75,6 +75,10 @@ export interface DiffLine {
   oldNo?: number
   /** 1-based line number on the new (added) side, when applicable. */
   newNo?: number
-  /** Intra-line changed-token segments (from `patch-view.ts` LCS word diff). */
+  /** Intra-line changed-token segments (from `diff-engine.ts` LCS word diff). */
   segments?: PatchSegment[]
+  whitespaceOnly?: boolean
+  moved?: "from" | "to"
+  /** Corresponding line in the opposite side for an exact moved block. */
+  moveLine?: number
 }

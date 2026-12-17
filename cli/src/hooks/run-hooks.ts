@@ -56,7 +56,7 @@ interface RunContext {
   event: HookEvent
   payloadJson: string
   spawn: Spawn
-  /** The session's working directory, which a command runs in (F10). */
+  /** The session's working directory, which a command runs in. */
   cwd?: string
   signal?: AbortSignal
   credentialContext?: PersonalCredentialContext
@@ -144,7 +144,7 @@ export interface RunHooksResult {
   /** Every handler folded together, for context and diagnostics. */
   decision: HookDecision
   /**
-   * Each configured entry's record for this fire, in config order (F09):
+   * Each configured entry's record for this fire, in config order:
    * unmatched, skipped or ran, under its stable id. Carries no hook output.
    */
   audit: HookEntryAudit[]
@@ -152,7 +152,7 @@ export interface RunHooksResult {
 
 /**
  * Run every handler of the groups that apply to this event, in parallel, and
- * fold them in config order (D06). `async: true` command handlers spawn
+ * fold them in config order. `async: true` command handlers spawn
  * detached and never take part in the decision.
  */
 export async function runHooks(opts: {
@@ -173,14 +173,14 @@ export async function runHooks(opts: {
    */
   identity?: { agentKind?: string; agentRef?: string }
   /**
-   * Land each entry's record on the trace (F09), its effect read by what the
+   * Land each entry's record on the trace, its effect read by what the
    * caller does with this event's decision (`acts`, the capability table's
    * effects). A caller that hands the decision to one that lands it — the
    * hook plane, through `fireAgentHook` — leaves it out.
    */
   trace?: { sessionId: string; acts: readonly string[] }
 }): Promise<RunHooksResult> {
-  // A tool event names what the call does in `tool_kind` (D18), which the
+  // A tool event names what the call does in `tool_kind`, which the
   // built-in guards and `toolKinds` selectors read.
   const input: Record<string, unknown> = withToolKind(opts.event, {
     hook_event_name: opts.event,
@@ -235,7 +235,7 @@ export async function runHooks(opts: {
     },
     execute: (handler, { policy, timings }) =>
       execute(handler, { ...(ctx ??= buildContext()), timings }, policy),
-    // `resolveCliHooks` tagged every group with its source (D04); a file
+    // `resolveCliHooks` tagged every group with its source; a file
     // cannot raise its own authority.
     policyOf: (handler, group) => policyForEntry(group.source, handler),
     onEntry: (record, _outcome, position) => {

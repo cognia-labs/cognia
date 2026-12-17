@@ -21,31 +21,19 @@ import {
   listSkillBundledFiles,
   seedDiskSkills,
   skillOriginLabel,
+  skillScanOptionsOf,
+  type SkillScanDeps,
   type SkillBundledFile,
 } from "../../skill/discover-skills"
-import { skillScanOptionsOf } from "../mention/providers"
 import { ensureDbOf, openDocument, parseCliFlags } from "./shared"
 import type { TuiAction } from "../state/types"
 
 export { parseCliFlags as parseSkillFlags } from "./shared"
 
-export interface SkillDeps {
+export interface SkillDeps extends SkillScanDeps {
   /** Suppress late results and new work after the runtime request is cancelled. */
   signal?: AbortSignal
   dispatch: (action: TuiAction) => void
-  home: string
-  /** Project working directory — its `.cognia/skills/` (and, when external
-   * reuse is on, `.claude/skills/`) is scanned alongside the global dirs. */
-  cwd?: string
-  /** OS home (`~`). Claude Code (`~/.claude/skills`), Codex (`~/.agents/skills`)
-   * and OpenCode (`~/.opencode/skills`) dirs hang off this. Defaults to
-   * `os.homedir()`; injected in tests. */
-  osHome?: string
-  /** Reuse external agent dirs (Claude Code / Codex / OpenCode) + {@link skillDirs}.
-   * Defaults to on; `false` scans only the CLI's own `.cognia` dirs. */
-  externalSkills?: boolean
-  /** Extra skill dirs from `config.skillDirs`, scanned as `custom`. */
-  skillDirs?: string[]
   ensureDb?: () => Promise<unknown>
   list?: () => Promise<Skill[]>
   get?: (id: string) => Promise<Skill | undefined>

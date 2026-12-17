@@ -41,7 +41,7 @@ const isWindows = process.platform === "win32"
  * `taskkill /T` on Windows, the negative-pid process group on POSIX (the child
  * is spawned `detached`, so it leads its own group).
  */
-function killTree(
+export function killTree(
   child: { pid?: number; kill(signal?: NodeJS.Signals | number): boolean },
   signal: NodeJS.Signals
 ): void {

@@ -157,7 +157,7 @@ async function readLedger(
         inputTokens: row.inputTokens,
         outputTokens: row.outputTokens,
         costUsd: row.costUsd,
-        // An unpriced model's $0 is not free (F11).
+        // An unpriced model's $0 is not free.
         costKnown: row.unpricedTurns === 0,
         unpricedTurns: row.unpricedTurns,
       })
@@ -213,7 +213,7 @@ function sessionRows(
   const fsx = deps.fsx ?? realSessionStoreFs
   const catalog = deps.modelCatalog ?? catalogModelIds
   // Overlapping the window by the session's whole span: picking by the last
-  // update alone counted a long session's entire history in this window (F11).
+  // update alone counted a long session's entire history in this window.
   const manifests = readSessionManifests(deps.home, fsx).filter((manifest) => {
     const created = Date.parse(manifest.createdAt)
     const updated = Date.parse(manifest.updatedAt)

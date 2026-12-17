@@ -172,7 +172,7 @@ const FENCED_KINDS = new Set<Cell["kind"]>(["tool", "bash"])
  * cell renders to the same text everywhere.
  */
 /** Pick a backtick fence strictly longer than any run of backticks in `body`
- * so embedded triple-backtick blocks never corrupt exported Markdown (P39). */
+ * so embedded triple-backtick blocks never corrupt exported Markdown. */
 export function markdownFence(body: string): string {
   let maxRun = 0
   for (const m of body.matchAll(/`+/g)) {

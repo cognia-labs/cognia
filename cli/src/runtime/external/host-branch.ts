@@ -274,9 +274,9 @@ export function installCliExternalAgentHost(): () => void {
  * Remove the CLI's own process table from the shared external-agent code.
  *
  * `cognia serve` runs inside the CLI binary, whose entry installs that host
- * for every role. A member's person brain (plan §9a) must never start a
+ * for every role. A member's person brain must never start a
  * process in its own process: its agents run only in the Host's sandbox pool
- * (P6e), through the person plane it installs instead.
+ *, through the person plane it installs instead.
  */
 export function uninstallCliExternalAgentHost(): void {
   uninstallDefaultExternalAgentHost?.()

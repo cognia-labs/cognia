@@ -388,7 +388,7 @@ export async function agentsDispatch(arg: string, deps: AgentsDeps): Promise<voi
     }
     const controller = new AbortController()
     // Background `/agents run --bg` runs own their own AbortController so
-    // interrupting the foreground turn does not terminate them (P71).
+    // interrupting the foreground turn does not terminate them.
     startBackground(
       runId,
       {

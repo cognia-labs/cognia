@@ -363,6 +363,58 @@ describe("command registry", () => {
     const builtinCtx = () =>
       ({ state: {}, config: { agentBackend: "builtin" }, version: "0", args: "" }) as never
 
+    it("offers an explicit preview handshake on a cold Pi connection only if the bridge is supported", () => {
+      const run = (mcpTools: boolean) =>
+        getCommand("preview")!.handler!({
+          args: "--agent index.html",
+          config: { ...DEFAULT_RESOLVED_CONFIG, agentBackend: "pi-rpc" },
+          state: {
+            backendCapabilities: externalCapabilities({
+              backend: "pi-rpc",
+              protocol: "pi-rpc",
+              negotiated: { mcpTools },
+            }),
+          },
+        } as never)
+      expect(run(true)).toMatchObject({ overlay: { agentPreview: true } })
+      expect(run(false).kind).toBe("notice")
+    })
+
+    it.each(["pi", "claude-code", "codex"])(
+      "requires a running, matching tool host for /preview --agent on %s",
+      (backend) => {
+        const run = (
+          running: boolean,
+          hostToolCount: number,
+          source = backend,
+          args = "--agent page.html"
+        ) =>
+          getCommand("preview")!.handler!({
+            args,
+            config: { ...DEFAULT_RESOLVED_CONFIG, agentBackend: backend },
+            state: {
+              backendCapabilities: externalCapabilities({
+                backend: source,
+                toolHost: {
+                  attachable: true,
+                  running,
+                  hostToolCount,
+                  builtinToolCount: 0,
+                  subagentDispatch: false,
+                },
+              }),
+            },
+          } as never)
+        expect(run(false, 1).kind).toBe("notice")
+        expect(run(true, 0).kind).toBe("notice")
+        expect(run(true, 1, "other").kind).toBe("notice")
+        expect(run(true, 1)).toMatchObject({ overlay: { agentPreview: true } })
+        expect(run(false, 0, backend, "page.html")).toMatchObject({
+          overlay: { agentPreview: false },
+        })
+      }
+    )
+
     it("/think defers to the App on a backend that forwards reasoning effort", () => {
       // The ladder is a property of the live session's model (Devin derives it
       // from the model's own effort variants), so — like /model — the handler
@@ -444,4 +496,22 @@ describe("command registry", () => {
     expect(getCommand("temp")).toBeUndefined()
     expect(listCommands().length).toBe(CORE_COMMANDS.length)
   })
+})
+
+it("keeps /tools and routes extensions and manual previews through different overlays", () => {
+  const invoke = (cmd: string, args = "") =>
+    getCommand(cmd)?.handler?.({ args, state: {}, config: DEFAULT_RESOLVED_CONFIG } as never)
+  expect(invoke("tools")).toMatchObject({ overlay: { kind: "toolBrowser" } })
+  expect(invoke("extensions")).toMatchObject({ overlay: { kind: "extensions" } })
+  expect(invoke("extensions", "tools gh")).toMatchObject({
+    overlay: { kind: "companionTools", initialTool: "gh" },
+  })
+  expect(invoke("preview", "a b.html")).toMatchObject({
+    overlay: { kind: "companionTools", previewTarget: "a b.html" },
+  })
+  expect(invoke("preview")).toMatchObject({ kind: "openForm" })
+  expect(invoke("preview", "--agent page a.html")).toMatchObject({
+    overlay: { kind: "companionTools", previewTarget: "page a.html", agentPreview: true },
+  })
+  expect(invoke("preview", "--agent")).toMatchObject({ kind: "notice" })
 })

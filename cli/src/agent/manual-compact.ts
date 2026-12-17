@@ -173,7 +173,7 @@ export function runManualCompact(deps: RunManualCompactDeps): Promise<void> {
 
     // The default timer reports status without losing the eventual boundary,
     // while a bounded hard deadline ensures a dropped sidecar frame can never
-    // wedge the Promise forever (P69).
+    // wedge the Promise forever.
     timer = setTimer(() => {
       if (settled) return
       if (deps.timeoutMs === undefined) {

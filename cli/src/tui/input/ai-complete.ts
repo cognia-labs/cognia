@@ -77,7 +77,7 @@ export interface TuiInlineCompleteDeps {
 export type TuiInlineCompleteFn = InlineCompleteFn & { stream?: InlineStreamFn }
 
 /** Monotonic counter bumped whenever stored provider credentials change so
- * cached `null` LLM clients retry automatically without restarting CLI (P32). */
+ * cached `null` LLM clients retry automatically without restarting CLI. */
 let credentialVersion = 0
 
 export function bumpInlineCompleteCredentialVersion(): void {
@@ -111,7 +111,7 @@ export function createTuiInlineComplete(deps: TuiInlineCompleteDeps): TuiInlineC
 
   function getClient(): Promise<LlmClient | null> {
     // Cache ordinary unavailability per credential version so keystrokes don't
-    // re-hit Dexie, while saving a new API key mid-session invalidates it (P32).
+    // re-hit Dexie, while saving a new API key mid-session invalidates it.
     if (clientPromise && cachedVersion !== credentialVersion) {
       clientPromise = null
     }
@@ -210,7 +210,7 @@ export function createTuiAgentComplete(deps: TuiAgentCompleteDeps): InlineComple
     const result = await runTurn({
       config: { ...deps.config, systemPrompt: system },
       // Pass `system` through the system-prompt channel rather than gluing it
-      // onto the user prompt (P32).
+      // onto the user prompt.
       prompt,
       gate: createPermissionGate({ yes: false }),
       resolveOptions: (ctx: BuildOptionsContext) => lockdownCompletionOptions(ctx),

@@ -1,5 +1,5 @@
 /**
- * Route-ticket minting for `cognia-agent x` (ADR-0163 Phase 4).
+ * Route-ticket minting for `cognia-agent x` (ADR-0163).
  *
  * A gateway route ticket is the credential an external agent presents to the
  * cognia gateway listener. It is minted by the desktop, not derived from an
@@ -109,12 +109,17 @@ export async function mintRouteTicketViaBridge(
     }
   }
   const doFetch = deps.fetch ?? fetch
+  const signal =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(15_000)
+      : undefined
   let res: Response
   try {
     res = await doFetch(`${endpoint.baseUrl}${BRIDGE_ROUTE_TICKET_PATH}`, {
       method: "POST",
       headers: { "content-type": "application/json", [DEV_TOKEN_HEADER]: endpoint.devToken },
       body: JSON.stringify(request),
+      ...(signal ? { signal } : {}),
     })
   } catch (error) {
     return { ok: false, via: "bridge", reason: "network", message: (error as Error).message }
@@ -122,7 +127,13 @@ export async function mintRouteTicketViaBridge(
   const body = await readBody(res)
   if (!res.ok) {
     const message =
-      typeof body.error === "string" ? body.error : `bridge answered HTTP ${res.status}`
+      typeof body.detail === "string"
+        ? body.detail
+        : typeof body.error === "string"
+          ? body.error
+          : typeof body.message === "string"
+            ? body.message
+            : `bridge answered HTTP ${res.status}`
     const reason: MintTicketFailureReason = res.status === 404 ? "unavailable" : "rejected"
     return { ok: false, via: "bridge", reason, message }
   }
@@ -155,6 +166,10 @@ export async function mintRouteTicketViaRpc(
     }
   }
   const doFetch = deps.fetch ?? fetch
+  const signal =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(15_000)
+      : undefined
   let res: Response
   try {
     res = await doFetch(
@@ -163,6 +178,7 @@ export async function mintRouteTicketViaRpc(
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${serviceToken}` },
         body: JSON.stringify({ request }),
+        ...(signal ? { signal } : {}),
       }
     )
   } catch (error) {
@@ -172,7 +188,11 @@ export async function mintRouteTicketViaRpc(
   if (!res.ok) {
     const code = typeof body.code === "string" ? body.code : undefined
     const message =
-      typeof body.message === "string" ? body.message : `server answered HTTP ${res.status}`
+      typeof body.detail === "string"
+        ? body.detail
+        : typeof body.message === "string"
+          ? body.message
+          : `server answered HTTP ${res.status}`
     const reason: MintTicketFailureReason =
       res.status === 404 || code === "unknown_command" ? "unavailable" : "rejected"
     return { ok: false, via: "rpc", reason, message }

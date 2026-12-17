@@ -75,7 +75,7 @@ export function highlightCached(
 /**
  * Whole-block syntax highlighting with an LRU keyed by (themeKey, lang, fullBlock).
  * Every line in a fenced code block hits this cache in O(1) while preserving
- * multi-line lexer state (P19).
+ * multi-line lexer state.
  */
 export function highlightBlockLinesCached(
   code: string,

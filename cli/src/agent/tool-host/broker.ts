@@ -47,6 +47,7 @@ import {
   extractPathArguments,
   isInsideRoots,
   isExplicitlyDenied,
+  matchesToolRule,
   explicitToolMode,
   confinementRoots,
   namespacedHostTool,
@@ -57,6 +58,7 @@ import {
   visibleHostTools,
 } from "./policy"
 import { namespaced } from "@/lib/settings/builtin-tools"
+import { isPreviewTool, previewToolEntries } from "@/lib/terminal/preview-tools"
 import { createToolHostSettingsHooks, type ToolHostSettingsHooks } from "./settings-hooks"
 
 /** A tool call that reached the broker, for the TUI's own rendering. */
@@ -383,7 +385,7 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     const confined = checkConfinement(roots, session.cwd, p.args)
     // `checkConfinement` always explains a denial, so the reason is never absent.
     if (!confined.allowed) return { allow: false, reason: String(confined.reason) }
-    const { isHostOwnedReadTool } =
+    const { isHostOwnedReadTool, toolOwnerBeforePlugin } =
       await import("@/lib/ai/agent/execution/contributions/tool-contributions")
     const declaredRead = server === COGNIA_TOOLS_SERVER ? readOnly : isHostOwnedReadTool(p.name)
     const personalDenial = await personalToolDenial(full, await personalContext(), declaredRead)
@@ -391,7 +393,17 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
     if (isExplicitlyDenied(session.sendOptions, full, p.args))
       return { allow: false, reason: "denied by permission ruleset" }
     const explicit = explicitToolMode(session.sendOptions, full, p.args)
-    const asks = needsApproval(session.sendOptions, full, p.args)
+    // The bound terminal handler asks for the exact page/action and again for
+    // disclosure. Never offer a generic permanent grant ahead of that decision.
+    const preview =
+      server === COGNIA_PLUGIN_TOOLS_SERVER &&
+      isPreviewTool(p.name) &&
+      hostToolsByName.get(p.name)?.pluginId === toolOwnerBeforePlugin(p.name)
+    if (preview && !previewToolEntries(session.sessionId).some((tool) => tool.name === p.name))
+      return { allow: false, reason: "The preview has ended" }
+    const asks = preview
+      ? explicit === "enforce" || matchesToolRule(session.sendOptions, full, p.args, "ask")
+      : needsApproval(session.sendOptions, full, p.args)
     // A hook's allow answers an ordinary ask, never an enforced outbound call
     // (ADR-0239), which a person approves per call; a hook's ask raises one
     // for a call nothing else would have asked about.
@@ -427,8 +439,8 @@ export async function startToolHostBroker(params: ToolHostBrokerParams): Promise
       displayName: full,
       input: (p.args ?? {}) as Record<string, unknown>,
       ...(explicit ? { permissionClass: "outbound" as const } : {}),
-      // An enforced outbound call is approved per call, never remembered.
-      ...(explicit === "enforce"
+      // A mandatory policy or hook prompt must never persist preview access.
+      ...(explicit === "enforce" || preview
         ? { requiresPerCallApproval: true, suppressAlwaysAllowRule: true, defaultToNo: true }
         : {}),
     }

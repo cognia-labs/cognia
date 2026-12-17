@@ -1,7 +1,7 @@
 /**
  * Shared auto-orchestration planning pipeline for `/orchestrate` and `/team auto`.
  * Resolves the CLI-local Dexie store, session settings, and renderer-side LLM
- * client booked to `agentsWorkflows` (ADR-0188 D27), runs `planAutoOrchestration`,
+ * client booked to `agentsWorkflows` (ADR-0188), runs `planAutoOrchestration`,
  * and formats missing-client / PII-refusal / planning-error notices consistently.
  */
 import {
@@ -58,7 +58,7 @@ export async function resolveAutoOrchestrationClient(
         session: s,
         appSettings: a,
         featureId: "agent-team-auto",
-        // Composing a team is Agent work: agentsWorkflows (ADR-0188 D27), in
+        // Composing a team is Agent work: agentsWorkflows (ADR-0188), in
         // the conversation's workspace, as in the desktop dialog.
         ledgerSurface: "agentsWorkflows",
         ledgerOrigin: "agent",

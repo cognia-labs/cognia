@@ -1,4 +1,3 @@
-import { GLOBAL_FLAG_NAMES } from "../cli/format"
 /**
  * Lookup and filtering over the generated command index.
  *
@@ -8,6 +7,7 @@ import { GLOBAL_FLAG_NAMES } from "../cli/format"
  * makes `--help` honest offline and lets a malformed call fail locally.
  */
 
+import { GLOBAL_FLAG_NAMES } from "../cli/format"
 import { API_COMMANDS } from "./generated/command-index"
 import type { ApiCommandEntry, ApiCommandFlag, ApiWire } from "./types"
 

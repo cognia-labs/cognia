@@ -123,7 +123,7 @@ export function chainContaining(chains: StackChain[], branch: string): StackChai
 }
 
 /**
- * Full topological branch tree sharing the same trunk as `branch` (P65).
+ * Full topological branch tree sharing the same trunk as `branch`.
  * Unlike `chainContaining` (which picked only the first linear chain and
  * silently ignored sibling branches in a Y-shaped forked stack), this visits
  * every stacked descendant in parent-before-child order so `check`, `restack`,

@@ -52,6 +52,14 @@ describe("errorMessage", () => {
 })
 
 describe("openDocument", () => {
+  it("keeps data-only requirements for a separate tool review", () => {
+    const dispatch = jest.fn()
+    const requiredTools = [{ name: "gh", minVersion: "2.1.0" }]
+    openDocument(dispatch, { title: "Plugin", body: "Tools", format: "markdown", requiredTools })
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ overlay: expect.objectContaining({ requiredTools }) })
+    )
+  })
   it("dispatches a document overlay with optional lang", () => {
     const actions: TuiAction[] = []
     openDocument((a) => actions.push(a), { title: "Doc", body: "# hi", format: "markdown" })

@@ -13,6 +13,7 @@ import { useCliTranslations } from "../../i18n"
 import { useModalInput } from "../../input/input-router"
 import { handleSingleLineTextKey } from "../../input/use-text-input-keys"
 
+import { useDiffLanguage } from "../../markdown/shiki-terminal"
 import { supportsHyperlinks } from "../../markdown/hyperlink"
 import { defaultStyleColors } from "../TerminalSpans"
 import { applyDocumentScrollKey, ScrollableDocumentBody } from "../ScrollableDocumentBody"
@@ -27,9 +28,16 @@ import {
   prepareDocumentLines,
   renderPreparedDocumentLines,
 } from "../document-view"
-import type { PatchLayout, PatchSectionInput } from "../patch-view"
+import {
+  patchLineAtOffset,
+  refinePatchLines,
+  type PatchLayout,
+  type PatchSectionInput,
+} from "../patch-view"
 import type { DocumentFormat } from "../../state/types"
 import { contentRows } from "../../layout/terminal-layout"
+
+type SearchMatch = { logical: number; offset: number }
 
 export interface DocumentViewerProps {
   title: string
@@ -48,6 +56,9 @@ export interface DocumentViewerProps {
   focused?: boolean
   /** `format: "diff"` only: labelled patch bodies (e.g. staged vs unstaged). */
   diffSections?: PatchSectionInput[]
+  /** Git review only. Search input always takes priority. */
+  onToggleWhitespace?: () => void
+  onCompanions?: () => void
 }
 
 export function DocumentViewer({
@@ -62,23 +73,38 @@ export function DocumentViewer({
   columns = 80,
   focused,
   diffSections,
+  onToggleWhitespace,
+  onCompanions,
 }: DocumentViewerProps) {
   const theme = useTheme()
   const screenReader = useScreenReader()
   const hyperlinks = React.useMemo(() => !screenReader && supportsHyperlinks(), [screenReader])
   const t = useCliTranslations("cliUiDiff")
+  const tools = useCliTranslations("cliUiTools")
   const isDiff = format === "diff" && !screenReader
-  const [scroll, setScroll] = React.useState(0)
+  const [position, setPosition] = React.useState({
+    line: 0,
+    logical: -1,
+    offset: undefined as number | undefined,
+    width: 0,
+    layout: "unified" as PatchLayout,
+  })
   // The hunk the user last jumped to with [/]. Null means "derive the position
   // from the scroll offset" — needed because a short last hunk can never reach
   // the top row, so scroll alone cannot tell it apart from the previous one.
   const [hunkIndex, setHunkIndex] = React.useState<number | null>(null)
   const [layout, setLayout] = React.useState<PatchLayout>("unified")
   const [searchDraft, setSearchDraft] = React.useState<string | null>(null)
-  const [search, setSearch] = React.useState({ query: "", matches: [] as number[], index: 0 })
+  const [search, setSearch] = React.useState({ query: "", index: 0 })
 
   const width = Math.max(5, Math.floor(columns) - 1)
   const bodyWidth = Math.max(1, width - 4)
+  const [revision, refresh] = React.useReducer((n: number) => n + 1, 0)
+  React.useEffect(() => {
+    if (isDiff)
+      return refinePatchLines(diffSections?.map((section) => section.body) ?? [body], refresh)
+  }, [isDiff, body, diffSections])
+  const syntaxReady = useDiffLanguage(isDiff ? (lang ?? "") : "")
   const prepared = React.useMemo(
     () =>
       isDiff
@@ -90,7 +116,22 @@ export function DocumentViewer({
             translate: t,
           })
         : prepareDocumentLines(body, format === "diff" ? "text" : format, lang, title),
-    [body, format, lang, title, isDiff, diffSections, layout, bodyWidth, theme, t]
+    // Both external caches can improve the same input after the first paint.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      body,
+      format,
+      lang,
+      title,
+      isDiff,
+      diffSections,
+      layout,
+      bodyWidth,
+      theme,
+      t,
+      syntaxReady,
+      revision,
+    ]
   )
   const lines = React.useMemo(
     () =>
@@ -107,95 +148,79 @@ export function DocumentViewer({
   )
   const total = lines.length
   const viewport = Math.max(1, contentRows(viewportRows ?? 24, OVERLAY_CHROME_ROWS))
-  const start = clampScroll(scroll, total, viewport)
-
-  // Any scroll that isn't a [/] hunk jump drops the remembered hunk index so
-  // the position falls back to the top-anchored derivation.
-  const scrollTo = React.useCallback((next: number) => {
-    setHunkIndex(null)
-    setScroll(next)
-  }, [])
-
+  // Track a physical offset for scrolling within long wrapped lines and a
+  // source row for resize, layout toggles and searching across soft wraps.
+  const patchRows = prepared.kind === "diff" ? prepared.logicalRows : undefined
+  const reflow = position.width !== bodyWidth || position.layout !== layout
+  const anchor = patchRows?.[position.logical]
+  const start = clampScroll(
+    anchor && position.offset !== undefined
+      ? patchLineAtOffset(anchor, position.offset)
+      : ((reflow ? anchor?.line : undefined) ?? position.line),
+    total,
+    viewport
+  )
+  const scrollTo = React.useCallback(
+    (line: number, match?: SearchMatch, hunk: number | null = null) => {
+      let logical = match?.logical ?? -1
+      if (patchRows && logical < 0) {
+        // Split rows follow visual order, which differs from the raw del/add
+        // blocks. Find the nearest leading row in either column.
+        for (let i = 0; i < patchRows.length; i++) {
+          const row = patchRows[i]
+          if (row.line <= line && (logical < 0 || row.line > patchRows[logical].line)) logical = i
+          if (row.line === line) break
+        }
+      }
+      setHunkIndex(hunk)
+      setPosition({ line, logical, offset: match?.offset, width: bodyWidth, layout })
+    },
+    [bodyWidth, layout, patchRows]
+  )
   const move = React.useCallback(
-    (delta: number) => {
-      setHunkIndex(null)
-      setScroll((s) => clampScroll(s + delta, total, viewport))
-    },
-    [total, viewport]
+    (delta: number) => scrollTo(clampScroll(start + delta, total, viewport)),
+    [scrollTo, start, total, viewport]
   )
 
-  const searchableLines = React.useMemo(() => lines.map((line) => line.plain), [lines])
-
-  const commitSearch = React.useCallback(
+  const searchableLines = React.useMemo(
+    () => patchRows ?? lines.map((row, line) => ({ text: row.plain, line })),
+    [lines, patchRows]
+  )
+  const findMatches = React.useCallback(
     (query: string) => {
-      const normalized = query.trim().toLowerCase()
-      const matches = normalized
-        ? searchableLines.flatMap((line, index) =>
-            line.toLowerCase().includes(normalized) ? [index] : []
-          )
+      const needle = query.trim().toLowerCase()
+      return needle
+        ? searchableLines.flatMap(({ text }, logical) => {
+            const offset = text.toLowerCase().indexOf(needle)
+            return offset < 0 ? [] : [{ logical, offset }]
+          })
         : []
-      setSearch({ query: query.trim(), matches, index: 0 })
-      setSearchDraft(null)
-      if (matches[0] !== undefined) scrollTo(clampScroll(matches[0], total, viewport))
     },
-    [searchableLines, scrollTo, total, viewport]
+    [searchableLines]
   )
+  const matches = React.useMemo(() => findMatches(search.query), [findMatches, search.query])
+  const currentMatch = Math.min(search.index, Math.max(0, matches.length - 1))
+  const scrollToMatch = (match: SearchMatch) => scrollTo(searchableLines[match.logical].line, match)
+  const commitSearch = (query: string) => {
+    const first = findMatches(query)[0]
+    setSearch({ query: query.trim(), index: 0 })
+    setSearchDraft(null)
+    if (first !== undefined) scrollToMatch(first)
+  }
 
-  const moveMatch = React.useCallback(
-    (delta: number) => {
-      if (search.matches.length === 0) return
-      const index = (search.index + delta + search.matches.length) % search.matches.length
-      setSearch({ ...search, index })
-      scrollTo(clampScroll(search.matches[index], total, viewport))
-    },
-    [search, scrollTo, total, viewport]
-  )
+  const moveMatch = (delta: number) => {
+    if (!matches.length) return
+    const index = (currentMatch + delta + matches.length) % matches.length
+    setSearch({ ...search, index })
+    scrollToMatch(matches[index])
+  }
 
-  const jumpHunk = React.useCallback(
-    (delta: number) => {
-      if (hunkRows.length === 0) return
-      const current = hunkIndex ?? hunkRows.reduce((acc, row, i) => (row <= scroll ? i : acc), -1)
-      const target = Math.max(0, Math.min(hunkRows.length - 1, current + delta))
-      setHunkIndex(target)
-      setScroll(clampScroll(hunkRows[target], total, viewport))
-    },
-    [hunkIndex, hunkRows, scroll, total, viewport]
-  )
-
-  // Switching unified/split re-flows every row, so the current scroll offset
-  // would point at unrelated lines. Prepare the target layout synchronously
-  // (the renderer is pure) and re-anchor on the hunk under review.
-  const toggleLayout = React.useCallback(() => {
-    const nextLayout = layout === "unified" ? "split" : "unified"
-    const anchor = hunkIndex ?? hunkRows.reduce((acc, row, i) => (row <= scroll ? i : acc), -1)
-    setLayout(nextLayout)
-    if (!isDiff || anchor < 0) return
-    const next = prepareDocumentLines(body, "diff", lang, title, {
-      sections: diffSections,
-      layout: nextLayout,
-      width: bodyWidth,
-      palette: theme,
-      translate: t,
-    })
-    if (next.kind !== "diff" || next.hunkRows.length === 0) return
-    const target = Math.min(anchor, next.hunkRows.length - 1)
-    setHunkIndex(target)
-    setScroll(clampScroll(next.hunkRows[target], next.lines.length, viewport))
-  }, [
-    layout,
-    isDiff,
-    hunkIndex,
-    hunkRows,
-    scroll,
-    body,
-    lang,
-    title,
-    diffSections,
-    bodyWidth,
-    theme,
-    t,
-    viewport,
-  ])
+  const jumpHunk = (delta: number) => {
+    if (!hunkRows.length) return
+    const current = hunkIndex ?? hunkRows.reduce((acc, row, i) => (row <= start ? i : acc), -1)
+    const target = Math.max(0, Math.min(hunkRows.length - 1, current + delta))
+    scrollTo(hunkRows[target], undefined, target)
+  }
 
   useModalInput((input, key) => {
     if (searchDraft !== null) {
@@ -204,6 +229,8 @@ export function DocumentViewer({
       handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
       return
     }
+    if (input === "t" && !key.ctrl && !key.meta && onCompanions) return onCompanions()
+    if (input === "w" && !key.ctrl && !key.meta && onToggleWhitespace) return onToggleWhitespace()
     if (key.escape || key.return || input === "q") return onClose()
     if (applyDocumentScrollKey(input, key, { start, total, viewport, move, setScroll: scrollTo })) {
       return
@@ -215,7 +242,7 @@ export function DocumentViewer({
     if (input === "N") return moveMatch(-1)
     if (isDiff && input === "[") return jumpHunk(-1)
     if (isDiff && input === "]") return jumpHunk(1)
-    if (isDiff && input === "s") return toggleLayout()
+    if (isDiff && input === "s") return setLayout(layout === "unified" ? "split" : "unified")
     if (input === "y" && onCopy) return onCopy(body)
     if (input === "i" && onInsert) return onInsert()
     // Mouse wheel (SGR tracking is on in fullscreen): scroll a few lines per
@@ -259,11 +286,12 @@ export function DocumentViewer({
         {searchDraft !== null
           ? t("searchDraft", { query: searchDraft, cursor: screenReader ? "" : "█" })
           : [
+              prepared.kind === "diff" && prepared.splitUnavailable ? t("tooNarrow") : "",
               total <= viewport ? t("allVisible") : positionLabel(start, viewport, total),
               search.query
                 ? t("matches", {
-                    current: search.matches.length === 0 ? 0 : search.index + 1,
-                    total: search.matches.length,
+                    current: matches.length === 0 ? 0 : currentMatch + 1,
+                    total: matches.length,
                   })
                 : "",
               isDiff && hunkRows.length > 0
@@ -275,6 +303,7 @@ export function DocumentViewer({
                     total: hunkRows.length,
                   })
                 : "",
+              onCompanions ? tools("toolKey") : "",
               t("viewerNavigation"),
               isDiff ? t("hunkNav") : "",
               isDiff ? t(layout === "unified" ? "splitView" : "unifiedView") : "",

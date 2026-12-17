@@ -53,6 +53,19 @@ describe("highlightMentions", () => {
       { text: " 好" },
     ])
     expect(highlightMentions("联系user@example.com")).toEqual([{ text: "联系user@example.com" }])
+    expect(highlightMentions("看@src/a.ts和@src/b.ts")).toEqual([
+      { text: "看" },
+      { text: "@src/a.ts", kind: "file" },
+      { text: "和" },
+      { text: "@src/b.ts", kind: "file" },
+    ])
+    expect(highlightMentions("对比@src/a.ts#L10-20与@文档/报告.md的代码")).toEqual([
+      { text: "对比" },
+      { text: "@src/a.ts#L10-20", kind: "file" },
+      { text: "与" },
+      { text: "@文档/报告.md", kind: "file" },
+      { text: "的代码" },
+    ])
   })
 
   it("handles a token at the very end with no trailing text", () => {

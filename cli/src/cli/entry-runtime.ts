@@ -58,6 +58,16 @@ export function fatalExitCode(error: unknown): number {
   return typeof code === "number" && Number.isInteger(code) && code > 0 && code < 256 ? code : 1
 }
 
+/** Write a standardized fatal banner to stderr and terminate with the requested exit code. */
+export function handleFatalEntrypointError(
+  error: unknown,
+  proc: EntrypointProcess = process
+): never {
+  const message = error instanceof Error ? error.message : String(error)
+  proc.stderr.write(`cognia-agent: fatal: ${message}\n`)
+  return proc.exit(fatalExitCode(error))
+}
+
 /**
  * Settle the executable process after boot. Fatal startup failures must use
  * `exit()` rather than only setting `exitCode`: database and runtime imports
@@ -73,9 +83,7 @@ export async function runProcessEntrypoint(
   try {
     code = await boot()
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    proc.stderr.write(`cognia-agent: fatal: ${message}\n`)
-    proc.exit(fatalExitCode(error))
+    handleFatalEntrypointError(error, proc)
   }
   proc.exitCode = code
   if (options.forceExitOnSuccess) proc.exit(code)

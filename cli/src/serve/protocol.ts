@@ -1,5 +1,5 @@
 /**
- * Bridge WS protocol v3 — TS side (ADR-0059 W3 / T-B1).
+ * Bridge WS protocol v3 — TS side (ADR-0059 / T-B1).
  *
  * Frame shapes are frozen in `./fixtures/bridge-frames.json`, asserted
  * byte-for-byte by BOTH this package's tests and the Rust server
@@ -14,7 +14,7 @@ export const BRIDGE_PROTOCOL_VERSION = 3
 /**
  * Exit code of a brain the server refused (EX_CONFIG). The server's brain
  * supervisor reads it as "do not respawn this build": the next attempt would
- * be refused for the same reason (ADR-0224 A10).
+ * be refused for the same reason (ADR-0224).
  */
 export const BRAIN_REFUSED_EXIT_CODE = 78
 
@@ -91,11 +91,11 @@ export interface PongFrame {
   lastFlushAt: number
   /**
    * Runs the brain is executing. The server updates the host only when
-   * nothing is running (ADR-0224 A10); its own pongs leave this out.
+   * nothing is running (ADR-0224); its own pongs leave this out.
    */
   activeRuns?: number
   /**
-   * Headless runtimes whose start failed (ADR-0059 W2): the brain keeps
+   * Headless runtimes whose start failed (ADR-0059): the brain keeps
    * running without them, and the server reports itself degraded. Names
    * only; the reasons are in the brain's log. Absent when none failed.
    */

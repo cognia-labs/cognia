@@ -1,8 +1,3 @@
-import { API_CONTRACT_VERSION } from "../api/generated/command-index"
-import fs from "node:fs"
-import path from "node:path"
-import { randomUUID } from "node:crypto"
-import { StringDecoder } from "node:string_decoder"
 /**
  * `cognia-agent api ...`, the complete surface over a Cognia Host's command
  * plane.
@@ -14,6 +9,11 @@ import { StringDecoder } from "node:string_decoder"
  * discoverable rather than something you need the OpenAPI spec open to use.
  */
 
+import { API_CONTRACT_VERSION } from "../api/generated/command-index"
+import fs from "node:fs"
+import path from "node:path"
+import { randomUUID } from "node:crypto"
+import { StringDecoder } from "node:string_decoder"
 import os from "node:os"
 
 import {

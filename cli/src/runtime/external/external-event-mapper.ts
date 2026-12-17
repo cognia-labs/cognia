@@ -513,7 +513,7 @@ function diffToolPayload(diffs: AcpToolCallDiffContent[]): {
   const sharedPath = paths.size === 1 ? diffs[0].path : undefined
   if (diffs.length === 1) {
     const [diff] = diffs
-    // A13: an existing empty file carries `oldText: ""` and is an Edit, not a
+    // An existing empty file carries `oldText: ""` and is an Edit, not a
     // brand-new Write (`oldText == null`).
     return diff.oldText != null
       ? {
@@ -526,7 +526,7 @@ function diffToolPayload(diffs: AcpToolCallDiffContent[]): {
     toolName: "MultiEdit",
     input: {
       ...(sharedPath ? { file_path: sharedPath } : {}),
-      // A13: preserve per-item `file_path` so multi-file MultiEdit never loses file identity.
+      // Preserve per-item `file_path` so multi-file MultiEdit never loses file identity.
       edits: diffs.map((diff) => ({
         file_path: diff.path,
         old_string: diff.oldText ?? "",

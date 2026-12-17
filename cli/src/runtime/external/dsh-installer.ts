@@ -1,3 +1,11 @@
+/**
+ * Isolated installer, verifier, and recovery manager for the DeepSeek Harness (DSH) runtime.
+ *
+ * Handles staging runtime artifacts, verifying dependency digests, managing
+ * process leases, running health diagnostics, and recovering or removing
+ * installed DSH runtime homes without modifying user projects.
+ */
+
 import { execFileSync, spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
@@ -22,19 +30,6 @@ import {
 import type { DshProfileId, DshRuntimeChannel } from "@cognia/agent-dsh/channel"
 
 import { createRuntimeHasher, hashHex } from "../crypto-hasher"
-
-/**
- * Installs the Cognia-owned DeepSeek Harness runtime into an isolated home.
- *
- * The verdict logic lives in `lib/ai/agent/external/runtimes/dsh/dsh-runtime-install.ts` and
- * is pure; this module is only the IO that gathers facts for it and moves bytes.
- * Keeping the split means the Tauri and headless paths cannot drift on what
- * counts as a healthy install.
- *
- * Nothing here touches the user's project: no `package.json` is modified, no
- * dependency is added to the Cognia workspace, and `npx -y` is never used at
- * execution time.
- */
 
 /** Files copied from `packages/agent-dsh/runtime/` into the runtime home. */
 export const RUNTIME_ARTIFACTS = [
@@ -79,6 +74,7 @@ export {
   DSH_CONFORMANCE_SUITE_VERSION as CONFORMANCE_SUITE_VERSION,
 } from "@cognia/agent-dsh/install"
 
+/** Filesystem paths locating the DSH data root and staged runtime source artifacts. */
 export interface DshInstallPaths {
   /** Cognia data root, e.g. `~/.cognia`. */
   dataRoot: string
@@ -119,6 +115,7 @@ export function computeLockfileDigest(runtimeHome: string): string {
   return sha256(fs.readFileSync(path.join(runtimeHome, "package-lock.json")))
 }
 
+/** Options for staging and installing a DSH runtime home. */
 export interface InstallOptions extends DshInstallPaths {
   signal?: AbortSignal
   /** Emits progress lines. Never receives credential material. */
@@ -133,6 +130,7 @@ export interface InstallOptions extends DshInstallPaths {
   platform?: string
 }
 
+/** Error thrown when DSH runtime installation or verification fails. */
 export class DshInstallError extends Error {}
 
 const INSTALL_READY_FILE = ".cognia-install.json"
@@ -358,6 +356,7 @@ function hasLiveOwner(dir: string, kind: "maintenance" | "processes", own?: stri
   return false
 }
 
+/** Active process lease guard preventing concurrent DSH runtime mutations. */
 export interface DshProcessLease {
   readonly leaseId: string
   readonly nonce: string
@@ -985,6 +984,7 @@ export function hasNativeToolchain(): boolean {
   )
 }
 
+/** Options for running health diagnostics on an installed DSH runtime. */
 export interface DoctorOptions extends Pick<DshInstallPaths, "dataRoot"> {
   profileId: DshProfileId
   nodeVersion?: string
@@ -1071,6 +1071,7 @@ function safe(compute: () => string): string {
   }
 }
 
+/** Options for uninstalling the managed DSH runtime home. */
 export interface RemoveOptions extends Pick<DshInstallPaths, "dataRoot"> {
   /** Sessions still using the runtime; removal is refused while any is live. */
   activeSessionCount?: number
@@ -1156,6 +1157,7 @@ export function removeDshRuntime(options: RemoveOptions): void {
   }
 }
 
+/** Options for cleaning up interrupted or corrupted DSH install state. */
 export interface RecoverOptions extends Pick<DshInstallPaths, "dataRoot"> {
   /** `"previous"` rolls back / restores `.previous`; `"live"` keeps verified live and clears `.previous`. */
   target: "previous" | "live"
@@ -1254,6 +1256,7 @@ export function defaultDataRoot(): string {
 // renderer runs one flow everywhere and the verdict is always rendered by the
 // shared `doctorDshRuntime()`.
 
+/** SHA digests recorded for staged DSH runtime composition and lockfile verification. */
 export interface DshInstallDigests {
   installId: string
   lockfileDigest: string

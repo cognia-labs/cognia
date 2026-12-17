@@ -1,5 +1,5 @@
 /**
- * The brain's half of per-runtime restart (ADR-0059 W2).
+ * The brain's half of per-runtime restart (ADR-0059).
  *
  * The server asks over the bridge with `companion://runtime-control-request`
  * (`crates/cognia-companion/src/runtime_control.rs`), on behalf of the

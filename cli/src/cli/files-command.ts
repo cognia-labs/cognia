@@ -1304,7 +1304,7 @@ async function tokenSub(ctx: Ctx): Promise<number> {
     name,
     scope,
     ...(expiresAt !== undefined ? { expiresAt } : {}),
-    // A19: stable per CLI invocation so network retries never mint a second token.
+    // Stable per CLI invocation so network retries never mint a second token.
     idempotencyKey: globalThis.crypto.randomUUID(),
   })
   if (outputPath) {

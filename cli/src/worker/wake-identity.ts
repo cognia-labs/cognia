@@ -1,3 +1,7 @@
+/**
+ * Resolves the host MAC address and IPv4 directed broadcast address for Wake-on-LAN metadata.
+ */
+
 import os from "node:os"
 
 /**
@@ -14,6 +18,7 @@ import os from "node:os"
  * the host broadcast to addresses that can never respond.
  */
 
+/** Network identity (MAC address and directed broadcast IP) used for Wake-on-LAN. */
 export interface WorkerWakeIdentity {
   macAddresses: string[]
   broadcastAddress?: string
@@ -44,6 +49,7 @@ export function directedBroadcast(address: string, netmask: string): string | nu
   return addressOctets.map((octet, index) => octet | (~maskOctets[index]! & 0xff)).join(".")
 }
 
+/** Inspect local IPv4 network interfaces to determine the worker's Wake-on-LAN identity. */
 export function resolveWakeIdentity(
   interfaces: Record<string, NetworkInterfaceLike[] | undefined> = os.networkInterfaces() as never
 ): WorkerWakeIdentity | undefined {

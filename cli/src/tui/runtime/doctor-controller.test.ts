@@ -320,3 +320,31 @@ describe("runDoctor", () => {
     }
   })
 })
+
+it("keeps companion inspection read-only and optional", async () => {
+  const dispatch = jest.fn()
+  const tools = [{ name: "gh" as const, available: false, version: null }]
+  const deps = {
+    config: promoteActiveModel({ ...DEFAULT_RESOLVED_CONFIG, cwd: "/work" }),
+    dispatch,
+    version: "1",
+    home: "/tmp/nonexistent-clihome",
+    env: {},
+    os: { platform: os.platform, homedir: os.homedir },
+  }
+  await runDoctor({ ...deps, inspectTools: async () => tools })
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      overlay: expect.objectContaining({
+        report: expect.objectContaining({ companionTools: tools }),
+      }),
+    })
+  )
+  await runDoctor({
+    ...deps,
+    inspectTools: async () => {
+      throw new Error("offline")
+    },
+  })
+  expect(dispatch.mock.calls[1][0].overlay.report.companionTools).toBeUndefined()
+})

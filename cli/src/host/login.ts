@@ -175,7 +175,7 @@ function deviceRecord(
       ? { serverFingerprint: paired.serverFingerprint ?? serverFingerprint }
       : {}),
     ...(paired.serverVersion ? { serverVersion: paired.serverVersion } : {}),
-    // The CLI's own relay room (ADR-0224 A4). Kept so commands still reach
+    // The CLI's own relay room (ADR-0224). Kept so commands still reach
     // a host only the relay can: one paired from another network.
     ...(paired.rendezvousId && paired.signalingRoomDescriptor && paired.signalingPrivateKeyJwk
       ? {

@@ -23,7 +23,7 @@ import { useCriticalInput } from "../input/input-router"
 export interface AppErrorBoundaryProps {
   children: React.ReactNode
   locale?: CliLocale
-  /** Active session id getter so pressing `r` restores the crashed session (P06). */
+  /** Active session id getter so pressing `r` restores the crashed session. */
   getSessionId?: () => string | undefined
   /** Called once per caught error with the error + the React component stack
    * (which React may report as null). */
@@ -36,7 +36,7 @@ interface AppErrorBoundaryState {
   error: Error | null
   /** Bumped on reset so `children` fully remount from scratch. */
   resetKey: number
-  /** Session id captured right before reset so the remounted App can `/resume` it (P06). */
+  /** Session id captured right before reset so the remounted App can `/resume` it. */
   recoverSessionId?: string
 }
 
@@ -61,7 +61,7 @@ export class AppErrorBoundary extends React.Component<
     }
     const recoverSessionId = this.props.getSessionId?.()
     // Clear the error AND bump the remount key so the child subtree is rebuilt
-    // and automatically resumes the active session (P06).
+    // and automatically resumes the active session.
     this.setState((s) => ({
       error: null,
       resetKey: s.resetKey + 1,

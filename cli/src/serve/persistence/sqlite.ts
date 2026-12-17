@@ -4,7 +4,7 @@
  * Deliberately **generic**: three tables holding database/table/key/value rows
  * (`durability_rows_codec1`) plus commit sequence and schema metadata. Mirroring the Dexie schema into
  * SQL would create a second hand-maintained Cognia schema that drifts on every
- * Dexie version bump — the exact failure ADR-0059 D3 rejects.
+ * Dexie version bump — the exact failure ADR-0059 rejects.
  *
  * Durability posture: WAL + `synchronous=FULL` so a returned `COMMIT` survives
  * process *and* OS loss, `foreign_keys=ON` so a row can never outlive its

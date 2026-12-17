@@ -45,7 +45,7 @@ function stripDataUri(raw: string, fallbackMime: string): { data: string; mediaT
 }
 
 /** Pull an image block out of one node (Anthropic, MCP, OpenAI `image_url`,
- * or AI-SDK `file` image blocks), or null when it isn't one (P38). */
+ * or AI-SDK `file` image blocks), or null when it isn't one. */
 function imageOf(node: Record<string, unknown>): ExtractedImage | null {
   if (node.type === "image") {
     // Anthropic shape: nested under `source`.

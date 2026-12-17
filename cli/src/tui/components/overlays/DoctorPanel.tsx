@@ -8,6 +8,7 @@ import React, { useState } from "react"
 import { Box, Text } from "ink"
 import { useModalInput } from "../../input/input-router"
 
+import { useCliTranslations } from "../../i18n"
 import { useTheme } from "../../theme/context"
 import { useScreenReader } from "../../render/context"
 import { windowList } from "../list-window"
@@ -61,6 +62,7 @@ export function DoctorPanel({
   maxRows = 6,
 }: DoctorPanelProps) {
   const theme = useTheme()
+  const tools = useCliTranslations("cliUiTools")
   const screenReader = useScreenReader()
   const [index, setIndex] = useState(0)
   const reports =
@@ -174,6 +176,27 @@ export function DoctorPanel({
       </Box>
 
       {report.tuiRenderer ? <RendererDiagnosticsSection diagnostics={report.tuiRenderer} /> : null}
+
+      {report.companionTools?.length ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold color={theme.muted}>
+            {tools("title")}
+          </Text>
+          {report.companionTools.map((tool) => (
+            <KeyValueRow
+              key={tool.name}
+              label={tool.name}
+              value={[
+                tool.available ? (tool.version ?? tools("versionUnknown")) : tools("missing"),
+                tool.compatibility && tools("levels." + tool.compatibility.level),
+                tool.skill && tools("skills." + tool.skill),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            />
+          ))}
+        </Box>
+      ) : null}
 
       {/* Workspace */}
       <Box flexDirection="column" marginTop={1}>

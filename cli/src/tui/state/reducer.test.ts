@@ -3555,6 +3555,23 @@ describe("tuiReducer — workflow copilot mode", () => {
 })
 
 describe("tuiReducer — toasts & completion signals", () => {
+  it("retains the last successful whitespace setting after a failed refresh", () => {
+    const review = { files: [], ignoreWhitespace: true }
+    const opened = reduce(base(), {
+      type: "OVERLAY_OPEN",
+      overlay: {
+        kind: "gitDiff",
+        review,
+        requestId: 3,
+        loading: true,
+        pendingIgnoreWhitespace: false,
+      },
+    })
+    const failed = reduce(opened, { type: "GIT_DIFF_RESULT", requestId: 3, error: "failed" })
+    expect(failed.overlay).toMatchObject({ review, loading: false, error: "failed" })
+    expect(failed.overlay).not.toHaveProperty("pendingIgnoreWhitespace")
+  })
+
   it("ignores a diff result after closing review or opening a newer request", () => {
     const opened = reduce(base(), {
       type: "OVERLAY_OPEN",
@@ -4334,4 +4351,23 @@ describe("tuiReducer — /sessions message-text search (G02)", () => {
     const closed = reduce(base(), { type: "SESSIONS_BODY_TOGGLE" })
     expect(closed.overlay.kind).toBe("none")
   })
+})
+
+it("restores the extension focus and preset installation badge through nested overlays", () => {
+  const entries = [{ name: "demo", installRef: "a/r" }]
+  const preset = { id: "a:one", name: "one", members: ["a/r"], missingPlugins: [] }
+  const state = reduce(
+    base(),
+    { type: "OVERLAY_OPEN", overlay: { kind: "extensions", index: 2 } },
+    { type: "OVERLAY_OPEN", overlay: { kind: "marketplace", entries, presets: [preset] } },
+    { type: "OVERLAY_OPEN", push: true, overlay: { kind: "marketplacePreset", entries, preset } },
+    { type: "MARKETPLACE_PATCH_ENTRY", ref: "a/r", patch: { installed: true } },
+    { type: "OVERLAY_CLOSE" }
+  )
+  expect(state.overlay).toMatchObject({
+    kind: "marketplace",
+    presets: [preset],
+    entries: [{ installed: true }],
+  })
+  expect(reduce(state, { type: "OVERLAY_CLOSE" }).overlay).toEqual({ kind: "extensions", index: 2 })
 })

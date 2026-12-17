@@ -14,6 +14,7 @@
 import { VERSION } from "../version"
 import { BUILTIN_HOOK_FLAG, selectRole } from "./role"
 import {
+  handleFatalEntrypointError,
   withCliProductionEnvironment,
   installClosedPipeHandler,
   loadCliReactRuntime,
@@ -123,10 +124,10 @@ async function boot(): Promise<number> {
 // ../hooks/builtin-hooks-dir). Decided from argv BEFORE the role: hook commands
 // are spawned by the sidecar, so they inherit its `COGNIA_ROLE=sidecar`. The
 // script reads stdin and exits itself, so it never reaches the CLI's exit path.
-if (process.argv[2] === BUILTIN_HOOK_FLAG) {
-  void import("../hooks/builtin-hooks-dir").then(({ runBuiltinHookScript }) =>
-    runBuiltinHookScript(process.argv[3])
-  )
+if (BUILTIN_HOOK_FLAG && process.argv[2] === BUILTIN_HOOK_FLAG) {
+  void import("../hooks/builtin-hooks-dir")
+    .then(({ runBuiltinHookScript }) => runBuiltinHookScript(process.argv[3]))
+    .catch((error: unknown) => handleFatalEntrypointError(error, process))
 } else
   void runProcessEntrypoint(boot, process, {
     // Bun 1.4 can retain an already-killed native subprocess handle even after a

@@ -179,14 +179,14 @@ function firstNonBlankCol(line: string): number {
   return m?.index ?? 0
 }
 
-/** Character class for Vim `w`/`e`/`b`: whitespace(0), word(1), punctuation(2) (P32). */
+/** Character class for Vim `w`/`e`/`b`: whitespace(0), word(1), punctuation(2). */
 function wordClass(grapheme: string): 0 | 1 | 2 {
   if (/^\s+$/.test(grapheme)) return 0
   if (/^[\p{L}\p{N}_]/u.test(grapheme)) return 1
   return 2
 }
 
-/** Start of the NEXT Vim word (`w`) distinguishing word vs punctuation vs space (P32). */
+/** Start of the NEXT Vim word (`w`) distinguishing word vs punctuation vs space. */
 function nextWordStartCol(line: string, col: number): number {
   const segs = graphemeSegments(line)
   let idx = segs.findIndex((s) => s.end > col)
@@ -224,7 +224,7 @@ function prevWordStart(b: InputBuffer): InputBuffer {
   return b
 }
 
-/** End-of-word column (vim `e`): the LAST grapheme of the current/next word (P27/P32). */
+/** End-of-word column (vim `e`): the LAST grapheme of the current/next word. */
 function wordEndCol(line: string, col: number): number {
   const segs = graphemeSegments(line)
   if (segs.length === 0) return 0
@@ -323,7 +323,7 @@ function applyChangeLines(b: InputBuffer, count: number): { b: InputBuffer; cut:
   // A fully-deleted buffer stays a single empty line — no extra splice. When
   // the deleted range reached the end of the buffer, append at `b.cursorRow`
   // (not `next.lines.length - 1`) so repeating `cc` on the last line doesn't
-  // insert above the preceding line (P32).
+  // insert above the preceding line.
   if (next.lines.length === 1 && next.lines[0] === "") {
     return { b: { ...next, cursorRow: 0, cursorCol: 0 }, cut }
   }
@@ -520,7 +520,7 @@ export function handleVimReplaceKey(
   if (key.downArrow) return vimDone(state, withCursor(b, b.cursorRow + 1, b.cursorCol))
   if (!input) return vimDone(state, b)
 
-  // Overwrite by grapheme cluster starting at the cursor; past EOL appends (P27).
+  // Overwrite by grapheme cluster starting at the cursor; past EOL appends.
   const col = b.cursorCol
   const inputSegs = graphemeSegments(input)
   const replaceEnd = advanceGraphemes(line, col, inputSegs.length)
@@ -696,7 +696,7 @@ export function handleVimNormalKey(
   if (!input) return vimDone(state, b)
 
   // Multi-character bursts (e.g. `dd` or `3w` arriving in one stdin read) run
-  // sequentially until mode leaves NORMAL or a request fires (P32).
+  // sequentially until mode leaves NORMAL or a request fires.
   if (input.length > 1) {
     let curState = state
     let curBuf = b

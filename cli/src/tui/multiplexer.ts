@@ -5,20 +5,22 @@
  * (`notify-desktop.ts`), and inline Kitty/iTerm2 graphics (`terminal-graphics.ts`)
  * so multiplexer detection and escape doubling stay consistent everywhere.
  */
+import type { TerminalEnv } from "./terminal-caps"
+
 const ESC = "\x1b"
 
 /** True when stdout is running inside a tmux pane. */
-export function inTmux(env: NodeJS.ProcessEnv = process.env): boolean {
+export function inTmux(env: TerminalEnv = process.env): boolean {
   return Boolean(env.TMUX) || (env.TERM ?? "").startsWith("tmux")
 }
 
 /** True when stdout is running inside GNU screen (and not tmux). */
-export function inScreen(env: NodeJS.ProcessEnv = process.env): boolean {
+export function inScreen(env: TerminalEnv = process.env): boolean {
   return Boolean(env.STY) && !inTmux(env)
 }
 
 /** True when stdout is running inside tmux or GNU screen (including `TERM=screen*`). */
-export function inMultiplexer(env: NodeJS.ProcessEnv = process.env): boolean {
+export function inMultiplexer(env: TerminalEnv = process.env): boolean {
   return inTmux(env) || inScreen(env) || (env.TERM ?? "").startsWith("screen")
 }
 
@@ -33,7 +35,7 @@ export function wrapScreenPassthrough(sequence: string): string {
 }
 
 /** Wrap `sequence` for tmux or GNU screen when detected, else return verbatim. */
-export function wrapForMultiplexer(sequence: string, env: NodeJS.ProcessEnv = process.env): string {
+export function wrapForMultiplexer(sequence: string, env: TerminalEnv = process.env): string {
   if (inTmux(env)) return wrapTmuxPassthrough(sequence)
   if (inScreen(env)) return wrapScreenPassthrough(sequence)
   return sequence

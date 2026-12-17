@@ -88,7 +88,7 @@ export async function resolveModelMeta(
       const entry = findCatalogModel(row, provider, modelId)
       // Tier 3 (live models.dev catalog) upgrades stale static windows whenever
       // it reports a larger context length, while never rolling a newer built-in
-      // window (e.g. DeepSeek 1M) back to an outdated catalog row (P64).
+      // window (e.g. DeepSeek 1M) back to an outdated catalog row.
       if (entry && typeof entry.contextLength === "number" && entry.contextLength > 0) {
         contextWindow = staticConfig?.contextLength
           ? Math.max(staticConfig.contextLength, entry.contextLength)

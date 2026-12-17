@@ -19,9 +19,9 @@ export interface PdfDeps {
   model: string
   /** Resolves the Anthropic API key for the OCR fallback. */
   anthropicKey?: () => string | null
-  /** Optional OpenAI API key for multi-provider OCR fallback (P72). */
+  /** Optional OpenAI API key for multi-provider OCR fallback. */
   openaiKey?: () => string | null
-  /** Optional Google/Gemini API key for multi-provider OCR fallback (P72). */
+  /** Optional Google/Gemini API key for multi-provider OCR fallback. */
   geminiKey?: () => string | null
   readFileBytes?: (absPath: string) => ArrayBuffer
   isFile?: (absPath: string) => boolean
@@ -45,7 +45,7 @@ export const MAX_PDF_BYTES = 32 * 1024 * 1024
  * Lightweight zero-dependency local PDF text extraction for standard text PDFs
  * (BT...ET literal string operators). Returns extracted text when meaningful
  * readable characters are found, or null for scanned/compressed PDFs so vision
- * OCR runs next (P72).
+ * OCR runs next.
  */
 export function extractPdfTextLocal(data: ArrayBuffer): string | null {
   const raw = Buffer.from(new Uint8Array(data)).toString("latin1")
@@ -120,7 +120,7 @@ export async function resolvePdfRef(
   }
 
   // Try local offline text extraction first so non-Anthropic users without an
-  // OCR vision key can still attach text-based PDFs (P72).
+  // OCR vision key can still attach text-based PDFs.
   if (!deps.runOcr) {
     const localText = extractPdfTextLocal(data)
     if (localText) {

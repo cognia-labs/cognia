@@ -1,6 +1,6 @@
 /**
  * The `/sessions` picker: past sessions filtered by title, or — after Tab —
- * found by what was said in them (G02), each with a preview of its first
+ * found by what was said in them, each with a preview of its first
  * match and when it was written. Resuming a message-text hit asks for the
  * find bar to land on the query once the session is on screen.
  *

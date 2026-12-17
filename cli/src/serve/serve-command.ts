@@ -1,5 +1,5 @@
 /**
- * `cognia-agent serve` — the headless brain (ADR-0059 W3 / T-B3).
+ * `cognia-agent serve` — the headless Node backend (ADR-0059 / T-B3).
  *
  * Boot order (graceful stop reverses it):
  *
@@ -155,8 +155,8 @@ let liveRemoteExternalRunCount: () => number = () => 0
 let liveSchedulerRunCount: () => number = () => 0
 
 /**
- * Total live work executing inside this headless Brain for Host-update idle
- * checks (A4): execution-broker runs, paired external runs (streaming or
+ * Total live work executing inside this headless Node backend for Host-update idle
+ * checks: execution-broker runs, paired external runs (streaming or
  * admitting), and scheduled task executions (running or draining).
  */
 export function countActiveBrainRuns(sources?: {
@@ -191,7 +191,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     out.error(`${profile.error}\n`)
     return 2
   }
-  // A member's data partition (plan §9a) serves that member's data commands
+  // A member's data partition serves that member's data commands
   // only: no collaboration reader (it would use the Host's CLI session), no
   // agent workers, no account sync, no plugins.
   const personBrain = profile.host === "person-brain"
@@ -199,7 +199,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   if (personBrain) {
     // The CLI entry gave this process its own process table. A member's
     // partition never spawns locally; its agents run in the Host's sandbox
-    // pool (P6e) through the person plane its `person-agent` runtime installs.
+    // pool through the person plane its `person-agent` runtime installs.
     const { uninstallCliExternalAgentHost } = await import("../runtime/external/host-branch")
     uninstallCliExternalAgentHost()
   }
@@ -367,7 +367,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     ...workerHandlers,
     rss: () => durability.rss(),
     // Include broker runs, paired external runs, and active/draining scheduled
-    // executions so host updates never treat an active Brain as idle (A4).
+    // executions so host updates never treat an active Brain as idle.
     activeRuns: () => countActiveBrainRuns(),
     runtimeHealth: () => ({
       bootstrapped,
@@ -419,7 +419,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   const backupFilesystem = backupFailure
     ? createUnavailableBackupFilesystem(backupFailure)
     : createNodeBackupFilesystem(backupInstallationId)
-  // Account sync (ADR-0215 phase 3a): the account's own `logto login` and the
+  // Account sync (ADR-0215): the account's own `logto login` and the
   // key store `cognia-agent account-sync` enrolls into; absent unless
   // COGNIA_ACCOUNT_SYNC is on.
   const accountSync = personBrain
@@ -461,7 +461,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
     const { usePluginStore } = await import("@/stores/plugin-runtime")
     startupPlugins = () => Object.values(usePluginStore.getState().plugins)
   }
-  // A4 + P2-7: bind live active-run counters lazily (after Node shims + runtimes
+  // Bind live active-run counters lazily (after Node shims + runtimes
   // boot) so paired external turns and active/draining scheduled runs are never
   // dropped from the Brain's heartbeat `activeRuns` gauge. Skip `getTaskScheduler`
   // on `personBrain` where no operator scheduler singleton should be constructed.
@@ -477,7 +477,7 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   if (!personBrain && schedulerMod?.getTaskScheduler) {
     liveSchedulerRunCount = () => schedulerMod.getTaskScheduler().getActiveWorkCount()
   }
-  // A6 + P2-7: reconcile any persisted external-agent revision leases orphaned
+  // Reconcile any persisted external-agent revision leases orphaned
   // by a previous hard exit before declaring the Brain bootstrapped; log errors.
   if (!personBrain) {
     await import("@/lib/ai/agent/external/policy/run-admission")

@@ -12,7 +12,7 @@
  */
 import { useEffect, useRef, useState } from "react"
 
-/** Default poll cadence — relaxed to 5s + gated by terminal focus (P08). */
+/** Default poll cadence — relaxed to 5s + gated by terminal focus. */
 export const CLIPBOARD_IMAGE_POLL_MS = 5000
 
 export function useClipboardImageMonitor(opts: {

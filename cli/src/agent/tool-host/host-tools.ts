@@ -23,7 +23,9 @@ import type { ExecResult } from "./protocol"
 export interface HostToolExecutorParams {
   sessionId: string
   /** Frozen identity of the currently executing turn, if one is active. */
-  getTurnScope?: () => { turnId?: string; attemptId?: string } | undefined
+  getTurnScope?: () =>
+    | { turnId?: string; attemptId?: string; abortSignal?: AbortSignal; sandboxRuntimeRef?: string }
+    | undefined
   /** Injected in tests; defaults to the shared CLI plugin-tool handle. */
   handle?: (req: PluginToolExecRequest) => Promise<PluginToolExecResponse>
   mintToolUseId?: () => string

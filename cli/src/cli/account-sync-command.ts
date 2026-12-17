@@ -1,6 +1,6 @@
 /**
  * `cognia-agent account-sync …` — enroll and manage a headless host in the
- * person's account sync (ADR-0215 phase 3a), from the host's own terminal.
+ * person's account sync (ADR-0215), from the host's own terminal.
  *
  * The host's local account signs in with `cognia-agent logto login --account
  * <id>` (the official account), keeps its keys in `~/.cognia/account-sync/`

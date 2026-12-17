@@ -102,6 +102,8 @@ export function ScrollView({
     <Box
       ref={viewportRef}
       flexGrow={1}
+      flexShrink={1}
+      flexBasis={0}
       flexDirection="column"
       overflow="hidden"
       justifyContent={pinned ? "flex-end" : "flex-start"}

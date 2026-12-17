@@ -51,7 +51,7 @@ export interface DurabilityHandle {
 }
 
 /**
- * The one database the headless brain persists.
+ * The one database the headless Node backend persists.
  *
  * There used to be two: the account database plus the scheduler's own
  * `CogniaSchedulerDB`. Schema v219 folded the schedule into the account

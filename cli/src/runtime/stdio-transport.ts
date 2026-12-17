@@ -22,7 +22,7 @@
  */
 
 import os from "node:os"
-import readline from "node:readline"
+import { LfFrameDecoder } from "@cognia/agent-runtime-kit"
 
 import type { Transport } from "@/lib/tauri/transport-types"
 
@@ -108,8 +108,26 @@ export class StdioTransport implements Transport {
     options: StdioTransportOptions = {}
   ) {
     this.hostRpc = options.hostRpc ?? CLI_HOST_RPC_HANDLERS
-    const rl = readline.createInterface({ input: handle.stdout })
-    rl.on("line", (line) => this.onLine(line))
+    // Strict byte-level 0x0A LF decoding: avoids Node readline splitting valid
+    // JSON payloads on U+2028/U+2029 and bounds incomplete frames before decode.
+    const decoder = new LfFrameDecoder({ label: "sidecar stdio" })
+    handle.stdout.on("data", (chunk: Buffer | string) => {
+      try {
+        for (const line of decoder.push(chunk)) {
+          this.onLine(line)
+        }
+      } catch {
+        decoder.reset()
+      }
+    })
+    handle.stdout.on("end", () => {
+      try {
+        const tail = decoder.flushResidue()
+        if (tail) this.onLine(tail)
+      } catch {
+        decoder.reset()
+      }
+    })
     handle.onExit(() => {
       this.exited = true
       // Surface to the loop (mirrors the Rust "sidecar_exited" emit) and fail

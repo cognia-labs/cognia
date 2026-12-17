@@ -1,3 +1,10 @@
+/**
+ * CLI-side agent RPC runtime service (`createAgentRuntimeService`).
+ *
+ * Executes agent turns on behalf of RPC clients, resolves MCP servers and
+ * sandbox policies, bridges permission requests, and streams typed event
+ * envelopes back to callers.
+ */
 import { buildMcpServerMapResolved } from "@/lib/db/mcp-servers"
 import { randomUUID } from "node:crypto"
 
@@ -927,7 +934,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
         const sequenceDigest = canonical?.header?.sequenceDigest
 
         // Explicit idempotency key or `onConflict: "reuse"` returns the
-        // existing receipt instead of creating endless duplicate copies (A16).
+        // existing receipt instead of creating endless duplicate copies.
         const existingMatch =
           idempotencyKey || onConflict === "reuse"
             ? store.findImportedCanonical({
@@ -2226,7 +2233,7 @@ export function createAgentRuntimeService(options: AgentRuntimeServiceOptions): 
     }
     // The ids are minted here so the turn can carry them: `begin` answers with
     // the span id only, and the sidecar and external agents must nest their
-    // spans under this one rather than each starting a trace (F06).
+    // spans under this one rather than each starting a trace.
     const turnTrace = { traceId: generateTraceId(), rootSpanId: generateSpanId() }
     const traceSpanId = traceBridge.begin({
       traceId: turnTrace.traceId,

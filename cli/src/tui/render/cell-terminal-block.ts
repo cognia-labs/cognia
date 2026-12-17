@@ -132,7 +132,7 @@ function spanStyle(
 }
 
 /** Inline spans of a markdown line, styled: links accented (with OSC-8 href),
- * code tinted (with optional inlineCodeBg), strikethrough preserved (P17). */
+ * code tinted (with optional inlineCodeBg), strikethrough preserved. */
 function inlineSpans(spans: MdSpan[], palette?: ThemePalette, hyperlinks = false): TerminalSpan[] {
   return spans.flatMap((span, index) => {
     const { style, extra } = spanStyle(span, palette)
@@ -640,7 +640,7 @@ function ruled(text: string): string {
 
 /** A parsed diff as styled rows, reusing `patch-view.ts` (`renderDiffRows`) so
  * the fullscreen transcript, `DiffView`, and `/diff` share dynamic line numbers,
- * whole-block syntax highlight, row tints, and word-diff emphasis (P18). */
+ * whole-block syntax highlight, row tints, and word-diff emphasis. */
 function diffSpans(
   diff: DiffLine[],
   lang: string | undefined,

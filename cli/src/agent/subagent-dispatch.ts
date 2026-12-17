@@ -478,7 +478,7 @@ export async function handleCliDispatchAgent(
     const controller = new AbortController()
     // Background subagents have their own lifecycle independent of the foreground
     // turn's AbortSignal so pressing Ctrl+C on the foreground answer does NOT
-    // kill parked background runs (P71). Stop them explicitly via `/agents stop`
+    // kill parked background runs. Stop them explicitly via `/agents stop`
     // or session close (`cancelSessionCliBackgroundRuns`).
     startCliBackgroundRun(
       runId,

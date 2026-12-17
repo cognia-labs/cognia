@@ -3,7 +3,7 @@ import Dexie, { type Subscription } from "dexie"
 import { splitTemplateArgs } from "@/lib/slash-commands/apply-template"
 
 import { runGit as defaultRunGit, type ExecResult } from "../../agent/run-git"
-import type { DocumentFormat, TuiAction } from "../state/types"
+import type { CompanionRequirement, DocumentFormat, TuiAction } from "../state/types"
 
 /** Extract a human-readable message from an unknown thrown value. */
 export function errorMessage(err: unknown): string {
@@ -18,7 +18,13 @@ export function errorMessage(err: unknown): string {
  */
 export function openDocument(
   dispatch: (action: TuiAction) => void,
-  doc: { title: string; body: string; format: DocumentFormat; lang?: string }
+  doc: {
+    title: string
+    body: string
+    format: DocumentFormat
+    lang?: string
+    requiredTools?: CompanionRequirement[]
+  }
 ): void {
   dispatch({
     type: "OVERLAY_OPEN",
@@ -28,6 +34,7 @@ export function openDocument(
       body: doc.body,
       format: doc.format,
       ...(doc.lang ? { lang: doc.lang } : {}),
+      ...(doc.requiredTools?.length ? { requiredTools: doc.requiredTools } : {}),
     },
   })
 }

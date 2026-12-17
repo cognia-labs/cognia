@@ -59,7 +59,7 @@ export interface MascotView {
 type MoodFrames = Record<MascotMood, string[]>
 
 // One line per frame; every frame within a style/mood keeps identical display
-// width (`stringWidth`) so animation never jitters horizontally (P40).
+// width (`stringWidth`) so animation never jitters horizontally.
 const ART: Record<MascotStyle, MoodFrames> = {
   clawd: {
     idle: ["ʕ-ᴥ-ʔ"],

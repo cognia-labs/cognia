@@ -204,3 +204,14 @@ describe("MarketplaceBrowser", () => {
     expect(text).toContain("more")
   })
 })
+
+it("offers the catalog preset after the four existing lenses", () => {
+  __resetInk()
+  const onPreset = jest.fn()
+  const preset = { id: "a/x:demo", name: "Demo pack", members: ["a/x"], missingPlugins: ["gone"] }
+  const { container } = wrap({ presets: [preset], onPreset })
+  for (let i = 0; i < 4; i++) key("", { tab: true })
+  expect(container.textContent).toContain("Demo pack")
+  key("", { return: true })
+  expect(onPreset).toHaveBeenCalledWith(preset)
+})

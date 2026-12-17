@@ -5,7 +5,9 @@ import React from "react"
 import { Text, type DOMElement } from "ink"
 import { useCriticalInput } from "../../input/input-router"
 import { useCliLocale, useCliTranslations } from "../../i18n"
-import { langFromPath } from "../../markdown/highlight"
+import { terminalFileHref } from "../../runtime/editor"
+import { osc8Link, supportsHyperlinks } from "../../markdown/hyperlink"
+import { diffLanguage } from "../../markdown/shiki-terminal"
 import {
   gitDiffFileStats,
   gitDiffFileBody,
@@ -24,7 +26,8 @@ export interface GitDiffOverlayProps {
   status?: "loading" | "failed"
   onClose: () => void
   onCopy?: (body: string) => void
-  onRefresh?: () => void
+  onRefresh?: (ignoreWhitespace?: boolean) => void
+  requestedIgnoreWhitespace?: boolean
   columns?: number
   viewportRows?: number
 }
@@ -36,6 +39,7 @@ export function GitDiffOverlay({
   onClose,
   onCopy,
   onRefresh,
+  requestedIgnoreWhitespace,
   columns = 80,
   viewportRows = 24,
 }: GitDiffOverlayProps) {
@@ -43,6 +47,10 @@ export function GitDiffOverlay({
   const t = useCliTranslations("cliUiDiff")
   const theme = useTheme()
   const screenReader = useScreenReader()
+  const hyperlinks = !screenReader && supportsHyperlinks()
+  const toggleWhitespace = onRefresh
+    ? () => onRefresh(!(requestedIgnoreWhitespace ?? review.ignoreWhitespace))
+    : undefined
   const [scope, setScope] = React.useState<GitDiffScope>(review.baseRef ? "branch" : "all")
   const bodyRef = React.useRef<DOMElement | null>(null)
   const listRef = React.useRef<DOMElement | null>(null)
@@ -60,11 +68,18 @@ export function GitDiffOverlay({
     "untracked",
     ...(review.baseRef ? ["branch" as const] : []),
   ]
-  const scopedFiles = review.files.filter((file) => gitDiffFileBody(file, scope).trim())
-  const files = scopedFiles.filter(
-    (file) =>
-      (!hideViewed || !viewedPaths.has(file.path)) &&
-      file.path.toLocaleLowerCase().includes(query.toLocaleLowerCase())
+  const scopedFiles = React.useMemo(
+    () => review.files.filter((file) => gitDiffFileBody(file, scope).trim()),
+    [review, scope]
+  )
+  const files = React.useMemo(
+    () =>
+      scopedFiles.filter(
+        (file) =>
+          (!hideViewed || !viewedPaths.has(file.path)) &&
+          file.path.toLocaleLowerCase().includes(query.toLocaleLowerCase())
+      ),
+    [scopedFiles, hideViewed, viewedPaths, query]
   )
   const index = Math.max(
     0,
@@ -94,6 +109,28 @@ export function GitDiffOverlay({
     () => new Map(review.files.map((entry) => [entry.path, gitDiffFileStats(entry, scope)])),
     [review, scope]
   )
+  const diffSections = React.useMemo(() => {
+    if (!file || screenReader || file.untrackedDirectory) return
+    const selected = scope === "all" ? (["staged", "unstaged", "untracked"] as const) : [scope]
+    return selected
+      .map((side) => ({
+        label:
+          scope === "all"
+            ? t(
+                side === "staged"
+                  ? "sectionStaged"
+                  : side === "unstaged"
+                    ? "sectionUnstaged"
+                    : "sectionUntracked"
+              )
+            : undefined,
+        body: file[side] ?? "",
+        pathLabel: displayPath(file.path),
+        localPath: file.localPath,
+        lineLinks: side === "unstaged" || side === "untracked",
+      }))
+      .filter((section) => section.body.trim())
+  }, [file, scope, screenReader, t])
   const stats = file ? statsByPath.get(file.path) : undefined
 
   useCriticalInput(
@@ -110,6 +147,7 @@ export function GitDiffOverlay({
         handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
         return
       }
+      if (!key.ctrl && !key.meta && input === "w") return toggleWhitespace?.()
       if (key.ctrl && input === "r") return onRefresh?.()
       if (focus === "files" && input === "/") return setSearchDraft(query)
       if (focus === "files" && input === "x" && file) {
@@ -167,6 +205,7 @@ export function GitDiffOverlay({
         return (
           searchDraft !== null ||
           focus === "files" ||
+          !file ||
           key.tab ||
           Boolean(key.ctrl && (key.leftArrow || key.rightArrow || input === "r"))
         )
@@ -178,7 +217,8 @@ export function GitDiffOverlay({
     <SplitDocumentOverlay
       title={
         <>
-          {t("title")} · {scopeLabel} ·{" "}
+          {t("title")} · {review.ignoreWhitespace ? t("ignoringWhitespace") + " · " : ""}
+          {scopeLabel} ·{" "}
           {status && !review.files.length
             ? t(status)
             : t(files.length === 1 ? "file" : "files", { count: files.length })}
@@ -190,6 +230,9 @@ export function GitDiffOverlay({
       }
       footer={
         <>
+          {onRefresh
+            ? t(review.ignoreWhitespace ? "showWhitespace" : "ignoreWhitespace") + " · "
+            : ""}
           {t(focus === "files" ? "navigation" : "detailNavigation")}
           {focus === "files" && onRefresh ? ` · ${t("refresh")}` : ""}
           {focus === "files" && file
@@ -227,7 +270,9 @@ export function GitDiffOverlay({
                 wrap="truncate-middle"
               >
                 {isSelected ? "› " : isViewed ? "✓ " : "  "}
-                {displayPath(entry.path)}
+                {hyperlinks && entry.localPath
+                  ? osc8Link(terminalFileHref(entry.localPath), displayPath(entry.path), true)
+                  : displayPath(entry.path)}
                 {entry.untrackedDirectory
                   ? `  ${t("directory")}`
                   : `  +${statsByPath.get(entry.path)!.additions} −${statsByPath.get(entry.path)!.deletions}`}
@@ -253,15 +298,9 @@ export function GitDiffOverlay({
               title: displayPath(file.path),
               body: gitDiffFileBody(file, scope, locale),
               format: screenReader ? "text" : "diff",
-              lang: screenReader ? "diff" : langFromPath(file.path),
-              diffSections:
-                !screenReader && scope === "all" && !file.untrackedDirectory
-                  ? [
-                      { label: t("sectionStaged"), body: file.staged },
-                      { label: t("sectionUnstaged"), body: file.unstaged },
-                      { label: t("sectionUntracked"), body: file.untracked },
-                    ].filter((section) => section.body.trim())
-                  : undefined,
+              lang: screenReader ? "diff" : diffLanguage(file.path),
+              diffSections,
+              onToggleWhitespace: toggleWhitespace,
               onCopy,
               onClose: () => setFocus("files"),
             }

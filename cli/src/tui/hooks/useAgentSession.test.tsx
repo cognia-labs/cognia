@@ -29,6 +29,15 @@ import type {
 } from "@cognia/agent-config-types/agent-execution"
 import type { AgentWorkspaceCaptureUnavailableReason } from "@cognia/agent-config-types/agent-run-result"
 import { openWorkerTurnCapture } from "../../worker/workspace-client"
+import {
+  compactSession as mockCompactSession,
+  HOST_OWNED_TRANSCRIPT_CONTROL,
+} from "@/lib/ai/agent/execution/sidecar-client"
+
+jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
+  ...jest.requireActual("@/lib/ai/agent/execution/sidecar-client"),
+  compactSession: jest.fn(async () => undefined),
+}))
 
 jest.mock("../../worker/workspace-client", () => ({
   ...jest.requireActual("../../worker/workspace-client"),
@@ -132,6 +141,7 @@ function harness(
     })
   const send = jest.fn(sendImpl)
   const prepareForSubagent = jest.fn(async () => {})
+  const preparePreviewHost = jest.fn(async (_signal: AbortSignal) => true)
   const close = jest.fn(async () => {})
   const compact = jest.fn(async (_focus?: string) => {})
   const invalidateOptions = jest.fn()
@@ -144,6 +154,7 @@ function harness(
     return {
       sessionId: "s",
       prepareForSubagent,
+      preparePreviewHost,
       send,
       close,
       ...(opts.config?.agentBackend === "codex" ? { compact } : {}),
@@ -203,6 +214,7 @@ function harness(
   return {
     actions,
     prepareForSubagent,
+    preparePreviewHost,
     send,
     close,
     compact,
@@ -228,6 +240,24 @@ function harness(
     unmount,
   }
 }
+
+it("prepares the external preview bridge without submitting a model turn", async () => {
+  const h = harness({ config: { agentBackend: "pi-rpc" } })
+  h.preparePreviewHost.mockResolvedValueOnce(false)
+  try {
+    const controller = new AbortController()
+    expect(await h.api().preparePreviewHost!(controller.signal)).toBe(false)
+    expect(await h.api().preparePreviewHost!(controller.signal)).toBe(true)
+    controller.abort()
+    expect(await h.api().preparePreviewHost!(controller.signal)).toBe(false)
+    expect(h.preparePreviewHost).toHaveBeenCalledTimes(2)
+    expect(h.preparePreviewHost).toHaveBeenCalledWith(controller.signal)
+    expect(h.create).toHaveBeenCalledTimes(1)
+    expect(h.send).not.toHaveBeenCalled()
+  } finally {
+    h.unmount()
+  }
+})
 
 it("prepares manual subagents on the owned cold session without a main turn", async () => {
   const h = harness()
@@ -1759,6 +1789,97 @@ describe("useAgentSession", () => {
     })
   })
 
+  it("default compact verifies CLI visibility and passes HOST_OWNED_TRANSCRIPT_CONTROL to compactSession", async () => {
+    const mockedCompact = jest.mocked(mockCompactSession)
+    mockedCompact.mockClear()
+    const actions: TuiAction[] = []
+    const sidecarHandlers = new Set<(p: unknown) => void>()
+    const assertPersonalControlVisibility = jest.fn(async () => undefined)
+    const create: CreateSession = jest.fn(() => ({
+      sessionId: "s",
+      send: jest.fn(async () => result()),
+      close: jest.fn(async () => {}),
+      invalidateOptions: jest.fn(),
+      setPermissionMode: jest.fn(async (mode: string) => mode),
+      listThinkingLevels: jest.fn(async () => []),
+      setThinkingLevel: jest.fn(async () => undefined),
+      isLive: () => true,
+      assertPersonalControlVisibility,
+    })) as unknown as CreateSession
+    const { result: hook, unmount } = renderHook(() =>
+      useAgentSession({
+        config,
+        dispatch: (action) => actions.push(action),
+        createSession: create,
+        subscribeSidecar: (handler) => {
+          sidecarHandlers.add(handler)
+          return () => void sidecarHandlers.delete(handler)
+        },
+      })
+    )
+    try {
+      await act(async () => {
+        await hook.current.send("hi")
+      })
+      await act(async () => {
+        const pending = hook.current.compact("keep decisions")
+        await Promise.resolve()
+        for (const handler of sidecarHandlers) {
+          handler({
+            type: "event",
+            sessionId: "s",
+            event: {
+              type: "system",
+              subtype: "compact_boundary",
+              compact_metadata: { trigger: "manual", pre_tokens: 10_000, post_tokens: 2_000 },
+            },
+          })
+        }
+        await pending
+      })
+      expect(assertPersonalControlVisibility).toHaveBeenCalledTimes(1)
+      expect(mockedCompact).toHaveBeenCalledWith("s", "keep decisions", {
+        hostOwnedTranscriptControl: HOST_OWNED_TRANSCRIPT_CONTROL,
+      })
+
+      mockedCompact.mockClear()
+      assertPersonalControlVisibility.mockRejectedValueOnce(
+        new Error("personal_visibility_changed")
+      )
+      await act(async () => {
+        await hook.current.compact("blocked")
+      })
+      expect(mockedCompact).not.toHaveBeenCalled()
+      expect(actions).toContainEqual({
+        type: "NOTICE",
+        message: "Compaction failed: personal_visibility_changed",
+      })
+
+      // Aborting/closing while assertPersonalControlVisibility is pending must
+      // not dispatch a stale compact against a closed or replaced session.
+      mockedCompact.mockClear()
+      let releaseVisibility!: () => void
+      assertPersonalControlVisibility.mockImplementationOnce(
+        () =>
+          new Promise<undefined>((resolve) => {
+            releaseVisibility = () => resolve(undefined)
+          })
+      )
+      let stalePending!: Promise<void>
+      act(() => {
+        stalePending = hook.current.compact("stale")
+      })
+      await act(async () => {
+        await hook.current.close()
+        releaseVisibility()
+        await stalePending
+      })
+      expect(mockedCompact).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+    }
+  })
+
   it("drops the session on a NON-recoverable error (dead sidecar) so the next send respawns", async () => {
     const h = harness()
     // First send succeeds — session is created lazily.
@@ -2816,5 +2937,21 @@ describe("checkpoints on the real store", () => {
     } finally {
       hook.unmount()
     }
+  })
+
+  it("passes canonicalPrompt to session.send when preparePrompt injects shell output", async () => {
+    const h = harness()
+    const injected =
+      '<shell_output command="node -v" exit="0">\nv26.12.1\n</shell_output>\n\nShip v1.'
+    await act(async () => {
+      await h.api().send("Ship v1.", async () => injected)
+    })
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({ type: "TURN_START", prompt: "Ship v1." })
+    )
+    expect(h.send).toHaveBeenCalledWith(
+      injected,
+      expect.objectContaining({ canonicalPrompt: "Ship v1." })
+    )
   })
 })

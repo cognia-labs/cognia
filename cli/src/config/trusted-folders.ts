@@ -562,7 +562,7 @@ export function revokeFolder(home: string, cwd: string, osHome?: string | null):
   return removed
 }
 
-/** Turn enforcement on or off for every runner on this machine (D23). */
+/** Turn enforcement on or off for every runner on this machine. */
 export function setTrustEnforced(home: string, enforce: boolean): void {
   update(home, (file) => {
     file.enforce = enforce

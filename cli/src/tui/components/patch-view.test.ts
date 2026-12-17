@@ -3,11 +3,13 @@ import {
   mixColor,
   pairDelAddLines,
   parsePatchBody,
+  patchLineAtOffset,
   preparePatchLines,
+  refinePatchLines,
   type PatchViewOptions,
 } from "./patch-view"
 import { expandPalette } from "../theme/palette"
-import type { TerminalLine } from "../render/terminal-block"
+import { terminalStringWidth, type TerminalLine } from "../render/terminal-block"
 
 const t = (key: string, params?: Record<string, string | number>) =>
   params
@@ -390,14 +392,38 @@ describe("preparePatchLines · split", () => {
     expect(extraRow!.split("│")[0].trim()).toBe("")
   })
 
-  it("truncates over-wide cells with an ellipsis instead of wrapping", () => {
+  it("wraps over-wide cells with continuation markers and preserves every glyph", () => {
     const { lines } = preparePatchLines(
       [{ body: `diff --git a/f b/f\n@@ -1 +1,2 @@\n ctx\n+${"y".repeat(200)}\n` }],
       opts({ layout: "split", width: 40 })
     )
-    const row = plains(lines).find((p) => p.includes("y"))
-    expect(row).toContain("…")
-    expect(row!.length).toBeLessThanOrEqual(40)
+    const rows = plains(lines).filter((p) => p.includes("y"))
+    expect(rows[1]).toContain("↳")
+    expect(rows.join("").match(/y/g)).toHaveLength(200)
+    expect(rows.every((p) => terminalStringWidth(p) <= 40 && !p.includes("…"))).toBe(true)
+  })
+
+  it("maps search offsets past tabs and wide glyphs in either column and narrow fallback", () => {
+    const prefix = "\t界".repeat(50)
+    const body = `diff --git a/f b/f\n@@ -1 +1 @@\n-${prefix}Q\n+${prefix}Z\n`
+    for (const width of [6, 40]) {
+      const { lines, logicalRows } = preparePatchLines([{ body }], opts({ layout: "split", width }))
+      for (const marker of ["Q", "Z"]) {
+        const source = logicalRows.find((row) => row.text.endsWith(marker))!
+        const line = patchLineAtOffset(source, source.text.indexOf(marker))
+        expect(line).toBeGreaterThan(source.line)
+        expect(lines[line].plain).toContain(marker)
+      }
+    }
+  })
+
+  it("aligns search offsets with single-cell tab markers in whitespace-only changes", () => {
+    const code = "target" + "x".repeat(200)
+    const body = `diff --git a/f b/f\n@@ -1 +1 @@\n-${code}\n+${"\t".repeat(24)}${code}\n`
+    const { lines, logicalRows } = preparePatchLines([{ body }], opts({ width: 40 }))
+    const source = logicalRows.at(-1)!
+    const line = patchLineAtOffset(source, source.text.indexOf("target"))
+    expect(lines[line].plain).toContain("target")
   })
 
   it("keeps hunk rows full width in split mode", () => {
@@ -405,4 +431,136 @@ describe("preparePatchLines · split", () => {
     expect(plains(lines)[hunkRows[0]]).toContain("@@ -1,4 +1,5 @@")
     expect(plains(lines)[hunkRows[0]]).not.toContain("│")
   })
+})
+
+describe("review alignment", () => {
+  it("matches changed lines after a leading insertion across views and suppresses unrelated emphasis", () => {
+    const body =
+      "diff --git a/f b/f\n@@ -1,4 +1,5 @@\n-const alpha = 1\n-const beta = 2\n-const gamma = 3\n-aaaaa\n+newHeader()\n+const alpha = 9\n+const beta = 8\n+const gamma = 7\n+zzzzz\n"
+    const rows = parsePatchBody(body).sections[0].hunks[0].rows
+    expect(rows[4].segments).toBeUndefined()
+    expect(rows[3].segments).toBeUndefined()
+    expect(rows[8].segments).toBeUndefined()
+    expect(rows[0].segments?.filter((s) => s.hot)).toEqual([{ text: "1", hot: true }])
+    const { lines } = preparePatchLines([{ body }], opts({ layout: "split" }))
+    for (const name of ["alpha", "beta", "gamma"]) {
+      const matched = plains(lines).filter((p) => p.includes(name))
+      expect(matched).toHaveLength(1)
+      expect(matched[0].split("│").every((s) => s.includes(name))).toBe(true)
+    }
+  })
+
+  it("identifies only unique moved blocks within a file and preserves signs", () => {
+    const from = "diff --git a/f b/f\n@@ -1,3 +0,0 @@\n-function moved() {\n-  return 1\n-}\n"
+    const to = "@@ -15,0 +16,3 @@\n+function moved() {\n+  return 1\n+}\n"
+    const render = (body: string) => plains(preparePatchLines([{ body }], opts()).lines).join("\n")
+    expect(render(from + to)).toMatch(/-⇄.*moved\(\)/)
+    expect(render(from + to)).toMatch(/\+⇄.*moved\(\)/)
+    expect(render(from + to + to)).not.toContain("⇄")
+    expect(render(from + "diff --git a/g b/g\n" + to)).not.toContain("⇄")
+  })
+
+  it("keeps whitespace-only changes visible and untinted", () => {
+    const body = "diff --git a/f b/f\n@@ -1 +1 @@\n-  return 1\n+\treturn 1 \n"
+    const raw = plains(preparePatchLines([{ body }], opts()).lines)
+    expect(raw.join("\n")).toContain("··return 1")
+    expect(raw.join("\n")).toContain("→return 1·")
+  })
+})
+
+it("isolates old and new syntax state, skipping metadata and restarting at omitted lines", () => {
+  const calls: string[] = []
+  jest.isolateModules(() => {
+    jest.doMock("../markdown/highlight", () => ({
+      ...jest.requireActual("../markdown/highlight"),
+      highlightBlockLines: (code: string) => {
+        calls.push(code)
+        return code.split("\n")
+      },
+    }))
+    const { renderDiffRows, preparePatchLines } =
+      jest.requireActual<typeof import("./patch-view")>("./patch-view")
+    renderDiffRows(
+      [
+        { kind: "del", text: "/*" },
+        { kind: "add", text: "start()" },
+        { kind: "context", text: "body()" },
+        { kind: "meta", text: "fold" },
+        { kind: "add", text: "end()" },
+      ],
+      { lang: "typescript" }
+    )
+    expect(calls).toEqual(["/*\nbody()", "start()\nbody()", "end()"])
+    calls.length = 0
+    preparePatchLines(
+      [{ body: "diff --git a/f b/f\n@@ -1,2 +1,2 @@\n-/*\n+start()\n body()\n" }],
+      opts({ lang: "typescript" })
+    )
+    expect(calls).toEqual(["/*\nbody()", "start()\nbody()"])
+  })
+  jest.dontMock("../markdown/highlight")
+})
+
+it("trusts only local inventory paths and uses new line numbers solely in worktree hunks", () => {
+  const previous = process.env.TERM_PROGRAM
+  process.env.TERM_PROGRAM = "vscode"
+  try {
+    const links = (input: { localPath?: string; lineLinks?: boolean }) =>
+      preparePatchLines([{ body: MODIFIED, pathLabel: "file.ts", ...input }], opts())
+        .lines.flatMap((line) => line.spans)
+        .filter((s) => s.trustedHref)
+        .map((s) => s.href)
+    const localPath = "/repo/space name.ts"
+    expect(links({})).toEqual([])
+    expect(links({ localPath })).toEqual([
+      "vscode://file/repo/space%20name.ts",
+      "vscode://file/repo/space%20name.ts",
+    ])
+    expect(links({ localPath, lineLinks: true })).toContain("vscode://file/repo/space%20name.ts:1")
+  } finally {
+    if (previous === undefined) delete process.env.TERM_PROGRAM
+    else process.env.TERM_PROGRAM = previous
+  }
+})
+
+it("defers large alignment, cancels on close and shares completed pairing across widths", () => {
+  jest.useFakeTimers()
+  try {
+    const lines = (sign: string, value: string) =>
+      Array.from({ length: 18 }, (_, i) => sign + "record_" + i + " = " + value).join("\n")
+    const body =
+      "diff --git a/big b/big\n@@ -1,18 +1,18 @@\n" +
+      lines("-", "a") +
+      "\n" +
+      lines("+", "b") +
+      "\n"
+    const draw = (width: number) =>
+      preparePatchLines([{ body }], opts({ layout: "split", width })).lines
+    const ready = jest.fn()
+    expect(draw(80)).toHaveLength(37)
+    const cancel = refinePatchLines([body], ready)
+    expect(cancel).toBeDefined()
+    cancel!()
+    jest.runAllTimers()
+    expect(ready).not.toHaveBeenCalled()
+    expect(draw(80)).toHaveLength(37)
+    refinePatchLines([body], ready)
+    jest.runAllTimers()
+    expect(ready).toHaveBeenCalledTimes(1)
+    expect(draw(90)).toHaveLength(19)
+    expect(refinePatchLines([body], ready)).toBeUndefined()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("keeps tabs, CJK and emoji within cell widths on both sides", () => {
+  const fragment = "中🌳\tZ".repeat(25)
+  const body = "diff --git a/f b/f\n@@ -1 +1 @@\n-" + fragment + " old\n+" + fragment + " new\n"
+  const { lines } = preparePatchLines([{ body }], opts({ layout: "split", width: 32 }))
+  expect(lines.every((row) => terminalStringWidth(row.plain) <= 32)).toBe(true)
+  const text = lines.map((row) => row.plain).join("")
+  expect(text.match(/中/g)).toHaveLength(50)
+  expect(text.match(/🌳/gu)).toHaveLength(50)
+  expect(text).not.toContain("…")
 })

@@ -114,9 +114,9 @@ export interface OpenSessionOptions {
   cwd?: string
   name?: string
   runtimeBinding?: SessionRuntimeBinding
-  /** Optional idempotency key recorded on canonical imports (A16). */
+  /** Optional idempotency key recorded on canonical imports. */
   idempotencyKey?: string
-  /** Internal overlay passed by `importCanonical` to persist lossless metadata (A09). */
+  /** Internal overlay passed by `importCanonical` to persist lossless metadata. */
   canonicalOverlay?: SessionCanonicalOverlay
   /**
    * Allow opening a session recorded against a DIFFERENT workspace. `--continue`
@@ -836,7 +836,7 @@ export function createSessionStore(options: SessionStoreOptions) {
       const baseFidelity = overlay?.importFidelity ?? manifest.legacy?.fidelity ?? "structured"
       const corrupted = invalidLines > 0 || truncatedTail
       // Never mark a session with corrupt lines or an interrupted trailing line
-      // as a clean "structured" / "native-exact" archive (A30).
+      // as a clean "structured" / "native-exact" archive.
       const importFidelity =
         corrupted && (baseFidelity === "native-exact" || baseFidelity === "structured")
           ? "contextual"

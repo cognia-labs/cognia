@@ -99,6 +99,25 @@ describe("initialChoiceIndex", () => {
 describe("permissionDetail", () => {
   const bare = { toolName: "bash", input: {} } as unknown as PermissionRequestEvent
 
+  it("shows preview actions and their targets without echoing URL parameters or form values", () => {
+    const detail = permissionDetail(
+      {
+        ...bare,
+        toolName: "terminal_browser_action",
+        input: {
+          action: "fill",
+          page: "https://example.org/form?hidden=text",
+          ref: "@e4",
+          value: "secret",
+        },
+      },
+      "fill"
+    )
+    expect(detail).toContain("https://example.org/form")
+    expect(detail).toContain("@e4")
+    expect(detail).not.toMatch(/hidden|secret/)
+  })
+
   it("prefers the concrete summary of the arguments", () => {
     expect(permissionDetail(bare, "rm -rf /tmp/x")).toBe("rm -rf /tmp/x")
   })
@@ -697,4 +716,22 @@ it("supports inline deny feedback capped at 240 chars and ignores SGR mouse sequ
   act(() => __fireInput("\x1b[<0;1;1M", {}))
   act(() => __fireInput("", { return: true }))
   expect(onResolve).toHaveBeenCalledWith({ decision: "deny", message: "a".repeat(240) })
+})
+
+it("sets flexShrink=0 on its root box so long transcripts above a docked approval never clip Deny", () => {
+  __resetInk()
+  const { container } = render(
+    <TuiInputProvider>
+      <PermissionOverlay
+        req={req}
+        choices={DEFAULT_PERMISSION_CHOICES}
+        index={0}
+        onMove={() => {}}
+        onResolve={() => {}}
+        maxRows={12}
+        columns={80}
+      />
+    </TuiInputProvider>
+  )
+  expect(container.firstElementChild).toHaveAttribute("data-flex-shrink", "0")
 })

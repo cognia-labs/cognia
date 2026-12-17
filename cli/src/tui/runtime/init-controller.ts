@@ -210,7 +210,7 @@ export function gatherProjectContext(cwd: string, io: InitFs): Omit<RewriteConte
   }
 
   // Non-JS project manifests (Rust, Python, Go, Make) so `/init rewrite` has
-  // real signals on polyglot repositories (P58).
+  // real signals on polyglot repositories.
   for (const manifest of ["Cargo.toml", "pyproject.toml", "go.mod", "Makefile"]) {
     try {
       const text = io.read(path.join(cwd, manifest)).slice(0, 600)
@@ -333,7 +333,7 @@ function runCreate(deps: InitDeps): void {
   writeNew(deps, io)
 }
 
-/** `rewrite`: ask the model, then stage for confirmation. Respects CLAUDE.md / AGENT.md when present (P58). */
+/** `rewrite`: ask the model, then stage for confirmation. Respects CLAUDE.md / AGENT.md when present. */
 async function runRewrite(deps: InitDeps): Promise<void> {
   const io = fsOf(deps)
   const detected = presentInstructionFile(deps.cwd, io)
@@ -375,7 +375,7 @@ async function runRewrite(deps: InitDeps): Promise<void> {
   stageDraft(deps, target, body, `Proposed ${targetName} rewrite — overwrite?`)
 }
 
-/** `preview`: open the active instruction file (AGENTS.md / CLAUDE.md / AGENT.md) in the read-only pager (P58). */
+/** `preview`: open the active instruction file (AGENTS.md / CLAUDE.md / AGENT.md) in the read-only pager. */
 function runPreview(deps: InitDeps): void {
   const io = fsOf(deps)
   const detected = presentInstructionFile(deps.cwd, io)

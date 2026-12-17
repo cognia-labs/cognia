@@ -33,3 +33,14 @@ it.each(["show", "files", "enable", "disable", "toggle", "delete"])(
     })
   }
 )
+
+it.each([
+  ["marketplace", "react tools"],
+  ["install", "vercel-labs/skills/find-skills"],
+  ["install", "https://skills.sh/vercel-labs/skills/find-skills"],
+])("routes /skill %s %s to the marketplace runtime", (action, arg) => {
+  expect(dispatchCommand(`/skill ${action} ${arg}`, context)).toEqual({
+    kind: "runtime",
+    runtime: { feature: "skill", action, arg },
+  })
+})

@@ -15,7 +15,11 @@ import { createCliTranslator } from "../i18n"
 import { ATTACHMENT_COMMANDS } from "../input/image-attachments"
 import { PERMISSION_MODES, resolveNotices } from "../../config/schema"
 import { deriveEffortSliderState } from "../../config/thinking"
-import { supportsFeature, unsupportedFeatureMessage } from "../runtime/backend-capabilities"
+import {
+  isBuiltinBackend,
+  supportsFeature,
+  unsupportedFeatureMessage,
+} from "../runtime/backend-capabilities"
 import {
   lastCodeBlock,
   lastToolResultText,
@@ -315,6 +319,81 @@ export const CORE_COMMANDS: CommandDescriptor[] = [
     // Rows are read live from `state.steerQueue`, and every edit goes through
     // `useSteerQueue` (which owns the queue), so the panel needs no payload.
     handler: () => ({ kind: "openOverlay", overlay: { kind: "queuedMessages" } }),
+  },
+  {
+    name: "extensions",
+    description: "browse companion tools, skills, plugins and MCP presets",
+    category: "system",
+    argumentHint: "[tools [id] | skills | plugins | mcp]",
+    handler: ({ args, config }) => {
+      const [section, id, ...rest] = args.trim().split(/\s+/)
+      if (!section) return { kind: "openOverlay", overlay: { kind: "extensions", index: 0 } }
+      if (section === "tools" && !rest.length)
+        return { kind: "openOverlay", overlay: { kind: "companionTools", initialTool: id } }
+      if (!id && section === "skills")
+        return { kind: "openOverlay", overlay: { kind: "skillMarketplace" } }
+      if (!id && section === "plugins")
+        return { kind: "runtime", runtime: { feature: "plugin", action: "marketplace" } }
+      if (!id && section === "mcp")
+        return { kind: "runtime", runtime: { feature: "mcp", action: "presets" } }
+      return {
+        kind: "notice",
+        message: createCliTranslator(config.locale, "cliUiExtensions")("usage"),
+      }
+    },
+  },
+  {
+    name: "preview",
+    description: "review and open a local file or URL in a companion pane",
+    category: "system",
+    argumentHint: "[--agent] <path | url>",
+    handler: ({ args, config, state }) => {
+      const t = createCliTranslator(config.locale, "cliUiExtensions")
+      const agentPreview = /^--agent(?:\s|$)/.test(args.trim())
+      const target = agentPreview ? args.trim().slice(7).trim() : args.trim()
+      if (
+        state.attached ||
+        process.env.COGNIA_DISABLE_PREVIEW === "1" ||
+        (agentPreview &&
+          (!target ||
+            process.env.COGNIA_DISABLE_PREVIEW_AGENT === "1" ||
+            config.permissionMode === "plan" ||
+            config.permissionMode === "dontAsk" ||
+            (config.sandbox?.enabled && config.sandbox.tier && config.sandbox.tier !== "os") ||
+            (!isBuiltinBackend(config.agentBackend) &&
+              (!state.backendCapabilities ||
+                state.backendCapabilities.backend !== config.agentBackend ||
+                (!state.backendCapabilities.features.plugins?.supported &&
+                  !state.backendCapabilities.canStartToolHost)))))
+      )
+        return { kind: "notice", message: t("agentUnavailable") }
+      if (!target)
+        return {
+          kind: "openForm",
+          form: {
+            title: t("preview"),
+            commandName: "preview",
+            specs: [
+              {
+                name: "path",
+                label: t("target"),
+                type: "string",
+                style: "positional",
+                required: true,
+              },
+            ],
+          },
+        }
+      return {
+        kind: "openOverlay",
+        overlay: {
+          kind: "companionTools",
+          initialTool: "terminal-browser",
+          previewTarget: target,
+          agentPreview,
+        },
+      }
+    },
   },
   {
     name: "tools",

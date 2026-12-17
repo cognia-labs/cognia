@@ -1,3 +1,7 @@
+/**
+ * Client for the local workspace-helper subprocess managing worker workspace bindings and turn captures.
+ */
+
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
@@ -199,6 +203,7 @@ export async function openWorkerTurnCapture(
   }
 }
 
+/** Structured error raised by worker workspace binding or capture helper operations. */
 export class WorkerWorkspaceError extends Error {
   constructor(
     readonly code: string,
@@ -225,6 +230,7 @@ export interface WorkerWorkspaceClient {
   openCapture?(): WorkerWorkspaceCapture
 }
 
+/** Create a client that communicates with the local workspace helper subprocess. */
 export function createWorkerWorkspaceClient(
   options: WorkerWorkspaceClientOptions
 ): WorkerWorkspaceClient & { openCapture(): WorkerWorkspaceCapture } {
@@ -449,6 +455,7 @@ function createCaptureSession(
   }
 }
 
+/** Locate the executable path for the local workspace helper binary. */
 export function resolveWorkerWorkspaceHelper(
   env: Record<string, string | undefined>,
   moduleUrl: string,

@@ -1132,3 +1132,22 @@ describe("createGateController PreToolUse pre-check", () => {
     await expect(p).resolves.toEqual({ decision: "allow" })
   })
 })
+
+it("forwards canonicalPrompt to session.send and TURN_START while sending the preprocessed prompt", async () => {
+  const actions: TuiAction[] = []
+  const send = jest.fn(async () => okResult())
+  const session: TurnSession = { send }
+  const modelPrompt = '<shell_output command="pwd" exit="0">\n/w\n</shell_output>\n\nBuild it'
+  await runTurn({
+    session,
+    prompt: modelPrompt,
+    canonicalPrompt: "Build it",
+    dispatch: (action) => actions.push(action),
+    gate: async () => ({ decision: "allow" }),
+  })
+  expect(actions).toContainEqual({ type: "TURN_START", prompt: "Build it" })
+  expect(send).toHaveBeenCalledWith(
+    modelPrompt,
+    expect.objectContaining({ canonicalPrompt: "Build it" })
+  )
+})

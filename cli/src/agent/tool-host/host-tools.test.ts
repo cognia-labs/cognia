@@ -8,9 +8,15 @@ import { createHostToolExecutor } from "./host-tools"
 describe("createHostToolExecutor", () => {
   it("stamps the active turn scope onto host-routed calls", async () => {
     const seen: PluginToolExecRequest[] = []
+    const abort = new AbortController()
     const exec = createHostToolExecutor({
       sessionId: "s1",
-      getTurnScope: () => ({ turnId: "t1", attemptId: "a2" }),
+      getTurnScope: () => ({
+        turnId: "t1",
+        attemptId: "a2",
+        abortSignal: abort.signal,
+        sandboxRuntimeRef: "sandbox",
+      }),
       handle: async (request) => {
         seen.push(request)
         return {
@@ -22,7 +28,9 @@ describe("createHostToolExecutor", () => {
       },
     })
     await exec("load_skill", { skill_id: "x" })
-    expect(seen[0]).toMatchObject({ turnId: "t1", attemptId: "a2" })
+    expect(seen[0]).toMatchObject({ turnId: "t1", attemptId: "a2", sandboxRuntimeRef: "sandbox" })
+    abort.abort()
+    expect(seen[0].abortSignal?.aborted).toBe(true)
   })
 
   it("routes the call through the shared CLI plugin handle, scoped to the session", async () => {

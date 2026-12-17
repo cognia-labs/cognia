@@ -206,7 +206,7 @@ export function createSidebarCatalog(home: string, persistent = true) {
     : undefined
 
   return {
-    /** Search what the listed sessions said (G02); absent when nothing is saved. */
+    /** Search what the listed sessions said; absent when nothing is saved. */
     searchBodies,
     // Local notifications merge into the previous disk scan. Only opening,
     // selecting history and the visible panel's timer read other terminals.

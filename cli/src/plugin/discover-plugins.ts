@@ -16,7 +16,7 @@ import type { PluginMcpServerPresetDef } from "@/types/plugin/plugin-mcp-preset"
 import { resolveHome } from "../config/load"
 
 /**
- * Disk roots shared by standalone CLI and the supervised headless brain.
+ * Disk roots shared by standalone CLI and the supervised headless Node backend.
  * `COGNIA_DATA_DIR` is appended because cognia-server installs remote plugins
  * into `<data>/.cognia/plugins`, while a standalone CLI keeps the established
  * project/home discovery locations. Each root scans as `<root>/.cognia/plugins`.

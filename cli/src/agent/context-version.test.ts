@@ -31,6 +31,18 @@ function input(overrides: Partial<Parameters<typeof hashContextVersion>[0]> = {}
 }
 
 describe("contextVersionProjection", () => {
+  it("restarts a broker whose preview target changed while its tool names stayed the same", () => {
+    const version = (description: string) =>
+      hashContextVersion(
+        input({
+          sendOptions: {
+            ...BASE_OPTIONS,
+            pluginTools: [{ name: "terminal_browser_action", description }],
+          } as SendOptions,
+        })
+      )
+    expect(version("preview1")).not.toBe(version("preview2"))
+  })
   it("keeps only semantic fields and sorts every set-like list", () => {
     const projection = contextVersionProjection(
       input({

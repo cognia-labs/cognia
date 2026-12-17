@@ -1,3 +1,11 @@
+/**
+ * Ink TUI global keyboard and mouse input hook (`useGlobalKeys`).
+ *
+ * Dispatches keybinding chords, scroll and transcript-cursor navigation,
+ * selection and click-target handling, clipboard copy, mode cycling, and
+ * foreground-run/exit interrupts.
+ */
+
 import { useRef } from "react"
 import { measureElement, type DOMElement, type Key } from "ink"
 import type { MutableRefObject } from "react"
@@ -97,10 +105,10 @@ export interface GlobalKeysDeps {
   hasForegroundRun: () => boolean
   killForegroundBash: () => boolean
   backgroundForegroundBash: () => boolean
-  /** Open the current draft in `$EDITOR` and load the edited text back (P29). */
+  /** Open the current draft in `$EDITOR` and load the edited text back. */
   composeInEditor?: () => void
   /** Ref tracking whether the composer's Vim NORMAL mode is active so Ctrl+R
-   * reaches Vim redo instead of global historySearch (P25). */
+   * reaches Vim redo instead of global historySearch. */
   vimNormalActiveRef?: MutableRefObject<boolean>
   copyClipboard: (text: string) => Promise<CopyResult>
   runCommandLine: (line: string) => void
@@ -329,12 +337,12 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
   const shouldHandleGlobal = (input: string, key: Key): boolean => {
     if (deps.state.phase !== "chat") return true
     if (deps.cursor.state.find || deps.state.backtrack) return true
-    // In Vim NORMAL mode, Ctrl+R is Vim redo — never hijack it for historySearch (P25).
+    // In Vim NORMAL mode, Ctrl+R is Vim redo — never hijack it for historySearch.
     if (deps.vimNormalActiveRef?.current && key.ctrl && input === "r") return false
     const draftEmpty = bufferText(deps.state.input.buffer).length === 0
     if (deps.fullscreen && !deps.overlayOpen) {
       const mouse = parseMouseEvent(input)
-      // While a composer popup (/ or @) is open, let the popup own clicks & wheels (P25).
+      // While a composer popup (/ or @) is open, let the popup own clicks & wheels.
       if (
         mouse &&
         deps.composerPopupOpen.current &&
@@ -551,7 +559,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         const mouse = parseMouseEvent(input)
         if (mouse) {
           // While a composer popup (/ or @) owns input, never let transcript
-          // click-to-expand or drag selection steal clicks/wheel over the popup (P25).
+          // click-to-expand or drag selection steal clicks/wheel over the popup.
           if (composerPopupOpen.current && (mouse.kind === "click" || mouse.kind === "wheel")) {
             return false
           }
@@ -573,7 +581,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           // comes back up without a drag: the selection controller still gets
           // the press as its drag anchor, so text in any card stays selectable.
           // Clip strictly to the visible ScrollView window so overflow rows
-          // behind the composer/popups cannot be toggled (P25).
+          // behind the composer/popups cannot be toggled.
           if (
             mouse.kind === "click" &&
             fullscreen &&
@@ -719,7 +727,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         if (res.kind === "prefix") return
         if (res.kind === "action") chord = res.action
       }
-      // Page with Ctrl+U / Ctrl+D only when the draft is empty and no leader chord won (P25).
+      // Page with Ctrl+U / Ctrl+D only when the draft is empty and no leader chord won.
       const draftEmpty = bufferText(state.input.buffer).length === 0
       if (
         fullscreen &&
@@ -735,7 +743,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         scroll.halfPageDown()
         return
       }
-      // Support both single-step AND two-step chord bindings for editor actions (P30):
+      // Support both single-step AND two-step chord bindings for editor actions:
       // single-step bindings let Input.tsx handle them via `interpretKey`; two-step
       // bindings already consumed the leader here so dispatch them directly.
       const isTwoStep = (action: KeybindableAction) =>
@@ -799,7 +807,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         return
       }
       // Reverse-history-search over the composer history (readline parity). Yield
-      // Ctrl+R to Vim NORMAL mode so Vim redo keeps working (P25).
+      // Ctrl+R to Vim NORMAL mode so Vim redo keeps working.
       if (chord === "historySearch") {
         if (deps.vimNormalActiveRef?.current && key.ctrl && input === "r") return false
         dispatch({

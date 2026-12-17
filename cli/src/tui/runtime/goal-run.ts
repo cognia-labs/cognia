@@ -1,4 +1,3 @@
-import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
 /**
  * Streaming `/goal` runner for the TUI.
  *
@@ -16,6 +15,7 @@ import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
  * is its interactive counterpart.
  */
 
+import { personalEgressOptionsSource } from "@/lib/execution/personal-egress"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { Goal } from "@/types/goal"
 import type { LlmClient } from "@/lib/twin/distill/llm"

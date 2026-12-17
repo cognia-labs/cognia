@@ -192,7 +192,7 @@ export async function workflowInspect(id: string, deps: WorkflowDeps): Promise<v
   // App.tsx wiring and never leak the subscription.
   if (deps.signal?.aborted) return
   // Stop any previously active inspect watcher before starting a new one so
-  // repeated opens never accumulate leaked Dexie liveQuery subscriptions (P63).
+  // repeated opens never accumulate leaked Dexie liveQuery subscriptions.
   stopActiveWorkflowInspectWatch()
   const watch = startRunsWatch({
     workflowId: id,

@@ -26,7 +26,7 @@ import {
   resolveSendOptions as defaultResolveSendOptions,
   type BuildOptionsContext,
 } from "@/lib/claude/build-options"
-import { runAndCaptureAssistantReply as defaultCapture } from "@/lib/ai/agent/execution/run-and-capture"
+import type { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import { type CaptureStreamEvent, RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
 import { closeSession as defaultCloseSession } from "@/lib/ai/agent/execution/sidecar-client"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
@@ -43,6 +43,8 @@ import { composeSubagentSystemPrompt } from "@/lib/agent/prompts/subagent-frame"
 import { buildCliOperatingRules } from "../config/default-system-prompt"
 import { type ResolvedConfig } from "../config/schema"
 import { type PermissionResponder } from "./permission-gate"
+import { captureCliReply } from "./personal-history"
+import { readTranscript } from "./transcript"
 import { subagentSessionId } from "./subagent-session-id"
 import { approvalKey } from "./command-approval"
 import { type PrimedCliPromptOverrides } from "./prompt-overrides"
@@ -122,7 +124,7 @@ export interface RunCliSubagentDeps {
   resolveLoadableSkills?: CliContextAssemblerParams["resolveLoadableSkills"]
   ensureDb?: CliContextAssemblerParams["ensureDb"]
   loadPluginRuntime?: CliContextAssemblerParams["loadPluginRuntime"]
-  capture?: typeof defaultCapture
+  capture?: typeof runAndCaptureAssistantReply
   closeSession?: (sessionId: string) => Promise<void>
   /** Optional seam for executing external-preset subagents in tests (F06). */
   executeExternal?: (input: {
@@ -387,7 +389,12 @@ export async function runCliSubagent(
   }
 
   const resolveOptions = deps.resolveOptions ?? defaultResolveSendOptions
-  const capture = deps.capture ?? defaultCapture
+  // Root session owns the canonical JSONL transcript even for nested subagents
+  // (`<root>::sub-<id>`), so personal marks propagate through the whole tree
+  // and `captureCliReply` opens a verified Host execution run for egress guards.
+  const rootSessionId = parentSessionId.split("::sub-")[0] || parentSessionId
+  const capture =
+    deps.capture ?? captureCliReply.bind(null, deps.home, readTranscript(deps.home, rootSessionId))
   const closeSession = deps.closeSession ?? defaultCloseSession
   const mintId = deps.mintId ?? defaultMintId
 
@@ -567,6 +574,8 @@ export async function runCliSubagent(
     deps.nesting?.register(childSessionId)
     deps.signal?.throwIfAborted()
     const result = await capture(childSessionId, prompt, sendOptions, {
+      // Child runs are owned by the CLI host, not an app Dexie session row.
+      transcriptRuntime: "host-owned",
       signal: controller.signal,
       // No hard wall-clock: a dispatched subagent is autonomous and may
       // legitimately run for many minutes (deep analysis, many tool legs),

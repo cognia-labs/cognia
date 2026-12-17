@@ -1,3 +1,8 @@
+/**
+ * HTTP and SSE client for attaching to a running Cognia desktop or headless HostState server
+ * for session handoff, event streaming, and attached-host discovery.
+ */
+
 import type {
   AllowedHostStateIntent,
   HostStateActionReceipt,
@@ -37,6 +42,7 @@ import { realOutput, type OutputSink } from "../cli/output"
 
 const HOST_STATE_BASE_PATH = "/api/dev/host-state"
 
+/** Sequence-gap metadata reported when the SSE event stream misses buffered events. */
 export interface AgentEventsGapInfo {
   /** Highest cursor carried by this gap response (end of retained tail). */
   latestCursor: number
@@ -46,6 +52,7 @@ export interface AgentEventsGapInfo {
   retainedEvents: readonly AgentEventEnvelope[]
 }
 
+/** Client interface for querying sessions, sending turns, and streaming events from HostState. */
 export interface LocalHostStateClient {
   snapshot(request: HostStateSnapshotRequest, signal?: AbortSignal): Promise<HostStateSnapshot>
   submit(request: HostStateSubmitRequest, signal?: AbortSignal): Promise<HostStateSubmitResponse>
@@ -68,6 +75,17 @@ export interface LocalHostStateClient {
   ): Promise<void>
 }
 
+const DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS = 15_000
+
+function defaultBridgeTimeout(signal?: AbortSignal): AbortSignal | undefined {
+  if (signal) return signal
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.timeout(DEFAULT_BRIDGE_REQUEST_TIMEOUT_MS)
+  }
+  return undefined
+}
+
+/** Create an HTTP/SSE client connected to a local Cognia HostState server. */
 export function createLocalHostStateClient(
   endpoint: BridgeEndpoint,
   deps: Pick<HandoffClientDeps, "fetch"> = {}
@@ -75,6 +93,7 @@ export function createLocalHostStateClient(
   const fetcher = deps.fetch ?? fetch
 
   const post = async <T>(path: string, payload: unknown, signal?: AbortSignal): Promise<T> => {
+    const effectiveSignal = defaultBridgeTimeout(signal)
     const response = await fetcher(`${endpoint.baseUrl}${HOST_STATE_BASE_PATH}/${path}`, {
       method: "POST",
       headers: {
@@ -82,7 +101,7 @@ export function createLocalHostStateClient(
         [DEV_TOKEN_HEADER]: endpoint.devToken,
       },
       body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
     })
     if (!response.ok) throw new Error(`host_state_bridge_http_${response.status}`)
     const envelope = (await response.json()) as { ok?: unknown; result?: unknown; error?: unknown }
@@ -234,7 +253,7 @@ export function createLocalHostStateClient(
           if (signal.aborted) return
           // State was recovered at `recoveredCursor` (defaulting to the cursor
           // immediately before the retained tail). Replay any retained events
-          // strictly after that cursor rather than silently dropping them (F08).
+          // strictly after that cursor rather than silently dropping them.
           const recoveredCursor =
             typeof resyncedCursor === "number" &&
             Number.isSafeInteger(resyncedCursor) &&
@@ -265,6 +284,7 @@ export function createLocalHostStateClient(
   }
 }
 
+/** Persisted connection record identifying a currently attached HostState server. */
 export interface AttachedHostStateRecord {
   accountId: string
   runtimeTargetId: string
@@ -274,6 +294,7 @@ export interface AttachedHostStateRecord {
   attachedAt: number
 }
 
+/** Return the filesystem path where the attached HostState record is persisted. */
 export function attachedHostStatePath(home = resolveHome(process.env, os.homedir())): string {
   return path.join(home, "attached-host.json")
 }
@@ -569,7 +590,7 @@ export async function attachLocalHost(
     )
     // A detach or re-attach may have completed while the snapshot request was
     // in flight; never rewrite `attached-host.json` or notify the TUI for a
-    // stale binding (F09).
+    // stale binding.
     if (!isBindingActive()) throw attachAbortError(options.signal)
     record.hostId = fresh.hostId
     record.hostGeneration = fresh.hostGeneration
@@ -624,7 +645,7 @@ export async function attachLocalHost(
             return explicitCursor
           }
           // Default to the cursor immediately before retained tail events so
-          // `subscribeAgentEvents` replays them after the state resync (F08).
+          // `subscribeAgentEvents` replays them after the state resync.
           return retainedStartCursor
         }
       )

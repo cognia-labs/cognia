@@ -1,3 +1,10 @@
+/**
+ * Node.js process backend for spawning and managing external agent runtimes.
+ *
+ * Validates command allowlists and sandbox policy ceilings, builds isolated
+ * child environments and MCP config overlays, and frames stdout/stderr streams.
+ */
+
 import {
   validateExternalAgentSandboxPolicy,
   type ExternalAgentProcessSandboxPolicy,

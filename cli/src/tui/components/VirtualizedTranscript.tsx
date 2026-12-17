@@ -7,6 +7,9 @@ import { absoluteTopLeft } from "../input/element-position"
 import { parseMouseEvent } from "../input/mouse"
 import { TUI_INPUT_PRIORITY, useTuiInput } from "../input/input-router"
 
+import { diffFilePath } from "../markdown/diff"
+import { diffLanguage, useDiffLanguage } from "../markdown/shiki-terminal"
+import { isDiffTool } from "../format/tools"
 import type { Cell } from "../state/types"
 import {
   anchorAtRow,
@@ -206,6 +209,7 @@ export function VirtualizedTranscript({
   const locale = useCliLocale()
   const containerRef = React.useRef<DOMElement | null>(null)
   const blockCache = React.useMemo(() => new TerminalBlockCache(), [])
+  const loadedGrammars = useDiffLanguage()
   const safeWidth = transcriptRowWidth(width)
   // One string per theme / preference set, reused by every cache key, so an
   // unchanged key compares by reference.
@@ -256,6 +260,10 @@ export function VirtualizedTranscript({
       const cellWidth =
         cell.id === focusedCellId ? Math.max(1, safeWidth - FOCUS_GUTTER) : safeWidth
       const cellVerbose = verbose || cell.id === revealCellId
+      const grammar =
+        loadedGrammars.size && cell.kind === "tool" && isDiffTool(cell.toolName)
+          ? diffLanguage(diffFilePath(cell.input) ?? "")
+          : undefined
       // The cell holding the current find match keeps that match on screen.
       const reveal =
         matchHit && matchQuery && matchHit.cellId === cell.id
@@ -265,7 +273,7 @@ export function VirtualizedTranscript({
         key: {
           id: cell.id,
           width: cellWidth,
-          theme: context,
+          theme: grammar && loadedGrammars.has(grammar) ? context + ":" + grammar : context,
           preferences: `${locale}:${cellVerbose ? "verbose" : "compact"}:${blank}:${graphics}:${linksEnabled}${reveal ? `:reveal:${reveal.line}:${reveal.query}` : ""}`,
           revision: cellRenderRevision(cell),
         },
@@ -288,6 +296,7 @@ export function VirtualizedTranscript({
     safeWidth,
     theme,
     themeKey,
+    loadedGrammars,
     verbose,
     prefs,
     prefsKey,

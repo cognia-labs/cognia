@@ -1,5 +1,5 @@
 /**
- * `cognia-agent host login <name> --invitation 'cgnp4|…'` (ADR-0224 A2).
+ * `cognia-agent host login <name> --invitation 'cgnp4|…'` (ADR-0224).
  *
  * A pairing invitation printed by `cognia-server pair` or shown as the
  * desktop's QR names everything a login needs: the Host's address, its TLS

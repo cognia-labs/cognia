@@ -253,7 +253,7 @@ function ensureProjectIgnore(cwd: string, fsx: HostsFs | undefined): string | nu
 
 /**
  * Said after a relay pairing. With a relay room of its own the CLI keeps
- * working from here (ADR-0224 A4); without one (an older host) it can only
+ * working from here (ADR-0224); without one (an older host) it can only
  * use the address, which did not answer.
  */
 export function relayLoginNote(endpoint: string, hasRelayRoom: boolean): string {

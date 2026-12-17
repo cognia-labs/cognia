@@ -6,6 +6,7 @@ import nodeOs from "node:os"
 import nodePath from "node:path"
 import {
   discoverDiskSkills,
+  diskSkillIdentity,
   findDiskSkillByCanonicalId,
   listSkillBundledFiles,
   seedDiskSkills,
@@ -42,6 +43,20 @@ const SKILL = (name: string, body = "Do the thing.") =>
   `---\nname: ${name}\ndescription: ${name} desc\n---\n\n${body}`
 
 describe("discoverDiskSkills", () => {
+  it("uses the same canonical identity for install locks and scoped rediscovery", async () => {
+    const fs = memFs(
+      { "/global": ["Other.md", "My_skill.md"] },
+      {
+        "/global/My_skill.md": "# My skill\nRun this.",
+        "/global/Other.md": "# Other\nSkip this.",
+      }
+    )
+    const identity = diskSkillIdentity("global", "my-skill")
+    expect(identity).toEqual({ id: "my-skill", canonicalId: "cli-disk:global:my-skill" })
+    const result = await discoverDiskSkills([{ dir: "/global", source: "global" }], fs, "my-skill")
+    expect(result).toMatchObject([identity])
+  })
+
   it("discovers folder (SKILL.md) and flat (*.md) skills", async () => {
     const fs = memFs(
       {
@@ -469,4 +484,15 @@ it("lists deeply nested files without traversing symlink cycles or outside direc
   } finally {
     await nodeFs.rm(dir, { recursive: true, force: true })
   }
+})
+
+it("can discover one normalized disk name without parsing unrelated files", async () => {
+  const fs = memFs(
+    { "/root": ["unrelated.md", "my_skill.md"] },
+    { "/root/unrelated.md": SKILL("Other"), "/root/my_skill.md": SKILL("Match") }
+  )
+  const read = jest.spyOn(fs, "readText")
+  const found = await discoverDiskSkills([{ dir: "/root", source: "global" }], fs, "my_skill")
+  expect(found.map((s) => s.id)).toEqual(["my-skill"])
+  expect(read).toHaveBeenCalledTimes(1)
 })

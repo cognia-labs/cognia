@@ -9,8 +9,6 @@
  *   - agents → `discoverDispatchableAgents` (`agent/discover-agents.ts`): native
  *     `.cognia/agents` + autonomously-reused Claude Code / Codex subagents
  */
-import os from "node:os"
-
 import { listSkills as dbListSkills, upsertSkillByCanonicalId } from "@/lib/db/skills"
 import type { Skill } from "@cognia/agent-config-types"
 
@@ -23,7 +21,8 @@ import {
 import {
   seedDiskSkills,
   skillOriginLabel,
-  type SkillScanOptions,
+  skillScanOptionsOf,
+  type SkillScanDeps,
 } from "../../skill/discover-skills"
 import { ensureCliDb } from "../../db/bootstrap"
 import { discoverDispatchableAgents, type AgentSummary } from "../../agent/discover-agents"
@@ -32,18 +31,10 @@ import { displaySkillName } from "../runtime/active-skills"
 import { fuzzyFilter } from "../runtime/fuzzy-filter"
 import type { MentionCandidate } from "./types"
 
-export interface MentionProviderDeps {
+export interface MentionProviderDeps extends SkillScanDeps {
   cwd: string
-  /** CLI home (`~/.cognia`) — skill discovery + scan dirs hang off it. */
-  home: string
-  /** OS home (`~`) — Claude Code / Codex skill dirs. Defaults to `os.homedir()`. */
-  osHome?: string
   /** Discovery roots (project + home) for `.cognia/agents`. */
   roots: string[]
-  /** Reuse external agent skill dirs. Defaults to on. */
-  externalSkills?: boolean
-  /** Extra skill dirs from `config.skillDirs`. */
-  skillDirs?: string[]
   // ── Injectable seams (tests) ──────────────────────────────────────────────
   /** List all skills (defaults to the Dexie reader). */
   listSkills?: () => Promise<Skill[]>
@@ -68,24 +59,7 @@ export interface MentionProviders {
   invalidate?: () => void
 }
 
-export interface SkillScanDeps {
-  cwd?: string
-  home: string
-  osHome?: string
-  externalSkills?: boolean
-  skillDirs?: string[]
-}
-
-/** Build the disk-scan options from deps — shared by mention providers and `/skill`. */
-export function skillScanOptionsOf(deps: SkillScanDeps): SkillScanOptions {
-  return {
-    cwd: deps.cwd ?? ".",
-    home: deps.home,
-    osHome: deps.osHome ?? os.homedir(),
-    customDirs: deps.skillDirs,
-    external: deps.externalSkills !== false,
-  }
-}
+export { skillScanOptionsOf, type SkillScanDeps } from "../../skill/discover-skills"
 
 /**
  * Friendly, space-free mention token for a skill. The Dexie row id is opaque for
@@ -134,7 +108,7 @@ function agentToCandidate(agent: AgentSummary): MentionCandidate {
  */
 export function createMentionProviders(deps: MentionProviderDeps): MentionProviders {
   const listAllSkills = deps.listSkills ?? dbListSkills
-  const ensureDb = deps.ensureDb ?? (() => ensureCliDb())
+  const ensureDb = deps.ensureDb ?? (() => ensureCliDb({ home: deps.home }))
   const seedSkills =
     deps.seedSkills ?? (() => seedDiskSkills(skillScanOptionsOf(deps), upsertSkillByCanonicalId))
   const listAllAgents =
@@ -142,13 +116,16 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
 
   let skillCache: MentionCandidate[] | null = null
   let agentCache: MentionCandidate[] | null = null
+  let generation = 0
 
   async function loadSkills(): Promise<MentionCandidate[]> {
     if (skillCache) return skillCache
+    const request = generation
     try {
       await ensureDb()
       await seedSkills()
       const skills = await listAllSkills()
+      if (request !== generation) return []
       skillCache = skills.map(skillToCandidate)
     } catch {
       // Discovery failed (corrupt db, unreadable dir, …) — degrade to empty so
@@ -161,8 +138,10 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
 
   async function loadAgents(): Promise<MentionCandidate[]> {
     if (agentCache) return agentCache
+    const request = generation
     try {
       const agents = await listAllAgents()
+      if (request !== generation) return []
       agentCache = agents.map(agentToCandidate)
     } catch {
       return []
@@ -205,6 +184,7 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
       return fuzzyFilter(all, query, (c) => [c.label, c.id, c.hint ?? ""])
     },
     invalidate() {
+      generation++
       skillCache = null
       agentCache = null
       invalidateRepoFileCache(deps.cwd)

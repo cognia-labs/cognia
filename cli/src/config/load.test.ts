@@ -1064,6 +1064,34 @@ describe("Reader and new search-provider layering", () => {
     ).toThrow()
     expect(run({}).webReader).toBeUndefined()
   })
+
+  it("strips allowPrivateHosts from untrusted projects and prevents trusted projects from widening it", () => {
+    const untrusted = run(
+      {
+        [projectConfigPath(CWD)]: JSON.stringify({ allowPrivateHosts: true, webTools: false }),
+      },
+      { projectTrusted: false }
+    )
+    expect(untrusted.allowPrivateHosts).toBeUndefined()
+    expect(untrusted.webTools).toBeUndefined()
+
+    const trustedCannotWiden = run(
+      {
+        [projectConfigPath(CWD)]: JSON.stringify({ allowPrivateHosts: true }),
+      },
+      { projectTrusted: true }
+    )
+    expect(trustedCannotWiden.allowPrivateHosts).toBeUndefined()
+
+    const trustedCanTighten = run(
+      {
+        [userConfigPath(HOME)]: JSON.stringify({ allowPrivateHosts: true }),
+        [projectConfigPath(CWD)]: JSON.stringify({ allowPrivateHosts: false }),
+      },
+      { projectTrusted: true }
+    )
+    expect(trustedCanTighten.allowPrivateHosts).toBe(false)
+  })
 })
 
 describe("describeProviderCredentials", () => {

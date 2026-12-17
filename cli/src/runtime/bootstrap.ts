@@ -397,7 +397,7 @@ function startupDiagnostics(stderr: SpawnedChild["stderr"], env: NodeJS.ProcessE
 
 /**
  * The CLI's `host_rpc` handlers. `workspace.portEnv` resolves the cwd's port
- * lease through the headless brain's execution host. A standalone CLI has no
+ * lease through the headless Node backend's execution host. A standalone CLI has no
  * allocator, so it resolves to `{}`, which goes back as `null`. A failure is
  * thrown so the sidecar refuses the spawn instead of running without ports.
  */

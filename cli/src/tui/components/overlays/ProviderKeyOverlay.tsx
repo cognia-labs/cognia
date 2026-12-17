@@ -64,7 +64,7 @@ export function ProviderKeyOverlay({
       if (key.escape) return onCancel()
       if (key.return) return onSubmit()
       if (key.ctrl && (input === "r" || input === "R")) return onToggleReveal()
-      // Ctrl+D clears/deletes an existing stored credential (P48).
+      // Ctrl+D clears/deletes an existing stored credential.
       if (existing && onClear && key.ctrl && (input === "d" || input === "D")) return onClear()
       handleSingleLineTextKey(input, key, value, { onChange: onInput })
     },

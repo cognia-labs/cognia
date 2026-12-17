@@ -107,7 +107,7 @@ function BottomStatusImpl({
    * stall hint when the stream goes silent past {@link STALL_MS}. */
   lastActivityAt?: number | null
   /** Ref-backed timestamp of the last live stream delta — eliminates per-token
-   * root state updates in App.tsx (P10). */
+   * root state updates in App.tsx. */
   lastActivityAtRef?: React.RefObject<number | null>
   /** The sub-agent dispatches running in the current turn. */
   subagentRunning?: { name: string; count: number } | null
@@ -145,7 +145,7 @@ function BottomStatusImpl({
   const streaming = turnStatus === "streaming"
 
   // Tick-synced snapshot of `lastActivityAtRef` so we never read a ref during
-  // render (React Compiler safe) while App never calls setState per token (P10).
+  // render (React Compiler safe) while App never calls setState per token.
   const [refActivityAt, setRefActivityAt] = useState<number | null>(null)
   const effectiveActivityAt = lastActivityAt !== undefined ? lastActivityAt : refActivityAt
 

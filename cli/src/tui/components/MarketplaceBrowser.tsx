@@ -5,6 +5,7 @@
 import React, { useRef, useState } from "react"
 import { Text, type DOMElement } from "ink"
 
+import { useCliTranslations } from "../i18n"
 import { useTheme } from "../theme/context"
 import { useScreenReader } from "../render/context"
 import { usePanelClick } from "../input/use-panel-click"
@@ -20,6 +21,7 @@ import {
   filterMarketplace,
   nextSection,
   MARKETPLACE_SECTIONS,
+  type MarketplaceBundle,
   type MarketplaceAction,
   type MarketplaceBrowseEntry,
   type MarketplaceSection,
@@ -44,6 +46,9 @@ function footerHint(e: MarketplaceBrowseEntry | undefined): string {
 
 export function MarketplaceBrowser({
   entries,
+  presets = [],
+  failedSources = [],
+  onPreset,
   onAction,
   onCancel,
   isActive = true,
@@ -51,6 +56,9 @@ export function MarketplaceBrowser({
   width,
 }: {
   entries: MarketplaceBrowseEntry[]
+  presets?: MarketplaceBundle[]
+  failedSources?: string[]
+  onPreset?: (preset: MarketplaceBundle) => void
   onAction: (entry: MarketplaceBrowseEntry, action: MarketplaceAction) => void
   onCancel: () => void
   isActive?: boolean
@@ -58,12 +66,37 @@ export function MarketplaceBrowser({
   width?: number | string
 }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiExtensions")
   const screenReader = useScreenReader()
   const [query, setQuery] = useState("")
-  const [section, setSection] = useState<MarketplaceSection>("all")
+  const [section, setSection] = useState<MarketplaceSection | "presets">("all")
   const boxRef = useRef<DOMElement | null>(null)
 
-  const filtered = filterMarketplace(entries, query, section)
+  const showPresets = presets.length > 0 && Boolean(onPreset)
+  const presetById = new Map(presets.map((p) => [p.id, p]))
+  const filtered =
+    section === "presets"
+      ? filterMarketplace(
+          presets.map((p) => ({
+            name: p.name,
+            installRef: p.id,
+            description: [
+              p.id,
+              p.description,
+              p.missingPlugins.length ? t("missing", { names: p.missingPlugins.join(", ") }) : "",
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          })),
+          query,
+          "all"
+        )
+      : filterMarketplace(entries, query, section)
+  function select(entry: MarketplaceBrowseEntry) {
+    const preset = section === "presets" ? presetById.get(entry.installRef) : undefined
+    if (preset) onPreset?.(preset)
+    else onAction(entry, primaryAction(entry))
+  }
   const { index: safeIndex, setIndex, moveBy } = useListPanelCursor(filtered.length)
   const current = filtered[safeIndex]
   const win = windowList(filtered.length, safeIndex, maxRows)
@@ -78,7 +111,7 @@ export function MarketplaceBrowser({
       const target = filtered[win.start + offset]
       if (target) {
         setIndex(win.start + offset)
-        onAction(target, primaryAction(target))
+        select(target)
       }
     },
     onWheel: (dir) => moveBy(dir === "up" ? -1 : 1),
@@ -89,7 +122,9 @@ export function MarketplaceBrowser({
     handleMouse,
     onKey: (input, key) => {
       if (key.tab) {
-        setSection((s) => nextSection(s))
+        setSection((s) =>
+          s === "presets" ? "all" : s === "signed" && showPresets ? "presets" : nextSection(s)
+        )
         setIndex(0)
         return
       }
@@ -110,7 +145,7 @@ export function MarketplaceBrowser({
     },
     onNavigate: moveBy,
     onSelect: () => {
-      if (current) onAction(current, primaryAction(current))
+      if (current) select(current)
     },
     onCancel,
     filter: {
@@ -124,12 +159,21 @@ export function MarketplaceBrowser({
 
   const header = (
     <>
-      <Text bold>Marketplace · {entries.length} plugins</Text>
+      <Text bold>
+        {t("marketplaceTitle", { count: entries.length })}
+        {failedSources.length
+          ? " · " + t("sourcesFailed", { sources: failedSources.join(", ") })
+          : ""}
+      </Text>
       <Text>
-        {MARKETPLACE_SECTIONS.map((s, i) => (
+        {[...MARKETPLACE_SECTIONS, ...(showPresets ? ["presets"] : [])].map((s, i) => (
           <Text key={s} color={s === section ? theme.accent : theme.muted} bold={s === section}>
             {i > 0 ? "  " : ""}
-            {s === section ? `[${s}]` : s}
+            {s === section
+              ? `[${s === "presets" ? t("presets") : s}]`
+              : s === "presets"
+                ? t("presets")
+                : s}
           </Text>
         ))}
       </Text>
@@ -152,7 +196,7 @@ export function MarketplaceBrowser({
           <Text color={theme.muted}> — {entryHint(e)}</Text>
         </Text>
       )}
-      footerHints={footerHint(current)}
+      footerHints={section === "presets" ? t("reviewEach") : footerHint(current)}
     />
   )
 }

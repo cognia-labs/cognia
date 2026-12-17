@@ -35,7 +35,7 @@ export const COAUTHOR_TRAILER = DEFAULT_COAUTHOR_TRAILER
 /** Cap the diff fed to the model — the message only needs the shape of the change. */
 const MAX_DIFF_CHARS = 12_000
 
-/** Lockfiles excluded from the LLM diff body so they never eat the 12KB budget (P54). */
+/** Lockfiles excluded from the LLM diff body so they never eat the 12KB budget. */
 const LOCKFILE_DIFF_EXCLUDES = [
   ":!pnpm-lock.yaml",
   ":!package-lock.json",
@@ -243,7 +243,7 @@ async function runFlow(deps: CommitDeps): Promise<void> {
   const staged = await git(["diff", "--cached", "--quiet"], deps.cwd)
   if (staged.code === 0) {
     // Check working tree before offering to stage — on a clean repo, offering
-    // `git add -A` then re-entering `runFlow` created an infinite loop (P54).
+    // `git add -A` then re-entering `runFlow` created an infinite loop.
     const status = await git(["status", "--porcelain"], deps.cwd)
     if (status.code === 0 && status.stdout.trim().length === 0) {
       deps.dispatch({
@@ -280,7 +280,7 @@ async function runStageAll(deps: CommitDeps): Promise<void> {
     return
   }
   // Guard against a clean repo / ignored-only changes so we never loop back
-  // into the "Nothing staged" confirm overlay (P54).
+  // into the "Nothing staged" confirm overlay.
   const staged = await git(["diff", "--cached", "--quiet"], deps.cwd)
   if (staged.code === 0) {
     deps.dispatch({

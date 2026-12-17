@@ -58,6 +58,13 @@ jest.mock("../db/bootstrap", () => ({
   cliStoreMayHoldRows: () => false,
   CliDbSnapshotError: class extends Error {},
 }))
+jest.mock("@/lib/execution/acting-authority", () => ({
+  startToolExecutionRun: jest.fn(async () => ({ id: "host-child-run" })),
+  finishToolExecutionRun: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/execution/personal-marks", () => ({
+  addPersonalMarksToRun: jest.fn(async () => undefined),
+}))
 
 function cfg(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
   return {
@@ -931,6 +938,19 @@ describe("runCliSubagent", () => {
     // defaultMintId yields an 8-char hex suffix under the parent session id.
     const childId = cap.runAndCaptureAssistantReply.mock.calls[0][0] as string
     expect(childId).toMatch(/^parent::sub-[0-9a-f]{8}$/)
+    // Default capture opens a real Host execution run (via captureCliReply) and
+    // marks the child host-owned so sidecar-client neither rejects on missing
+    // Dexie rows nor fails closed on personalEgressFenced.
+    expect(cap.runAndCaptureAssistantReply.mock.calls[0][3]).toMatchObject({
+      transcriptRuntime: "host-owned",
+      outboundPolicy: expect.objectContaining({ executionRunId: "host-child-run" }),
+    })
+    const acting = jest.requireMock("@/lib/execution/acting-authority") as {
+      startToolExecutionRun: jest.Mock
+      finishToolExecutionRun: jest.Mock
+    }
+    expect(acting.startToolExecutionRun).toHaveBeenCalledWith(childId, { title: "CLI agent turn" })
+    expect(acting.finishToolExecutionRun).toHaveBeenCalledWith("host-child-run", false)
     expect(ipc.closeSession).toHaveBeenCalledWith(childId)
     expect(r.text).toBe("from default capture")
   })
@@ -1161,6 +1181,30 @@ describe("runCliSubagent external preset enforcement (F06)", () => {
           disallowedTools: ["Bash"],
         }),
       })
+    )
+  })
+
+  it("marks built-in child captures as host-owned so sidecar-client skips app Dexie visibility checks", async () => {
+    const capture = jest.fn(async () => captureResult())
+    const deps: RunCliSubagentDeps = {
+      config: cfg({ agentBackend: "builtin" }),
+      home: "/h",
+      cwd: "/work",
+      gate: createPermissionGate({ yes: true }),
+      mcpServers: [],
+      approvedTools: new Set(),
+      disabledMcpTools: new Set(),
+      capture: capture as unknown as RunCliSubagentDeps["capture"],
+      closeSession: jest.fn(async () => undefined),
+    }
+
+    await runCliSubagent(def(), "inspect files", "parent", deps)
+
+    expect(capture).toHaveBeenCalledWith(
+      expect.any(String),
+      "inspect files",
+      expect.any(Object),
+      expect.objectContaining({ transcriptRuntime: "host-owned" })
     )
   })
 

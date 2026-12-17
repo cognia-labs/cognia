@@ -1,3 +1,7 @@
+/**
+ * TLS transport with SPKI certificate-pinning verification for companion worker connections.
+ */
+
 import { createHash, timingSafeEqual } from "node:crypto"
 import http from "node:http"
 import https from "node:https"
@@ -13,6 +17,7 @@ import { CONNECT_TIMEOUT_CODE, HostConnectError } from "../util/connect-phase"
 
 import type { WorkerWebSocket } from "./worker-connect"
 
+/** Transport-level error raised during companion worker TLS handshake or framing. */
 export class CompanionWorkerTransportError extends Error {
   constructor(
     readonly code: "tls_pin_mismatch" | "tls_peer_certificate_missing" | "transport_error",
@@ -24,6 +29,7 @@ export class CompanionWorkerTransportError extends Error {
   }
 }
 
+/** Parse and validate a hex or colon-delimited SHA-256 SPKI certificate fingerprint. */
 export function normalizeSpkiFingerprint(value: string): Buffer {
   const normalized = value
     .trim()
@@ -38,6 +44,7 @@ export function normalizeSpkiFingerprint(value: string): Buffer {
   return Buffer.from(normalized, "hex")
 }
 
+/** Verify that a connected TLS peer certificate matches the pinned SHA-256 SPKI fingerprint. */
 export function verifyPinnedPeer(socket: tls.TLSSocket, expectedFingerprint: string): void {
   const certificate = socket.getPeerX509Certificate()
   if (!certificate?.publicKey) {

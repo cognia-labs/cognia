@@ -10,7 +10,12 @@ import { ansiToSpans } from "../render/ansi-spans"
 import { markdownLineSpans } from "../render/cell-terminal-block"
 import { wrapTerminalSpans, type TerminalLine } from "../render/terminal-block"
 import type { DocumentFormat } from "../state/types"
-import { preparePatchLines, type PatchLayout, type PatchSectionInput } from "./patch-view"
+import {
+  preparePatchLines,
+  type PreparedPatch,
+  type PatchLayout,
+  type PatchSectionInput,
+} from "./patch-view"
 import { clampTop, maxScroll as maxScrollOffset } from "./scroll-view-state"
 import type { ThemePalette } from "../theme/palette"
 import { measurePhase } from "../runtime/render-diagnostics"
@@ -21,7 +26,7 @@ export type PreparedLines =
   | { kind: "text"; lines: string[] }
   // Diff bodies arrive pre-rendered as styled, width-fitted rows (the renderer
   // owns gutters, wrapping and split layout); `hunkRows` powers [/] navigation.
-  | { kind: "diff"; lines: TerminalLine[]; hunkRows: number[] }
+  | ({ kind: "diff" } & PreparedPatch)
 
 /** Extra inputs the `diff` format needs that the text/markdown formats don't. */
 export interface DiffDocumentOptions {
@@ -56,7 +61,7 @@ export function prepareDocumentLines(
       palette: diff?.palette,
       translate: diff?.translate ?? ((key) => key),
     })
-    return { kind: "diff", lines: prepared.lines, hunkRows: prepared.hunkRows }
+    return { kind: "diff", ...prepared }
   }
   if (format === "markdown") {
     const lines = measurePhase("markdown", () => tokenizeMarkdown(body))

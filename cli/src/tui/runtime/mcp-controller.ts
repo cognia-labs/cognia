@@ -1039,7 +1039,7 @@ export async function mcpRemove(name: string, deps: McpDeps): Promise<void> {
       ? `Removed MCP server "${key}". Re-add it any time with /mcp add.`
       : `"${key}" isn't in ~/.cognia/mcp.json — it likely comes from a project .mcp.json or a plugin; remove it there.`,
   })
-  // Only re-open the panel on successful removal so error notices aren't covered (P61).
+  // Only re-open the panel on successful removal so error notices aren't covered.
   if (removed) await mcpPanel(deps)
 }
 

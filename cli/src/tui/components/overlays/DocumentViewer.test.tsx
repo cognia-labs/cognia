@@ -18,6 +18,26 @@ function fire(input: string, key: Record<string, boolean> = {}): void {
 }
 
 describe("DocumentViewer", () => {
+  it("allows a plugin tool shortcut but keeps document searches in focus", () => {
+    __resetInk()
+    const onCompanions = jest.fn()
+    const { container } = render(
+      <DocumentViewer
+        title="Plugin"
+        format="markdown"
+        body="Required tools"
+        onClose={jest.fn()}
+        onCompanions={onCompanions}
+      />
+    )
+    expect(container.textContent).toContain("t Tools")
+    fire("/")
+    fire("t")
+    expect(onCompanions).not.toHaveBeenCalled()
+    fire("", { escape: true })
+    fire("t")
+    expect(onCompanions).toHaveBeenCalledTimes(1)
+  })
   it("bounds long inspect blocks to real terminal rows and columns", () => {
     const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.inspect-layout-"))
     const outfile = join(dir, "viewer.mjs")
@@ -505,4 +525,64 @@ it("keeps reader search editable and navigable without a decorative caret", () =
   expect(container.textContent).toContain("2/2")
   fire("y")
   expect(onCopy).toHaveBeenCalledWith(body)
+})
+
+it("shows the matching continuation after search, repeat, split and resize", () => {
+  __resetInk()
+  const body = `diff --git a/t b/t\n@@ -0,0 +1 @@\n+${"x".repeat(1000)}NEEDLE\n`
+  const viewer = (columns: number) => (
+    <DocumentViewer
+      title="t"
+      body={body}
+      format="diff"
+      columns={columns}
+      viewportRows={10}
+      onClose={() => {}}
+    />
+  )
+  const { container, rerender } = render(viewer(55))
+  expect(container.textContent).not.toContain("NEEDLE")
+  fire("/")
+  fire("needle")
+  fire("", { return: true })
+  expect(container.textContent).toContain("1/1 matches")
+  expect(container.textContent).toContain("NEEDLE")
+  fire("g")
+  expect(container.textContent).not.toContain("NEEDLE")
+  fire("n")
+  expect(container.textContent).toContain("NEEDLE")
+  fire("s")
+  expect(container.textContent).toContain("NEEDLE")
+  rerender(viewer(65))
+  expect(container.textContent).toContain("NEEDLE")
+})
+
+it("preserves the searched logical row after reflow and explains narrow split fallback", () => {
+  const rows = Array.from(
+    { length: 40 },
+    (_, n) => "+Item " + n + " repeated content here " + n
+  ).join("\n")
+  const body = "diff --git a/t b/t\n@@ -0,0 +1,40 @@\n" + rows + "\n"
+  const viewer = (columns: number) => (
+    <DocumentViewer
+      title="t"
+      body={body}
+      format="diff"
+      columns={columns}
+      viewportRows={10}
+      onClose={() => {}}
+    />
+  )
+  const { container, rerender } = render(viewer(100))
+  fire("/")
+  for (const char of "Item 25 repeated") fire(char)
+  fire("", { return: true })
+  expect(container.textContent).toContain("Item 25")
+  fire("s")
+  expect(container.textContent).toContain("Item 25")
+  rerender(viewer(44))
+  expect(container.textContent).toContain("Item 25")
+  expect(container.textContent).toContain("1/1 matches")
+  rerender(viewer(20))
+  expect(container.textContent).toContain("Too narrow")
 })

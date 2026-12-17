@@ -40,7 +40,7 @@ function openHandler(ctx: CommandContext): CommandEffect {
     return { kind: "openFile", file: last.path, line: last.line }
   }
 
-  // Content-part cards advertise `/open <partId>` (P20). Resolve matching
+  // Content-part cards advertise `/open <partId>`. Resolve matching
   // partIds before falling back to literal filesystem paths.
   const partCell = ctx.state.cells.find(
     (candidate): candidate is ContentPartCell =>

@@ -351,3 +351,13 @@ it("standalone worker admission is refused immediately over host_rpc", async () 
     { type: "host_rpc_result", rpcId: "fence", ok: true, result: { allowed: false } },
   ])
 })
+
+it("preserves valid JSON frames containing Unicode line separators (U+2028 / U+2029)", async () => {
+  const h = makeHandle()
+  const transport = new StdioTransport(h.handle)
+  const received: unknown[] = []
+  transport.subscribe("claude://message", (payload) => received.push(payload))
+  h.emit({ type: "event", text: "alpha\u2028beta\u2029gamma" })
+  await flush()
+  expect(received).toEqual([{ type: "event", text: "alpha\u2028beta\u2029gamma" }])
+})

@@ -215,7 +215,7 @@ export function stableImageId(key: string): number {
   return hash & 0x7fffffff || 1
 }
 
-/** Optional display constraints + multiplexer environment for image escapes (P38). */
+/** Optional display constraints + multiplexer environment for image escapes. */
 export interface ImageEscapeOptions {
   mediaType?: string
   /** Max display columns for Kitty (`c=`) / iTerm2 (`width=`). */
@@ -251,7 +251,7 @@ export function canRenderInlineImage(
   return true
 }
 
-/** Wrap a terminal escape sequence for tmux / GNU screen DCS passthrough (P38). */
+/** Wrap a terminal escape sequence for tmux / GNU screen DCS passthrough. */
 export function wrapGraphicsForMultiplexer(
   seq: string,
   env: Record<string, string | undefined> = {}
@@ -261,7 +261,7 @@ export function wrapGraphicsForMultiplexer(
 
 function kittyBaseControls(opts: ImageEscapeOptions): string[] {
   // Always pass q=2 so Kitty/Ghostty suppress APC replies that would otherwise
-  // be injected into TUI stdin as spurious keystrokes (P38).
+  // be injected into TUI stdin as spurious keystrokes.
   const parts = ["a=T", "f=100", "q=2"]
   if (opts.imageId && opts.imageId > 0) parts.push(`i=${Math.floor(opts.imageId)}`)
   if (opts.noCursorMove) parts.push("C=1")
@@ -304,7 +304,7 @@ const KITTY_CHUNK = 4096
 /**
  * Build a kitty graphics escape, chunking payloads over {@link KITTY_CHUNK} into
  * multiple APC escapes (`m=1` on every chunk but the last, `m=0`) with `q=2`
- * quiet mode and optional `c=/r=` cell bounds (P38).
+ * quiet mode and optional `c=/r=` cell bounds.
  */
 export function kittyEscapeChunked(data: Buffer, name = "", opts: ImageEscapeOptions = {}): string {
   void name

@@ -10,6 +10,7 @@ import { Box, Text } from "ink"
 
 import { useTheme } from "../theme/context"
 import { useScreenReader } from "../render/context"
+import { useDiffLanguage } from "../markdown/shiki-terminal"
 import { renderDiffRows } from "./patch-view"
 import { defaultStyleColors, TerminalSpans } from "./TerminalSpans"
 import type { DiffLine } from "../markdown/types"
@@ -28,9 +29,13 @@ export function DiffView({
   const screenReader = useScreenReader()
   const shown = maxLines && diff.length > maxLines ? diff.slice(0, maxLines) : diff
   const hidden = diff.length - shown.length
+  const language = screenReader ? undefined : lang
+  const syntaxReady = useDiffLanguage(language ?? "")
   const rows = React.useMemo(
-    () => renderDiffRows(shown, { lang, palette: theme }),
-    [shown, lang, theme]
+    () => renderDiffRows(shown, { lang: language, palette: theme }),
+    // The lazy grammar cache becomes ready without the input changing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shown, language, theme, syntaxReady]
   )
   const colors = defaultStyleColors(theme, {
     success: theme.diffAdded,

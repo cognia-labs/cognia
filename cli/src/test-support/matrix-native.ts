@@ -10,7 +10,10 @@ import {
   connectorsMatrixCryptoShareRoomKey as share,
   connectorsMatrixCryptoReceiveSyncChanges as sync,
 } from "@/lib/connectors/tauri/commands"
+/** Shared Matrix room ID used by the native crypto integration fixture. */
 export const room = "!private:fixture.test"
+
+/** Build deterministic Matrix user and device identity fields for a test adapter ID. */
 export const identity = (adapterId: string) => ({
   adapterId,
   userId: `@${adapterId}:fixture.test`,
@@ -18,17 +21,21 @@ export const identity = (adapterId: string) => ({
 })
 type Request = Awaited<ReturnType<typeof outgoing>>[number]
 type Json = Record<string, unknown>
+/** Stored device keys and one-time keys uploaded by a Matrix client to the local relay. */
 export interface UploadedKeys {
   device_keys: { user_id: string; device_id: string; keys: Record<string, string> }
   one_time_keys: Record<string, unknown>
 }
 
+/** Minimal in-memory Matrix homeserver relay handling key uploads, queries, claims, and to-device delivery. */
 export interface MatrixRelay {
   respond: (request: WireRequest) => WireResponse | undefined
   inbox: Map<string, Record<string, unknown>[]>
   uploads: Map<string, UploadedKeys>
   crossSigning: Map<string, Json>
 }
+
+/** Open a `ConnectorLoopback` with an in-memory Matrix key/to-device relay and execute `run`. */
 export async function withMatrixNative(
   run: (
     wire: ConnectorLoopback,
@@ -93,6 +100,7 @@ export async function withMatrixNative(
   }
 }
 
+/** Instantiate a stateful in-memory Matrix key-exchange and to-device message relay. */
 export function createMatrixRelay(): MatrixRelay {
   const uploads = new Map<string, UploadedKeys>()
   const inbox = new Map<string, Json[]>()

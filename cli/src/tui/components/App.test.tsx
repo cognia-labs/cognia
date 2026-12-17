@@ -340,6 +340,27 @@ describe("App", () => {
 
   beforeEach(() => __resetInk())
 
+  it.each(["https://example.org/?private=value", "https://user:pass@example.org"])(
+    "keeps preview targets out of history (%s)",
+    async (target) => {
+      const persistHistory = jest.fn()
+      render(
+        <App
+          config={config}
+          sessionId="preview"
+          createSession={fakeSession().create}
+          persistHistory={persistHistory}
+        />
+      )
+      type("/preview " + target)
+      await act(async () => {
+        submit()
+        await Promise.resolve()
+      })
+      expect(persistHistory).not.toHaveBeenCalled()
+    }
+  )
+
   it("renders extension UI received while no turn is running", async () => {
     const session = fakeSession().create({} as never)
     let listener:

@@ -24,7 +24,7 @@ function isWindowsPathStart(text: string, index: number): boolean {
 }
 
 // A small shell-word reader, not a shell: nothing is expanded or executed.
-// Preserves literal backslashes in Windows drive (`C:\...`) and UNC (`\\...`) paths (P28).
+// Preserves literal backslashes in Windows drive (`C:\...`) and UNC (`\\...`) paths.
 function pathWords(text: string): string[] | null {
   const words: string[] = []
   let word = ""
@@ -129,7 +129,7 @@ export interface DroppedPathsResult {
 
 /**
  * Classify a pasted/dragged chunk of paths into existing local images vs
- * existing non-image files (P28). Returns `null` unless EVERY token resolves
+ * existing non-image files. Returns `null` unless EVERY token resolves
  * to an existing local file (so ordinary pasted prose is never hijacked).
  */
 export function classifyDroppedPaths(
@@ -315,7 +315,7 @@ export function pastePlaceholderAt(
 }
 
 /** Keep any attachment or large-paste placeholder (`[Image N]` / `[Pasted text #N]`)
- * intact during editing, navigation and deletion (P29). */
+ * intact during editing, navigation and deletion. */
 export function atomicImageEdit(
   buffer: InputBuffer,
   edit: InputEditOp,

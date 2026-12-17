@@ -6,6 +6,7 @@ import path from "node:path"
 import { createInterface } from "node:readline"
 import { deferred } from "./connector-loopback"
 
+/** Validate and extract the Wry webview IPC runtime identity from a native bridge ready frame. */
 export function nativeReadyIdentity(
   frame: { runtime?: string; ipc?: string; pid?: number },
   pid: number | undefined,
@@ -17,6 +18,10 @@ export function nativeReadyIdentity(
   return { runtime: frame.runtime, ipc: frame.ipc, pid }
 }
 
+/**
+ * Subprocess controller spawning the real Rust connector fixture binary over
+ * JSON-line stdio to exercise native HTTP, WebSocket, crypto, and store commands.
+ */
 export class NativeConnectorBridge {
   readonly handles = new Set<string>()
   readonly profileId = randomUUID()

@@ -35,9 +35,9 @@ export interface ImageDeps {
   model: string
   /** Resolves the Anthropic API key for the OCR fallback. */
   anthropicKey?: () => string | null
-  /** Optional OpenAI API key for multi-provider OCR fallback (P72). */
+  /** Optional OpenAI API key for multi-provider OCR fallback. */
   openaiKey?: () => string | null
-  /** Optional Google/Gemini API key for multi-provider OCR fallback (P72). */
+  /** Optional Google/Gemini API key for multi-provider OCR fallback. */
   geminiKey?: () => string | null
   /** Injectable image-block encoder; defaults to the real `encodeImageBlock`. */
   encodeImageBlock?: (ref: string, cwd: string) => ImageBlock | null

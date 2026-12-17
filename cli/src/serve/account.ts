@@ -1,5 +1,5 @@
 /**
- * Headless account bootstrap (ADR-0059 T-B3 / F3 brain side).
+ * Headless account bootstrap (ADR-0059 / F3 brain side).
  *
  * The brain serves exactly one local account (`COGNIA_LOCAL_ACCOUNT_ID`,
  * default mirrors `HEADLESS_LOCAL_ACCOUNT_ID` in
@@ -42,7 +42,7 @@ export interface EnsureHeadlessAccountOptions {
   /** Injected raw key (tests/embedding); defaults to the supervisor env. */
   accountContentKey?: Uint8Array
   /**
-   * A person partition's brain (plan §9a): derive account artifact keys from
+   * A person partition's brain: derive account artifact keys from
    * this content key instead of the Host keyring, which no partition owns.
    */
   partitionArtifactKeys?: boolean

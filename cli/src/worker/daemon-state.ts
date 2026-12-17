@@ -1,3 +1,7 @@
+/**
+ * On-disk profile path resolution, PID/metadata persistence, and liveness checks for the worker daemon.
+ */
+
 import fs from "node:fs"
 import path from "node:path"
 
@@ -57,6 +61,7 @@ export interface DaemonStateIo {
 
 const DEFAULT_PROFILE = "default"
 
+/** Validate and normalize a worker daemon profile name, defaulting to `default`. */
 export function normalizeProfile(profile: string | undefined): string {
   const value = profile?.trim() || DEFAULT_PROFILE
   // The profile becomes a directory name; anything path-like would let a
@@ -67,6 +72,7 @@ export function normalizeProfile(profile: string | undefined): string {
   return value
 }
 
+/** Resolve the state directory, metadata file, lock file, and log file paths for a profile. */
 export function daemonPaths(home: string, profile: string | undefined): DaemonPaths {
   const root = path.join(home, "worker", normalizeProfile(profile))
   return {
@@ -137,6 +143,7 @@ export function clearDaemonState(paths: DaemonPaths, io: DaemonStateIo = {}): vo
   remove(paths.metaFile, { force: true })
 }
 
+/** Read persisted daemon metadata and check whether the recorded PID is currently alive. */
 export function readDaemonStatus(
   home: string,
   profile: string | undefined,

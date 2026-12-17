@@ -5,11 +5,11 @@
  * The scripts are product code, so they resolve only from locations the
  * install owns. Never the process cwd, and never a directory found by walking
  * up from it: a project could otherwise ship a `hooks/builtin/` of its own and
- * have it run as the product's guard (F12). Every layout keeps them at
+ * have it run as the product's guard. Every layout keeps them at
  * `<install root>/hooks/builtin/`:
  *
  *   - a standalone binary (Bun or pkg): the executable's directory;
- *   - a bundled `cli.mjs` / `cognia-agent.mjs` (the headless brain layout, the
+ *   - a bundled `cli.mjs` / `cognia-agent.mjs` (the headless Node backend layout, the
  *     npm dist): the bundle's own directory, which is this module's directory
  *     once bundled;
  *   - a source checkout: the repo root, when this module still sits at

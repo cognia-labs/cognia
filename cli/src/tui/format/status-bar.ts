@@ -90,7 +90,7 @@ function styleFor(
 }
 
 /** Git directories found per working directory, bounded by a short TTL so
- * newly initialized or relocated repositories refresh without restarting (P22/P40). */
+ * newly initialized or relocated repositories refresh without restarting. */
 const GIT_DIR_TTL_MS = 10_000
 const gitDirs = new Map<string, { gitDir: string; at: number }>()
 

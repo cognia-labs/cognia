@@ -780,7 +780,8 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
   let handleRuntimeEvent: ((event: ExternalAgentEvent) => void) | undefined
   let emitTurnAction: ((action: TuiAction) => void) | undefined
   let activeWatchdog: ReturnType<typeof createIdleWatchdog> | undefined
-  let activeToolScope: { turnId: string; attemptId: string } | undefined
+  let foregroundToolSignal: AbortSignal | undefined
+  let activeToolScope: { turnId: string; attemptId: string; sandboxRuntimeRef?: string } | undefined
   const outboundGate = async (request: PermissionRequestEvent, gate: SendTurnOptions["gate"]) => {
     const { answerWithOutboundPolicy } = await import("@/lib/policy/action-review/plan-tool-call")
     return answerWithOutboundPolicy(
@@ -922,7 +923,11 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
     brokerAttempt += 1
     const execHostTool = createHostToolExecutor({
       sessionId,
-      getTurnScope: () => activeToolScope,
+      getTurnScope: () =>
+        activeToolScope && {
+          ...activeToolScope,
+          ...(foregroundToolSignal ? { abortSignal: foregroundToolSignal } : {}),
+        },
       handle: makeConfiguredCliPluginToolHandle(params.config),
     })
     try {
@@ -1264,7 +1269,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
     )
     return created
   }
-  registerSessionMcpStatus(sessionId, {
+  const mcpControl = {
     refresh: refreshMcp,
     apply: async (allowRestart = false) => {
       if (closed) throw new Error("Agent session is closed")
@@ -1298,10 +1303,37 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         applyingMcp = false
       }
     },
-  })
+  }
+  registerSessionMcpStatus(sessionId, mcpControl)
 
   return {
     sessionId,
+    async preparePreviewHost(signal) {
+      if (
+        closed ||
+        signal.aborted ||
+        sendingTurn ||
+        activeTurnOptions ||
+        applyingMcp ||
+        !toolHostEnabled ||
+        !supportsMcp
+      )
+        return false
+      if (!broker || broker.isClosed()) {
+        const applied = await mcpControl.apply()
+        if (applied.requiresRestart) return false
+      }
+      // Rebinding invalidates the context. A running broker may still describe
+      // the previous preview until the next send reconciles its manifest.
+      const { sendOptions } = await assembler.resolveSession()
+      return (
+        !closed &&
+        !signal.aborted &&
+        !!broker &&
+        !broker.isClosed() &&
+        visibleHostTools(sendOptions).includes("terminal_browser_action")
+      )
+    },
     subscribeEvents(listener) {
       runtimeListeners.add(listener)
       if (!runtimeUnsubscribe) {
@@ -1733,6 +1765,9 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           attemptId: turnIdentity.attemptId,
         })
         activeToolScope = {
+          ...(session.sendOptions.sandboxRuntimeRef
+            ? { sandboxRuntimeRef: session.sendOptions.sandboxRuntimeRef }
+            : {}),
           turnId: turnIdentity.turnId,
           attemptId: turnIdentity.attemptId,
         }
@@ -1759,6 +1794,10 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
             "session_error"
           )
         }
+        const hostTurn = new AbortController()
+        foregroundToolSignal = opts.signal
+          ? AbortSignal.any([opts.signal, hostTurn.signal])
+          : hostTurn.signal
         activeTurnOptions = opts
         emitTurnAction = (action) => {
           if (activeTurnOptions !== opts || opts.signal?.aborted) return
@@ -1770,6 +1809,8 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           }
         }
         const cogniaServers = await ensureToolHost(session).catch((error) => {
+          hostTurn.abort()
+          foregroundToolSignal = undefined
           releaseSkillScope()
           activeToolScope = undefined
           activeTurnOptions = undefined
@@ -1787,16 +1828,20 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
                 .map((entry) => `${entry.role}: ${entry.content}`)
                 .join("\n\n")
             : undefined
+        const persistedPrompt = opts.canonicalPrompt ?? prompt
         appendTranscript(
           home,
           sessionId,
           {
             role: "user",
-            content: prompt,
+            content: persistedPrompt,
             ...(turn.attachmentParts?.length
               ? {
                   schemaVersion: 1 as const,
-                  parts: [{ type: "text" as const, text: prompt }, ...turn.attachmentParts],
+                  parts: [
+                    { type: "text" as const, text: persistedPrompt },
+                    ...turn.attachmentParts,
+                  ],
                 }
               : {}),
           },
@@ -2042,6 +2087,8 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           }
           result = outcome.value
         } finally {
+          hostTurn.abort()
+          foregroundToolSignal = undefined
           await backgroundCapabilityProbe
           if (backgroundTurnsSupported && !closed)
             releaseBackgroundContext = () => {

@@ -42,7 +42,7 @@ export interface CrashGuardOptions {
 
 /**
  * Register `uncaughtException` + `unhandledRejection` handlers that log via
- * `log` AND optionally surface the fault into the TUI via `opts.onFault` (P05).
+ * `log` AND optionally surface the fault into the TUI via `opts.onFault`.
  * Returns an uninstall function that removes exactly the handlers it added.
  */
 export function installProcessCrashGuards(

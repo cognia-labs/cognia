@@ -15,6 +15,7 @@ import type { PluginInfo, PluginToolInfo } from "../../plugin/discover-plugins"
 import { readDisabledPlugins, setPluginDisabled } from "../../plugin/plugin-state"
 import {
   readSources,
+  loadSources,
   addSource as addSourceToStore,
   removeSource as removeSourceFromStore,
 } from "../../plugin/marketplace-sources"
@@ -34,19 +35,30 @@ import {
 } from "../../plugin/plugin-trust"
 import { errorMessage, openDocument } from "./shared"
 import { buildToolsDocument } from "./tool-doc"
-import { annotateInstallState, type MarketplaceBrowseEntry } from "./marketplace-filter"
+import { RECOMMENDED_MARKETPLACE_SOURCES } from "@/lib/plugin/package/recommended-marketplace-sources"
+import { createForm } from "../state/form"
+import { createCliTranslator, type CliLocale } from "../i18n"
+import {
+  annotateInstallState,
+  type MarketplaceBundle,
+  type MarketplaceBrowseEntry,
+} from "./marketplace-filter"
 import {
   DANGEROUS_PERMISSIONS,
   PERMISSION_DESCRIPTIONS,
 } from "@/lib/plugin/security/permission-guard"
 import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import { formatGithubPluginRef, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
-import type { TuiAction } from "../state/types"
+import type { CompanionRequirement, TuiAction } from "../state/types"
+import { isCompanionTool, probeCompanionBinary } from "./companion-tools"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 
-type RuntimePluginInfo = PluginInfo & { status?: string; awaitingTrust?: boolean }
+type RuntimePluginInfo = PluginInfo &
+  Pick<PluginManifest, "requires"> & { status?: string; awaitingTrust?: boolean }
 
 export interface PluginDeps {
+  probeBinary?: typeof probeCompanionBinary
+  locale?: CliLocale
   /** Suppress late results and new work after the runtime request is cancelled. */
   signal?: AbortSignal
   dispatch: (action: TuiAction) => void
@@ -107,6 +119,7 @@ export interface PluginDeps {
   /** Fetch merged catalog entries from the configured sources. */
   browse?: (sources: string[]) => Promise<{
     entries: MarketplaceBrowseEntry[]
+    presets?: MarketplaceBundle[]
     errors: Array<{ repoRef: string; message: string }>
   }>
 }
@@ -161,7 +174,7 @@ function confirmedInstallCommand(ref: string, pinnedRef: string | undefined): st
 // ── unified list (manager store) ──────────────────────────────────────────────
 
 /** Map a store plugin row to the `PluginInfo` the list/show/tools render. */
-export function toPluginInfo(p: { manifest: PluginManifest; path: string }): PluginInfo {
+export function toPluginInfo(p: { manifest: PluginManifest; path: string }): RuntimePluginInfo {
   const m = p.manifest
   const rawTools = (m as { tools?: unknown }).tools
   const tools: PluginToolInfo[] = Array.isArray(rawTools)
@@ -185,6 +198,7 @@ export function toPluginInfo(p: { manifest: PluginManifest; path: string }): Plu
     type: m.type,
     dir: p.path,
     supported: m.type === "frontend",
+    ...(m.requires?.binaries?.length ? { requires: { binaries: m.requires.binaries } } : {}),
     tools,
     mcpServerPresets: [],
   }
@@ -310,6 +324,72 @@ export function buildPluginDocument(plugin: RuntimePluginInfo, enabled: boolean)
   return lines.join("\n")
 }
 
+/** Only curated, fixed version commands may run. Unrecognized declarations
+ * are informative, never an executable or a link provided by the manifest. */
+async function inspectPluginRequirements(
+  plugin: Pick<PluginManifest, "requires">,
+  deps: PluginDeps
+): Promise<{ text: string; requiredTools?: CompanionRequirement[] }> {
+  const declared = plugin.requires?.binaries
+  if (!Array.isArray(declared) || !declared.length) return { text: "" }
+  const t = createCliTranslator(deps.locale, "cliUiTools")
+  const probe = deps.probeBinary ?? probeCompanionBinary
+  const unique = new Map<string, CompanionRequirement>()
+  for (const requirement of declared) {
+    const { name, minVersion } = requirement ?? {}
+    if (typeof name !== "string" || !/^[a-z0-9][a-z0-9._+-]{0,127}$/i.test(name)) continue
+    const minimum =
+      typeof minVersion === "string" && /^[a-z0-9._+<>=~^ -]{1,64}$/i.test(minVersion)
+        ? minVersion
+        : undefined
+    unique.set(name, { name, ...(minimum ? { minVersion: minimum } : {}) })
+  }
+  if (!unique.size) return { text: "" }
+  const requiredTools: CompanionRequirement[] = []
+  const report = await Promise.all(
+    [...unique.values()].map(async (requirement) => {
+      const { name, minVersion } = requirement
+      const status = isCompanionTool(name)
+        ? await probe(name, minVersion).catch(() => undefined)
+        : undefined
+      const state = !status
+        ? "unknown"
+        : !status.available
+          ? "missing"
+          : !status.version && minVersion
+            ? "unknown"
+            : !status.satisfiesMin
+              ? "outdated"
+              : "available"
+      return {
+        requirement,
+        actionable: !!status && state !== "available",
+        text:
+          "- " +
+          [
+            "`" + name + "`",
+            minVersion && t("minimum", { version: minVersion }),
+            status?.version,
+            t("dependencies." + state),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+      }
+    })
+  )
+  for (const row of report) if (row.actionable) requiredTools.push(row.requirement)
+  const text = [
+    "",
+    "",
+    "### " + t("dependencies.title"),
+    "",
+    ...report.map((row) => row.text),
+    "",
+    t("dependencies.note"),
+  ].join("\n")
+  return { text, ...(requiredTools.length ? { requiredTools } : {}) }
+}
+
 export async function pluginShow(id: string, deps: PluginDeps): Promise<void> {
   if (deps.signal?.aborted) return
   const plugins = await loadPlugins(deps)
@@ -320,9 +400,12 @@ export async function pluginShow(id: string, deps: PluginDeps): Promise<void> {
     return
   }
   const enabled = !disabledOf(deps).has(plugin.id)
+  const { text, requiredTools } = await inspectPluginRequirements(plugin, deps)
+  if (deps.signal?.aborted) return
   openDocument(deps.dispatch, {
     title: `Plugin · ${plugin.name}`,
-    body: buildPluginDocument(plugin, enabled),
+    body: buildPluginDocument(plugin, enabled) + text,
+    requiredTools,
     format: "markdown",
   })
 }
@@ -609,6 +692,24 @@ async function installDiskPackage(deps: PluginDeps, ref: string, expectedId?: st
   }
 }
 
+export async function reviewPluginInstall(ref: string, deps: PluginDeps) {
+  const { manifest, pinnedRef } = await (deps.preview ?? defaultPreview)(ref)
+  deps.signal?.throwIfAborted()
+  const onConfirmCommand = confirmedInstallCommand(ref, pinnedRef)
+  const owner = ownerOfRef(ref)
+  const installed = await alreadyInstalled(deps, manifest.id)
+  deps.signal?.throwIfAborted()
+  const body = buildConsentSummary(manifest, {
+    ref,
+    alreadyInstalled: installed,
+    owner,
+    trusted: isTrustedOf(deps, owner),
+  })
+  const { text, requiredTools } = await inspectPluginRequirements(manifest, deps)
+  deps.signal?.throwIfAborted()
+  return { manifest, body: body + text, onConfirmCommand, pinned: pinnedRef!, requiredTools }
+}
+
 export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void> {
   if (deps.signal?.aborted) return
   const { ref, confirmed, pinned } = parseInstallArg(arg)
@@ -622,29 +723,24 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
     // re-runs this command with the internal --confirmed flag and the commit
     // the summary was built from, so phase 2 installs what was reviewed.
     try {
-      const preview = deps.preview ?? defaultPreview
-      const { manifest, pinnedRef } = await preview(ref)
-      if (deps.signal?.aborted) return
-      const onConfirmCommand = confirmedInstallCommand(ref, pinnedRef)
-      const owner = ownerOfRef(ref)
-      const installed = await alreadyInstalled(deps, manifest.id)
+      const { manifest, body, onConfirmCommand, requiredTools } = await reviewPluginInstall(
+        ref,
+        deps
+      )
       if (deps.signal?.aborted) return
       deps.dispatch({
         type: "OVERLAY_OPEN",
         overlay: {
           kind: "confirm",
           title: `Install ${manifest.name ?? manifest.id}?`,
-          body: buildConsentSummary(manifest, {
-            ref,
-            alreadyInstalled: installed,
-            owner,
-            trusted: isTrustedOf(deps, owner),
-          }),
+          body,
           format: "markdown",
           onConfirmCommand,
+          requiredTools,
         },
       })
     } catch (err) {
+      if (deps.signal?.aborted) return
       deps.dispatch({
         type: "NOTICE",
         message: `Could not read plugin "${ref}": ${errorMessage(err)}`,
@@ -663,6 +759,21 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
     })
     return
   }
+  await installReviewedPlugin(ref, pinned, deps)
+}
+
+/** Shared commit-pinned install for the command and the per-member preset flow. */
+export async function installReviewedPlugin(
+  ref: string,
+  pinned: string,
+  deps: PluginDeps
+): Promise<{ installed: boolean; message: string }> {
+  if (!isPinnedCommitRef(pinned)) throw new Error("Expected a reviewed commit")
+  deps.signal?.throwIfAborted()
+  const report = (installed: boolean, message: string) => {
+    if (!deps.signal?.aborted) deps.dispatch({ type: "NOTICE", message })
+    return { installed, message }
+  }
   try {
     const result = deps.install
       ? await deps.install(pinned, { signal: deps.signal })
@@ -674,7 +785,6 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
       version: version ?? "0.0.0",
       fingerprint: fingerprint ?? "",
     })
-    if (deps.signal?.aborted) return
     const status = "status" in result ? result.status : undefined
     const detail =
       status === "enabled" || status === "loaded" || status === "suspended"
@@ -682,23 +792,14 @@ export async function pluginInstall(arg: string, deps: PluginDeps): Promise<void
         : !readPolicy().trustedFrontendPlugins.includes(id)
           ? frontendApprovalHint(id)
           : `Runtime ${status ?? "stopped"}. Run /plugin enable ${id} to start it.`
-    deps.dispatch({ type: "NOTICE", message: `Installed "${id}" on disk. ${detail}` })
+    return report(true, `Installed "${id}" on disk. ${detail}`)
   } catch (err) {
     if (err instanceof PluginUpdateActivationError) {
       const { id, version, fingerprint } = err.installed
       recordOriginOf(deps)(id, { repoRef: ref, version, fingerprint })
-      if (!deps.signal?.aborted)
-        deps.dispatch({
-          type: "NOTICE",
-          message: `Installed "${id}" on disk, but runtime setup failed: ${err.message}`,
-        })
-      return
+      return report(true, `Installed "${id}" on disk, but runtime setup failed: ${err.message}`)
     }
-    if (deps.signal?.aborted) return
-    deps.dispatch({
-      type: "NOTICE",
-      message: `Install failed: ${errorMessage(err)}`,
-    })
+    return report(false, `Install failed: ${errorMessage(err)}`)
   }
 }
 
@@ -806,18 +907,22 @@ export async function pluginPreview(ref: string, deps: PluginDeps): Promise<void
     const owner = ownerOfRef(trimmed)
     const installed = await alreadyInstalled(deps, manifest.id)
     if (deps.signal?.aborted) return
+    const { text, requiredTools } = await inspectPluginRequirements(manifest, deps)
+    if (deps.signal?.aborted) return
     deps.dispatch({
       type: "OVERLAY_OPEN",
       overlay: {
         kind: "confirm",
         title: `${manifest.name ?? manifest.id}`,
-        body: buildPreviewDocument(manifest, {
-          ref: trimmed,
-          alreadyInstalled: installed,
-          owner,
-          trusted: isTrustedOf(deps, owner),
-          readme: readme ?? undefined,
-        }),
+        body:
+          buildPreviewDocument(manifest, {
+            ref: trimmed,
+            alreadyInstalled: installed,
+            owner,
+            trusted: isTrustedOf(deps, owner),
+            readme: readme ?? undefined,
+          }) + text,
+        requiredTools,
         format: "markdown",
         onConfirmCommand,
       },
@@ -986,6 +1091,9 @@ export function pluginSourcesAdd(ref: string, deps: PluginDeps): void {
     deps.dispatch({ type: "NOTICE", message: "Usage: /plugin sources add <owner/repo[@ref]>" })
     return
   }
+  if (!/^[\w.-]+\/[\w.-]+(?:@[\w.-]+)?$/.test(ref)) {
+    throw new Error(createCliTranslator(deps.locale, "cliUiExtensions")("invalidSource"))
+  }
   ;(deps.addSource ?? ((r) => void addSourceToStore(deps.home, r)))(ref)
   deps.dispatch({ type: "NOTICE", message: `Added marketplace source "${ref}".` })
 }
@@ -1068,29 +1176,69 @@ export function pluginTrustRemove(owner: string, deps: PluginDeps): void {
 
 export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
   if (deps.signal?.aborted) return
-  const sources = (deps.getSources ?? (() => readSources(deps.home)))()
-  if (sources.length === 0) {
-    deps.dispatch({
-      type: "NOTICE",
-      message: "No marketplace sources. Add one with /plugin sources add <owner/repo>.",
-    })
+  const t = createCliTranslator(deps.locale, "cliUiExtensions")
+  let sources: string[]
+  try {
+    sources = deps.getSources?.() ?? loadSources(deps.home)
+  } catch (error) {
+    deps.dispatch({ type: "NOTICE", message: t("sourceError", { details: errorMessage(error) }) })
+    return
+  }
+  if (!sources.length) {
+    deps.dispatch({ type: "NOTICE", message: t("emptySources") })
+    if (RECOMMENDED_MARKETPLACE_SOURCES.length) {
+      deps.dispatch({
+        type: "OVERLAY_OPEN",
+        overlay: {
+          kind: "select",
+          title: t("addSource"),
+          index: 0,
+          items: RECOMMENDED_MARKETPLACE_SOURCES.map((source) => ({
+            id: source.repoRef,
+            label: source.name,
+            hint: source.description,
+          })),
+          onSelectCommand: "plugin marketplace connect",
+        },
+      })
+    } else {
+      deps.dispatch({
+        type: "OVERLAY_OPEN",
+        overlay: {
+          kind: "form",
+          form: createForm(
+            [
+              {
+                name: "repoRef",
+                type: "string",
+                required: true,
+                style: "positional",
+                label: t("sourceLabel"),
+              },
+            ],
+            t("addSource"),
+            "plugin",
+            "marketplace connect"
+          ),
+        },
+      })
+    }
     return
   }
   const browse =
     deps.browse ??
     (async (srcs: string[]) => {
       const { fetchAllSourceEntries } = await import("@/lib/plugin/package/github-marketplace")
-      const { entries, errors } = await fetchAllSourceEntries(srcs)
+      const { entries, errors, results } = await fetchAllSourceEntries(srcs)
+      const installRef = ({ github: g }: (typeof entries)[number]) =>
+        g.owner + "/" + g.repo + (g.ref ? "@" + g.ref : "") + (g.subdir ? "/" + g.subdir : "")
       return {
         // Carry the catalog's rich metadata (author/version/rating/downloads/
         // signature) through to the overlay so it can search + section + show it.
         entries: entries.map((e): MarketplaceBrowseEntry => {
-          const g = e.github
-          const ref = g.ref ? `@${g.ref}` : ""
-          const sub = g.subdir ? `/${g.subdir}` : ""
           return {
             name: e.name,
-            installRef: `${g.owner}/${g.repo}${ref}${sub}`,
+            installRef: installRef(e),
             description: e.description,
             author: e.author,
             version: e.version,
@@ -1099,11 +1247,21 @@ export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
             signed: e.signed,
           }
         }),
+        presets: (results ?? []).flatMap((result) =>
+          result.ok
+            ? result.catalog.presets.map((preset) => ({
+                ...preset,
+                id: result.catalog.id + ":" + preset.name,
+                members: preset.members.map(installRef),
+              }))
+            : []
+        ),
         errors,
       }
     })
   let result: {
     entries: MarketplaceBrowseEntry[]
+    presets?: MarketplaceBundle[]
     errors: Array<{ repoRef: string; message: string }>
   }
   try {
@@ -1122,7 +1280,7 @@ export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
       message: `Some sources failed: ${result.errors.map((e) => e.repoRef).join(", ")}`,
     })
   }
-  if (result.entries.length === 0) {
+  if (result.entries.length === 0 && !result.presets?.length) {
     deps.dispatch({ type: "NOTICE", message: "No plugins found in the configured sources." })
     return
   }
@@ -1139,6 +1297,13 @@ export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
   }))
   deps.dispatch({
     type: "OVERLAY_OPEN",
-    overlay: { kind: "marketplace", entries: annotateInstallState(result.entries, installed) },
+    overlay: {
+      kind: "marketplace",
+      entries: annotateInstallState(result.entries, installed),
+      ...(result.presets?.length ? { presets: result.presets } : {}),
+      ...(result.errors.length
+        ? { failedSources: result.errors.map((error) => error.repoRef) }
+        : {}),
+    },
   })
 }

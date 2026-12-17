@@ -39,7 +39,7 @@ export interface BashShellout {
   /** Run a `!command` shell-out (`silent: true` for `!!cmd` skips model context injection, P42). */
   runBash: (command: string, opts?: { silent?: boolean }) => void
   /** Drain the completed non-silent `!command` outputs of the conversation on
-   * screen, for injection into its next model turn (P42). */
+   * screen, for injection into its next model turn. */
   takePendingBashContext: () => TakenBashContext
   /** Move the foreground `!command` to the background — it keeps running but is
    * no longer the Ctrl+C target. Returns false when nothing is in the foreground. */
@@ -115,11 +115,11 @@ export function useBashShellout(
   // sends it to the agent. Cleared once analysed or superseded.
   const lastFailedBashRef = useRef<{ owner: string; failure: BashFailure } | null>(null)
   // Completed non-silent `!command` results queued for next-turn context
-  // injection (P42), each with the conversation it belongs to.
+  // injection, each with the conversation it belongs to.
   const pendingContextRef = useRef<Array<{ owner: string; note: string }>>([])
 
   // Abort all live foreground/background shell-outs on unmount so exiting the
-  // TUI never leaks orphan detached process groups (P42).
+  // TUI never leaks orphan detached process groups.
   useEffect(() => {
     const runs = runsRef.current
     return () => {
@@ -253,7 +253,7 @@ export function useBashShellout(
             exitCode: r.code,
             id,
           })
-          // Inject non-silent `!command` output into the next model turn (P42).
+          // Inject non-silent `!command` output into the next model turn.
           if (!silent && !r.aborted) {
             pendingContextRef.current = [
               ...pendingContextRef.current.slice(-4),

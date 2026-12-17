@@ -37,7 +37,7 @@ export interface ContextReportDeps {
 /**
  * Vendor-neutral local context breakdown for non-Anthropic providers (OpenAI,
  * Gemini, DeepSeek, OpenRouter, Ollama) and external backends where live Claude
- * SDK breakdown telemetry is unavailable (P57).
+ * SDK breakdown telemetry is unavailable.
  */
 export function buildLocalContextBreakdown(deps: ContextReportDeps): string {
   const cfg = deps.config

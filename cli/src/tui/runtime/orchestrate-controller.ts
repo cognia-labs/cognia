@@ -116,7 +116,7 @@ export async function orchestrateRun(rawArgs: string, deps: OrchestrateDeps): Pr
       })
     } else {
       // single-send: run the objective once through the top routing alias,
-      // booked like the desktop dialog's as Agent work (ADR-0188 D27).
+      // booked like the desktop dialog's as Agent work (ADR-0188).
       title = "Orchestrate · Single agent"
       const aliases = await (deps.loadAliases ?? loadConfiguredAliases)()
       const runPrompt =

@@ -184,9 +184,17 @@ function mergeSearch(
       ...stripUndefined(entry),
     }
   }
+  const sourceVerification =
+    base?.sourceVerification || over.sourceVerification
+      ? {
+          ...(base?.sourceVerification ?? {}),
+          ...(over.sourceVerification ? stripUndefined(over.sourceVerification) : {}),
+        }
+      : undefined
   return {
     ...(base ?? {}),
     ...stripUndefined(over),
+    ...(sourceVerification ? { sourceVerification } : {}),
     ...(Object.keys(providers).length > 0 ? { providers } : {}),
   }
 }
@@ -448,6 +456,11 @@ function sanitizeProjectLayer(
     delete safe.providers
     delete safe.providerAccount
     delete safe.search
+    delete safe.webTools
+    delete safe.webReader
+    delete safe.preferCogniaSearch
+    delete safe.preferCogniaFetch
+    delete safe.allowPrivateHosts
     delete safe.skillDirs
     delete safe.externalSkills
     delete safe.skillTool
@@ -457,9 +470,18 @@ function sanitizeProjectLayer(
     return safe
   }
   const clampedSandbox = clampProjectSandbox(ceiling.sandbox, projectFile.sandbox, cwd)
+  // Monotonic clamp: even a trusted repository may tighten `allowPrivateHosts`
+  // to `false`, but may never widen SSRF guards from unset/false to `true`.
+  const clampedAllowPrivateHosts =
+    ceiling.allowPrivateHosts === true
+      ? projectFile.allowPrivateHosts
+      : projectFile.allowPrivateHosts === false
+        ? false
+        : undefined
   return {
     ...projectFile,
     sandbox: clampedSandbox,
+    allowPrivateHosts: clampedAllowPrivateHosts,
     // Project hooks are merged separately with project-scope authority in
     // `cli/src/hooks/resolve-hooks-config.ts`; never overwrite user-level hooks
     // or global disable flags on `ResolvedConfig`.
@@ -501,6 +523,7 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
     webTools: layer.webTools ?? acc.webTools,
     preferCogniaSearch: layer.preferCogniaSearch ?? acc.preferCogniaSearch,
     preferCogniaFetch: layer.preferCogniaFetch ?? acc.preferCogniaFetch,
+    allowPrivateHosts: layer.allowPrivateHosts ?? acc.allowPrivateHosts,
     webReader: layer.webReader ?? acc.webReader,
     autoRoute: layer.autoRoute ?? acc.autoRoute,
     skillTool: layer.skillTool ?? acc.skillTool,

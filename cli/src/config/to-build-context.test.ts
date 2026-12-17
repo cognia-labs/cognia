@@ -963,6 +963,7 @@ it("projects independent Reader policy and operation preferences without enablin
       webReader,
       preferCogniaSearch: false,
       preferCogniaFetch: true,
+      allowPrivateHosts: true,
       search: {
         providers: {
           deepseek: { apiKey: "ds" },
@@ -977,6 +978,7 @@ it("projects independent Reader policy and operation preferences without enablin
     enabled: true,
     preferCogniaSearch: false,
     preferCogniaFetch: true,
+    allowPrivateHosts: true,
   })
   expect(context.appSettings?.searchProviders).toMatchObject({
     deepseek: { enabled: false, apiKey: "ds" },

@@ -142,7 +142,7 @@ export async function preprocessMentions(
 
   // Dispatch each distinct known agent id once, then substitute exact
   // `@agent:<id>` tokens in the single tokenizing pass so overlapping prefixes
-  // (`@agent:dev` vs `@agent:devops`) can never corrupt each other (P26).
+  // (`@agent:dev` vs `@agent:devops`) can never corrupt each other.
   const blocks = new Map<string, string>()
   for (const id of agentIds) {
     if (!knownAgents.has(id)) {

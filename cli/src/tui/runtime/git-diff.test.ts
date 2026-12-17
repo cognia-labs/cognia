@@ -96,7 +96,11 @@ describe("git review inventory", () => {
       const commands: string[][] = []
       const result = await loadGitDiff(join(cwd, "subdir"), undefined, async (file, args, opts) => {
         commands.push(args)
-        return runExec(file, args, opts)
+        // Keep this fixture independent of the developer's global Git config.
+        return runExec(file, args, {
+          ...opts,
+          env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(cwd, ".git", "no-config") },
+        })
       })
       expect(commands.filter((args) => args.includes("--raw"))).toHaveLength(2)
       expect(commands.some((args) => args.includes("--name-only"))).toBe(false)
@@ -107,6 +111,10 @@ describe("git review inventory", () => {
         staged: expect.stringContaining("+staged"),
         unstaged: expect.stringContaining("+unstaged"),
       })
+      const { realpathSync } = await import("node:fs")
+      expect(result.files.find((file) => file.path === unusual)?.localPath).toBe(
+        realpathSync(join(cwd, unusual))
+      )
       expect(result.files.find((file) => file.path === unusual)?.untracked).toContain(
         "+new content"
       )
@@ -123,6 +131,32 @@ describe("git review inventory", () => {
       expect(branch.files.find((file) => file.path === "tracked.txt")?.branch).toContain(
         "+committed branch change"
       )
+      expect(
+        commands
+          .filter((args) => args.includes("diff"))
+          .every((args) => args.includes("--diff-algorithm=histogram"))
+      ).toBe(true)
+      writeFileSync(join(cwd, "tracked.txt"), "s t a ged\n")
+      git("config", "diff.algorithm", "minimal")
+      const filteredCommands: string[][] = []
+      const filtered = await loadGitDiff(
+        cwd,
+        "base",
+        async (file, args, opts) => {
+          filteredCommands.push(args)
+          return runExec(file, args, opts)
+        },
+        { ignoreWhitespace: true }
+      )
+      const queries = filteredCommands.filter((args) => args.includes("diff"))
+      expect(
+        queries.every((args) => args.includes("-w") && !args.includes("--diff-algorithm=histogram"))
+      ).toBe(true)
+      expect(filtered.files.find((file) => file.path === "tracked.txt")).toMatchObject({
+        unstaged: "",
+        staged: expect.stringContaining("+staged"),
+      })
+      expect(filtered.ignoreWhitespace).toBe(true)
       await expect(loadGitDiff(cwd, "--output=bad")).rejects.toThrow()
     } finally {
       rmSync(cwd, { recursive: true, force: true })
@@ -342,6 +376,74 @@ it("keeps nested repositories visible without diffing a directory against /dev/n
     expect(result.files.find((file) => file.path === "ordinary.txt")?.untracked).toContain(
       "+visible change"
     )
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+it("keeps filtered patches attached to the right path on raw count mismatch and configuration errors", async () => {
+  const commands: string[][] = []
+  const result = await loadGitDiff(
+    "/missing",
+    undefined,
+    async (_file, args) => {
+      commands.push(args)
+      if (args.includes("config")) return { code: 1, stderr: "config unavailable", stdout: "" }
+      const stdout = args.includes("rev-parse")
+        ? "/missing\n"
+        : args.includes("--cached") || args.includes("ls-files")
+          ? ""
+          : args.includes("--raw")
+            ? ":100644 100644 abc def M\0ws\0:100644 100644 abc def M\0changed\0\0" + UNSTAGED
+            : args.includes("--name-only")
+              ? "ws\0changed\0"
+              : args.includes(":(top,literal)changed")
+                ? UNSTAGED
+                : ""
+      return { code: 0, stderr: "", stdout }
+    },
+    { ignoreWhitespace: true }
+  )
+  expect(result.files).toEqual([{ path: "changed", staged: "", unstaged: UNSTAGED, untracked: "" }])
+  for (const args of commands.filter((args) => args.includes("diff"))) {
+    expect(args).toEqual(
+      expect.arrayContaining(["-w", "--no-ext-diff", "--no-textconv", "--no-renames"])
+    )
+    expect(args).not.toContain("--diff-algorithm=histogram")
+  }
+})
+
+it("preserves a real unmerged file and excludes missing files or escaping symlinks from links", async () => {
+  const { execFileSync } = await import("node:child_process")
+  const { mkdtempSync, writeFileSync, symlinkSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const cwd = mkdtempSync(join(tmpdir(), "cognia-diff-conflict-"))
+  try {
+    const git = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd, input, encoding: "utf8" }).trim()
+    git(["init", "--quiet"])
+    const blobs = ["base", "left", "right"].map((text) =>
+      git(["hash-object", "-w", "--stdin"], text + "\n")
+    )
+    git(
+      ["update-index", "--index-info"],
+      blobs.map((hash, i) => "100644 " + hash + " " + (i + 1) + "\tconflict.txt\n").join("") +
+        "100644 " +
+        blobs[0] +
+        "\tmissing.txt\n"
+    )
+    writeFileSync(join(cwd, "conflict.txt"), "<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n")
+    if (process.platform !== "win32") symlinkSync(tmpdir(), join(cwd, "escape"))
+    const result = await loadGitDiff(cwd)
+    const byName = (name: string) => result.files.find((file) => file.path === name)
+    expect(byName("conflict.txt")?.unstaged).toContain("<<<<<<< ours")
+    expect(byName("missing.txt")).toBeDefined()
+    expect(byName("missing.txt")?.localPath).toBeUndefined()
+    if (process.platform !== "win32") {
+      expect(byName("escape")?.untracked).toContain("new file mode 120000")
+      expect(byName("escape")?.localPath).toBeUndefined()
+    }
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }

@@ -360,6 +360,13 @@ export interface SendTurnOptions {
    * user: their sessions/goals/memory are intact on disk, but nothing else says
    * so, and an unannounced empty db reads as silent data loss. */
   onDatabaseError?: (error: CliDbSnapshotError) => void
+  /**
+   * Original user-submitted text before TUI preprocessing (such as injecting
+   * `!command` `<shell_output>` notes for the model). When present, the
+   * canonical transcript persists this verbatim while the model still receives
+   * `prompt`.
+   */
+  canonicalPrompt?: string
   signal?: AbortSignal
   timeoutMs?: number
   startedAtEpochMs?: number
@@ -385,6 +392,8 @@ export interface AgentSession {
   send(prompt: string, opts: SendTurnOptions): Promise<RunAndCaptureResult>
   /** Prepare the shared transport for a manual child, without a parent model turn. */
   prepareForSubagent?(): Promise<void>
+  /** Check the effective preview tools without starting a model turn or forcing a restart. */
+  preparePreviewHost?(signal: AbortSignal): Promise<boolean>
   /** Drop the cached SendOptions so the next `send` re-resolves them — used
    * after `/mcp`, `/skill`, or `/plugin` toggle a server/skill mid-session.
    * Optional so lightweight test doubles need not implement it. */
@@ -739,7 +748,11 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
             removeAbort()
           }
           if (activeInvocation !== active || active.controller.signal.aborted) return rejected()
-          const pending = execute({ ...request, abortSignal: active.controller.signal })
+          const pending = execute({
+            ...request,
+            turnId: active.turnId,
+            abortSignal: active.controller.signal,
+          })
           hostCalls.add(pending)
           try {
             return await pending
@@ -1182,16 +1195,17 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           : turn.stableTwinContext
       }
       if (turn.attachments) opts.onAttachments?.(turn.attachments)
+      const persistedPrompt = opts.canonicalPrompt ?? prompt
       appendTranscript(
         home,
         sessionId,
         {
           role: "user",
-          content: prompt,
+          content: persistedPrompt,
           ...(turn.attachmentParts?.length
             ? {
                 schemaVersion: 1 as const,
-                parts: [{ type: "text" as const, text: prompt }, ...turn.attachmentParts],
+                parts: [{ type: "text" as const, text: persistedPrompt }, ...turn.attachmentParts],
               }
             : {}),
         },

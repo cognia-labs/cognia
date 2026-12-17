@@ -18,8 +18,8 @@
  * plugin → built-in, through the kernel's `mergeHookLayers` — the same merge
  * the desktop runs (`crates/cognia-hooks/src/sources.rs`), pinned by
  * `hooks/source-merge-conformance.json`. Each group carries its source, which
- * decides its failure policy (D04), and each scope is read on its own, so one
- * broken file never takes the others down (F28).
+ * decides its failure policy, and each scope is read on its own, so one
+ * broken file never takes the others down.
  */
 
 import os from "node:os"

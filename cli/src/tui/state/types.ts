@@ -530,6 +530,8 @@ export interface CrashReportItem {
 
 /** Comprehensive diagnostic report shown by the `/doctor` panel. */
 export interface DoctorReport {
+  /** Approved catalog only, with paths and install details excluded. */
+  companionTools?: import("../runtime/companion-tools").CompanionSummary[]
   version: string
   agentBackend: string
   /** CLI v1 external hosts intentionally do not execute desktop hook state. */
@@ -784,6 +786,7 @@ export type Overlay =
   // viewer. Scroll position lives in the component (view-only state).
   | {
       kind: "document"
+      requiredTools?: CompanionRequirement[]
       title: string
       body: string
       format: DocumentFormat
@@ -801,6 +804,8 @@ export type Overlay =
   | {
       kind: "gitDiff"
       review: import("../runtime/git-diff").GitDiffReview
+      /** Requested filter during a refresh. Only successful results replace review. */
+      pendingIgnoreWhitespace?: boolean
       requestId: number
       loading?: boolean
       error?: string
@@ -821,6 +826,7 @@ export type Overlay =
   // markdown/text pipeline as the `document` pager.
   | {
       kind: "confirm"
+      requiredTools?: CompanionRequirement[]
       title: string
       body: string
       format: DocumentFormat
@@ -833,7 +839,26 @@ export type Overlay =
   // historySearch overlay); Enter previews the selected entry (`plugin preview
   // <installRef>`), Esc closes. The full fetched list is cached here so filtering
   // is client-side and instant.
-  | { kind: "marketplace"; entries: MarketplaceBrowseEntry[] }
+  | {
+      kind: "marketplacePreset"
+      preset: import("../runtime/marketplace-filter").MarketplaceBundle
+      entries: MarketplaceBrowseEntry[]
+    }
+  | { kind: "extensions"; index: number }
+  | {
+      kind: "companionTools"
+      initialTool?: string
+      previewTarget?: string
+      agentPreview?: boolean
+      requiredTools?: CompanionRequirement[]
+    }
+  | { kind: "skillMarketplace"; query?: string; installRef?: string }
+  | {
+      kind: "marketplace"
+      entries: MarketplaceBrowseEntry[]
+      presets?: import("../runtime/marketplace-filter").MarketplaceBundle[]
+      failedSources?: string[]
+    }
   // Unified settings panel (`/settings`). A sectioned master-detail hub that
   // aggregates every tunable knob: `sections` is the snapshot built by
   // `settingsSections(config)` at open time, `section` is the active section
@@ -953,6 +978,12 @@ export interface QuickActionRow {
 
 /** How a {@link Overlay} `document` body should be rendered. */
 export type DocumentFormat = "markdown" | "text" | "diff"
+
+/** Data-only plugin hints. Executables and install arguments come from the trusted tool catalog. */
+export type CompanionRequirement = Pick<
+  import("@/types/plugin").PluginBinaryRequirement,
+  "name" | "minVersion"
+>
 
 // ── Input editor state ────────────────────────────────────────────────────────
 

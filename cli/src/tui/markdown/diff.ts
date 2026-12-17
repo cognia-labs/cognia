@@ -4,7 +4,9 @@
  * lines. Unknown shapes return an empty list (the card falls back to its input
  * summary).
  */
-import { pairDelAddLines, parsePatchBody } from "../components/patch-view"
+import { computeDiff } from "@/lib/artifacts/diff"
+import { FIRST_PAINT_MS, diffBudget, markMoves, pairDelAddLines } from "../components/diff-engine"
+import { parsePatchBody } from "../components/patch-view"
 import { highlightLine, paletteCodeTheme, tintAnsi } from "./highlight"
 import { highlightCached, themeCodeKey } from "./render-cache"
 import type { DiffLine } from "./types"
@@ -45,82 +47,32 @@ function addLines(out: DiffLine[], kind: "add" | "del", text: string, c: Counter
   }
 }
 
-const LINE_LCS_CAP = 300
 const CONTEXT_RADIUS = 3
 
-/** Line-level LCS diff between `oldText` and `newText`, keeping bounded context
- * around real edits and attaching word-level hot segments (P18). */
-function diffStringPair(out: DiffLine[], oldText: string, newText: string, c: Counters): void {
-  const a = oldText.split("\n")
-  const b = newText.split("\n")
-  // Fast common-prefix/suffix trim keeps even large edits fast and exact.
-  let prefix = 0
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
-  let suffix = 0
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix++
-  }
-
-  const rawOps: DiffLine[] = []
-  for (let i = 0; i < prefix; i++) {
-    rawOps.push({ kind: "context", text: a[i], oldNo: c.oldNo++, newNo: c.newNo++ })
-  }
-
-  const midA = a.slice(prefix, a.length - suffix)
-  const midB = b.slice(prefix, b.length - suffix)
-
-  if (midA.length === 0 && midB.length === 0) {
-    // Identical replacement: still show lines as context.
-  } else if (midA.length > LINE_LCS_CAP || midB.length > LINE_LCS_CAP) {
-    for (const line of midA) rawOps.push({ kind: "del", text: line, oldNo: c.oldNo++ })
-    for (const line of midB) rawOps.push({ kind: "add", text: line, newNo: c.newNo++ })
-  } else {
-    const m = midA.length
-    const n = midB.length
-    const cols = n + 1
-    const dp = new Uint32Array((m + 1) * cols)
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        dp[i * cols + j] =
-          midA[i] === midB[j]
-            ? dp[(i + 1) * cols + (j + 1)] + 1
-            : Math.max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)])
-      }
-    }
-    let i = 0
-    let j = 0
-    while (i < m && j < n) {
-      if (midA[i] === midB[j]) {
-        rawOps.push({ kind: "context", text: midA[i], oldNo: c.oldNo++, newNo: c.newNo++ })
-        i++
-        j++
-      } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
-        rawOps.push({ kind: "del", text: midA[i], oldNo: c.oldNo++ })
-        i++
-      } else {
-        rawOps.push({ kind: "add", text: midB[j], newNo: c.newNo++ })
-        j++
-      }
-    }
-    while (i < m) rawOps.push({ kind: "del", text: midA[i++], oldNo: c.oldNo++ })
-    while (j < n) rawOps.push({ kind: "add", text: midB[j++], newNo: c.newNo++ })
-  }
-
-  for (let i = a.length - suffix; i < a.length; i++) {
-    rawOps.push({ kind: "context", text: a[i], oldNo: c.oldNo++, newNo: c.newNo++ })
-  }
-
-  pairDelAddLines(rawOps, { requireMixed: true })
+/** Reuse the desktop's bounded linear-space Myers diff and its prefix/suffix
+ * trimming. Offset the result to the edit's actual starting line. */
+function diffStringPair(
+  out: DiffLine[],
+  oldText: string,
+  newText: string,
+  c: Counters,
+  budget: ReturnType<typeof diffBudget>
+): void {
+  const rawOps: DiffLine[] = computeDiff(oldText, newText, {
+    budget: performance.now() < budget.until ? 1_000_000 : 0,
+  }).map(({ type, content: text }) => {
+    if (type === "removed") return { kind: "del", text, oldNo: c.oldNo++ }
+    if (type === "added") return { kind: "add", text, newNo: c.newNo++ }
+    return { kind: "context", text, oldNo: c.oldNo++, newNo: c.newNo++ }
+  })
+  pairDelAddLines(rawOps, { requireMixed: true }, budget)
+  markMoves([{ rows: rawOps }], budget)
 
   // Collapse long unchanged context runs (> 2 * CONTEXT_RADIUS) while preserving
   // CONTEXT_RADIUS lines around every change.
   const hasChange = rawOps.some((r) => r.kind === "add" || r.kind === "del")
   if (!hasChange || rawOps.length <= CONTEXT_RADIUS * 2 + 2) {
-    out.push(...rawOps)
+    for (const line of rawOps) out.push(line)
     return
   }
   const keep = new Array<boolean>(rawOps.length).fill(false)
@@ -166,15 +118,7 @@ function parseApplyPatch(body: string, fallbackPath?: string): DiffLine[] {
       if (header) out.push({ kind: "meta", text: header })
       for (const hunk of section.hunks) {
         if (hunk.header) out.push({ kind: "meta", text: hunk.header })
-        for (const row of hunk.rows) {
-          out.push({
-            kind: row.kind,
-            text: row.text,
-            ...(row.oldNo !== undefined ? { oldNo: row.oldNo } : {}),
-            ...(row.newNo !== undefined ? { newNo: row.newNo } : {}),
-            ...(row.segments ? { segments: row.segments } : {}),
-          })
-        }
+        for (const row of hunk.rows) out.push(row)
       }
     }
     return out
@@ -183,11 +127,14 @@ function parseApplyPatch(body: string, fallbackPath?: string): DiffLine[] {
   // Codex / OpenAI `*** Begin Patch` format.
   let oldNo = 1
   let newNo = 1
+  const hunks: { rows: DiffLine[] }[] = []
   const hunkRows: DiffLine[] = []
+  const budget = diffBudget(FIRST_PAINT_MS)
   const flush = () => {
     if (hunkRows.length === 0) return
-    pairDelAddLines(hunkRows, { requireMixed: true })
-    out.push(...hunkRows)
+    pairDelAddLines(hunkRows, { requireMixed: true }, budget)
+    hunks.push({ rows: hunkRows.slice() })
+    for (const row of hunkRows) out.push(row)
     hunkRows.length = 0
   }
   for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
@@ -198,6 +145,8 @@ function parseApplyPatch(body: string, fallbackPath?: string): DiffLine[] {
     const fileMatch = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/.exec(line)
     if (fileMatch) {
       flush()
+      markMoves(hunks, budget)
+      hunks.length = 0
       oldNo = 1
       newNo = 1
       out.push({ kind: "meta", text: fileMatch[1].trim() })
@@ -227,6 +176,7 @@ function parseApplyPatch(body: string, fallbackPath?: string): DiffLine[] {
     }
   }
   flush()
+  markMoves(hunks, budget)
   return out
 }
 
@@ -241,6 +191,7 @@ export function formatEditDiff(toolName: string, input: Record<string, unknown>)
     1
   const c: Counters = { oldNo: startLine, newNo: startLine }
   const filePath = diffFilePath(input)
+  const budget = diffBudget(FIRST_PAINT_MS)
 
   if (name === "apply_patch") {
     const patchBody =
@@ -269,7 +220,7 @@ export function formatEditDiff(toolName: string, input: Record<string, unknown>)
       }
       const oldS = str(rec.old_string) ?? str(rec.oldString)
       const newS = str(rec.new_string) ?? str(rec.newString)
-      if (oldS !== undefined && newS !== undefined) diffStringPair(out, oldS, newS, c)
+      if (oldS !== undefined && newS !== undefined) diffStringPair(out, oldS, newS, c, budget)
       else {
         if (oldS) addLines(out, "del", oldS, c)
         if (newS) addLines(out, "add", newS, c)
@@ -282,7 +233,7 @@ export function formatEditDiff(toolName: string, input: Record<string, unknown>)
   const oldS = str(input.old_string) ?? str(input.oldString)
   const newS = str(input.new_string) ?? str(input.newString)
   if (oldS !== undefined && newS !== undefined && (oldS.length > 0 || newS.length > 0)) {
-    diffStringPair(out, oldS, newS, c)
+    diffStringPair(out, oldS, newS, c, budget)
   } else {
     if (oldS) addLines(out, "del", oldS, c)
     if (newS) addLines(out, "add", newS, c)

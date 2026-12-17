@@ -47,7 +47,7 @@ interface SessionSidebarProps {
   /** Open a session; `find` is the message-text query it was found by, for
    * the find bar to land on once the session is on screen. */
   onSelect: (sessionId: string, find?: string) => void
-  /** Search what the listed sessions said (G02). Without it, Find matches
+  /** Search what the listed sessions said. Without it, Find matches
    * titles, projects, branches and ids only. */
   searchBodies?: SessionBodySearcher
   onNew: () => void
@@ -56,11 +56,11 @@ interface SessionSidebarProps {
     sessionId: string,
     patch: { title?: string; pinned?: boolean; archived?: boolean }
   ) => void
-  /** Delete a session after two-step confirmation (P22). */
+  /** Delete a session after two-step confirmation. */
   onDelete?: (sessionId: string) => void
-  /** Fork the highlighted session into a new branch (P22). */
+  /** Fork the highlighted session into a new branch. */
   onFork?: (sessionId: string) => void
-  /** Close an open workspace pane from the sidebar (P13/P22). */
+  /** Close an open workspace pane from the sidebar. */
   onClosePane?: (sessionId: string) => void
   onClose: () => void
   controls: React.MutableRefObject<SidebarControls | null>
@@ -148,7 +148,7 @@ export function SessionSidebar({
   const [page, setPage] = useState<{ id?: string; top: number }>()
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string }>()
   const [cursor, setCursor] = useState<string>()
-  // A rename (`id`) or Find; Find with `body` searches what was said (G02).
+  // A rename (`id`) or Find; Find with `body` searches what was said.
   const [editor, setEditor] = useState<{ id?: string; value: string; body?: boolean }>()
   const query = editor && !editor.id ? editor.value : ""
   const bodyMode = Boolean(searchBodies && editor && !editor.id && editor.body)

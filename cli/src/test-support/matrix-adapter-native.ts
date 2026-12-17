@@ -8,6 +8,7 @@ import { connectorsMatrixCryptoEncryptEvent } from "@/lib/connectors/tauri/comma
 import type { MatrixTimelineEvent } from "@/lib/connectors/adapters/matrix/parse"
 import type { NormalizedInboundEvent } from "@/types/connectors/event"
 
+/** Live handle for a Matrix adapter running against the native loopback homeserver fixture. */
 export interface RunningMatrix {
   wire: ConnectorLoopback
   adapter: ReturnType<typeof createMatrixAdapter>
@@ -19,6 +20,7 @@ export interface RunningMatrix {
   restart: () => Promise<void>
 }
 
+/** Encrypt a plaintext Matrix room message from `"alice"` using the native Rust crypto store. */
 export async function encryptedTimeline(
   text: string,
   id = "$inbound"
@@ -38,6 +40,7 @@ export async function encryptedTimeline(
   }
 }
 
+/** Start a production Matrix adapter wired to the native crypto/HTTP loopback fixture and run `run`. */
 export async function withRunningMatrix(
   run: (state: RunningMatrix) => Promise<void>,
   options: {

@@ -392,10 +392,19 @@ export function confinementRoots(session: ResolvedCliSessionContext): string[] {
  * Optional so a caller with no payload keeps the old, stricter answer.
  */
 export function isExplicitlyDenied(options: SendOptions, name: string, input: unknown): boolean {
+  return matchesToolRule(options, name, input, "deny")
+}
+
+export function matchesToolRule(
+  options: SendOptions,
+  name: string,
+  input: unknown,
+  verdict: "ask" | "deny"
+): boolean {
   const rules = options.permissionRuleset
   if (!rules) return false
   const command = shellCommandOf(name, input)
-  if (command && resolveBashPermission(command, [rules]).verdict === "deny") return true
+  if (command && resolveBashPermission(command, [rules]).verdict === verdict) return true
   const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {}
   const targets = [
     command ?? "",
@@ -403,7 +412,7 @@ export function isExplicitlyDenied(options: SendOptions, name: string, input: un
   ]
   return targets.some((target) => {
     const result = resolvePermissionDetailed(name, target, [rules])
-    return result.layer > 0 && result.verdict === "deny"
+    return result.layer > 0 && result.verdict === verdict
   })
 }
 

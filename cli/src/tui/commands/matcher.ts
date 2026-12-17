@@ -73,7 +73,7 @@ export function matchSlash(query: string, opts: MatchSlashOptions = {}): Command
         child.description,
       ])
     }
-    // Argument value completion for commands implementing `completeArg` (P44).
+    // Argument value completion for commands implementing `completeArg`.
     if (root.completeArg) {
       const suggestions = root.completeArg({ config: {} as never, state: {} as never }, 0, partial)
       return suggestions.map((s) => ({
@@ -98,7 +98,7 @@ export function matchSlash(query: string, opts: MatchSlashOptions = {}): Command
 
   if (q.length === 0) return sortByRecent(all)
 
-  // Weighted tiered matching (P44):
+  // Weighted tiered matching:
   //   1. Name/alias prefix matches lead (ordered by recency then registration order).
   //   2. Non-prefix substring matches on name/alias follow (so `/st` surfaces
   //      both `/status` and `/agent-stats`, ranked by `fuzzyFilter`).
@@ -127,7 +127,7 @@ export function matchSlash(query: string, opts: MatchSlashOptions = {}): Command
 
 /**
  * Return the palette query while typing a root command, its first visible
- * subcommand, or a completable argument (P44).
+ * subcommand, or a completable argument.
  */
 export function slashQuery(text: string): string | null {
   if (!text.startsWith("/") || /[\r\n]/.test(text)) return null

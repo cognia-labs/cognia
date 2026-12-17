@@ -2075,6 +2075,23 @@ it("passes worker authority to the provider session and the fence stamp to each 
   expect(send.mock.calls[0]?.[1].workerToolAdmission).toBe(true)
 })
 
+it("passes incognito: true alongside a transient transcriptFs when persist is false", async () => {
+  const fake = fakeSession([{ kind: "reply", text: "ephemeral" }])
+  let observed: AgentSessionParams | undefined
+  const run = await runUnifiedTurn(
+    params(createMemoryFs(), {
+      persist: false,
+      createSession(base) {
+        observed = base
+        return fake.factory(base)
+      },
+    })
+  )
+  expect(run.result.status).toBe("completed")
+  expect(observed?.incognito).toBe(true)
+  expect(observed?.transcriptFs).toBeDefined()
+})
+
 it("prices the cache-write TTL split once and does not price incomplete usage or unknown tool charges", async () => {
   const { resolveModelPricingUsd, costFromTokensUsd } = await import("@/lib/usage/pricing")
   const runtime = {

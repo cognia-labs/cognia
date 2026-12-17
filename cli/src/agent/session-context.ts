@@ -361,7 +361,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
         const states = Object.fromEntries(rows.map((row) => [row.id, row.status ?? "enabled"]))
         const pluginTools = new Set((sendOptions.pluginTools ?? []).map((tool) => tool.name))
         const delivery = resolveSkillDelivery({
-          intents: ["chart", "diagram", "extract-text-from-image", "research-web"],
+          intents: ["chart", "diagram", "extract-text-from-image", "research-web", "create-pet"],
           skillStates: states,
           capabilities: {
             artifactAuthoring: { available: pluginTools.has("artifact_create") },

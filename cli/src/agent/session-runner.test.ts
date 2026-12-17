@@ -3352,4 +3352,34 @@ describe("incognito sessions (--no-session)", () => {
     )
     await reopened.close()
   })
+
+  it("persists canonicalPrompt in the user transcript row while sending the preprocessed prompt to the model", async () => {
+    const { fsx } = memFs()
+    let modelInput: unknown
+    const session = createAgentSession({
+      config: cfg({ provider: "deepseek" }),
+      sessionId: "shell-canonical",
+      home: HOME,
+      transcriptFs: fsx,
+      resolveOptions: async () => ({ provider: "deepseek", model: "m" }),
+      bootstrap: async () => ({ transport: {}, shutdown: async () => {} }) as never,
+      capture: (async (_id: string, content: unknown) => {
+        modelInput = content
+        return result("ok")
+      }) as never,
+    })
+    await session.send(
+      '<shell_output command="ls" exit="0">\na.txt\n</shell_output>\n\nImplement the project.',
+      {
+        gate: createPermissionGate({ yes: true }),
+        canonicalPrompt: "Implement the project.",
+      }
+    )
+    expect(modelInput).toBe(
+      '<shell_output command="ls" exit="0">\na.txt\n</shell_output>\n\nImplement the project.'
+    )
+    const userRow = readTranscript(HOME, "shell-canonical", fsx).find((r) => r.role === "user")
+    expect(userRow?.content).toBe("Implement the project.")
+    await session.close()
+  })
 })

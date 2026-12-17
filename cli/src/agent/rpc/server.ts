@@ -1,5 +1,5 @@
-import { createInterface, type Interface as ReadlineInterface } from "node:readline"
 import type { Readable, Writable } from "node:stream"
+import { FrameError, LfFrameDecoder } from "@cognia/agent-runtime-kit"
 
 import {
   RPC_ERROR_CODES,
@@ -118,10 +118,10 @@ export function createAgentRpcServer(options: AgentRpcServerOptions): AgentRpcSe
   ] as const satisfies readonly RpcMethod[]
   const pendingClientRequests = new Map<JsonRpcId, PendingClientRequest>()
   let nextClientRequestId = 1_000_000
-  let state: "new" | "initializing" | "ready" | "closed" = "new"
+  let state: "new" | "initializing" | "ready" | "closing" | "closed" = "new"
+  const stoppedReading = () => state === "closing" || state === "closed"
   let closing: Promise<void> | null = null
   let bufferedBytes = 0
-  let lines: ReadlineInterface | null = null
   // Set on stdin EOF: the client can never answer a callback after that, so
   // new `client/*` requests reject immediately instead of parking forever.
   let stdinEnded = false
@@ -233,8 +233,11 @@ export function createAgentRpcServer(options: AgentRpcServerOptions): AgentRpcSe
         const params = parseRpcMethodParams("shutdown", rawParams ?? {})
         const result = parseRpcMethodResult("shutdown", { ok: true })
         void params
+        // Stop dispatching this batch before yielding to the acknowledgement write.
+        state = "closing"
         await write(makeSuccessResponse(id, result))
       } catch (error) {
+        if (state === "closing") state = "ready"
         await writeError(id, error)
         return
       }
@@ -413,7 +416,6 @@ export function createAgentRpcServer(options: AgentRpcServerOptions): AgentRpcSe
     closing = (async () => {
       rejectPendingClientRequests(error)
       await options.service.close()
-      lines?.close()
       options.input.destroy()
     })()
     return closing
@@ -423,30 +425,71 @@ export function createAgentRpcServer(options: AgentRpcServerOptions): AgentRpcSe
     options.diagnostic.write(
       `${JSON.stringify({ level: "info", message: `cognia-agent rpc v${RPC_PROTOCOL_VERSION} ready` })}\n`
     )
-    lines = createInterface({ input: options.input, crlfDelay: Infinity })
+    // Strict byte-level 0x0A LF framing enforces maxFrameBytes *before* decoding
+    // and prevents Node readline from shredding valid JSON containing U+2028/U+2029.
+    const decoder = new LfFrameDecoder({
+      label: "cognia-agent rpc",
+      maxFrameBytes: limits.maxFrameBytes,
+      maxBufferBytes: limits.maxFrameBytes,
+    })
     const inFlight = new Set<Promise<void>>()
-    for await (const line of lines) {
-      if (state === "closed") break
-      // Dispatch without blocking the read loop. `turn/run` holds its service
-      // call for the whole turn, so an awaited dispatch makes every mid-turn
-      // method unreachable — turn/steer, turn/abort, turn/followUp-while-busy,
-      // even a concurrent session/state could never observe `busy`. Ordering
-      // that matters is still enforced: the initialize handshake mutates state
-      // in its synchronous prefix, and per-session guards (busy, commandId
-      // dedup) reject whatever concurrency should not interleave.
-      if (line.trim()) {
-        const pending = consumeLine(line).catch((error: unknown) => {
-          // consumeLine already answers protocol-level failures on the wire;
-          // what reaches here is a write or dispatch fault after close —
-          // nothing a client can still act on, so it goes to diagnostics.
-          const message = error instanceof Error ? error.message : String(error)
-          options.diagnostic.write(
-            `${JSON.stringify({ level: "error", message: `request handling failed: ${message}` })}\n`
-          )
-        })
-        inFlight.add(pending)
-        void pending.finally(() => inFlight.delete(pending))
+    const enqueueLine = (line: string) => {
+      if (!line.trim()) return
+      const pending = consumeLine(line).catch((error: unknown) => {
+        // consumeLine already answers protocol-level failures on the wire;
+        // what reaches here is a write or dispatch fault after close —
+        // nothing a client can still act on, so it goes to diagnostics.
+        const message = error instanceof Error ? error.message : String(error)
+        options.diagnostic.write(
+          `${JSON.stringify({ level: "error", message: `request handling failed: ${message}` })}\n`
+        )
+      })
+      inFlight.add(pending)
+      void pending.finally(() => inFlight.delete(pending))
+    }
+    try {
+      for await (const chunk of options.input as AsyncIterable<Buffer | string>) {
+        if (stoppedReading()) break
+        let decoded: string[]
+        try {
+          decoded = decoder.push(chunk)
+        } catch (error) {
+          if (error instanceof FrameError) {
+            await close(
+              new AgentRpcHostError(RPC_ERROR_CODES.invalidRequest, "incoming frame too large")
+            )
+            break
+          }
+          throw error
+        }
+        for (const line of decoded) {
+          if (stoppedReading()) break
+          // Dispatch without blocking the read loop. `turn/run` holds its service
+          // call for the whole turn, so an awaited dispatch makes every mid-turn
+          // method unreachable — turn/steer, turn/abort, turn/followUp-while-busy,
+          // even a concurrent session/state could never observe `busy`. Ordering
+          // that matters is still enforced: the initialize handshake mutates state
+          // in its synchronous prefix, and per-session guards (busy, commandId
+          // dedup) reject whatever concurrency should not interleave.
+          enqueueLine(line)
+        }
       }
+      if (!stoppedReading()) {
+        try {
+          const residue = decoder.flushResidue()
+          if (residue) enqueueLine(residue)
+        } catch (error) {
+          if (error instanceof FrameError) {
+            await close(
+              new AgentRpcHostError(RPC_ERROR_CODES.invalidRequest, "incoming frame too large")
+            )
+          } else {
+            throw error
+          }
+        }
+      }
+    } catch (error) {
+      if (state !== "closed") throw error
     }
     // EOF must not strand requests still being answered: a client that
     // pipelines a batch and closes stdin expects every response it is owed,

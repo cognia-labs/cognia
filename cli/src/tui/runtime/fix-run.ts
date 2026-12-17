@@ -38,7 +38,7 @@ export interface FixRunDeps {
   signal: AbortSignal
   testCommand: string
   maxRounds: number
-  /** Per-test-run timeout in ms so a hung suite never wedges `/fix` forever (P58). */
+  /** Per-test-run timeout in ms so a hung suite never wedges `/fix` forever. */
   timeoutMs?: number
   takeSteer?: () => string | null
   /** Test runner seam (defaults to the shared `runShell`). */

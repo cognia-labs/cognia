@@ -36,7 +36,7 @@ export interface AgentPanelRow {
   task: string
   status: AgentRowStatus
   startedAt?: number
-  /** Epoch ms when the run finished — freezes elapsed timers on settled rows (P58). */
+  /** Epoch ms when the run finished — freezes elapsed timers on settled rows. */
   settledAt?: number
   /** Set for background rows — the journal run id used to collect output. */
   runId?: string
@@ -492,7 +492,7 @@ export function spanElapsed(
 export function agentRowHint(row: AgentPanelRow, now: number | undefined): string {
   const parts: string[] = [row.kind === "inflight" ? "in-turn" : "background"]
   // Pass `row.settledAt` so completed runs freeze their elapsed duration instead
-  // of ticking upward forever (P58).
+  // of ticking upward forever.
   const elapsed = spanElapsed(row.startedAt, row.settledAt, now)
   if (elapsed) parts.push(elapsed)
   if (row.toolUses !== undefined && row.toolUses > 0) parts.push(`${row.toolUses} tools`)

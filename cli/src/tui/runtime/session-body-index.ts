@@ -1,5 +1,5 @@
 /**
- * Find a past session by what was said in it (G02), for the session sidebar
+ * Find a past session by what was said in it, for the session sidebar
  * and `/sessions`.
  *
  * The searchable text of a session is what resuming it puts on screen and

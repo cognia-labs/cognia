@@ -189,7 +189,7 @@ export function connectResolvedHost(
       fetchImpl: pinnedFetch(record.serverFingerprint, deps.fetchImpl),
     }).then((transport) => ({
       ok: true as const,
-      // ADR-0224 A4: a host paired through the relay is often reachable only
+      // ADR-0224: a host paired through the relay is often reachable only
       // through it, so commands fall back to the CLI's own relay room.
       transport: relay
         ? withRelayFallback(

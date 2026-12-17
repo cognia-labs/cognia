@@ -1,4 +1,4 @@
-/** Read-only collaboration-plane activation for the headless Brain. */
+/** Read-only collaboration-plane activation for the headless Node backend. */
 
 import path from "node:path"
 

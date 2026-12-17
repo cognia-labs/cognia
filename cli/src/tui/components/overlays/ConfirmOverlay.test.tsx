@@ -16,6 +16,25 @@ function fire(input: string, key: Record<string, boolean> = {}): void {
 describe("ConfirmOverlay", () => {
   beforeEach(() => __resetInk())
 
+  it("checks required tools without accepting or cancelling plugin installation", () => {
+    const onCompanions = jest.fn()
+    const choose = jest.fn()
+    const { container } = render(
+      <ConfirmOverlay
+        title="Plugin"
+        body="Required"
+        format="text"
+        onConfirm={choose}
+        onCancel={choose}
+        onCompanions={onCompanions}
+      />
+    )
+    expect(container.textContent).toContain("t Tools")
+    fire("t")
+    expect(onCompanions).toHaveBeenCalledTimes(1)
+    expect(choose).not.toHaveBeenCalled()
+  })
+
   it("renders the title and a viewport window with the confirm/cancel footer", () => {
     const { container } = render(
       <ConfirmOverlay

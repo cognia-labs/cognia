@@ -6,6 +6,10 @@ import { act, render, waitFor } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
 import { externalCapabilities } from "../../runtime/backend-capabilities"
+jest.mock("../../runtime/companion-tools", () => ({
+  ...jest.requireActual("../../runtime/companion-tools"),
+  inspectCompanions: jest.fn(async () => []),
+}))
 import { copyToClipboard } from "../../clipboard"
 import { cancelCliBackgroundRun } from "../../../agent/subagent-background-tasks"
 jest.mock("../../../agent/subagent-background-tasks", () => ({
@@ -867,6 +871,30 @@ describe("AppOverlays", () => {
     expect(props.runCommandLine).toHaveBeenCalledWith(expected)
   })
 
+  it("returns from a dependency check to the same pinned plugin consent", async () => {
+    const review = {
+      kind: "confirm" as const,
+      title: "Install?",
+      body: "Needs gh",
+      requiredTools: [{ name: "gh" }],
+      format: "markdown" as const,
+      onConfirmCommand: "plugin install approved --confirmed --pinned commit",
+    }
+    const runCommandLine = jest.fn()
+    const view = renderWithReducer(propsFor(review).state, () => ({ runCommandLine }))
+    await act(async () => __fireInput("t", {}))
+    expect(view.latest.state.overlay).toMatchObject({
+      kind: "companionTools",
+      initialTool: "gh",
+      requiredTools: review.requiredTools,
+    })
+    act(() => __fireInput("", { escape: true }))
+    expect(view.latest.state.overlay).toEqual(review)
+    expect(runCommandLine).not.toHaveBeenCalled()
+    act(() => __fireInput("", { return: true }))
+    expect(runCommandLine).toHaveBeenCalledWith("/" + review.onConfirmCommand)
+  })
+
   it("renders a confirm overlay", () => {
     const { container } = wrap(
       <AppOverlays
@@ -1012,6 +1040,19 @@ describe("AppOverlays git review and command availability", () => {
         <AppOverlays {...props} />
       </TuiInputProvider>
     )
+
+  it("allows w to supersede a pending whitespace request for the same comparison", () => {
+    const props = propsFor({
+      kind: "gitDiff",
+      requestId: 2,
+      loading: true,
+      pendingIgnoreWhitespace: true,
+      review: { ...review, baseRef: "main" },
+    })
+    renderReview(props)
+    fireKey("w")
+    expect(props.runCommandLine).toHaveBeenCalledWith("/diff main")
+  })
 
   it("shows loading and refuses duplicate refresh while allowing close", () => {
     const props = propsFor({ kind: "gitDiff", requestId: 1, loading: true, review })

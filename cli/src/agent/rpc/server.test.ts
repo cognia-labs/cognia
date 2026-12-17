@@ -330,7 +330,7 @@ describe("createAgentRpcServer", () => {
     lines.close()
   })
 
-  it("acknowledges shutdown and closes the service without delegation", async () => {
+  it("acknowledges shutdown and drops later requests in the same chunk", async () => {
     const input = new PassThrough()
     const output = new PassThrough()
     const lines = createInterface({ input: output, crlfDelay: Infinity })
@@ -342,7 +342,7 @@ describe("createAgentRpcServer", () => {
       input,
       output,
       diagnostic: new PassThrough(),
-      service: { methods: [], capabilities: [], handle, close },
+      service: { methods: ["session/create"], capabilities: [], handle, close },
       hostVersion: "0.1.0",
       runtimeVersion: "0.1.0",
       instanceId: "host-1",
@@ -362,7 +362,10 @@ describe("createAgentRpcServer", () => {
       })}\n`
     )
     input.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} })}\n`)
-    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "shutdown", params: {} })}\n`)
+    input.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "shutdown", params: {} })}\n` +
+        `${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "session/create", params: {} })}\n`
+    )
 
     await serving
     await new Promise((resolve) => setImmediate(resolve))

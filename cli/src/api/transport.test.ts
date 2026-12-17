@@ -676,6 +676,42 @@ describe("deviceTransport token exchange failures", () => {
     }
   )
 
+  it("surfaces a structured host refusal from the 401 token refresh instead of masking it as stale 401", async () => {
+    let challenges = 0
+    const transport = await deviceTransport({
+      endpoint: ENDPOINT,
+      tenantId: "t",
+      deviceId: "d",
+      privateKeyJwk,
+      fetchImpl: async (url) => {
+        const path = new URL(url).pathname
+        if (path.endsWith("/challenge")) {
+          challenges += 1
+          if (challenges === 2) {
+            return Response.json(
+              { code: "device_revoked", detail: "device was revoked" },
+              { status: 403 }
+            )
+          }
+          return Response.json({ challengeId: "c", nonce: "n" })
+        }
+        if (path.endsWith("/token")) {
+          return Response.json({
+            accessToken: `e30.${Buffer.from(JSON.stringify({ jti: "j" })).toString("base64url")}.sig`,
+            expiresIn: 300,
+          })
+        }
+        return Response.json({ code: "token_stale", detail: "expired" }, { status: 401 })
+      },
+    })
+    await expect(transport.execute("ping")).resolves.toMatchObject({
+      ok: false,
+      cause: "auth",
+      status: 403,
+      code: "device_revoked",
+    })
+  })
+
   /**
    * ADR-0224 A4. The token exchange is the first request a device makes, so a
    * dead address fails there. Reporting that as "auth" hid it from the relay

@@ -127,7 +127,7 @@ const ADD_REFUSAL: Record<string, string> = {
  */
 /**
  * Offline BM25 token search over stored memories — zero network calls, backed
- * by `@cognia/rag`'s `BM25Index` and multilingual CJK bigram tokenizer (P60).
+ * by `@cognia/rag`'s `BM25Index` and multilingual CJK bigram tokenizer.
  */
 export function searchMemoriesOffline(
   query: string,
@@ -145,7 +145,7 @@ export function searchMemoriesOffline(
     .filter((row): row is Memory => row !== undefined)
 }
 
-/** `/memory search <query>` — offline keyword/BM25 recall over stored memories (P60). */
+/** `/memory search <query>` — offline keyword/BM25 recall over stored memories. */
 export async function memorySearch(query: string, deps: MemoryDeps): Promise<void> {
   const q = query.trim()
   if (!q) {
@@ -176,7 +176,7 @@ export async function memorySearch(query: string, deps: MemoryDeps): Promise<voi
 export async function memoryAdd(text: string, deps: MemoryDeps): Promise<void> {
   if (deps.signal?.aborted) return
   let body = text.trim()
-  // Support `--scope project|global` prefix (P60).
+  // Support `--scope project|global` prefix.
   let scope: "global" | "project" = "global"
   const scopeMatch = body.match(/^--scope(?:=|\s+)(project|global)\s+([\s\S]+)$/i)
   if (scopeMatch) {

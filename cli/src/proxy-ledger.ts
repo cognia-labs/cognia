@@ -79,7 +79,7 @@ export async function openProxyLedger(response: ServerResponse): Promise<Reserve
       const { runId, attemptId } = reserved
       const settle = async (result: Record<string, unknown>) => {
         // The gateway accepts late delivery for this attempt ID exactly once.
-        // Match its three attempts and exponential backoff (ADR-0188 D13).
+        // Match its three attempts and exponential backoff (ADR-0188).
         const payload = { runId, attemptId, final: true, ...result }
         for (let delivery = 0; delivery < 3; delivery++) {
           if (delivery > 0) await sleep(500 * 2 ** (delivery - 1))

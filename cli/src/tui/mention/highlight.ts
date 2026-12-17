@@ -33,7 +33,9 @@ const PATH_BEFORE_PROSE = new RegExp(
 export function highlightMentions(line: string): LineSegment[] {
   const segments: LineSegment[] = []
   let last = 0
-  for (const m of line.matchAll(TOKEN)) {
+  const re = new RegExp(TOKEN.source, TOKEN.flags)
+  let m: RegExpExecArray | null
+  while ((m = re.exec(line)) !== null) {
     const leading = m[1] ?? ""
     const explicit = m[3] as "skill" | "agent" | "file" | undefined
     const token = (!explicit && PATH_BEFORE_PROSE.exec(m[2])?.[1]) || m[2]
@@ -41,6 +43,9 @@ export function highlightMentions(line: string): LineSegment[] {
     if (start > last) segments.push({ text: line.slice(last, start) })
     segments.push({ text: token, kind: (explicit ?? "file") as MentionKind })
     last = start + token.length
+    // Rewind past any trailing CJK prose trimmed by `PATH_BEFORE_PROSE` so it
+    // remains available as the leading boundary for a subsequent `@path`.
+    if (re.lastIndex > last) re.lastIndex = last
   }
   if (last < line.length) segments.push({ text: line.slice(last) })
   if (segments.length === 0) segments.push({ text: line })

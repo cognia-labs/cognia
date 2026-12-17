@@ -192,7 +192,7 @@ export function acquireStoreLock(
 
   // Stale: atomically rename-aside BEFORE deleting, then verify the retired
   // file's token matches the stale lock we inspected so a concurrent winner's
-  // fresh live lock is restored rather than stolen (P70).
+  // fresh live lock is restored rather than stolen.
   const retired = `${target}.stale.${e.pid}.${Math.random().toString(36).slice(2, 10)}`
   let renamed = false
   try {

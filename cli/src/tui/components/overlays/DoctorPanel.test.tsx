@@ -276,3 +276,27 @@ describe("DoctorPanel", () => {
     expect(copy).toHaveBeenCalledWith(expect.stringContaining('"crashReportCount": 2'))
   })
 })
+
+it("shows read-only companion status without displaying binary paths", () => {
+  const { container } = render(
+    <DoctorPanel
+      report={{
+        ...report,
+        companionTools: [
+          {
+            name: "terminal-browser",
+            available: true,
+            version: "0.19.0",
+            compatibility: { level: "display", reason: "vscode", split: false },
+            skill: "unimported",
+          },
+        ],
+      }}
+      onClose={jest.fn()}
+      onViewReport={jest.fn()}
+    />
+  )
+  expect(container.textContent).toContain("terminal-browser")
+  expect(container.textContent).toContain("0.19.0")
+  expect(container.textContent).toContain("Display only")
+})

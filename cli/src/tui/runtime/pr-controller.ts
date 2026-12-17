@@ -155,7 +155,7 @@ async function detectBase(deps: PrDeps, branch?: string): Promise<string | null>
     return res.code === 0 ? override : null
   }
   // Probe `origin/HEAD` (e.g. `origin/dev` → `dev`) before falling back to
-  // `main`/`master` so repos whose default branch is `dev` work out of the box (P65).
+  // `main`/`master` so repos whose default branch is `dev` work out of the box.
   const originHead = await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], deps.cwd)
   const originDefault =
     originHead.code === 0 ? originHead.stdout.trim().replace(/^origin\//, "") : ""
@@ -291,7 +291,7 @@ async function runApply(deps: PrDeps): Promise<void> {
     return
   }
   // Auto-push the current branch if it has no upstream yet, otherwise `gh pr create`
-  // fails non-interactively in headless/TUI mode (P65).
+  // fails non-interactively in headless/TUI mode.
   const git = gitRunnerOf(deps)
   const upstream = await git(
     ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],

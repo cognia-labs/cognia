@@ -32,7 +32,7 @@ export interface KeyContext {
   /** Cursor is on the last visual line (gates history-down vs move-down). */
   onLastLine: boolean
   /** True when the character immediately before the cursor is a trailing `\`
-   * so plain Enter inserts a continuation newline (P24). */
+   * so plain Enter inserts a continuation newline. */
   endsWithBackslash?: boolean
   /** Host platform override for deterministic tests (defaults to `process.platform`). */
   platform?: NodeJS.Platform

@@ -37,7 +37,7 @@ export function fixtureArgs(): string[] {
 /** Probe in a disposable process because an incompatible native binding can
  * terminate its host while constructing a PTY instead of throwing cleanly. */
 export function nodePtyAvailable(): boolean {
-  // Support Windows ConPTY via COMSPEC/cmd.exe as well as POSIX /bin/sh (P74).
+  // Support Windows ConPTY via COMSPEC/cmd.exe as well as POSIX /bin/sh.
   const isWin = process.platform === "win32"
   const shell = isWin ? process.env.COMSPEC || "cmd.exe" : "/bin/sh"
   const args = isWin ? ["/c", "exit 0"] : ["-c", "exit 0"]

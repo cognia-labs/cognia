@@ -102,6 +102,23 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
 const run = (deps: ApplyEffectDeps) => renderHook(() => useApplyEffect(deps)).result.current
 
 describe("useApplyEffect", () => {
+  it("uses replacement rename and reload callbacks even when the session state is unchanged", async () => {
+    const deps = buildDeps({ renameSession: jest.fn(), reloadCaches: jest.fn(async () => 0) })
+    const { result, rerender } = renderHook(useApplyEffect, { initialProps: deps })
+    const renameSession = jest.fn()
+    rerender({ ...deps, renameSession })
+    result.current({ kind: "renameSession", title: "Updated" })
+    expect(renameSession).toHaveBeenCalledWith("Updated")
+    expect(deps.renameSession).not.toHaveBeenCalled()
+
+    const reloadCaches = jest.fn(async () => 1)
+    rerender({ ...deps, renameSession, reloadCaches })
+    result.current({ kind: "reloadAll" })
+    await flush()
+    expect(reloadCaches).toHaveBeenCalledTimes(1)
+    expect(deps.reloadCaches).not.toHaveBeenCalled()
+  })
+
   it("leaves Code Graph instructions out of a review until enabled", async () => {
     const deps = buildDeps()
     run(deps)({ kind: "review", base: "main" })
@@ -1182,6 +1199,27 @@ describe("git diff effect wiring", () => {
     expect(loadGitDiffFn).toHaveBeenCalledWith("/work", "origin/main")
     await flush()
     expect(deps.dispatch).toHaveBeenCalledWith({ type: "GIT_DIFF_RESULT", requestId: 1, review })
+  })
+
+  it("passes the whitespace filter to Git while keeping the previous review unchanged", () => {
+    const state = createInitialState(config, "s1", true, [])
+    state.overlay = { kind: "gitDiff", requestId: 0, review }
+    const loadGitDiffFn = jest.fn(async () => ({ ...review, ignoreWhitespace: true }))
+    const deps = buildDeps({ state, loadGitDiffFn })
+    run(deps)({ kind: "gitDiff", baseRef: "origin/main", ignoreWhitespace: true })
+    expect(loadGitDiffFn).toHaveBeenCalledWith("/work", "origin/main", undefined, {
+      ignoreWhitespace: true,
+    })
+    expect(deps.dispatch).toHaveBeenCalledWith({
+      type: "OVERLAY_OPEN",
+      overlay: {
+        kind: "gitDiff",
+        requestId: 1,
+        loading: true,
+        pendingIgnoreWhitespace: true,
+        review,
+      },
+    })
   })
 
   it("keeps the previous review available during refresh", async () => {

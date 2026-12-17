@@ -105,7 +105,7 @@ export function composerViewport(
 
 /**
  * Move the cursor up or down by one VISUAL (soft-wrapped) row at `textColumns`
- * preserving the visual display column (P29). Returns `null` when the cursor is
+ * preserving the visual display column. Returns `null` when the cursor is
  * already on the first (for `"up"`) or last (for `"down"`) visual row so the
  * caller can step into composer history instead.
  */

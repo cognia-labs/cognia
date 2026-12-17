@@ -41,7 +41,7 @@ export interface TranscriptRegionProps {
   cursor: TranscriptCursor
   /** `themePalette.muted` — colour of the "scrolled up" hint. */
   mutedColor: string
-  /** Live ref telling whether a composer popup (/ or @) is open above the transcript (P21). */
+  /** Live ref telling whether a composer popup (/ or @) is open above the transcript. */
   popupOpenRef?: React.RefObject<boolean>
   layout?: TerminalLayoutBudget
 }

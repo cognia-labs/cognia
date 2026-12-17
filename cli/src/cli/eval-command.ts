@@ -144,7 +144,7 @@ function intFlag(args: ParsedArgs, name: string): number | undefined {
 }
 
 /**
- * `cognia eval routing` (ADR-0188 B6 WP-F2): train, calibrate and gate the
+ * `cognia eval routing` (ADR-0188 WP-F2): train, calibrate and gate the
  * learned router over a sample set.
  *
  * The two modes are mutually exclusive on purpose, exactly like the live

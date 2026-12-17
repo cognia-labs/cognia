@@ -79,7 +79,7 @@ function parseDurationMs(value: string): number | null {
 }
 
 /**
- * Parse a `*-reset` header into epoch ms (P36):
+ * Parse a `*-reset` header into epoch ms:
  *  1. Pure numeric seconds (`"0"`, `"5"`, `"60"`, `"3600"`) → `now + secs * 1000`
  *     (checked BEFORE `Date.parse`, because V8 parses `"60"` as 1959-12-31!).
  *  2. Duration strings (`"1m30s"`, `"500ms"`, OpenAI `x-ratelimit-reset-*`) → `now + ms`.
@@ -107,7 +107,7 @@ function usedPctOf(limit: number, remaining: number): number {
 }
 
 /**
- * Fold captured API rate-limit headers into a snapshot (P36). Supports:
+ * Fold captured API rate-limit headers into a snapshot. Supports:
  *  - Anthropic `anthropic-ratelimit-<kind>-{limit,remaining,reset}`
  *  - OpenAI / OpenRouter `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`
  *  - Standard IETF `ratelimit-{limit,remaining,reset}`

@@ -152,7 +152,7 @@ function parseSemver(raw: string): ParsedSemver | null {
 }
 
 /**
- * Full SemVer 2.0.0 §11 precedence compare tolerating a leading `v` prefix (P05).
+ * Full SemVer 2.0.0 §11 precedence compare tolerating a leading `v` prefix.
  * Returns true strictly when `candidate > current`; invalid inputs return false.
  */
 export function isNewer(candidate: string, current: string): boolean {
@@ -210,7 +210,7 @@ const SAFE_CMD_ARG = /^[A-Za-z0-9@/_.:+-]+$/
  * on Windows (`EINVAL`, CVE-2024-27980). For `npm`, `pnpm`, and `yarn` on
  * Windows we therefore invoke `cmd.exe /d /c <bin>.cmd <validated-args>`
  * explicitly with `shell: false` after asserting every argument token is
- * strictly free of shell metacharacters, whitespace, and quotes (F13).
+ * strictly free of shell metacharacters, whitespace, and quotes.
  */
 export function upgradeSpawnSpec(
   manager: PackageManager,

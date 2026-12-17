@@ -463,3 +463,10 @@ it("falls back to direct kill if Windows taskkill emits a startup error", async 
     spawn.mockRestore()
   }
 })
+
+it("can stop a shared shell or installer subprocess before a process group exists", async () => {
+  const { killTree } = await import("./run-shell")
+  const kill = jest.fn(() => true)
+  killTree({ kill }, "SIGTERM")
+  expect(kill).toHaveBeenCalledWith("SIGTERM")
+})

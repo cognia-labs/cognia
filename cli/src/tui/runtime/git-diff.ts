@@ -1,4 +1,6 @@
-import { lstat } from "node:fs/promises"
+import { lstat, readlink, realpath } from "node:fs/promises"
+import { resolve } from "node:path"
+import { isPathContainedIn } from "../fs-helpers"
 import { runGit, type ExecFn } from "../../agent/run-git"
 import { createCliTranslator, type CliLocale } from "../i18n"
 
@@ -47,6 +49,8 @@ export type GitDiffScope = "all" | "staged" | "unstaged" | "untracked" | "branch
 
 export interface GitDiffFile {
   path: string
+  /** Only present when this inventory entry points to a regular file in the repo. */
+  localPath?: string
   staged: string
   unstaged: string
   untracked: string
@@ -57,6 +61,7 @@ export interface GitDiffFile {
 
 export interface GitDiffReview {
   files: GitDiffFile[]
+  ignoreWhitespace?: boolean
   /** Explicit comparison base: branch patches show merge-base(base, HEAD)..HEAD. */
   baseRef?: string
 }
@@ -65,10 +70,11 @@ export interface GitDiffReview {
 export async function loadGitDiff(
   cwd: string,
   baseRef?: string,
-  exec?: ExecFn
+  exec?: ExecFn,
+  options: { ignoreWhitespace?: boolean } = {}
 ): Promise<GitDiffReview> {
-  const git = async (args: string[], allowDifference = false): Promise<string> => {
-    const result = await runGit(args, cwd, exec)
+  const git = async (args: string[], allowDifference = false, input?: string): Promise<string> => {
+    const result = await runGit(args, cwd, exec, input)
     if (
       result.error ||
       (result.code !== 0 && !(allowDifference && result.code === 1 && !result.stderr.trim()))
@@ -80,6 +86,23 @@ export async function loadGitDiff(
     return result.stdout
   }
   const root = (await git(["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "")
+  // Git config exits 1 with no diagnostics when the key does not exist.
+  // On any other outcome keep Git's own choice of algorithm.
+  const configured = await runGit(["config", "--get", "diff.algorithm"], cwd, exec).catch(
+    () => undefined
+  )
+  const flags = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    ...(configured?.code === 1 &&
+    !configured.error &&
+    !configured.stderr.trim() &&
+    !configured.stdout
+      ? ["--diff-algorithm=histogram"]
+      : []),
+    ...(options.ignoreWhitespace ? ["-w"] : []),
+  ]
   // Resolve the revision before passing it to diff. --end-of-options blocks ref-as-option.
   const base = baseRef
     ? (await git(["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`])).trim()
@@ -100,23 +123,18 @@ export async function loadGitDiff(
     return file
   }
   for (const { scope, args } of commands) {
-    const options = [
-      "--no-relative",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--no-renames",
-    ]
-    const combined = await git([...args, ...options, "--raw", "-z", "--patch", "--"])
+    const tracked = [...args, ...flags, "--no-relative", "--no-renames"]
+    const combined = await git([...tracked, "--raw", "-z", "--patch", "--"])
     const patches = splitRawGitDiff(combined)
     if (patches) {
       for (const patch of patches) getFile(patch.path)[scope] = patch.body
     } else {
       // Combined/unmerged diff formats vary. Preserve their full git output
       // with literal per-path queries instead of guessing a file association.
-      const names = await git([...args, "--name-only", "--no-relative", "--no-renames", "-z", "--"])
-      for (const path of names.split("\0").filter(Boolean)) {
-        getFile(path)[scope] = await git([...args, ...options, "--", `:(top,literal)${path}`])
+      const names = await git([...tracked, "--name-only", "-z", "--"])
+      for (const path of new Set(names.split("\0").filter(Boolean))) {
+        const body = await git([...tracked, "--", `:(top,literal)${path}`])
+        if (body) getFile(path)[scope] = body
       }
     }
   }
@@ -131,27 +149,30 @@ export async function loadGitDiff(
   ])
   const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null"
   const untrackedPaths = untracked.split("\0").filter(Boolean)
-  const UNTRACKED_CONCURRENCY = 6
+  const FILE_CONCURRENCY = 6
   const processUntracked = async (filePath: string): Promise<void> => {
     // Never pass a directory to --no-index with /dev/null: Git would compare
     // against <directory>/null. Keep the boundary Git reported without traversing it.
-    if (filePath.endsWith("/") && (await lstat(`${root}/${filePath}`)).isDirectory()) {
+    const target = resolve(root, filePath)
+    const info = await lstat(target)
+    if (info.isDirectory()) {
       getFile(filePath).untrackedDirectory = true
       return
     }
+    // Git treats a symlink to a directory as a directory argument. Compare
+    // the link text itself, never the target (even for a dangling symlink).
+    const link = info.isSymbolicLink() ? await readlink(target) : undefined
     let patch = await git(
-      [
-        "diff",
-        "--no-index",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--",
-        nullDevice,
-        `${root}/${filePath}`,
-      ],
-      true
+      ["diff", "--no-index", ...flags, "--", nullDevice, link === undefined ? target : "-"],
+      true,
+      link
     )
+    if (link !== undefined && patch) {
+      const hunk = patch.indexOf("\n@@ ")
+      if (hunk < 0) throw new Error(`Invalid link patch for ${filePath}`)
+      const path = JSON.stringify(`b/${filePath}`)
+      patch = `diff --git ${JSON.stringify(`a/${filePath}`)} ${path}\nnew file mode 120000\n--- /dev/null\n+++ ${path}${patch.slice(hunk)}`
+    }
     if (!patch) {
       // Some Git versions produce no patch for an empty new file. Only synthesize
       // metadata after verifying that no content or special file is being hidden.
@@ -163,11 +184,27 @@ export async function loadGitDiff(
     }
     getFile(filePath).untracked = patch
   }
-  for (let i = 0; i < untrackedPaths.length; i += UNTRACKED_CONCURRENCY) {
-    await Promise.all(untrackedPaths.slice(i, i + UNTRACKED_CONCURRENCY).map(processUntracked))
+  for (let i = 0; i < untrackedPaths.length; i += FILE_CONCURRENCY) {
+    await Promise.all(untrackedPaths.slice(i, i + FILE_CONCURRENCY).map(processUntracked))
+  }
+  const inventory = [...files.values()].sort((a, b) => a.path.localeCompare(b.path))
+  const canonicalRoot = await realpath(root).catch(() => undefined)
+  if (canonicalRoot) {
+    const linkFile = async (file: GitDiffFile) => {
+      if (file.untrackedDirectory) return
+      const target = resolve(canonicalRoot, file.path)
+      if (!isPathContainedIn(canonicalRoot, target)) return
+      // Reject symlinked parents too. Links are optional for missing/deleted files.
+      if ((await realpath(target).catch(() => undefined)) !== target) return
+      if ((await lstat(target).catch(() => undefined))?.isFile()) file.localPath = target
+    }
+    for (let i = 0; i < inventory.length; i += FILE_CONCURRENCY) {
+      await Promise.all(inventory.slice(i, i + FILE_CONCURRENCY).map(linkFile))
+    }
   }
   return {
-    files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)),
+    files: inventory,
+    ...(options.ignoreWhitespace ? { ignoreWhitespace: true } : {}),
     ...(baseRef ? { baseRef } : {}),
   }
 }

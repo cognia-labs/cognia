@@ -1,4 +1,3 @@
-import Ajv, { type ValidateFunction } from "ajv"
 /**
  * Turn typed flags and `--data` into a request body, or refuse before sending.
  *
@@ -10,6 +9,7 @@ import Ajv, { type ValidateFunction } from "ajv"
  * and of an enum the host would reject.
  */
 
+import Ajv, { type ValidateFunction } from "ajv"
 import fs from "node:fs"
 
 import { GLOBAL_FLAG_NAMES } from "../cli/format"

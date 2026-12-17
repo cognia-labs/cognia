@@ -75,6 +75,20 @@ jest.mock("@/lib/plugin/package/github-marketplace", () => ({
       },
     ],
     errors: [],
+    results: ["main", "alt"].map((ref) => ({
+      ok: true,
+      catalog: {
+        id: "o/r@" + ref,
+        presets: [
+          {
+            id: "o/r:pair",
+            name: "pair",
+            members: [{ github: { owner: "o", repo: "r", ref, subdir: "plugins/demo" } }],
+            missingPlugins: [],
+          },
+        ],
+      },
+    })),
   }),
 }))
 
@@ -219,6 +233,10 @@ describe("controller default seams", () => {
       overlay: {
         kind: "marketplace",
         entries: [{ name: "Demo", installRef: "o/r@main/plugins/demo" }],
+        presets: [
+          { id: "o/r@main:pair", members: ["o/r@main/plugins/demo"] },
+          { id: "o/r@alt:pair", members: ["o/r@alt/plugins/demo"] },
+        ],
       },
     })
   })

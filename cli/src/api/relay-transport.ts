@@ -1,25 +1,21 @@
-import { channelMatches, type HostEvent, type WatchOptions } from "./events"
 /**
- * Commands over a device's relay room (ADR-0224 A4).
+ * Relay-room command transport for paired CLI hosts behind NAT/firewalls (ADR-0224).
  *
- * `cognia-agent host login --invitation 'cgnp4|…'` can pair with a host that
- * only the relay reaches: a Mac mini behind a home router, a VPS with no open
- * port. Registration hands back a relay room of the CLI's own (`rendezvousId`,
- * the signed room descriptor, the device's signaling key), and the host joins
- * it for as long as the pairing lives. Until now the CLI threw that away and
- * sent every later command to the host's address, so a host paired from
- * another network accepted the pairing and then could not be used.
+ * When `cognia-agent host login --invitation 'cgnp4|...'` pairs with a host
+ * that is only reachable via the signaling relay, registration returns a
+ * device-scoped relay room (`rendezvousId`, signed room descriptor, and
+ * signaling key) that the host keeps open for the lifetime of the pairing.
  *
- * This joins that room the way the app's companion transport does when its
- * direct route fails: relay only, no WebRTC negotiation (Node has none), and
- * end-to-end encrypted to the host, so the relay sees only ciphertext. The
- * host authenticates the room against the pairing, so the lane carries the
- * device's own grants and no bearer token.
+ * Connects over the relay without WebRTC negotiation (unavailable in Node)
+ * using end-to-end encryption to the host so the relay only observes
+ * ciphertext. The host authenticates the room against the pairing record,
+ * authorizing commands with the device's own grants rather than a bearer token.
  *
- * Commands, authenticated operation observations and event subscriptions use
- * the relay. Arbitrary HTTP/file routes still require the direct address.
+ * Supports commands, authenticated operation observations, and event
+ * subscriptions; direct HTTP/file routes still require the host's direct URL.
  */
 
+import { channelMatches, type HostEvent, type WatchOptions } from "./events"
 import { importSigningPrivateKey, type RoomDescriptor } from "@/lib/signaling/crypto"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { TransportRtc, type TransportRtcOptions } from "@/lib/tauri/transport-rtc"
@@ -103,6 +99,7 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
   const timeoutMs = options.handshakeTimeoutMs ?? RELAY_HANDSHAKE_TIMEOUT_MS
   let opening: Promise<TransportRtc> | null = null
   let activeRtc: TransportRtc | undefined
+  let routeOpen = false
   let closed = false
   let watching: WatchOptions | undefined
   let received: (event: HostEvent) => void = () => {}
@@ -111,6 +108,7 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
 
   const closeRoute = () => {
     closed = true
+    routeOpen = false
     activeRtc?.close()
   }
 
@@ -163,7 +161,9 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
       if (watching) for (const channel of watching.channels) rtc.subscribe(channel, () => {})
       try {
         await rtc.connect()
+        routeOpen = true
       } catch (error) {
+        routeOpen = false
         rtc.close()
         throw error
       }
@@ -204,7 +204,11 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
           message: "relay request stopped or exceeded its budget",
           ...(sent ? {} : { unsent: true }),
         })
-        closeRoute()
+        // Only tear down the route if it had not opened yet; once the room is
+        // live, one request's timeout/abort must not kill concurrent siblings.
+        if (!routeOpen) {
+          closeRoute()
+        }
       }
       const timer = setTimeout(abort, Math.max(1, deadlineAt - Date.now()))
       options?.signal?.addEventListener("abort", abort, { once: true })

@@ -18,7 +18,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
 import { getDb, whenSeeded } from "@/lib/db/schema"
 import { createLogger } from "@/packages/logging/src/core"
-// Canonical home moved to lib/headless (ADR-0059 T-A1) so the headless brain
+// Canonical home moved to lib/headless (ADR-0059) so the headless Node backend
 // shares the exact shim; re-exported for the existing CLI import sites.
 import { installFakeIndexedDb } from "@/lib/headless/node-indexeddb"
 
@@ -991,7 +991,7 @@ export async function prepareBuiltinPluginSchema(
   // plugin, while this consolidated re-declaration bumps once in total, so
   // without the floor the database opens one or more versions below its own
   // snapshot and `restoreTableStore` rejects it as incompatible. On the
-  // headless brain that rejection is silent data loss: the manifest is moved
+  // headless Node backend that rejection is silent data loss: the manifest is moved
   // aside and the supervisor reboots the brain on an empty database.
   await restorePluginTables(() => primary.db as unknown as import("dexie").default, manifestDexie, {
     registerMissing: true,
@@ -1444,7 +1444,7 @@ export async function flushOpenCliDb(): Promise<void> {
   await handle.flush()
 }
 
-/** Return the lock mode of the currently open CLI DB, or null if not yet opened (P70). */
+/** Return the lock mode of the currently open CLI DB, or null if not yet opened. */
 export function getOpenCliDbMode(): "writer" | "read-only" | null {
   return cached ? cached.mode : null
 }

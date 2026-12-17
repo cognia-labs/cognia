@@ -1,3 +1,7 @@
+/**
+ * Worker enrollment, authenticated WebSocket connection loop, reconnect policy, and handoff validation.
+ */
+
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -77,6 +81,7 @@ export interface WorkerEnrollmentOptions {
   transport?: CompanionWorkerTransport
 }
 
+/** Enroll this machine as a companion worker using a pairing token and persist device config. */
 export async function enrollWorker(options: WorkerEnrollmentOptions): Promise<CompanionConfig> {
   const transport = options.transport ?? new CompanionWorkerTransport()
   const config = await (options.register ?? registerCompanionWorker)(
@@ -101,6 +106,7 @@ export async function enrollWorker(options: WorkerEnrollmentOptions): Promise<Co
   return config
 }
 
+/** Maintain the authenticated WebSocket connection to the companion host with retry backoff. */
 export async function connectWorker(options: WorkerConnectOptions): Promise<void> {
   const identity = loadWorkerDeviceConfig(options.deviceConfigPath, options)
   const bindings = await options.workspace.list()
@@ -276,6 +282,7 @@ async function serveWorkerConnection(
   }
 }
 
+/** Return true when a worker connection error is transient and eligible for automatic reconnect. */
 export function isRetryableWorkerConnectionError(error: unknown): boolean {
   if (error instanceof CompanionWorkerTransportError) return error.code === "transport_error"
   const messages: string[] = []
@@ -294,6 +301,7 @@ export function isRetryableWorkerConnectionError(error: unknown): boolean {
   return /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENETUNREACH|socket|WebSocket/i.test(message)
 }
 
+/** Validate an inbound worker handoff execution request before launching a local run. */
 export function validateWorkerHandoffExecution(
   manifest: AgentWorkerManifestV1,
   handoff: HandoffEnvelope
@@ -343,6 +351,7 @@ export function validateWorkerHandoffExecution(
   return errors
 }
 
+/** Load and validate the enrolled companion worker device configuration from disk. */
 export function loadWorkerDeviceConfig(
   path: string,
   options: Pick<WorkerConnectOptions, "readFile" | "stat"> = {}
@@ -365,6 +374,7 @@ export function loadWorkerDeviceConfig(
   return value
 }
 
+/** Build the capability manifest advertised by this worker upon connecting to the host. */
 export function buildWorkerManifest(
   config: ResolvedConfig,
   workspaceBindingRefs: readonly string[],
@@ -412,6 +422,7 @@ export function buildWorkerManifest(
   }
 }
 
+/** Construct the authenticated WebSocket URL for connecting with a short-lived ticket. */
 export function workerSocketUrl(baseUrl: string, ticket: string): string {
   const url = new URL(baseUrl)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"

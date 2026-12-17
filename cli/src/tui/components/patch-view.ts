@@ -15,12 +15,25 @@
  *
  * Pure and Ink-free so the parse/layout is unit-tested without rendering.
  */
+import { LruCache } from "@cognia/primitives/lru-cache"
+import {
+  DIFF_BUDGET_MS,
+  FIRST_PAINT_MS,
+  alignDiffRows,
+  diffBudget,
+  markMoves,
+  pairDelAddLines,
+} from "./diff-engine"
+export { diffSegments, pairDelAddLines } from "./diff-engine"
+import { terminalFileHref } from "../runtime/editor"
+import { isNoColorEnv } from "../theme/resolve"
+import { shikiLines } from "../markdown/shiki-terminal"
 import { highlightBlockLines, paletteCodeTheme } from "../markdown/highlight"
 import type { DiffLine, PatchSegment } from "../markdown/types"
 import { ansiToSpans } from "../render/ansi-spans"
 import {
+  sanitizeTerminalText,
   terminalStringWidth,
-  truncateTerminalSpans,
   wrapTerminalSpans,
   type TerminalLine,
   type TerminalSpan,
@@ -35,12 +48,28 @@ export type PatchLayout = "unified" | "split"
 export interface PatchSectionInput {
   label?: string
   body: string
+  pathLabel?: string
+  /** Validated by the Git inventory. Never derived from patch metadata. */
+  localPath?: string
+  /** Only worktree coordinates can be opened at a specific line. */
+  lineLinks?: boolean
+}
+
+interface LogicalRow {
+  text: string
+  line: number
+  /** Offsets in the case-folded text where each continuation starts. */
+  wraps?: number[]
 }
 
 export interface PreparedPatch {
   lines: TerminalLine[]
   /** Indices into `lines` where hunk separator rows sit, for [/] navigation. */
   hunkRows: number[]
+  /** Patch-order text mapped to its first visual row. Independent of wrapping
+   * and kept in source order even when both sides share a split row. */
+  logicalRows: LogicalRow[]
+  splitUnavailable: boolean
 }
 
 export interface PatchViewOptions {
@@ -54,13 +83,7 @@ export interface PatchViewOptions {
   translate: (key: string, params?: Record<string, string | number>) => string
 }
 
-export interface PatchRow {
-  kind: "add" | "del" | "context" | "meta"
-  text: string
-  oldNo?: number
-  newNo?: number
-  segments?: PatchSegment[]
-}
+export type PatchRow = DiffLine
 
 export interface PatchHunk {
   /** The literal `@@ -a,b +c,d @@` range text. */
@@ -68,6 +91,7 @@ export interface PatchHunk {
   /** The trailing context (usually the enclosing function name). */
   context: string
   rows: PatchRow[]
+  pairs?: Map<PatchRow, PatchRow>
 }
 
 export interface ParsedPatchSection {
@@ -93,133 +117,6 @@ export interface ParsedPatchBody {
 
 const SECTION_RE = /^diff --(?:git|cc|combined) /
 const HUNK_RE = /^(@{2,}) ((?:-\d+(?:,\d+)? )+\+\d+(?:,\d+)?) \1 ?(.*)$/
-
-/** Tokenise for word diff: identifier-ish runs, whitespace, then punctuation. */
-const TOKEN_RE = /[\p{L}\p{N}_$]+|\s+|[^\s\p{L}\p{N}_$]+/gu
-
-/** Above this token count per side the O(n·m) LCS is not worth it. */
-const LCS_TOKEN_CAP = 64
-
-function tokenize(text: string): string[] {
-  return text.match(TOKEN_RE) ?? []
-}
-
-function toSegments(tokens: string[], matched: boolean[]): PatchSegment[] {
-  const out: PatchSegment[] = []
-  tokens.forEach((token, index) => {
-    const hot = !matched[index]
-    const last = out[out.length - 1]
-    if (last && Boolean(last.hot) === hot) last.text += token
-    else out.push({ text: token, ...(hot ? { hot: true } : {}) })
-  })
-  return out
-}
-
-/**
- * Common-prefix/suffix fallback when a full token LCS would be too big. Marks
- * everything between the shared edges as changed — coarser, but bounded.
- */
-function edgeSegments(a: string[], b: string[]): { matchedA: boolean[]; matchedB: boolean[] } {
-  const matchedA = Array(a.length).fill(false)
-  const matchedB = Array(b.length).fill(false)
-  let lo = 0
-  while (lo < a.length && lo < b.length && a[lo] === b[lo]) {
-    matchedA[lo] = matchedB[lo] = true
-    lo++
-  }
-  let hi = 0
-  while (
-    hi < a.length - lo &&
-    hi < b.length - lo &&
-    a[a.length - 1 - hi] === b[b.length - 1 - hi]
-  ) {
-    matchedA[a.length - 1 - hi] = matchedB[b.length - 1 - hi] = true
-    hi++
-  }
-  return { matchedA, matchedB }
-}
-
-/**
- * Token-level diff of one deleted line against one added line, GitHub's
- * intra-line highlight. Returns per-line segments with `hot` on the tokens that
- * actually changed; identical lines produce no hot segments at all.
- */
-export function diffSegments(
-  oldText: string,
-  newText: string
-): { old: PatchSegment[]; next: PatchSegment[] } {
-  const a = tokenize(oldText)
-  const b = tokenize(newText)
-  if (a.join("") === b.join("")) {
-    return { old: [{ text: oldText }], next: [{ text: newText }] }
-  }
-  if (a.length > LCS_TOKEN_CAP || b.length > LCS_TOKEN_CAP) {
-    const { matchedA, matchedB } = edgeSegments(a, b)
-    return { old: toSegments(a, matchedA), next: toSegments(b, matchedB) }
-  }
-  // Classic LCS over tokens, then mark unmatched tokens as changed.
-  const rows = a.length + 1
-  const cols = b.length + 1
-  const dp = new Uint32Array(rows * cols)
-  for (let i = 1; i < rows; i++) {
-    for (let j = 1; j < cols; j++) {
-      dp[i * cols + j] =
-        a[i - 1] === b[j - 1]
-          ? dp[(i - 1) * cols + j - 1] + 1
-          : Math.max(dp[(i - 1) * cols + j], dp[i * cols + j - 1])
-    }
-  }
-  const matchedA = Array(a.length).fill(false)
-  const matchedB = Array(b.length).fill(false)
-  let i = a.length
-  let j = b.length
-  while (i > 0 && j > 0) {
-    if (a[i - 1] === b[j - 1]) {
-      matchedA[i - 1] = matchedB[j - 1] = true
-      i--
-      j--
-    } else if (dp[(i - 1) * cols + j] >= dp[i * cols + j - 1]) {
-      i--
-    } else {
-      j--
-    }
-  }
-  return { old: toSegments(a, matchedA), next: toSegments(b, matchedB) }
-}
-
-/**
- * Walk diff rows and attach token-level word-diff `segments` to every paired
- * `del`-run followed immediately by an `add`-run. When `requireMixed` is true,
- * segments are only attached if at least one side contains both changed (`hot`)
- * and unchanged tokens.
- */
-export function pairDelAddLines<
-  T extends { kind: string; text: string; segments?: PatchSegment[] },
->(rows: T[], opts?: { requireMixed?: boolean }): void {
-  const requireMixed = opts?.requireMixed ?? false
-  const isMixed = (segs: PatchSegment[]) => segs.some((s) => s.hot) && segs.some((s) => !s.hot)
-  let i = 0
-  while (i < rows.length) {
-    if (rows[i].kind !== "del") {
-      i++
-      continue
-    }
-    const delStart = i
-    while (i < rows.length && rows[i].kind === "del") i++
-    const addStart = i
-    while (i < rows.length && rows[i].kind === "add") i++
-    const pairs = Math.min(addStart - delStart, i - addStart)
-    for (let p = 0; p < pairs; p++) {
-      const del = rows[delStart + p]
-      const add = rows[addStart + p]
-      const { old: oldSegs, next: nextSegs } = diffSegments(del.text, add.text)
-      if (!requireMixed || isMixed(oldSegs) || isMixed(nextSegs)) {
-        del.segments = oldSegs
-        add.segments = nextSegs
-      }
-    }
-  }
-}
 
 /** Parse the `@@ -a,b +c,d @@`-family header into range counts. */
 function parseHunkHeader(line: string): {
@@ -306,7 +203,7 @@ const META_RES: Array<{ re: RegExp; apply: (m: RegExpExecArray, s: ParsedPatchSe
  * unrecognised is preserved verbatim as orphans — the renderer never drops
  * input it cannot explain.
  */
-export function parsePatchBody(body: string): ParsedPatchBody {
+export function parsePatchBody(body: string, budget = diffBudget(FIRST_PAINT_MS)): ParsedPatchBody {
   const lines = body.split("\n")
   if (lines[lines.length - 1] === "") lines.pop()
   const parsed: ParsedPatchBody = { preamble: [], sections: [] }
@@ -322,7 +219,7 @@ export function parsePatchBody(body: string): ParsedPatchBody {
   let inBinaryPayload = false
 
   const endHunk = () => {
-    if (hunk) pairDelAddLines(hunk.rows)
+    if (hunk) hunk.pairs = pairDelAddLines(hunk.rows, undefined, budget)
     hunk = null
     state = null
   }
@@ -427,6 +324,7 @@ export function parsePatchBody(body: string): ParsedPatchBody {
     pushOrphan(line)
   }
   endHunk()
+  for (const file of parsed.sections) markMoves(file.hunks, budget)
   return parsed
 }
 
@@ -484,6 +382,7 @@ interface PatchColors {
   delHot?: string
   hunkBg?: string
   emptyBg?: string
+  mode?: "light" | "dark"
   codeTheme?: ReturnType<typeof paletteCodeTheme>
 }
 
@@ -516,6 +415,12 @@ function patchColors(palette: ThemePalette | undefined): PatchColors {
     hunkBg: mixColor(info, toward, 0.22),
     emptyBg: mixColor(muted, toward, 0.12),
     codeTheme: palette ? paletteCodeTheme(palette) : undefined,
+    mode:
+      palette?.codeKeyword?.startsWith("#") && !isNoColorEnv()
+        ? toward === "black"
+          ? "dark"
+          : "light"
+        : undefined,
   }
 }
 
@@ -578,12 +483,89 @@ interface FileShape {
   deletions: number
 }
 
+// The parsed rows are read-only during layout. Keep alignment across width
+// changes, while bounding the retained source and per-line objects.
+const patches = new LruCache<ParsedPatchBody>(16, {
+  maxWeight: 4_000_000,
+  weigh: (value, key) =>
+    key.length * 2 +
+    value.sections.reduce(
+      (sum, section) => sum + section.hunks.reduce((n, h) => n + h.rows.length * 240, 0),
+      0
+    ),
+})
+
+const pendingPatches = new WeakSet<ParsedPatchBody>()
+
+/** Time-slice slow hunks after paint. Work on private copies, publishing
+ * only completed, still-current entries. Closing the viewer cancels the job. */
+export function refinePatchLines(bodies: string[], onReady: () => void): (() => void) | undefined {
+  const queue = bodies.flatMap((body) => {
+    const parsed = patches.get(body)
+    return parsed && pendingPatches.has(parsed) ? [{ body, parsed }] : []
+  })
+  if (!queue.length) return
+  const budget = diffBudget(DIFF_BUDGET_MS - FIRST_PAINT_MS)
+  function* refine() {
+    const results = []
+    for (const { body, parsed } of queue) {
+      const next: ParsedPatchBody = { ...parsed, sections: [] }
+      for (const section of parsed.sections) {
+        const hunks: PatchHunk[] = []
+        for (const hunk of section.hunks) {
+          const rows = hunk.rows.map((row) => ({ ...row }))
+          const pairs = new Map<PatchRow, PatchRow>()
+          yield* alignDiffRows(rows, pairs, budget)
+          if (performance.now() >= budget.until) return
+          hunks.push({ ...hunk, rows, pairs })
+          yield
+        }
+        markMoves(hunks, budget)
+        next.sections.push({ ...section, hunks })
+      }
+      results.push({ body, parsed, next })
+    }
+    if (performance.now() >= budget.until) return
+    let changed = false
+    for (const { body, parsed, next } of results) {
+      if (patches.get(body) !== parsed) continue
+      patches.set(body, next)
+      changed = true
+    }
+    if (changed) onReady()
+  }
+  const work = refine()
+  let timer: ReturnType<typeof setTimeout>
+  const run = () => {
+    const until = Math.min(performance.now() + 4, budget.until)
+    try {
+      while (performance.now() < until) {
+        if (work.next().done) return
+      }
+    } catch {
+      // Alignment is optional. Keep the existing readable patch on failure.
+      return
+    }
+    if (performance.now() < budget.until) timer = setTimeout(run, 0)
+  }
+  timer = setTimeout(run, 0)
+  return () => clearTimeout(timer)
+}
+
 /** Parse every section body once and derive the shared gutter width + totals. */
 function shape(sections: PatchSectionInput[]): FileShape {
   const out: FileShape = { sections: [], preamble: [], digits: 2, additions: 0, deletions: 0 }
   let maxNo = 0
+  const budget = diffBudget(FIRST_PAINT_MS)
+  budget.deferLarge = true
   for (const input of sections) {
-    const parsed = parsePatchBody(input.body)
+    let parsed = patches.get(input.body)
+    if (!parsed) {
+      budget.deferred = false
+      parsed = parsePatchBody(input.body, budget)
+      if (budget.deferred) pendingPatches.add(parsed)
+      patches.set(input.body, parsed)
+    }
     out.preamble.push(...parsed.preamble)
     for (const section of parsed.sections) {
       out.sections.push({ input, parsed: section })
@@ -600,15 +582,51 @@ function shape(sections: PatchSectionInput[]): FileShape {
   return out
 }
 
-/** Per-hunk syntax highlight: one call per hunk keeps multi-line constructs. */
-function highlightHunk(
-  hunk: PatchHunk,
-  lang: string | undefined,
-  codeTheme: PatchColors["codeTheme"]
-): TerminalSpan[][] | null {
-  if (!lang) return null
-  const code = hunk.rows.map((row) => row.text).join("\n")
-  return highlightBlockLines(code, lang, codeTheme).map((line) => ansiToSpans(line, "plain"))
+/** Keep independent lexer states on either side. A folded gap, hunk or
+ * filename marker ends both streams. Context uses the new side in unified. */
+function highlightSides(rows: readonly PatchRow[], lang: string | undefined, colors: PatchColors) {
+  const old = new Map<PatchRow, TerminalSpan[]>()
+  const next = new Map<PatchRow, TerminalSpan[]>()
+  if (!lang) return { old, next }
+  const highlight = (block: PatchRow[], target: typeof old) => {
+    if (!block.length) return
+    const code = block.map((row) => row.text).join("\n")
+    // Skip costly tokenization for generated/minified source; raw text is
+    // preserved and still wraps normally.
+    if (code.length > 64_000 || block.some((row) => row.text.length > 4000)) return
+    const fallbackLang = lang === "tsx" ? "typescript" : lang === "jsx" ? "javascript" : lang
+    const highlighted =
+      (colors.mode && shikiLines(code, lang, colors.mode, target === old ? "old" : "new")) ??
+      highlightBlockLines(code, fallbackLang, colors.codeTheme).map((line) =>
+        ansiToSpans(line, "plain")
+      )
+    block.forEach((row, i) => target.set(row, highlighted[i]))
+  }
+  let start = 0
+  for (let i = 0; i <= rows.length; i++) {
+    if (i < rows.length && rows[i].kind !== "meta") continue
+    const block = rows.slice(start, i)
+    highlight(
+      block.filter((row) => row.kind !== "add"),
+      old
+    )
+    highlight(
+      block.filter((row) => row.kind !== "del"),
+      next
+    )
+    start = i + 1
+  }
+  return { old, next }
+}
+
+function rowBackground(row: PatchRow, colors: PatchColors) {
+  if (row.whitespaceOnly) return undefined
+  if (row.moved) return colors.hunkBg
+  return row.kind === "add" ? colors.addBg : row.kind === "del" ? colors.delBg : undefined
+}
+
+function rowSign(row: PatchRow) {
+  return (row.kind === "add" ? "+" : row.kind === "del" ? "-" : " ") + (row.moved ? "⇄" : " ")
 }
 
 /**
@@ -633,37 +651,25 @@ export function renderDiffRows(
   }
   const digits = Math.max(3, String(maxNo).length)
 
-  // Highlight non-meta lines together in one pass so multi-line constructs
-  // (block comments, template strings, docstrings) keep accurate colour.
-  const codeIndices: number[] = []
-  const codeLines: string[] = []
-  diff.forEach((line, index) => {
-    if (line.kind !== "meta") {
-      codeIndices.push(index)
-      codeLines.push(line.text)
-    }
-  })
-  const highlightedByIndex = new Map<number, TerminalSpan[]>()
-  if (options.lang && codeLines.length > 0) {
-    const highlighted = highlightBlockLines(codeLines.join("\n"), options.lang, colors.codeTheme)
-    codeIndices.forEach((origIndex, i) => {
-      highlightedByIndex.set(origIndex, ansiToSpans(highlighted[i] ?? codeLines[i], "code"))
-    })
-  }
-
-  return diff.map((line, index) => {
+  const { old, next } = highlightSides(diff, options.lang, colors)
+  return diff.map((line) => {
     const out: TerminalSpan[] = []
     if (options.rulePrefix) out.push(span(options.rulePrefix, "muted"))
     if (line.kind === "meta") {
       out.push(span(" ".repeat(digits * 2 + 4), "muted"), span(line.text, "muted"))
       return out
     }
-    const role = line.kind === "add" ? colors.add : line.kind === "del" ? colors.del : undefined
-    const rowBg =
-      line.kind === "add" ? colors.addBg : line.kind === "del" ? colors.delBg : undefined
+    const role = line.moved
+      ? colors.info
+      : line.kind === "add"
+        ? colors.add
+        : line.kind === "del"
+          ? colors.del
+          : undefined
+    const rowBg = rowBackground(line, colors)
     const oldTxt = line.oldNo !== undefined ? String(line.oldNo) : ""
     const newTxt = line.newNo !== undefined ? String(line.newNo) : ""
-    const sign = line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  "
+    const sign = rowSign(line)
     const signStyle: TerminalSpan["style"] =
       line.kind === "add" ? "success" : line.kind === "del" ? "danger" : "muted"
     out.push(
@@ -677,12 +683,18 @@ export function renderDiffRows(
         ...(rowBg ? { background: rowBg } : {}),
       })
     )
-    const body = codeSpans(line, highlightedByIndex.get(index) ?? null, colors)
+    const body = codeSpans(line, (line.kind === "del" ? old : next).get(line) ?? null, colors)
     for (const s of body) {
       out.push(rowBg && s.background === undefined ? { ...s, background: rowBg } : s)
     }
     return out
   })
+}
+
+const whitespaceMarkers = (text: string) => text.replace(/ /g, "·").replace(/\t/g, "→")
+
+function searchableCode(row: PatchRow): string {
+  return row.whitespaceOnly ? row.text.replace(/^\s+|\s+$/g, whitespaceMarkers) : row.text
 }
 
 /** Row spans for one code line: gutter numbers + sign + code (no bg yet). */
@@ -692,6 +704,22 @@ function codeSpans(
   colors: PatchColors
 ): TerminalSpan[] {
   const role = row.kind === "add" ? colors.add : row.kind === "del" ? colors.del : undefined
+  if (row.whitespaceOnly) {
+    const start = row.text.length - row.text.trimStart().length
+    const end = row.text.trimEnd().length
+    const visible = (s: string) => span(whitespaceMarkers(s), "muted")
+    return [
+      visible(row.text.slice(0, start)),
+      span(row.text.slice(start, end), "plain"),
+      visible(row.text.slice(end)),
+    ]
+  }
+  if (row.moved) {
+    const code = highlighted ?? [span(row.text, "plain")]
+    return row.moveLine === undefined
+      ? code
+      : [...code, span("  " + (row.moved === "from" ? "→" : "←") + " " + row.moveLine, "muted")]
+  }
   const hotBg = row.kind === "add" ? colors.addHot : colors.delHot
   if (!highlighted) {
     const base = emphasise(
@@ -717,25 +745,63 @@ interface RenderContext {
 function gutterSpans(row: PatchRow, ctx: RenderContext): TerminalSpan[] {
   const oldTxt = row.kind !== "add" && row.oldNo !== undefined ? String(row.oldNo) : ""
   const newTxt = row.kind !== "del" && row.newNo !== undefined ? String(row.newNo) : ""
-  const sign = row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "
-  const role = row.kind === "add" ? ctx.colors.add : row.kind === "del" ? ctx.colors.del : undefined
+  const role = row.moved
+    ? ctx.colors.info
+    : row.kind === "add"
+      ? ctx.colors.add
+      : row.kind === "del"
+        ? ctx.colors.del
+        : undefined
   return [
     span(`${oldTxt.padStart(ctx.digits)} ${newTxt.padStart(ctx.digits)} `, "muted"),
-    span(`${sign} `, "muted", role ? { color: role, bold: true } : undefined),
+    span(rowSign(row), "muted", role ? { color: role, bold: true } : undefined),
   ]
 }
 
 const gutterWidth = (ctx: RenderContext) => ctx.digits * 2 + 4
 
+// Use the renderer's actual breaks, before gutters and padding. Cell widths
+// cannot be divided into string offsets for wide or combining characters.
+function recordWraps(anchor: LogicalRow, rows: TerminalLine[], prefixLength = 0) {
+  if (rows.length < 2) return
+  let offset = -prefixLength
+  anchor.wraps = []
+  for (let i = 0; i < rows.length - 1; i++) {
+    offset += rows[i].plain.toLowerCase().length
+    anchor.wraps.push(offset)
+  }
+}
+
+export function patchLineAtOffset(row: LogicalRow, offset: number): number {
+  let line = row.line
+  if (row.wraps) {
+    for (const start of row.wraps) {
+      if (start > offset) break
+      line++
+    }
+  }
+  return line
+}
+
 function pushWrapped(
   out: TerminalLine[],
+  anchor: LogicalRow,
   prefix: TerminalSpan[],
   content: TerminalSpan[],
   ctx: RenderContext,
   bg?: string
 ): void {
-  const prefixCells = terminalStringWidth(prefix.map((s) => s.text).join(""))
+  const prefixText = prefix.map((s) => s.text).join("")
+  let prefixCells = terminalStringWidth(prefixText)
+  let prefixLength = 0
+  if (prefixCells && prefixCells + 2 > ctx.width) {
+    content = [...prefix, ...content]
+    prefix = []
+    prefixCells = 0
+    prefixLength = prefixText.length
+  }
   const rows = wrapTerminalSpans(content, Math.max(1, ctx.width - prefixCells), { hard: true })
+  recordWraps(anchor, rows, prefixLength)
   rows.forEach((row, i) => {
     const indent = i === 0 || prefixCells === 0 ? [] : [span(" ".repeat(prefixCells), "muted")]
     const line: TerminalLine = {
@@ -747,11 +813,24 @@ function pushWrapped(
   })
 }
 
-function hunkHeaderRow(hunk: PatchHunk, ctx: RenderContext): TerminalLine {
+function hunkHeaderRow(
+  hunk: PatchHunk,
+  ctx: RenderContext,
+  input?: PatchSectionInput
+): TerminalLine {
+  const lineNumber = input?.lineLinks
+    ? hunk.rows.find((row) => row.newNo !== undefined)?.newNo
+    : undefined
   const spans = [
     span(" ".repeat(ctx.digits * 2 + 2), "muted"),
     span("┃ ", "muted", { color: ctx.colors.info }),
-    span(hunk.header, "muted", { color: ctx.colors.info, bold: true }),
+    span(hunk.header, "muted", {
+      color: ctx.colors.info,
+      bold: true,
+      ...(input?.localPath
+        ? { href: terminalFileHref(input.localPath, lineNumber), trustedHref: true }
+        : {}),
+    }),
   ]
   if (hunk.context) spans.push(span(` ${hunk.context}`, "muted"))
   const line: TerminalLine = { spans, plain: spans.map((s) => s.text).join("") }
@@ -766,6 +845,16 @@ function sectionHeaderRow(
   showLabel: boolean
 ): TerminalLine | null {
   const parts: TerminalSpan[] = []
+  if (input.pathLabel)
+    parts.push(
+      span(
+        input.pathLabel,
+        "accent",
+        input.localPath && section.status !== "deleted"
+          ? { href: terminalFileHref(input.localPath), trustedHref: true }
+          : undefined
+      )
+    )
   if (showLabel && input.label) parts.push(span(input.label, "accent"))
   if (section.status === "added")
     parts.push(span(ctx.translate("statusNew"), "muted", { color: ctx.colors.add }))
@@ -813,49 +902,46 @@ function intersperse(spans: TerminalSpan[], joiner: TerminalSpan): TerminalSpan[
   return out
 }
 
-/** Left/right half of a split row: its own number gutter, sign and clipped code. */
-interface SplitCell {
-  row?: PatchRow
-  side: "old" | "new"
-}
-
-function splitCellSpans(
-  cell: SplitCell,
-  highlighted: TerminalSpan[] | null,
+/** Lay out each column independently. A continuation has no line number,
+ * and the shorter column is padded to the taller side's physical height. */
+function splitCell(
+  row: PatchRow | undefined,
+  locate: (row: PatchRow) => LogicalRow,
+  side: "old" | "new",
+  highlighted: Map<PatchRow, TerminalSpan[]>,
   ctx: RenderContext,
-  cellWidth: number
-): TerminalSpan[] {
-  const { row } = cell
-  if (!row) return [span(" ".repeat(cellWidth), "plain")]
-  const num =
-    cell.side === "old"
-      ? row.kind !== "add" && row.oldNo !== undefined
-        ? String(row.oldNo)
-        : ""
-      : row.kind !== "del" && row.newNo !== undefined
-        ? String(row.newNo)
-        : ""
-  const sign = row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "
-  const role = row.kind === "add" ? ctx.colors.add : row.kind === "del" ? ctx.colors.del : undefined
-  const gutter = [
-    span(`${num.padStart(ctx.digits)} `, "muted"),
-    span(`${sign} `, "muted", role ? { color: role, bold: true } : undefined),
-  ]
-  const code = codeSpans(row, highlighted, ctx.colors)
-  const codeWidth = Math.max(1, cellWidth - ctx.digits - 3)
-  const clipped = truncateTerminalSpans(code, codeWidth)
-  const codePart =
-    clipped.truncated && codeWidth >= 2
-      ? [...truncateTerminalSpans(code, codeWidth - 1).spans, span("…", "muted")]
-      : clipped.spans
-  const spans = [...gutter, ...codePart]
-  const used = terminalStringWidth(spans.map((s) => s.text).join(""))
-  if (used < cellWidth) spans.push(span(" ".repeat(cellWidth - used), "plain"))
-  return spans
+  width: number
+): TerminalSpan[][] {
+  if (!row) return []
+  const num = side === "old" ? row.oldNo : row.newNo
+  const role = row.moved
+    ? ctx.colors.info
+    : row.kind === "add"
+      ? ctx.colors.add
+      : row.kind === "del"
+        ? ctx.colors.del
+        : undefined
+  const code = codeSpans(row, highlighted.get(row) ?? null, ctx.colors)
+  const codeWidth = width - ctx.digits - 3
+  const bg = rowBackground(row, ctx.colors)
+  const rows = wrapTerminalSpans(code, codeWidth, { hard: true })
+  recordWraps(locate(row), rows)
+  return rows.map((line, index) => {
+    const spans = [
+      span((index ? "" : String(num ?? "")).padStart(ctx.digits) + " ", "muted"),
+      span(index ? "↳ " : rowSign(row), "muted", role ? { color: role, bold: true } : undefined),
+      ...line.spans,
+      span(" ".repeat(Math.max(0, codeWidth - terminalStringWidth(line.plain))), "plain"),
+    ]
+    return bg
+      ? spans.map((s) => (s.background === undefined ? { ...s, background: bg } : s))
+      : spans
+  })
 }
 
-/** Pair a hunk's rows into split cells (del | add) like GitHub's split view. */
-function splitPairs(rows: PatchRow[]): Array<{ old?: PatchRow; next?: PatchRow; meta?: PatchRow }> {
+/** Render only the pairs chosen by the same alignment that assigned hot
+ * segments, inserting empty cells before, between and after matched rows. */
+function splitPairs({ rows, pairs }: PatchHunk) {
   const out: Array<{ old?: PatchRow; next?: PatchRow; meta?: PatchRow }> = []
   let i = 0
   while (i < rows.length) {
@@ -870,15 +956,21 @@ function splitPairs(rows: PatchRow[]): Array<{ old?: PatchRow; next?: PatchRow; 
       i++
       continue
     }
-    let j = i
-    while (rows[j]?.kind === "del") j++
-    let k = j
-    while (rows[k]?.kind === "add") k++
-    const dels = rows.slice(i, j)
-    const adds = rows.slice(j, k)
-    const n = Math.max(dels.length, adds.length)
-    for (let p = 0; p < n; p++) out.push({ old: dels[p], next: adds[p] })
-    i = k
+    const first = i
+    while (rows[i]?.kind === "del") i++
+    const added = i
+    while (rows[i]?.kind === "add") i++
+    let right = added
+    for (let left = first; left < added; left++) {
+      const old = rows[left]
+      const next = pairs?.get(old)
+      if (next) {
+        while (right < i && rows[right] !== next) out.push({ next: rows[right++] })
+        right++
+      }
+      out.push({ old, next })
+    }
+    while (right < i) out.push({ next: rows[right++] })
   }
   return out
 }
@@ -891,33 +983,41 @@ export function preparePatchLines(
   const ctx: RenderContext = {
     colors: patchColors(options.palette),
     digits: 2,
-    width: Math.max(8, Math.floor(options.width)),
+    width: Math.max(1, Math.floor(options.width)),
     translate: options.translate,
   }
   const file = shape(sections)
   ctx.digits = file.digits
   const out: TerminalLine[] = []
   const hunkRows: number[] = []
+  const logicalRows: PreparedPatch["logicalRows"] = []
+  const anchor = (text: string): LogicalRow => ({
+    text: sanitizeTerminalText(text),
+    line: out.length,
+  })
+  const addRow = (text: string) => {
+    const row = anchor(text)
+    logicalRows.push(row)
+    return row
+  }
+  const splitUnavailable = options.layout === "split" && ctx.width < 2 * (ctx.digits + 5) + 3
 
   for (const line of file.preamble) {
-    pushWrapped(out, [], [span(line || " ", "muted")], ctx)
+    pushWrapped(out, addRow(line), [], [span(line || " ", "muted")], ctx)
   }
 
   const showLabel = sections.filter((s) => s.label).length > 1
   for (const { input, parsed } of file.sections) {
     const header = sectionHeaderRow(input, parsed, ctx, showLabel)
-    if (header) out.push(header)
-    const highlightedByRow = new Map<PatchRow, TerminalSpan[]>()
-    for (const hunk of parsed.hunks) {
-      const highlighted = highlightHunk(hunk, options.lang, ctx.colors.codeTheme)
-      if (highlighted)
-        hunk.rows.forEach((row, index) => highlightedByRow.set(row, highlighted[index]))
+    if (header) {
+      pushWrapped(out, addRow(header.plain), [], header.spans, ctx)
     }
     let hunkIndex = 0
     const flushOrphans = () => {
       for (const orphan of parsed.orphans.filter((o) => o.afterHunks === hunkIndex)) {
         pushWrapped(
           out,
+          addRow(orphan.line),
           [span(" ".repeat(gutterWidth(ctx)), "muted")],
           [span(orphan.line, "muted")],
           ctx
@@ -928,12 +1028,21 @@ export function preparePatchLines(
     for (const hunk of parsed.hunks) {
       hunkIndex++
       hunkRows.push(out.length)
-      out.push(hunkHeaderRow(hunk, ctx))
-      if (options.layout === "split") {
-        for (const pair of splitPairs(hunk.rows)) {
+      const divider = hunkHeaderRow(hunk, ctx, parsed.status === "deleted" ? undefined : input)
+      pushWrapped(out, addRow(divider.plain), [], divider.spans, ctx, ctx.colors.hunkBg)
+      const { old, next } = highlightSides(hunk.rows, options.lang, ctx.colors)
+      if (options.layout === "split" && !splitUnavailable) {
+        const offsets = new Map<PatchRow, LogicalRow>()
+        const locate = (row: PatchRow) => {
+          const source = anchor(searchableCode(row))
+          offsets.set(row, source)
+          return source
+        }
+        for (const pair of splitPairs(hunk)) {
           if (pair.meta) {
             pushWrapped(
               out,
+              locate(pair.meta),
               [span(" ".repeat(ctx.digits * 2 + 2), "muted"), span("\\ ", "muted")],
               [span(pair.meta.text, "muted")],
               ctx
@@ -942,74 +1051,40 @@ export function preparePatchLines(
           }
           const leftW = Math.floor((ctx.width - 3) / 2)
           const rightW = ctx.width - 3 - leftW
-          const left = pair.old
-            ? splitCellSpans(
-                { row: pair.old, side: "old" },
-                highlightedByRow.get(pair.old) ?? null,
-                ctx,
-                leftW
-              )
-            : [
-                span(
-                  " ".repeat(leftW),
-                  "plain",
-                  ctx.colors.emptyBg ? { background: ctx.colors.emptyBg } : undefined
-                ),
-              ]
-          const right = pair.next
-            ? splitCellSpans(
-                { row: pair.next, side: "new" },
-                highlightedByRow.get(pair.next) ?? null,
-                ctx,
-                rightW
-              )
-            : [
-                span(
-                  " ".repeat(rightW),
-                  "plain",
-                  ctx.colors.emptyBg ? { background: ctx.colors.emptyBg } : undefined
-                ),
-              ]
-          const bgOf = (row?: PatchRow) =>
-            row?.kind === "add"
-              ? ctx.colors.addBg
-              : row?.kind === "del"
-                ? ctx.colors.delBg
-                : undefined
-          const paintCell = (spans: TerminalSpan[], row: PatchRow | undefined) => {
-            const bg = bgOf(row)
-            return bg
-              ? spans.map((s) => (s.background === undefined ? { ...s, background: bg } : s))
-              : spans
-          }
-          const spans = [
-            ...paintCell(left, pair.old),
-            span(" │ ", "muted"),
-            ...paintCell(right, pair.next),
+          const left = splitCell(pair.old, locate, "old", old, ctx, leftW)
+          const right = splitCell(pair.next, locate, "new", next, ctx, rightW)
+          const blank = (w: number) => [
+            span(" ".repeat(w), "plain", { background: ctx.colors.emptyBg }),
           ]
-          out.push({ spans, plain: spans.map((s) => s.text).join("") })
+          for (let index = 0; index < Math.max(left.length, right.length); index++) {
+            const spans = [
+              ...(left[index] ?? blank(leftW)),
+              span(" │ ", "muted"),
+              ...(right[index] ?? blank(rightW)),
+            ]
+            out.push({ spans, plain: spans.map((s) => s.text).join("") })
+          }
         }
+        for (const row of hunk.rows) logicalRows.push(offsets.get(row)!)
       } else {
         for (const row of hunk.rows) {
+          const source = addRow(searchableCode(row))
           if (row.kind === "meta") {
             pushWrapped(
               out,
+              source,
               [span(" ".repeat(ctx.digits * 2 + 2), "muted"), span("\\ ", "muted")],
               [span(row.text, "muted")],
               ctx
             )
             continue
           }
-          const bg =
-            row.kind === "add"
-              ? ctx.colors.addBg
-              : row.kind === "del"
-                ? ctx.colors.delBg
-                : undefined
+          const bg = rowBackground(row, ctx.colors)
           pushWrapped(
             out,
+            source,
             gutterSpans(row, ctx),
-            codeSpans(row, highlightedByRow.get(row) ?? null, ctx.colors),
+            codeSpans(row, (row.kind === "del" ? old : next).get(row) ?? null, ctx.colors),
             ctx,
             bg
           )
@@ -1021,11 +1096,12 @@ export function preparePatchLines(
     for (const orphan of parsed.orphans.filter((o) => o.afterHunks > hunkIndex)) {
       pushWrapped(
         out,
+        addRow(orphan.line),
         [span(" ".repeat(gutterWidth(ctx)), "muted")],
         [span(orphan.line, "muted")],
         ctx
       )
     }
   }
-  return { lines: out, hunkRows }
+  return { lines: out, hunkRows, logicalRows, splitUnavailable }
 }

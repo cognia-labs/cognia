@@ -15,7 +15,7 @@ export interface ParsedBang {
   silent: boolean
 }
 
-/** Parse `!cmd` (context-injected) vs `!!cmd` (silent, not injected), or null (P42). */
+/** Parse `!cmd` (context-injected) vs `!!cmd` (silent, not injected), or null. */
 export function parseBangMode(text: string): ParsedBang | null {
   if (!text.startsWith("!")) return null
   const silent = text.startsWith("!!")
@@ -29,7 +29,7 @@ export function parseBang(text: string): string | null {
 }
 
 /** Detect simple `!cd <dir>` (which should change the session CWD directly) vs
- * compound commands like `!cd foo && ls` (P42). */
+ * compound commands like `!cd foo && ls`. */
 export function parseBangCd(
   command: string
 ): { kind: "cd"; dir: string } | { kind: "compound-cd" } | null {
@@ -47,7 +47,7 @@ export function parseBangCd(
 const BASH_CONTEXT_MAX_CHARS = 4000
 
 /** Format a completed `!command` result as a compact context block for the next
- * model turn (P42). */
+ * model turn. */
 export function formatBashContextNote(entry: {
   command: string
   output: string

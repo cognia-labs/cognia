@@ -64,8 +64,8 @@ export interface SessionLegacyImport {
  * Canonical session fields that the streaming v1 event log does not natively
  * represent (session-level lineage/lifecycle/goals/tasks/plans/history/notes
  * and turn-level metadata/parts/reasoning/parts-only turns), preserved for
- * lossless `importCanonical` -> `toCanonicalSession` round-trips (A09) and
- * idempotent RPC imports (A16).
+ * lossless `importCanonical` -> `toCanonicalSession` round-trips and
+ * idempotent RPC imports.
  */
 export interface SessionCanonicalOverlay {
   source?: CanonicalSessionHeader["source"]

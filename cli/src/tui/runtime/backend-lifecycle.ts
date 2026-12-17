@@ -74,7 +74,7 @@ export function createBackendLifecycle<C extends LifecycleConnection>(
   let connection: C | null = null
   let disposed = false
   // Track every in-flight connect so concurrent `start()` calls cannot overwrite
-  // a prior promise and let `dispose()` return early before teardown finishes (P56).
+  // a prior promise and let `dispose()` return early before teardown finishes.
   const inflight = new Set<Promise<unknown>>()
 
   /** Close the bound session first (broker-first teardown contract). Never throws. */
@@ -114,7 +114,7 @@ export function createBackendLifecycle<C extends LifecycleConnection>(
       const mine = attempt
       // A new attempt supersedes the previous connection — close the session
       // BEFORE disconnecting the process so the broker rejects pending tool
-      // calls cleanly (P56).
+      // calls cleanly.
       const previous = connection
       connection = null
       if (previous) {

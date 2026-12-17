@@ -219,7 +219,7 @@ export function materializeSession(envelopes: readonly AgentEventEnvelope[]): Ma
         ensureAssistant(turnId, envelope.timestamp)
         const calls = assistantCalls.get(turnId)
         const callMap = assistantCallById.get(turnId)
-        // O(1) map lookup avoids quadratic folding on tool-heavy turns (A25).
+        // O(1) map lookup avoids quadratic folding on tool-heavy turns.
         const existing = event.toolCallId ? callMap?.get(event.toolCallId) : undefined
         const resultText =
           typeof event.result === "string" ? event.result : JSON.stringify(event.result ?? null)

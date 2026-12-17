@@ -26,6 +26,9 @@ import path from "node:path"
 
 import type { SendOptions } from "@cognia/agent-config-types"
 import { namespaced } from "@/lib/settings/builtin-tools"
+import { contributedToolPluginId } from "@/lib/ai/agent/execution/contributions/tool-contributions"
+import { bindPreviewTools, previewToolEntries } from "@/lib/terminal/preview-tools"
+import { namespacedHostTool } from "./policy"
 
 import { startToolHostBroker, toolHostEndpoint, type ToolHostBroker } from "./broker"
 import type { ResolvedCliSessionContext } from "../session-context"
@@ -424,6 +427,61 @@ describe("startToolHostBroker — authorization", () => {
 })
 
 describe("startToolHostBroker — host tool execution", () => {
+  it.each(["terminal_browser_open", "terminal_browser_action"])(
+    "leaves ordinary %s approval to the interactive host while preserving policy checks",
+    async (name) => {
+      const release = bindPreviewTools("sess1", "test-preview", async () => ({}))
+      const pluginId = contributedToolPluginId("terminal")
+      const full = namespacedHostTool(name)
+      try {
+        const check = async (overrides: Partial<SendOptions> = {}, owner = pluginId) => {
+          const gate = jest.fn(async () => ({ decision: "deny" as const }))
+          const execHostTool = jest.fn(async () => ({ result: "reached handler" }))
+          const broker = await start({
+            attempt: brokers.length + 1,
+            session: sessionContext({
+              pluginTools: previewToolEntries("sess1").map(({ name, description, jsonSchema }) => ({
+                name,
+                description,
+                jsonSchema,
+                pluginId: owner,
+              })),
+              ...overrides,
+            }),
+            gate,
+            execHostTool,
+          })
+          const { c } = await connected(broker, COGNIA_PLUGIN_TOOLS_SERVER)
+          await c.call("exec", { name, args: {} })
+          return { gate, execHostTool }
+        }
+        const ordinary = await check({ permissionRuleset: { [full]: "allow" } })
+        expect(ordinary.gate).not.toHaveBeenCalled()
+        expect(ordinary.execHostTool).toHaveBeenCalledTimes(1)
+        expect(
+          (await check({ permissionRuleset: { [full]: "deny" } })).execHostTool
+        ).not.toHaveBeenCalled()
+        expect((await check({}, "other-plugin")).gate).toHaveBeenCalledTimes(1)
+        for (const overrides of [
+          { alwaysExplicitTools: [name] },
+          { permissionRuleset: { [full]: "ask" as const } },
+        ]) {
+          const enforced = await check(overrides)
+          expect(enforced.gate).toHaveBeenCalledWith(
+            expect.objectContaining({
+              suppressAlwaysAllowRule: true,
+              defaultToNo: true,
+              requiresPerCallApproval: true,
+            })
+          )
+          expect(enforced.execHostTool).not.toHaveBeenCalled()
+        }
+      } finally {
+        release()
+      }
+    }
+  )
+
   it("runs an authorized host tool through the injected executor and reports it", async () => {
     const calls: { name: string; args: unknown }[] = []
     const seen: string[] = []

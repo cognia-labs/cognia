@@ -829,7 +829,7 @@ function buildSession(
     home,
     ...(params.resolveOptions ? { resolveOptions: params.resolveOptions } : {}),
     ...(params.persist === false
-      ? { transcriptFs: createTransientTranscriptFs() }
+      ? { transcriptFs: createTransientTranscriptFs(), incognito: true }
       : params.transcriptFs
         ? { transcriptFs: params.transcriptFs }
         : {}),

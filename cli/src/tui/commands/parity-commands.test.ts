@@ -44,6 +44,12 @@ describe("PARITY_COMMANDS", () => {
   it("/diff emits a gitDiff effect (App shells git diff)", () => {
     expect(find("diff").handler!(ctx())).toEqual({ kind: "gitDiff" })
     expect(find("diff").aliases).toContain("changes")
+    expect(find("diff").handler!(ctx("-w"))).toEqual({ kind: "gitDiff", ignoreWhitespace: true })
+    expect(find("diff").handler!(ctx(" -w main "))).toEqual({
+      kind: "gitDiff",
+      baseRef: "main",
+      ignoreWhitespace: true,
+    })
     expect(find("diff").handler!(ctx(" main "))).toEqual({ kind: "gitDiff", baseRef: "main" })
   })
 

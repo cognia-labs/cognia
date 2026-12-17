@@ -11,7 +11,7 @@ import { useTheme } from "../../theme/context"
 import { useScreenReader } from "../../render/context"
 import { summarizeToolCall, isDiffTool } from "../../format/tools"
 import { bareToolName, diffFilePath, formatEditDiff } from "../../markdown/diff"
-import { langFromPath } from "../../markdown/highlight"
+import { diffLanguage } from "../../markdown/shiki-terminal"
 import { listBuiltinTools, type BuiltinToolRiskLevel } from "@/lib/settings/builtin-tools"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
 import type { PermissionChoice, PermissionRequestEvent } from "../../state/types"
@@ -120,6 +120,20 @@ export function permissionDetail(
   summary: string,
   fallback = "The agent sent no details with this request."
 ): string {
+  if (req.toolName === "terminal_browser_open" || req.toolName === "terminal_browser_action") {
+    const { destination, page, action, ref } = req.input
+    let target = destination ?? page
+    if (typeof target === "string" && /^https?:/i.test(target)) {
+      try {
+        const url = new URL(target)
+        target = url.origin + url.pathname
+      } catch {
+        target = undefined
+      }
+    }
+    const label = [action, ref, target].filter((v) => typeof v === "string").join(" · ")
+    if (label) return label
+  }
   if (summary) return summary
   if (req.description) return req.description
   if (req.blockedPath) return req.blockedPath
@@ -170,7 +184,7 @@ export function PermissionOverlay({
         : [],
     [bareName, req.input]
   )
-  const diffLang = diff.length > 0 ? langFromPath(diffFilePath(input) ?? "") : undefined
+  const diffLang = diff.length > 0 ? diffLanguage(diffFilePath(input) ?? "") : undefined
   const height = Math.max(1, Math.floor(maxRows))
   const width = Math.max(1, Math.floor(columns) - 1)
   const selected = Math.max(0, Math.min(index, choices.length - 1))
@@ -334,7 +348,7 @@ export function PermissionOverlay({
       )
   })
   return (
-    <Box flexDirection="column" width={width} height={height} overflow="hidden">
+    <Box flexDirection="column" flexShrink={0} width={width} height={height} overflow="hidden">
       {reading.open ? (
         <>
           {height >= 3 ? (

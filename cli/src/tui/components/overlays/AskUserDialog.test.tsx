@@ -231,4 +231,11 @@ describe("AskUserDialog component", () => {
     expect(container.textContent).toContain("Choice 4")
     expect(container.textContent).not.toContain("Choice 0")
   })
+
+  it("sets flexShrink=0 on its root box so long transcripts above a docked prompt never compress it", () => {
+    const { container } = render(
+      <AskUserDialog request={choice()} maxRows={9} columns={80} onResolve={() => {}} />
+    )
+    expect(container.firstElementChild).toHaveAttribute("data-flex-shrink", "0")
+  })
 })

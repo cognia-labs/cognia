@@ -55,7 +55,7 @@ export function useSessionWorkspace(
   const size = useTerminalSize()
   const seqRef = useRef(1)
   // Merge `panes` and `selected` into ONE state object so consecutive `open()`
-  // calls never suffer stale-closure races (P13).
+  // calls never suffer stale-closure races.
   const [view, setView] = useState<WorkspaceViewState>(() => ({
     panes: [{ ...first, paneKey: LAUNCH_PANE_KEY }],
     selected: LAUNCH_PANE_KEY,
@@ -75,7 +75,7 @@ export function useSessionWorkspace(
   /** Which pane shows each session, sessionId → paneKey. */
   const [ids] = useState(() => new Map<string, string>())
   const [catalog] = useState(() => createSidebarCatalog(home, persistent))
-  /** A message-text search hit waiting for its session to come on screen (G02). */
+  /** A message-text search hit waiting for its session to come on screen. */
   const [findOnOpen, setFindOnOpen] = useState<{ sessionId: string; query: string }>()
   const [listeners] = useState(() => new Set<() => void>())
   const refresh = useCallback(() => listeners.forEach((notify) => notify()), [listeners])
@@ -127,7 +127,7 @@ export function useSessionWorkspace(
   )
 
   /**
-   * Close the pane that shows `sessionId`, tearing down its session (P13).
+   * Close the pane that shows `sessionId`, tearing down its session.
    *
    * The last pane is replaced, not kept: its owner is closed for good (a closed
    * agent drops every later send), so leaving the pane on screen left a
@@ -488,9 +488,9 @@ export function useSessionSidebar({
     lookup: catalog.lookup,
     /** Branch a session into a new pane, leaving the source as it is (`forkSession`). */
     fork: forkSession,
-    /** Search what past sessions said (G02); absent when no sessions are saved. */
+    /** Search what past sessions said; absent when no sessions are saved. */
     searchBodies: catalog.searchBodies,
-    /** Ask for the find bar to land on `query` once `id` is on screen (G02). */
+    /** Ask for the find bar to land on `query` once `id` is on screen. */
     findOnOpen: requestFind,
     /** The query a message-text hit left for this pane's find bar, until taken. */
     pendingFind,

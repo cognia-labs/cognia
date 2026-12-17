@@ -106,7 +106,7 @@ function FooterImpl({
    * only if the `git` segment is enabled. Injected by tests. */
   gitBranch?: string | null
   /** Monotonic key (turn completion / `!` command completion) that invalidates
-   * and re-reads `.git/HEAD` so branch switches show up live (P22). */
+   * and re-reads `.git/HEAD` so branch switches show up live. */
   gitRefreshKey?: number | string
   /** Per-model context window (from the catalog) for the `ctx` segment. */
   contextWindow?: number

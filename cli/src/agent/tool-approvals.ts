@@ -29,7 +29,7 @@ export interface ToolApprovalsFs {
 
 export type ToolRuleEffect = "allow" | "deny" | "ask"
 
-/** One persisted approval or layered rule, optionally scoped to a cwd and/or an expiry (P62). */
+/** One persisted approval or layered rule, optionally scoped to a cwd and/or an expiry. */
 export interface ToolApprovalEntry {
   tool: string
   /** Layered rule effect; defaults to `"allow"` for backward compatibility. */
@@ -156,7 +156,7 @@ export function removeToolApproval(
 }
 
 /**
- * Match a persisted permission rule against a concrete approval key (P62).
+ * Match a persisted permission rule against a concrete approval key.
  * Supports:
  * - exact match (`Bash(git status)` === `Bash(git status)`)
  * - Claude Code prefix glob (`Bash(pnpm test:*)` matches `Bash(pnpm test foo.ts)`)
@@ -200,7 +200,7 @@ export function matchApprovalRule(rule: string, candidate: string): boolean {
 }
 
 /**
- * Evaluate layered permission rules with strict precedence: `deny` > `ask` > `allow` (P62).
+ * Evaluate layered permission rules with strict precedence: `deny` > `ask` > `allow`.
  */
 export function evaluateToolRules(
   entries: readonly ToolApprovalEntry[],

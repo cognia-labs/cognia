@@ -216,7 +216,7 @@ export async function uploadOne(item: UploadPlanItem, ctx: UploadContext): Promi
       const sameBytes = record.sha256 === sha256 && record.size === opened.size
       if (sameBytes) {
         const view = await client.upload(ctx.workspaceId, record.uploadId).catch(() => null)
-        // A06: if an earlier attempt's server commit already succeeded (receipt was lost),
+        // If an earlier attempt's server commit already succeeded (receipt was lost),
         // recover that committed version idempotently instead of creating a new version
         // on top of a teammate's later edit (even under --force).
         if (view?.committedVersionId) {

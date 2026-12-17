@@ -25,7 +25,7 @@ const MODE_HINTS: Record<SelectionMode, string> = {
 }
 
 // `use-apply-effect.ts` automatically switches mouse mode to `"scroll"` when
-// enabling in-app selection, so never block it here (P41).
+// enabling in-app selection, so never block it here.
 const handle = createEnumPickerHandler<SelectionMode>({
   modes: SELECTION_MODES,
   title: "Text selection",

@@ -1,3 +1,7 @@
+/**
+ * Worker daemon lifecycle manager: start, stop, status reporting, log rotation/reading, and garbage collection.
+ */
+
 import fs from "node:fs"
 import path from "node:path"
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process"
@@ -147,6 +151,7 @@ export function rotateDaemonLog(file: string, io: DaemonRuntimeIo = {}): boolean
   }
 }
 
+/** Spawn a detached background worker daemon process and persist its metadata. */
 export async function startWorkerDaemon(
   options: StartDaemonOptions,
   io: DaemonRuntimeIo = {}
@@ -271,6 +276,7 @@ export interface StopDaemonResult {
   notRunning?: boolean
 }
 
+/** Gracefully stop a running worker daemon process and clean up its state files. */
 export async function stopWorkerDaemon(
   home: string,
   profile: string | undefined,
@@ -308,6 +314,7 @@ export interface WorkerDaemonStatus extends DaemonStatus {
   versionDrifted?: boolean
 }
 
+/** Return the current running status and log path for a worker daemon profile. */
 export function workerDaemonStatus(
   home: string,
   profile: string | undefined,
@@ -325,6 +332,7 @@ export interface LogReadResult {
   lines: readonly string[]
 }
 
+/** Read the tail of the worker daemon log file for a profile. */
 export function readWorkerDaemonLog(
   home: string,
   profile: string | undefined,

@@ -59,7 +59,7 @@ export function emptyDurabilityState(): DurabilityState {
 }
 
 /**
- * The persistence port the headless brain writes through.
+ * The persistence port the headless Node backend writes through.
  *
  * `commit` MUST be durable (committed and synced) before it resolves: the
  * Dexie transaction-complete path awaits nothing, so the *synchronous* variant

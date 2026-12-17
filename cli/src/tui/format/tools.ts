@@ -554,7 +554,7 @@ export function coerceResultText(result: unknown): string {
       .filter(Boolean)
     if (texts.length > 0) return texts.join("\n")
   }
-  // Unwrap MCP `{ content: [...] }` wrapper objects (P39).
+  // Unwrap MCP `{ content: [...] }` wrapper objects.
   if (typeof result === "object" && "content" in (result as Record<string, unknown>)) {
     const inner = (result as { content?: unknown }).content
     if (Array.isArray(inner) || typeof inner === "string") {

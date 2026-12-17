@@ -69,7 +69,7 @@ describe("TuiViewportFrame", () => {
  * `settings(options)` (a docked settings panel, laid out and checked).
  */
 function runRealYoga(script: string): string {
-  const dir = mkdtempSync(join(process.cwd(), "node_modules/.overlay-dock-"))
+  const dir = mkdtempSync(join(process.cwd(), "cli/node_modules/.overlay-dock-"))
   const outfile = join(dir, "frame.mjs")
   try {
     return execFileSync(
@@ -80,8 +80,8 @@ function runRealYoga(script: string): string {
         `
       import {build} from 'esbuild'; import {renderToString,Box,Text} from 'ink';
       import React from 'react'; import assert from 'node:assert/strict';
-      await build({stdin:{contents:"export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {SettingsOverlay} from './cli/src/tui/components/overlays/SettingsOverlay';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
-      const {TuiViewportFrame,SettingsOverlay}=await import(${JSON.stringify(outfile)});
+      await build({stdin:{contents:"export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {SettingsOverlay} from './cli/src/tui/components/overlays/SettingsOverlay'; export {ScrollView} from './cli/src/tui/components/ScrollView'; export {PermissionOverlay, DEFAULT_PERMISSION_CHOICES} from './cli/src/tui/components/overlays/PermissionOverlay';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',packages:'external',outfile:${JSON.stringify(outfile)},logLevel:'silent'});
+      const {TuiViewportFrame,SettingsOverlay,ScrollView,PermissionOverlay,DEFAULT_PERMISSION_CHOICES}=await import(${JSON.stringify(outfile)});
       const text=value=>React.createElement(Text,null,value);
       const frame=over=>React.createElement(TuiViewportFrame,{columns:40,rows:12,fullscreen:true,overlayOpen:true,transcript:text('TRANSCRIPT'),overlays:text('PANEL'),bottom:text('FOOTER'),...over});
       // Settings docked above the footer. The panel reserves TWO rows for the
@@ -212,4 +212,55 @@ it("keeps inline approvals beside the transcript rather than using the fullscree
   )
   expect(container.textContent).toBe("transcriptapprovalfooter")
   expect(container.querySelector('[data-testid="fullscreen-overlay-region"]')).toBeNull()
+})
+
+it("preserves every PermissionOverlay row (including Deny and hints) when a long ScrollView overflows above it", () => {
+  const output = runRealYoga(`
+      const longLines = Array.from({length: 300}, (_, i) =>
+        React.createElement(Text, {key: i}, 'transcript line ' + i)
+      );
+      const rendered = renderToString(
+        React.createElement(TuiViewportFrame, {
+          columns: 100,
+          rows: 48,
+          fullscreen: true,
+          overlayOpen: true,
+          overlayTakesScreen: false,
+          transcript: React.createElement(
+            ScrollView,
+            {offset: 0, pinned: true, onMeasure: () => {}},
+            longLines
+          ),
+          overlays: React.createElement(PermissionOverlay, {
+            req: {
+              requestId: 'r1',
+              toolName: 'bash',
+              input: {command: 'npm test'},
+              description: 'Run tests',
+            },
+            choices: DEFAULT_PERMISSION_CHOICES,
+            index: 0,
+            onMove: () => {},
+            onResolve: () => {},
+            maxRows: 15,
+            columns: 100,
+          }),
+          bottom: React.createElement(
+            Box,
+            {flexDirection: 'column', flexShrink: 0},
+            text('Waiting for approval'),
+            text('FOOTER')
+          ),
+        }),
+        {columns: 100}
+      );
+      assert.ok(rendered.includes('Allow once'), rendered);
+      assert.ok(rendered.includes('Allow always'), rendered);
+      assert.ok(rendered.includes('Deny'), rendered);
+      assert.ok(rendered.includes('npm test'), rendered);
+      assert.ok(rendered.includes('v full details'), rendered);
+      assert.ok(rendered.includes('FOOTER'), rendered);
+      console.log('docked permission unclipped over 300-row scrollview');
+  `)
+  expect(output).toContain("docked permission unclipped over 300-row scrollview")
 })

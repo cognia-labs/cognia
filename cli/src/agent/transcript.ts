@@ -2,8 +2,8 @@
  * Append-only JSONL transcript store at `~/.cognia/sessions/<sessionId>.jsonl`.
  *
  * One JSON object per line, in turn order. This is the source the CLI→app
- * handoff (Phase 2) ships to the desktop, and what `--continue`/`--resume`
- * (Phase 4) will replay. Effects go through an injectable {@link TranscriptFs}
+ * handoff ships to the desktop, and what `--continue`/`--resume`
+ * will replay. Effects go through an injectable {@link TranscriptFs}
  * so it unit-tests without real disk.
  */
 
@@ -65,7 +65,7 @@ export const realTranscriptFs: TranscriptFs = {
   },
   mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true }),
   // Reuse the canonical fsync + O_EXCL + rename helper so a mid-rewind crash
-  // can never leave a truncated JSONL transcript on disk (P70).
+  // can never leave a truncated JSONL transcript on disk.
   write: (p, content) => writeAtomicFile(p, content, 0o600),
 }
 
