@@ -1,3 +1,8 @@
+/**
+ * Tracks browser-initiated file downloads in local desktop mode, enforcing safe filenames
+ * and bounded staging paths.
+ */
+
 import fs from "node:fs/promises"
 import path from "node:path"
 

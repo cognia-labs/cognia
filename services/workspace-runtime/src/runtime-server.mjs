@@ -1,3 +1,10 @@
+/**
+ * HTTP and WebSocket workspace runtime server.
+ *
+ * Exposes browser control RPCs, agent supervisor endpoints, live screencast media streaming,
+ * and a replayable runtime event journal.
+ */
+
 import crypto from "node:crypto"
 import http from "node:http"
 
@@ -249,6 +256,7 @@ const PAGE_ADDRESSABLE_OPS = new Set([
   "browser.storage.clear",
 ])
 
+/** Build the RPC method dispatcher routing requests to browser, supervisor, media, and journal handlers. */
 export function createDispatcher(browser, supervisor, media, eventJournal) {
   const operations = {
     "browser.session.create": (payload) => browser.createSession(payload),
@@ -470,6 +478,7 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
 /** The longest a media read may wait for a frame (`?waitMs=`). */
 export const MAX_MEDIA_WAIT_MS = 1_000
 
+/** In-memory store retaining the latest screencast frame per session with long-poll waiters. */
 export class MediaLatestStore {
   constructor() {
     this.sessions = new Map()

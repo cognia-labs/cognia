@@ -1,3 +1,8 @@
+/**
+ * Header redaction and bounded body encoding for captured browser network request/response details.
+ */
+
+/** Maximum captured response/request body size (in bytes) before truncation. */
 export const NETWORK_BODY_LIMIT_BYTES = 64 * 1024
 
 // Keep in step with `REDACTED_HEADERS` in lib/browser/protocol.ts (the tool

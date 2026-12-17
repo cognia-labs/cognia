@@ -193,8 +193,12 @@ export function createSessionHandler(deps = {}) {
               })),
             }
           } catch (error) {
-            throw new Error(
-              `devtunnel discovery requires a GitHub/Entra token or installed devtunnel CLI: ${error instanceof Error ? error.message : String(error)}`
+            throw Object.assign(
+              new Error(
+                `devtunnel discovery requires a GitHub/Entra token or installed devtunnel CLI: ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error }
+              ),
+              { code: "CLI_UNAVAILABLE" }
             )
           }
         }
@@ -325,10 +329,17 @@ export async function runStdioLoop(input = process.stdin, output = process.stdou
         break
       }
     } catch (error) {
+      const code =
+        error && typeof error === "object" && typeof error.code === "string"
+          ? error.code
+          : error instanceof SyntaxError
+            ? "INVALID_REQUEST"
+            : "DEVTUNNEL_ERROR"
       output.write(
         `${JSON.stringify({
           id,
           ok: false,
+          code,
           error: error instanceof Error ? error.message : String(error),
         })}\n`
       )

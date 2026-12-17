@@ -1,7 +1,13 @@
+/**
+ * Stdin configuration reader, validator, and readiness/error line formatters for local desktop mode.
+ */
+
 import path from "node:path"
 
+/** Maximum allowed byte length of the initial JSON configuration line read from stdin. */
 export const LOCAL_CONFIG_MAX_BYTES = 64 * 1024
 
+/** Error raised when the local runtime stdin configuration is missing or invalid. */
 export class LocalConfigError extends Error {
   constructor(code, message) {
     super(message)
@@ -100,6 +106,7 @@ export function readConfigLine(stream, { maxBytes = LOCAL_CONFIG_MAX_BYTES } = {
   })
 }
 
+/** Parse a JSON line from stdin and validate it as a local runtime configuration object. */
 export function parseConfigLine(line) {
   let value
   try {
@@ -110,10 +117,12 @@ export function parseConfigLine(line) {
   return parseLocalConfig(value)
 }
 
+/** Format the stdout readiness JSON line announcing the bound local server address. */
 export function readyLine(address) {
   return `${JSON.stringify({ type: "ready", mode: "local", address })}\n`
 }
 
+/** Format a structured JSON error line for stdout startup failure reporting. */
 export function errorLine(error) {
   const code = typeof error?.code === "string" ? error.code : "startup_failed"
   const message = error instanceof Error ? error.message : String(error)

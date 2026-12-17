@@ -1,4 +1,10 @@
+/**
+ * Binary media frame codec (JPEG/WebP/H.264) and JSON envelope helpers for the workspace runtime protocol.
+ */
+
+/** Wire protocol version for binary media frames and JSON control envelopes. */
 export const PRIVATE_PROTOCOL_VERSION = 1
+/** Fixed binary header size (in bytes) preceding each encoded media frame payload. */
 export const FRAME_HEADER_BYTES = 24
 export const MEDIA_CODEC_JPEG = 1
 export const MEDIA_CODEC_WEBP = 2
@@ -15,6 +21,7 @@ const ID_TO_CODEC = {
   [MEDIA_CODEC_H264]: "h264",
 }
 
+/** Wrap a runtime control message in a versioned JSON protocol envelope. */
 export function protocolEnvelope(type, payload, requestId) {
   return {
     version: PRIVATE_PROTOCOL_VERSION,
@@ -24,6 +31,7 @@ export function protocolEnvelope(type, payload, requestId) {
   }
 }
 
+/** Pack a screencast video/image frame and metadata into a binary wire buffer. */
 export function encodeMediaFrame({
   sequence,
   width,
@@ -55,6 +63,7 @@ export function encodeMediaFrame({
   return frame
 }
 
+/** Decode a binary wire buffer back into frame metadata and payload bytes. */
 export function decodeMediaFrame(frame) {
   const bytes = Buffer.isBuffer(frame)
     ? frame

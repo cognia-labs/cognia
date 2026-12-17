@@ -1,6 +1,12 @@
+/**
+ * Outbound network access policy for browser sessions: private-IP/SSRF blocking, domain allow/deny
+ * rules, local loopback rules, and proxy configuration normalization.
+ */
+
 import dns from "node:dns/promises"
 import net from "node:net"
 
+/** Error raised when a browser navigation or request targets a disallowed domain or IP. */
 export class DomainBlockedError extends Error {
   constructor(code, hostname) {
     super(`${code}: ${hostname}`)
@@ -59,6 +65,7 @@ function ipv4FromHextets(high, low) {
   return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`
 }
 
+/** Return true if an IPv4/IPv6 address falls in loopback, link-local, or private ranges. */
 export function isBlockedAddress(address) {
   const ip = normalizedHostname(address)
   if (net.isIPv4(ip)) {
@@ -126,6 +133,7 @@ async function defaultResolve(hostname) {
 
 const DEFAULT_DNS_CACHE_TTL_MS = 30_000
 
+/** Remote/container outbound network policy enforcing SSRF protection and domain rules. */
 export class NetworkPolicy {
   constructor({
     resolve = defaultResolve,
@@ -392,6 +400,7 @@ function resolverMapping(host, address) {
   return `MAP ${literal(host)} ${literal(address)}`
 }
 
+/** Build a Chromium host-resolver rule string that pins a proxy hostname to its resolved IP. */
 export async function proxyResolverRule(proxy, resolve = defaultResolve) {
   if (!proxy) return ""
   const host = normalizedHostname(new URL(proxy.server).hostname)

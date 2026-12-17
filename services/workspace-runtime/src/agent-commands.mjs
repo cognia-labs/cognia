@@ -1,3 +1,7 @@
+/**
+ * Discovery and PATH resolution for bundled agent binaries inside the workspace runtime container.
+ */
+
 import { constants } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"

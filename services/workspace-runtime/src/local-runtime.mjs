@@ -1,3 +1,7 @@
+/**
+ * Startup orchestrator for the local desktop workspace runtime server and staging directory reset.
+ */
+
 import fs from "node:fs/promises"
 import path from "node:path"
 

@@ -1,5 +1,5 @@
 /**
- * Browser submission guard (ADR-0239 phase 2b): what an agent's browser action
+ * Browser submission guard (ADR-0239): what an agent's browser action
  * sends to a site, observed or held until the host decides.
  *
  * An agent action (`browser.act`, `.press-key`, `.drag`, `.evaluate`, history,

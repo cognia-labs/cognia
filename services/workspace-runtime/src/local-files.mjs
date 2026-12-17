@@ -1,3 +1,8 @@
+/**
+ * Path-confinement, filename sanitization, unique-path reservation, and upload resolution helpers
+ * for local desktop browser sessions.
+ */
+
 import fs from "node:fs/promises"
 import path from "node:path"
 
@@ -6,6 +11,7 @@ import { RemoteBrowserError } from "./browser-errors.mjs"
 const COMPOUND_EXTENSIONS = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
 const MAX_COLLISION_SUFFIX = 9999
 
+/** Return true when `candidate` resolves inside `root` without escaping via traversal. */
 export function isWithin(root, candidate) {
   const relative = path.relative(root, candidate)
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
@@ -24,6 +30,7 @@ export function safeFilename(value, fallback = "download") {
   return cleaned.slice(0, 200)
 }
 
+/** Split a filename into its base stem and extension (including leading dot). */
 export function splitExtension(filename) {
   const lower = filename.toLowerCase()
   const compound = COMPOUND_EXTENSIONS.find(

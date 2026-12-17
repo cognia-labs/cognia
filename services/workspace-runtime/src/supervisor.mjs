@@ -1,3 +1,7 @@
+/**
+ * Process supervisor for spawning, monitoring, and streaming I/O from workspace agent child processes.
+ */
+
 import { spawn, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"

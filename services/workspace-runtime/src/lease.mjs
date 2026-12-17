@@ -1,3 +1,8 @@
+/**
+ * Exclusive lease controller ensuring only one active client owns mutating browser control at a time.
+ */
+
+/** Exclusive lease manager granting time-bounded mutating control of a browser session. */
 export class BrowserLeaseController {
   constructor({
     now = Date.now,

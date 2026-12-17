@@ -610,7 +610,7 @@ function selectionResult(build) {
     return build()
   } catch (error) {
     if (error instanceof SelectionError) {
-      throw new RemoteBrowserError("browser_selection_invalid", error.message)
+      throw new RemoteBrowserError("browser_selection_invalid", error.message, { cause: error })
     }
     throw error
   }
@@ -1350,7 +1350,8 @@ export class RemoteChromiumService {
     } catch (error) {
       throw new RemoteBrowserError(
         "browser_user_chrome_connect_failed",
-        error instanceof Error ? error.message : String(error)
+        error instanceof Error ? error.message : String(error),
+        { cause: error }
       )
     }
     const context = browser.contexts()[0]
@@ -2325,7 +2326,8 @@ export class RemoteChromiumService {
         if (!isMain && frame.isDetached?.()) return null
         throw new RemoteBrowserError(
           "browser_snapshot_failed",
-          error instanceof Error ? error.message : String(error)
+          error instanceof Error ? error.message : String(error),
+          { cause: error }
         )
       }
     }
@@ -2857,7 +2859,13 @@ export class RemoteChromiumService {
         /Execution context was destroyed|Cannot find context|Cannot find frame/i.test(String(error))
       )
         throw error
-      throw new RemoteBrowserError("browser_recording_unavailable", "Recording helper unavailable")
+      throw new RemoteBrowserError(
+        "browser_recording_unavailable",
+        "Recording helper unavailable",
+        {
+          cause: error,
+        }
+      )
     }
   }
 
@@ -3139,7 +3147,7 @@ export class RemoteChromiumService {
     try {
       request = normalizeAdjustRequest(action, input)
     } catch (error) {
-      throw new RemoteBrowserError("browser_option_invalid", error.message)
+      throw new RemoteBrowserError("browser_option_invalid", error.message, { cause: error })
     }
     const raw = await page.evaluate(
       (args) =>
@@ -3310,7 +3318,12 @@ export class RemoteChromiumService {
       await callback()
       return { ok: true, timedOut: false }
     } catch (error) {
-      if (String(error).toLowerCase().includes("timeout")) return { ok: false, timedOut: true }
+      if (
+        (error instanceof Error && error.name === "TimeoutError") ||
+        String(error).toLowerCase().includes("timeout")
+      ) {
+        return { ok: false, timedOut: true }
+      }
       throw error
     }
   }
@@ -4855,7 +4868,8 @@ export class RemoteChromiumService {
     } catch (error) {
       throw new RemoteBrowserError(
         "browser_storage_unavailable",
-        error instanceof Error ? error.message : String(error)
+        error instanceof Error ? error.message : String(error),
+        { cause: error }
       )
     }
   }

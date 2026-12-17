@@ -1,3 +1,8 @@
+/**
+ * Container/remote entrypoint that configures the network policy, browser service, agent supervisor,
+ * and HTTP/WebSocket workspace runtime server.
+ */
+
 import fs from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"

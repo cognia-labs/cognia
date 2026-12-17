@@ -1,3 +1,8 @@
+/**
+ * Workspace file bridge mediating scoped file read, write, upload, and staging operations
+ * between the browser service and the workspace filesystem.
+ */
+
 import crypto from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -12,6 +17,7 @@ function safeFilename(value) {
   return name || "download"
 }
 
+/** Scoped filesystem bridge handling file read, write, and upload staging for browser sessions. */
 export class WorkspaceFileBridge {
   constructor({
     workspaceRoot,
