@@ -83,6 +83,8 @@ import {
 export type MeSectionId =
   | "account"
   | "appearance"
+  | "ai"
+  | "extensions"
   | "connection"
   | "automation"
   | "data"
@@ -120,6 +122,8 @@ export interface MeEntry {
 export const ME_SECTION_ORDER: MeSectionId[] = [
   "account",
   "appearance",
+  "ai",
+  "extensions",
   "connection",
   "automation",
   "data",
@@ -130,6 +134,8 @@ export const ME_SECTION_ORDER: MeSectionId[] = [
 export const ME_SECTION_TITLE_KEY: Record<MeSectionId, string> = {
   account: "sectionAccount",
   appearance: "sectionAppearance",
+  ai: "sectionAi",
+  extensions: "sectionExtensions",
   connection: "sectionConnection",
   automation: "sectionAutomation",
   data: "sectionData",
@@ -316,7 +322,7 @@ export const ME_ENTRIES: MeEntry[] = [
     keywords: ["canvas", "monaco", "editor", "画布", "编辑器"],
   },
 
-  // === Connection & extensions ===
+  // === AI & Agents ===
   {
     id: "agent",
     pairedOnly: true,
@@ -324,7 +330,7 @@ export const ME_ENTRIES: MeEntry[] = [
     spotIcon: "digital-twin",
     labelKey: "agentRow",
     href: "/me/agent",
-    section: "connection",
+    section: "ai",
     keywords: [
       "agent",
       "permission",
@@ -342,7 +348,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: KeyRoundIcon,
     labelKey: "providersRow",
     href: "/me/providers",
-    section: "connection",
+    section: "ai",
     keywords: ["api key", "provider", "byok", "anthropic", "openai", "密钥", "提供商", "模型"],
   },
   {
@@ -351,7 +357,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: DatabaseIcon,
     labelKey: "modelCatalogRow",
     href: "/me/model-catalog",
-    section: "connection",
+    section: "ai",
     keywords: ["model", "catalog", "offering", "alias", "模型", "目录", "提供方"],
   },
   {
@@ -360,7 +366,7 @@ export const ME_ENTRIES: MeEntry[] = [
     spotIcon: "connectors",
     labelKey: "connectorsRow",
     href: "/me/connectors",
-    section: "connection",
+    section: "extensions",
     keywords: ["telegram", "discord", "slack", "lark", "连接器", "平台"],
   },
   {
@@ -369,7 +375,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: SlidersHorizontalIcon,
     labelKey: "ocrRow",
     href: "/me/ocr",
-    section: "connection",
+    section: "extensions",
     keywords: ["ocr", "image", "pdf", "识别", "图片"],
   },
   {
@@ -378,7 +384,7 @@ export const ME_ENTRIES: MeEntry[] = [
     spotIcon: "browser",
     labelKey: "webSearchRow",
     href: "/me/web-search",
-    section: "connection",
+    section: "extensions",
     keywords: ["web search", "tavily", "perplexity", "results", "搜索", "联网"],
   },
   {
@@ -387,7 +393,7 @@ export const ME_ENTRIES: MeEntry[] = [
     spotIcon: "discover",
     labelKey: "searchRow",
     href: "/search",
-    section: "connection",
+    section: "extensions",
     keywords: ["search", "ask the web", "research", "cited answer", "提问", "联网搜索", "引用"],
   },
   {
@@ -484,7 +490,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: ScrollTextIcon,
     labelKey: "instructionsRow",
     href: "/me/instructions",
-    section: "connection",
+    section: "extensions",
     keywords: [
       "instructions",
       "claude.md",
@@ -500,7 +506,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: PuzzleIcon,
     labelKey: "pluginsRow",
     href: "/me/plugins",
-    section: "connection",
+    section: "extensions",
     keywords: ["plugin", "extension", "addon", "插件", "扩展"],
   },
   {
@@ -510,7 +516,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: NetworkIcon,
     labelKey: "subagentsRow",
     href: "/me/subagents",
-    section: "connection",
+    section: "ai",
     keywords: ["subagent", "agent", "template", "dispatch", "子代理", "代理", "模板"],
   },
   {
@@ -520,7 +526,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: ServerIcon,
     labelKey: "mcpRow",
     href: "/me/mcp",
-    section: "connection",
+    section: "extensions",
     keywords: ["mcp", "model context protocol", "server", "tool", "服务器", "工具"],
   },
   {
@@ -530,7 +536,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: PlugIcon,
     labelKey: "externalAgentsRow",
     href: "/me/external-agents",
-    section: "connection",
+    section: "ai",
     keywords: [
       "external agent",
       "acp",
@@ -549,7 +555,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: TerminalSquareIcon,
     labelKey: "slashCommandsRow",
     href: "/me/slash-commands",
-    section: "connection",
+    section: "extensions",
     keywords: ["slash", "command", "/clear", "composer", "斜杠", "命令"],
   },
   {
@@ -569,7 +575,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: WebhookIcon,
     labelKey: "hooksRow",
     href: "/me/hooks",
-    section: "connection",
+    section: "extensions",
     keywords: ["hook", "lifecycle", "trigger", "settings.json", "钩子", "生命周期"],
   },
   {
@@ -582,7 +588,7 @@ export const ME_ENTRIES: MeEntry[] = [
     spotIcon: "agent-teams",
     labelKey: "squadsRow",
     href: "/squads",
-    section: "connection",
+    section: "ai",
     keywords: [
       "squad",
       "agent team",
@@ -603,7 +609,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: FileArchiveIcon,
     labelKey: "templatesRow",
     href: "/templates",
-    section: "connection",
+    section: "extensions",
     keywords: [
       "template",
       "catalog",
@@ -623,7 +629,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: MessageSquareIcon,
     labelKey: "chatTemplatesRow",
     href: "/me/chat-templates",
-    section: "connection",
+    section: "extensions",
     keywords: [
       "chat template",
       "prompt",
@@ -645,7 +651,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: DramaIcon,
     labelKey: "agentsRow",
     href: "/agents",
-    section: "connection",
+    section: "ai",
     keywords: ["agent", "agents", "character", "persona", "role", "智能体", "角色", "人格"],
   },
   {
@@ -654,7 +660,7 @@ export const ME_ENTRIES: MeEntry[] = [
     spotIcon: "skills",
     labelKey: "skillsRow",
     href: "/me/skills",
-    section: "connection",
+    section: "extensions",
     keywords: ["skill", "instruction", "技能", "指令块"],
   },
   {
@@ -663,7 +669,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: UsersRoundIcon,
     labelKey: "teamsRow",
     href: "/me/teams",
-    section: "connection",
+    section: "ai",
     keywords: ["team", "multi-character", "coordination", "团队", "多角色", "协作"],
   },
   {
@@ -672,7 +678,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: UserCogIcon,
     labelKey: "agentModesRow",
     href: "/me/agent-modes",
-    section: "connection",
+    section: "ai",
     keywords: ["agent mode", "custom mode", "system prompt", "代理模式", "自定义模式"],
   },
   {
@@ -681,7 +687,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: AppWindowIcon,
     labelKey: "a2uiRow",
     href: "/me/a2ui",
-    section: "connection",
+    section: "extensions",
     keywords: ["a2ui", "mini app", "agent ui", "迷你应用", "界面"],
   },
   {
@@ -690,7 +696,7 @@ export const ME_ENTRIES: MeEntry[] = [
     icon: ClipboardCheckIcon,
     labelKey: "evalRow",
     href: "/me/eval",
-    section: "connection",
+    section: "ai",
     keywords: ["eval", "evaluation", "judge", "scorer", "dataset", "评估", "评分", "数据集"],
   },
 
@@ -863,8 +869,9 @@ export function isMeEntryOffered(
 
 /**
  * Case-insensitive match of an entry against a search query. Empty query
- * matches everything. Matches the localized label first, then any attached
- * bilingual keywords.
+ * matches everything. Matches the localized label first, then the entry id and
+ * route slug (so plural/English names like "notifications" or "slash commands"
+ * find their row in any locale), then any attached bilingual keywords.
  */
 export function matchMeEntry(
   entry: MeEntry,
@@ -874,5 +881,9 @@ export function matchMeEntry(
   const q = query.trim().toLowerCase()
   if (!q) return true
   if (t(entry.labelKey).toLowerCase().includes(q)) return true
+  const idLower = entry.id.toLowerCase()
+  if (idLower.includes(q) || idLower.replaceAll("-", " ").includes(q)) return true
+  const slug = entry.href.replace(/^\/me\//, "").replace(/^\//, "").toLowerCase()
+  if (slug && (slug.includes(q) || slug.replaceAll("-", " ").includes(q))) return true
   return (entry.keywords ?? []).some((k) => k.toLowerCase().includes(q))
 }

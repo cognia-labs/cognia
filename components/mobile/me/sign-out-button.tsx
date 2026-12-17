@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Destructive "退出登录" button at the bottom of the mobile profile
+ * Destructive "Sign Out" button at the bottom of the mobile profile
  * screen. Hooks into `useCompanionSignOut` which gates the action behind
  * `verify()` (biometric prompt — skipped when policy is off or device
  * has no biometric enrolled), then clears the Anthropic credential and

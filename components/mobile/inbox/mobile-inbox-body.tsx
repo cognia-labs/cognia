@@ -7,9 +7,9 @@
  * platform}`). A thin segmented switcher over two surfaces that already exist
  * and are tested:
  *
- *   - 消息 (Messages) → the responsive `InboxShell` list (offcanvas sidebar,
+ *   - Messages → the responsive `InboxShell` list (offcanvas sidebar,
  *     search, filter chips, tap-through to the chat).
- *   - 草稿 (Drafts)   → the mobile `DraftApprovalPanel` (swipe-approve /
+ *   - Drafts   → the mobile `DraftApprovalPanel` (swipe-approve /
  *     swipe-reject + pull-to-refresh).
  *
  * A scoped route (`adapterId` / `platformKind`) scopes the Messages list and

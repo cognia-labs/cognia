@@ -3,9 +3,9 @@
 /**
  * 4-tile quick-action grid for the mobile profile screen.
  *
- *   ┌──────┬──────┬──────┬──────┐
- *   │ 主题 │ 语言 │ CU   │ 扫码 │
- *   └──────┴──────┴──────┴──────┘
+ *   ┌───────┬──────────┬──────┬──────┐
+ *   │ Theme │ Language │ CU   │ Scan │
+ *   └───────┴──────────┴──────┴──────┘
  *
  * - Theme tile cycles Light → Dark → Auto (next-themes write).
  * - Language tile cycles en ↔ zh-CN (`useSettingsStore.setLanguage`).

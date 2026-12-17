@@ -149,15 +149,18 @@ jest.mock("@/components/interactions/long-press", () => ({
 jest.mock("@/components/mobile/empty-state", () => ({
   EmptyState: ({
     title,
+    description,
     spotIcon,
     cta,
   }: {
     title: string
+    description?: string
     spotIcon?: string
     cta?: { label: string; onSelect: () => void; testId?: string }
   }) => (
     <div data-testid="empty-state" data-spot-icon={spotIcon}>
-      {title}
+      <span>{title}</span>
+      {description ? <span data-testid="empty-state-description">{description}</span> : null}
       {cta ? (
         <button type="button" data-testid={cta.testId} onClick={cta.onSelect}>
           {cta.label}
@@ -368,5 +371,45 @@ describe("<WorkflowList />", () => {
     fireEvent.click(screen.getByTestId("workflow-action-pin"))
     await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1))
     expect(saveMock.mock.calls[0][0]).toEqual({ pinnedWorkflowIds: ["a"] })
+  })
+
+  it("shows search-empty copy with a clear action instead of 'no workflows yet' when a query matches nothing", () => {
+    useWorkflowLibraryStore.setState({ query: "nonexistent" })
+    pushQueries({ workflows: [wf("a", "Alpha")] })
+    render(<WorkflowList />)
+    expect(screen.getByTestId("empty-state")).toHaveTextContent("searchTitle")
+    expect(screen.getByTestId("empty-state-description")).toHaveTextContent("searchDescription")
+    expect(screen.queryByTestId("mobile-workflow-empty-create")).not.toBeInTheDocument()
+
+    const clearBtn = screen.getByTestId("mobile-workflow-empty-clear")
+    expect(clearBtn).toHaveTextContent("clearSearch")
+    fireEvent.click(clearBtn)
+    expect(useWorkflowLibraryStore.getState().query).toBe("")
+    expect(useWorkflowLibraryStore.getState().filters).toEqual(DEFAULT_WORKFLOW_FILTERS)
+  })
+
+  it("shows filter-empty copy and clears both query and facet filters", () => {
+    useWorkflowLibraryStore.setState({
+      query: "",
+      filters: { ...DEFAULT_WORKFLOW_FILTERS, hasTrigger: true },
+    })
+    pushQueries({ workflows: [wf("a", "Alpha")] })
+    render(<WorkflowList />)
+    expect(screen.getByTestId("empty-state")).toHaveTextContent("filterTitle")
+    expect(screen.getByTestId("empty-state-description")).toHaveTextContent("filterDescription")
+
+    const clearBtn = screen.getByTestId("mobile-workflow-empty-clear")
+    expect(clearBtn).toHaveTextContent("clearFilters")
+    fireEvent.click(clearBtn)
+    expect(useWorkflowLibraryStore.getState().filters).toEqual(DEFAULT_WORKFLOW_FILTERS)
+  })
+
+  it("shows folder-empty copy inside an empty sub-folder", () => {
+    useWorkflowLibraryStore.setState({ currentFolderId: "f1" })
+    pushQueries({ path: [{ id: "f1", name: "Reports" }], workflows: [] })
+    render(<WorkflowList />)
+    expect(screen.getByTestId("empty-state")).toHaveTextContent("folderTitle")
+    expect(screen.getByTestId("empty-state-description")).toHaveTextContent("folderDescription")
+    expect(screen.getByTestId("mobile-workflow-empty-create")).toBeInTheDocument()
   })
 })

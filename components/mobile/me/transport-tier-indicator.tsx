@@ -91,7 +91,7 @@ export function TransportTierIndicator(): React.JSX.Element | null {
         >
           {tt("directPinUnavailable")}
         </p>
-      ) : directRoute === "relay-only" ? (
+      ) : directRoute === "relay-only" && tier !== "rtc-direct" ? (
         <p
           className="text-[11px] text-muted-foreground"
           data-testid="mobile-transport-direct-notice"

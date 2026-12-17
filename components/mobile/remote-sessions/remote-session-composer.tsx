@@ -178,7 +178,7 @@ export interface RemoteSessionComposerProps {
   isShown?: (messageId: string) => boolean
   /**
    * Start a Router + Fusion run of the message instead of sending it
-   * (ADR-0188 D25). Passed only while the host would run one for this device;
+   * (ADR-0188). Passed only while the host would run one for this device;
    * absent, the composer has no run-mode entry at all.
    */
   onFusionRun?: (text: string, mode: "cascade" | "panel") => Promise<void>

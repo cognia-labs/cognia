@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile Twin profile viewer (Wave 2.5).
+ * Mobile Twin profile viewer.
  *
  * Shows a quick read of the twin's distilled state — entity count, style
  * sample count, last update — so the user knows what the bound twin

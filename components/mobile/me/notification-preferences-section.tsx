@@ -19,6 +19,7 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { PlayIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { BiometricRow } from "@/components/mobile/me/biometric-row"
@@ -38,15 +39,25 @@ import { useSettingsPatch } from "@/hooks/use-settings-patch"
 import { parseHmToMinutes } from "@/lib/appearance/auto-mode"
 import { openAppSettings } from "@/lib/capacitor/app-settings"
 import { ensureDeviceChannelReady } from "@/lib/notifications/device-channel-gate"
-import { resolvePreferences } from "@/lib/notifications/preferences"
+import {
+  resolvePreferences,
+  resolveSoundMode,
+  resolveSoundTone,
+  withSoundMode,
+} from "@/lib/notifications/preferences"
+import { previewNotificationSound } from "@/lib/notifications/sound"
 import { useSettingsStore } from "@/stores/settings"
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NOTIFICATION_LEVELS,
+  NOTIFICATION_SOUND_MODES,
+  NOTIFICATION_SOUND_TONES,
   NOTIFICATION_SOURCES,
   type NotificationChannel,
   type NotificationLevel,
   type NotificationPreferences,
+  type NotificationSoundMode,
+  type NotificationSoundTone,
   type NotificationSource,
 } from "@/types/notifications"
 
@@ -154,8 +165,12 @@ export function NotificationPreferencesSection() {
         ))}
       </MeSection>
 
-      <MeSection title={t("gatesTitle")} testid="me-section-notification-gates">
-        <Item size="sm" className="px-0">
+      <MeSection
+        title={t("gatesTitle")}
+        withSeparators
+        testid="me-section-notification-gates"
+      >
+        <Item size="sm">
           <ItemContent>
             <ItemTitle className="text-xs">{t("minOsLevel")}</ItemTitle>
             <ItemDescription className="text-[11px]">{t("minOsLevelHelp")}</ItemDescription>
@@ -181,7 +196,7 @@ export function NotificationPreferencesSection() {
           </ItemContent>
         </Item>
 
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemContent>
             <ItemTitle className="text-xs">{t("minPushLevel")}</ItemTitle>
             <ItemDescription className="text-[11px]">{t("minPushLevelHelp")}</ItemDescription>
@@ -221,7 +236,7 @@ export function NotificationPreferencesSection() {
           testid="notification-quiet-hours"
         />
         {prefs.quietHours.enabled && (
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <div className="flex items-center gap-2 text-xs">
                 <input
@@ -252,13 +267,73 @@ export function NotificationPreferencesSection() {
       </MeSection>
 
       <MeSection title={t("behaviourTitle")} testid="me-section-notification-behaviour">
-        <BiometricRow
-          label={t("sound")}
-          help={t("soundHelp")}
-          checked={prefs.sound}
-          onChange={(v) => patch({ sound: v })}
-          testid="notification-sound"
-        />
+        <Item size="sm">
+          <ItemContent>
+            <ItemTitle className="text-xs">{t("sound")}</ItemTitle>
+            <ItemDescription className="text-[11px]">{t("soundHelp")}</ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Select
+              value={resolveSoundMode(prefs)}
+              onValueChange={(v) => patch(withSoundMode(prefs, v as NotificationSoundMode))}
+            >
+              <SelectTrigger
+                aria-label={t("sound")}
+                data-testid="notification-sound-mode"
+                className="h-8 w-36 text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {NOTIFICATION_SOUND_MODES.map((mode) => (
+                  <SelectItem key={mode} value={mode}>
+                    {t(`soundMode.${mode}`)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </ItemActions>
+        </Item>
+        {resolveSoundMode(prefs) !== "off" && (
+          <Item size="sm">
+            <ItemContent>
+              <ItemTitle className="text-xs">{t("soundToneLabel")}</ItemTitle>
+              <ItemDescription className="text-[11px]">{t("soundToneHelp")}</ItemDescription>
+            </ItemContent>
+            <ItemActions className="gap-1.5">
+              <Select
+                value={resolveSoundTone(prefs)}
+                onValueChange={(v) => patch({ soundTone: v as NotificationSoundTone })}
+              >
+                <SelectTrigger
+                  aria-label={t("soundToneLabel")}
+                  data-testid="notification-sound-tone"
+                  className="h-8 w-32 text-xs"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {NOTIFICATION_SOUND_TONES.map((tone) => (
+                    <SelectItem key={tone} value={tone}>
+                      {t(`soundTone.${tone}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="size-8 shrink-0"
+                aria-label={t("soundPreview")}
+                data-testid="notification-sound-preview"
+                onClick={() => previewNotificationSound(resolveSoundTone(prefs))}
+              >
+                <PlayIcon className="size-3.5" aria-hidden />
+              </Button>
+            </ItemActions>
+          </Item>
+        )}
         <BiometricRow
           label={t("badge")}
           help={t("badgeHelp")}
@@ -306,8 +381,12 @@ export function NotificationPreferencesSection() {
         ))}
       </MeSection>
 
-      <MeSection title={t("retentionTitle")} testid="me-section-notification-retention">
-        <Item size="sm" className="px-0">
+      <MeSection
+        title={t("retentionTitle")}
+        withSeparators
+        testid="me-section-notification-retention"
+      >
+        <Item size="sm">
           <ItemContent>
             <ItemTitle className="text-xs">
               {t("retentionDays")} · {t("days", { count: retentionDaysDraft.value })}
@@ -326,7 +405,7 @@ export function NotificationPreferencesSection() {
             <ItemDescription className="text-[11px]">{t("retentionDaysHelp")}</ItemDescription>
           </ItemContent>
         </Item>
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemContent>
             <ItemTitle className="text-xs">
               {t("retentionItems")} · {retentionItems.value}
@@ -344,7 +423,7 @@ export function NotificationPreferencesSection() {
             />
           </ItemContent>
         </Item>
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemActions>
             <Button
               variant="outline"

@@ -200,4 +200,39 @@ describe("<DeviceInfoCard />", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
     expect(toastSuccess).not.toHaveBeenCalled()
   })
+
+  it("shows an outdated WebView alert when Android WebView is older than Chromium 111", async () => {
+    render(
+      <DeviceInfoCard
+        appInfoLoader={async () => ({ version: "1.0.0", build: null })}
+        deviceInfoLoader={async () => ({
+          ...fullDevice,
+          operatingSystem: "android",
+          webViewVersion: "103.0.5060.129",
+        })}
+        permissionsLoader={async () => ({
+          biometric: "unsupported",
+          localNotifications: "granted",
+        })}
+      />
+    )
+    const alert = await screen.findByTestId("device-webview-outdated")
+    expect(alert).toHaveTextContent(/103\.0\.5060\.129/)
+    expect(alert).toHaveTextContent(/111/)
+  })
+
+  it("does not show the outdated WebView alert on Chromium 111+ Android WebView", async () => {
+    render(
+      <DeviceInfoCard
+        appInfoLoader={async () => ({ version: "1.0.0", build: null })}
+        deviceInfoLoader={async () => fullDevice}
+        permissionsLoader={async () => ({
+          biometric: "unsupported",
+          localNotifications: "granted",
+        })}
+      />
+    )
+    await waitFor(() => expect(screen.getByText("Pixel 8")).toBeInTheDocument())
+    expect(screen.queryByTestId("device-webview-outdated")).toBeNull()
+  })
 })

@@ -117,6 +117,19 @@ describe("<StorageUsageCard />", () => {
     expect(screen.queryByTestId("storage-request-persistence")).toBeNull()
   })
 
+  it("explains non-Dexie storage overhead when the origin estimate materially exceeds categorized rows", () => {
+    // 25 MB origin estimate vs 10 MB categorized Dexie rows -> 15 MB overhead.
+    renderCard()
+    expect(screen.getByTestId("storage-overhead-hint")).toHaveTextContent(/15\.0 MB/)
+  })
+
+  it("omits the overhead hint when origin usage closely matches categorized rows", () => {
+    renderCard({
+      usage: { totalBytes: 12 * MB, quotaBytes: 100 * MB, backupBytes: 0, backups: [] },
+    })
+    expect(screen.queryByTestId("storage-overhead-hint")).toBeNull()
+  })
+
   it("hides the persistence chip until the probe answers", () => {
     renderCard({ persisted: null })
     expect(screen.queryByTestId("storage-persisted")).toBeNull()

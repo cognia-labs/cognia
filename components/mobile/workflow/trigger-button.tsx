@@ -17,7 +17,7 @@ export interface TriggerButtonProps {
 }
 
 /**
- * Mobile workflow Run button (Wave 3.1).
+ * Mobile workflow Run button.
  *
  * Runs the published workflow through `useLibraryRun`: queued to the paired
  * Host, which answers with the run or a refusal, or run here on a standalone

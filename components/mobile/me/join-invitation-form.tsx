@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * "Join with an invitation" on the phone (F41).
+ * "Join with an invitation" on the phone.
  *
  * An organization or workspace invitation arrives as a web link
  * (`<origin>/invite?token=…`) the phone app cannot claim for every deployment,

@@ -33,7 +33,13 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
+import {
+  DecisionIconBadge,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard } from "@/hooks/use-biometric-guard"
@@ -94,6 +100,9 @@ export function MobileConsentSheet() {
     : current.command
   const surfaceLabel = t(`surfaces.${current.surface}` as Parameters<typeof t>[0])
 
+  const totalSeconds = Math.max(1, Math.ceil((current.timeoutMs || 60_000) / 1000))
+  const progressPct = Math.min(100, Math.max(0, (secondsLeft / totalSeconds) * 100))
+
   return (
     <Sheet
       open
@@ -102,16 +111,39 @@ export function MobileConsentSheet() {
         if (!open) void respond(current, false, false)
       }}
     >
-      <SheetContent side="bottom" className="gap-0" data-testid="mobile-consent-sheet">
-        <SheetHeader className="px-1">
-          <SheetTitle className="flex items-center gap-2 text-base">
-            <ShieldAlertIcon className="size-4 text-amber-500" aria-hidden="true" />
-            {t("title")}
-          </SheetTitle>
-          <SheetDescription className="text-xs">{tm("sheetDescription")}</SheetDescription>
+      <SheetContent
+        side="bottom"
+        className="gap-0 overflow-hidden p-0"
+        data-testid="mobile-consent-sheet"
+      >
+        <div className="h-[3px] w-full bg-muted" aria-hidden="true">
+          <div
+            className="h-full bg-warning transition-[width] duration-300 ease-linear"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+        <SheetHeader className="px-4 pt-3.5 pb-2.5 text-left">
+          <div className="flex items-start gap-2.5">
+            <DecisionIconBadge tone="warning" size="sm">
+              <ShieldAlertIcon />
+            </DecisionIconBadge>
+            <div className="min-w-0 flex-1 space-y-1">
+              <SheetTitle className="text-sm leading-snug font-semibold">{t("title")}</SheetTitle>
+              <SheetDescription className="text-xs">{tm("sheetDescription")}</SheetDescription>
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <DecisionPill>{surfaceLabel}</DecisionPill>
+                <DecisionPill tone="warning" mono>
+                  {t("fields.autoReject", { seconds: secondsLeft })}
+                </DecisionPill>
+                {remaining > 0 && (
+                  <DecisionPill>{t("fields.morePending", { count: remaining })}</DecisionPill>
+                )}
+              </div>
+            </div>
+          </div>
         </SheetHeader>
 
-        <div className="space-y-4 px-1 py-3">
+        <div className="space-y-3 px-4 pb-3">
           {current.thumbnail && (
             <figure className="space-y-1" data-testid="mobile-consent-thumbnail">
               {/* eslint-disable-next-line @next/next/no-img-element -- base64 frame
@@ -122,89 +154,70 @@ export function MobileConsentSheet() {
                 width={current.thumbnail.width}
                 height={current.thumbnail.height}
                 alt={tm("thumbnailAlt")}
-                className="w-full rounded border bg-muted object-contain"
+                className="w-full rounded-lg bg-muted object-contain"
               />
               {current.thumbnail.redacted && (
-                <figcaption className="text-[10px] text-amber-600 dark:text-amber-500">
+                <figcaption className="text-[11px] text-warning-ink">
                   {tm("thumbnailRedacted")}
                 </figcaption>
               )}
             </figure>
           )}
 
-          <div className="space-y-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">{t("fields.action")}</span>
-              <span className="font-medium">{commandLabel}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">{t("fields.surface")}</span>
-              <Badge variant="secondary" className="text-[10px]">
-                {surfaceLabel}
-              </Badge>
-            </div>
-            {current.pluginId && (
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">{t("fields.plugin")}</span>
-                <code className="font-mono text-[11px]">{current.pluginId}</code>
-              </div>
-            )}
-            {current.windowTitle && (
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">{t("fields.window")}</span>
-                <span className="truncate text-[11px]">{current.windowTitle}</span>
-              </div>
-            )}
-            {current.processName && (
-              <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">{t("fields.process")}</span>
-                <code className="font-mono text-[11px]">{current.processName}</code>
-              </div>
-            )}
-            <div className="pt-1 text-[10px] text-muted-foreground">
-              {t("fields.autoReject", { seconds: secondsLeft })}
-              {remaining > 0 && (
-                <span className="ml-2">{t("fields.morePending", { count: remaining })}</span>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow label={t("fields.action")} value={commandLabel} mono={false} />
+              {current.pluginId && (
+                <DecisionKeyValueRow label={t("fields.plugin")} value={current.pluginId} />
               )}
-            </div>
-          </div>
+              {current.windowTitle && (
+                <DecisionKeyValueRow
+                  label={t("fields.window")}
+                  value={current.windowTitle}
+                  mono={false}
+                />
+              )}
+              {current.processName && (
+                <DecisionKeyValueRow label={t("fields.process")} value={current.processName} />
+              )}
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
 
-          <div className="flex flex-col gap-2">
-            <Button
-              size="sm"
-              onClick={() => void onAllow(current, false)}
-              data-testid="mobile-consent-allow"
-            >
-              {t("actions.allowOnce")}
-            </Button>
-            <div className="space-y-1">
-              <span className="text-[10px] text-muted-foreground">
-                {t("actions.allowForLabel")}
-              </span>
-              <div className="flex gap-1">
-                {CONSENT_GRANT_DURATIONS_MS.map((ms) => (
-                  <Button
-                    key={ms}
-                    size="sm"
-                    variant="secondary"
-                    className="flex-1 text-[11px]"
-                    onClick={() => void onAllow(current, true, ms)}
-                    data-testid={`mobile-consent-allow-for-${grantDurationMinutes(ms)}`}
-                  >
-                    {t("actions.allowForMinutes", { minutes: grantDurationMinutes(ms) })}
-                  </Button>
-                ))}
-              </div>
+          <div className="space-y-1.5">
+            <span className="text-[11px] text-muted-foreground">{t("actions.allowForLabel")}</span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {CONSENT_GRANT_DURATIONS_MS.map((ms) => (
+                <Button
+                  key={ms}
+                  size="sm"
+                  variant="outline"
+                  className="text-xs"
+                  onClick={() => void onAllow(current, true, ms)}
+                  data-testid={`mobile-consent-allow-for-${grantDurationMinutes(ms)}`}
+                >
+                  {t("actions.allowForMinutes", { minutes: grantDurationMinutes(ms) })}
+                </Button>
+              ))}
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void respond(current, false, false)}
-              data-testid="mobile-consent-reject"
-            >
-              {t("actions.reject")}
-            </Button>
           </div>
+        </div>
+
+        <div className="flex flex-col-reverse gap-2 bg-muted/65 px-4 py-3">
+          <Button
+            variant="outline"
+            className="w-full text-destructive hover:text-destructive"
+            onClick={() => void respond(current, false, false)}
+            data-testid="mobile-consent-reject"
+          >
+            {t("actions.reject")}
+          </Button>
+          <Button
+            className="w-full"
+            onClick={() => void onAllow(current, false)}
+            data-testid="mobile-consent-allow"
+          >
+            {t("actions.allowOnce")}
+          </Button>
         </div>
       </SheetContent>
     </Sheet>

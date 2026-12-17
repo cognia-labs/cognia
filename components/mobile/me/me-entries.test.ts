@@ -179,13 +179,13 @@ describe("me-entries registry", () => {
   it("surfaces the dormant-field preference pages (speech, web-search, conversation)", () => {
     const byId = (id: string) => ME_ENTRIES.find((e) => e.id === id)
     expect(byId("speech")).toMatchObject({ href: "/me/speech", section: "appearance" })
-    expect(byId("web-search")).toMatchObject({ href: "/me/web-search", section: "connection" })
+    expect(byId("web-search")).toMatchObject({ href: "/me/web-search", section: "extensions" })
     expect(byId("conversation")).toMatchObject({ href: "/me/conversation", section: "appearance" })
   })
 
   it("includes the standalone search surface entry", () => {
     const byId = (id: string) => ME_ENTRIES.find((e) => e.id === id)
-    expect(byId("search")).toMatchObject({ href: "/search", section: "connection" })
+    expect(byId("search")).toMatchObject({ href: "/search", section: "extensions" })
   })
 
   it("surfaces the shared model catalog on mobile", () => {
@@ -193,15 +193,15 @@ describe("me-entries registry", () => {
     expect(entry).toMatchObject({
       href: "/me/model-catalog",
       labelKey: "modelCatalogRow",
-      section: "connection",
+      section: "ai",
     })
     expect(matchMeEntry(entry as MeEntry, "offering", echo)).toBe(true)
   })
 
   it("surfaces the ADR-0056 plugins, subagents, and workflow-settings entries", () => {
     const byId = (id: string) => ME_ENTRIES.find((e) => e.id === id)
-    expect(byId("plugins")).toMatchObject({ href: "/me/plugins", section: "connection" })
-    expect(byId("subagents")).toMatchObject({ href: "/me/subagents", section: "connection" })
+    expect(byId("plugins")).toMatchObject({ href: "/me/plugins", section: "extensions" })
+    expect(byId("subagents")).toMatchObject({ href: "/me/subagents", section: "ai" })
     expect(byId("workflows-settings")).toMatchObject({
       href: "/me/workflows-settings",
       section: "automation",
@@ -210,7 +210,7 @@ describe("me-entries registry", () => {
 
   it("surfaces the ADR-0056 Wave 4 MCP entry without platform-specific integrations", () => {
     const byId = (id: string) => ME_ENTRIES.find((e) => e.id === id)
-    expect(byId("mcp")).toMatchObject({ href: "/me/mcp", section: "connection" })
+    expect(byId("mcp")).toMatchObject({ href: "/me/mcp", section: "extensions" })
     expect(byId("github-delivery")).toBeUndefined()
   })
 
@@ -218,16 +218,16 @@ describe("me-entries registry", () => {
     const byId = (id: string) => ME_ENTRIES.find((e) => e.id === id)
     expect(byId("slash-commands")).toMatchObject({
       href: "/me/slash-commands",
-      section: "connection",
+      section: "extensions",
     })
     expect(byId("network")).toMatchObject({ href: "/me/network", section: "connection" })
-    expect(byId("hooks")).toMatchObject({ href: "/me/hooks", section: "connection" })
+    expect(byId("hooks")).toMatchObject({ href: "/me/hooks", section: "extensions" })
     // Not `pairedOnly` and not `/me/…` any more. ADR-0056 D6 read agent teams
     // as a desktop-collaboration runtime a phone could only watch, and
     // ADR-0140 made a Squad host-neutral: `/squads` declares
     // `standalone: "full"`, carries no `isTauri` gate, and shows the fleet a
     // phone opens this for rather than a read-only template list.
-    expect(byId("squads")).toMatchObject({ href: "/squads", section: "connection" })
+    expect(byId("squads")).toMatchObject({ href: "/squads", section: "ai" })
     expect(byId("squads")?.pairedOnly).toBeUndefined()
   })
 
@@ -241,12 +241,12 @@ describe("me-entries registry", () => {
     expect(byId("templates")).toMatchObject({
       href: "/templates",
       labelKey: "templatesRow",
-      section: "connection",
+      section: "extensions",
     })
     expect(byId("chat-templates")).toMatchObject({
       href: "/me/chat-templates",
       labelKey: "chatTemplatesRow",
-      section: "connection",
+      section: "extensions",
     })
     // Both locales — the search box is the only way to reach a row a user
     // cannot see, and the two libraries must not answer each other's query.
@@ -257,12 +257,12 @@ describe("me-entries registry", () => {
 
   it("surfaces the platform-agnostic desktop-parity sections", () => {
     const byId = (id: string) => ME_ENTRIES.find((e) => e.id === id)
-    expect(byId("agents")).toMatchObject({ href: "/agents", section: "connection" })
+    expect(byId("agents")).toMatchObject({ href: "/agents", section: "ai" })
     expect(byId("characters")).toBeUndefined()
-    expect(byId("skills")).toMatchObject({ href: "/me/skills", section: "connection" })
-    expect(byId("teams")).toMatchObject({ href: "/me/teams", section: "connection" })
-    expect(byId("agent-modes")).toMatchObject({ href: "/me/agent-modes", section: "connection" })
-    expect(byId("a2ui")).toMatchObject({ href: "/me/a2ui", section: "connection" })
+    expect(byId("skills")).toMatchObject({ href: "/me/skills", section: "extensions" })
+    expect(byId("teams")).toMatchObject({ href: "/me/teams", section: "ai" })
+    expect(byId("agent-modes")).toMatchObject({ href: "/me/agent-modes", section: "ai" })
+    expect(byId("a2ui")).toMatchObject({ href: "/me/a2ui", section: "extensions" })
     expect(byId("artifacts")).toMatchObject({ href: "/me/artifacts", section: "appearance" })
     expect(byId("canvas")).toMatchObject({ href: "/me/canvas", section: "appearance" })
     expect(byId("memory-settings")).toMatchObject({
@@ -367,4 +367,14 @@ it("surfaces telemetry entries for both English and Chinese queries (audit F04)"
   )
   expect(englishHits).toEqual(expect.arrayContaining(["logs", "preferences", "maintenance"]))
   expect(chineseHits).toEqual(expect.arrayContaining(["logs", "preferences", "maintenance"]))
+})
+
+it("matches entries by plural id or route slug without matching the shared /me/ prefix", () => {
+  const notifications = ME_ENTRIES.find((entry) => entry.id === "notifications") as MeEntry
+  const slashCommands = ME_ENTRIES.find((entry) => entry.id === "slash-commands") as MeEntry
+  const chineseLabel = () => "通知"
+  expect(matchMeEntry(notifications, "notifications", chineseLabel)).toBe(true)
+  expect(matchMeEntry(slashCommands, "slash commands", chineseLabel)).toBe(true)
+  // Searching "me" must not falsely match every /me/* route via its prefix.
+  expect(matchMeEntry(notifications, "me", chineseLabel)).toBe(false)
 })

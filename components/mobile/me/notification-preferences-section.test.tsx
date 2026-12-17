@@ -33,6 +33,11 @@ jest.mock("@/stores/settings", () => ({
     }),
 }))
 
+const previewSoundMock = jest.fn()
+jest.mock("@/lib/notifications/sound", () => ({
+  previewNotificationSound: (...args: unknown[]) => previewSoundMock(...args),
+}))
+
 jest.mock("@/lib/notifications/device-channel-gate", () => ({
   ensureDeviceChannelReady: jest.fn(async () => ({ kind: "allowed" })),
 }))
@@ -132,6 +137,7 @@ const lastPrefs = () => {
 beforeEach(() => {
   saveMock.mockReset()
   enqueueMock.mockReset()
+  previewSoundMock.mockReset()
   settingsRef.current = {}
 })
 
@@ -142,7 +148,8 @@ describe("NotificationPreferencesSection", () => {
     // DEFAULT globalDefaultChannels = ["center", "toast"]
     expect(screen.getByTestId("notification-channel-toast")).toBeChecked()
     expect(screen.getByTestId("notification-channel-os")).not.toBeChecked()
-    expect(screen.getByTestId("notification-sound")).toBeChecked()
+    expect(screen.getByTestId("notification-sound-mode")).toHaveValue("directed")
+    expect(screen.getByTestId("notification-sound-tone")).toHaveValue("soft-dual")
   })
 
   it("toggling a channel merges it, keeping center", async () => {
@@ -234,11 +241,35 @@ describe("NotificationPreferencesSection", () => {
     expect(lastPrefs()).toEqual(expect.objectContaining({ minOsLevel: "error" }))
   })
 
-  it("toggling sound off persists sound:false", async () => {
-    render(<NotificationPreferencesSection />)
-    fireEvent.click(screen.getByTestId("notification-sound"))
+  it("changing sound mode to off persists sound:false and soundMode:off, and hides tone selector", async () => {
+    const { rerender } = render(<NotificationPreferencesSection />)
+    fireEvent.change(screen.getByTestId("notification-sound-mode"), {
+      target: { value: "off" },
+    })
     await Promise.resolve()
-    expect(lastPrefs()).toEqual(expect.objectContaining({ sound: false }))
+    expect(lastPrefs()).toEqual(
+      expect.objectContaining({ sound: false, soundMode: "off", lastSoundMode: "directed" })
+    )
+    rerender(<NotificationPreferencesSection />)
+    expect(screen.queryByTestId("notification-sound-tone")).not.toBeInTheDocument()
+  })
+
+  it("changing sound mode to all and switching tone persists both fields", async () => {
+    render(<NotificationPreferencesSection />)
+    fireEvent.change(screen.getByTestId("notification-sound-mode"), {
+      target: { value: "all" },
+    })
+    await Promise.resolve()
+    expect(lastPrefs()).toEqual(expect.objectContaining({ sound: true, soundMode: "all" }))
+
+    fireEvent.change(screen.getByTestId("notification-sound-tone"), {
+      target: { value: "subtle-ping" },
+    })
+    await Promise.resolve()
+    expect(lastPrefs()).toEqual(expect.objectContaining({ soundTone: "subtle-ping" }))
+
+    fireEvent.click(screen.getByTestId("notification-sound-preview"))
+    expect(previewSoundMock).toHaveBeenCalledWith("soft-dual")
   })
 
   it("toggling appBadge off persists appBadge:false while keeping badge:true (F17)", async () => {

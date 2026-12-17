@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Offline / queue banner (Wave 3.5).
+ * Offline / queue banner.
  *
  * Shows above all routed content when:
  *   - The network is offline, OR

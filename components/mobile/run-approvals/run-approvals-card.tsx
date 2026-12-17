@@ -2,7 +2,7 @@
 
 /**
  * What the host's unattended runs are waiting on, answered from the phone
- * (ADR-0224 A7).
+ * (ADR-0224).
  *
  * An always-on host runs Bots and scheduled tasks with nobody at the desk. A
  * tool request the run's permission profile keeps for a person (an outbound

@@ -22,7 +22,7 @@ export function BiometricRow({
   disabled,
 }: BiometricRowProps) {
   return (
-    <Item size="sm" className="px-0">
+    <Item size="sm">
       <ItemContent>
         <ItemTitle className="text-xs">{label}</ItemTitle>
         <ItemDescription className="text-[11px]">{help}</ItemDescription>

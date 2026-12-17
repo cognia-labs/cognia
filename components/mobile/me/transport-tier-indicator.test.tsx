@@ -208,9 +208,24 @@ describe("<TransportTierIndicator />", () => {
       getDirectRoute: async () => "relay-only",
       getEventStreamDirectRoute: () => "relay-only",
     }
-    render(<TransportTierIndicator />)
+    const { unmount: unmountRelay } = render(<TransportTierIndicator />)
     expect(await screen.findByTestId("mobile-transport-direct-notice")).toHaveTextContent(
       /Direct self-signed LAN pinning is unavailable/i
     )
+    unmountRelay()
+
+    // Once a direct WebRTC DataChannel is carrying traffic, do not contradict
+    // "WebRTC (direct)" by telling the user RPCs and events travel via Relay.
+    transportMock.tier = "rtc-direct"
+    mockSwapped = {
+      ...transportMock,
+      getDirectRoute: async () => "relay-only",
+      getEventStreamDirectRoute: () => "relay-only",
+    }
+    render(<TransportTierIndicator />)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId("mobile-transport-direct-notice")).not.toBeInTheDocument()
   })
 })

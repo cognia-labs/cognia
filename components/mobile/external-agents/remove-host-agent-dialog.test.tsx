@@ -25,13 +25,15 @@ describe("RemoveHostAgentDialog", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull()
   })
 
-  it("names the agent and confirms with that record", async () => {
+  it("names the agent and confirms with that record without calling onCancel", async () => {
     const user = userEvent.setup()
     const onConfirm = jest.fn()
-    render(<RemoveHostAgentDialog record={row} onCancel={jest.fn()} onConfirm={onConfirm} />)
+    const onCancel = jest.fn()
+    render(<RemoveHostAgentDialog record={row} onCancel={onCancel} onConfirm={onConfirm} />)
     expect(screen.getByText("Remove Codex RO?")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Remove Codex RO" }))
     expect(onConfirm).toHaveBeenCalledWith(row)
+    expect(onCancel).not.toHaveBeenCalled()
   })
 
   it("cancels without confirming", async () => {

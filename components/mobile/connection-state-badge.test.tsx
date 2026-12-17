@@ -221,4 +221,24 @@ describe("ConnectionStateBadge", () => {
     expect(toast.message).not.toHaveBeenCalled()
     expect(reconnectRtc).not.toHaveBeenCalled()
   })
+
+  it("omits the relay-only banner while a direct WebRTC DataChannel is active", async () => {
+    const user = userEvent.setup()
+    mockMobile = true
+    mockedUse.mockReturnValue("connected")
+    mockTransport = {
+      reconnectRtc: jest.fn(() => "ok" as const),
+      onTierChange: (handler: (tier: string) => void) => {
+        handler("rtc-direct")
+        return () => undefined
+      },
+      getDirectRoute: async () => "relay-only",
+      getEventStreamDirectRoute: () => "relay-only",
+    }
+
+    render(<ConnectionStateBadge />)
+    await user.click(screen.getByTestId("connection-state-badge"))
+    expect(await screen.findByTestId("connection-tier-rtc-direct")).toBeInTheDocument()
+    expect(screen.queryByTestId("connection-direct-relay-only")).not.toBeInTheDocument()
+  })
 })

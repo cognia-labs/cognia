@@ -13,6 +13,12 @@ import {
   type SearchProviderType,
 } from "@cognia/web-search/types"
 
+const testProviderKeyPoolMock = jest.fn()
+jest.mock("@cognia/web-search/search-service", () => ({
+  ...jest.requireActual("@cognia/web-search/search-service"),
+  testProviderKeyPool: (...args: unknown[]) => testProviderKeyPoolMock(...args),
+}))
+
 jest.mock("next-intl", () => {
   const React = jest.requireActual("react") as typeof import("react")
   const Context = React.createContext<Record<string, unknown>>({})
@@ -316,5 +322,84 @@ describe("SearchProviderKeyList", () => {
       "true"
     )
     expect(screen.queryByTestId("search-endpoint-private-searxng")).not.toBeInTheDocument()
+  })
+
+  it("renders SERP engine selector, SearXNG free-form engine input with validation, google-ai model picker, and connection test", async () => {
+    testProviderKeyPoolMock
+      .mockReset()
+      .mockResolvedValueOnce([{ index: 0, ok: true, keyHint: "1234" }])
+
+    storeState.settings = {
+      searchProviders: {
+        tavily: { providerId: "tavily", apiKey: "tvly-key-1234567890", enabled: true, priority: 1 },
+        searchapi: {
+          providerId: "searchapi",
+          apiKey: "sapi-key-1234567890",
+          enabled: true,
+          priority: 2,
+        },
+        searxng: {
+          providerId: "searxng",
+          apiKey: "",
+          baseUrl: "https://search.example.org",
+          engine: "bad!engine",
+          enabled: false,
+          priority: 3,
+        },
+        "google-ai": {
+          providerId: "google-ai",
+          apiKey: "AIza-key-1234567890",
+          model: "gemini-2.5-flash-001",
+          enabled: true,
+          priority: 4,
+        },
+      },
+    }
+    render(<SearchProviderKeyList />)
+
+    // SearchAPI engine picker exists
+    expect(screen.getByTestId("search-engine-select-searchapi")).toBeInTheDocument()
+    // SearXNG engine input marks invalid engine & displays error status
+    expect(screen.getByTestId("search-engine-input-searxng")).toHaveAttribute("aria-invalid", "true")
+    fireEvent.change(screen.getByTestId("search-engine-input-searxng"), {
+      target: { value: "duckduckgo" },
+    })
+    expect(setSettingsMock).toHaveBeenCalledWith("searxng", { engine: "duckduckgo" })
+    // Google AI model selector renders versioned model without going blank
+    expect(screen.getByTestId("search-model-select-google-ai")).toHaveTextContent(
+      "gemini-2.5-flash-001"
+    )
+    // Connection test button triggers testProviderKeyPool and shows result status
+    fireEvent.click(screen.getByTestId("search-key-test-tavily"))
+    expect(await screen.findByTestId("search-key-test-result-tavily")).toBeInTheDocument()
+    expect(testProviderKeyPoolMock).toHaveBeenCalledWith(
+      "tavily",
+      expect.objectContaining({ providerId: "tavily", apiKey: "tvly-key-1234567890" })
+    )
+    // Backup API-key rotation pool renders for providers with a primary key
+    expect(screen.getAllByText(/rotate/i).length).toBeGreaterThan(0)
+  })
+
+  it("exposes backup key pool even when primary key is empty and persists backup key edits", () => {
+    storeState.settings = {
+      searchProviders: {
+        tavily: {
+          providerId: "tavily",
+          apiKey: "",
+          apiKeys: ["tvly-existing-backup"],
+          enabled: true,
+          priority: 1,
+        },
+      },
+    }
+    render(<SearchProviderKeyList />)
+    const row = screen.getByTestId("search-key-row-tavily")
+    expect(within(row).getByDisplayValue("tvly-existing-backup")).toBeInTheDocument()
+    const addInput = within(row).getByLabelText("Add key")
+    fireEvent.change(addInput, { target: { value: "tvly-second-backup" } })
+    fireEvent.keyDown(addInput, { key: "Enter" })
+    expect(setSettingsMock).toHaveBeenCalledWith("tavily", {
+      apiKeys: ["tvly-existing-backup", "tvly-second-backup"],
+    })
   })
 })

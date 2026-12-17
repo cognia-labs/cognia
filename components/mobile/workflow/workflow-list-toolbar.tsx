@@ -8,14 +8,13 @@
  * and `WorkflowFilterBar` verbatim (Radix dropdowns are touch-friendly).
  */
 
-import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { FolderPlusIcon, PlusIcon, Rows2Icon, Rows3Icon, SearchIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { useDebouncedCallback } from "@/hooks/workflow/use-debounced-callback"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
+import { useWorkflowLibrarySearch } from "@/components/workflow/library/workflow-library-toolbar"
 import { WorkflowSortMenu } from "@/components/workflow/library/workflow-sort-menu"
 import { WorkflowFilterBar } from "@/components/workflow/library/workflow-filter-bar"
 import { useMobileWorkflowView } from "./use-mobile-workflow-view"
@@ -29,10 +28,7 @@ export function WorkflowListToolbar({ onNewWorkflow }: WorkflowListToolbarProps)
   const tLib = useTranslations("workflows.library")
   const currentFolderId = useWorkflowLibraryStore((s) => s.currentFolderId)
   const openCreateFolder = useWorkflowLibraryStore((s) => s.openCreateFolder)
-  const setQuery = useWorkflowLibraryStore((s) => s.setQuery)
-  const storeQuery = useWorkflowLibraryStore((s) => s.query)
-  const [text, setText] = useState(storeQuery)
-  const { call } = useDebouncedCallback((value: string) => setQuery(value), 200)
+  const search = useWorkflowLibrarySearch()
   const { view, toggle } = useMobileWorkflowView()
 
   return (
@@ -40,11 +36,8 @@ export function WorkflowListToolbar({ onNewWorkflow }: WorkflowListToolbarProps)
       <div className="relative">
         <SearchIcon className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value)
-            call(e.target.value)
-          }}
+          value={search.value}
+          onChange={(e) => search.onChange(e.target.value)}
           placeholder={tLib("searchPlaceholder")}
           aria-label={tLib("searchPlaceholder")}
           className="pl-9"

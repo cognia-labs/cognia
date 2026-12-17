@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 
 import { WorkflowListToolbar } from "./workflow-list-toolbar"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
@@ -51,6 +51,25 @@ describe("WorkflowListToolbar", () => {
     render(<WorkflowListToolbar onNewWorkflow={jest.fn()} />)
     fireEvent.change(screen.getByTestId("mobile-workflow-search"), { target: { value: "digest" } })
     await waitFor(() => expect(useWorkflowLibraryStore.getState().query).toBe("digest"))
+  })
+
+  it("clears the search input and drops stale debounced writes when clearSearchAndFilters runs", async () => {
+    render(<WorkflowListToolbar onNewWorkflow={jest.fn()} />)
+    const input = screen.getByTestId("mobile-workflow-search") as HTMLInputElement
+    fireEvent.change(input, { target: { value: "zzz" } })
+    expect(input.value).toBe("zzz")
+
+    // Clear immediately while the 200ms debounce is still pending.
+    act(() => {
+      useWorkflowLibraryStore.getState().clearSearchAndFilters()
+    })
+    expect(input.value).toBe("")
+    expect(useWorkflowLibraryStore.getState().query).toBe("")
+
+    // Stale debounced keystroke must not re-apply after clear.
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    expect(useWorkflowLibraryStore.getState().query).toBe("")
+    expect(input.value).toBe("")
   })
 
   it("toggles density via the settings store", () => {

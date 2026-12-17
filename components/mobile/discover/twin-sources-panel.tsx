@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile Twin Sources panel (Wave 3.2).
+ * Mobile Twin Sources panel.
  *
  * Lists the selected Twin's sources (newest-first), plus a fab-style
  * "+" button that opens a sub-menu with three ingest paths:

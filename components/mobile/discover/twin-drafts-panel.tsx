@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile Twin Drafts panel (Wave 3.2).
+ * Mobile Twin Drafts panel.
  *
  * Lists pending drafts for the selected Twin and queues review commands.
  * The desktop owns the idempotent Character / Skill creation, playbook

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile connector draft approval panel (Wave 2.5).
+ * Mobile connector draft approval panel.
  *
  * The phone's queue of every pending `ConnectorDraftRow`, as a flat divided
  * list (no cards): each row names the conversation (session title, platform

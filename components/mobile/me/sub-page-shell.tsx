@@ -91,7 +91,7 @@ export function SubPageShell({
       data-bg-target="chat"
       data-testid={testid}
     >
-      <header className="sticky top-0 z-10 border-b bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/75">
+      <header className="sticky top-0 z-10 border-b bg-background/95 px-3 py-2 backdrop-blur-md">
         <div className={cn("mx-auto flex w-full items-center gap-2", widthClass)}>
           <Button
             type="button"

@@ -60,7 +60,8 @@
  */
 
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { useTranslations } from "next-intl"
 import {
   AtSignIcon,
@@ -163,6 +164,7 @@ export interface ComposerPlusMenuProps {
    * action to offer — and sends the user where it can be changed.
    */
   onOpenExternalServices?: () => void
+  disabled?: boolean
   className?: string
 }
 
@@ -212,6 +214,7 @@ export function ComposerPlusMenu({
   capabilities,
   onInsert,
   onOpenExternalServices,
+  disabled = false,
   className,
 }: ComposerPlusMenuProps) {
   const t = useTranslations("mobile.composerPlus")
@@ -251,14 +254,32 @@ export function ComposerPlusMenu({
   const entitySources = listEntityMentionSources()
   const chatServices = listExternalCapabilities({ surface: "chat" })
 
-  useBackDismiss(open, () => closeMenu())
-
   /** Close, and put the sheet back on the root for the next open. */
-  function closeMenu() {
+  const closeMenu = useCallback(() => {
     setOpen(false)
     setView(ROOT_VIEW)
     setReturned(false)
-  }
+  }, [])
+
+  useBackDismiss(open, closeMenu)
+
+  const insertAndCloseCallback = useCallback(
+    (text: string) => {
+      closeMenu()
+      onInsert?.(text)
+    },
+    [closeMenu, onInsert]
+  )
+
+  const attachSlotContext = useMemo(
+    () => ({
+      sessionId: composerSessionId ?? undefined,
+      disabled: Boolean(disabled),
+      closeMenu,
+      ...(onInsert ? { insertText: insertAndCloseCallback } : {}),
+    }),
+    [closeMenu, composerSessionId, disabled, insertAndCloseCallback, onInsert]
+  )
 
   function goBack() {
     setView(ROOT_VIEW)
@@ -448,6 +469,7 @@ export function ComposerPlusMenu({
         type="button"
         variant="ghost"
         size="icon"
+        disabled={disabled}
         aria-label={t("toggleAria")}
         aria-expanded={open}
         onClick={() => (open ? closeMenu() : setOpen(true))}
@@ -742,6 +764,12 @@ export function ComposerPlusMenu({
                   testId="composer-plus-services"
                 />
               ) : null}
+              <PluginExtensionSlot
+                point="chat.input.attach"
+                limit={5}
+                context={attachSlotContext}
+                className="mt-1 space-y-0.5 border-t border-border/60 pt-1 empty:hidden"
+              />
             </div>
           </div>
         </DrawerContent>

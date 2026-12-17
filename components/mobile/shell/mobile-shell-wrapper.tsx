@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile Shell wrapper (Wave 2.2).
+ * Mobile Shell wrapper.
  *
  * Wraps the app's main content in a mobile-friendly container that:
  *   - Reserves bottom safe-area + tab-bar height so children don't get

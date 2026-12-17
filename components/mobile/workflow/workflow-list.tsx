@@ -22,7 +22,12 @@ import {
 } from "@/lib/db/workflows"
 import { getDb } from "@/lib/db/schema"
 import { runSyncDown } from "@/lib/sync/companion-sync"
-import { filterWorkflows, sortWorkflows } from "@/lib/workflow/library-filter"
+import {
+  countActiveFacetFilters,
+  filterWorkflows,
+  isFilterActive,
+  sortWorkflows,
+} from "@/lib/workflow/library-filter"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { useSettingsStore } from "@/stores/settings"
@@ -50,6 +55,7 @@ export interface WorkflowListProps {
 }
 
 const RECENTLY_FAILED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_QUOTED_QUERY_CHARS = 60
 const EMPTY_FAILED_IDS: ReadonlySet<string> = new Set<string>()
 const EMPTY_RUN_COUNTS: ReadonlyMap<string, number> = new Map<string, number>()
 
@@ -65,6 +71,7 @@ const EMPTY_RUN_COUNTS: ReadonlyMap<string, number> = new Map<string, number>()
 export function WorkflowList({ className }: WorkflowListProps) {
   const t = useTranslations("mobile.workflow")
   const tLib = useTranslations("workflows.library")
+  const tEmpty = useTranslations("workflows.library.empty")
   const runFromLibrary = useLibraryRun()
 
   const currentFolderId = useWorkflowLibraryStore((s) => s.currentFolderId)
@@ -73,6 +80,7 @@ export function WorkflowList({ className }: WorkflowListProps) {
   const query = useWorkflowLibraryStore((s) => s.query)
   const enterFolder = useWorkflowLibraryStore((s) => s.enterFolder)
   const goToRoot = useWorkflowLibraryStore((s) => s.goToRoot)
+  const clearSearchAndFilters = useWorkflowLibraryStore((s) => s.clearSearchAndFilters)
 
   const childFolders = useLiveQuery(() => listChildFolders(currentFolderId), [currentFolderId])
   const folderPath = useLiveQuery(() => getFolderPath(currentFolderId), [currentFolderId])
@@ -155,7 +163,15 @@ export function WorkflowList({ className }: WorkflowListProps) {
   const compact = view === "compact"
   const rows = visible ?? []
   const folders = childFolders ?? []
-  const isEmpty = rows.length === 0 && folders.length === 0
+  const filterActive = isFilterActive(query, filters)
+  const activeFilterCount = countActiveFacetFilters(filters)
+  const trimmedQuery = query.trim()
+  const quotedQuery =
+    trimmedQuery.length > MAX_QUOTED_QUERY_CHARS
+      ? `${trimmedQuery.slice(0, MAX_QUOTED_QUERY_CHARS)}…`
+      : trimmedQuery
+  const showFilteredEmpty = rows.length === 0 && filterActive
+  const showUnfilteredEmpty = !filterActive && rows.length === 0 && folders.length === 0
 
   return (
     <main
@@ -231,19 +247,46 @@ export function WorkflowList({ className }: WorkflowListProps) {
             </Surface>
           ) : null}
 
-          {isEmpty ? (
+          {showFilteredEmpty ? (
+            <EmptyState
+              spotIcon="workflows"
+              title={
+                trimmedQuery.length > 0
+                  ? tEmpty("searchTitle", { query: quotedQuery })
+                  : tEmpty("filterTitle")
+              }
+              description={
+                trimmedQuery.length > 0
+                  ? activeFilterCount > 0
+                    ? tEmpty("searchAndFilterDescription", { count: activeFilterCount })
+                    : tEmpty("searchDescription")
+                  : tEmpty("filterDescription")
+              }
+              cta={{
+                label:
+                  trimmedQuery.length > 0
+                    ? activeFilterCount > 0
+                      ? tEmpty("clearSearchAndFilters")
+                      : tEmpty("clearSearch")
+                    : tEmpty("clearFilters"),
+                onSelect: clearSearchAndFilters,
+                testId: "mobile-workflow-empty-clear",
+              }}
+            />
+          ) : showUnfilteredEmpty ? (
             // The old copy sent the reader to the desktop while the "+" above
             // opened the same create dialog right here. Offer it in place.
             <EmptyState
               spotIcon="workflows"
-              title={t("empty")}
+              title={atRoot ? t("empty") : tEmpty("folderTitle")}
+              description={atRoot ? undefined : tEmpty("folderDescription")}
               cta={{
                 label: tLib("new"),
                 onSelect: () => setCreateOpen(true),
                 testId: "mobile-workflow-empty-create",
               }}
             />
-          ) : (
+          ) : rows.length > 0 ? (
             // One surface with hairline rows, not a frame per workflow. Three
             // workflows meant three boxes floating on the page, which is the
             // shape /me stopped using and the shape a phone list is not.
@@ -337,7 +380,7 @@ export function WorkflowList({ className }: WorkflowListProps) {
                 </motion.li>
               ))}
             </motion.ul>
-          )}
+          ) : null}
         </section>
       </PullToRefresh>
 

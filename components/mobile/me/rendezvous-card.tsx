@@ -48,8 +48,13 @@ export function RendezvousCard() {
   const providerKind = settings?.turnProvider?.kind ?? "none"
 
   return (
-    <MeSection title={t("title")} description={t("description")} testid="me-section-rendezvous">
-      <Item size="sm" className="px-0" data-testid="rendezvous-signaling">
+    <MeSection
+      title={t("title")}
+      description={t("description")}
+      withSeparators
+      testid="me-section-rendezvous"
+    >
+      <Item size="sm" data-testid="rendezvous-signaling">
         <ItemContent>
           <ItemTitle className="text-xs">{t("signalingLabel")}</ItemTitle>
           <ItemDescription className="break-all font-mono text-[11px]">
@@ -61,14 +66,14 @@ export function RendezvousCard() {
         </Badge>
       </Item>
 
-      <Item size="sm" className="px-0" data-testid="rendezvous-stun">
+      <Item size="sm" data-testid="rendezvous-stun">
         <ItemContent>
           <ItemTitle className="text-xs">{t("stunLabel")}</ItemTitle>
         </ItemContent>
         <Badge variant="secondary">{t("serverCount", { count: stunCount })}</Badge>
       </Item>
 
-      <Item size="sm" className="px-0" data-testid="rendezvous-turn">
+      <Item size="sm" data-testid="rendezvous-turn">
         <ItemContent>
           <ItemTitle className="text-xs">{t("turnLabel")}</ItemTitle>
           <ItemDescription>{t(`provider.${providerKind}`)}</ItemDescription>

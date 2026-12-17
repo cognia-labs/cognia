@@ -3,7 +3,7 @@
 /**
  * The phone library's Run — the list's Run button, its swipe action, the
  * pinned cards and the row actions sheet all start a run through here, so
- * they say the same thing about it (WF-10).
+ * they say the same thing about it.
  *
  * `runWorkflowFromLibrary` decides what a Run is on this phone (queued to the
  * paired Host, or run here on a standalone phone); this hook only turns its

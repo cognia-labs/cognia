@@ -57,8 +57,8 @@ import {
   type SyncRowStatus,
   type SyncRowSummary,
 } from "@/lib/sync/sync-status-summary"
+import { formatCompanionRelativeTime } from "@/lib/companion/format-relative-time"
 import { cn } from "@/lib/utils"
-import { formatRelative } from "@cognia/time"
 
 type Snapshot = ReturnType<typeof snapshotSyncStates>
 
@@ -130,6 +130,7 @@ export interface SyncStatusPanelProps {
 
 export function SyncStatusPanel({ reader, trigger, hasHost }: SyncStatusPanelProps = {}) {
   const t = useTranslations("mobile.me.sync")
+  const tConn = useTranslations("mobile.connectionState")
   const router = useRouter()
   const { snapshot: liveSnapshot, refresh } = useSyncSnapshot()
   const snapshot = reader ? reader() : liveSnapshot
@@ -185,7 +186,7 @@ export function SyncStatusPanel({ reader, trigger, hasHost }: SyncStatusPanelPro
   const hintArgs = {
     synced: summary.syncedCount,
     total: summary.total,
-    time: summary.lastSyncAt ? formatRelative(summary.lastSyncAt) : "",
+    time: summary.lastSyncAt ? formatCompanionRelativeTime(summary.lastSyncAt, tConn) : "",
   }
 
   const renderRow = (row: SyncRowSummary, idx: number) => {
@@ -218,7 +219,7 @@ export function SyncStatusPanel({ reader, trigger, hasHost }: SyncStatusPanelPro
                     composed into "Last synced Never synced yet". The two
                     are alternatives, not a template and its value. */}
                 {row.lastSyncAt
-                  ? t("lastSynced", { time: formatRelative(row.lastSyncAt) })
+                  ? t("lastSynced", { time: formatCompanionRelativeTime(row.lastSyncAt, tConn) })
                   : t("neverSynced")}
               </ItemDescription>
             )}

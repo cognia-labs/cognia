@@ -3,7 +3,7 @@
 /**
  * The mobile editor's runs: the top bar's Run, and the editor store's
  * "Run from here" / "Run only this node" requests that the long-press sheet
- * and the Inspector's Run step make (WF-10, WF-15).
+ * and the Inspector's Run step make.
  *
  * Those requests used to be consumed only by the desktop canvas, which the
  * mobile editor never mounts, so on a phone they closed the sheet and did

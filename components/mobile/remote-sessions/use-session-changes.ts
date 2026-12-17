@@ -149,7 +149,7 @@ export function useSessionChanges(sessionId: string): SessionChangesState {
   const taskIdsSigRef = useRef("")
   taskIdsSigRef.current = taskIds.join("|")
 
-  // F01: keep discovering new runs/workspaces even after all earlier runs are
+  // Keep discovering new runs/workspaces even after all earlier runs are
   // settled (or when the session had no runs yet on initial mount). Poll fast
   // while a run is unsettled, and at an idle discovery cadence otherwise.
   useEffect(() => {

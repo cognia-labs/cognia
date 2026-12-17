@@ -91,7 +91,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
   const t = useTranslations("mobile.remoteSessions.detail")
   const tc = useTranslations("mobile.connectionState")
   const tFusion = useTranslations("routerFusionCompanion")
-  // Router + Fusion runs from this device (ADR-0188 D25). `available` is the
+  // Router + Fusion runs from this device (ADR-0188). `available` is the
   // host's own answer: its companion switch, and this device's grant.
   const fusion = useCompanionFusionRuns(sessionId)
   const session = useLiveQuery(() => getSession(sessionId), [sessionId], null)
@@ -128,7 +128,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
     respond,
     reconcileTranscript,
   } = useRemoteSessionStream(sessionId)
-  // A member agent's reply arrives live from the person brain (P6e), never
+  // A member agent's reply arrives live from the person brain, never
   // through this device's stream: draw it in place of the timeline's older
   // copy. The stream's own unfinished turn wins over the timeline's copy of
   // it the same way, so an in-flight turn is drawn once.
@@ -151,7 +151,7 @@ export function RemoteSessionDetail({ sessionId }: RemoteSessionDetailProps) {
       transcriptHasMessage(view.items, messageId),
     [refused.hiddenIds, view]
   )
-  // D10: the rows read the same characters, copy feedback and display
+  // The rows read the same characters, copy feedback and display
   // settings as the chat, and a long press opens the message's sheet with the
   // commands this view can carry out. Edit and regenerate are the Host's to
   // run, as branches, so they are offered only by a Host that takes them and

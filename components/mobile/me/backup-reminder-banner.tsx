@@ -1,6 +1,6 @@
 "use client"
 
-// Soft "back up your data" nudge for the mobile "我的" page. Mirrors the
+// Soft "back up your data" nudge for the mobile profile ("Me") page. Mirrors the
 // desktop ReminderBanner (components/data/import/reminder-banner.tsx) but
 // mobile-styled and self-hiding, with a CTA into /me/backup. All visibility +
 // dismissal logic is reused from useBackupReminder — no re-wiring here.

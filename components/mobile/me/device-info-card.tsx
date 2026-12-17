@@ -18,10 +18,11 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { BellIcon, ShieldCheckIcon } from "lucide-react"
+import { AlertTriangleIcon, BellIcon, ShieldCheckIcon } from "lucide-react"
 
 import { AnimatedActionIcon } from "@/components/shared/animated-action-icon"
 import { SettingsIcon as AnimatedSettingsIcon } from "@/components/ui/settings"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { MeSection } from "@/components/mobile/me/me-section"
 import {
   Item,
@@ -45,7 +46,12 @@ import {
   requestPermission as requestLocal,
 } from "@/lib/capacitor/local-notifications"
 import { getAppInfo } from "@/lib/capacitor/app"
-import { getDeviceInfo, type DeviceDetails } from "@/lib/capacitor/device"
+import {
+  getDeviceInfo,
+  isAndroidWebViewOutdated,
+  MIN_ANDROID_WEBVIEW_MAJOR,
+  type DeviceDetails,
+} from "@/lib/capacitor/device"
 import { openAppSettings } from "@/lib/capacitor/app-settings"
 
 interface AppInfo {
@@ -283,9 +289,23 @@ export function DeviceInfoCard({
 
   const biometric = perms?.biometric ?? "unsupported"
   const notif = perms?.localNotifications ?? "unknown"
+  const webviewOutdated = isAndroidWebViewOutdated(device)
 
   return (
     <div className="flex flex-col gap-5" data-testid="device-info-card">
+      {webviewOutdated && device?.webViewVersion ? (
+        <Alert variant="destructive" data-testid="device-webview-outdated">
+          <AlertTriangleIcon className="size-4" aria-hidden="true" />
+          <AlertTitle>{t("webviewOutdatedTitle")}</AlertTitle>
+          <AlertDescription>
+            {t("webviewOutdatedDescription", {
+              version: device.webViewVersion,
+              minMajor: MIN_ANDROID_WEBVIEW_MAJOR,
+            })}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <MeSection title={t("hardwareTitle")}>
         <div className="flex flex-col gap-2 px-3 py-3 text-xs">
           {rows.map((row) => (

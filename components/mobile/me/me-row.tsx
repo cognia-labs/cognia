@@ -49,7 +49,7 @@ export interface MeRowProps {
   href?: string
   /** When set (and `href` is absent), the row becomes a `<button>`. */
   onClick?: () => void
-  /** Tints the label red — use for destructive actions like 退出登录. */
+  /** Tints the label red — use for destructive actions like Sign Out. */
   destructive?: boolean
   /** Disables the interactive variants. */
   disabled?: boolean

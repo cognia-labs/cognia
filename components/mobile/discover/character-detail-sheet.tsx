@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile character editor (Wave 2.4).
+ * Mobile character editor.
  *
  * Bottom sheet with the minimum fields needed to create or edit a
  * character on a phone screen — name, description, system prompt,

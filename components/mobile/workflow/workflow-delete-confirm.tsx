@@ -1,6 +1,8 @@
 "use client"
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
+import { Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -9,10 +11,14 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import { deleteWorkflow } from "@/lib/db/workflows"
 import type { WorkflowRow } from "@/types/workflow/visual"
@@ -36,9 +42,11 @@ export function WorkflowDeleteConfirm({
   onOpenChange,
 }: WorkflowDeleteConfirmProps) {
   const t = useTranslations("mobile.workflowList.deleteConfirm")
+  const [busy, setBusy] = useState(false)
 
   async function handleConfirm() {
-    if (!workflow) return
+    if (!workflow || busy) return
+    setBusy(true)
     try {
       // Local Dexie delete fires immediately so the row leaves the list.
       await deleteWorkflow(workflow.id)
@@ -59,27 +67,47 @@ export function WorkflowDeleteConfirm({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
+      setBusy(false)
       onOpenChange(false)
     }
   }
 
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent data-testid="workflow-delete-confirm">
-        <AlertDialogHeader>
-          <AlertDialogTitle>{workflow ? t("title", { name: workflow.name }) : ""}</AlertDialogTitle>
-          <AlertDialogDescription>{t("body")}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel data-testid="workflow-delete-cancel">{t("cancel")}</AlertDialogCancel>
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && busy) return
+        onOpenChange(next)
+      }}
+    >
+      <AlertDialogContent
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+        data-testid="workflow-delete-confirm"
+      >
+        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
+          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
+            {workflow ? t("title", { name: workflow.name }) : ""}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
+            {t("body")}
+          </AlertDialogDescription>
+        </DecisionDialogHeader>
+        <DecisionDialogFooter>
+          <AlertDialogCancel disabled={busy} data-testid="workflow-delete-cancel">
+            {t("cancel")}
+          </AlertDialogCancel>
           <AlertDialogAction
-            onClick={() => void handleConfirm()}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            variant="destructive"
+            disabled={busy}
+            onClick={(event) => {
+              event.preventDefault()
+              void handleConfirm()
+            }}
             data-testid="workflow-delete-confirm-button"
           >
             {t("confirm")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

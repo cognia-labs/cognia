@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile workflow graph viewer (Wave 2.9).
+ * Mobile workflow graph viewer.
  *
  * Read-only vertical layout — node-by-node list with arrows between them
  * — that fits a 360-px-wide phone screen. The desktop canvas-based

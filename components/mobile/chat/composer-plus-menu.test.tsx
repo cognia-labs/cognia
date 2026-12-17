@@ -6,6 +6,10 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { ComposerPlusMenu } from "./composer-plus-menu"
+import {
+  clearAllMockExtensions,
+  registerMockExtension,
+} from "@/components/plugins/test-utils/register-mock-extension"
 import { ComposerSessionProvider } from "@/components/chat/composer/composer-session-context"
 import {
   ComposerMenuPanel,
@@ -671,5 +675,45 @@ describe("<ComposerPlusMenu /> injected panels", () => {
     await user.click(screen.getByTestId("composer-plus-toggle"))
     expect(screen.getByTestId("composer-plus-root")).toBeVisible()
     expect(screen.queryByTestId("panel-body")).not.toBeInTheDocument()
+  })
+
+  it("mounts chat.input.attach extensions inside the mobile + sheet and honors disabled", async () => {
+    const user = userEvent.setup()
+    const onInsert = jest.fn()
+    const received: Array<{ disabled?: boolean; insertText?: (t: string) => void }> = []
+    const MobileAttach = ({
+      context,
+    }: {
+      context?: { disabled?: boolean; insertText?: (t: string) => void }
+    }) => {
+      received.push(context ?? {})
+      return (
+        <button
+          type="button"
+          data-testid="mobile-plugin-attach"
+          onClick={() => context?.insertText?.("@mobile:ref")}
+        >
+          Plugin ref
+        </button>
+      )
+    }
+    registerMockExtension("chat.input.attach", MobileAttach)
+    try {
+      const { rerender } = render(
+        <ComposerPlusMenu onAttach={jest.fn()} showVoice={false} onInsert={onInsert} />
+      )
+      await user.click(screen.getByTestId("composer-plus-toggle"))
+      const btn = await screen.findByTestId("mobile-plugin-attach")
+      expect(received.at(-1)?.disabled).toBe(false)
+      await user.click(btn)
+      expect(onInsert).toHaveBeenCalledWith("@mobile:ref")
+
+      rerender(
+        <ComposerPlusMenu onAttach={jest.fn()} showVoice={false} onInsert={onInsert} disabled />
+      )
+      expect(screen.getByTestId("composer-plus-toggle")).toBeDisabled()
+    } finally {
+      clearAllMockExtensions()
+    }
   })
 })

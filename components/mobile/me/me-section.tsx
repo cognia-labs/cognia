@@ -18,6 +18,7 @@ import { ItemGroup, ItemSeparator } from "@/components/ui/item"
 import { Surface } from "@/components/surface/surface"
 
 export interface MeSectionProps {
+  id?: string
   title: string
   description?: string
   className?: string
@@ -44,6 +45,7 @@ export interface MeSectionProps {
 }
 
 export function MeSection({
+  id,
   title,
   description,
   className,
@@ -54,7 +56,11 @@ export function MeSection({
 }: MeSectionProps) {
   const items = React.Children.toArray(children).filter(Boolean)
   return (
-    <section className={cn("flex flex-col gap-2", className)} data-testid={testid}>
+    <section
+      id={id}
+      className={cn("flex scroll-mt-16 flex-col gap-2", className)}
+      data-testid={testid}
+    >
       <div className="flex items-start justify-between gap-2 px-1">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">

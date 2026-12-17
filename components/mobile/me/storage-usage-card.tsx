@@ -23,6 +23,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { MeSection } from "@/components/mobile/me/me-section"
+import { usePlatform } from "@/hooks/use-platform"
 import {
   OTHER_SEGMENT_COLOR,
   categoryColor,
@@ -72,6 +73,8 @@ export function StorageUsageCard({
 }: StorageUsageCardProps) {
   const t = useTranslations("mobile.me.storage")
   const tCat = useTranslations("settings.data.breakdown.categories")
+  const platform = usePlatform()
+  const sectionTitle = platform === "mobile" ? t("deviceTotalTitle") : t("totalTitle")
 
   const requestPersistence = async () => {
     const status = await onRequestPersistence()
@@ -100,6 +103,12 @@ export function StorageUsageCard({
   // Headline: the origin estimate when the shell exposes it, else the
   // Dexie walk (which is what the bar is drawn from in that case).
   const usedBytes = quotaKnown ? usage.totalBytes : (stats?.total.used ?? usage.totalBytes)
+  const breakdownBytes = categories.reduce((sum, c) => sum + c.totalSize, 0)
+  const overheadBytes =
+    quotaKnown && stats && usedBytes !== null && usedBytes > breakdownBytes
+      ? usedBytes - breakdownBytes
+      : 0
+  const showOverheadHint = overheadBytes >= 5 * 1024 * 1024
   const percent = Math.round(fillPercent)
   const status = health?.status ?? "healthy"
   const categoryLabel = (category: string) =>
@@ -107,7 +116,7 @@ export function StorageUsageCard({
 
   return (
     <MeSection
-      title={t("totalTitle")}
+      title={sectionTitle}
       testid="storage-usage-card"
       action={
         <>
@@ -162,7 +171,7 @@ export function StorageUsageCard({
         <div
           className="flex h-2.5 w-full overflow-hidden rounded-pill bg-muted"
           role={quotaKnown ? "progressbar" : undefined}
-          aria-label={t("totalTitle")}
+          aria-label={sectionTitle}
           aria-valuemin={quotaKnown ? 0 : undefined}
           aria-valuemax={quotaKnown ? 100 : undefined}
           aria-valuenow={quotaKnown ? percent : undefined}
@@ -218,6 +227,12 @@ export function StorageUsageCard({
             {quotaKnown ? t("heroEmpty") : t("heroUnknownQuota")}
           </p>
         )}
+
+        {showOverheadHint ? (
+          <p className="text-[11px] text-muted-foreground" data-testid="storage-overhead-hint">
+            {t("overheadHint", { size: formatBytes(overheadBytes) })}
+          </p>
+        ) : null}
 
         {persisted !== null ? (
           <div

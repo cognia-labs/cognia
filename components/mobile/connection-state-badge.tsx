@@ -28,6 +28,7 @@ import { useConnectionState } from "@/hooks/companion/use-connection-state"
 import { isMobile } from "@/lib/capacitor/_shared"
 import { runSyncDown, snapshotSyncStates } from "@/lib/sync/companion-sync"
 import { transport } from "@/lib/tauri"
+import { formatCompanionRelativeTime } from "@/lib/companion/format-relative-time"
 import { transportTierTone } from "@/lib/companion/transport-tier-visuals"
 import type { ConnectionState, TransportTier } from "@/lib/tauri/transport-companion"
 import { cn } from "@/lib/utils"
@@ -152,14 +153,7 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
   }
 
   const lastSync = snapshotSyncStates()
-  const formatAgo = (ts: number | null): string => {
-    if (ts === null) return t("sync.never")
-    const diff = now - ts
-    if (diff < 60_000) return t("sync.justNow")
-    if (diff < 3_600_000) return t("sync.minutesAgo", { n: Math.floor(diff / 60_000) })
-    if (diff < 86_400_000) return t("sync.hoursAgo", { n: Math.floor(diff / 3_600_000) })
-    return t("sync.daysAgo", { n: Math.floor(diff / 86_400_000) })
-  }
+  const formatAgo = (ts: number | null): string => formatCompanionRelativeTime(ts, t, now)
 
   return (
     <>
@@ -196,7 +190,7 @@ export function ConnectionStateBadge({ className }: { className?: string }) {
             >
               {t("directRoute.unreachable")}
             </Surface>
-          ) : mobile && directRoute === "relay-only" ? (
+          ) : mobile && directRoute === "relay-only" && tier !== "rtc-direct" ? (
             <Surface
               className="mx-2 mb-1.5 rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] leading-snug text-muted-foreground"
               data-testid="connection-direct-relay-only"

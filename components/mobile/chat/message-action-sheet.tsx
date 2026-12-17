@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile bottom sheet for per-message actions (Wave 1.7).
+ * Mobile bottom sheet for per-message actions.
  *
  * Triggered by long-press on a message row in the mobile shell. Provides
  * copy / quote / share / branch, "Select text" (a sheet for choosing part of the
@@ -758,7 +758,7 @@ export function MessageActionSheet({
     >
       <DrawerContent data-testid="message-action-sheet">
         {/* The sheet names itself to assistive tech; on screen the actions are
-            the header, so the list starts right under the handle (D15). */}
+            the header, so the list starts right under the handle. */}
         <DrawerHeader className="sr-only">
           <DrawerTitle>{t("title")}</DrawerTitle>
           <DrawerDescription>{t("description")}</DrawerDescription>
@@ -827,7 +827,7 @@ export function MessageActionSheet({
                 off the screen instead of scrolling. The bottom gutter sits above
                 the home indicator / gesture bar. */}
             <StaggeredRows disabled={messageMotion === "off"}>
-              {/* Every other command the surface allows, the bar's first (D10). */}
+              {/* Every other command the surface allows, the bar's first. */}
               {restCommands.map((command) => (
                 <Fragment key={command.id}>{renderRow(command)}</Fragment>
               ))}

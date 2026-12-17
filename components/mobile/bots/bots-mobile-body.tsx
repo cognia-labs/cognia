@@ -92,7 +92,7 @@ export function BotsMobileBody({
       <div className="shrink-0">
         <BotRuntimeNotice hasBots={rows.length > 0} />
         {/* A parked Bot run waits on a person, and the phone is usually the
-            only person around (ADR-0224 A7); a push lands here. */}
+            only person around (ADR-0224); a push lands here. */}
         <RunApprovalsCard className="mx-3 mt-2" />
         {failed ? (
           // Same persistent-state alert as the desktop console — a toast would

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile command-history viewer (ADR-0039 phase 2).
+ * Mobile command-history viewer (ADR-0039).
  *
  * Browse/search over the durable `terminalHistory` table mirrored from the
  * paired desktop by the `terminalHistory` sync handler. The phone has no

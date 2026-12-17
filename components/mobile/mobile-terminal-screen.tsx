@@ -184,7 +184,7 @@ export function MobileTerminalScreen() {
 
   const handleNew = useCallback(
     async (shell?: string): Promise<string | null> => {
-      // A19: share `spawnDefaultTerminal` with desktop so mobile "+ New" honors
+      // Share `spawnDefaultTerminal` with desktop so mobile "+ New" honors
       // `defaultProfileId`, `startupCommands`, and the active conversation's
       // worktree root while keeping phone-sized 28x80 initial geometry.
       const outcome = await spawnDefaultTerminal({
@@ -204,7 +204,7 @@ export function MobileTerminalScreen() {
    */
   const handleNewProfile = useCallback(
     async (profileId: string): Promise<void> => {
-      // A19: route mobile profile launches through `spawnDefaultTerminal` so
+      // Route mobile profile launches through `spawnDefaultTerminal` so
       // conversation worktree root, execution leases, sandbox, and startup
       // commands stay unified with desktop.
       await spawnDefaultTerminal({

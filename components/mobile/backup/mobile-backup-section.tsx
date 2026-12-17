@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile Backup section (Wave 3.3).
+ * Mobile Backup section.
  *
  * Three responsibilities:
  *   1. Export now → buildBackupPackage → encryptBackupPackage → write to
