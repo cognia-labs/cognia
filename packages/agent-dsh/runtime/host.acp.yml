@@ -1,4 +1,4 @@
-# Cognia overlay over the official sdk-minimal bundle (0.2.1-rc.2).
+# Cognia overlay over the official sdk-minimal bundle (0.3.0-rc.2).
 # Patch config replaces the whole upstream config; keep required values explicit.
 # Patch rows cannot replace a plugin name. Disable the local provider before
 # inserting the sandboxed provider; keep inherited attachment/tool service IDs.

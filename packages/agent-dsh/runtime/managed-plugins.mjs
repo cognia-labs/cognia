@@ -22,8 +22,8 @@ export const OPS_READERS = Object.freeze([
 ])
 const LIMIT = 128 * 1024
 const TIMEOUT = 30000
-const VERSIONS = { "dsh-ops": "0.4.4", "@liustack/modlens": "3.27.2" }
-const OPS_SOURCE = "fc11890f7668c9912fcde1df1ca89810e1cbc031"
+const VERSIONS = { "dsh-ops": "0.5.8", "@liustack/modlens": "3.28.1" }
+const OPS_SOURCE = "c875f13e13b1e3a378ccbc3ed160462da039b7d9"
 
 function inside(path, root) {
   const rel = relative(root, path)

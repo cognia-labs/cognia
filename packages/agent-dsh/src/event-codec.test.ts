@@ -134,7 +134,8 @@ describe("current DeepSeek Harness session format 4", () => {
     ["job/registered", { jobId: "job-1" }],
     ["job/settled", { jobId: "job-1" }],
     ["working-directory/change", { cwd: "/workspace/subdirectory" }],
-  ])("observes 0.2.1 event %s without ending the turn", (type, data) => {
+    ["workspace-root/change", { cwd: "/workspace/subdirectory" }],
+  ])("observes DSH runtime event %s without ending the turn", (type, data) => {
     const result = translateDshNotification(frame(type as string, data))
     expect(result.warnings).toEqual([])
     expect(result.events).toMatchObject([{ type: "progress" }])

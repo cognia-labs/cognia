@@ -140,7 +140,7 @@ export type DshRuntimeChannel = z.infer<typeof dshRuntimeChannelSchema>
 /**
  * Capability facts for the SDK transport.
  *
- * Confirmed against published 0.2.1-rc.2 SDK protocol/server and session format
+ * Confirmed against published 0.3.0-rc.2 SDK protocol/server and session format
  * 4 declarations. Only durable message settlements cross the current SDK wire.
  */
 export const DSH_SDK_CAPABILITIES: DshCapabilitySnapshot = {
@@ -221,11 +221,12 @@ const COMMON_PROFILE_PLUGINS = {
   "deepseek-llm-api-extensions": "dsh-deepseek-llm-api-extensions",
   "session-log-deepseek": "dsh-session-log-deepseek",
   "plugin-package-inventory-deepseek": "dsh-plugin-package-inventory-deepseek",
+  "deepseek-auth": "dsh-deepseek-auth",
   sandbox: "dsh-sandbox-local",
   "attachment-local": "dsh-attachment-local",
   "tool-fs": "dsh-tool-fs",
   "working-directory": "dsh-working-directory",
-  "tool-working-directory": "dsh-tool-working-directory",
+  "working-directory-context": "dsh-working-directory-context",
   "session-projection": "dsh-session-projection",
   "token-meter": "dsh-token-meter",
   "tool-result-pruner": "dsh-compaction-tool-result-pruner",
@@ -235,15 +236,18 @@ const COMMON_PROFILE_PLUGINS = {
   "sandbox-policy": "dsh-sandbox-policy",
   timer: "cordis-plugin-timer",
   llm: "dsh-llm",
-  session: "dsh-session",
+  session: "dsh-session-store",
   "session-title": "dsh-session-title",
   "system-prompt": "dsh-system-prompt",
   tools: "dsh-tools",
+  "tool-registry-native": "dsh-tool-registry-native",
   "mcp-resources": "dsh-mcp-resources",
   agent: "dsh-agent",
   "llm-retry": "dsh-llm-retry",
   "agent-loop": "dsh-agent-loop",
   sessions: "dsh-session-persistence-jsonl",
+  "session-data-persisted": "dsh-session-data-persisted",
+  "session-checkpoint-policy": "dsh-session-checkpoint-policy",
   "fs-sandboxed": "dsh-fs-sandbox",
 } as const
 

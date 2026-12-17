@@ -42,6 +42,11 @@ export const DSH_REQUIRED_UPSTREAM_PACKAGES = [
   "dsh-sdk-app",
   "dsh-acp-app",
   "dsh-session",
+  "dsh-session-store",
+  "dsh-session-data-persisted",
+  "dsh-session-checkpoint-policy",
+  "dsh-deepseek-auth",
+  "dsh-tool-registry-native",
   "dsh-agent",
   "dsh-fs-sandbox",
   "dsh-tool-fs",
@@ -51,7 +56,7 @@ export const DSH_REQUIRED_UPSTREAM_PACKAGES = [
   "dsh-llm-pi-ai",
   "dsh-llm-deepseek-api-key",
   "dsh-working-directory",
-  "dsh-tool-working-directory",
+  "dsh-working-directory-context",
   "dsh-compaction-basic",
   "dsh-compaction-tool-result-pruner",
   "dsh-tool-todo",
@@ -63,9 +68,9 @@ export const DSH_REQUIRED_UPSTREAM_PACKAGES = [
  * that must also exist under `node_modules` at their exact versions (A04).
  */
 export const DSH_REQUIRED_EXTRA_PACKAGES = [
-  ["dsh-ops", "0.4.4"],
-  ["@liustack/modlens", "3.27.2"],
-  ["node-addon-require-builtin", "0.1.9"],
+  ["dsh-ops", "0.5.8"],
+  ["@liustack/modlens", "3.28.1"],
+  ["node-addon-require-builtin", "0.1.10"],
 ] as const
 
 /** Read-only summary of a single runtime slot (`live` or `.previous`). */
@@ -458,7 +463,7 @@ export function dshRuntimeCapabilities(snapshot: DshCapabilitySnapshot): string[
 }
 
 /** Pinned upstream release this channel certifies. */
-export const DSH_UPSTREAM_VERSION = "0.2.1-rc.2"
+export const DSH_UPSTREAM_VERSION = "0.3.0-rc.2"
 export const DSH_NODE_MAJOR_REQUIRED = 26 as const
 export const DSH_CONFORMANCE_SUITE_VERSION = "8"
 

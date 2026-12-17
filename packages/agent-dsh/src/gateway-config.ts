@@ -22,7 +22,7 @@ export const dshGatewayProfile: GatewayRuntimeProfile = {
   },
   arguments: (_config, _entry) => ({ values: [], switches: [] }),
   environment: { routeOwned: ["DSH_HOME"], routeOwnedPrefixes: ["COGNIA_DSH_"] },
-  slots: () => [{ id: "aux.vision", kind: "auxiliary", evidence: "ModLens v3.27.2 managed CLI" }],
+  slots: () => [{ id: "aux.vision", kind: "auxiliary", evidence: "ModLens v3.28.1 managed CLI" }],
   project(ctx: GatewayLaunchContext) {
     const { config, model, endpoint, secret, meta, modelPlan } = ctx
 

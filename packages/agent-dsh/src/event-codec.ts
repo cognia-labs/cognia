@@ -3,7 +3,7 @@ import type {
   ExternalAgentTokenUsage,
 } from "@cognia/agent-contracts/external-agent"
 
-/** Current @deepseek-ai/dsh-session 0.2.1-rc.2 vocabulary (session format 4).
+/** Current @deepseek-ai/dsh-session 0.3.0-rc.2 vocabulary (session format 4).
  * The SDK publishes durable settlements, not the removed assistant/chunk wire.
  * Plugin records without a canonical presentation remain observable as progress.
  */
@@ -69,6 +69,7 @@ const KNOWN_EVENT_TYPES = new Set([
   "user/message",
   "web/deepseek-search-llm-request",
   "working-directory/change",
+  "workspace-root/change",
   "workspace/changes",
 ])
 

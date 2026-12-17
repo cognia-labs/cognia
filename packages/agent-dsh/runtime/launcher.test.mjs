@@ -468,8 +468,8 @@ test("rejects stale installed runtime packages before evaluating upstream code",
   const pkg = join(f.root, "package.json")
   writeFileSync(pkg, JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.1.0-rc.6" }))
   assert.throws(() => resolveProductLauncher({ resolve: () => pkg }), /Unsupported/)
-  writeFileSync(pkg, JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.2.0-rc.2" }))
-  assert.throws(() => resolveProductLauncher({ resolve: () => pkg }), /reinstall.*0.2.1-rc.2/)
+  writeFileSync(pkg, JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.2.1-rc.2" }))
+  assert.throws(() => resolveProductLauncher({ resolve: () => pkg }), /reinstall.*0.3.0-rc.2/)
   writeFileSync(pkg, JSON.stringify({ name: "@deepseek-ai/dsh", version: DSH_VERSION }))
   assert.equal(resolveProductLauncher({ resolve: () => pkg }), join(f.root, "lib", "bin.js"))
 })
@@ -635,7 +635,7 @@ test("pins one complete DSH release without overriding unrelated infrastructure 
   }
   for (const name of [
     "dsh-working-directory",
-    "dsh-tool-working-directory",
+    "dsh-working-directory-context",
     "dsh-web-deepseek-api",
   ])
     assert.equal(manifest.overrides[`@deepseek-ai/${name}`], DSH_VERSION)
@@ -673,6 +673,11 @@ test("--self-check validates pinned packages and entrypoint without credentials 
     "dsh-sdk-app",
     "dsh-acp-app",
     "dsh-session",
+    "dsh-session-store",
+    "dsh-session-data-persisted",
+    "dsh-session-checkpoint-policy",
+    "dsh-deepseek-auth",
+    "dsh-tool-registry-native",
     "dsh-agent",
     "dsh-fs-sandbox",
     "dsh-tool-fs",
@@ -682,7 +687,7 @@ test("--self-check validates pinned packages and entrypoint without credentials 
     "dsh-llm-pi-ai",
     "dsh-llm-deepseek-api-key",
     "dsh-working-directory",
-    "dsh-tool-working-directory",
+    "dsh-working-directory-context",
     "dsh-compaction-basic",
     "dsh-compaction-tool-result-pruner",
     "dsh-tool-todo",
@@ -707,9 +712,9 @@ test("--self-check validates pinned packages and entrypoint without credentials 
     })
   )
   for (const [pkgName, version] of [
-    ["dsh-ops", "0.4.4"],
-    ["@liustack/modlens", "3.27.2"],
-    ["node-addon-require-builtin", "0.1.9"],
+    ["dsh-ops", "0.5.8"],
+    ["@liustack/modlens", "3.28.1"],
+    ["node-addon-require-builtin", "0.1.10"],
   ]) {
     const dir = join(f.root, "node_modules", ...pkgName.split("/"))
     mkdirSync(dir, { recursive: true })

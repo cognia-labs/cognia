@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads"
 import { execFileSync } from "node:child_process"
 
-export const DSH_VERSION = "0.2.1-rc.2"
+export const DSH_VERSION = "0.3.0-rc.2"
 export const PROFILE_BY_COMPOSITION = Object.freeze({
   "host.sdk-readonly.yml": "cognia-sdk-readonly",
   "host.sdk-workspace.yml": "cognia-sdk-workspace",
@@ -281,6 +281,11 @@ export function resolveProductLauncher(require = createRequire(import.meta.url))
     "dsh-sdk-app",
     "dsh-acp-app",
     "dsh-session",
+    "dsh-session-store",
+    "dsh-session-data-persisted",
+    "dsh-session-checkpoint-policy",
+    "dsh-deepseek-auth",
+    "dsh-tool-registry-native",
     "dsh-agent",
     "dsh-fs-sandbox",
     "dsh-tool-fs",
@@ -290,7 +295,7 @@ export function resolveProductLauncher(require = createRequire(import.meta.url))
     "dsh-llm-pi-ai",
     "dsh-llm-deepseek-api-key",
     "dsh-working-directory",
-    "dsh-tool-working-directory",
+    "dsh-working-directory-context",
     "dsh-compaction-basic",
     "dsh-compaction-tool-result-pruner",
     "dsh-tool-todo",
@@ -434,7 +439,7 @@ export function installManagedModulePolicy(policy) {
 export function transformManagedAcp(source) {
   if (
     createHash("sha256").update(source).digest("hex") !==
-    "9df25827fbf2ac7c0b168f22e5bea151153c1492ef118511be96688dc3039989"
+    "724a2e3858eb7c89be61f83e2f93d746e8174e5a0304f8501f6ba9d815281289"
   )
     throw new Error("Managed DSH ACP source differs from the certified release")
   const resultBranch = '} else if (event.type === "tool/result") {'
@@ -686,9 +691,9 @@ export async function apply(ctx) {
 }
 
 const REQUIRED_EXTRA_PACKAGES = Object.freeze([
-  ["dsh-ops", "0.4.4"],
-  ["@liustack/modlens", "3.27.2"],
-  ["node-addon-require-builtin", "0.1.9"],
+  ["dsh-ops", "0.5.8"],
+  ["@liustack/modlens", "3.28.1"],
+  ["node-addon-require-builtin", "0.1.10"],
 ])
 
 /**

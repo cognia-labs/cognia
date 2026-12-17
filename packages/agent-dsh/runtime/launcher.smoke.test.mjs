@@ -206,9 +206,14 @@ for (const profile of ["sdk-readonly", "sdk-workspace", "acp"]) {
     `official product launcher initializes ${profile} and exits on disconnect`,
     { timeout: 30000 },
     async () => {
-      const dataRoot = mkdtempSync(join(tmpdir(), "cognia-dsh-smoke-"))
+      const dataRoot = realpathSync(mkdtempSync(join(tmpdir(), "cognia-dsh-smoke-")))
       const root = join(dataRoot, "deepseek-harness")
       mkdirSync(root)
+      const changedDirectory = join(root, "working-directory")
+      const targetFile =
+        profile === "sdk-workspace"
+          ? join(changedDirectory, "must-not-exist.txt")
+          : join(root, "must-not-exist.txt")
       let child
       let backend
       const requests = []
@@ -227,7 +232,7 @@ for (const profile of ["sdk-readonly", "sdk-workspace", "acp"]) {
                       function: {
                         name: "write",
                         arguments: JSON.stringify({
-                          file_path: join(root, "must-not-exist.txt"),
+                          file_path: targetFile,
                           content: "forbidden",
                           ...(profile === "acp"
                             ? {
@@ -382,7 +387,6 @@ for (const profile of ["sdk-readonly", "sdk-workspace", "acp"]) {
           assert.equal(initialized.result.serverInfo.name, "deepseek-harness-sdk-runtime")
           const stale = await request(2, "session.prompt", {})
           assert.ok(stale.error, "legacy dotted method must not be accepted")
-          const changedDirectory = join(root, "working-directory")
           mkdirSync(changedDirectory)
           const changed = await request(7, "session/working-directory/set", {
             sessionId: "cognia-smoke",
@@ -420,7 +424,7 @@ for (const profile of ["sdk-readonly", "sdk-workspace", "acp"]) {
           })
           assert.equal(directory.result.cwd, changed.result.cwd)
           assert.ok(
-            frames.some((frame) => frame.params?.event?.type === "working-directory/change"),
+            frames.some((frame) => frame.params?.event?.type === "workspace-root/change"),
             "directory changes must be durable SDK events"
           )
           assert.ok(JSON.stringify(requests[0].messages).includes(changed.result.cwd))
@@ -449,7 +453,7 @@ for (const profile of ["sdk-readonly", "sdk-workspace", "acp"]) {
             assert.equal(existsSync(join(root, "must-not-exist.txt")), false)
           }
           if (profile === "sdk-workspace") {
-            assert.equal(readFileSync(join(root, "must-not-exist.txt"), "utf8"), "forbidden")
+            assert.equal(readFileSync(targetFile, "utf8"), "forbidden")
             assert.ok(
               JSON.stringify(requests[0].messages).includes("base64"),
               JSON.stringify(requests[0].messages)
@@ -468,7 +472,7 @@ for (const profile of ["sdk-readonly", "sdk-workspace", "acp"]) {
           "dsh-attachment-local",
           "dsh-tool-fs",
           "dsh-working-directory",
-          "dsh-tool-working-directory",
+          "dsh-working-directory-context",
           "dsh-session-projection",
           "dsh-token-meter",
           "dsh-compaction-tool-result-pruner",

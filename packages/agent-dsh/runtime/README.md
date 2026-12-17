@@ -7,8 +7,8 @@ It uses the official `@deepseek-ai/dsh` product launcher and the shipped
 
 ## Supported release and protocol
 
-The managed release is **0.2.1-rc.2**, verified against the published package
-sources on 2026-10-18. The runtime pins the product, transport packages, and
+The managed release is **0.3.0-rc.2**, verified against the published package
+sources on 2026-12-16. The runtime pins the product, transport packages, and
 DSH dependency namespace together so caret dependencies cannot mix releases.
 The explicit overrides cover all **295 DSH packages** in the exact published
 product/runtime dependency closure, including optional and peer dependencies,
@@ -106,7 +106,7 @@ advertises an interactive approval capability.
 
 ### Native pruning and Todo
 
-All three profiles mount the exact `0.2.1-rc.2` tool-result pruner and Todo
+All three profiles mount the exact `0.3.0-rc.2` tool-result pruner and Todo
 plugins before admitting prompts. Pruning runs only under the existing
 compaction pressure/overflow policy, retains full original results in the
 append-only session log and makes no additional model call. It is syntactic
@@ -132,7 +132,7 @@ No approval, filesystem, subprocess, model-route or maintenance grants change.
 ### Managed dsh-ops and ModLens backends
 
 `managed-plugins.mjs` is a protected, digest-covered startup module. It adapts
-**dsh-ops 0.4.4** and **ModLens 3.27.2** without enabling their default Cordis
+**dsh-ops 0.5.8** and **ModLens 3.28.1** without enabling their default Cordis
 bundles, native Web client, provider discovery or shared user settings.
 
 All three profiles register nine read-only `ops_*` tools: `inspect_local_file`,
@@ -144,9 +144,9 @@ Linux ARM64 remains unavailable in this adapter pending runtime acceptance.
 
 The published worker traverses ancestors from `/`, which the Host correctly
 denies under workspace-only reads. Cognia builds a workspace-anchored variant
-from immutable upstream revision `fc11890f7668c9912fcde1df1ca89810e1cbc031`.
-It retains component-wise no-follow opens and rejects mutations, storage and
-other tool names at the native protocol boundary. The build script verifies the
+from immutable upstream revision `c875f13e13b1e3a378ccbc3ed160462da039b7d9`.
+It retains component-wise no-follow opens and rejects mutations, storage, index
+cache and other tool names at the native protocol boundary. The build script verifies the
 source archive digest and uses upstream `Cargo.lock` with `--locked`. Generated
 Target-named `ops-worker-<platform>`, receipt and MIT license are bundled; each
 installer selects its platform and copies them to stable installed filenames.
@@ -279,5 +279,5 @@ The package carries the full official launcher closure, including optional nativ
 providers. The smoke results establish the local macOS installation; other platforms
 still need their own native-binding and sandbox checks before claiming device support.
 
-Upstream: [product launcher](https://www.npmjs.com/package/@deepseek-ai/dsh/v/0.2.1-rc.2),
-[SDK minimal bundle](https://www.npmjs.com/package/@deepseek-ai/dsh-sdk-minimal/v/0.2.1-rc.2).
+Upstream: [product launcher](https://www.npmjs.com/package/@deepseek-ai/dsh/v/0.3.0-rc.2),
+[SDK minimal bundle](https://www.npmjs.com/package/@deepseek-ai/dsh-sdk-minimal/v/0.3.0-rc.2).

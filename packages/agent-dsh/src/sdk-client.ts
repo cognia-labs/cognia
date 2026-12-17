@@ -1,19 +1,3 @@
-import type {
-  AcpPermissionResponse,
-  ExternalAgentConfig,
-  ExternalAgentEvent,
-  ExternalAgentExecutionOptions,
-  ExternalAgentMessage,
-  ExternalAgentSession,
-  ExternalAgentTokenUsage,
-} from "@cognia/agent-contracts/external-agent"
-import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
-import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
-
-import { translateDshNotification, type DshCodecWarning } from "./event-codec"
-import { DSH_SDK_EXECUTION_SEMANTICS } from "./manifest"
-import { dshNativeReasoningEffort } from "./channel"
-
 /**
  * Protocol adapter for the DeepSeek Harness stdio JSON-RPC SDK runtime.
  *
@@ -29,6 +13,22 @@ import { dshNativeReasoningEffort } from "./channel"
  * subprocess and must never enter the browser bundle; keeping it behind a seam
  * also makes this adapter testable without a live runtime.
  */
+
+import type {
+  AcpPermissionResponse,
+  ExternalAgentConfig,
+  ExternalAgentEvent,
+  ExternalAgentExecutionOptions,
+  ExternalAgentMessage,
+  ExternalAgentSession,
+  ExternalAgentTokenUsage,
+} from "@cognia/agent-contracts/external-agent"
+import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
+import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
+
+import { translateDshNotification, type DshCodecWarning } from "./event-codec"
+import { DSH_SDK_EXECUTION_SEMANTICS } from "./manifest"
+import { dshNativeReasoningEffort } from "./channel"
 
 /** A raw notification frame as it arrived from the runtime. */
 export type DshRawNotification = unknown
