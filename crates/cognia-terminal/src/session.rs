@@ -95,7 +95,7 @@ pub struct SpawnRequest {
     /// from the headless spawner. Default false (dock behavior unchanged).
     #[serde(default)]
     pub skip_user_profile: bool,
-    /// ADR-0028 Phase 3 (P4.1) — opt-in OS sandbox for the interactive
+    /// ADR-0028 (P4.1) — opt-in OS sandbox for the interactive
     /// shell. When true (and a backend is available) the shell is launched
     /// under `bwrap` (Linux) / `sandbox-exec` (macOS): writes are confined to
     /// `cwd`, the user's home is read-only, network egress stays allowed (dev
@@ -569,7 +569,7 @@ fn sandbox_scrub_env(sandboxed: bool, env: &HashMap<String, String>) -> Vec<(&St
         .collect()
 }
 
-/// ADR-0028 Phase 3 (P4.1) — resolve the OS-sandbox launch prefix for an
+/// ADR-0028 (P4.1) — resolve the OS-sandbox launch prefix for an
 /// interactive shell, or `Ok(None)` when the spawn is not sandboxed.
 ///
 /// Strict mode: a sandboxed spawn on a platform/host without a usable backend
@@ -747,7 +747,7 @@ pub(crate) fn spawn_session_with_resolved_identity(
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
 
-    // ADR-0028 Phase 3 (P4.1) — when the session opts into the OS sandbox,
+    // ADR-0028 (P4.1) — when the session opts into the OS sandbox,
     // the PTY program becomes the sandbox launcher (`bwrap` / `sandbox-exec`)
     // and the shell + its argv ride after the launcher's trailing `--`. The
     // default (unsandboxed) path is byte-identical to before.
@@ -771,7 +771,7 @@ pub(crate) fn spawn_session_with_resolved_identity(
         &req.args,
         req.enable_shell_integration && !setup.extra_args.is_empty(),
     );
-    // A20: GNU bash requires long options (`--rcfile <script>`) BEFORE short
+    // GNU bash requires long options (`--rcfile <script>`) BEFORE short
     // invocation flags (`-i`), otherwise `bash -i --rcfile ...` exits with 2.
     if shell_kind == ShellKind::Bash {
         for arg in &setup.extra_args {
@@ -1059,7 +1059,7 @@ fn pty_reader_loop(
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                // A26: slice at every OSC 633 boundary so each integration
+                // Slice at every OSC 633 boundary so each integration
                 // marker lands at its exact byte position, even when multiple
                 // commands finish inside one read chunk.
                 for segment in partition_chunk_events(&buf[..n], &mut parser) {

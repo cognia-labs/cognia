@@ -214,7 +214,7 @@ pub fn normalize_shell_args(
     }
     // Non-interactive `bash -c ...` ignores `--rcfile`, so stripping `-l` /
     // `--login` would drop login profile sourcing without the integration
-    // script ever running to restore it (A20).
+    // script ever running to restore it.
     let has_command_flag = args
         .iter()
         .take_while(|arg| arg.as_str() != "--")

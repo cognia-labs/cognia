@@ -184,7 +184,7 @@ pub struct Transfer {
 static TRANSFERS: Lazy<Mutex<HashMap<String, Transfer>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Enforce that writing `chunk_len` bytes at `write_head` stays within the
-/// interactively approved `declared_size` (G3).
+/// interactively approved `declared_size`.
 pub fn check_upload_bounds(
     write_head: u64,
     chunk_len: usize,

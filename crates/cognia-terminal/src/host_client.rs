@@ -1,4 +1,4 @@
-//! Tauri-free client for the durable terminal host (ADR-0196 P6e).
+//! Tauri-free client for the durable terminal host (ADR-0196).
 //!
 //! Starting the host binary when nothing answers, one-shot identity-scoped
 //! connections for the companion's terminal socket and RPC arms, the SFTP and

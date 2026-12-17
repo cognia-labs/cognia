@@ -477,7 +477,7 @@ async fn dispatch_workspace_spawn<S: AsyncRead + AsyncWrite + Unpin>(
     let failure = |error| (sequence, session_id, error);
     let payload = parse_json::<SpawnPayload>(&frame.payload).map_err(failure)?;
     let request_id = payload.request_id.clone();
-    // A04: reserve atomically on the workspace-env bridge path too so concurrent
+    // Reserve atomically on the workspace-env bridge path too so concurrent
     // remote streams sharing `request_id` join one PTY instead of spawning two.
     let reservation = match request_id.as_deref() {
         Some(req_id) => host
@@ -681,7 +681,7 @@ async fn dispatch_command(
         FrameKind::Spawn => match parse_json::<SpawnPayload>(&frame.payload) {
             Ok(payload) => {
                 let request_id = payload.request_id.clone();
-                // A04: atomically reserve the `request_id` slot before spawning
+                // Atomically reserve the `request_id` slot before spawning
                 // so concurrent streams with the same id join one PTY instead
                 // of spawning duplicates.
                 let reservation = match request_id.as_deref() {
@@ -1893,7 +1893,7 @@ mod tests {
         };
 
         // Two concurrent remote streams with workspace_env_bridge = true and
-        // identical requestId must deduplicate into one PTY (A04).
+        // identical requestId must deduplicate into one PTY.
         let (mut client_a, server_a) = tokio::io::duplex(32 * 1024);
         let (mut client_b, server_b) = tokio::io::duplex(32 * 1024);
         let serve_a = tokio::spawn(serve_host_stream(

@@ -92,11 +92,6 @@ hex.workspace = true
 once_cell.workspace = true
 rand.workspace = true
 sha2.workspace = true
-# `terminal_host_service` mints its own bootstrap secret + descriptor signing
-# key. It talks to `keyring` directly (as it did in `app_lib`); the per-OS
-# backend features below mirror `src-tauri` and `cognia-secrets` — without them
-# keyring silently falls back to its MOCK store and the secrets never persist.
-keyring = { version = "4", default-features = false }
 # Serial monitor (`multiplexer.rs`'s sibling, `serial.rs`). `default-features`
 # is off deliberately: the default set turns on `libudev`, which makes a Linux
 # build need `libudev-dev` on the machine. The cost is that Linux port
@@ -104,16 +99,6 @@ keyring = { version = "4", default-features = false }
 # metadata, which `serial.rs` says out loud rather than reporting empty strings
 # as if the device had none. macOS and Windows are unaffected.
 tokio-serial = { version = "5.5.0", default-features = false }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "4", features = ["windows-native-keyring-store"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "4", features = ["apple-native-keyring-store"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Chosen over `linux-native` (kernel keyutils), which is wiped on reboot.
-keyring = { version = "4", features = ["zbus-secret-service-keyring-store"] }
 
 [target.'cfg(unix)'.dependencies]
 # chmod on the host socket / descriptor files.

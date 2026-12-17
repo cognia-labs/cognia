@@ -1,5 +1,5 @@
 //! PATH-executable discovery for the terminal autocomplete engine
-//! (ADR-0039 phase 2).
+//! (ADR-0039).
 //!
 //! `terminal_list_path_executables` prefix-matches executable names across
 //! the `PATH` directories: Windows resolves via `PATHEXT` (returning the
@@ -175,7 +175,7 @@ pub fn __clear_cache_for_testing() {
 }
 
 /// Tauri command: one page of the executables on the current PATH that
-/// start with `prefix` (ADR-0175 B3).
+/// start with `prefix` (ADR-0175).
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn terminal_list_path_executables(
     prefix: String,

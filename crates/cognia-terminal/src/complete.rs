@@ -1,5 +1,5 @@
 //! File/directory path completion for the terminal autocomplete engine
-//! (ADR-0039 phase 2).
+//! (ADR-0039).
 //!
 //! The renderer's path completion provider sends the session cwd plus the
 //! path-ish token under the cursor; we resolve the directory part, list it,

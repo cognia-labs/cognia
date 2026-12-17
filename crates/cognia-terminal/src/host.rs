@@ -259,7 +259,7 @@ pub struct HostSessionInfo {
     pub sandboxed: bool,
     pub integration_capabilities: IntegrationCapabilities,
     /// True once at least one nonce-valid OSC 633 integration event has been
-    /// observed on the current shell generation (A28).
+    /// observed on the current shell generation.
     #[serde(default)]
     pub integration_ready: bool,
     /// Incremented whenever the backing shell process is replaced in place
@@ -526,7 +526,7 @@ struct HostedSession {
     capabilities: IntegrationCapabilities,
     integration_readiness: Option<IntegrationReadiness>,
     /// True once at least one nonce-valid OSC 633 event has been observed on
-    /// the current shell generation (A28). Never flips to true merely because
+    /// the current shell generation. Never flips to true merely because
     /// `integration_readiness` is cleared on exit.
     integration_observed: bool,
     shell_generation: u64,
@@ -623,7 +623,7 @@ struct HostState {
     /// device, replace stays the right verb and cannot reach anyone else.
     device_profiles: HashMap<String, HashMap<String, SpawnRequest>>,
     /// Ephemeral per-launch slots (`__launch:*` / `__adhoc:*`) preserved across
-    /// concurrent persistent profile syncs for the same device (A11).
+    /// concurrent persistent profile syncs for the same device.
     device_launch_profiles: HashMap<String, HashMap<String, (SpawnRequest, Instant)>>,
     /// Cross-transport idempotency map for `Spawn` retries (T15): when a LAN
     /// WebSocket creates a PTY and drops before its `SessionSnapshot` reply
@@ -633,7 +633,7 @@ struct HostState {
     spawn_request_order: VecDeque<SpawnRequestKey>,
     /// In-flight `Spawn` reservations keyed by `(local, device_id, request_id)`
     /// so concurrent streams carrying the same `request_id` never spawn two
-    /// PTYs (A04).
+    /// PTYs.
     in_flight_spawns: HashMap<SpawnRequestKey, watch::Receiver<Option<Result<String, HostError>>>>,
     audit: VecDeque<HostAuditEvent>,
 }
@@ -813,7 +813,7 @@ impl TerminalHost {
     }
 
     /// Atomically reserve an in-flight `Spawn` slot for `request_id`, or join
-    /// an existing completed / in-flight spawn for the same caller device (A04).
+    /// an existing completed / in-flight spawn for the same caller device.
     pub fn reserve_spawn_request(
         &self,
         connection_id: &str,
@@ -896,7 +896,7 @@ impl TerminalHost {
     }
 
     /// Attach a waiter directly to the session id returned by an in-flight
-    /// leader without relying on the bounded `spawn_requests` LRU (A04).
+    /// leader without relying on the bounded `spawn_requests` LRU.
     pub fn claim_spawned_session(
         &self,
         connection_id: &str,
@@ -1294,7 +1294,7 @@ impl TerminalHost {
                 .device_profiles
                 .insert(device_id.to_string(), persistent);
         }
-        // A11: merge ephemeral `__launch:*` / `__adhoc:*` entries instead of
+        // Merge ephemeral `__launch:*` / `__adhoc:*` entries instead of
         // replacing them wholesale so concurrent full-table syncs from another
         // tab/window on the same device never erase an in-flight launch slot.
         let launch_map = state
@@ -2692,7 +2692,7 @@ impl TerminalHost {
     }
 
     /// Create an empty file or truncate an existing file to zero bytes for a
-    /// fresh upload (G3).
+    /// fresh upload.
     pub async fn sftp_truncate_or_create(
         &self,
         actor: &ClientIdentity,
@@ -2895,7 +2895,7 @@ const MAX_COALESCED_REPLAY_CHUNK: usize = 64 * 1024;
 
 /// Merge consecutive `TerminalEvent::Data` replay items up to 64 KiB each,
 /// preserving exact sequence ordering and tracking both `(first_seq, last_seq)`
-/// of every merged span so `ReplayGap.first_available` stays exact (A07).
+/// of every merged span so `ReplayGap.first_available` stays exact.
 fn coalesce_replay_events(events: Vec<(u64, TerminalEvent)>) -> Vec<(u64, u64, TerminalEvent)> {
     let mut out: Vec<(u64, u64, TerminalEvent)> = Vec::with_capacity(events.len().min(64));
     for (seq, event) in events {
@@ -2960,7 +2960,7 @@ fn publish_terminal_event(
             return;
         };
         session.last_activity_at = unix_millis();
-        // A28: flip `integration_observed` on the first nonce-valid OSC 633
+        // Flip `integration_observed` on the first nonce-valid OSC 633
         // event of the current shell generation and broadcast one snapshot so
         // attached clients observe `integrationReady: true`.
         let mut became_ready = false;
@@ -4497,7 +4497,7 @@ mod tests {
 
     #[test]
     fn concurrent_spawn_reservations_deduplicate_in_flight_request_id() {
-        // A04: second concurrent caller with the same request_id receives a
+        // Second concurrent caller with the same request_id receives a
         // Waiter rather than spawning a duplicate PTY, and wakes with the
         // leader's session once completed.
         let host = TerminalHost::new("host-a04", test_config()).unwrap();
@@ -4682,7 +4682,7 @@ mod tests {
 
     #[test]
     fn replace_device_profiles_preserves_in_flight_launch_slots() {
-        // A11: a second full-table persistent profile sync for the same device
+        // A second full-table persistent profile sync for the same device
         // must not wipe another tab's ephemeral `__launch:*` slot.
         let host = TerminalHost::new("host-a11", test_config()).unwrap();
         let local = host.connect(ClientIdentity::local("desktop")).unwrap();

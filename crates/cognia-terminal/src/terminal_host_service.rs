@@ -20,7 +20,7 @@ use crate::host_wire::serve_host_stream;
 use crate::session::{PathInjection, SessionOrigin, SpawnRequest};
 use base64::Engine;
 use cognia_secrets::keychain_access::{
-    read_password, read_password_without_prompt, write_password_without_prompt,
+    read_password, read_password_without_prompt, write_password_without_prompt, KeychainError,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use once_cell::sync::Lazy;
@@ -541,7 +541,7 @@ const CREDENTIAL_ACCESS_HINT: &str = "the OS credential store refused access; ch
 
 /// Names the store item and says what to do about it. Never includes the
 /// secret: neither argument carries it.
-fn credential_failure(operation: &str, account: &str, error: &keyring::Error) -> String {
+fn credential_failure(operation: &str, account: &str, error: &KeychainError) -> String {
     format!(
         "terminal_credential_unavailable: terminal credential {operation} failed for {KEYRING_SERVICE} (account {account}): \
          {error}. Hint: {CREDENTIAL_ACCESS_HINT}"
@@ -550,12 +550,12 @@ fn credential_failure(operation: &str, account: &str, error: &keyring::Error) ->
 
 fn load_or_create_credential_with(
     account: &str,
-    read: impl FnOnce() -> keyring::Result<String>,
-    write: impl FnOnce(&str) -> keyring::Result<()>,
+    read: impl FnOnce() -> Result<String, KeychainError>,
+    write: impl FnOnce(&str) -> Result<(), KeychainError>,
 ) -> Result<String, String> {
     match read() {
         Ok(secret) => Ok(secret),
-        Err(keyring::Error::NoEntry) => {
+        Err(KeychainError::NoEntry) => {
             let mut bytes = [0u8; 32];
             rand::fill(&mut bytes);
             let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
@@ -1478,7 +1478,7 @@ mod tests {
                 existing
             );
         }
-        let denied = keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("denied")));
+        let denied = KeychainError::NoStorageAccess(Box::new(std::io::Error::other("denied")));
         let error = load_or_create_credential_with(
             KEYRING_ACCOUNT,
             || Err(denied),
@@ -1498,7 +1498,7 @@ mod tests {
         let written = std::cell::RefCell::new(None);
         let secret = load_or_create_credential_with(
             KEYRING_ACCOUNT,
-            || Err(keyring::Error::NoEntry),
+            || Err(KeychainError::NoEntry),
             |value| {
                 *written.borrow_mut() = Some(value.to_owned());
                 Ok(())
@@ -1510,8 +1510,8 @@ mod tests {
         assert_eq!(written.into_inner(), Some(secret));
         assert!(load_or_create_credential_with(
             KEYRING_ACCOUNT,
-            || Err(keyring::Error::NoEntry),
-            |_| Err(keyring::Error::NoStorageAccess(Box::new(
+            || Err(KeychainError::NoEntry),
+            |_| Err(KeychainError::NoStorageAccess(Box::new(
                 std::io::Error::other("denied")
             ))),
         )

@@ -585,7 +585,7 @@ pub fn spawn_headless(
         force_utf8: true,
         origin: SessionOrigin::Local,
         skip_user_profile: true,
-        // ADR-0028 Phase 3.3 — honor the caller's sandbox choice. The
+        // ADR-0028 — honor the caller's sandbox choice. The
         // workflow terminal node and the chat headless-exec path read the
         // global `settings.terminal.sandboxed` toggle and pass it through;
         // spawn_session_with_sink then wraps the shell in bwrap / sandbox-exec.

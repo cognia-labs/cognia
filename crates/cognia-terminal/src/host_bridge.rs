@@ -374,7 +374,7 @@ impl TerminalHostBridgeState {
     }
 
     /// Evict a specific wedged/half-open `BridgeClient` (even if `is_open()` is
-    /// still true after a request timeout) and establish a fresh connection (A16).
+    /// still true after a request timeout) and establish a fresh connection.
     async fn reconnect_replacing<R: Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -523,7 +523,7 @@ async fn cleanup_orphan_spawn_with<F, Fut>(
             .is_err();
     if needs_reconnect {
         if let Ok(fresh) = reconnect().await {
-            // A16: a reconnected client gets a new connection_id, so acquire
+            // A reconnected client gets a new connection_id, so acquire
             // attachment + controller lease before Kill so `require_controller`
             // on the host does not refuse cleanup with `NotController`.
             let _ = fresh
@@ -577,7 +577,7 @@ where
         )
         .await
     {
-        // A16: never leave an unregistered live PTY on the host when step-2 attach fails.
+        // Never leave an unregistered live PTY on the host when step-2 attach fails.
         let timed_out = error.contains("timed out");
         cleanup_orphan_spawn_with(
             client,

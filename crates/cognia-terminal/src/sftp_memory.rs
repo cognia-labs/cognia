@@ -4,7 +4,7 @@
 //! `tokio::io::duplex`, so code written against [`SftpSession`] is driven by
 //! the actual wire protocol rather than by a stub of it: no SSH, no socket, no
 //! filesystem. This module's own protocol tests and the host installer's SSH
-//! adapter (ADR-0235 P6) share it; outside tests it is compiled only with the
+//! adapter (ADR-0235) share it; outside tests it is compiled only with the
 //! `test-support` feature.
 //!
 //! `read` deliberately serves half of what is asked for, so a client's read

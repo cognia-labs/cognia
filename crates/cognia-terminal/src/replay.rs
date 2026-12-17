@@ -190,7 +190,7 @@ impl ReplayBuffer {
     }
 
     /// Atomically snapshot retained events after `after_seq`, the buffer
-    /// bounds, and any eviction gap under a single lock acquisition (A07).
+    /// bounds, and any eviction gap under a single lock acquisition.
     pub fn snapshot_since_checked(
         &self,
         after_seq: u64,

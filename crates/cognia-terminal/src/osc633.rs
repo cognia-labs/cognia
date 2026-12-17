@@ -91,7 +91,7 @@ impl Osc633Parser {
     }
 
     /// Push a chunk of PTY output and return each recognised event paired with
-    /// the byte index immediately after its OSC 633 terminator (A26).
+    /// the byte index immediately after its OSC 633 terminator.
     pub fn feed_with_offsets(&mut self, chunk: &[u8]) -> Vec<(usize, IntegrationEvent)> {
         let mut out = Vec::new();
         let mut scratch = Vec::new();
@@ -210,7 +210,7 @@ impl Osc633Parser {
 }
 
 /// One ordered segment produced by partitioning a raw output chunk along OSC
-/// 633 boundaries (A26).
+/// 633 boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChunkSegment<'a> {
     Data(&'a [u8]),

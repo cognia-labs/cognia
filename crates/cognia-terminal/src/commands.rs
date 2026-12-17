@@ -164,7 +164,7 @@ pub fn kill_port_blocking(port: u16) -> Result<Vec<u32>, String> {
         return Ok(Vec::new());
     }
     let mut killed = Vec::new();
-    // A29: signal gracefully first, verify port release, and escalate to
+    // Signal gracefully first, verify port release, and escalate to
     // SIGKILL only for processes that keep holding the port.
     for &pid in &pids {
         if kill_pid_graceful(pid) {

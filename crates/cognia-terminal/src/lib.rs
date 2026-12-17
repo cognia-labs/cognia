@@ -33,7 +33,7 @@ pub mod host_ssh_profiles;
 // `src-tauri`'s `terminal_host_bridge` glob-re-exports it.
 #[cfg(feature = "tauri-host")]
 pub mod host_bridge;
-// ADR-0196 P6e — the one-shot terminal-host client the companion's terminal
+// ADR-0196 — the one-shot terminal-host client the companion's terminal
 // socket and RPC arms use, and the spawn/framing helpers the desktop bridge
 // shares. Tauri-free: callers pass the app resource dir, or `None`.
 pub mod host_client;

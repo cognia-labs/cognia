@@ -2615,7 +2615,7 @@ async fn run_ssh_session(
                     if killed {
                         break;
                     }
-                    // A28: mint a fresh nonce for the replacement remote shell
+                    // Mint a fresh nonce for the replacement remote shell
                     // so stale sequences or waiters from the previous shell
                     // cannot be conflated with the new shell.
                     integration_nonce = uuid::Uuid::new_v4().simple().to_string();
