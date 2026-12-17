@@ -2,7 +2,7 @@
 //!
 //! QQ signs each webhook callback with an Ed25519 key DERIVED FROM THE BOT
 //! SECRET (unlike Discord, where the console hands out a public key). Per the
-//! official docs (bot.q.qq.com wiki, 回调签名校验):
+//! official docs (bot.q.qq.com wiki, callback signature verification):
 //!
 //!   - seed  = bot secret repeated until ≥ 32 bytes, truncated to 32
 //!     (e.g. secret `naOC0ocQE3shWLAfffVLB1rhYPG7` → seed

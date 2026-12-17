@@ -12,7 +12,8 @@
 //! `connectors_ws_send` / `connectors_ws_close` referencing that id.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
@@ -137,7 +138,8 @@ pub async fn open_ws_with_handle(
 
     let cancel = Arc::new(Notify::new());
     {
-        let mut registry = handles().lock().unwrap();
+        let mut registry = handles()
+            .lock();
         if registry.contains_key(&id) {
             return Err("WS handle is already open".into());
         }
@@ -200,7 +202,8 @@ pub async fn open_ws_with_handle(
         // Do not let a peer that never completes the close handshake retain
         // this task or block global connector teardown.
         let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
-        let mut registry = handles().lock().unwrap();
+        let mut registry = handles()
+            .lock();
         if registry
             .get(&id_clone)
             .is_some_and(|handle| Arc::ptr_eq(&handle.cancel, &cancel))
@@ -234,7 +237,8 @@ fn close_event_payload(
 /// Send a text message on the given handle.
 pub async fn ws_send(handle_id: &str, data: String) -> Result<(), String> {
     let tx = {
-        let map = handles().lock().unwrap();
+        let map = handles()
+            .lock();
         map.get(handle_id)
             .map(|h| h.tx.clone())
             .ok_or_else(|| format!("WS handle '{handle_id}' not found"))?
@@ -247,7 +251,8 @@ pub async fn ws_send(handle_id: &str, data: String) -> Result<(), String> {
 /// Send a binary message on the given handle.
 pub async fn ws_send_binary(handle_id: &str, data: Vec<u8>) -> Result<(), String> {
     let tx = {
-        let map = handles().lock().unwrap();
+        let map = handles()
+            .lock();
         map.get(handle_id)
             .map(|h| h.tx.clone())
             .ok_or_else(|| format!("WS handle '{handle_id}' not found"))?
@@ -261,7 +266,6 @@ pub async fn ws_send_binary(handle_id: &str, data: Vec<u8>) -> Result<(), String
 pub async fn ws_close(handle_id: &str) -> Result<(), String> {
     let handle = handles()
         .lock()
-        .unwrap()
         .remove(handle_id)
         .ok_or_else(|| format!("WS handle '{handle_id}' not found"))?;
     handle.cancel.notify_one();
@@ -276,7 +280,6 @@ pub async fn close_all() -> usize {
 fn close_handles(registry: &Mutex<HashMap<String, WsHandle>>) -> usize {
     let sockets: Vec<WsHandle> = registry
         .lock()
-        .unwrap()
         .drain()
         .map(|(_, value)| value)
         .collect();
@@ -354,7 +357,7 @@ mod tests {
         );
         let error = result.unwrap().unwrap_err();
         assert!(error.contains("timed out"), "unexpected error: {error}");
-        assert!(!handles().lock().unwrap().contains_key(&id));
+        assert!(!handles().lock().contains_key(&id));
     }
 
     #[tokio::test]
@@ -532,7 +535,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(!handles().lock().unwrap().contains_key(&id));
+        assert!(!handles().lock().contains_key(&id));
         assert_eq!(
             emitter
                 .events
@@ -575,14 +578,14 @@ mod tests {
         .unwrap();
         stop.send(()).unwrap();
         server.await.unwrap();
-        assert!(!handles().lock().unwrap().contains_key(&id));
+        assert!(!handles().lock().contains_key(&id));
     }
 
     #[tokio::test]
     async fn close_does_not_wait_for_full_outbound_queue() {
         let (tx, _rx) = mpsc::channel(1);
         tx.send(Message::Text("queued".into())).await.unwrap();
-        handles().lock().unwrap().insert(
+        handles().lock().insert(
             "full-queue".into(),
             WsHandle {
                 tx,
@@ -604,14 +607,14 @@ mod tests {
         let (tx1, _rx1) = mpsc::channel::<Message>(1);
         let (tx2, _rx2) = mpsc::channel::<Message>(1);
         let cancel = Arc::new(Notify::new());
-        registry.lock().unwrap().insert(
+        registry.lock().insert(
             "h1".into(),
             WsHandle {
                 tx: tx1,
                 cancel: cancel.clone(),
             },
         );
-        registry.lock().unwrap().insert(
+        registry.lock().insert(
             "h2".into(),
             WsHandle {
                 tx: tx2,
@@ -619,7 +622,7 @@ mod tests {
             },
         );
         assert_eq!(close_handles(&registry), 2);
-        assert!(registry.lock().unwrap().is_empty());
+        assert!(registry.lock().is_empty());
         tokio::time::timeout(Duration::from_millis(100), cancel.notified())
             .await
             .unwrap();

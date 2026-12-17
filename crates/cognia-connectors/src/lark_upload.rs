@@ -22,9 +22,9 @@ use reqwest::multipart::{Form, Part};
 use cognia_net::proxy_config;
 
 const LARK_API_BASE: &str = "https://open.feishu.cn/open-apis";
-/// Feishu `/open-apis/im/v1/files` enforces a 30 MiB maximum file size (A16).
+/// Feishu `/open-apis/im/v1/files` enforces a 30 MiB maximum file size.
 pub(crate) const MAX_LARK_FILE_BYTES: usize = 30 * 1024 * 1024;
-/// Feishu `/open-apis/im/v1/images` enforces a 10 MiB maximum image size (A16).
+/// Feishu `/open-apis/im/v1/images` enforces a 10 MiB maximum image size.
 pub(crate) const MAX_LARK_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const LARK_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 

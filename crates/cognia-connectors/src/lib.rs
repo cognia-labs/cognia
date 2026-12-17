@@ -10,6 +10,7 @@ pub mod attachments;
 pub mod axum_app;
 pub mod commands;
 pub mod discord_upload;
+mod durable_ingress;
 // Moved to `cognia-net` (ADR-0196); re-exported so `connectors::http_client::…`
 // and `super::http_client::…` resolve unchanged.
 pub use cognia_net::http_client;

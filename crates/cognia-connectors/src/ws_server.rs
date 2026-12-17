@@ -22,7 +22,8 @@
 //! mpsc pump + per-connection event plumbing).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -74,7 +75,6 @@ fn now_ms() -> u64 {
 pub fn live_clients() -> Vec<OneBotLiveClient> {
     live_client_map()
         .lock()
-        .unwrap()
         .iter()
         .map(|(adapter_id, client)| OneBotLiveClient {
             adapter_id: adapter_id.clone(),
@@ -87,7 +87,6 @@ pub fn live_clients() -> Vec<OneBotLiveClient> {
 pub async fn send(adapter_id: &str, call_json: String) -> Result<(), String> {
     let tx = live_client_map()
         .lock()
-        .unwrap()
         .get(adapter_id)
         .map(|client| client.tx.clone())
         .ok_or_else(|| format!("OneBot adapter '{adapter_id}' has no connected client"))?;
@@ -225,7 +224,8 @@ async fn run_bridge(emitter: Arc<dyn EventEmitter>, adapter_id: String, socket: 
     // Record the live connection so `connectors_onebot_probe` can report it.
     let connection_id = Uuid::new_v4();
     let previous = {
-        let mut clients = live_client_map().lock().unwrap();
+        let mut clients = live_client_map()
+            .lock();
         let connected_at_ms = clients.get(&adapter_id).map_or_else(now_ms, |previous| {
             now_ms().max(previous.connected_at_ms.saturating_add(1))
         });
@@ -278,7 +278,8 @@ async fn run_bridge(emitter: Arc<dyn EventEmitter>, adapter_id: String, socket: 
     // reconnect may have replaced and already unlistened us; in that case the
     // spurious `/close` must NOT fire and degrade the live connection).
     let still_current = {
-        let mut clients = live_client_map().lock().unwrap();
+        let mut clients = live_client_map()
+            .lock();
         if clients.get(&adapter_id).map(|client| client.connection_id) == Some(connection_id) {
             clients.remove(&adapter_id);
             true
@@ -332,8 +333,8 @@ mod tests {
     async fn live_clients_reports_and_sends_to_registered_connection() {
         let key = "ob-live-probe-test";
         let (tx, mut rx) = mpsc::channel(1);
-        live_client_map().lock().unwrap().remove(key);
-        live_client_map().lock().unwrap().insert(
+        live_client_map().lock().remove(key);
+        live_client_map().lock().insert(
             key.to_string(),
             LiveClient {
                 connected_at_ms: 1234,
@@ -355,7 +356,7 @@ mod tests {
             Some(Message::Text(r#"{"action":"get_status"}"#.into()))
         );
 
-        live_client_map().lock().unwrap().remove(key);
+        live_client_map().lock().remove(key);
         assert!(live_clients().iter().all(|c| c.adapter_id != key));
         assert!(send(key, "{}".into()).await.is_err());
     }

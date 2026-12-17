@@ -1,4 +1,4 @@
-//! WeChat Official Account (公众号) signature verification + message decryption.
+//! WeChat Official Account signature verification and message decryption.
 //!
 //! WeChat OA secures its callback in "safe mode" with:
 //!   - A SHA-1 signature over the sorted `[token, timestamp, nonce]` (URL

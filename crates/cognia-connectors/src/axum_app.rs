@@ -42,7 +42,7 @@ use super::ws_server;
 pub trait EventEmitter: Send + Sync + 'static {
     fn emit(&self, topic: &str, payload: serde_json::Value);
 
-    /// Deliver a sensitive, single-use event to the trusted headless brain.
+    /// Deliver a sensitive, single-use event to the trusted headless Node backend.
     /// Desktop emitters remain process-local; the companion emitter overrides
     /// this to target the service principal and omit replay buffering.
     fn emit_ephemeral_to_brain(&self, topic: &str, payload: serde_json::Value) {
@@ -207,7 +207,7 @@ async fn lark_app_avatar_serve(
 /// Feishu's console only accepts http/https redirect URLs, so the desktop OAuth
 /// flow registers `${tunnel}/oauth/lark/callback` (this route, reachable via the
 /// same Cloudflared tunnel as the webhook route). We bounce the `code` + `state`
-/// onto the connector event bus for a headless brain and also bounce the fields
+/// onto the connector event bus for a headless Node backend and also bounce the fields
 /// into the desktop app's `cognia://connector/oauth/lark` custom scheme. Both
 /// consumers validate state and PKCE before exchanging the code.
 ///
@@ -443,7 +443,7 @@ async fn webhook_handler(
 
     // Lark / Feishu — separates authentication from idempotent replay
     // acknowledgement (IM05), answers url_verification challenges in-band,
-    // and maps card callback retry signals to HTTP 503 (A07).
+    // and maps card callback retry signals to HTTP 503.
     if adapter_type == "lark" {
         return lark_webhook_handler(&adapter_id, &headers, &body, emitter.as_ref()).await;
     }
@@ -1088,7 +1088,7 @@ fn fresh_callback(timestamp: &str) -> bool {
 /// POST → message callback: verify `msg_signature`, decrypt the `<Encrypt>`
 ///        field (safe mode), emit the inner XML as `{"xml": ...}`, and reply
 ///        `success` so WeChat does not retry (the bot replies asynchronously
-///        via the 客服 message API).
+///        via the customer-service message API).
 async fn wechat_oa_handler(
     adapter_id: &str,
     method: &Method,
@@ -2890,7 +2890,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         // Retrying the SAME event_id after a 503 NACK must NOT be rejected as a
-        // duplicate replay — replay_guard must have rolled back the key (F01).
+        // duplicate replay — replay_guard must have rolled back the key.
         let state = ConnectorsState::new();
         register(&state, adapter_id, "lark");
         let retry_ack_emitter = Arc::new(IngestAckEmitter {

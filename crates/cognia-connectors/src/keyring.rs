@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 // One synchronous boundary for connector credential transitions on this host.
 static USER_AUTH_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-/// One Lark user credential of one person on an adapter (ADR-0243 phase 4).
+/// One Lark user credential of one person on an adapter (ADR-0243).
 /// `principal` is the hex SHA-256 of that person's app-scoped `open_id`, so a
 /// person's tokens, epoch and pending authorization never share a name with
 /// another person's on the same adapter.
@@ -29,7 +29,7 @@ pub fn lark_user_credential(name: &str, principal: &str) -> Result<String, Strin
 }
 
 /// Owned by `host_secrets`, which indexes these entries for "Secrets on this
-/// host" (ADR-0224 A6); one constant so the two cannot drift.
+/// host" (ADR-0224); one constant so the two cannot drift.
 const SERVICE: &str = cognia_secrets::host_secrets::CONNECTOR_SERVICE;
 
 /// The store account for `(adapter_id, credential)`, which is also the name

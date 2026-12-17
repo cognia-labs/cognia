@@ -11,15 +11,29 @@ use cognia_secrets::{
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-const SERVICE: &str = "com.cognia.connectors.wechat-oa-ingress";
-const ADMITTED_SERVICE: &str = "com.cognia.connectors.wechat-oa-admitted";
-const EPOCH_SERVICE: &str = "com.cognia.connectors.wechat-oa-credential-epoch";
-const MAX_ENTRIES: usize = 256;
-const MAX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_XML_BYTES: usize = 2 * 1024 * 1024;
+use super::durable_ingress::{self, DurableIngressConfig, IngressRow};
+
+const CFG: DurableIngressConfig = DurableIngressConfig {
+    service: "com.cognia.connectors.wechat-oa-ingress",
+    admitted_service: "com.cognia.connectors.wechat-oa-admitted",
+    epoch_service: "com.cognia.connectors.wechat-oa-credential-epoch",
+    label: "OA ingress",
+};
+
+#[cfg(test)]
+const SERVICE: &str = CFG.service;
+#[cfg(test)]
+const ADMITTED_SERVICE: &str = CFG.admitted_service;
+#[cfg(test)]
+const EPOCH_SERVICE: &str = CFG.epoch_service;
+#[cfg(test)]
+const MAX_ENTRIES: usize = durable_ingress::MAX_ENTRIES;
+#[cfg(test)]
+const MAX_QUEUE_BYTES: usize = durable_ingress::MAX_QUEUE_BYTES;
+#[cfg(test)]
+const MAX_XML_BYTES: usize = durable_ingress::MAX_BODY_BYTES;
+
 // Every read/modify/write uses the same lock, always before secret_store's lock.
 static QUEUE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -33,16 +47,21 @@ pub struct PendingWechatOaInbound {
     pub admitted: bool,
 }
 
-// The deduplication key is stable only while a callback remains pending.
-// Every later admission receives a distinct ACK identity, including retries
-// that arrive after JS accepted and ACKed the previous admission.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredWechatOaInbound {
-    #[serde(flatten)]
-    pending: PendingWechatOaInbound,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delivery_key: Option<String>,
+impl IngressRow for PendingWechatOaInbound {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn set_admitted(&mut self, admitted: bool) {
+        self.admitted = admitted;
+    }
+    fn new_pending(id: String, body: String, received_at: u64) -> Self {
+        Self {
+            id,
+            xml: body,
+            received_at,
+            admitted: false,
+        }
+    }
 }
 
 /// Opaque proof of the exact credential generation used for verification.
@@ -79,14 +98,14 @@ pub fn verification_credentials(adapter_id: &str) -> Result<Option<WechatOaVerif
     }
     with_verification_dependencies(adapter_id, || {
         let token = super::keyring::get(adapter_id, "token")?.ok_or("OA credentials changed")?;
-        let account = account(adapter_id);
-        let epoch = match secret_store::get(EPOCH_SERVICE, &account)? {
+        let acct = durable_ingress::account(adapter_id);
+        let epoch = match secret_store::get(CFG.epoch_service, &acct)? {
             Some(epoch) => Some(epoch),
             None => {
                 // A legacy credential, or a replacement written during
                 // index cleanup, must never use a reusable None epoch.
                 let epoch = uuid::Uuid::new_v4().to_string();
-                secret_store::set(EPOCH_SERVICE, &account, &epoch)?;
+                secret_store::set(CFG.epoch_service, &acct, &epoch)?;
                 Some(epoch)
             }
         };
@@ -95,21 +114,29 @@ pub fn verification_credentials(adapter_id: &str) -> Result<Option<WechatOaVerif
             encoding_aes_key: super::keyring::get(adapter_id, "encodingAesKey")?,
             app_id: super::keyring::get(adapter_id, "appId")?,
             epoch,
-            account,
+            account: acct,
         }))
     })
 }
 
+#[cfg(test)]
 fn account(adapter_id: &str) -> String {
-    hex::encode(Sha256::digest(adapter_id.as_bytes()))
+    durable_ingress::account(adapter_id)
 }
 
-fn credential_dependencies(adapter_id: &str) -> [SecretDependency; 2] {
-    [SERVICE, EPOCH_SERVICE].map(|service| SecretDependency {
-        service: service.to_string(),
-        account: account(adapter_id),
-        reset_on_write: service == EPOCH_SERVICE,
-    })
+#[cfg(test)]
+fn read_service_queue(
+    service: &str,
+    acct: &str,
+) -> Result<Vec<durable_ingress::StoredIngressRow<PendingWechatOaInbound>>, String> {
+    durable_ingress::read_service_queue(&CFG, service, acct)
+}
+
+#[cfg(test)]
+fn read_queue(
+    acct: &str,
+) -> Result<Vec<durable_ingress::StoredIngressRow<PendingWechatOaInbound>>, String> {
+    durable_ingress::read_service_queue(&CFG, CFG.service, acct)
 }
 
 fn with_verification_dependencies<T>(
@@ -117,8 +144,8 @@ fn with_verification_dependencies<T>(
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let epoch_dependency = [SecretDependency {
-        service: EPOCH_SERVICE.to_string(),
-        account: account(adapter_id),
+        service: CFG.epoch_service.to_string(),
+        account: durable_ingress::account(adapter_id),
         reset_on_write: true,
     }];
     let aes_account = super::keyring::account_key(adapter_id, "encodingAesKey");
@@ -126,32 +153,13 @@ fn with_verification_dependencies<T>(
     host_secrets::with_secret_dependency_group(
         HostSecretKind::Connector,
         &super::keyring::account_key(adapter_id, "token"),
-        &credential_dependencies(adapter_id),
+        &durable_ingress::credential_dependencies(&CFG, adapter_id),
         &[
             (&aes_account, &epoch_dependency),
             (&app_account, &epoch_dependency),
         ],
         operation,
     )
-}
-
-fn read_queue(account: &str) -> Result<Vec<StoredWechatOaInbound>, String> {
-    read_service_queue(SERVICE, account)
-}
-
-fn read_service_queue(service: &str, account: &str) -> Result<Vec<StoredWechatOaInbound>, String> {
-    let Some(saved) = secret_store::get(service, account)? else {
-        return Ok(Vec::new());
-    };
-    if saved.len() > MAX_QUEUE_BYTES {
-        return Err("OA ingress exceeds its storage budget".into());
-    }
-    let queue: Vec<StoredWechatOaInbound> =
-        serde_json::from_str(&saved).map_err(|_| "OA ingress is unreadable".to_string())?;
-    if queue.len() > MAX_ENTRIES {
-        return Err("OA ingress exceeds its entry budget".into());
-    }
-    Ok(queue)
 }
 
 /// Accept only after the verified body is retained. Duplicate delivery keeps
@@ -175,16 +183,16 @@ fn enqueue_verified_before_store(
     with_verification_dependencies(adapter_id, || {
         // Recheck inside the index lock: device revocation bypasses the
         // keyring wrapper and must not slip between this guard and write.
-        let account = account(adapter_id);
-        if account != verified.account
-            || secret_store::get(EPOCH_SERVICE, &account)? != verified.epoch
+        let acct = durable_ingress::account(adapter_id);
+        if acct != verified.account
+            || secret_store::get(CFG.epoch_service, &acct)? != verified.epoch
             || super::keyring::get(adapter_id, "token")?.as_deref() != Some(verified.token())
             || super::keyring::get(adapter_id, "encodingAesKey")? != verified.encoding_aes_key
             || super::keyring::get(adapter_id, "appId")? != verified.app_id
         {
             return Err("OA credentials changed".into());
         }
-        enqueue_locked(adapter_id, xml, verified.epoch.as_deref())
+        durable_ingress::enqueue_locked(&CFG, adapter_id, xml, verified.epoch.as_deref())
     })
 }
 
@@ -198,80 +206,17 @@ pub(crate) fn enqueue(adapter_id: &str, xml: &str) -> Result<PendingWechatOaInbo
             "test-fixture",
         )?;
     }
-    enqueue_locked(adapter_id, xml, None)
-}
-
-fn enqueue_locked(
-    adapter_id: &str,
-    xml: &str,
-    epoch: Option<&str>,
-) -> Result<PendingWechatOaInbound, String> {
-    let account = account(adapter_id);
-    let mut queue = read_queue(&account)?;
-    let admitted = read_service_queue(ADMITTED_SERVICE, &account)?;
-    let delivery_key = match epoch {
-        Some(epoch) => {
-            let mut digest = Sha256::new();
-            digest.update(epoch.as_bytes());
-            digest.update([0]);
-            digest.update(xml.as_bytes());
-            hex::encode(digest.finalize())
-        }
-        None => hex::encode(Sha256::digest(xml.as_bytes())),
-    };
-    if let Some(existing) = queue
-        .iter()
-        .chain(admitted.iter())
-        .find(|row| row.delivery_key.as_deref().unwrap_or(&row.pending.id) == delivery_key)
-    {
-        return Ok(existing.pending.clone());
-    }
-    if queue.len() + admitted.len() >= MAX_ENTRIES || xml.len() > MAX_XML_BYTES {
-        return Err("OA ingress is full".into());
-    }
-    let row = PendingWechatOaInbound {
-        id: uuid::Uuid::new_v4().to_string(),
-        xml: xml.to_string(),
-        received_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
-        admitted: false,
-    };
-    queue.push(StoredWechatOaInbound {
-        pending: row.clone(),
-        delivery_key: Some(delivery_key),
-    });
-    let saved = serde_json::to_string(&queue).map_err(|_| "OA ingress encoding failed")?;
-    // Reserve the one-byte array overhead of splitting pending/admitted
-    // storage during handoff, so a full accepted queue is still claimable.
-    let admitted_bytes = if admitted.is_empty() {
-        0
-    } else {
-        serde_json::to_string(&admitted)
-            .map_err(|_| "OA ingress encoding failed")?
-            .len()
-    };
-    if saved.len() + admitted_bytes + 1 > MAX_QUEUE_BYTES {
-        return Err("OA ingress is full".into());
-    }
-    // secret_store rolls its cache back when its atomic file write fails.
-    secret_store::set(SERVICE, &account, &saved)?;
-    Ok(row)
+    durable_ingress::enqueue_locked(&CFG, adapter_id, xml, None)
 }
 
 pub fn list(adapter_id: &str) -> Result<Vec<PendingWechatOaInbound>, String> {
     let _guard = QUEUE_LOCK.lock();
-    let account = account(adapter_id);
-    let mut admitted: Vec<_> = read_service_queue(ADMITTED_SERVICE, &account)?
-        .into_iter()
-        .map(|mut row| {
-            row.pending.admitted = true;
-            row.pending
-        })
-        .collect();
+    let acct = durable_ingress::account(adapter_id);
+    let mut admitted = durable_ingress::read_admitted_rows::<PendingWechatOaInbound>(&CFG, &acct)?;
     if super::keyring::get(adapter_id, "token")?.is_some() {
-        let pending = with_verification_dependencies(adapter_id, || read_queue(&account))?;
+        let pending = with_verification_dependencies(adapter_id, || {
+            durable_ingress::read_service_queue::<PendingWechatOaInbound>(&CFG, CFG.service, &acct)
+        })?;
         admitted.extend(pending.into_iter().map(|row| row.pending));
     }
     admitted.sort_by_key(|row| row.received_at);
@@ -293,8 +238,12 @@ fn claim_before_store(
 ) -> Result<bool, String> {
     let _guard = QUEUE_LOCK.lock();
     before_store();
-    let account = account(adapter_id);
-    let mut admitted = read_service_queue(ADMITTED_SERVICE, &account)?;
+    let acct = durable_ingress::account(adapter_id);
+    let admitted = durable_ingress::read_service_queue::<PendingWechatOaInbound>(
+        &CFG,
+        CFG.admitted_service,
+        &acct,
+    )?;
     if admitted.iter().any(|row| row.pending.id == id) {
         return Ok(true);
     }
@@ -302,93 +251,24 @@ fn claim_before_store(
         return Ok(false);
     }
     with_verification_dependencies(adapter_id, || {
-        let mut pending = read_queue(&account)?;
-        let Some(position) = pending.iter().position(|row| row.pending.id == id) else {
-            return Ok(false);
-        };
-        let mut row = pending.remove(position);
-        row.pending.admitted = true;
-        admitted.push(row);
-        persist_queue_pair(&account, &pending, &admitted)?;
-        Ok(true)
+        durable_ingress::claim_from_pending(&CFG, &acct, id, admitted)
     })
 }
 
 /// Remove one accepted occurrence from the latest queue, never a stale list.
 pub fn acknowledge(adapter_id: &str, id: &str) -> Result<(), String> {
     let _guard = QUEUE_LOCK.lock();
-    let account = account(adapter_id);
+    let acct = durable_ingress::account(adapter_id);
     if super::keyring::get(adapter_id, "token")?.is_none() {
         // Admitted work no longer depends on credential lifetime. Never
         // touch an orphan pending queue without its credential/index lock.
-        let mut admitted = read_service_queue(ADMITTED_SERVICE, &account)?;
-        let before = admitted.len();
-        admitted.retain(|row| row.pending.id != id);
-        if before != admitted.len() {
-            let saved = encode_queue(&admitted)?;
-            secret_store::apply_batch(&[queue_mutation(
-                ADMITTED_SERVICE,
-                &account,
-                saved.as_deref(),
-            )])?;
-        }
-        return Ok(());
+        return durable_ingress::acknowledge_admitted_only::<PendingWechatOaInbound>(
+            &CFG, &acct, id,
+        );
     }
     with_verification_dependencies(adapter_id, || {
-        let mut pending = read_queue(&account)?;
-        let mut admitted = read_service_queue(ADMITTED_SERVICE, &account)?;
-        let before = pending.len() + admitted.len();
-        pending.retain(|row| row.pending.id != id);
-        admitted.retain(|row| row.pending.id != id);
-        if before != pending.len() + admitted.len() {
-            persist_queue_pair(&account, &pending, &admitted)?;
-        }
-        Ok(())
+        durable_ingress::acknowledge_both::<PendingWechatOaInbound>(&CFG, &acct, id)
     })
-}
-
-fn encode_queue(queue: &[StoredWechatOaInbound]) -> Result<Option<String>, String> {
-    if queue.is_empty() {
-        return Ok(None);
-    }
-    serde_json::to_string(queue)
-        .map(Some)
-        .map_err(|_| "OA ingress encoding failed".into())
-}
-
-fn queue_mutation<'a>(
-    service: &'a str,
-    account: &'a str,
-    saved: Option<&'a str>,
-) -> secret_store::SecretMutation<'a> {
-    match saved {
-        Some(value) => secret_store::SecretMutation::Set {
-            service,
-            account,
-            value,
-        },
-        None => secret_store::SecretMutation::Delete { service, account },
-    }
-}
-
-fn persist_queue_pair(
-    account: &str,
-    pending: &[StoredWechatOaInbound],
-    admitted: &[StoredWechatOaInbound],
-) -> Result<(), String> {
-    let pending_json = encode_queue(pending)?;
-    let admitted_json = encode_queue(admitted)?;
-    if pending.len() + admitted.len() > MAX_ENTRIES
-        || pending_json.as_ref().map_or(0, String::len)
-            + admitted_json.as_ref().map_or(0, String::len)
-            > MAX_QUEUE_BYTES
-    {
-        return Err("OA ingress is full".into());
-    }
-    secret_store::apply_batch(&[
-        queue_mutation(SERVICE, account, pending_json.as_deref()),
-        queue_mutation(ADMITTED_SERVICE, account, admitted_json.as_deref()),
-    ])
 }
 
 /// Explicit credential deletion clears retained callbacks. Runtime stop and
@@ -398,9 +278,9 @@ pub(crate) fn delete_token_and_clear(
     delete_token: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let _guard = QUEUE_LOCK.lock();
-    advance_epoch(adapter_id)?;
+    durable_ingress::advance_epoch(&CFG, adapter_id)?;
     delete_token()?;
-    secret_store::delete(SERVICE, &account(adapter_id))
+    durable_ingress::delete_pending(&CFG, adapter_id)
 }
 
 /// Advance before mutating any verification credential. If that write fails,
@@ -410,21 +290,14 @@ pub(crate) fn replace_token(
     write_token: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let _guard = QUEUE_LOCK.lock();
-    advance_epoch(adapter_id)?;
+    durable_ingress::advance_epoch(&CFG, adapter_id)?;
     write_token()
-}
-
-fn advance_epoch(adapter_id: &str) -> Result<(), String> {
-    secret_store::set(
-        EPOCH_SERVICE,
-        &account(adapter_id),
-        &uuid::Uuid::new_v4().to_string(),
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn claimed_admission_survives_revocation_until_its_exact_ack() {

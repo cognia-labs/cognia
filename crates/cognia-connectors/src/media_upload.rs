@@ -65,7 +65,7 @@ fn build_client_with_timeout(
 
 /// Fetch a remote `source_url` (or decode an inline `data:` URL) with a hard
 /// byte cap and streaming chunk check so oversized sources or lying
-/// `Content-Length` headers cannot exhaust Host memory (A16).
+/// `Content-Length` headers cannot exhaust Host memory.
 ///
 /// When `pin_public` is `true`, remote fetches run through
 /// `cognia_net::guarded_http::send_pinned_public` so private/loopback SSRF
@@ -182,13 +182,9 @@ pub(crate) async fn read_source_bytes(
 ) -> Result<bytes::Bytes, String> {
     match (&req.source_url, &req.local_path) {
         (Some(source_url), None) => {
-            fetch_bounded_source_bytes(
-                source_url,
-                max_bytes,
-                Duration::from_secs(120),
-                req.qq.is_some(),
-            )
-            .await
+            // Always enforce public-IP SSRF pinning for remote source URLs
+            // (matching discord_upload and lark_upload), regardless of adapter.
+            fetch_bounded_source_bytes(source_url, max_bytes, Duration::from_secs(120), true).await
         }
         (None, Some(local_path)) => {
             // std has no async file API here (tokio built without the `fs`
@@ -528,7 +524,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn source_validation_rejects_conflicting_paths_directory_and_http_failure() {
+    async fn source_validation_rejects_ssrf_loopback_conflicting_paths_and_directory() {
         proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -536,11 +532,23 @@ mod tests {
             .mount(&server)
             .await;
         let mut req = request_for_test(&server);
+        // Remote sourceUrl must enforce public-IP pinning even when qq is None.
         req.source_url = Some(format!("{}/missing", server.uri()));
-        assert!(read_source_bytes(&req, 8)
-            .await
-            .unwrap_err()
-            .contains("HTTP 404"));
+        assert!(read_source_bytes(&req, 8).await.is_err());
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "loopback source_url must be blocked before hitting local server"
+        );
+        // Direct unpinned helper still reports HTTP 404 when explicitly exercised.
+        assert!(fetch_bounded_source_bytes(
+            &format!("{}/missing", server.uri()),
+            8,
+            Duration::from_secs(5),
+            false,
+        )
+        .await
+        .unwrap_err()
+        .contains("HTTP 404"));
         req.local_path = Some("/missing".into());
         assert!(read_source_bytes(&req, 8)
             .await
@@ -664,27 +672,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upload_media_fetches_source_url_first() {
+    async fn upload_media_rejects_loopback_source_url_ssrf_for_non_qq_adapters() {
         proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
         let mock_server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/source.bin"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8, 8, 9]))
-            .expect(1)
+            .expect(0)
             .mount(&mock_server)
             .await;
         Mock::given(method("POST"))
             .and(path("/upload"))
-            .and(body_bytes(vec![7u8, 8, 9]))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "content_uri": "mxc://matrix.org/url" })),
             )
-            .expect(1)
+            .expect(0)
             .mount(&mock_server)
             .await;
 
-        let content_uri = upload_media(ConnectorMediaUploadRequest {
+        let err = upload_media(ConnectorMediaUploadRequest {
             qq: None,
             upload_url: format!("{}/upload", mock_server.uri()),
             headers: None,
@@ -696,9 +703,9 @@ mod tests {
             expected_sha256: None,
         })
         .await
-        .unwrap();
+        .unwrap_err();
 
-        assert_eq!(content_uri, "mxc://matrix.org/url");
+        assert!(!err.is_empty());
         mock_server.verify().await;
     }
 
@@ -806,7 +813,18 @@ mod tests {
             response_mode: None,
             expected_sha256: None,
         };
-        let err = read_source_bytes(&req, 8).await.unwrap_err();
+        // Production `read_source_bytes` rejects loopback SSRF before reading.
+        let ssrf_err = read_source_bytes(&req, 8).await.unwrap_err();
+        assert!(ssrf_err.contains("public_request_failed"), "got: {ssrf_err}");
+        // Direct streaming helper still enforces the 8-byte upload cap.
+        let err = fetch_bounded_source_bytes(
+            &format!("{}/big.bin", mock_server.uri()),
+            8,
+            Duration::from_secs(5),
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(err.contains("upload cap"), "got: {err}");
     }
 

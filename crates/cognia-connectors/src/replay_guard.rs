@@ -122,7 +122,7 @@ impl ReplayGuard {
     }
 
     /// Remove `key` from the seen set so a platform retry after a NACK/503 is
-    /// accepted instead of rejected as a duplicate replay (F01).
+    /// accepted instead of rejected as a duplicate replay.
     pub fn remove(&self, key: &str) {
         let mut g = self.inner.lock();
         if g.seen.remove(key).is_some() {

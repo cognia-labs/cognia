@@ -14,10 +14,10 @@ use uuid::Uuid;
 pub const REPLY_BUDGET: Duration = Duration::from_millis(2_500);
 pub const CALLBACK_ID_FIELD: &str = "_cognia_callback_id";
 /// Correlation field attached to ordinary Lark events so Rust waits for durable
-/// TS persistence before acknowledging the event to Feishu (F01).
+/// TS persistence before acknowledging the event to Feishu.
 pub const INGEST_ACK_ID_FIELD: &str = "_cognia_ingest_ack_id";
 /// Sentinel field returned by TS when a card callback cannot be durably
-/// recorded and Feishu should retry instead of receiving an empty 200 (A07).
+/// recorded and Feishu should retry instead of receiving an empty 200.
 pub const RETRY_SIGNAL_FIELD: &str = "_cognia_retry";
 const MAX_PENDING_REPLIES: usize = 1_024;
 
@@ -58,7 +58,7 @@ impl PendingReply {
 
     /// Wait for a card callback response, distinguishing an explicit retry
     /// signal (`{"_cognia_retry": true}`) from a terminal JSON response or
-    /// timeout (A07).
+    /// timeout.
     pub async fn receive_callback(mut self) -> CallbackReply {
         match tokio::time::timeout_at(self.deadline, &mut self.receiver).await {
             Ok(Ok(value)) => {

@@ -31,7 +31,8 @@
 //! cancels the reconnect loop and drops the socket.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -479,8 +480,9 @@ fn handles() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
     HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+
 fn is_live(handle_id: &str) -> bool {
-    handles().lock().unwrap().contains_key(handle_id)
+    handles().lock().contains_key(handle_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -515,7 +517,7 @@ pub async fn open_with_handle(
     log::info!("[lark-ws] open requested adapter={adapter_id} handle={handle_id}");
     let cancel = Arc::new(Notify::new());
     {
-        let mut live = handles().lock().unwrap();
+        let mut live = handles().lock();
         if live.contains_key(&handle_id) {
             return Err(format!("Lark WS handle id already in use: {handle_id}"));
         }
@@ -569,7 +571,7 @@ pub async fn open_with_handle(
             &format!("connectors://lark-ws/{hid}/close"),
             serde_json::Value::Null,
         );
-        handles().lock().unwrap().remove(&hid);
+        handles().lock().remove(&hid);
     });
 
     Ok(handle_id)
@@ -577,7 +579,7 @@ pub async fn open_with_handle(
 
 /// Cancel the reconnect loop and drop the socket for `handle_id`.
 pub async fn close(handle_id: &str) -> Result<(), String> {
-    if let Some(cancel) = handles().lock().unwrap().remove(handle_id) {
+    if let Some(cancel) = handles().lock().remove(handle_id) {
         cancel.notify_waiters();
     }
     Ok(())
@@ -592,7 +594,7 @@ pub async fn close(handle_id: &str) -> Result<(), String> {
 /// [`close`]'s drain-then-`notify_waiters` semantics for the whole registry.
 pub fn close_all() -> usize {
     let cancels: Vec<Arc<Notify>> = {
-        let mut map = handles().lock().unwrap();
+        let mut map = handles().lock();
         map.drain().map(|(_, c)| c).collect()
     };
     let count = cancels.len();
@@ -1595,7 +1597,7 @@ mod tests {
         // Reap any residue so the count is deterministic under shared statics.
         close_all();
         {
-            let mut map = handles().lock().unwrap();
+            let mut map = handles().lock();
             map.insert("h1".into(), Arc::new(Notify::new()));
             map.insert("h2".into(), Arc::new(Notify::new()));
         }
@@ -1604,7 +1606,7 @@ mod tests {
         assert_eq!(closed, 2);
         assert!(!is_live("h1"));
         assert!(!is_live("h2"));
-        assert!(handles().lock().unwrap().is_empty());
+        assert!(handles().lock().is_empty());
     }
 
     #[test]

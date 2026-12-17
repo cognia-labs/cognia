@@ -10,20 +10,31 @@
 //! claimed (`admitted`) handoffs for replay.
 
 use cognia_secrets::{
-    host_secrets::{self, HostSecretKind, SecretDependency},
+    host_secrets::{self, HostSecretKind},
     secret_store,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-const SERVICE: &str = "com.cognia.connectors.webhook-ingress";
-const ADMITTED_SERVICE: &str = "com.cognia.connectors.webhook-admitted";
-const EPOCH_SERVICE: &str = "com.cognia.connectors.webhook-credential-epoch";
-const MAX_ENTRIES: usize = 256;
-const MAX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+use super::durable_ingress::{self, DurableIngressConfig, IngressRow};
+
+const CFG: DurableIngressConfig = DurableIngressConfig {
+    service: "com.cognia.connectors.webhook-ingress",
+    admitted_service: "com.cognia.connectors.webhook-admitted",
+    epoch_service: "com.cognia.connectors.webhook-credential-epoch",
+    label: "webhook ingress",
+};
+
+const WEBHOOK_CREDENTIALS: &[&str] = &[
+    "clientSecret",
+    "webhookSecret",
+    "signingSecret",
+    "publicKey",
+    "verificationToken",
+];
+
+#[cfg(test)]
+const MAX_ENTRIES: usize = durable_ingress::MAX_ENTRIES;
 
 // Always acquire QUEUE_LOCK before secret_store / host_secrets locks.
 static QUEUE_LOCK: Mutex<()> = Mutex::new(());
@@ -38,13 +49,21 @@ pub struct PendingWebhookInbound {
     pub admitted: bool,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredWebhookInbound {
-    #[serde(flatten)]
-    pending: PendingWebhookInbound,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delivery_key: Option<String>,
+impl IngressRow for PendingWebhookInbound {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn set_admitted(&mut self, admitted: bool) {
+        self.admitted = admitted;
+    }
+    fn new_pending(id: String, body: String, received_at: u64) -> Self {
+        Self {
+            id,
+            payload: body,
+            received_at,
+            admitted: false,
+        }
+    }
 }
 
 /// Opaque proof of the exact verification secret generation used for a webhook.
@@ -63,16 +82,13 @@ impl WebhookSecretProof {
     }
 }
 
-fn account(adapter_id: &str) -> String {
-    hex::encode(Sha256::digest(adapter_id.as_bytes()))
-}
-
-fn credential_dependencies(adapter_id: &str) -> [SecretDependency; 2] {
-    [SERVICE, EPOCH_SERVICE].map(|service| SecretDependency {
-        service: service.to_string(),
-        account: account(adapter_id),
-        reset_on_write: service == EPOCH_SERVICE,
-    })
+fn active_credential(adapter_id: &str) -> Result<Option<&'static str>, String> {
+    for &cred in WEBHOOK_CREDENTIALS {
+        if super::keyring::get(adapter_id, cred)?.is_some() {
+            return Ok(Some(cred));
+        }
+    }
+    Ok(None)
 }
 
 fn with_secret_dependencies<T>(
@@ -83,69 +99,10 @@ fn with_secret_dependencies<T>(
     host_secrets::with_secret_dependency_group(
         HostSecretKind::Connector,
         &super::keyring::account_key(adapter_id, credential),
-        &credential_dependencies(adapter_id),
+        &durable_ingress::credential_dependencies(&CFG, adapter_id),
         &[],
         operation,
     )
-}
-
-fn read_service_queue(service: &str, account: &str) -> Result<Vec<StoredWebhookInbound>, String> {
-    let Some(saved) = secret_store::get(service, account)? else {
-        return Ok(Vec::new());
-    };
-    if saved.len() > MAX_QUEUE_BYTES {
-        return Err("webhook ingress exceeds its storage budget".into());
-    }
-    let queue: Vec<StoredWebhookInbound> =
-        serde_json::from_str(&saved).map_err(|_| "webhook ingress is unreadable".to_string())?;
-    if queue.len() > MAX_ENTRIES {
-        return Err("webhook ingress exceeds its entry budget".into());
-    }
-    Ok(queue)
-}
-
-fn encode_queue(queue: &[StoredWebhookInbound]) -> Result<Option<String>, String> {
-    if queue.is_empty() {
-        return Ok(None);
-    }
-    serde_json::to_string(queue)
-        .map(Some)
-        .map_err(|_| "webhook ingress encoding failed".into())
-}
-
-fn queue_mutation<'a>(
-    service: &'a str,
-    account: &'a str,
-    saved: Option<&'a str>,
-) -> secret_store::SecretMutation<'a> {
-    match saved {
-        Some(value) => secret_store::SecretMutation::Set {
-            service,
-            account,
-            value,
-        },
-        None => secret_store::SecretMutation::Delete { service, account },
-    }
-}
-
-fn persist_queue_pair(
-    account: &str,
-    pending: &[StoredWebhookInbound],
-    admitted: &[StoredWebhookInbound],
-) -> Result<(), String> {
-    let pending_json = encode_queue(pending)?;
-    let admitted_json = encode_queue(admitted)?;
-    if pending.len() + admitted.len() > MAX_ENTRIES
-        || pending_json.as_ref().map_or(0, String::len)
-            + admitted_json.as_ref().map_or(0, String::len)
-            > MAX_QUEUE_BYTES
-    {
-        return Err("webhook ingress is full".into());
-    }
-    secret_store::apply_batch(&[
-        queue_mutation(SERVICE, account, pending_json.as_deref()),
-        queue_mutation(ADMITTED_SERVICE, account, admitted_json.as_deref()),
-    ])
 }
 
 /// Capture the webhook verification secret and its persisted generation under
@@ -161,12 +118,12 @@ pub fn capture_secret(
     with_secret_dependencies(adapter_id, credential, || {
         let secret =
             super::keyring::get(adapter_id, credential)?.ok_or("webhook credentials changed")?;
-        let acct = account(adapter_id);
-        let epoch = match secret_store::get(EPOCH_SERVICE, &acct)? {
+        let acct = durable_ingress::account(adapter_id);
+        let epoch = match secret_store::get(CFG.epoch_service, &acct)? {
             Some(existing) => existing,
             None => {
                 let generated = uuid::Uuid::new_v4().to_string();
-                secret_store::set(EPOCH_SERVICE, &acct, &generated)?;
+                secret_store::set(CFG.epoch_service, &acct, &generated)?;
                 generated
             }
         };
@@ -189,128 +146,67 @@ pub fn enqueue_verified(
 ) -> Result<PendingWebhookInbound, String> {
     let _guard = QUEUE_LOCK.lock();
     with_secret_dependencies(adapter_id, &proof.credential, || {
-        let acct = account(adapter_id);
+        let acct = durable_ingress::account(adapter_id);
         if acct != proof.account
-            || secret_store::get(EPOCH_SERVICE, &acct)?.as_deref() != Some(proof.epoch.as_str())
+            || secret_store::get(CFG.epoch_service, &acct)?.as_deref() != Some(proof.epoch.as_str())
             || super::keyring::get(adapter_id, &proof.credential)?.as_deref()
                 != Some(proof.secret())
         {
             return Err("webhook credentials changed".into());
         }
-        enqueue_locked(adapter_id, payload, Some(&proof.epoch))
+        durable_ingress::enqueue_locked(&CFG, adapter_id, payload, Some(&proof.epoch))
     })
 }
 
-fn enqueue_locked(
-    adapter_id: &str,
-    payload: &str,
-    epoch: Option<&str>,
-) -> Result<PendingWebhookInbound, String> {
-    let acct = account(adapter_id);
-    let mut pending = read_service_queue(SERVICE, &acct)?;
-    let admitted = read_service_queue(ADMITTED_SERVICE, &acct)?;
-    let delivery_key = match epoch {
-        Some(epoch) => {
-            let mut digest = Sha256::new();
-            digest.update(epoch.as_bytes());
-            digest.update([0]);
-            digest.update(payload.as_bytes());
-            hex::encode(digest.finalize())
-        }
-        None => hex::encode(Sha256::digest(payload.as_bytes())),
-    };
-    if let Some(existing) = pending
-        .iter()
-        .chain(admitted.iter())
-        .find(|row| row.delivery_key.as_deref().unwrap_or(&row.pending.id) == delivery_key)
-    {
-        return Ok(existing.pending.clone());
-    }
-    if pending.len() + admitted.len() >= MAX_ENTRIES || payload.len() > MAX_PAYLOAD_BYTES {
-        return Err("webhook ingress is full".into());
-    }
-    let row = PendingWebhookInbound {
-        id: uuid::Uuid::new_v4().to_string(),
-        payload: payload.to_string(),
-        received_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
-        admitted: false,
-    };
-    pending.push(StoredWebhookInbound {
-        pending: row.clone(),
-        delivery_key: Some(delivery_key),
-    });
-    let saved = serde_json::to_string(&pending).map_err(|_| "webhook ingress encoding failed")?;
-    let admitted_bytes = if admitted.is_empty() {
-        0
-    } else {
-        serde_json::to_string(&admitted)
-            .map_err(|_| "webhook ingress encoding failed")?
-            .len()
-    };
-    if saved.len() + admitted_bytes + 1 > MAX_QUEUE_BYTES {
-        return Err("webhook ingress is full".into());
-    }
-    secret_store::set(SERVICE, &acct, &saved)?;
-    Ok(row)
-}
-
 /// List retained pending and already-claimed webhook deliveries for `adapter_id`.
+/// Unclaimed pending rows are exposed only while an active verification
+/// credential remains installed under the dependency group lock.
 pub fn list(adapter_id: &str) -> Result<Vec<PendingWebhookInbound>, String> {
     let _guard = QUEUE_LOCK.lock();
-    let acct = account(adapter_id);
-    let mut rows: Vec<_> = read_service_queue(ADMITTED_SERVICE, &acct)?
-        .into_iter()
-        .map(|mut row| {
-            row.pending.admitted = true;
-            row.pending
-        })
-        .collect();
-    rows.extend(
-        read_service_queue(SERVICE, &acct)?
-            .into_iter()
-            .map(|row| row.pending),
-    );
+    let acct = durable_ingress::account(adapter_id);
+    let mut rows = durable_ingress::read_admitted_rows::<PendingWebhookInbound>(&CFG, &acct)?;
+    if let Some(cred) = active_credential(adapter_id)? {
+        let pending = with_secret_dependencies(adapter_id, cred, || {
+            durable_ingress::read_service_queue::<PendingWebhookInbound>(&CFG, CFG.service, &acct)
+        })?;
+        rows.extend(pending.into_iter().map(|row| row.pending));
+    }
     rows.sort_by_key(|row| row.received_at);
     Ok(rows)
 }
 
 /// Atomically transfer one pending webhook occurrence to durable JS handoff
 /// ownership. Idempotent for an already-admitted ID; returns `false` if absent
-/// or revoked.
+/// or if verification credentials were revoked.
 pub fn claim(adapter_id: &str, id: &str) -> Result<bool, String> {
     let _guard = QUEUE_LOCK.lock();
-    let acct = account(adapter_id);
-    let mut admitted = read_service_queue(ADMITTED_SERVICE, &acct)?;
+    let acct = durable_ingress::account(adapter_id);
+    let admitted = durable_ingress::read_service_queue::<PendingWebhookInbound>(
+        &CFG,
+        CFG.admitted_service,
+        &acct,
+    )?;
     if admitted.iter().any(|row| row.pending.id == id) {
         return Ok(true);
     }
-    let mut pending = read_service_queue(SERVICE, &acct)?;
-    let Some(pos) = pending.iter().position(|row| row.pending.id == id) else {
+    let Some(cred) = active_credential(adapter_id)? else {
         return Ok(false);
     };
-    let mut row = pending.remove(pos);
-    row.pending.admitted = true;
-    admitted.push(row);
-    persist_queue_pair(&acct, &pending, &admitted)?;
-    Ok(true)
+    with_secret_dependencies(adapter_id, cred, || {
+        durable_ingress::claim_from_pending(&CFG, &acct, id, admitted)
+    })
 }
 
 /// Release one exact delivery occurrence only after durable JS admission.
 pub fn acknowledge(adapter_id: &str, id: &str) -> Result<(), String> {
     let _guard = QUEUE_LOCK.lock();
-    let acct = account(adapter_id);
-    let mut pending = read_service_queue(SERVICE, &acct)?;
-    let mut admitted = read_service_queue(ADMITTED_SERVICE, &acct)?;
-    let before = pending.len() + admitted.len();
-    pending.retain(|row| row.pending.id != id);
-    admitted.retain(|row| row.pending.id != id);
-    if before != pending.len() + admitted.len() {
-        persist_queue_pair(&acct, &pending, &admitted)?;
-    }
-    Ok(())
+    let acct = durable_ingress::account(adapter_id);
+    let Some(cred) = active_credential(adapter_id)? else {
+        return durable_ingress::acknowledge_admitted_only::<PendingWebhookInbound>(&CFG, &acct, id);
+    };
+    with_secret_dependencies(adapter_id, cred, || {
+        durable_ingress::acknowledge_both::<PendingWebhookInbound>(&CFG, &acct, id)
+    })
 }
 
 /// Advance the webhook credential epoch before mutating a verification secret.
@@ -319,7 +215,7 @@ pub(crate) fn replace_secret(
     write_secret: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let _guard = QUEUE_LOCK.lock();
-    advance_epoch(adapter_id)?;
+    durable_ingress::advance_epoch(&CFG, adapter_id)?;
     write_secret()
 }
 
@@ -330,17 +226,9 @@ pub(crate) fn delete_secret_and_clear(
     delete_secret: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let _guard = QUEUE_LOCK.lock();
-    advance_epoch(adapter_id)?;
+    durable_ingress::advance_epoch(&CFG, adapter_id)?;
     delete_secret()?;
-    secret_store::delete(SERVICE, &account(adapter_id))
-}
-
-fn advance_epoch(adapter_id: &str) -> Result<(), String> {
-    secret_store::set(
-        EPOCH_SERVICE,
-        &account(adapter_id),
-        &uuid::Uuid::new_v4().to_string(),
-    )
+    durable_ingress::delete_pending(&CFG, adapter_id)
 }
 
 #[cfg(test)]
@@ -424,5 +312,24 @@ mod tests {
         assert_eq!(dup.id, first_id);
 
         crate::keyring::delete(adapter, "clientSecret").unwrap();
+    }
+
+    #[test]
+    fn direct_secret_revocation_hides_and_blocks_orphan_unclaimed_rows() {
+        let adapter = "qq-durable-direct-revoke";
+        crate::keyring::set(adapter, "clientSecret", "secret-raw").unwrap();
+        let proof = capture_secret(adapter, "clientSecret").unwrap().unwrap();
+        let row = enqueue_verified(adapter, r#"{"op":0,"id":"orphan"}"#, &proof).unwrap();
+
+        // Simulate a direct secret_store revocation that bypassed `keyring::delete`.
+        secret_store::delete(
+            host_secrets::CONNECTOR_SERVICE,
+            &crate::keyring::account_key(adapter, "clientSecret"),
+        )
+        .unwrap();
+
+        assert!(list(adapter).unwrap().is_empty());
+        assert!(!claim(adapter, &row.id).unwrap());
+        durable_ingress::delete_pending(&CFG, adapter).unwrap();
     }
 }

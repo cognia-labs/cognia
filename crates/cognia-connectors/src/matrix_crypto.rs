@@ -1,3 +1,10 @@
+//! Matrix end-to-end encryption (Olm/Megolm) state machine and RPC helpers.
+//!
+//! Wraps `matrix-sdk-crypto` (`OlmMachine`) backed by a per-adapter SQLite
+//! crypto store to handle device initialization, sync key updates, outgoing
+//! key-management requests, room event encryption/decryption, and encrypted
+//! media attachments.
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
@@ -19,6 +26,7 @@ use ruma::{DeviceId, OneTimeKeyAlgorithm, RoomId, TransactionId, UInt, UserId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+/// Request payload to initialize or open a Matrix crypto store for an adapter.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoInitRequest {
@@ -29,6 +37,8 @@ pub struct MatrixCryptoInitRequest {
     pub store_passphrase: Option<String>,
 }
 
+/// Serialized Matrix client-server request produced by `OlmMachine` for the
+/// connector to send upstream (such as key uploads or key queries).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoOutgoingRequest {
@@ -39,6 +49,8 @@ pub struct MatrixCryptoOutgoingRequest {
     pub body: Value,
 }
 
+/// Request payload to acknowledge a completed [`MatrixCryptoOutgoingRequest`]
+/// with its upstream HTTP response body.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoMarkSentRequest {
@@ -48,6 +60,8 @@ pub struct MatrixCryptoMarkSentRequest {
     pub response: Value,
 }
 
+/// Sync delta fed into `OlmMachine` to process to-device events, device-list
+/// changes, and one-time key counts.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoReceiveSyncRequest {
@@ -65,6 +79,7 @@ pub struct MatrixCryptoReceiveSyncRequest {
     pub next_batch_token: Option<String>,
 }
 
+/// Request payload to decrypt an encrypted Matrix room event.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoDecryptRequest {
@@ -73,12 +88,14 @@ pub struct MatrixCryptoDecryptRequest {
     pub event: Value,
 }
 
+/// Decrypted Matrix room event returned to the connector.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoDecryptResponse {
     pub event: Value,
 }
 
+/// Request payload to encrypt an outgoing Matrix room event.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCryptoEncryptRequest {
