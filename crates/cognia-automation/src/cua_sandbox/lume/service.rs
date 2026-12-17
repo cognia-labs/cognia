@@ -3249,6 +3249,21 @@ esac
         std::fs::create_dir_all(&vm).unwrap();
         std::fs::write(vm.join("disk.img"), b"disk").unwrap();
         std::fs::write(vm.join("nvram.bin"), b"nvram").unwrap();
+        // Verify the fresh executable before starting lifecycle deadlines. On
+        // macOS the first launch alone can take several seconds. This read
+        // also checks the VM path and inspection payload used by the driver.
+        let ready = cli::bounded(
+            cli::command(&binary, &["get".into()]),
+            Vec::new(),
+            Duration::from_secs(30),
+            fresh_cancel(),
+        )
+        .await
+        .expect("the Lume fixture must answer its initial inspection");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ready).unwrap(),
+            inspection
+        );
         let mut owned = test_resource();
         owned.disk = Some(identity(&vm.join("disk.img")).unwrap());
         owned.nvram = Some(identity(&vm.join("nvram.bin")).unwrap());
@@ -3555,7 +3570,11 @@ esac
         };
         tokio::time::timeout(Duration::from_secs(2), async {
             while !root.path().join("get-entered").exists() {
-                tokio::task::yield_now().await;
+                assert!(
+                    !work.is_finished(),
+                    "qualification exited before inspecting the VM"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

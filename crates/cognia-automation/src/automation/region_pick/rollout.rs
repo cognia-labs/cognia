@@ -1,5 +1,5 @@
-//! Whether the picker, and its snapping to individual controls, is switched
-//! on (region picker plan §6 回滚, §8).
+//! Rollout and kill-switch state controlling whether the region picker and
+//! individual-control snapping are enabled.
 //!
 //! Each supported desktop platform ships a default, and the person can still
 //! override either switch in Settings. If a platform later shows a stray click,

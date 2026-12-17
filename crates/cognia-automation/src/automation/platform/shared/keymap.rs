@@ -1,4 +1,4 @@
-//! ADR-0020 W2 — backend-agnostic key chord parser.
+//! ADR-0020 — backend-agnostic key chord parser.
 //!
 //! Pre-W2, modifier chords (`ctrl+shift+t`) only worked on Windows
 //! because the `uiautomation::inputs::Keyboard::send_keys` API

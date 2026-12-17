@@ -4,7 +4,7 @@
 //! Two encodings are in play and they are deliberately different:
 //!
 //! - **For the overlay** the frame must reach the webview fast — the whole
-//!   freeze has a 300 ms budget (plan §3). macOS ScreenCaptureKit already hands
+//!   freeze has a 300 ms budget. macOS ScreenCaptureKit already hands
 //!   back a PNG, so it is passed straight through. On Windows `xcap` returns
 //!   raw RGBA, and an uncompressed BMP is the format a browser decodes without
 //!   the encoder spending a few hundred milliseconds compressing a 4K frame.

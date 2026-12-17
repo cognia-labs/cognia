@@ -36,7 +36,7 @@ pub const DEFAULT_EXEC_USER: &str = "cua";
 /// created with, and attestation can compare it against what was asked.
 pub const EXEC_USER_LABEL: &str = "cognia.cua.exec-user";
 pub const AUTH_TOKEN_ENV: &str = "COGNIA_CUA_AUTH_TOKEN";
-/// The Selkies master token (ADR-0234 Phase 4), passed like the auth token: by
+/// The Selkies master token (ADR-0234), passed like the auth token: by
 /// name on argv, value only in the `docker` child's environment.
 pub const STREAM_TOKEN_ENV: &str = "COGNIA_SELKIES_MASTER_TOKEN";
 /// The container port the Selkies variant serves its page, API and stream on.

@@ -619,6 +619,9 @@ impl AutomationBackend for UiaBackend {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             operations: OperationCapabilities {
+                strict_background_window: None,
+                strict_background_window_slots: None,
+                strict_background_window_find: None,
                 app_sessions: true,
                 window_op: true,
                 element_click: true,

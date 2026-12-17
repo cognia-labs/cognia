@@ -192,6 +192,8 @@ struct NativeBinding {
 }
 
 pub(crate) struct SessionEngine {
+    #[cfg(target_os = "macos")]
+    pub(crate) windows: super::background::sessions::Windows,
     host: Arc<EngineHost>,
     candidate: Option<AgentDesktop>,
     native: HashMap<String, NativeBinding>,
@@ -236,6 +238,8 @@ impl SessionEngine {
             host,
             candidate,
             native: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            windows: Default::default(),
         }
     }
     pub fn uses_candidate(&self) -> bool {

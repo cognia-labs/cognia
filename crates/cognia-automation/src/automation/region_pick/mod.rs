@@ -1,4 +1,4 @@
-//! Desktop region picker (框选区域): freeze the display under the pointer,
+//! Desktop region picker: freeze the display under the pointer,
 //! let the user snap to a control or a window or drag a rectangle, and turn
 //! the confirmed selection into a screenshot — and, when the selection is a
 //! control or a window, a re-resolvable reference the agent can act on later.
@@ -6,7 +6,7 @@
 //! Design: `docs/plans/2026-11-17-cross-platform-desktop-region-picker.md`
 //! (decisions D1–D13). The parts that matter here:
 //!
-//! - **Freeze first (D3).** The display is captured *before* the overlay
+//! - **Freeze first.** The display is captured *before* the overlay
 //!   appears and the overlay shows that frame, so the screenshot is the
 //!   picture the user drew on, and no capture-exclusion mechanism is needed —
 //!   macOS 15 stopped honouring `sharingType` for ScreenCaptureKit.
@@ -15,7 +15,7 @@
 //!   live query, on the [`probe`] thread, scoped to the window found first so
 //!   it never hits the overlay itself.
 //! - **One slot, take-once results (§3).** [`session::PickStore`].
-//! - **Layering (D11).** Everything here is window-free. The overlay window,
+//! - **Layering.** Everything here is window-free. The overlay window,
 //!   NSPanel conversion, focus restore and the Tauri commands live in the app
 //!   shell (`src-tauri/src/capture/region_picker.rs`).
 //!
@@ -374,7 +374,7 @@ impl RegionPicker {
         platform::uses_system_portal()
     }
 
-    /// The one gate every entry point reads (plan §6 回滚).
+    /// The single capability gate every entry point reads for feature rollout/rollback.
     pub fn capabilities(&self) -> PickCapabilities {
         gate(platform::capabilities(), self.rollout())
     }
@@ -736,7 +736,7 @@ impl RegionPicker {
         }
         // Hold `active_portal_cancel` across BOTH the session check and cancel-handle
         // registration so `cancel`/`cancel_any` cannot interleave between them and
-        // let a cancelled session still launch the Wayland screenshot portal (F15).
+        // let a cancelled session still launch the Wayland screenshot portal.
         let rx = {
             let mut active = self.active_portal_cancel.lock();
             match self.store.current() {
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn switches_cannot_open_a_platform_without_a_picker() {
-        // Linux (plan §4): dormant whatever the stored choices say.
+        // Linux: dormant whatever the stored choices say.
         let linux = gate(platform(false, false), switches(true, true));
         assert!(!linux.supported);
         assert!(!linux.platform_supported);
@@ -1250,7 +1250,7 @@ mod tests {
         assert!(picker.current().is_none());
 
         // 4. Cancelling before portal invocation must prevent `run_portal` from launching
-        //    even under concurrent lock contention (F15).
+        //    even under concurrent lock contention.
         let ticket = picker
             .store
             .begin(PickSource::Shortcut, 11, Instant::now())

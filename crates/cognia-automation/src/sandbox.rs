@@ -1,7 +1,7 @@
 //! The automation crate's sandbox surface (ADR-0028).
 //!
 //! The execution sandbox itself — backends, policy, launchers — is
-//! `cognia-exec-sandbox` (ADR-0196 P2), re-exported below so
+//! `cognia-exec-sandbox` (ADR-0196), re-exported below so
 //! `crate::sandbox::…`, `app_lib::sandbox::…` and every `generate_handler!`
 //! path resolve unchanged. What stays here is what needs this crate: the
 //! three Tauri commands, which record into the automation audit ring through
@@ -36,7 +36,7 @@ where
 }
 
 /// Tauri-exposed read-only diagnostic. The Settings → Sandbox tab
-/// (Phase 7) polls this to drive the status badge ("Active" / "Setup
+/// polls this to drive the status badge ("Active" / "Setup
 /// required" / "Unavailable") and the "Retry setup" button visibility.
 ///
 /// Cheap — no I/O, no keyring, no spawn. Safe to poll on a 5s interval.
@@ -169,7 +169,7 @@ pub fn admit_sandbox_call(
 /// Flow: check the owning plugin's grants via [`admit_sandbox_call`], derive a
 /// `SandboxPolicy` from `(tool, request)` via `policy::policy_for`, then
 /// dispatch through `run_confined`. Each call is also recorded in the shared
-/// `AuditRing` with `Surface::Sandbox` (ADR-0028 Phase 14) so the Diagnostics
+/// `AuditRing` with `Surface::Sandbox` (ADR-0028) so the Diagnostics
 /// tab can surface allow/deny/error counts alongside the desktop-automation
 /// surfaces.
 ///

@@ -29,12 +29,12 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use objc2_application_services::{
-    AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
-    kAXTrustedCheckOptionPrompt,
+    kAXTrustedCheckOptionPrompt, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
+    AXUIElement, AXValue, AXValueType,
 };
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRange, CFRetained, CFString, CFType,
-    CFURL, CGPoint, CGRect, CGSize,
+    CGPoint, CGRect, CGSize, CFURL,
 };
 
 use crate::automation::types::Rect;
@@ -149,6 +149,65 @@ impl AxElement {
                 .attribute_value_count(&attribute, NonNull::from(&mut count))
         };
         (error == AXError::Success && count >= 0).then_some(count as usize)
+    }
+
+    /// Background observations must preserve an explicit empty string. Missing
+    /// or non-text values cannot satisfy even an empty equality condition.
+    pub(crate) fn exact_text(&self) -> Option<String> {
+        self.bounded_text(usize::MAX)
+    }
+
+    pub(super) fn bounded_text(&self, bytes: usize) -> Option<String> {
+        let value = self.copy_attribute("AXValue")?;
+        let text = value.downcast_ref::<CFString>()?;
+        // Reject oversized CFStrings before allocating a UTF-8 copy.
+        if usize::try_from(text.length()).ok()? > bytes {
+            return None;
+        }
+        let text = text.to_string();
+        (text.len() <= bytes).then_some(text)
+    }
+
+    pub(crate) fn value_writable(&self) -> Result<bool, i32> {
+        self.attribute_writable("AXValue")
+    }
+
+    pub(crate) fn selected_text_writable(&self) -> Result<bool, i32> {
+        self.attribute_writable("AXSelectedText")
+    }
+
+    fn attribute_writable(&self, name: &str) -> Result<bool, i32> {
+        let mut writable = 0;
+        // SAFETY: the element is retained and writable lives across this call.
+        ax_result(unsafe {
+            self.0
+                .is_attribute_settable(&CFString::from_str(name), NonNull::from(&mut writable))
+        })?;
+        Ok(writable != 0)
+    }
+
+    pub(crate) fn supports_press(&self) -> Result<bool, i32> {
+        let mut out: *const CFArray = std::ptr::null();
+        // SAFETY: on success the Copy rule returns an owned CFArray.
+        ax_result(unsafe { self.0.copy_action_names(NonNull::from(&mut out)) })?;
+        let ptr = NonNull::new(out.cast_mut()).ok_or(AXError::Failure.0)?;
+        let names = unsafe { CFRetained::from_raw(ptr) };
+        let items = unsafe { names.cast_unchecked::<CFType>() };
+        let press = items.iter().any(|item| {
+            item.downcast_ref::<CFString>()
+                .is_some_and(|s| s.to_string() == "AXPress")
+        });
+        Ok(press)
+    }
+
+    // Failure to enumerate a container must never be interpreted as absence.
+    pub(crate) fn bounded_children(&self, remaining: usize) -> Option<Vec<Self>> {
+        let count = self.attribute_count("AXChildren")?;
+        if count > remaining {
+            return None;
+        }
+        let children = read_children_page(self, 0, count);
+        (children.len() == count).then_some(children)
     }
 
     pub fn role(&self) -> Option<String> {
@@ -405,7 +464,7 @@ pub fn system_wide_focused_pid() -> Option<u32> {
 /// Owning process of an element.
 pub fn element_pid(element: &AxElement) -> Option<u32> {
     let mut pid: i32 = 0; // `pid_t` is `i32` on Darwin.
-    // SAFETY: `pid` is a valid out-parameter.
+                          // SAFETY: `pid` is a valid out-parameter.
     let error = unsafe { element.0.pid(NonNull::from(&mut pid)) };
     (error == AXError::Success && pid > 0).then_some(pid as u32)
 }
@@ -423,6 +482,16 @@ pub fn set_messaging_timeout(element: &AxElement, seconds: f32) {
 /// The `AXSelectedTextRange` value, still wrapped.
 fn selected_range_value(element: &AxElement) -> Option<CFRetained<CFType>> {
     element.copy_attribute("AXSelectedTextRange")
+}
+
+/// A collapsed, valid CFRange only. AXSelectedText replaces a nonempty selection.
+pub(super) fn insertion_point(element: &AxElement) -> Option<usize> {
+    let value = selected_range_value(element)?;
+    let range = ax_value_get::<CFRange>(&value)?;
+    if range.length != 0 {
+        return None;
+    }
+    usize::try_from(range.location).ok()
 }
 
 /// Length of the selected text range, in characters.
@@ -466,6 +535,12 @@ pub fn window_of(element: &AxElement) -> Option<AxElement> {
     element.element_attribute("AXWindow")
 }
 
+/// A sheet can point at the enclosing window via AXWindow while having a
+/// different top-level element. Require both links for an off-Space proof.
+pub(super) fn top_level_of(element: &AxElement) -> Option<AxElement> {
+    element.element_attribute("AXTopLevelUIElement")
+}
+
 /// How far up the AX ancestor chain `web_area_url` will walk. Deep enough to
 /// escape a nested editor, shallow enough that a pathological tree cannot turn
 /// one selection into hundreds of cross-process messages.
@@ -487,6 +562,18 @@ pub fn web_area_url(element: &AxElement) -> Option<String> {
         current = parent(&current)?;
     }
     None
+}
+
+/// Finder uses file-reference URLs. The URI itself can contain only a volume
+/// and file ID. Resolve its POSIX path locally without opening the item.
+pub(super) fn finder_item_path(el: &AxElement) -> Option<std::path::PathBuf> {
+    let value = el.copy_attribute("AXURL")?;
+    let url = value.downcast_ref::<CFURL>()?;
+    if !url.string().to_string().starts_with("file:///") {
+        return None;
+    }
+    let path = url.file_system_path(objc2_core_foundation::CFURLPathStyle::CFURLPOSIXPathStyle)?;
+    Some(path.to_string().into())
 }
 
 /// `AXURL` is a CFURL on Chromium and WebKit, but a few hosts hand back a
@@ -761,6 +848,9 @@ mod tests {
         assert_eq!(element_pid(&app), Some(999_999));
         assert_eq!(read_rect(&app), None);
         assert_eq!(read_bool(&app, "AXEnabled"), None);
+        assert_eq!(insertion_point(&app), None);
+        assert!(app.selected_text_writable().is_err());
+        assert!(top_level_of(&app).is_none());
         assert_eq!(resolve_window_root(&app).identity(), app.identity());
         assert!(focus_element(&app).is_err());
         assert!(activate_application(&app).is_err());

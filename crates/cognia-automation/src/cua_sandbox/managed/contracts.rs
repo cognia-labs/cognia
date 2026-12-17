@@ -267,7 +267,7 @@ pub struct ManagedDesktopMonitor {
 /// The editable part of a configuration (ADR-0233 amendment A1). Owner, Host,
 /// revision, credential generation and release are never caller input: the
 /// Host derives them, so a browser cannot claim another account or invent the
-/// digest it is about to qualify. Region stays unsupported (A10).
+/// digest it is about to qualify. Region stays unsupported.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedDesktopConfigDraft {

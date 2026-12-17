@@ -264,7 +264,7 @@ pub(super) async fn capture_decoded(
     }
     let encoded_string: String = bytes.into();
     // Run base64 + full pixel validation on the blocking pool so capture never
-    // starves the Tokio async runtime while holding the desktop control lock (P01).
+    // starves the Tokio async runtime while holding the desktop control lock.
     let (width, height, format, encoded_string, image) = tokio::task::spawn_blocking(move || {
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&encoded_string)

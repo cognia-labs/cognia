@@ -320,6 +320,19 @@ pub struct Call<'a> {
     pub target: TargetMeta,
 }
 
+/// The local picker and its bounded operations use a separate, non-activating
+/// approval path. Cleanup commands never enter a permission or consent queue.
+pub(crate) fn strict_window_command(command: &str) -> bool {
+    matches!(
+        command,
+        "list_windows"
+            | "bind_window"
+            | "read_window"
+            | "perform_window_action"
+            | "wait_for_condition"
+    )
+}
+
 impl<'a> Call<'a> {
     /// Shell-class commands run arbitrary host code (or, when a sandbox tier is
     /// active, sandboxed code). They must always face an informed consent
@@ -337,14 +350,31 @@ impl<'a> Call<'a> {
     /// than any single action, and a `Whitelist` tier would otherwise auto-allow
     /// it with no review at all.
     pub fn forces_per_call(&self) -> bool {
-        self.is_shell_class() || matches!(self.command, "record_start")
+        self.is_shell_class()
+            || matches!(self.command, "record_start")
+            || strict_window_command(self.command)
     }
 
     pub fn kind(&self) -> CallKind {
         match self.command {
-            "click" | "type" | "keys" | "invoke_pattern" | "window_op" | "mouse_move" | "drag"
-            | "scroll" | "hold_key" | "mouse_button" | "paste" | "launch_app" | "computer_use"
-            | "perform_action" | "bash" | "text_editor" | "record_start" => CallKind::Driving,
+            "click"
+            | "type"
+            | "keys"
+            | "invoke_pattern"
+            | "window_op"
+            | "mouse_move"
+            | "drag"
+            | "scroll"
+            | "hold_key"
+            | "mouse_button"
+            | "paste"
+            | "launch_app"
+            | "computer_use"
+            | "perform_action"
+            | "perform_window_action"
+            | "bash"
+            | "text_editor"
+            | "record_start" => CallKind::Driving,
             _ => CallKind::ReadOnly,
         }
     }
@@ -420,7 +450,7 @@ impl ConsentPrompt {
     /// `GrantKey::from_prompt` keys happily on `None`, so a grant would still
     /// form and still match.
     pub fn is_one_shot(&self) -> bool {
-        self.command == "record_start"
+        self.command == "record_start" || strict_window_command(&self.command)
     }
 }
 
@@ -600,12 +630,36 @@ impl PermissionGate {
         self.inner.write().enabled = false;
     }
 
+    #[cfg(any(feature = "tauri-host", test))]
+    pub(crate) fn window_preflight_enabled(&self, surface: Surface) -> bool {
+        let s = self.inner.read();
+        let tier = match surface {
+            Surface::Workflow => s.per_surface.workflow.tier,
+            Surface::ComputerUse => s.per_surface.computer_use.tier,
+            _ => return false,
+        };
+        !self.kill_switch_engaged() && s.enabled && effective_tier(&s, tier) != Tier::Off
+    }
+
     pub fn evaluate(&self, call: &Call<'_>) -> Decision {
         // Emergency kill switch — a hard stop for every call, passive
         // inspection included. Cleared only when the operator explicitly
         // re-enables the engine (`set_enabled(true)`), never by a bulk save.
         if self.kill_switch.load(Ordering::SeqCst) {
             return Decision::Deny(AutomationError::KillSwitchActive);
+        }
+        if strict_window_command(call.command)
+            && (!matches!(call.surface, Surface::Workflow | Surface::ComputerUse)
+                || call.plugin_id.is_some()
+                || call
+                    .target
+                    .process_name
+                    .as_deref()
+                    .is_none_or(|name| name.trim().is_empty()))
+        {
+            return Decision::Deny(AutomationError::PermissionDenied {
+                reason: "missing local window owner or target".into(),
+            });
         }
         let s = self.inner.read();
         // Passive inspection powers the Settings → Inspector diagnostic and is
@@ -1229,6 +1283,47 @@ mod tests {
             }
             other => panic!("expected a consent prompt, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn strict_window_commands_require_explicit_non_reusable_approval() {
+        let gate = PermissionGate::new(AutomationSettings {
+            enabled: true,
+            default_tier: Tier::Whitelist,
+            ..Default::default()
+        });
+        for surface in [Surface::Workflow, Surface::ComputerUse] {
+            assert!(gate.window_preflight_enabled(surface));
+            for command in [
+                "list_windows",
+                "bind_window",
+                "read_window",
+                "perform_window_action",
+                "wait_for_condition",
+            ] {
+                let call = Call {
+                    command,
+                    surface,
+                    plugin_id: None,
+                    target: TargetMeta {
+                        process_name: Some("Fixture".into()),
+                        window_title: None,
+                    },
+                };
+                assert!(!call.is_passive_inspection());
+                assert_eq!(
+                    matches!(call.kind(), CallKind::Driving),
+                    command == "perform_window_action"
+                );
+                let Decision::RequireConsent { prompt } = gate.evaluate(&call) else {
+                    panic!("{command} cannot inherit a whitelist grant");
+                };
+                assert!(prompt.is_one_shot());
+            }
+        }
+        assert!(!gate.window_preflight_enabled(Surface::Plugin));
+        gate.engage_kill_switch();
+        assert!(!gate.window_preflight_enabled(Surface::Workflow));
     }
 
     #[test]

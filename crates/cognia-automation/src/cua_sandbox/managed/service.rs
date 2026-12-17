@@ -54,7 +54,7 @@ pub struct ManagedDesktopService {
     store: Arc<JournalStore>,
     state: Arc<Mutex<ManagedDesktopJournal>>,
     // Weak per-desktop operation locks prevent slow provider checks on one desktop
-    // from stalling unrelated desktops while guaranteeing zero map leaks (P03).
+    // from stalling unrelated desktops while guaranteeing zero map leaks.
     desktop_operations:
         Arc<Mutex<std::collections::BTreeMap<String, std::sync::Weak<Mutex<()>>>>>,
     template_operations: Arc<Mutex<()>>,
@@ -830,7 +830,7 @@ impl ManagedDesktopService {
         let admission = self.quoted_admission(&c, &input.quote_id, live, self.now().await).await?;
         let key = self.secrets.provider_key(&c).await?;
         // Lock the prospective desktop ID before inserting so periodic reconcile
-        // never races `create` while unrelated desktops remain unblocked (P03).
+        // never races `create` while unrelated desktops remain unblocked.
         let desktop_id = Uuid::new_v4().to_string();
         let desktop_op = self.desktop_operation_lock(&desktop_id).await;
         let _op = desktop_op.lock().await;
@@ -930,7 +930,7 @@ impl ManagedDesktopService {
             drop(_op);
             // Wait for any in-flight initial creation of the matched idempotent
             // desktop to finish so a concurrent retry never returns premature `Creating`
-            // for a desktop whose creation subsequently rolls back via `creation_not_sent` (P03).
+            // for a desktop whose creation subsequently rolls back via `creation_not_sent`.
             let existing_op = self.desktop_operation_lock(&row.desktop.id).await;
             let _existing_guard = existing_op.lock().await;
             let settled = self
@@ -1665,7 +1665,7 @@ impl ManagedDesktopService {
         };
         let mut first = None;
         // Reconcile each desktop under its own per-desktop lock so one slow
-        // provider check never blocks unrelated desktops' operations (P03).
+        // provider check never blocks unrelated desktops' operations.
         for id in &desktops {
             if !self.diagnostic_reconcile
                 && self.diagnostic_holds.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
@@ -1728,7 +1728,7 @@ impl ManagedDesktopService {
 
 /// Cap retained historical `Destroyed` desktop records (and their heavy boundary
 /// proofs / byte counters) so the 32 MiB journal limit is never hit, while
-/// strictly pinning all smoke desktop IDs referenced by active receipts or runs (P04).
+/// strictly pinning all smoke desktop IDs referenced by active receipts or runs.
 const MAX_RETAINED_UNPINNED_DESTROYED_DESKTOPS: usize = 64;
 
 fn compact_destroyed_desktops(s: &mut ManagedDesktopJournal, keep_id: &str) -> Vec<String> {
@@ -3078,7 +3078,7 @@ pub(super) mod tests {
             Some("managed_desktop_provider_unavailable")
         );
 
-        // Journal compaction evicts unpinned destroyed rows beyond cap while preserving pinned smoke IDs (P04).
+        // Journal compaction evicts unpinned destroyed rows beyond cap while preserving pinned smoke IDs.
         let mut s = f.service.state.lock().await.clone();
         let template_row = s.desktops.get(&live.id).unwrap().clone();
         let pinned_id = "pinned-smoke".to_string();

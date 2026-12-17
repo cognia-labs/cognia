@@ -43,6 +43,9 @@ impl AutomationBackend for AtspiBackend {
         let wayland_only = is_pure_wayland_without_xtools();
         Capabilities {
             operations: OperationCapabilities {
+                strict_background_window: None,
+                strict_background_window_slots: None,
+                strict_background_window_find: None,
                 app_sessions: false,
                 window_op: false,
                 element_click: false,

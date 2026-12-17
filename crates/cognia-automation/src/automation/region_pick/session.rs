@@ -1,4 +1,4 @@
-//! The picker's single session slot and its result store (plan §3 生命周期).
+//! Single machine-wide picker session lifecycle slot and result store.
 //!
 //! One machine-wide slot: there is one pointer and one screen, so a second
 //! picker could only fight the first for both. States:

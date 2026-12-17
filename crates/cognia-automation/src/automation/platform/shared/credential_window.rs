@@ -1,6 +1,6 @@
 //! Detect whether the OS-focused window is a credential / password prompt.
 //!
-//! Used by the screenshot redaction path (ADR-0020 W1 — when
+//! Used by the screenshot redaction path (ADR-0020 — when
 //! `AutomationSettings.redact_screenshots == true`, the dispatcher swaps
 //! the captured bytes for a black image of the same dimensions if a
 //! credential prompt is on screen). Keeping the detection logic in a

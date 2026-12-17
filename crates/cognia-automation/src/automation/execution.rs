@@ -376,6 +376,12 @@ impl Admission {
         state.quarantined = true;
         notify(state);
     }
+    /// The selection may outlive its command's deadline, never a stop or reset.
+    pub(crate) fn same_epoch(&self) -> bool {
+        let state = self.control.0.lock();
+        !state.stopped && !state.quarantined && self.epoch == state.epoch
+    }
+
     pub(crate) fn same_run(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.control.0, &other.control.0)
             && self.epoch == other.epoch

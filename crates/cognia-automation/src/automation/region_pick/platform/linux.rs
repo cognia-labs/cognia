@@ -90,7 +90,7 @@ pub fn freeze_display_at(point: DesktopPoint) -> Result<(DisplayGeometry, Frozen
     // `Window::all()`, `capture_image()`, and Tauri overlay bounds use physical
     // X11 pixels. Convert every monitor back to physical coordinates once so
     // monitor selection, overlay placement, window snapping, and cropping share
-    // one coordinate space (F14).
+    // one coordinate space.
     let mut physical_monitors = Vec::with_capacity(monitors.len());
     let mut selection_scale = 1.0;
     for monitor in &monitors {
@@ -210,7 +210,7 @@ pub async fn capture_portal(mut cancel: watch::Receiver<bool>) -> Result<PortalC
     options.insert("interactive", Value::from(true));
 
     // Re-check cancellation right before invoking the interactive system portal
-    // so a cancel arriving during D-Bus setup never pops up a stale portal dialog (F15).
+    // so a cancel arriving during D-Bus setup never pops up a stale portal dialog.
     if *cancel.borrow() {
         return Ok(PortalCapture::Cancelled);
     }

@@ -43,6 +43,10 @@ use super::virtual_display::{
 };
 use super::worker::AutomationHandle;
 
+mod window;
+#[cfg(feature = "tauri-host")]
+pub use window::*;
+
 /// Bundled state that every automation command pulls from `tauri::State`.
 pub struct AutomationState {
     pub handle: AutomationHandle,
@@ -385,6 +389,24 @@ where
         ctx.turn_key.as_deref(),
         ctx.surface() == Surface::ComputerUse && ctx.remote_connection_id().is_none(),
     )?;
+    run_with_admission(&admission, app, state, ctx, gctx, command, do_call).await
+}
+
+// Strict window preflight resolves authoritative target facts under the
+// same admission that will govern consent and the actual native operation.
+async fn run_with_admission<T, F, Fut>(
+    admission: &super::execution::Admission,
+    app: Option<&AppHandle>,
+    state: &AutomationState,
+    ctx: &CallContext,
+    gctx: dispatcher::GateContext,
+    command: &str,
+    do_call: F,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
     admission
         .scope(dispatcher::run_gated(app, state, gctx, command, || {
             super::cua_route::with_agent_identity(

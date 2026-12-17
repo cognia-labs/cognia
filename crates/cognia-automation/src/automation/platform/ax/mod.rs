@@ -42,6 +42,7 @@
 //! by ref) remain unsupported: a stable, re-resolvable element ref is the harder
 //! follow-on.
 
+pub(crate) mod background;
 pub(crate) mod locator;
 mod observer;
 pub(crate) mod raw;
@@ -580,8 +581,14 @@ impl AutomationBackend for AxBackend {
     }
 
     fn capabilities(&self) -> Capabilities {
+        let strict = background::available();
         Capabilities {
             operations: OperationCapabilities {
+                strict_background_window: strict.then_some(1),
+                strict_background_window_slots: strict
+                    .then_some(crate::automation::background::WINDOW_SLOTS),
+                strict_background_window_find: (strict && background::find_available())
+                    .then_some(1),
                 app_sessions: true,
                 window_op: false,
                 element_click: true,
@@ -2107,3 +2114,6 @@ mod tests {
         assert_eq!(pick_name(None, None, None, None), None);
     }
 }
+
+#[cfg(test)]
+mod background_probe;

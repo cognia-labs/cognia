@@ -47,6 +47,15 @@ pub struct Capabilities {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationCapabilities {
+    /// Host-owned local IPC. Older hosts omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_background_window: Option<u8>,
+    /// Number of independent, user-selected local window targets per session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_background_window_slots: Option<u8>,
+    /// Local, read-only content matching. No control snapshots or write tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_background_window_find: Option<u8>,
     pub app_sessions: bool,
     pub window_op: bool,
     pub element_click: bool,
@@ -748,6 +757,25 @@ mod tests {
             assert_eq!(serde_json::to_string(&kind).unwrap(), wire);
             assert_eq!(roundtrip(&kind), kind);
         }
+    }
+
+    #[test]
+    fn strict_window_capabilities_leave_legacy_backends_unchanged() {
+        let legacy = serde_json::to_value(OperationCapabilities::default()).unwrap();
+        assert!(legacy.get("strictBackgroundWindowSlots").is_none());
+        assert!(legacy.get("strictBackgroundWindowFind").is_none());
+        let decoded: OperationCapabilities = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.strict_background_window_slots, None);
+        let strict = OperationCapabilities {
+            strict_background_window: Some(1),
+            strict_background_window_slots: Some(crate::automation::background::WINDOW_SLOTS),
+            strict_background_window_find: Some(1),
+            ..decoded
+        };
+        let encoded = serde_json::to_value(strict).unwrap();
+        assert_eq!(encoded["strictBackgroundWindowFind"], 1);
+        assert_eq!(encoded["strictBackgroundWindow"], 1);
+        assert_eq!(encoded["strictBackgroundWindowSlots"], 4);
     }
 
     #[test]

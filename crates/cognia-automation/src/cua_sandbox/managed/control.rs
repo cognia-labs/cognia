@@ -1909,7 +1909,7 @@ impl ManagedDesktopService {
         // On a fresh/reconnected client (`c.client.is_none()`), verify the live
         // remote boundary BEFORE opening a WSS connection with guest/traffic
         // tokens or decoding untrusted pixels; on steady-state reuse, use the
-        // local pre-check and verify the live boundary once post-capture (P01).
+        // local pre-check and verify the live boundary once post-capture.
         let row = if c.client.is_none() {
             self.control_check(p, id, generation, authority, smoke)
                 .await?
@@ -2489,7 +2489,7 @@ impl ManagedDesktopService {
         );
         // Live remote boundary was already verified immediately before executing
         // the guest action; revalidate local lease/authority post-action without
-        // paying a second remote envd round-trip or failing an applied input (P02).
+        // paying a second remote envd round-trip or failing an applied input.
         if let Err(e) = self
             .control_check_local(p, id, generation, authority, smoke)
             .await

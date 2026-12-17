@@ -1,7 +1,7 @@
-//! The P0 timings of one picker session (region picker plan §6 诊断): how
-//! long the freeze took, how long until the person saw the frozen display
-//! (budget 300 ms, §3), how fast hover answers came back, how long a confirm
-//! took, and how much memory the host held.
+//! Diagnostic timings and memory metrics for a single region-picker session:
+//! how long display capture/freeze took, how long until the user saw the frozen
+//! display (target budget: 300 ms), hover query latency, confirm duration, and
+//! host resident memory usage.
 //!
 //! The shell records into a [`SessionMetrics`] as the session runs and logs
 //! [`SessionMetrics::summary`] once, on the session's end line. Like every

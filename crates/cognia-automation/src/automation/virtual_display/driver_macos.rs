@@ -40,6 +40,14 @@ struct TargetState {
     driven_pid: Option<u32>,
     generation: u64,
 }
+// A strict observation or dispatch must never straddle display acquisition.
+static DISPLAY_TRANSITION: Mutex<()> = Mutex::new(());
+
+pub(crate) fn physical_display() -> Option<parking_lot::MutexGuard<'static, ()>> {
+    let guard = DISPLAY_TRANSITION.try_lock()?;
+    target().ok()?.is_none().then_some(guard)
+}
+
 static TARGET: Mutex<TargetState> = Mutex::new(TargetState {
     geometry: None,
     invalid: None,
@@ -290,6 +298,12 @@ pub struct MacosVddDriver {
 }
 impl VddDriver for MacosVddDriver {
     fn acquire(&mut self) -> Result<AcquiredDisplay, VddError> {
+        let _transition = DISPLAY_TRANSITION
+            .try_lock()
+            .ok_or_else(|| VddError::Backend {
+                class: "busy",
+                message: "Physical window observation in progress".into(),
+            })?;
         let code = native::check();
         if code != 0 {
             return Err(error(code));

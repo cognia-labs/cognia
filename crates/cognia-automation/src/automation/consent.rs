@@ -39,6 +39,9 @@ use tokio::sync::oneshot;
 use super::host::{self, AutomationEventSink};
 use super::permission::{ConsentPrompt, Surface};
 
+#[cfg(all(target_os = "macos", feature = "tauri-host"))]
+pub(crate) mod window;
+
 /// Fallback wait budget when a caller doesn't supply one. Callers normally
 /// pass `AutomationSettings::consent_timeout_ms`; this only covers the
 /// headless/test paths that have no settings to read.

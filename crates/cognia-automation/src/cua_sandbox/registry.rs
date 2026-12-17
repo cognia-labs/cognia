@@ -79,7 +79,7 @@ pub struct CuaSandboxRegistry {
     // startup. This is only a candidate list; admission and Docker state are
     // both checked again before a target can appear.
     native_candidates: Arc<parking_lot::RwLock<std::collections::BTreeSet<String>>>,
-    /// Selkies session tables (ADR-0234 Phase 4), one writer per connection.
+    /// Selkies session tables (ADR-0234), one writer per connection.
     pub(crate) streams: super::stream::StreamSlots,
     pub(crate) stream_backend: super::stream::StreamBackendHandle,
 }

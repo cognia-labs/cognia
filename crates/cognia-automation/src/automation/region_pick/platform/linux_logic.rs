@@ -67,7 +67,7 @@ pub fn detect_session_kind(
 ///
 /// Control-level snapping (`element_snap`) stays `false` on both X11 and
 /// Wayland until AT-SPI `Component.GetAccessibleAtPoint` compatibility is
-/// verified across toolkits (plan §4).
+/// verified across toolkits.
 pub fn capabilities_for_session(kind: LinuxSessionKind) -> PlatformCapabilities {
     PlatformCapabilities {
         supported: matches!(kind, LinuxSessionKind::X11 | LinuxSessionKind::Wayland),
@@ -97,7 +97,7 @@ pub fn sanitize_scale_factor(raw: Option<f32>) -> f64 {
 /// `Window::{x,y,width,height}`, `enigo::location()`, and Tauri's Linux
 /// `PhysicalPosition`/`PhysicalSize` all speak physical X11 pixels. Using the
 /// exact captured image dimensions when available avoids rounding drift on
-/// fractional DPI factors (F14).
+/// fractional DPI factors.
 pub fn xcap_monitor_physical_rect(
     scaled_x: i32,
     scaled_y: i32,
@@ -154,7 +154,7 @@ pub fn xcap_monitor_physical_rect(
 
 /// Select the X11 monitor containing a physical pointer `point`, avoiding
 /// `xcap::Monitor::from_point` which multiplies the supplied coordinates by
-/// `scale_factor` a second time on Linux HiDPI (F14).
+/// `scale_factor` a second time on Linux HiDPI.
 pub fn select_x11_monitor_index(
     monitors: &[(Rect, bool)],
     point: DesktopPoint,
@@ -215,7 +215,7 @@ pub fn select_x11_monitor_index(
 
 /// Construct a consistent X11 [`DisplayGeometry`] where `desktop_bounds` uses
 /// physical X11 pixels (matching pointer, windows, capture image, and overlay
-/// window frame) and `css_per_desktop_unit` applies the renderer DPI scale once (F14).
+/// window frame) and `css_per_desktop_unit` applies the renderer DPI scale once.
 #[allow(clippy::too_many_arguments)]
 pub fn build_x11_display_geometry(
     id: String,

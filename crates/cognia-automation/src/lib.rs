@@ -1,5 +1,5 @@
 //! Computer Use automation + execution sandbox (ADR-0020 / ADR-0028), extracted
-//! from `app_lib` per ADR-0067 Phase 5.
+//! from `app_lib` per ADR-0067
 //!
 //! Three tightly-coupled modules that form one cyclic cluster
 //! (`automation ↔ sandbox ↔ cua_sandbox`), so they share a crate. `app_lib`

@@ -500,7 +500,7 @@ pub async fn cua_sandbox_desktop_input(
         .map_err(|e| e.to_string())
 }
 
-// Selkies stream grants (ADR-0234 Phase 4). The URL carries a session token
+// Selkies stream grants (ADR-0234). The URL carries a session token
 // for the container's loopback-published stream; control needs the lease.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]

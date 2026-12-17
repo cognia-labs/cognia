@@ -84,7 +84,15 @@ pub struct JournalStore {
     directory: PathBuf,
     // A process-level file lock also excludes a second service in the same
     // process. An OS-released lock, unlike a sentinel, survives crash recovery.
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for JournalStore {
+    fn drop(&mut self) {
+        // A child forked by another thread may retain a duplicate until exec.
+        // The store is the sole lock owner, as in the Lume journal.
+        let _ = fs2::FileExt::unlock(&self.lock);
+    }
 }
 impl JournalStore {
     pub fn open(directory: &Path) -> Result<Self> {
@@ -97,7 +105,7 @@ impl JournalStore {
             #[cfg(test)]
             saves: Default::default(),
             directory: directory.to_owned(),
-            _lock: lock,
+            lock,
         })
     }
     pub fn load_checkpoint(&self, host: &str) -> Result<ManagedDesktopJournal> {
@@ -294,6 +302,22 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn owner_drop_releases_the_lock_even_with_an_inherited_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = JournalStore::open(tmp.path()).unwrap();
+        // A concurrent process launch may briefly retain the same file description.
+        let inherited = owner.lock.try_clone().unwrap();
+        assert!(JournalStore::open(tmp.path()).is_err());
+        drop(owner);
+        let next = JournalStore::open(tmp.path()).unwrap();
+        drop(inherited);
+        assert!(JournalStore::open(tmp.path()).is_err());
+        drop(next);
+        assert!(JournalStore::open(tmp.path()).is_ok());
+    }
+
     #[test]
     fn journal_round_trip_lock_and_corruption_fail_closed() {
         let tmp = tempfile::tempdir().unwrap();

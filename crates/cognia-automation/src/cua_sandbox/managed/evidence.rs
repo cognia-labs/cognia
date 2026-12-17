@@ -1,4 +1,4 @@
-//! ADR-0233 P4: encrypted, source-bound acceptance evidence and deletion journal.
+//! ADR-0233: encrypted, source-bound acceptance evidence and deletion journal.
 //!
 //! All methods perform blocking disk/crypto work; callers must use spawn_blocking.
 //! The authenticated Host supplies principals and validates current source authority.

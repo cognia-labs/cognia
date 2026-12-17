@@ -367,7 +367,7 @@ fn project(
 }
 
 #[cfg(target_os = "macos")]
-fn process_birth(pid: u32) -> Result<String> {
+pub(crate) fn process_birth(pid: u32) -> Result<String> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
     let result = unsafe {

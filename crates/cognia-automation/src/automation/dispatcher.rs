@@ -33,7 +33,8 @@ use super::commands::{
 use super::consent::{ConsentBroker, ConsentRequestEvent, ConsentThumbnail};
 use super::cua_route;
 use super::permission::{
-    maybe_upgrade_to_consent, Call, Decision, PermissionGate, Surface, TargetMeta, Tier,
+    maybe_upgrade_to_consent, strict_window_command, Call, Decision, PermissionGate, Surface,
+    TargetMeta, Tier,
 };
 use super::platform::shared::{credential_window, screenshot};
 use super::policy::{ActionFacts, Decision as PolicyDecision, PolicyState};
@@ -140,6 +141,20 @@ const THUMBNAIL_BOXES: [(u32, u32); 3] = [(640, 400), (400, 250), (256, 160)];
 /// on the companion bus, which the capture's own consent exists to prevent.
 fn wants_consent_thumbnail(surface: Surface) -> bool {
     surface != Surface::ChatCopilot
+}
+
+async fn request_window_consent(
+    _prompt: &super::permission::ConsentPrompt,
+    _handle: Option<&AutomationHandle>,
+    _timeout_ms: u64,
+) -> bool {
+    #[cfg(all(target_os = "macos", feature = "tauri-host"))]
+    if let Some(handle) = _handle {
+        if let Ok(admission) = handle.execution_control().capture() {
+            return super::consent::window::approve(_prompt, _timeout_ms, admission).await;
+        }
+    }
+    false
 }
 
 async fn capture_consent_thumbnail(handle: &AutomationHandle) -> Option<ConsentThumbnail> {
@@ -290,17 +305,27 @@ where
     let started = Instant::now();
     let surface = gctx.surface;
     let plugin_id = gctx.plugin_id.clone();
-    let target = gctx.target();
+    let strict_window = strict_window_command(command);
     let call = Call {
         command,
         surface,
         plugin_id: plugin_id.as_deref(),
-        target: target.clone(),
+        target: gctx.target(),
+    };
+    // Strict title metadata is only used for permission and policy evaluation.
+    let target = if strict_window {
+        TargetMeta::default()
+    } else {
+        call.target.clone()
     };
 
-    // T5 per-action policy — runs only for the ComputerUse surface and only
-    // when a non-empty policy is configured (fast-path no-op otherwise).
+    // Both entry points of the local window picker are subject to T5.
     let policy_check = || -> Option<String> {
+        if strict_window {
+            // Normal policy denials can include a raw title or URL.
+            return (!policy.allows_window(&gctx.facts()))
+                .then(|| "window target not allowed".into());
+        }
         if surface != Surface::ComputerUse || policy.is_empty() {
             return None;
         }
@@ -311,7 +336,14 @@ where
     };
 
     let initial = gate.evaluate(&call);
-    let decision = maybe_upgrade_to_consent(initial, gctx.force_tier, &call);
+    let decision = match maybe_upgrade_to_consent(initial, gctx.force_tier, &call) {
+        Decision::RequireConsent { .. } if strict_window && policy_check().is_some() => {
+            Decision::Deny(AutomationError::PermissionDenied {
+                reason: "window target not allowed".into(),
+            })
+        }
+        decision => decision,
+    };
 
     // Runaway-loop backstop. Checked after the tier decision so a call the
     // gate already refuses does not consume budget, and before consent so a
@@ -357,6 +389,18 @@ where
                 prompt.session_key = gctx.session_key.clone();
             }
             let allow = match app {
+                // This branch never captures a thumbnail, creates a renderer
+                // prompt, consults remembered grants, or falls back to a sink.
+                _ if strict_window => {
+                    prompt.window_title = None;
+                    app.is_some()
+                        && request_window_consent(
+                            &prompt,
+                            handle,
+                            gate.settings().consent_timeout_ms(),
+                        )
+                        .await
+                }
                 Some(app) => {
                     // Capture before prompting so the approver sees the screen
                     // as it stands at decision time. Best-effort: a failed or
@@ -439,7 +483,13 @@ where
                     decision: AuditDecision::Consent,
                     reason: Some("user consented".into()),
                     duration_ms: started.elapsed().as_millis() as u64,
-                    error: result.as_ref().err().map(err_to_string),
+                    error: result.as_ref().err().map(|error| {
+                        if strict_window {
+                            "window operation failed".into()
+                        } else {
+                            err_to_string(error)
+                        }
+                    }),
                 };
                 let recorded = audit.record(entry);
                 if let Some(app) = app {
@@ -660,6 +710,104 @@ mod tests {
         assert!(!wants_consent_thumbnail(Surface::ChatCopilot));
         assert!(wants_consent_thumbnail(Surface::ComputerUse));
         assert!(wants_consent_thumbnail(Surface::Plugin));
+    }
+
+    #[tokio::test]
+    async fn strict_window_policy_also_checks_inspector_and_masks_its_deny() {
+        let gate = PermissionGate::new(super::super::permission::AutomationSettings {
+            enabled: true,
+            default_tier: Tier::Whitelist,
+            ..Default::default()
+        });
+        let audit = AuditRing::new();
+        let policy = PolicyState::new(super::super::policy::Policy {
+            allowed_window_title_patterns: vec!["^allowed$".into()],
+            ..Default::default()
+        });
+        let ctx = GateContext {
+            surface: Surface::Workflow,
+            plugin_id: None,
+            process_name: Some("Fixture".into()),
+            window_title: Some("confidential".into()),
+            target_url: None,
+            click_x: None,
+            click_y: None,
+            force_tier: None,
+            command_detail: None,
+            session_key: Some("inspector".into()),
+        };
+        let result = run_gated_impl(
+            None,
+            &gate,
+            &audit,
+            &ConsentBroker::new(),
+            &policy,
+            None,
+            None,
+            ctx,
+            "perform_window_action",
+            || async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(AutomationError::PermissionDenied { .. })
+        ));
+        assert!(!serde_json::to_string(&audit.snapshot())
+            .unwrap()
+            .contains("confidential"));
+        policy
+            .set(super::super::policy::Policy {
+                allowed_url_patterns: vec![".*".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!policy.allows_window(&ActionFacts {
+            process_name: Some("Fixture"),
+            ..Default::default()
+        }));
+    }
+
+    #[tokio::test]
+    async fn strict_window_does_not_emit_to_headless_approvers_or_record_titles() {
+        let gate = PermissionGate::new(super::super::permission::AutomationSettings {
+            enabled: true,
+            default_tier: Tier::Whitelist,
+            ..Default::default()
+        });
+        let audit = AuditRing::new();
+        let sink: ConsentEventSink = Arc::new(|_| panic!("sent strict local consent remotely"));
+        let ctx = GateContext {
+            surface: Surface::Workflow,
+            plugin_id: None,
+            process_name: Some("Fixture".into()),
+            window_title: Some("confidential".into()),
+            target_url: None,
+            click_x: None,
+            click_y: None,
+            force_tier: None,
+            command_detail: None,
+            session_key: Some("inspector".into()),
+        };
+        let result = run_gated_impl(
+            None,
+            &gate,
+            &audit,
+            &ConsentBroker::new(),
+            &PolicyState::default(),
+            None,
+            Some(&sink),
+            ctx,
+            "read_window",
+            || async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(result, Err(AutomationError::UserDeclined)));
+        let events = audit.snapshot();
+        assert!(events.last().unwrap().window_title.is_none());
+        assert!(!serde_json::to_string(&events)
+            .unwrap()
+            .contains("confidential"));
     }
 
     #[tokio::test]

@@ -31,6 +31,9 @@ use tokio::sync::oneshot;
 use super::backend::{
     ActionTargetContext, AutomationBackend, NativeDeliveryError, TargetActionKind,
 };
+use super::background::{
+    denied, Reply, WindowFacts, WindowOp as StrictWindowOp, WindowRequest, WindowScope,
+};
 use super::host::{self, AppHandle};
 use super::permission::ScreenshotScalingSettings;
 use super::policy::{self, Decision, HardTargetFacts};
@@ -72,6 +75,17 @@ struct AppStateRequest {
 /// channel because Tauri commands are async — the worker can't be made async
 /// (it must own a non-Send COM state on Windows), so we hop via channels.
 enum Request {
+    Strict {
+        req: Box<WindowRequest>,
+        approved: Option<Box<WindowFacts>>,
+        probe: Option<Arc<super::wait::Probe>>,
+        reply: oneshot::Sender<Result<Reply>>,
+    },
+    ReleaseWindow {
+        scope: WindowScope,
+        reference: String,
+        reply: oneshot::Sender<()>,
+    },
     Cleanup,
     Scoped {
         _queued: super::execution::QueueSlot,
@@ -210,6 +224,9 @@ enum Request {
 
 impl Request {
     fn is_mutation(&self) -> bool {
+        if let Self::Strict { req, approved, .. } = self {
+            return approved.is_some() && matches!(req.op, StrictWindowOp::Act { .. });
+        }
         matches!(
             self,
             Self::Click { .. }
@@ -227,6 +244,10 @@ impl Request {
     }
     fn refuse(self, error: AutomationError) {
         match self {
+            Self::Strict { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ReleaseWindow { .. } => {}
             Self::GetFocus { reply, .. } | Self::PickAtPoint { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
@@ -297,6 +318,7 @@ impl Request {
 /// `Sender` is reference-counted by tokio.
 #[derive(Clone)]
 pub struct AutomationHandle {
+    waits: super::wait::Registry,
     tx: tokio::sync::mpsc::Sender<Request>,
     execution: super::execution::ExecutionControl,
     engine: Arc<super::session_engine::EngineHost>,
@@ -382,6 +404,8 @@ impl Worker {
                 // `blocking_recv` is exactly what we want.
                 while let Some(req) = rx.blocking_recv() {
                     release_revoked_inputs(&*backend, &worker_execution);
+                    #[cfg(target_os = "macos")]
+                    session_engine.windows.prune();
                     sessions.forget_sessions(&session_engine.prune_revoked());
                     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         dispatch(&*backend, &mut sessions, &mut session_engine, req)
@@ -450,6 +474,7 @@ impl Worker {
             .expect("spawn automation worker thread");
 
         AutomationHandle {
+            waits: Default::default(),
             tx,
             execution,
             engine,
@@ -494,6 +519,7 @@ fn dispatch(
     if !matches!(
         &req,
         Request::Scoped { .. }
+            | Request::ReleaseWindow { .. }
             | Request::Cleanup
             | Request::Shutdown
             | Request::Capabilities { .. }
@@ -527,7 +553,45 @@ fn dispatch(
             return dispatch(backend, sessions, engine, *request);
         }
         Request::Capabilities { reply } => {
-            let _ = reply.send(backend.capabilities());
+            let mut caps = backend.capabilities();
+            if engine.uses_candidate() || engine.check_native().is_err() {
+                caps.operations.strict_background_window = None;
+                caps.operations.strict_background_window_slots = None;
+                caps.operations.strict_background_window_find = None;
+            }
+            let _ = reply.send(caps);
+        }
+        Request::ReleaseWindow {
+            scope,
+            reference,
+            reply,
+        } => {
+            #[cfg(target_os = "macos")]
+            engine.windows.release(&scope, &reference);
+            #[cfg(not(target_os = "macos"))]
+            let _ = (scope, reference);
+            let _ = reply.send(());
+        }
+        Request::Strict {
+            req,
+            approved,
+            probe,
+            reply,
+        } => {
+            #[cfg(target_os = "macos")]
+            let result = if engine.uses_candidate() || reply.is_closed() {
+                Err(denied())
+            } else {
+                engine
+                    .windows
+                    .run(&req, approved.as_deref(), probe.as_deref())
+            };
+            #[cfg(not(target_os = "macos"))]
+            let result = {
+                let _ = (req, approved, probe);
+                Err(AutomationError::UnsupportedPlatform)
+            };
+            let _ = reply.send(result);
         }
         Request::GetFocus { reply } => {
             let _ = reply.send(backend.get_focus());
@@ -1729,7 +1793,135 @@ where
     result
 }
 
+fn strict_wait_failure(error: AutomationError) -> Result<&'static str> {
+    // Preserve the same retry signal as a fresh read. A temporary loss of
+    // visibility invalidates the observation but keeps the selected root.
+    #[cfg(target_os = "macos")]
+    if super::platform::ax::background::is_temporary(&error) {
+        return Err(error);
+    }
+    match error {
+        AutomationError::StaleElement => Ok("windowInvalidated"),
+        AutomationError::PermissionDenied { .. } => Ok("permissionDenied"),
+        _ => Ok("inconclusive"),
+    }
+}
+
 impl AutomationHandle {
+    pub(crate) async fn window_preflight(&self, req: &WindowRequest) -> Result<WindowFacts> {
+        let result = round_trip(self, |reply| Request::Strict {
+            req: Box::new(req.clone()),
+            approved: None,
+            probe: None,
+            reply,
+        })
+        .await?;
+        match result {
+            Reply::Facts(f) => Ok(f),
+            _ => Err(denied()),
+        }
+    }
+
+    pub(crate) fn cancel_window_wait(&self, scope: &WindowScope, reference: &str, id: &str) {
+        self.waits.cancel(scope, reference, id)
+    }
+
+    pub(crate) async fn window(
+        &self,
+        req: WindowRequest,
+        facts: Option<WindowFacts>,
+    ) -> Result<serde_json::Value> {
+        if let StrictWindowOp::Unbind { window_ref } = &req.op {
+            self.waits.release(&req.scope, Some(window_ref));
+            // Cleanup must remain available while admissions are stopped.
+            let (reply, released) = oneshot::channel();
+            self.tx
+                .send(Request::ReleaseWindow {
+                    scope: req.scope,
+                    reference: window_ref.clone(),
+                    reply,
+                })
+                .await
+                .map_err(|_| denied())?;
+            released.await.map_err(|_| denied())?;
+            return Ok(serde_json::Value::Null);
+        }
+        let facts = facts.ok_or_else(denied)?;
+        let admission = self.execution.capture()?;
+        let ticket = match &req.op {
+            StrictWindowOp::Wait {
+                window_ref,
+                wait_id,
+                timeout_ms,
+                ..
+            } => Some(
+                self.waits
+                    .start(&req.scope, window_ref, wait_id, *timeout_ms)?,
+            ),
+            StrictWindowOp::Read {
+                window_ref,
+                operation_id: Some(operation_id),
+                ..
+            }
+            | StrictWindowOp::Act {
+                window_ref,
+                operation_id,
+                ..
+            } => Some(
+                self.waits
+                    .start(&req.scope, window_ref, operation_id, 30000)?,
+            ),
+            StrictWindowOp::Bind { .. } => {
+                self.waits.release(&req.scope, None);
+                None
+            }
+            _ => None,
+        };
+        let waiting = matches!(req.op, StrictWindowOp::Wait { .. });
+        let start = Instant::now();
+        let terminal = |status: &str| json!({"status":status,"verified":false,"elapsedMs":start.elapsed().as_millis()});
+        loop {
+            let probe = ticket.as_ref().map(|t| t.probe.clone());
+            if let Some(p) = probe.as_ref().filter(|_| waiting) {
+                if p.cancelled() || admission.check().is_err() {
+                    return Ok(terminal("cancelled"));
+                }
+                if p.expired() {
+                    return Ok(terminal("timedOut"));
+                }
+            }
+            let result = admission
+                .scope(round_trip(self, |reply| Request::Strict {
+                    req: Box::new(req.clone()),
+                    approved: Some(Box::new(facts.clone())),
+                    probe: probe.clone(),
+                    reply,
+                }))
+                .await;
+            match result {
+                Ok(Reply::Complete(mut value)) => {
+                    if waiting {
+                        value["elapsedMs"] = json!(start.elapsed().as_millis());
+                    }
+                    return Ok(value);
+                }
+                Ok(Reply::Pending) if waiting => probe.ok_or_else(denied)?.pause().await,
+                Err(error) if waiting => {
+                    let p = probe.ok_or_else(denied)?;
+                    return Ok(terminal(if p.cancelled() || admission.check().is_err() {
+                        "cancelled"
+                    } else if p.expired() {
+                        "timedOut"
+                    } else {
+                        strict_wait_failure(error)?
+                    }));
+                }
+                Err(error) => return Err(error),
+                _ => return Err(denied()),
+            }
+        }
+    }
+
     pub fn session_engine(&self) -> Arc<super::session_engine::EngineHost> {
         self.engine.clone()
     }
@@ -1992,6 +2184,23 @@ impl AutomationHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn strict_wait_preserves_temporary_loss_without_masking_permission_denial() {
+        let temporary = AutomationError::PermissionDenied {
+            reason: "Strict window temporarily unavailable".into(),
+        };
+        let error = strict_wait_failure(temporary).unwrap_err();
+        assert!(crate::automation::platform::ax::background::is_temporary(
+            &error
+        ));
+        assert_eq!(strict_wait_failure(denied()).unwrap(), "permissionDenied");
+        assert_eq!(
+            strict_wait_failure(AutomationError::StaleElement).unwrap(),
+            "windowInvalidated"
+        );
+    }
 
     #[test]
     fn action_diff_ignores_rotating_native_bindings_but_detects_focus_and_geometry() {

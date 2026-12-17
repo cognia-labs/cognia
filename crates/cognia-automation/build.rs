@@ -14,12 +14,16 @@
 //! app binary still gets its (single) manifest from `src-tauri/build.rs` — no
 //! duplicate-manifest CVT1100 / LNK1123. See tauri-apps/tauri #13419 and #13948.
 fn main() {
-    let digest =
-        std::path::Path::new("../../src-tauri/resources/agent-desktop/agent-desktop.sha256");
-    println!("cargo:rerun-if-changed={}", digest.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
     {
+        // Preview is opt-in. Cargo treats a missing watched file as dirty
+        // on every build. Watch the tracked directory until staging creates
+        // the digest, then only its contents and removal matter.
+        let directory = std::path::Path::new("../../src-tauri/resources/agent-desktop");
+        let digest = directory.join("agent-desktop.sha256");
+        let input = if digest.exists() { &digest } else { directory };
+        println!("cargo:rerun-if-changed={}", input.display());
         if let Ok(value) = std::fs::read_to_string(digest) {
             let value = value.trim();
             if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -30,11 +34,13 @@ fn main() {
     println!("cargo:rerun-if-changed=native/macos/screen_capture.m");
 
     println!("cargo:rerun-if-changed=native/macos/virtual_display.m");
+    println!("cargo:rerun-if-changed=native/macos/window_consent.m");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("native/macos/screen_capture.m")
             .file("native/macos/virtual_display.m")
+            .file("native/macos/window_consent.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .flag("-Werror")

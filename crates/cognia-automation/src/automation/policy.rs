@@ -366,6 +366,24 @@ impl PolicyState {
         guard.evaluate(facts)
     }
 
+    /// Strict local windows require evidence for each configured allowlist.
+    /// Missing metadata must never match a permissive regex such as `.*`.
+    /// Check presence and match under the same read lock during every probe.
+    pub(crate) fn allows_window(&self, facts: &ActionFacts<'_>) -> bool {
+        let guard = self.inner.read();
+        if facts.process_name.is_none_or(|name| name.trim().is_empty())
+            || (!guard.allowed_window_title_patterns.is_empty()
+                && facts
+                    .window_title
+                    .is_none_or(|title| title.trim().is_empty()))
+            || (!guard.allowed_url_patterns.is_empty()
+                && facts.target_url.is_none_or(|url| url.trim().is_empty()))
+        {
+            return false;
+        }
+        matches!(guard.evaluate(facts), Decision::Allow)
+    }
+
     /// True when the held policy has no active constraints — used by the
     /// dispatcher to fast-path the common "no policy configured" case.
     pub fn is_empty(&self) -> bool {
@@ -379,6 +397,26 @@ mod tests {
 
     fn facts<'a>() -> ActionFacts<'a> {
         ActionFacts::default()
+    }
+
+    #[test]
+    fn strict_window_missing_title_and_url_cannot_match_a_wildcard() {
+        let state = PolicyState::new(Policy {
+            allowed_window_title_patterns: vec![".*".into()],
+            allowed_url_patterns: vec![".*".into()],
+            ..Default::default()
+        });
+        let mut facts = ActionFacts {
+            process_name: Some("Fixture"),
+            ..Default::default()
+        };
+        assert!(!state.allows_window(&facts));
+        facts.window_title = Some("Window");
+        assert!(!state.allows_window(&facts));
+        facts.target_url = Some("https://example.org");
+        assert!(state.allows_window(&facts));
+        facts.process_name = Some(" ");
+        assert!(!state.allows_window(&facts));
     }
 
     #[test]

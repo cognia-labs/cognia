@@ -17,6 +17,7 @@
 pub mod agent_desktop;
 pub mod audit;
 pub mod backend;
+pub(crate) mod background;
 pub mod commands;
 pub mod consent;
 pub mod cua_route;
@@ -44,6 +45,7 @@ pub mod session_engine;
 pub mod tool_exec;
 pub mod types;
 pub mod virtual_display;
+pub(crate) mod wait;
 pub mod worker;
 
 use host::AppHandle;

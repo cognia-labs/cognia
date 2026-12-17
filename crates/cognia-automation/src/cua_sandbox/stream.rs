@@ -1,4 +1,4 @@
-//! Selkies stream grants for local Docker CUA desktops (ADR-0234 Phase 4).
+//! Selkies stream grants for local Docker CUA desktops (ADR-0234).
 //!
 //! An opt-in image variant runs Selkies beside the desktop in Secure Mode. The
 //! Host owns its session table: every viewer gets a fresh view-only token, and
