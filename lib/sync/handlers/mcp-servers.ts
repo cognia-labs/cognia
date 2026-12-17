@@ -6,7 +6,7 @@ import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"
 
 /**
- * Pull configured MCP server rows from the desktop (ADR-0056, Wave 4).
+ * Pull configured MCP server rows from the desktop (ADR-0056).
  *
  * Powers the mobile `/me/mcp` page, which is a paired-only read-only viewer:
  * the standalone webview engine runs no MCP and the phone has no

@@ -16,7 +16,7 @@ import { runSyncHandler } from "./base"
  * messages globally (`MESSAGES_PAGE_SIZE` in `lib/sync/desktop-sync-source.ts`)
  * so a freshly paired client doesn't pull every historical line — older turns
  * are paged on demand via `session_timeline` / `session_turn_messages`, and
- * full-text search across older Host history uses `session_history_search` (F16).
+ * full-text search across older Host history uses `session_history_search`.
  *
  * Every applied row and tombstone is handed to the search indexer once it is
  * committed. These writes bypass the message store that queues local edits, so

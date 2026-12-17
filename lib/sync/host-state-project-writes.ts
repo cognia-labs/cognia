@@ -1,5 +1,5 @@
 /**
- * The Host side of the workspace intents (F13): `project.update`,
+ * The Host side of the workspace intents: `project.update`,
  * `project.archive` and `project.remove` from a paired client, carried out the
  * way this Host's own workspace manager carries them out.
  *

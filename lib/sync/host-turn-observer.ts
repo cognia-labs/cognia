@@ -77,7 +77,7 @@ export interface HostTurnReport {
    * turn; the Host records a report id once.
    */
   reportId: string
-  /** Matches the early `HostTurnDispatchReport.reportId` when already emitted (F08). */
+  /** Matches the early `HostTurnDispatchReport.reportId` when already emitted. */
   dispatchReportId?: string
   rail: HostTurnRail
   outcome: HostTurnOutcome
@@ -86,7 +86,7 @@ export interface HostTurnReport {
   phases: HostTurnPhases
 }
 
-/** Early dispatch observation emitted immediately on `started()` so the 500 ms dispatch SLI is never delayed (F08). */
+/** Early dispatch observation emitted immediately on `started()` so the 500 ms dispatch SLI is never delayed. */
 export interface HostTurnDispatchReport {
   reportId: string
   rail: HostTurnRail
@@ -191,7 +191,7 @@ export interface HostTurnObserverOptions {
   /** Milliseconds, monotonic. */
   now?: () => number
   report?: (report: HostTurnReport) => void
-  /** Called immediately when a send with an accept timestamp reaches dispatch (F08). */
+  /** Called immediately when a send with an accept timestamp reaches dispatch. */
   reportDispatch?: (dispatch: HostTurnDispatchReport) => void
   /** Sends kept waiting for their end; the oldest go first past it. */
   maxTracked?: number
@@ -220,7 +220,7 @@ export function hostTurnReportId(identity: string): string {
 }
 
 /**
- * The transport of the Host this brain runs for. A headless brain's process
+ * The transport of the Host this brain runs for. A headless Node backend's process
  * transport is its Host's service plane. A desktop brain is its own machine's
  * Host, but its process transport follows a selected remote Host and refuses
  * service-only commands while one is selected, so it reports over local IPC.
@@ -253,7 +253,7 @@ const dropCounts: HostTurnReportDropCounts = {
   byReason: {},
 }
 
-/** Snapshot of failed/dropped `host_turn_observe` deliveries since boot (F07). */
+/** Snapshot of failed/dropped `host_turn_observe` deliveries since boot. */
 export function hostTurnReportDropCounts(): HostTurnReportDropCounts {
   return {
     report: dropCounts.report,
@@ -339,7 +339,7 @@ export function reportHostTurnInFlight(
     )
 }
 
-/** Fire-and-forget early dispatch report when a turn starts (F08). */
+/** Fire-and-forget early dispatch report when a turn starts. */
 export function reportHostTurnDispatch(
   dispatch: HostTurnDispatchReport,
   transport?: HostTurnReportTransport
@@ -446,7 +446,7 @@ export function createHostTurnObserver(options: HostTurnObserverOptions = {}): H
   const announce = (actionId: string, dispatch: HostTurnDispatch, sent: boolean) => {
     const send = sends.get(actionId)
     if (!send) return
-    // Lock rail once early dispatch has been emitted so settled reports match it (F08).
+    // Lock rail once early dispatch has been emitted so settled reports match it.
     if (send.dispatchReportId === undefined) send.rail = dispatch.rail
     if (sent) send.sent = true
     if (dispatch.turnId && send.turnId === undefined) send.expectedTurnId = dispatch.turnId

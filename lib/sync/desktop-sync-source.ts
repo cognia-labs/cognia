@@ -1,14 +1,5 @@
-"use client"
-
-import { mapBounded } from "@/lib/utils/map-bounded"
-import {
-  preparePairedHistory,
-  projectPersonalSessionHistory,
-} from "@/lib/execution/personal-visibility"
-
 /**
- * Desktop-side counterpart of the Rust `companion::sync_bridge`
- * (M4.7 / #51).
+ * Desktop-side counterpart of the Rust `companion::sync_bridge`.
  *
  * On every Tauri-only boot, this module subscribes to the
  * `companion://sync-pull-request` event the Rust HTTP handler emits when
@@ -21,6 +12,13 @@ import {
  * primitives carries the answer all the way back.
  */
 
+"use client"
+
+import { mapBounded } from "@/lib/utils/map-bounded"
+import {
+  preparePairedHistory,
+  projectPersonalSessionHistory,
+} from "@/lib/execution/personal-visibility"
 import type {
   AppSettings,
   Skill,
@@ -871,7 +869,7 @@ async function readCursorDelta(
  * the usage change clock it read first; version 2 walks the revision index
  * from that clock on. `at` alone is when the money was spent, not when the row
  * was written, so a walk by `at` never sees a late row behind it or a row
- * corrected after it was sent (F14); the revision walk sees both. Rows
+ * corrected after it was sent; the revision walk sees both. Rows
  * written before the revision existed carry none and are only in the first
  * walk, which is why a cursor from before the clock walks the window again.
  */
@@ -1259,7 +1257,7 @@ async function readMcpServersDelta(since: number): Promise<SyncDelta<McpServerSu
 }
 
 /**
- * Durable terminal command history (ADR-0039 phase 2). Unlike every other
+ * Durable terminal command history (ADR-0039). Unlike every other
  * synced table, `terminalHistory` rows carry no `updatedAt`/`createdAt` — the
  * only monotonic field is `ts` (last-execution epoch ms), which schema v74
  * indexes. So we range-query on `ts` and ride the cursor on `ts` via the

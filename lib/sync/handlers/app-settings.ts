@@ -101,7 +101,7 @@ async function applySettingsRows(
   if (!incoming) return
   const db = getDb()
 
-  // F31: seal synced TURN credentials into this device's secure storage BEFORE
+  // Seal synced TURN credentials into this device's secure storage BEFORE
   // opening the Dexie transaction (native keyring IPC must not run inside an
   // IndexedDB transaction). Dexie stores only `"kr:<keyId>"` sentinels, never
   // plaintext TURN usernames or passwords.

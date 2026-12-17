@@ -30,7 +30,7 @@ export async function finalizeDelta<T extends UpdatedAtRow>(
   /**
    * Pre-read tombstones captured inside the same read transaction as `rows`,
    * preventing a concurrent delete+tombstone from landing between the two reads
-   * and being suppressed by a stale live row while advancing `next_since` (F42).
+   * and being suppressed by a stale live row while advancing `next_since`.
    */
   preReadTombstones?: { ids: string[]; maxDeletedAt: number }
 ): Promise<SyncDelta<T>> {

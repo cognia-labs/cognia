@@ -6,9 +6,9 @@
  * device-local state the wire does not: the staged bytes and their upload
  * progress, the template's parameter values, folded link targets, pasted
  * bodies behind `[Pasted …]` placeholders, and the staged context chips. A
- * `put` of the wire draft alone erased them (F21), and rejoining local bytes by
+ * `put` of the wire draft alone erased them, and rejoining local bytes by
  * name, type and size alone let two different files of the same name and size
- * both take the first one's bytes, hash and upload (F20).
+ * both take the first one's bytes, hash and upload.
  *
  * Pure: no database, no store. Both the client projection
  * (`lib/sync/host-state-service.ts`) and the Host's own write

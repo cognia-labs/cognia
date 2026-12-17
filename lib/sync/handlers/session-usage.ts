@@ -48,7 +48,7 @@ export async function applySessionUsageRows(
   })
   if (stored.length === 0) return
   assertCurrent()
-  // Through the ledger, not a bare put (ADR-0253 D07): a Host row that replaces
+  // Through the ledger, not a bare put (ADR-0253): a Host row that replaces
   // one this device booked moves the budget projection by the difference.
   await commitUsageRows(stored, { assertCurrent })
 }

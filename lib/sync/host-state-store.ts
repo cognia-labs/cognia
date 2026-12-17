@@ -1,3 +1,10 @@
+/**
+ * Persistent IndexedDB store for host-state synchronization metadata, leases,
+ * channel projections, and action logs.
+ *
+ * Manages lease acquisition and heartbeats, session index compaction,
+ * tombstones, runtime turn memory, and atomic action/projection commits.
+ */
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
@@ -1218,7 +1225,7 @@ export async function ownedSessionSeed(
     ...(characterOwned ? { characterId: seed.characterId } : {}),
     ...(seed.model ? { model: seed.model } : {}),
     ...(seed.provider ? { provider: seed.provider } : {}),
-    // Only a partition runs Host-bundled agents (P6e); the org allowlist is
+    // Only a partition runs Host-bundled agents; the org allowlist is
     // checked at every turn, so a runtime the org later removes is refused
     // then rather than frozen in here.
     ...(options.partition && seed.agentRuntimeId && findRuntimeById(seed.agentRuntimeId)
@@ -1652,7 +1659,7 @@ function threadHandoffImportTicketId(action: HostStateAction): string | null {
 
 /**
  * For a thread-handoff import, the local ref each attachment's file parts must
- * point at (ADR-0262 S2, audit F03): the verified copy may sit under a version
+ * point at (ADR-0262, audit F03): the verified copy may sit under a version
  * key rather than the source's key. `undefined` for any other action, `null`
  * when an attachment has no verified local copy (the projection then refuses
  * the import). Resolved before the ledger transaction, because matching reads
@@ -1958,7 +1965,7 @@ async function persistBusinessProjection(
         updatedAt: now,
       })
       // The conversation's messages, goals, plans and artifacts follow it, so
-      // deleting the workspace it left later keeps them (F10).
+      // deleting the workspace it left later keeps them.
       await restampSessionOwnedRows(action.sessionId, plan.projectId, now, db)
       return
     }
@@ -2023,8 +2030,8 @@ async function persistBusinessProjection(
       // attachment metadata only, so what only this device holds — staged
       // bytes, template values, folded link targets, pasted bodies, staged
       // chips — has to be read back and re-attached; otherwise a remote draft
-      // edit silently empties them (F21). Files rejoin their own bytes one for
-      // one (F20).
+      // edit silently empties them. Files rejoin their own bytes one for
+      // one.
       const existing = await db.chatDrafts.get(action.sessionId)
       const attachments = rejoinDraftAttachments(action.action.attachments, existing?.attachments)
       await db.chatDrafts.put({

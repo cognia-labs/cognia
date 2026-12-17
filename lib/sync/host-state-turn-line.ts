@@ -31,6 +31,10 @@ export interface OwnerTurnLineDeps {
   watchTurnEnds: (sessionId: string, onEnd: () => void) => Promise<() => void>
   /** How often to look again while a turn this line did not start runs. */
   pollMs?: number
+  /** Upper bound on waiting for an external turn to finish before failing cleanly (default 10 min). */
+  maxWaitMs?: number
+  /** Optional cancellation signal (e.g., HostStateService shutdown). */
+  signal?: AbortSignal
 }
 
 export interface OwnerTurnAdmission {
@@ -41,6 +45,7 @@ export interface OwnerTurnAdmission {
 }
 
 const DEFAULT_POLL_MS = 500
+const DEFAULT_MAX_WAIT_MS = 10 * 60 * 1000
 
 /** Per conversation, the end of the last send admitted. */
 const lines = new Map<string, Promise<void>>()
@@ -100,8 +105,31 @@ export async function admitOwnerTurn(
 
 async function untilNoTurnRuns(deps: OwnerTurnLineDeps): Promise<void> {
   const pollMs = deps.pollMs ?? DEFAULT_POLL_MS
+  const maxWaitMs = deps.maxWaitMs ?? DEFAULT_MAX_WAIT_MS
+  const deadline = Date.now() + maxWaitMs
   while (await deps.turnRunning()) {
-    await new Promise<void>((resolve) => setTimeout(resolve, pollMs))
+    if (deps.signal?.aborted) {
+      throw deps.signal.reason ?? new DOMException("Turn line wait aborted", "AbortError")
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Owner turn line timed out waiting for running turn after ${maxWaitMs}ms`)
+    }
+    const waitMs = Math.min(pollMs, Math.max(1, deadline - Date.now()))
+    await new Promise<void>((resolve, reject) => {
+      if (deps.signal?.aborted) {
+        reject(deps.signal.reason ?? new DOMException("Turn line wait aborted", "AbortError"))
+        return
+      }
+      const onAbort = () => {
+        clearTimeout(tid)
+        reject(deps.signal?.reason ?? new DOMException("Turn line wait aborted", "AbortError"))
+      }
+      const tid = setTimeout(() => {
+        deps.signal?.removeEventListener("abort", onAbort)
+        resolve()
+      }, waitMs)
+      deps.signal?.addEventListener("abort", onAbort, { once: true })
+    })
   }
 }
 

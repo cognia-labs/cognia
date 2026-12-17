@@ -142,3 +142,15 @@ it("fails the admission when the Host's record cannot be read", async () => {
   expect(admission.queued).toBe(false)
   await admission.started
 })
+
+it("rejects with a bounded timeout instead of deadlocking when an external turn stalls", async () => {
+  const chat = conversation()
+  jest.mocked(chat.deps.turnRunning).mockResolvedValue(true)
+  const admission = await admitOwnerTurn("s-stuck", async () => undefined, {
+    ...chat.deps,
+    pollMs: 5,
+    maxWaitMs: 20,
+  })
+  expect(admission.queued).toBe(true)
+  await expect(admission.started).rejects.toThrow("timed out waiting for running turn")
+})

@@ -3,7 +3,7 @@
  *
  * A Host answers `host_state_status` with `supportedActions` when it restricts
  * the caller below what its grants imply. Today that is an org member's
- * partition (P5d/P6): steering, approvals and moving a conversation between
+ * partition: steering, approvals and moving a conversation between
  * workspaces are refused there whatever the device holds. Before this store a
  * client never read the answer, so it offered those actions and the Host
  * refused each one after the fact.
@@ -13,7 +13,7 @@
  * and the outbound runner both install one) does not lose the answer when the
  * other stops. No record yet means "not known": the grants and the Host's own
  * refusal stay the authority. An owner's Host that sends no list restricts
- * nothing. A person partition always names what it offers (P5d), so one whose
+ * nothing. A person partition always names what it offers, so one whose
  * answer carries no list offers nothing here, rather than everything.
  */
 

@@ -79,10 +79,33 @@ function scopedSession(sessionId: string): string {
   return JSON.stringify([currentScope(), sessionId])
 }
 
+const MAX_TRACKED_SESSIONS = 1024
 const hydrated = new Map<string, SessionHistoryHydration["mode"]>()
 const owners = new Map<string, Transport>()
 const generations = new Map<string, number>()
 const connectionSubscriptions = new Map<Transport, () => void>()
+
+function pruneOrphanedTransportSubscriptions(): void {
+  const activeTransports = new Set<Transport>(owners.values())
+  for (const [transport, unsubscribe] of connectionSubscriptions) {
+    if (!activeTransports.has(transport)) {
+      connectionSubscriptions.delete(transport)
+      unsubscribe()
+    }
+  }
+}
+
+function trimSessionHistoryCaches(): void {
+  if (hydrated.size <= MAX_TRACKED_SESSIONS && owners.size <= MAX_TRACKED_SESSIONS) return
+  for (const key of owners.keys()) {
+    if (owners.size <= MAX_TRACKED_SESSIONS) break
+    if (inflight.has(key) || (modeListeners.get(key)?.size ?? 0) > 0) continue
+    owners.delete(key)
+    hydrated.delete(key)
+    generations.delete(key)
+  }
+  pruneOrphanedTransportSubscriptions()
+}
 
 /** Forget ownership after reconnect or a committed ownership transfer. */
 export function invalidateSessionHistory(sessionId?: string): void {
@@ -91,8 +114,10 @@ export function invalidateSessionHistory(sessionId?: string): void {
     generations.set(key, (generations.get(key) ?? 0) + 1)
     hydrated.delete(key)
     inflight.delete(key)
+    if (!sessionId) owners.delete(key)
     for (const listener of modeListeners.get(key) ?? []) listener()
   }
+  if (!sessionId) pruneOrphanedTransportSubscriptions()
 }
 
 function watchConnection(transport: Transport): void {
@@ -119,6 +144,7 @@ const modeListeners = new Map<string, Set<() => void>>()
 
 function publishMode(sessionId: string, mode: SessionHistoryHydration["mode"]): void {
   hydrated.set(sessionId, mode)
+  trimSessionHistoryCaches()
   for (const listener of modeListeners.get(sessionId) ?? []) listener()
 }
 

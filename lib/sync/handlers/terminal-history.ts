@@ -6,7 +6,7 @@ import type { SyncCursor, SyncOutcome } from "../types"
 import { runSyncHandler } from "./base"
 
 /**
- * Pull durable terminal command history from the desktop (ADR-0039 phase 2).
+ * Pull durable terminal command history from the desktop (ADR-0039).
  *
  * Powers the mobile `/me/command-history` browse/search viewer. The phone has
  * no shell, so `terminalHistory` is authored solely by the desktop terminal

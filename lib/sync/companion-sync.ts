@@ -91,20 +91,15 @@ interface RegisteredHandler {
   stage: SyncStage
   run: SyncFn
   /**
-   * Tables that must have finished before this one starts.
+   * Tables that must complete before this table starts pulling.
    *
-   * Array position used to be the only thing holding these orderings, because
-   * the run was strictly sequential — so "characters before sessions" was a
-   * comment and a line number, and moving a row was an undetectable
-   * regression. The run is now concurrent ({@link SYNC_MAX_CONCURRENT_PULLS}),
-   * which makes position meaningless and these edges load-bearing.
+   * Pulls run concurrently ({@link SYNC_MAX_CONCURRENT_PULLS}), so explicit
+   * dependency edges—not registration order—enforce rendering order.
    *
-   * An edge is a *rendering* constraint, never an authority one: it says the
-   * client would paint a row with nothing to attach to (an issue whose label
-   * is still a raw id, a teammate whose squad has not arrived), not that the
-   * pull would be wrong. Edges naming a table outside the current run — a
-   * `stages` or `only` filter excluded it — are dropped, because a barrier
-   * against something that is not going to happen is a deadlock.
+   * An edge is a *rendering* constraint, never an authority one: it prevents
+   * painting rows before their referenced records arrive (such as labels or
+   * parent squads), not invalid state. Edges targeting a table excluded by a
+   * `stages` or `only` filter are dropped to avoid deadlocks.
    */
   after?: readonly SyncableTable[]
 }
@@ -113,12 +108,10 @@ interface RegisteredHandler {
 export type SyncHandlerOverride = Omit<RegisteredHandler, "stage"> & { stage?: SyncStage }
 
 /**
- * Sync stages — the order a client learns about its Host.
+ * Sync stages — the order a client hydrates state from its Host.
  *
- * Every table used to be pulled in one uninterrupted run before the shell was
- * allowed to call itself online, so a paired client sat on "connecting" for as
- * long as the slowest table took, and the surfaces that were ready long before
- * the last template package landed stayed dark anyway.
+ * Staging lets core surfaces come online as soon as critical tables finish
+ * instead of blocking the shell on slower background tables.
  *
  * The stages answer one question per table: *what is this client unable to
  * show until this table arrives?*
@@ -240,7 +233,7 @@ const DEFAULT_HANDLERS: RegisteredHandler[] = [
 
   // ── background ────────────────────────────────────────────────────────
   { table: "skills", stage: "background", run: syncSkills },
-  // Wave 4 / ADR-0026 — the workflow viewer, twin profile, plugin toggles and
+  // ADR-0026 — the workflow viewer, twin profile, plugin toggles and
   // connector policy: settings-shaped surfaces, served from Dexie when the
   // server is unreachable, and none of them on the first screen.
   // The workflow module's pull (`lib/workflow/sync/`): it holds back a row a
@@ -297,11 +290,11 @@ const DEFAULT_HANDLERS: RegisteredHandler[] = [
   // Long-term memory. Decrypts row by row against the profile DEK, so it is
   // the most CPU-expensive apply in the pipeline — last, and interruptible.
   { table: "memories", stage: "background", run: moduleSyncPull("memories") },
-  // ADR-0056 (Wave 4) — configured MCP servers. Read-only mirror so the
+  // ADR-0056 — configured MCP servers. Read-only mirror so the
   // mobile `/me/mcp` page can list the desktop's servers (the phone has no
   // MCP push RPC and the standalone engine runs no MCP).
   { table: "mcpServers", stage: "background", run: syncMcpServers },
-  // ADR-0039 (phase 2) — durable terminal command history. One-way read-only
+  // ADR-0039 — durable terminal command history. One-way read-only
   // mirror (desktop → phone) powering the mobile `/me/command-history` browse
   // /search viewer; the phone has no shell, so it never writes back.
   { table: "terminalHistory", stage: "background", run: syncTerminalHistory },
@@ -607,7 +600,7 @@ const stateMap = new Map<SyncableTable, SyncState>()
 let hydratePromise: Promise<void> | null = null
 
 /**
- * Which host these cursors belong to (ADR-0097 D13).
+ * Which host these cursors belong to (ADR-0097).
  *
  * The key is the host's **cursor namespace** — `{accountNamespace}:{hostId}`
  * — not the device id it issued at pair time. Two things change with that:
@@ -666,6 +659,8 @@ async function ensureHydrated(): Promise<void> {
     const persisted = await loadCursors(serverKey)
     assertCurrent()
     for (const [table, row] of persisted) {
+      // Preserve an explicit rewind issued before hydration finished.
+      if ((rewindGenerations.get(table) ?? 0) > 0) continue
       stateMap.set(table, {
         since: row.since,
         ...(row.cursor === undefined ? {} : { cursor: row.cursor }),
@@ -753,7 +748,7 @@ async function resetUsageMirror(
  * nothing else does.
  *
  * Asking the database rather than tracking the switch in memory is what lets
- * host switching stop being destructive (ADR-0061 L3 / ADR-0097 D13). Once an
+ * host switching stop being destructive (ADR-0061 L3 / ADR-0097). Once an
  * account has runtime targets, each host's mirror lives in its *own* Dexie
  * database (`activateAccountDatabase(accountId, targetId)` — see
  * `lib/runtime/account-runtime-target.ts`), so switching activates the other
@@ -818,8 +813,9 @@ export function rewindSyncTable(table: SyncableTable): void {
   const state = getState(table)
   state.since = 0
   state.cursor = undefined
+  const serverKey = hydratedServerKey ?? currentHostCursorKey()
   void saveCursor({
-    serverKey: hydratedServerKey ?? "",
+    serverKey,
     table,
     since: 0,
     lastSyncAt: state.lastSyncAt,

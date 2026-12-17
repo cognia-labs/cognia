@@ -11,7 +11,7 @@
  *    Host accepted, until the Host's own newer write replaces it;
  *  - a local expiry, while the pulled row's own TTL has elapsed too (the
  *    mobile panel sweeps and a remote approval refuses expired drafts here).
- * Any other non-pending mirror has nothing behind it (F04): a decision whose
+ * Any other non-pending mirror has nothing behind it: a decision whose
  * relay failed, was withdrawn, or was never tracked. The Host's `pending` row
  * is authoritative and restores the work.
  */
@@ -47,7 +47,7 @@ export async function applyConnectorDraftRows(
       if (local && local.status !== "pending" && row.status === "pending") {
         const relay = local.relayDecision
         if (relay) {
-          // F04: only an in-flight or Host-accepted relay suppresses a stale
+          // Only an in-flight or Host-accepted relay suppresses a stale
           // pending pull. A deadlettered, refused, withdrawn, or unconfirmed
           // relay lets the Host's authoritative `pending` row restore work.
           const queueRow = relayById.get(relay.queueId)
@@ -66,7 +66,7 @@ export async function applyConnectorDraftRows(
           // Expiry is a fact of the row's own TTL, not a decision to relay.
           return
         }
-        // F04: an untracked approval / rejection (no relay ever recorded it,
+        // An untracked approval / rejection (no relay ever recorded it,
         // as an optimistic flip from before relay tracking was) cannot hide
         // the Host's pending draft, however recent its timestamp.
       }

@@ -1,3 +1,9 @@
+/**
+ * Host-side synchronization service for mirrored chat state and remote actions.
+ *
+ * Manages action batching, retry backoff, runtime dispatch via agent RPC,
+ * session hydration, and installation of host-state sync listeners for targets.
+ */
 import { personChatCapability } from "@/lib/headless/person-chat"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import { WorkSubmissionRejectedError } from "@/lib/work-submission/service"
@@ -229,7 +235,7 @@ interface AgentRpcHostStateDispatcherDependencies {
   /** Where a held-back send's `queue` events go; the brain's projection by default. */
   projectRuntimeEnvelope?: (envelope: AgentEventEnvelope) => Promise<void>
   /**
-   * What the owner's rail reads to keep one turn per conversation (F05):
+   * What the owner's rail reads to keep one turn per conversation:
    * whether a turn runs, and when the runtime ends one. The Host's HostState
    * record and the sidecar's events by default.
    */
@@ -245,7 +251,7 @@ const LINE_TURN_STATUSES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * The owner's rail's line (F05) on a real Host: a turn runs while the
+ * The owner's rail's line on a real Host: a turn runs while the
  * conversation's HostState record holds one, whoever started it; the
  * sidecar's `session_ended` (or its exit) ends the turn the line started.
  */
@@ -537,9 +543,9 @@ export function createAgentRpcHostStateDispatcher(
             if (runtimeRef.kind !== "builtin") {
               throw new Error(`host_state_runtime_not_builtin:${runtimeRef.kind}`)
             }
-            // A member partition (P6e) runs its conversation as the org's
+            // A member partition runs its conversation as the org's
             // sandboxed agent when the Host offers execution and an agent
-            // resolves; otherwise as tool-less chat (P6c). The policy is read
+            // resolves; otherwise as tool-less chat. The policy is read
             // fresh, so an admin's change applies from the next turn.
             const capability = personChatCapability()
             const turnObserver = dependencies.turnObserver ?? hostTurnObserver
@@ -767,7 +773,7 @@ export function createAgentRpcHostStateDispatcher(
                 await admission.started
               }
             } else {
-              // The owner's rail: one turn per conversation (F05). The sidecar
+              // The owner's rail: one turn per conversation. The sidecar
               // restarts a session a send reaches mid-turn, cutting the running
               // turn short, so a send that finds one running waits here, as a
               // member's does above, and starts its own turn once that ends.
@@ -1004,7 +1010,7 @@ export interface HostStateServiceOptions {
   deleteSessions?: (sessionIds: readonly string[]) => Promise<void>
   /**
    * Carries out an accepted `project.update` / `project.archive` /
-   * `project.remove` on this Host (F13). Defaults to `applyHostProjectIntent`
+   * `project.remove` on this Host. Defaults to `applyHostProjectIntent`
    * — the project-store writes this Host's own workspace manager makes.
    * Injectable so the ledger ordering can be tested without the store.
    */
@@ -1566,7 +1572,7 @@ async function persistConfirmedState(
   const optimisticState = await projectPendingHostStateActions(state, db)
   const existingDraft = await db.chatDrafts.get(state.sessionId)
   assertCurrent()
-  // Each file rejoins its own local bytes, one for one (F20).
+  // Each file rejoins its own local bytes, one for one.
   const attachments = rejoinDraftAttachments(
     optimisticState.draft.attachments,
     existingDraft?.attachments
@@ -1587,7 +1593,7 @@ async function persistConfirmedState(
       // `put` replaces the whole row, and the wire format carries text and
       // attachments only — so without this the arriving snapshot would silently
       // erase what only THIS device holds: template values, folded link
-      // targets, pasted bodies and staged chips (F21).
+      // targets, pasted bodies and staged chips.
       ...deviceLocalDraftFields(existingDraft, optimisticState.draft.text),
     }),
   ])

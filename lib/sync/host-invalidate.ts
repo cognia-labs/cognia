@@ -8,7 +8,7 @@
  * into one `sync://invalidate { table, conversationKey? }` frame per table
  * per {@link INVALIDATE_COALESCE_MS} window before handing it to
  * {@link publishHostEvent} (Tauri emit on the desktop, bridge RPC on the
- * headless brain, no-op elsewhere).
+ * headless Node backend, no-op elsewhere).
  *
  * `conversationKey` rides along only when EVERY write in the window targeted
  * the same conversation; a mixed burst drops it so the client does one

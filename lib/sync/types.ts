@@ -158,7 +158,7 @@ export interface SyncTableHandler {
 export interface SyncCursorRow {
   /**
    * Which host this watermark belongs to — the host's **cursor namespace**,
-   * `{accountNamespace}:{hostId}` (ADR-0097 D13; v130 keyed it by the device id
+   * `{accountNamespace}:{hostId}` (ADR-0097; v130 keyed it by the device id
    * the host issued at pair time). Part of the compound primary key
    * `[serverKey+table]`.
    *
