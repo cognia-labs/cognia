@@ -214,7 +214,7 @@ export const DEFAULTS: AppSettings = {
   defaultSearchDepth: "basic",
   defaultSearchRecency: "any",
   defaultSearchCountry: "",
-  defaultSearchLanguage: "en",
+  defaultSearchLanguage: "",
   defaultIncludeDomains: [],
   defaultExcludeDomains: [],
   defaultIncludeAnswer: true,

@@ -306,7 +306,7 @@ export interface OutboundEnqueueOptions {
   signal?: AbortSignal
   executionContext?: import("@/lib/execution/acting-authority").JobExecutionContext
   /**
-   * Atomic draft-approval guard (F02, F12): include `connectorDrafts` in the
+   * Atomic draft-approval guard: include `connectorDrafts` in the
    * enqueue transaction, verify the draft is still `pending` and un-expired,
    * and transition it to `approved` (`approvedJobId`) in the SAME IndexedDB
    * transaction as `outboundQueue.bulkAdd` so no runner can ever claim a job
@@ -386,7 +386,7 @@ export async function enqueueOutboundMany(
         abortTransaction = () => transaction.abort()
         options.signal?.addEventListener("abort", abortTransaction, { once: true })
         options.signal?.throwIfAborted()
-        // Read the clock at commit, not before the scope reads above (F02): a
+        // Read the clock at commit, not before the scope reads above: a
         // draft whose TTL elapses while they await must not be approved.
         const now = options.now ?? Date.now()
         let draftConversationKey: string | undefined

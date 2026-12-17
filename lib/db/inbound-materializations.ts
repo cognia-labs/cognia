@@ -1,6 +1,6 @@
 /**
  * CRUD layer for the `inboundMaterializations` Dexie table (v142) — the
- * accept-side outbox for the inbound review queue (ADR-0008 Phase 4).
+ * accept-side outbox for the inbound review queue (ADR-0008).
  *
  * ## Why an outbox at all
  *

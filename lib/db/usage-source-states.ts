@@ -1,4 +1,4 @@
-// Per-source scan state for the external usage index (ADR-0165 Phase 0).
+// Per-source scan state for the external usage index (ADR-0165).
 //
 // DERIVED, LOCAL-ONLY, REBUILDABLE. One row per `AgentSessionSourceAdapter.id`
 // recording how far the incremental usage scanner got and why it stopped. It

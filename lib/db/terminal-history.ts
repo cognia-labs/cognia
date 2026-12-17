@@ -1,5 +1,5 @@
 /**
- * CRUD for the `terminalHistory` table (schema v74, ADR-0039 phase 2).
+ * CRUD for the `terminalHistory` table (schema v74, ADR-0039).
  *
  * Durable, cross-session command history feeding the terminal autocomplete
  * history provider. The in-memory ring on `useTerminalStore` (50 entries,

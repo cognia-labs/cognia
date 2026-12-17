@@ -84,7 +84,7 @@ export async function readTombstonesSinceInDb(
 /**
  * Highest `deletedAt` recorded for `table`, or 0 when none exist. Runs inside
  * the caller's Dexie transaction so writers can keep timestamps strictly
- * monotonic across host clock rollbacks (F43).
+ * monotonic across host clock rollbacks.
  */
 export async function latestTombstoneAtInDb(
   db: ReturnType<typeof getDb>,

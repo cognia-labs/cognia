@@ -2670,15 +2670,40 @@ const DB_REOPEN_RETRY_DELAYS_MS = [50, 150, 400, 1000] as const
  * plugin bump the surviving one is mid-reopen. Only this error class is
  * retried; everything else propagates untouched.
  */
-export async function withDbReopenRetry<T>(
+export function withDbReopenRetry<T>(
   op: () => Promise<T>,
   delaysMs: readonly number[] = DB_REOPEN_RETRY_DELAYS_MS
 ): Promise<T> {
+  return retryDbOperation(op, delaysMs)
+}
+
+/**
+ * Standalone reads may also be cancelled with AbortError. Dexie liveQuery
+ * drops that rejection and DatabaseClosedError without notifying subscribers.
+ * Retry before returning to the observer, within the original account epoch.
+ * Never replay a write on AbortError.
+ */
+export function withDbReadRetry<T>(read: () => Promise<T>): Promise<T> {
+  return retryDbOperation(read, DB_REOPEN_RETRY_DELAYS_MS, captureDatabaseScope())
+}
+
+async function retryDbOperation<T>(
+  op: () => Promise<T>,
+  delaysMs: readonly number[],
+  readScope?: DatabaseScopeSnapshot
+): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
+    readScope?.assertActive()
     try {
-      return await op()
+      const result = await op()
+      readScope?.assertActive()
+      return result
     } catch (err) {
-      if (attempt >= delaysMs.length || !isDbReopenError(err)) throw err
+      const abortedRead =
+        readScope &&
+        (err instanceof Error || err instanceof DOMException) &&
+        err.name === "AbortError"
+      if (attempt >= delaysMs.length || (!abortedRead && !isDbReopenError(err))) throw err
       await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]))
     }
   }

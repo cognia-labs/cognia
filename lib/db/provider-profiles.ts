@@ -1,4 +1,4 @@
-// Provider Profile Store — Dexie accessors (ADR-0090 Phase 1).
+// Provider Profile Store — Dexie accessors (ADR-0090).
 //
 // The four v121 tables hold DERIVED, secret-free projections of the legacy
 // providerSettings/customProviders rows (see

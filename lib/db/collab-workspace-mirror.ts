@@ -62,7 +62,7 @@ export async function replaceCollabWorkspaces(
   })
 }
 
-/** Forget one workspace the server refused to show this person (F35). */
+/** Forget one workspace the server refused to show this person. */
 export async function removeCollabWorkspace(orgId: string, id: string): Promise<void> {
   await getDb().collabOrgWorkspaces.delete([orgId, id])
 }

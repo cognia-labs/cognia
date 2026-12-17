@@ -1,5 +1,5 @@
 /**
- * CRUD for the `goalTemplates` Dexie table (ADR-0019 Phase 2, schema v53).
+ * CRUD for the `goalTemplates` Dexie table (ADR-0019, schema v53).
  *
  * Reusable preset objectives shown in the goal picker. Built-ins are seeded
  * on access (`lib/goal/seed-templates.ts`) and clone-on-edit; user rows are

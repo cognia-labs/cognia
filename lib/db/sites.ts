@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence layer for Cognia Sites projects, artifacts, versions,
+ * environment revisions, deployments, and queued site operations.
+ *
+ * Handles artifact retention sweeps, operation claiming and reconciliation,
+ * and tombstone recording for synced site records.
+ */
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import type {

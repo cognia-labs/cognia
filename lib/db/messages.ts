@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence layer for chat session messages and transcript deltas.
+ *
+ * Handles message serialization, incremental streaming persistence, cold
+ * history paging, ended-turn tool-part repair, metadata updates, and deletion
+ * projections.
+ */
 import { personalMessageMetadata, isPendingPersonalMetadata } from "@/lib/execution/personal-marks"
 import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
@@ -1011,7 +1018,7 @@ export function commitMessageDelta(
 
 /**
  * Conditionally close dangling tool parts on ended turns inside a single Dexie
- * transaction (F32).
+ * transaction.
  *
  * Re-reads live rows inside the transaction so a repair computed from an older
  * snapshot can never overwrite a concurrently settled tool result back to an
@@ -1711,7 +1718,7 @@ async function updateMessageMetadataNow(
 }
 
 /**
- * Add or remove one actor's emoji on a message (ADR-0177 batch 2).
+ * Add or remove one actor's emoji on a message (ADR-0177).
  *
  * Re-reads the row inside the transaction rather than taking the caller's
  * copy of `reactions`: an inbound IM reaction and the local picker can land

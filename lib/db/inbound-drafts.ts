@@ -1,6 +1,6 @@
 /**
  * CRUD layer for the `inboundDrafts` Dexie table (v98) — the External Bridge
- * inbound-write review queue (ADR-0008 Phase 4).
+ * inbound-write review queue (ADR-0008).
  *
  * External agents contribute lessons / skill drafts / notes via the MCP
  * inbound-write tools (`lib/external-bridge/handlers/inbound.ts`). Nothing is

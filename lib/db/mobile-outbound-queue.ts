@@ -543,19 +543,17 @@ export interface EnqueueUnlessQueuedResult {
 }
 
 /**
- * Enqueue a standalone action unless the very same one is still on its way.
+ * Enqueue a standalone action unless an identical one is already in flight.
  *
- * For one-shot commands where a second copy is never what the user meant — a
- * manual workflow run tapped again while the Host is away. Each tap used to add
- * a row with a fresh idempotency key, so "Run" pressed three times offline
- * fired the workflow three times the moment the desktop came back, and the
- * banner counted up with nothing saying why.
+ * Prevents duplicate execution for one-shot commands (such as repeatedly
+ * tapping a manual workflow run while the Host is offline) by deduplicating
+ * instead of creating multiple rows with separate idempotency keys.
  *
- * "The same" is: same account, same runtime target, same command, the same
- * payload (compared key-order-insensitively), no conversation channel, and
- * still `pending` or `sending`. Once the earlier one has been sent, refused or
- * given up on, a new tap is a new request and is queued as one. The check and
- * the insert share a transaction, so two quick taps cannot both miss.
+ * Two actions match when they share account, runtime target, command, and
+ * payload (compared key-order-insensitively), have no conversation channel,
+ * and the existing row is still `pending` or `sending`. Once the earlier row
+ * completes, is refused, or is abandoned, a new tap queues normally. The
+ * lookup and insert share one transaction so rapid taps cannot race.
  */
 export async function enqueueUnlessQueued(input: EnqueueInput): Promise<EnqueueUnlessQueuedResult> {
   if (input.channel) {
@@ -780,7 +778,7 @@ export function hostStateMessageBranchNegotiatedIn(snapshot: RuntimeSnapshot): b
 
 /**
  * Whether the active Host holds a `message.enqueue` sent while a turn runs
- * until that turn ends (F05). An older Host hands it to its runtime at once,
+ * until that turn ends. An older Host hands it to its runtime at once,
  * which cuts the running turn short, so a client keeps a message queued for
  * the next turn itself until the conversation is idle unless this holds.
  * Pure over `snapshot`, for a React subscriber to the runtime snapshot.
@@ -1259,27 +1257,20 @@ export async function renewClaim(id: string, nowMs: number = Date.now()): Promis
 }
 
 /**
- * Return abandoned `sending` claims to `pending`. The runner calls this at the
- * start of every drain, not only the first: a claim left by a process that was
- * killed moments before the app restarted is still young at the first drain,
- * and used to be left `sending` — "Sending" on screen, never retried, never
- * withdrawable — for as long as the app stayed open.
+ * Return abandoned `sending` claims to `pending`. The runner invokes this at
+ * the start of every drain (not just startup) because a claim abandoned
+ * shortly before a restart may still be younger than the timeout on the first
+ * drain, and leaving it in `sending` blocks its channel indefinitely: a
+ * `sending` row counts as `IN_FLIGHT`, wins its channel head, and stalls
+ * every subsequent message, draft, or abort for that session.
  *
- * A row still holding `sending` at startup usually belongs to a run that was
- * killed mid-dispatch. That used to be harmless — `claimNext` looked at
- * `pending` alone — but a `sending` row is now `IN_FLIGHT`, so it wins its
- * channel's head and is never claimable, and every later message, draft or
- * abort for that session queues up behind a row nothing can move.
+ * Because a second runner for the same scope can exist while another is
+ * actively dispatching, `claimedAt` guards against reclaiming live work:
+ * claims younger than {@link CLAIM_ABANDONED_AFTER_MS} are left alone, while
+ * rows without a `claimedAt` stamp are treated as abandoned.
  *
- * "Usually", not "always": a second runner for the same scope can be
- * constructed while the first is mid-flight, and a blanket reclaim would hand
- * that row to both at once. `claimedAt` is the discriminator — a claim younger
- * than {@link CLAIM_ABANDONED_AFTER_MS} is presumed live and left alone. Rows
- * predating the field carry no stamp and are treated as abandoned, which is the
- * old behaviour for exactly the rows the old behaviour was written for.
- *
- * No retry is consumed and the idempotency key is untouched: a dispatch that
- * did reach the Host before the process died is recognised as a duplicate.
+ * No retry is consumed and the idempotency key is preserved so a dispatch
+ * that already reached the Host before termination is deduplicated.
  */
 export async function releaseStaleClaims(
   scope: RuntimeTargetScope,

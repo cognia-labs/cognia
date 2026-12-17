@@ -121,7 +121,7 @@ export async function enqueueHostDispatch(
   }
 }
 
-/** Fencing token proving a settlement belongs to the current active claim (A07). */
+/** Fencing token proving a settlement belongs to the current active claim. */
 export interface HostDispatchLeaseFence {
   leaseOwner: string
   leaseEpoch: number
@@ -286,7 +286,7 @@ export async function failHostDispatch(
   return res.status
 }
 
-/** Lease-fenced failure transition returning whether this caller's lease won (A07). */
+/** Lease-fenced failure transition returning whether this caller's lease won. */
 export async function failHostDispatchFenced(
   id: string,
   error: string,

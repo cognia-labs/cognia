@@ -82,7 +82,7 @@ export function isGatewayLogRowError(
   return r.status >= 400 || r.streamOutcome === "error"
 }
 
-/** True when a row's latency is unknown or a legacy 0 ms error placeholder that must not skew averages (F02). */
+/** True when a row's latency is unknown or a legacy 0 ms error placeholder that must not skew averages. */
 export function isGatewayLogRowLatencyUnknown(
   r: Pick<GatewayRequestLogRow, "status" | "latencyMs" | "latencyUnknown" | "requestId">
 ): boolean {
@@ -130,7 +130,7 @@ export function groupGatewayRequestsBySession(
       group = { sessionId, usageSessionId: sessionId ? `gateway:${sessionId}` : null, rows: [] }
       groups.set(sessionId, group)
     }
-    // A task's requests are its conversation's spend and booked there (F02).
+    // A task's requests are its conversation's spend and booked there.
     if (row.conversationId) group.usageSessionId = row.conversationId
     group.rows.push(row)
   }

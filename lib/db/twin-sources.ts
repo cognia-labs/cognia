@@ -1,9 +1,9 @@
 /**
  * CRUD layer for the `twinSources` Dexie table.
  *
- * The ingest pipeline (Phase 4) drives this table — every uploaded artifact
+ * The ingest pipeline drives this table — every uploaded artifact
  * lands as a `TwinSource` row in `pending` state, transitions to `parsing`,
- * then `parsed` (or `failed`). The workbench UI (Phase 7) consumes these
+ * then `parsed` (or `failed`). The workbench UI consumes these
  * via `useLiveQuery(listTwinSourcesByTwin)` to render the per-twin source
  * list with status badges.
  */
@@ -103,7 +103,7 @@ export async function updateTwinSource(
 export async function deleteTwinSource(id: string): Promise<void> {
   // Cascade-delete chunks for this source. The runtime (vector store side)
   // is responsible for removing remote vectors via `vectorDocId` before
-  // calling this — see `lib/twin/ingest/persist.ts` (Phase 4).
+  // calling this — see `lib/twin/ingest/persist.ts`.
   const released = await withDbReopenRetry(async () => {
     const db = getDb()
     return db.transaction("rw", db.twinSources, db.twinChunks, db.messageMediaRefs, async () => {

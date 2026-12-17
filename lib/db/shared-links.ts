@@ -182,7 +182,7 @@ async function cleanupUnreferencedSavedRefs(
     latest = await getDb().sharedLinks.get(rowId)
   } catch {
     // IndexedDB read failure does not prove the row is absent; preserve saved
-    // secrets rather than risking deletion of committed credentials (F07).
+    // secrets rather than risking deletion of committed credentials.
     return
   }
   if (!activeScope.isActive()) return
@@ -213,7 +213,7 @@ async function hydrateSharedLink(
       // Durable migration is write-first and idempotent. Each attempt writes
       // under its own unique ref keys so a failing or losing concurrent reader
       // can clean up its own uncommitted refs without racing against another
-      // reader's pending or committed migration (F07).
+      // reader's pending or committed migration.
       const migrationToken = newMigrationToken()
       const secretRefs: SharedLinkSecretRefs = {}
       const savedRefs: string[] = []
@@ -236,7 +236,7 @@ async function hydrateSharedLink(
         // Patch only secret-storage columns on rows that still have no
         // `secretRefs`. Using `put(migrated)` with the pre-await `row` snapshot
         // would clobber concurrent `revoked` / `expiresAt` updates or resurrect
-        // a concurrently deleted row (A05).
+        // a concurrently deleted row.
         const modified = await getDb()
           .sharedLinks.where("id")
           .equals(row.id)

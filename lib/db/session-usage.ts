@@ -5,7 +5,7 @@
  * is unique across all sessions, so the writer is naturally idempotent —
  * re-applying the same result event overwrites in place.
  *
- * Stage 2 of the ClaudeCode 完整化 plan. See docs/content/docs/adr/0010-…
+ * See docs/content/docs/adr/0010-…
  * for the subscription-quota collector that lives at a different layer
  * (the rate-limit headers emitted by the fetch interceptor); this table
  * captures per-turn data the SDK itself reports.
@@ -128,7 +128,7 @@ export function externalAgentUsageRow(args: {
 }
 
 /**
- * Book an interactive external agent turn by who paid it (F02). A turn on a
+ * Book an interactive external agent turn by who paid it. A turn on a
  * Cognia model books nothing here: the gateway's rows are its spend.
  */
 export async function recordExternalAgentUsage(
@@ -446,7 +446,7 @@ function buildSurfaceRow(args: {
  * Who served a turn and what it belongs to, for a surface row: without a
  * provider and model a row has no place in the `[day, provider, model]`
  * rollup the global and provider budgets read, and without a workspace no
- * workspace limit counts it (F02).
+ * workspace limit counts it.
  */
 export interface SurfaceTurnAttribution {
   providerId?: string

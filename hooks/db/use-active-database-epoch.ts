@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Reactive subscription to the active account database epoch (F28).
+ * Reactive subscription to the active account database epoch.
  *
  * `getDb()` swaps its Dexie instance when `activateAccountDatabase` switches
  * accounts or locks/unlocks an encrypted vault. Hooks that wrap `getDb()` in

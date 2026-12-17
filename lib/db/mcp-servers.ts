@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence and runtime projection for MCP server configurations.
+ *
+ * Manages CRUD operations, trust review state, secret externalization, workspace
+ * capability overlays, remote egress validation, and wire-config server maps.
+ */
+
 import type { McpServerWireConfig } from "@cognia/agent-config-types/claude-agent-sdk-options"
 import type {
   AgentId,

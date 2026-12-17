@@ -185,7 +185,7 @@ export interface EvalConfigurationApplyRow {
   id: string
   experimentId: string
   /**
-   * `routing-predictor` is the learned router's active manifest (ADR-0188 B6):
+   * `routing-predictor` is the learned router's active manifest (ADR-0188):
    * a 64-character pointer into the fusion database, applied and rolled back
    * through the same mechanism as every other recommended configuration. The
    * table is unchanged — `targetType` is a stored string, not an index — so no

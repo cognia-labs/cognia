@@ -15,7 +15,7 @@ import type { PrDerivedStatus, PrObservation } from "@/lib/github/pr-observe/typ
 import { getDb } from "./schema"
 
 /**
- * Feedback on the thread's pull request waiting for the person (ADR-0268 P2):
+ * Feedback on the thread's pull request waiting for the person (ADR-0268):
  * the PII-gated nudge the reaction engine produced (CI failure, review
  * comments, a conflict), shown in the conversation until it is handed to the
  * agent or dismissed. A thread the coordinator auto-fixes never holds one.

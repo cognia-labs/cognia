@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence layer for chat sessions, workspace session queries, and
+ * engine session bindings.
+ *
+ * Provides session creation, scoped listing, conversation counts, pinning,
+ * branch selection, host/model updates, SDK link clearing, and import freezing.
+ */
 import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { measureOperation } from "@/lib/perf/operation-performance"
 import { waitForModelSelection } from "@/lib/chat/model-selection"
@@ -314,9 +321,9 @@ export async function getSessionsByIds(ids: readonly string[]): Promise<ChatSess
  * creation would couple this helper to the agent-mode store and several
  * stores at once with no UI surface to undo it.
  *
- * Every other field of `partial` is written through verbatim. This used to be
- * a hand-maintained whitelist that dropped anything absent from it — see the
- * note on the row literal below for what that cost.
+ * Every other field of `partial` is written through verbatim by spreading
+ * onto the row literal below so new `ChatSession` columns are seedable
+ * automatically without maintaining a parallel field allowlist.
  */
 export async function createSession(
   partial?: Partial<Omit<ChatSession, "id" | "createdAt" | "updatedAt" | "workingSet">>,
@@ -458,19 +465,13 @@ export async function createSession(
   }
 
   const session: ChatSession = {
-    // Everything the caller seeded. The signature promises
-    // `Partial<Omit<ChatSession, …>>`, but it used to be honoured by a
-    // hand-maintained whitelist that silently dropped every column nobody had
-    // remembered to add to it — `squadId`, `providerOverride`, `accountId`,
-    // `toolFilter`, `outputStyle`, `executionPolicy`, `sandboxTier` and the
-    // rest. That is what made `forkSessionFromParent` reset a conversation
-    // bound to a non-default provider back to the app default: it passes
-    // `providerOverride`, and the row simply never received it.
-    //
-    // Spreading is what stops the signature from lying again — a column added
-    // to `ChatSession` is seedable the day it exists, with no second list to
-    // keep in step. `buildChildRow` in `lib/chat/branch-session.ts` remains the
-    // reference for which columns constitute a session's configuration.
+    // Spread all caller-seeded fields verbatim so the runtime matches the
+    // `Partial<Omit<ChatSession, …>>` signature and newly added `ChatSession`
+    // columns (e.g. `providerOverride`, `squadId`, `accountId`, `toolFilter`,
+    // `outputStyle`, `executionPolicy`, `sandboxTier`) are never silently
+    // dropped on create or fork. `buildChildRow` in
+    // `lib/chat/branch-session.ts` remains the reference for which columns
+    // constitute a session's configuration.
     ...(partial ?? {}),
     // Owned by this function, so they always win over the spread above.
     id: creation?.id ?? newId(),
@@ -754,7 +755,7 @@ export interface BindImportedNativeRuntimeOptions {
  * successful, capability-gated resume handshake. Validates DB scope, ownership,
  * native session identity, and source revision atomically inside one transaction
  * so a concurrent continuation, re-import, or account switch cannot produce a
- * mismatched binding (A08).
+ * mismatched binding.
  */
 export async function bindImportedSessionToNativeRuntime(
   id: string,
@@ -838,11 +839,10 @@ export async function acknowledgeImportDivergence(id: string): Promise<void> {
  * Sessions whose lifetime is owned by `rootIds`: attached children (ADR-0204)
  * and, with `includeSideChats`, the side chats bound to them.
  *
- * Side chats carry no `parentSessionId` — they are found through their
- * `surfaceBindingKey` — so a lineage walk alone never sees them, and deleting a
- * conversation used to leave its side chats and their messages behind with
- * nothing able to render or reach them. Archive does not pass the flag: an
- * archived conversation keeps its side chats for when it is restored.
+ * Side chats carry no `parentSessionId` — they are linked via
+ * `surfaceBindingKey` — so deletion passes `includeSideChats: true` to avoid
+ * leaving orphaned, unreachable side chats and messages behind. Archive omits
+ * the flag so an archived conversation keeps its side chats when restored.
  */
 async function listOwnedAttachedDescendantIds(
   db: ReturnType<typeof getDb>,

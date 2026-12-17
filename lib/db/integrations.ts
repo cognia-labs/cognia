@@ -1,3 +1,10 @@
+/**
+ * Dexie store for plugin integration accounts, subscriptions, events, and jobs.
+ *
+ * Persists account credentials and service-connection projections, webhook ingress
+ * endpoints, event projection backoff queues, outbound action jobs, and audit logs.
+ */
+
 import type {
   IntegrationAccount,
   IntegrationAccountInput,
@@ -299,7 +306,7 @@ function withoutRecipientList<T extends object>(patch: T): T {
 
 /**
  * Replace the repositories any unattended write through this account may reach
- * (ADR-0239 phase 2): the account's `policy` grant, `integration-account:<id>`.
+ * (ADR-0239): the account's `policy` grant, `integration-account:<id>`.
  * Called only from a person's edit in the integration hub. Every entry is a
  * GitHub repository; an empty list grants nothing.
  */

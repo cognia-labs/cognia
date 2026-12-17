@@ -1,4 +1,4 @@
-// Desktop projection of certification manifests (ADR-0090 Phase 5).
+// Desktop projection of certification manifests (ADR-0090).
 //
 // The bundle DIRECTORY is the authority (`certification-store.ts`); this
 // Dexie table only indexes manifests for the settings UI (list, staleness

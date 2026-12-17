@@ -183,7 +183,7 @@ export async function getMemory(id: string): Promise<Memory | undefined> {
 /**
  * Memories learned from one assistant message (v122 index), newest first.
  * Backs the per-message "learned" chip; includes invalidated rows so the chip
- * can render an undone state after 撤销.
+ * can render an undone state after undo.
  */
 export async function listMemoriesBySourceMessageId(messageId: string): Promise<Memory[]> {
   if (!messageId) return []

@@ -1,6 +1,3 @@
-import type { ItemOwner } from "@/types/placement/item-owner"
-import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
-
 /**
  * Row shapes for the Bot control plane.
  *
@@ -23,6 +20,8 @@ import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-r
  * retry, dead-lettering and replay are per installation, not per event.
  */
 
+import type { ItemOwner } from "@/types/placement/item-owner"
+import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 import type { BotEventEnvelopeV1, BotEventSource } from "@/types/bot/event"
 import type {
   PluginBotCompositionRequestV1,

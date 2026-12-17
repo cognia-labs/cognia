@@ -1,7 +1,7 @@
 /**
  * Row type for the collaboration-plane workspace mirror — Dexie
  * `collabOrgWorkspaces`, keyed by `[orgId+id]` like the server's
- * `(org_id, id)` (F25).
+ * `(org_id, id)`.
  *
  * Split from the CRUD module for the same reason
  * `collab-issue-mirror-types.ts` is: `lib/db/schema.ts` needs the type to
@@ -32,7 +32,7 @@ export interface CollabWorkspaceMirrorRow {
    * index, so the Dexie schema is unchanged.
    */
   state?: "active" | "archived" | "retired"
-  /** F01: when a retired workspace's content is purged. */
+  /** When a retired workspace's content is purged. */
   purgeAfter?: number
   /** When this client last heard it. Drives the stale badge, never a decision. */
   fetchedAt: number

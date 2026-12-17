@@ -91,7 +91,7 @@ export interface PlatformIdentityRow extends PlatformIdentity {
   /** User-authored note about this contact, same rules as `relationship`. */
   note?: string
   /**
-   * Explicit Host-owner verification flag (F8). Strictly separate from CRM
+   * Explicit Host-owner verification flag. Strictly separate from CRM
    * `mergedSnapshots`: merging external contact aliases for Reply Copilot notes
    * never sets this flag, and cross-channel `/sessions all` + `/resume` inspect
    * the exact `(platform, remoteUserId)` node's `isHostOwner === true`.
@@ -407,20 +407,20 @@ export interface ConversationOverrideRow {
    */
   squadDisabled?: boolean
   /**
-   * The character team that answers in this IM group (ADR-0177 batch 4,
+   * The character team that answers in this IM group (ADR-0177,
    * ADR-0252 §6). When set on a group, channel or thread, each inbound turn
    * is a room turn: the team's routing picks who speaks, each member replies
    * through the connector's bot with its own signature, and outranks a Squad
    * bound in `squadId` and a workflow in `workflowId`, which stop being the
    * group's responder. The Squad stays the one a member hands work to by
-   * default (`room_handoff_to_squad`, ADR-0177 batch 5), after the group
+   * default (`room_handoff_to_squad`, ADR-0177), after the group
    * confirms on a card. A direct chat ignores it (a DM is not a room).
    * Non-indexed additive; absent on every row before batch 4.
    */
   characterTeamId?: string
   /**
    * The bot each member of `characterTeamId` speaks through (ADR-0177 batch
-   * 4, ADR-0252 P7), keyed by character id. A member without an entry
+   * 4, ADR-0252), keyed by character id. A member without an entry
    * answers through this conversation's own bot with its name leading the
    * reply; one with an entry answers through that sibling bot of the same
    * platform in the same chat, unsigned when the bot speaks for that member
@@ -569,7 +569,7 @@ export interface ConversationOverrideRow {
    */
   requireHitlForWrites?: boolean
   /**
-   * Per-conversation quiet hours window (im-refactored-crayon Phase 1.4).
+   * Per-conversation quiet hours window.
    * When set, takes precedence over `AdapterInstanceRow.quietHours` for
    * outbound traffic on this conversation. Same shape as the adapter
    * field so the outbound-runner can swap them transparently. Times are
@@ -600,7 +600,7 @@ export interface ConversationOverrideRow {
   /** Epoch ms a "snoozed" conversation automatically wakes back to "open". */
   snoozeUntil?: number
   /**
-   * The triage operation that last set `status` (F10). A triage write mints
+   * The triage operation that last set `status`. A triage write mints
    * one id per operation and stores it here; every other status write (fresh
    * inbound reopening, the snooze sweep, a second Resolve, a plain patch)
    * clears or replaces it. An Undo names the id its operation wrote
@@ -738,7 +738,7 @@ export interface ConnectorConversationStateRow {
     pageToken?: string
   }
   /**
-   * Independent history-recovery checkpoint (A06). Live inbound activity may
+   * Independent history-recovery checkpoint. Live inbound activity may
    * advance `historyCursor`, but never overwrites `recoveryCursor`, so a fresh
    * live message on reconnect cannot skip an earlier offline gap. Non-indexed.
    */
@@ -1008,7 +1008,7 @@ export interface ConnectorCleanupJobRow {
 /** Borrowed-shape: same ConversationReference as types/connectors/event.ts. */
 export type ConversationReferenceRow = ConversationReference
 
-// ─── Feishu unified identity registry (plan 2026-07-24, Phase 1) ────────────
+// ─── Feishu unified identity registry ───────────────────────────────────────
 //
 // Server-authoritative mapping `tenantKey + appId + openId → Cognia
 // account/user`. These tables are the AUTHENTICATION authority for Lark
@@ -1118,7 +1118,7 @@ export type LarkChatSurfaceType = "chat_tab" | "group_menu"
 export type LarkChatSurfaceStatus =
   "pending" | "synced" | "error" | "blocked" | "rebuild_required" | "removed"
 
-/** Reconcile state for one platform-side chat surface (Chat Tab / 群菜单). */
+/** Reconcile state for one platform-side chat surface (Chat Tab / group menu). */
 export interface LarkChatSurfaceRow {
   adapterId: string
   chatId: string

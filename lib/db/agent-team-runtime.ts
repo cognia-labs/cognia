@@ -1,3 +1,10 @@
+/**
+ * Dexie-backed `TeamRunStore` persistence for multi-agent team runtimes.
+ *
+ * Applies orchestration rules inside transactions for team and child runs,
+ * dispatch leases, monotonic trajectories, checkpoints, steering, and recovery.
+ */
+
 import { isStoredChildStopped } from "@cognia/agent-orchestration/coordinator"
 import {
   childStopProof,

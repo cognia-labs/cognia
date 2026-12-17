@@ -40,7 +40,7 @@ function parseIsoMs(value: string | undefined): number {
 
 /**
  * Keep host-side sync timestamps strictly monotonic across wall-clock
- * rollbacks and same-millisecond writes (F43). When no existing watermark
+ * rollbacks and same-millisecond writes. When no existing watermark
  * (`floors`) is >= `candidateMs`, returns `candidateMs` unchanged.
  */
 export function nextMonotonicPetMs(candidateMs: number, ...floors: number[]): number {
@@ -164,7 +164,7 @@ export async function getPetBinding(characterId: string): Promise<PetCharacterBi
 /**
  * The `updatedAt` (epoch ms) a binding written now must carry: later than every
  * live binding and every binding tombstone, so a paired phone's cursor never
- * skips the write after a host clock rollback (F43). Every binding writer calls
+ * skips the write after a host clock rollback. Every binding writer calls
  * this inside its own transaction, which must cover `petCharacterBindings` and
  * `syncTombstones`.
  */
@@ -326,9 +326,9 @@ export async function decrementPetInventory(
  *
  * Bumps the pet & conversation generations BEFORE entering `enqueuePetWork` so
  * any already-running controller write, hatch, or chat turn aborts before
- * touching storage (F19, F20), then clears every pet table and records sync
+ * touching storage, then clears every pet table and records sync
  * tombstones atomically inside one Dexie transaction before notifying mounted
- * runtimes to seed a fresh egg (F21).
+ * runtimes to seed a fresh egg.
  */
 export async function resetPet(now = Date.now()): Promise<void> {
   const dbName = activeDatabaseName()

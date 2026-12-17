@@ -19,7 +19,7 @@ import { getDb } from "./schema"
 /**
  * Which runs to read. A workspace is always named with its org: the server
  * keys a workspace by `(org_id, id)`, so a workspace id alone can name two
- * workspaces in two orgs (F25).
+ * workspaces in two orgs.
  */
 export type CollabRunScope = (
   { orgId?: string; workspaceId?: undefined } | { orgId: string; workspaceId: string }

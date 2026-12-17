@@ -34,6 +34,7 @@ import {
   getDatabaseUpgradeBlockerOwners,
   startBlockedYieldRetry,
   whenSeeded,
+  withDbReadRetry,
   withDbReopenRetry,
 } from "./schema"
 import type { OutboundJobRow } from "./connector-types"
@@ -5665,6 +5666,29 @@ describe("schema seed error handling isolation", () => {
 // block: fake timers drive the interval; the getDb glue that starts/stops it is
 // thin.
 describe("withDbReopenRetry", () => {
+  it("retries aborted standalone reads but does not replay aborted writes", async () => {
+    const abort = new DOMException("read cancelled", "AbortError")
+    const op = jest.fn().mockRejectedValueOnce(abort).mockResolvedValue("row")
+    await expect(withDbReopenRetry(op)).rejects.toBe(abort)
+    expect(op).toHaveBeenCalledTimes(1)
+    op.mockRejectedValueOnce(abort)
+    await expect(withDbReadRetry(op)).resolves.toBe("row")
+    expect(op).toHaveBeenCalledTimes(3)
+  })
+
+  it("does not retry a cancelled read against a newly activated database", async () => {
+    const op = jest.fn(async () => {
+      activateAccountDatabase("acct_other")
+      throw new DOMException("read cancelled", "AbortError")
+    })
+    try {
+      await expect(withDbReadRetry(op)).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
+      expect(op).toHaveBeenCalledTimes(1)
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
   /** Dexie's rejection when the connection goes away under an in-flight op. */
   function closedError(name = "DatabaseClosedError"): Error {
     const err = new Error(

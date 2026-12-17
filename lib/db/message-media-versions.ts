@@ -1,5 +1,5 @@
 /**
- * Canonical versions of message media (ADR-0262 S2, audit F03).
+ * Canonical versions of message media (ADR-0262, audit F03).
  *
  * A media key is the SHA-256 of the original bytes, but the canonical blob
  * stored under it is each device's own downscale: two devices can hold

@@ -2,7 +2,7 @@
  * CRUD layer for the `knowledgeNotes` Dexie table (v142).
  *
  * The materialization target for an accepted inbound draft of kind `note`
- * (ADR-0008 Phase 4). Lessons become semantic memories and skill drafts become
+ * (ADR-0008). Lessons become semantic memories and skill drafts become
  * disabled Skills, both of which have existing homes; a free-form note had
  * none, so this table is it.
  *

@@ -2,10 +2,10 @@
  * CRUD layer for the `twinJobs` Dexie table.
  *
  * Tracks ingest + distill workflows. The scheduler executor
- * (`lib/scheduler/executors/twin-distill-executor.ts`, Phase 4) picks queued
+ * (`lib/scheduler/executors/twin-distill-executor.ts`) picks queued
  * jobs FIFO via `claimNextQueuedJob`, runs them through the pipeline while
  * pumping `phase` + `progress` updates, and finalises with `completeJob` /
- * `failJob`. Workbench surfaces (Phase 7) subscribe to active jobs via
+ * `failJob`. Workbench surfaces subscribe to active jobs via
  * `useLiveQuery(listActiveJobsByTwin)` for real-time progress bars.
  */
 

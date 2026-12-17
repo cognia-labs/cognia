@@ -86,7 +86,7 @@ function visitMediaRefs(value: unknown, hashes: Set<string>, key?: string): void
   const record = value as Record<string, unknown>
   // Never credit `cognia-media:` refs from tool input arguments or failed/pending
   // tool parts — otherwise a failed tool call naming another session's or a
-  // withheld message's media ref would mint an ownership ledger row (A06).
+  // withheld message's media ref would mint an ownership ledger row.
   if (isToolPartRecord(record)) {
     if (isFailedOrPendingToolPart(record)) return
     for (const [childKey, child] of Object.entries(record)) {

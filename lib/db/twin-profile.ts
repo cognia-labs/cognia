@@ -2,9 +2,9 @@
  * CRUD layer for the `twinProfile` Dexie table.
  *
  * Single-row-per-twin (1:1 with `twinId`); the `id` field is set equal to
- * `twinId` to keep lookups O(1). The distill pipeline (Phase 5) writes here
+ * `twinId` to keep lookups O(1). The distill pipeline writes here
  * incrementally — `StyleAgent` appends to `styleSamples`, `PlaybookAgent`
- * appends to `playbooks`, etc. The runtime (Phase 6) reads the whole row
+ * appends to `playbooks`, etc. The runtime reads the whole row
  * once per send-time turn and uses it to assemble the system prompt.
  */
 

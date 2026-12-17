@@ -396,7 +396,7 @@ function clearHostOwnerTree(identity: PlatformIdentityRow): PlatformIdentityRow 
 }
 
 /**
- * Bind or unbind a top-level identity as the Host owner's own account (F8).
+ * Bind or unbind a top-level identity as the Host owner's own account.
  * Unbinding clears the flag across both the primary and any absorbed snapshots
  * so revoking from `ContactProfileDrawer` leaves no residual grant.
  */

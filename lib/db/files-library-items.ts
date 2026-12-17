@@ -567,7 +567,7 @@ export function libraryProjectCascadeTables(db: Db) {
  * {@link libraryProjectCascadeTables}), so the workspace's conversations and
  * the items kept from them leave together or not at all.
  *
- * Ownership follows the conversation, not the label (F10). An item stamped
+ * Ownership follows the conversation, not the label. An item stamped
  * with the workspace whose origin conversation now lives in another workspace
  * belongs there: it is relabeled instead of deleted, and one whose
  * conversation names no workspace is left alone. An item kept from one of the

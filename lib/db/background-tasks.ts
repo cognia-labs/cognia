@@ -26,7 +26,7 @@ import { assertSessionWritable } from "@/lib/chat/session-write-guard"
  * before it was (`interruptedAt`). It stores no run status: the launcher's
  * `execution:job:<runId>` row is the run, and the read functions below join
  * it back as `status`. CLI-host entries keep storing `status` (the CLI journal
- * has no execution runs, ADR-0252 D13), and so do `shell-job`, `monitor` and
+ * has no execution runs, ADR-0252), and so do `shell-job`, `monitor` and
  * `squad-handoff` entries, which are not runs of the outbox's own (ADR-0249,
  * ADR-0252 §4): they are written once, settled, by `upsertBackgroundJobSettlement`.
  */

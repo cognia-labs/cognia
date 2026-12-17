@@ -109,7 +109,7 @@ export interface PutWorkspaceMembershipInput {
   orgId: string
   userId: string
   role: WorkspaceRole
-  /** When the seat ends (F06); omitted for a seat without an end. */
+  /** When the seat ends; omitted for a seat without an end. */
   expiresAt?: number
   now?: number
 }
@@ -147,7 +147,7 @@ export async function getWorkspaceMembership(
  * Everyone the projection holds for one workspace of one org.
  *
  * Scoped by org because the server's workspace key is `(org_id, id)`: the same
- * workspace id in another org is another workspace (F25).
+ * workspace id in another org is another workspace.
  */
 export async function listWorkspaceMembers(
   orgId: string,
@@ -253,7 +253,7 @@ export async function replaceUserMemberships(
  *
  * For a workspace the server has explicitly refused to show this person (its
  * roster read answered 403 or 404), not for one whose read merely failed: a
- * dropped connection says nothing about who is in it (F35).
+ * dropped connection says nothing about who is in it.
  */
 export async function removeWorkspaceRoster(orgId: string, workspaceId: string): Promise<void> {
   const ids = await getDb()
@@ -267,7 +267,7 @@ export async function removeWorkspaceRoster(orgId: string, workspaceId: string):
  * Drop the rosters of every workspace in one org that the directory no longer
  * lists. The directory IS the set this person can see; a roster for a
  * workspace outside it describes access the person can no longer observe and
- * must not keep showing (F35).
+ * must not keep showing.
  *
  * `exceptUserId` keeps that person's own seats: those are answered by
  * `memberships/me` (`replaceUserMemberships`), not by the directory.
@@ -290,7 +290,7 @@ export async function pruneWorkspaceRosters(input: {
  * Forget one org's whole membership projection: every org seat and every
  * workspace seat held in it. For an org that refused this person outright
  * (offboarded, or the org suspended), where nothing it ever said about its
- * members is still this person's to see (F35).
+ * members is still this person's to see.
  */
 export async function removeOrgMembershipProjection(orgId: string): Promise<void> {
   const db = getDb()
@@ -441,7 +441,7 @@ export interface RosterMemberInput {
   /** Whether the server says this person also belongs to the owning Org. */
   orgMember: boolean
   orgRole?: OrgRole | null
-  /** When the seat ends (F06). */
+  /** When the seat ends. */
   expiresAt?: number
 }
 

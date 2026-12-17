@@ -38,7 +38,7 @@ export interface AuthConnectionRow {
     adapterId: string
     /**
      * Which person's authorization on the adapter this row is, for a provider
-     * that holds one per person (Lark, ADR-0243 phase 4: `larkUserKey`).
+     * that holds one per person (Lark, ADR-0243: `larkUserKey`).
      * Absent for a provider with one authorization per adapter.
      */
     principal?: string

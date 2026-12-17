@@ -98,7 +98,7 @@ function validateReplyConcurrency(value: TeamReplyConcurrency | undefined): void
 
 /**
  * A slot's handoff graph names teammates, and its talkativeness is a
- * probability (ADR-0177 batch 3). Both are checked at the write, like the
+ * probability (ADR-0177). Both are checked at the write, like the
  * supervisor, because the router trusts what the row says and a dangling
  * target would be a handoff that silently never happens.
  */

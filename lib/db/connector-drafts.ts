@@ -118,7 +118,7 @@ export async function createDraft(input: CreateDraftInput): Promise<ConnectorDra
   const idempotencyKey = input.outboundPreview?.metadata?.idempotencyKey?.trim()
   const { persisted, created } = await db.transaction("rw", db.connectorDrafts, async () => {
     if (idempotencyKey) {
-      // ADV08: Deduplicate retries carrying the same stable outbound preview
+      // Deduplicate retries carrying the same stable outbound preview
       // idempotency key so retrying a drafted dispatch never mints duplicate drafts.
       const now = Date.now()
       const existing = await db.connectorDrafts
@@ -201,7 +201,7 @@ async function transition(
     const row = await db.connectorDrafts.get(id)
     if (!row || row.status !== "pending") return false
     conversationKey = row.conversationKey
-    // The decision's clock is read here, inside the transaction (F02): a draft
+    // The decision's clock is read here, inside the transaction: a draft
     // whose TTL elapsed after the caller's own checks is expired, not approved.
     const now = Date.now()
     if (status === "approved" && isDraftExpired(row, now)) {

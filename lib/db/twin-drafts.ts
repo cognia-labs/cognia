@@ -1,8 +1,8 @@
 /**
  * CRUD layer for the `twinDrafts` Dexie table.
  *
- * The distill pipeline (Phase 5) writes drafts here in bulk. The workbench
- * (Phase 7) lists them sorted by `evaluation.qualityScore` ascending so the
+ * The distill pipeline writes drafts here in bulk. The workbench
+ * lists them sorted by `evaluation.qualityScore` ascending so the
  * lowest-confidence drafts surface first. On accept the draft is converted
  * into a real `Character` or `Skill` row by the workbench layer; the draft
  * itself is then marked `accepted` and retains its provenance for audit.

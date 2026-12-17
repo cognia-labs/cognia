@@ -164,7 +164,7 @@ export async function deletePetModel(id: string): Promise<void> {
       }
       const bindings = await db.petCharacterBindings.toArray()
       // One monotonic stamp for every rewritten binding, so a paired phone
-      // learns of the cleared skin even after a host clock rollback (F43).
+      // learns of the cleared skin even after a host clock rollback.
       let updatedAt: string | undefined
       for (const binding of bindings) {
         const legacyMatch = binding.live2dModelId === id

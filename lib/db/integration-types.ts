@@ -12,7 +12,7 @@ import type {
  * only the host reads.
  *
  * `outboundRecipients` is the repositories any unattended write through this
- * account may reach (ADR-0239 phase 2, `integration-account:<id>`). A person
+ * account may reach (ADR-0239, `integration-account:<id>`). A person
  * writes it in the integration hub (`setIntegrationAccountOutboundRecipients`);
  * an account patch cannot carry it, and the plugin API strips it from every
  * account it returns, so no plugin can read or widen it.

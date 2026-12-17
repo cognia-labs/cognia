@@ -8,7 +8,7 @@ import type { DBScheduledTask as ContractScheduledTaskRow } from "@cognia/plugin
  * accepted for the task but not begun: slots claimed with their cursor and
  * retries it has scheduled (`lib/scheduler/pending-starts.ts`). It lives on the
  * task row, not in `scheduledTaskRuns`, because the task row is what every
- * host keeps across a restart (a headless brain does not snapshot the runs
+ * host keeps across a restart (a headless Node backend does not snapshot the runs
  * table) and because a claim must commit in the same transaction as the
  * cursor it advances. `ScheduledTask` does not carry it, so a plugin and a
  * task export (`exportTasks`) never see it; a backup copies raw rows, and its
@@ -29,7 +29,7 @@ export interface DBScheduledTask extends ContractScheduledTaskRow {
    * Bounded JSON ring buffer of compact execution receipts (`id`, status,
    * terminalReason, timing, error) persisted on the task row so post-restart
    * `getExecution(id)` queries still resolve on headless Hosts where
-   * `scheduledTaskRuns` is intentionally excluded from durability snapshots (A5).
+   * `scheduledTaskRuns` is intentionally excluded from durability snapshots.
    */
   recentRunReceipts?: string
 }

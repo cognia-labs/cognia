@@ -38,7 +38,7 @@ export function effectiveStatus(row: ConversationOverrideRow | undefined): Conve
 
 /**
  * A write that sets `status` without naming the operation behind it ends the
- * previous triage operation's claim on the row (F10): an Undo fenced on that
+ * previous triage operation's claim on the row: an Undo fenced on that
  * operation must then conflict instead of reverting the newer status.
  */
 function statusOwnershipOf(
@@ -173,7 +173,7 @@ export async function patchConversationOverride(
 }
 
 /**
- * Store the platform's member list for a conversation (ADR-0177 batch 4).
+ * Store the platform's member list for a conversation (ADR-0177).
  * Writes only the two roster fields, by key, so a roster read finishing late
  * can never put back an older copy of anything an operator changed meanwhile.
  * Observed state, not configuration: no config audit.
@@ -201,7 +201,7 @@ export type ConversationConfigSource =
   | "assignment"
   /** The SLA escalation sweep applied a `switchMode` step (slice 1B). */
   | "sla-escalation"
-  /** An IM room's settings section wrote its reply mode (ADR-0177 batch 4). */
+  /** An IM room's settings section wrote its reply mode (ADR-0177). */
   | "room.settings"
 
 /**
@@ -347,7 +347,7 @@ export interface SetStatusOptions {
   /** Precondition fence (F10 Undo): reject if current effective status differs. */
   expectedStatus?: ConversationStatus
   /**
-   * The triage operation this write is (F10). Stored as the row's
+   * The triage operation this write is. Stored as the row's
    * `statusOperationId`; omitted, the row's previous operation id is cleared.
    */
   operationId?: string
@@ -444,7 +444,7 @@ export async function setStatus(
  * "open" (emitting a trail entry). Returns the count woken. Called by the
  * outbound-runner tick so it works headless.
  *
- * Uses a transaction + cursor-level compare-and-swap (F07) so a concurrent
+ * Uses a transaction + cursor-level compare-and-swap so a concurrent
  * Resolve or extended snooze between scan and update is never overwritten.
  */
 export async function wakeSnoozedConversations(now: number = Date.now()): Promise<number> {

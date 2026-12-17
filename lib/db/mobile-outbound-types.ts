@@ -109,7 +109,7 @@ export const MOBILE_OUTBOUND_COMMANDS = [
   // The whole `/memory` console from a paired device (ADR-0069): one
   // `manageMemory` command per row, run on the host as the verified device.
   "memory_mutate",
-  // External agents (ADR-0056, Wave 4) — enable/disable + permission-mode edit.
+  // External agents (ADR-0056) — enable/disable + permission-mode edit.
   "external_agent_update",
   // Host-owned external-agent configurations (head + revision store in
   // Dexie). Distinct from `external_agent_update`, which edits the desktop's

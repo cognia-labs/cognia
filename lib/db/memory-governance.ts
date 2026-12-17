@@ -1,3 +1,9 @@
+/**
+ * Dexie persistence for memory governance: evidence records, corroboration
+ * belief-input refreshes, revocation, audit-event logging, and lease-managed
+ * background memory jobs.
+ */
+
 import Dexie from "dexie"
 import type { StoredMessage } from "@cognia/agent-config-types"
 import type {

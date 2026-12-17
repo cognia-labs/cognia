@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence for per-session composer drafts and staged attachments.
+ *
+ * Stores draft text, binary attachment bytes with quota eviction, cached text
+ * extractions, upload resume state, citations, and outbound mobile sync intents.
+ */
+
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import type { RemoteDocumentProvenanceV1 } from "@/lib/docs-providers/document-provenance"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schema"

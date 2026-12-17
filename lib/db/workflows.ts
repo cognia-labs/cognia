@@ -156,7 +156,7 @@ export async function createWorkflow(
     updatedAt: now,
     nodes: draft.nodes ?? [],
     edges: draft.edges ?? [],
-    // ADR-0070 Phase 3: newly-authored workflows default to risk-gated. A
+    // ADR-0070: newly-authored workflows default to risk-gated. A
     // complete imported/template draft may explicitly carry true OR false;
     // preserve that authored posture instead of silently turning gating on.
     settings: {
@@ -542,7 +542,7 @@ export async function getRecentlyFailedWorkflowIds(sinceMs: number): Promise<Set
 }
 
 /**
- * Dead-letter queue (A3): terminally-failed runs the user hasn't yet
+ * Dead-letter queue: terminally-failed runs the user hasn't yet
  * acknowledged. Uses the existing status indexes to restrict the read before
  * decrypting run snapshots, then filters acknowledged rows in memory.
  * Optionally scoped to one workflow. Newest first.

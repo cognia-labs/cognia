@@ -4,7 +4,7 @@
  * Each row is a single sliced chunk with both the original text and the
  * PII-redacted version, plus a pointer (`vectorBackend` + `vectorCollection`
  * + `vectorDocId`) into the remote vector store. The runtime
- * (`lib/twin/runtime/apply-twin-context.ts`, Phase 6) resolves vector search
+ * (`lib/twin/runtime/apply-twin-context.ts`) resolves vector search
  * hits to full chunks via `getTwinChunkByVectorDocId`.
  */
 

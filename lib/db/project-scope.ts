@@ -164,7 +164,7 @@ const CHILD_TABLES: Array<{ table: string; parentTable: string; fk: string }> = 
  * `projectId` they carry an indexed `sessionId`, and the session's own
  * `projectId` is the authority on where they live. A conversation moved to
  * another workspace keeps its rows; deleting the workspace it left must not
- * take them (F10). Rows written before moves re-stamped them still carry the
+ * take them. Rows written before moves re-stamped them still carry the
  * old label, so every cascade decides by the session, not the label.
  */
 const SESSION_OWNED_TABLES = [
@@ -185,7 +185,7 @@ const SESSION_OWNED_SET: ReadonlySet<string> = new Set(SESSION_OWNED_TABLES)
  * Scoped tables a paired device pulls by an `updatedAt` cursor
  * (`lib/sync/desktop-sync-source.ts`). A row whose `projectId` changes must
  * move that cursor or a device that already holds it never learns the new
- * owner (F14). `sessions` is stamped separately so it keeps its place in the
+ * owner. `sessions` is stamped separately so it keeps its place in the
  * recency order (`stampOrganizationalWrite`).
  */
 const SYNCED_BY_UPDATED_AT: ReadonlySet<string> = new Set([
@@ -391,9 +391,9 @@ export type ProjectRemovalMode = "detach" | "delete-data"
  * Workspace history is addressed by session id on the host and is untouched.
  *
  * Every moved row a paired device pulls by cursor is stamped so the device
- * learns the new owner (F14), and the workspace's conversation folders move to
+ * learns the new owner, and the workspace's conversation folders move to
  * Default after its own, so a moved conversation never names a folder of a
- * workspace that is gone (F33). A conversation frozen for a cross-host handoff
+ * workspace that is gone. A conversation frozen for a cross-host handoff
  * refuses the whole move (`SessionHandoffLockedError`).
  *
  * Returns the workspace the contents landed in.
@@ -462,7 +462,7 @@ export async function detachProjectContents(projectId: string): Promise<string> 
  * Cleanup a committed "delete data" cascade does after its transaction, and
  * may not finish: unreferenced media bytes, orphaned Squad content objects and
  * the remote vector collection. None of it is reachable from a workspace any
- * more, so a failure leaves residue, not data; it is reported (F28) and
+ * more, so a failure leaves residue, not data; it is reported and
  * {@link retryProjectCleanup} finishes it.
  */
 export type ProjectCleanupStep = "media" | "runtime-objects" | "vectors"
@@ -660,7 +660,7 @@ export async function deleteProjectCascade(
     // from a conversation that moved out follows that conversation instead.
     const library = await deleteLibraryItemsForProjectInTransaction(db, projectId, sessionIds)
     for (const hash of library.released) orphanCandidates.add(hash)
-    // The workspace's folders go too, as a folder delete does (F33): a
+    // The workspace's folders go too, as a folder delete does: a
     // conversation still filed in one (one of no workspace can be) is unfiled
     // and stamped, and each folder leaves a tombstone for a paired device.
     const deletedFolderIds = (await db.sessionFolders

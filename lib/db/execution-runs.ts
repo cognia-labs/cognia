@@ -1,3 +1,10 @@
+/**
+ * Dexie persistence layer for execution runs, event journals, and interrupts.
+ *
+ * Manages run lifecycle records, PII-redacted event appends, reducer projections,
+ * interrupt claim leases, and indexed queries by session, source, or parent run.
+ */
+
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
 import type { ActionReviewReceipt } from "@cognia/agent-config-types/action-review"
