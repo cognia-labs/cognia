@@ -232,6 +232,37 @@
           { "kind": "staleHead" },
           { "kind": "checkNotPassed", "profile": "e2e", "outcome": "inconclusive" }
         ]
+      },
+      {
+        "name": "a stale check that also failed owes both",
+        "patch": {
+          "review": {
+            "headSha": "head",
+            "verdict": "approve",
+            "reviewer": "agent",
+            "riskTier": "low",
+            "reasons": [],
+            "findings": [],
+            "requiresHumanApproval": false,
+            "recordedAt": 1
+          },
+          "requiredChecks": ["unit"],
+          "checks": [
+            {
+              "headSha": "old",
+              "profileId": "unit",
+              "outcome": "failed",
+              "tier": null,
+              "reportDigest": null,
+              "logTail": null,
+              "ranAt": 1
+            }
+          ]
+        },
+        "gaps": [
+          { "kind": "staleHead" },
+          { "kind": "checkNotPassed", "profile": "unit", "outcome": "failed" }
+        ]
       }
     ]
   },
@@ -284,7 +315,94 @@
           { "kind": "staleHead" },
           { "kind": "checkNotPassed", "profile": "e2e", "outcome": "failed" }
         ]
+      },
+      {
+        "name": "a stale check that also failed is only stale",
+        "sha": "c1",
+        "required": ["unit"],
+        "checks": [
+          {
+            "headSha": "c0",
+            "profileId": "unit",
+            "outcome": "failed",
+            "tier": null,
+            "reportDigest": null,
+            "logTail": null,
+            "ranAt": 1
+          }
+        ],
+        "gaps": [{ "kind": "staleHead" }]
       }
+    ]
+  },
+  "dependencyOrder": {
+    "$comment": "The order analysis composes changesets in (`dependency_order`): a changeset after the ones it depends on among those analyzed, ties by capture time then id; dependencies outside the set are ignored; members of a cycle are left out of the order and reported, each cycle sorted.",
+    "cases": [
+      {
+        "name": "independent changesets by capture time",
+        "changesets": [
+          { "changesetId": "a", "createdAt": 2, "dependsOn": [] },
+          { "changesetId": "b", "createdAt": 1, "dependsOn": [] }
+        ],
+        "order": ["b", "a"],
+        "cycles": []
+      },
+      {
+        "name": "a tie in capture time goes by id",
+        "changesets": [
+          { "changesetId": "b", "createdAt": 1, "dependsOn": [] },
+          { "changesetId": "a", "createdAt": 1, "dependsOn": [] }
+        ],
+        "order": ["a", "b"],
+        "cycles": []
+      },
+      {
+        "name": "a dependency comes first even when captured later",
+        "changesets": [
+          { "changesetId": "c", "createdAt": 1, "dependsOn": ["a"] },
+          { "changesetId": "a", "createdAt": 2, "dependsOn": [] }
+        ],
+        "order": ["a", "c"],
+        "cycles": []
+      },
+      {
+        "name": "a dependency outside the set is ignored",
+        "changesets": [{ "changesetId": "d", "createdAt": 1, "dependsOn": ["elsewhere"] }],
+        "order": ["d"],
+        "cycles": []
+      },
+      {
+        "name": "a cycle is reported and left out of the order",
+        "changesets": [
+          { "changesetId": "f", "createdAt": 1, "dependsOn": ["e"] },
+          { "changesetId": "e", "createdAt": 2, "dependsOn": ["f"] },
+          { "changesetId": "g", "createdAt": 3, "dependsOn": [] },
+          { "changesetId": "h", "createdAt": 4, "dependsOn": ["e"] }
+        ],
+        "order": ["g"],
+        "cycles": [["e", "f"]]
+      }
+    ]
+  },
+  "sensitivePaths": {
+    "$comment": "Credential-shaped paths a capture keeps out of a changeset (`is_sensitive_resource` in resource.rs; `isSensitiveResourcePath` in lib/task-workspace/run-changes.ts, which the remote host captures with).",
+    "cases": [
+      { "path": ".env", "sensitive": true },
+      { "path": "app/.env.local", "sensitive": true },
+      { "path": "config\\Credentials.JSON", "sensitive": true },
+      { "path": "deploy/credentials.yml", "sensitive": true },
+      { "path": "home/.ssh/id_rsa", "sensitive": true },
+      { "path": "id_ed25519", "sensitive": true },
+      { "path": ".ssh/known_hosts", "sensitive": true },
+      { "path": "certs/server.PEM", "sensitive": true },
+      { "path": "tls/site.key", "sensitive": true },
+      { "path": "a.p12", "sensitive": true },
+      { "path": "b.pfx", "sensitive": true },
+      { "path": ".pem", "sensitive": false },
+      { "path": "id_rsa.pub", "sensitive": false },
+      { "path": "env.ts", "sensitive": false },
+      { "path": "src/.environment", "sensitive": false },
+      { "path": "keys/readme.md", "sensitive": false }
     ]
   }
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "./agent-sdk-surface.schema.json",
   "schemaVersion": 1,
-  "sdkVersion": "0.3.336",
+  "sdkVersion": "0.3.348",
   "generatedBy": "pnpm check:sdk-surface:write",
   "surface": {
     "options": {
@@ -32,6 +32,10 @@
       "allowedTools": {
         "status": "supported",
         "capability": "tools.ordinary"
+      },
+      "askWhenAutoModeCannotCheck": {
+        "status": "planned",
+        "note": "falls back to canUseTool with autoModeUnchecked: true behind gateways without auto-mode checks; requires interactive approval UI handling before opting in so fail-closed refusal stands"
       },
       "betas": {
         "status": "supported",
@@ -231,6 +235,10 @@
       "settings": {
         "status": "host-only",
         "note": "Arbitrary settings objects or paths may load executable project content; only reviewed serialized options and trusted host settings reach query()."
+      },
+      "settingsDelivery": {
+        "status": "host-only",
+        "note": "set to 'initialize' by the sidecar so inline sandbox/settings travel over stdin rather than argv (avoids local disclosure and CLAUDE_SDK_SETTINGS_ARGV_DEPRECATED); needs Claude Code >= 2.1.327, satisfied by the 2.1.332 floor and bundled 2.1.348"
       },
       "skills": {
         "status": "supported",

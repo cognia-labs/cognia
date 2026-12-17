@@ -450,6 +450,7 @@
             "debug_geometry": {},
             "hide_on_fullscreen": {},
             "monitor": {},
+            "reply_pending": {},
             "tucked": {},
             "window": {}
           }

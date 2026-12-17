@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "channelId": "dsh-0.2.1-rc.2-00000000",
+  "channelId": "dsh-0.3.0-rc.2-00000000",
   "lockfileDigest": "0000000000000000000000000000000000000000000000000000000000000000",
   "compositionDigest": "0000000000000000000000000000000000000000000000000000000000000000",
-  "upstreamVersion": "0.2.1-rc.2",
+  "upstreamVersion": "0.3.0-rc.2",
   "nodeMajorRequired": 26,
   "platforms": ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"],
   "profiles": [

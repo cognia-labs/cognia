@@ -4469,6 +4469,6 @@
     }
   },
   "hookRuntimeVersions": {
-    "claude-agent-sdk": "0.3.336"
+    "claude-agent-sdk": "0.3.348"
   }
 }

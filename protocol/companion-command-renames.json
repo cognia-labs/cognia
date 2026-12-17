@@ -2141,6 +2141,9 @@
     "island_set_monitor": {
       "to": "desktop.island.monitor.set"
     },
+    "island_set_reply_pending": {
+      "to": "desktop.island.reply_pending.set"
+    },
     "island_set_tucked": {
       "to": "desktop.island.tucked.set"
     },
