@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * Dedicated full-page Source Control route, reached from the guild-rail
  * "Source Control" entry.
@@ -32,6 +30,7 @@ import RouteBody from "./route-body"
  * reader sits inside `<Suspense>`. Same idiom as `app/workspace/page.tsx`.
  */
 
+import RouteBody from "./route-body"
 import { Suspense, useEffect, useRef } from "react"
 import { useSearchParams } from "next/navigation"
 

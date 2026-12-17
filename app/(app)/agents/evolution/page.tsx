@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * `/agents/evolution?run=…` — one Harness Evolution run (ADR-0237).
  *
@@ -11,6 +9,7 @@ import RouteBody from "./route-body"
  * console's `evolve` mode shows the same viewer beside the agent's run list.
  */
 
+import RouteBody from "./route-body"
 import { Suspense } from "react"
 import { useSearchParams } from "next/navigation"
 

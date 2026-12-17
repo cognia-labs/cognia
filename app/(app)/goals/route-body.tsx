@@ -9,7 +9,7 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { goalConsoleHref, resolveGoalConsoleLocation } from "@/lib/goal/console-prefs"
 
 /**
- * Dedicated full-page Goals console route (ADR-0019 Phase 3). Reached from the
+ * Dedicated full-page Goals console route (ADR-0019). Reached from the
  * guild-rail "Goals" entry. The console owns its own chrome (it renders inside
  * `FeaturePageShell`, which also owns the wallpaper marker).
  *

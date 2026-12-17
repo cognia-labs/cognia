@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Host filesystem folder-picker dialog (`WorkspaceFolderPicker`).
+ *
+ * Provides virtualized directory browsing across workspace roots, path search
+ * and direct path entry, hidden-file toggling, and refusal vs. connectivity
+ * failure classification.
+ */
+
 import {
   useCallback,
   useDeferredValue,

@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * `/squads`, the Squad fleet.
  *
@@ -18,6 +16,7 @@ import RouteBody from "./route-body"
  * `useCompactLayout()` decides what it LOOKS like, and this is the second.
  */
 
+import RouteBody from "./route-body"
 import { Suspense } from "react"
 
 import { useSquadRouteState } from "@/hooks/squads/use-squad-route-state"

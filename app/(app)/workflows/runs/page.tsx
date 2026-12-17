@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * /workflows/runs?id=… — run history for one workflow.
  *
@@ -10,6 +8,7 @@ import RouteBody from "./route-body"
  * `output: "export"`).
  */
 
+import RouteBody from "./route-body"
 import { Suspense } from "react"
 import { notFound, useSearchParams } from "next/navigation"
 

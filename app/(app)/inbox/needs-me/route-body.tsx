@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * /inbox/needs-me — unified Personal Responsibility Center (F10).
+ * /inbox/needs-me — unified Personal Responsibility Center.
  *
  * Mounts `<NeedsMeCenter />` inside `<InboxShell view="needs-me">` on wide
  * viewports, and opens `<MobileInboxBody initialTab="needs-me" />` on compact

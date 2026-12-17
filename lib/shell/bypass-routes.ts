@@ -1,3 +1,5 @@
+import { WINDOW_ROUTE_PREFIXES } from "@/lib/platform/window-routes"
+
 /**
  * Routes that render full-bleed, with no app chrome around them.
  *
@@ -18,14 +20,7 @@ const BYPASS_PREFIXES = [
   "/pair",
   "/oauth",
   "/canvas/join",
-  "/pet-overlay",
-  "/pet-popup",
-  "/island",
-  "/selection-toolbar",
-  "/tray-panel",
-  "/recorder-controller",
-  "/usage-dock",
-  "/chat-copilot",
+  ...WINDOW_ROUTE_PREFIXES,
 ]
 
 export function isShellBypassRoute(pathname: string | null | undefined): boolean {

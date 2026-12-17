@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * /workflows/editor?id=… — full-screen visual workflow editor.
  * /workflows/editor?playbook=<skillId> — open a skill as a workflow first
@@ -14,6 +12,7 @@ import RouteBody from "./route-body"
  * served the root index.html and rendered the home page instead).
  */
 
+import RouteBody from "./route-body"
 import { Suspense, useEffect, useState } from "react"
 import { notFound, useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"

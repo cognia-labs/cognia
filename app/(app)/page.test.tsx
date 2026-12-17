@@ -41,19 +41,57 @@ jest.mock("@/hooks/chat/use-session-link", () => ({
   useSessionLink: (options: unknown) => mockUseSessionLink(options),
 }))
 
-import { fireEvent, render, screen } from "@testing-library/react"
+const mockUseMessagePermalink = jest.fn()
+jest.mock("@/hooks/chat/use-message-permalink", () => ({
+  useMessagePermalink: (options: unknown) => mockUseMessagePermalink(options),
+}))
+
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import Home from "./page"
 
 beforeEach(() => {
   mockSearch = ""
   mockReplace.mockClear()
   mockUseSessionLink.mockClear()
+  mockUseMessagePermalink.mockClear()
 })
 
 describe("Home", () => {
   it("renders the desktop chat workspace", async () => {
     render(<Home />)
     expect(await screen.findByTestId("desktop-chat-workspace")).toBeInTheDocument()
+  })
+
+  it.each(["", "session=", "message=m1", "acceptInvite=inv_1&org=org_1"])(
+    "keeps conversation subscriptions out of visits without a session (%s)",
+    async (query) => {
+      mockSearch = query
+      render(<Home />)
+      await screen.findByTestId("desktop-chat-workspace")
+      expect(mockUseSessionLink).not.toHaveBeenCalled()
+      expect(mockUseMessagePermalink).not.toHaveBeenCalled()
+    }
+  )
+
+  it("handles a message link on navigation and re-arms the same link after cleanup", async () => {
+    const { rerender } = render(<Home />)
+    await screen.findByTestId("desktop-chat-workspace")
+    for (let i = 0; i < 2; i++) {
+      mockSearch = "session=s1&message=m1"
+      rerender(<Home />)
+      await waitFor(() => expect(mockUseMessagePermalink).toHaveBeenCalled())
+      const { params, onConsumed } = mockUseMessagePermalink.mock.calls.at(-1)![0]
+      expect(params.get("session")).toBe("s1")
+      expect(params.get("message")).toBe("m1")
+      expect(mockUseSessionLink).not.toHaveBeenCalled()
+      onConsumed()
+      expect(mockReplace).toHaveBeenCalledWith("/", { scroll: false })
+      mockSearch = ""
+      mockUseMessagePermalink.mockClear()
+      mockReplace.mockClear()
+      rerender(<Home />)
+      expect(mockUseMessagePermalink).not.toHaveBeenCalled()
+    }
   })
 
   it("does not load the invite dialog without an invite link", async () => {
@@ -88,6 +126,8 @@ describe("Home", () => {
     mockSearch = "session=s1&tab=notes"
     render(<Home />)
     await screen.findByTestId("desktop-chat-workspace")
+    await waitFor(() => expect(mockUseSessionLink).toHaveBeenCalled())
+    expect(mockUseMessagePermalink).not.toHaveBeenCalled()
     const options = mockUseSessionLink.mock.calls.at(-1)![0] as {
       params: URLSearchParams
       onConsumed: () => void
@@ -103,6 +143,7 @@ describe("Home", () => {
     mockSearch = "session=s1&view=files&path=%2Fworkspace%2Fa.ts&line=2&tab=notes"
     render(<Home />)
     await screen.findByTestId("desktop-chat-workspace")
+    await waitFor(() => expect(mockUseSessionLink).toHaveBeenCalled())
     const options = mockUseSessionLink.mock.calls.at(-1)![0] as {
       onConsumed: () => void
       onFilesUnresolved: (result: string) => void

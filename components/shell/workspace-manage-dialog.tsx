@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Workspace management dialog (`WorkspaceManageDialog`).
+ *
+ * Enables creating, editing, archiving, restoring, and picking local directory
+ * roots for user workspaces within the application shell.
+ */
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
@@ -315,7 +321,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
     () => (editing ? pickFallbackActiveProject(projects, editing.id) : null),
     [projects, editing]
   )
-  /** A removal of this workspace that stopped part way (F03, F28). */
+  /** A removal of this workspace that stopped part way. */
   const removal = useMemo(() => readRemovalMarker(editing), [editing])
 
   /**
@@ -451,7 +457,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   }
 
   // Success is said only once the row is written; a failed write puts the
-  // stored row back and says so (F12).
+  // stored row back and says so.
   const handleSave = async () => {
     if (instructionsLeak || writing) return
     const fields = {
@@ -478,7 +484,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
         return
       }
       if (!editing) return
-      // A paired client sends the edit to its Host (F13); it shows here once
+      // A paired client sends the edit to its Host; it shows here once
       // the Host has made it.
       const outcome = await saveWorkspaceChanges(editing.id, fields)
       toast.success(t(outcome.kind === "sent-to-host" ? "sentToHost" : "saved"))
@@ -501,7 +507,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const handleArchive = async () => {
     if (!editing || isDefault || writing) return
     // Archiving stops the workspace's scheduled tasks, bots and auto-replies
-    // from starting new runs (F02), so it asks first; restoring does not.
+    // from starting new runs, so it asks first; restoring does not.
     if (!editing.isArchived && !confirmingArchive) {
       setConfirmingArchive(true)
       return
@@ -571,7 +577,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
   const previewFailed = currentPreview?.sessionIds === null || apps === null
 
   // What removing does to the workspace's schedules, in each mode, shown in
-  // the armed confirm before anything is removed (F09).
+  // the armed confirm before anything is removed.
   // Keyed by the workspace and conversations it was planned for, so a plan
   // never shows under another selection or after the confirm is disarmed.
   const sessionKey = (selection?.sessionIds ?? []).join("\n")
@@ -608,7 +614,7 @@ export function WorkspaceManageDialog({ open, onOpenChange, initialId }: Props) 
       const outcome = await removeWorkspaceRow(id, mode, confirmed)
       setConfirmingDelete(false)
       // Sent to a Host, the workspace leaves this list when the Host has
-      // removed it and table sync says so (F13).
+      // removed it and table sync says so.
       if (outcome.kind === "sent-to-host") {
         toast.success(t("sentToHost"))
         return
@@ -1454,7 +1460,7 @@ export default WorkspaceManageDialog
 /**
  * A removal of this workspace that stopped part way: what already happened,
  * what is left, why it stopped, and Retry, which runs only what is left in
- * the mode the first attempt settled the contents with (F03, F28).
+ * the mode the first attempt settled the contents with.
  */
 function RemovalIncompleteNote({
   marker,
@@ -1521,7 +1527,7 @@ function RemovalIncompleteNote({
   )
 }
 
-/** What each removal mode does to the workspace's schedules (F09). */
+/** What each removal mode does to the workspace's schedules. */
 function RemovalSchedulesNotice({
   plans,
 }: {

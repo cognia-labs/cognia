@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * `/agents`, the agents console (ADR-0220): every custom agent, its detail,
  * and the two ways to create one (blank, or by conversation).
@@ -12,6 +10,7 @@ import RouteBody from "./route-body"
  * Capacitor, where dynamic `[id]` segments do not exist at runtime.
  */
 
+import RouteBody from "./route-body"
 import { Suspense } from "react"
 
 import { useAgentsRouteState } from "@/hooks/agents/use-agents-route-state"

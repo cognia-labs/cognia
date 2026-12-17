@@ -45,6 +45,7 @@ import {
 } from "@/lib/terminal/ssh-exec-jobs"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useClientLiveQuery } from "@/hooks/data"
+import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { ExecutionMonitorPanel } from "@/components/execution/execution-monitor-panel"
 import { useExecutionMonitor } from "@/components/execution/use-execution-monitor"
 import { StatusBadge } from "@/components/status-badge"
@@ -126,6 +127,7 @@ export function JobCenterPanel({
   // for the whole life of the app while its sheet is shut almost all of it.
   // Both timers below are scoped to that fact.
   const [ownOpen, setOwnOpen] = useState(false)
+  const hidden = useDocumentHidden()
   const open = openProp ?? ownOpen
   const setOpen = (next: boolean) => {
     if (openProp === undefined) setOwnOpen(next)
@@ -142,20 +144,22 @@ export function JobCenterPanel({
   // something is live. Ticking regardless woke the renderer once a second for
   // the entire session to recompute text nobody was looking at.
   useEffect(() => {
-    if (!open || !anyRunning) return
+    if (hidden || !open || !anyRunning) return
     const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
-  }, [open, anyRunning])
+  }, [hidden, open, anyRunning])
 
-  const refreshSupervisor = useCallback(async () => {
+  const refreshSupervisor = useCallback(async (signal?: AbortSignal) => {
     try {
       const [nextJobs, nextMonitors] = await Promise.all([
         listBackgroundJobs(),
         listBackgroundMonitors(),
       ])
+      if (signal?.aborted) return
       setJobs(nextJobs)
       setMonitors(nextMonitors)
     } catch {
+      if (signal?.aborted) return
       // Web-only builds have no native supervisor. Keep this surface empty;
       // an active remote transport starts returning rows without remounting.
       setJobs([])
@@ -165,25 +169,31 @@ export function JobCenterPanel({
     // rows alone.
     if (!isTauri()) return
     try {
-      setSshJobs(await listSshExecJobs())
+      const nextSshJobs = await listSshExecJobs()
+      if (!signal?.aborted) setSshJobs(nextSshJobs)
     } catch {
-      setSshJobs([])
+      if (!signal?.aborted) setSshJobs([])
     }
   }, [])
 
-  // The supervisor list is native IPC (two calls per pass). It cannot stop
-  // entirely while the sheet is shut — the trigger's badge counts these rows —
-  // but 2s is a cadence for a list somebody is watching, not for a number in a
-  // status bar, so a closed panel falls back to a slow heartbeat.
+  // The closed sheet still needs a badge while visible. Refresh it immediately
+  // on return without polling the native supervisor or SSH registry offscreen.
   useEffect(() => {
+    if (hidden) return
     const period = open ? SUPERVISOR_POLL_OPEN_MS : SUPERVISOR_POLL_CLOSED_MS
-    const initialId = window.setTimeout(() => void refreshSupervisor(), 0)
-    const id = window.setInterval(() => void refreshSupervisor(), period)
-    return () => {
-      window.clearTimeout(initialId)
-      window.clearInterval(id)
+    // Schedule the next pass after this one settles. A slow transport must
+    // neither stack requests nor publish stale rows after a visibility change.
+    const controller = new AbortController()
+    const poll = async () => {
+      await refreshSupervisor(controller.signal)
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, period)
     }
-  }, [refreshSupervisor, open])
+    let timer = window.setTimeout(poll, 0)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [refreshSupervisor, open, hidden])
 
   // Live cross-subsystem executions (broker legs + workflow steps + scheduler),
   // governed by the ExecutionBroker — the same source the scheduler dashboard

@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * `/projects` — the tracker's delivery containers (`IssueProject`).
  *
@@ -19,6 +17,7 @@ import RouteBody from "./route-body"
  * export gains a page per route and the two are one planning surface.
  */
 
+import RouteBody from "./route-body"
 import { Suspense } from "react"
 import { useSearchParams } from "next/navigation"
 

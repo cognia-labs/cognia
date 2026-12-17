@@ -91,17 +91,22 @@ describe("needsFullViewport", () => {
   })
 
   /**
-   * `SubPageShell` is `flex h-full min-h-0 flex-1 overflow-y-auto` with a
-   * sticky header on all 48 `/me/*` pages. Only `/me/terminal` used to be
-   * listed, so the other 47 resolved `h-full` against a parent with no height
-   * and rendered as a short strip under a sticky header that had stopped
-   * sticking. `/me` itself is a scrolling row list and must not be caught.
+   * Both `/me` (`app/(app)/me/page.tsx`) and `SubPageShell` on every `/me/*`
+   * sub-page share `flex h-full min-h-0 flex-1 overflow-y-auto` with a sticky
+   * header. Both need a definite height so the sticky header stays pinned and
+   * rows never scroll underneath `OfflineBanner`.
    */
-  it("gives every /me sub-page a height without catching /me itself", () => {
-    expect(needsFullViewport("/me")).toBe(false)
-    for (const route of ["/me/terminal", "/me/scheduler", "/me/storage", "/me/notifications"]) {
+  it("gives /me and every /me sub-page a definite height without catching unrelated prefixes", () => {
+    for (const route of [
+      "/me",
+      "/me/terminal",
+      "/me/scheduler",
+      "/me/storage",
+      "/me/notifications",
+    ]) {
       expect(needsFullViewport(route)).toBe(true)
     }
+    expect(needsFullViewport("/memory")).toBe(false)
   })
 
   // `MobileInboxBody` is `h-full`: every compact inbox list route needs the

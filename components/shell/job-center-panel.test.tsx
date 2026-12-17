@@ -762,8 +762,72 @@ describe("polling is scoped to the sheet", () => {
     jest.useFakeTimers()
   })
   afterEach(() => {
+    cleanup()
     jest.runOnlyPendingTimers()
     jest.useRealTimers()
+  })
+
+  it.each([false, true])(
+    "pauses hidden supervisor reads and resumes immediately (open=%s)",
+    async (open) => {
+      tauriDesktop = true
+      const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+      const { unmount } = render(<JobCenterPanel open={open} />)
+      try {
+        await act(async () => jest.advanceTimersByTimeAsync(0))
+        expect(listSshExecJobs).toHaveBeenCalledTimes(1)
+        const elapsed = open ? screen.getByText(/^Elapsed:/).textContent : null
+        act(() => {
+          visibility.mockReturnValue("hidden")
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        await act(async () => jest.advanceTimersByTimeAsync(90_000))
+        if (open) expect(screen.getByText(/^Elapsed:/).textContent).toBe(elapsed)
+        for (const read of [listBackgroundJobs, listBackgroundMonitors, listSshExecJobs]) {
+          expect(read).toHaveBeenCalledTimes(1)
+        }
+        act(() => {
+          visibility.mockReturnValue("visible")
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        await act(async () => jest.advanceTimersByTimeAsync(1_000))
+        expect(listSshExecJobs).toHaveBeenCalledTimes(2)
+        if (open) expect(screen.getByText(/^Elapsed:/).textContent).not.toBe(elapsed)
+      } finally {
+        unmount()
+        visibility.mockRestore()
+      }
+    }
+  )
+
+  it("drops a late supervisor read before it can start a stale SSH lookup", async () => {
+    tauriDesktop = true
+    let finish!: () => void
+    listBackgroundJobs.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve([])
+      })
+    )
+    const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+    const { unmount } = render(<JobCenterPanel open />)
+    try {
+      await act(async () => jest.advanceTimersByTimeAsync(6_000))
+      expect(listBackgroundJobs).toHaveBeenCalledTimes(1)
+      expect(listSshExecJobs).not.toHaveBeenCalled()
+      for (const state of ["hidden", "visible"] as const) {
+        act(() => {
+          visibility.mockReturnValue(state)
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+      }
+      await act(async () => jest.advanceTimersByTimeAsync(0))
+      expect(listSshExecJobs).toHaveBeenCalledTimes(1)
+      await act(async () => finish())
+      expect(listSshExecJobs).toHaveBeenCalledTimes(1)
+    } finally {
+      unmount()
+      visibility.mockRestore()
+    }
   })
 
   it("falls back to a slow heartbeat while the sheet is shut", async () => {
@@ -801,9 +865,8 @@ describe("polling is scoped to the sheet", () => {
     })
     const afterOpen = listBackgroundJobs.mock.calls.length
 
-    await act(async () => {
-      jest.advanceTimersByTime(4_000)
-    })
+    // Let each native read settle before advancing to the next poll.
+    await act(async () => jest.advanceTimersByTimeAsync(4_000))
     expect(listBackgroundJobs.mock.calls.length).toBeGreaterThanOrEqual(afterOpen + 2)
   })
 })

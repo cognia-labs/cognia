@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * `/issues` — the total issue board.
  *
@@ -10,11 +8,12 @@ import RouteBody from "./route-body"
  * Tauri and Capacitor, so `[id]` segments do not exist at runtime. Same idiom
  * as `app/memory/page.tsx` and `app/goals/page.tsx`.
  *
- * `?identifier=MERC-12` is what text links to (D24). It is resolved here, so
+ * `?identifier=MERC-12` is what text links to. It is resolved here, so
  * both the desktop console and the phone body open the issue selected; an
  * identifier no issue has opens the board and says so.
  */
 
+import RouteBody from "./route-body"
 import { Suspense, useEffect } from "react"
 import { useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"

@@ -20,6 +20,8 @@ describe("isShellBypassRoute", () => {
     expect(isShellBypassRoute("/selection-toolbar")).toBe(true)
     expect(isShellBypassRoute("/selection-toolbar.html")).toBe(true)
     expect(isShellBypassRoute("/tray-panel")).toBe(true)
+    expect(isShellBypassRoute("/usage-dock")).toBe(true)
+    expect(isShellBypassRoute("/usage-dock.html")).toBe(true)
     // The skill recorder's always-on-top controller strip is the same kind of
     // frameless window: rail, title bar and the finish-setup bar must not paint
     // inside a 420x56 overlay.

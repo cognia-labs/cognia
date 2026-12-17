@@ -1,14 +1,17 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "shadcn/tailwind.css";
 @import "tw-animate-css";
 /* After Tailwind so its `@layer components` slot exists — see app/typeset.css. */
 @import "./typeset.css";
 
-/* Plugin utilities ship in each release stylesheet, independent of this checkout. */
-@source not "../plugins";
-/* Keep documentation and test fixture tokens out of the exported stylesheet. */
-@source not "../docs";
-@source not "../tests";
+/* Keep scans inside UI sources even in exports without .gitignore.
+ * Workspace links can lead back through entire pnpm dependency trees. */
+@source "./";
+@source "../components";
+@source "../hooks";
+@source "../lib";
+@source "../stores";
+@source "../packages/*/src/**/*.{ts,tsx,js,jsx}";
 @source not "../**/*.test.ts";
 @source not "../**/*.test.tsx";
 @source "../node_modules/streamdown/dist/*.js";
@@ -2593,6 +2596,33 @@ body[data-bg-enabled="true"] [data-tonality="translucent"] {
   );
   backdrop-filter: blur(var(--surface-blur-subtle));
   -webkit-backdrop-filter: blur(var(--surface-blur-subtle));
+}
+/* When a live run strip or plugin deck fuses above ComposerBox without an
+ * explicit decision/recovery deck, promote the fused outer shell to the single
+ * translucent surface and clear duplicate background/blur on ComposerBox so
+ * custom wallpapers never render a double-blur or two-tone seam. */
+body[data-bg-enabled="true"]
+  [data-slot="composer-fused-shell"]:has(
+    [data-slot="composer-run-status"] > *,
+    [data-slot="composer-plugin-deck"] > *
+  ) {
+  background-color: color-mix(
+    in oklch,
+    var(--background) var(--surface-tonality-translucent),
+    transparent
+  );
+  backdrop-filter: blur(var(--surface-blur-subtle));
+  -webkit-backdrop-filter: blur(var(--surface-blur-subtle));
+}
+body[data-bg-enabled="true"]
+  [data-slot="composer-fused-shell"]:has(
+    [data-slot="composer-run-status"] > *,
+    [data-slot="composer-plugin-deck"] > *
+  )
+  > [data-composer-skin] {
+  background-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 body[data-bg-enabled="true"] [data-tonality="glass"] {
   background-color: color-mix(

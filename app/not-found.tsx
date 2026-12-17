@@ -28,10 +28,13 @@ function PublicNotFound() {
   )
 }
 
-const AppFrame = dynamic(() => import("./(app)/app-frame").then((module) => module.AppFrame), {
-  ssr: false,
-  loading: PublicNotFound,
-})
+const AppFrame =
+  typeof window === "undefined"
+    ? PublicNotFound
+    : dynamic(() => import("./(app)/app-frame").then((module) => module.AppFrame), {
+        ssr: false,
+        loading: PublicNotFound,
+      })
 
 const NEVER_CHANGES = () => () => {}
 const inNativeShell = () => isTauri() || isCapacitor()

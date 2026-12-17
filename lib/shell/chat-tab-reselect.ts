@@ -1,5 +1,5 @@
 /**
- * The phone's 对话 tab was tapped while its own page was already on screen
+ * The phone's Chat tab was tapped while its own page was already on screen
  * (ADR-0270 §12).
  *
  * The tab bar is mounted by the shell wrapper, the conversation drawer by the

@@ -1,7 +1,5 @@
 "use client"
 
-import RouteBody from "./route-body"
-
 /**
  * `/servers/detail?id=…` — one deployment target.
  *
@@ -11,6 +9,7 @@ import RouteBody from "./route-body"
  * runtime by whoever registers them. Same shape as `/inbox/c`.
  */
 
+import RouteBody from "./route-body"
 import { Suspense, useEffect, useState } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
