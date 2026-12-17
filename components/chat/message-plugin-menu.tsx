@@ -3,7 +3,7 @@
 /**
  * Plugin-contributed context-menu items for the `chat:message` zone
  * (`ctx.contextMenu.register`), drawn inside the message's own "…" menu and
- * its long-press sheet (D10) rather than in a menu of their own beside it.
+ * its long-press sheet rather than in a menu of their own beside it.
  * Nothing renders when no plugin contributed items.
  *
  * Click dispatch goes through the `plugin-context-menu:<id>` CustomEvent

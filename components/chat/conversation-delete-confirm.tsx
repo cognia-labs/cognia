@@ -29,8 +29,9 @@
  * uninstalls them before the delete runs (ADR-0261 §7).
  */
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Trash2Icon } from "lucide-react"
 
 import {
   RevokeShareLinksOption,
@@ -42,10 +43,15 @@ import {
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import {
   InstalledAppsDeletionNotice,
   useInstalledAppsAffected,
@@ -70,6 +76,7 @@ export function ConversationDeleteConfirm({
 }: ConversationDeleteConfirmProps) {
   const t = useTranslations("desktop.sessionRow")
   const revokeLinks = useRevokeShareLinksAfterDelete()
+  const confirmedRef = useRef(false)
   // Keyed by the conversation, so a choice made for one never carries to the
   // next confirm (a row list hosts one confirm, re-pointed per row).
   const [revokeChoice, setRevokeChoice] = useState<{ sessionId: string; checked: boolean } | null>(
@@ -90,34 +97,41 @@ export function ConversationDeleteConfirm({
     <AlertDialog
       open={session !== null}
       onOpenChange={(next) => {
-        if (!next) {
-          setRevokeChoice(null)
-          onCancel()
+        if (next) return
+        setRevokeChoice(null)
+        if (confirmedRef.current) {
+          confirmedRef.current = false
+          return
         }
+        onCancel()
       }}
     >
       <AlertDialogContent
-        className="max-w-[calc(100%-2rem)] sm:max-w-md"
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
         data-testid="conversation-delete-confirm"
       >
-        <AlertDialogHeader>
-          <AlertDialogTitle className="break-words">
+        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
+          <AlertDialogTitle className="break-words text-[15px] leading-snug font-semibold">
             {t("deleteConfirmTitle", { title })}
           </AlertDialogTitle>
-          <AlertDialogDescription>
+          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {t("deleteConfirmBody")}
             {session ? <BranchNote sessionId={session.id} /> : null}
           </AlertDialogDescription>
-        </AlertDialogHeader>
-        <InstalledAppsDeletionNotice installs={installedApps} />
-        {session ? (
-          <RevokeShareLinksOption
-            sessionIds={[session.id]}
-            checked={revokeChecked}
-            onCheckedChange={(checked) => setRevokeChoice({ sessionId: session.id, checked })}
-          />
-        ) : null}
-        <AlertDialogFooter className="flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        </DecisionDialogHeader>
+        {(installedApps.length > 0 || session) && (
+          <DecisionDialogBody className="empty:hidden">
+            <InstalledAppsDeletionNotice installs={installedApps} />
+            {session ? (
+              <RevokeShareLinksOption
+                sessionIds={[session.id]}
+                checked={revokeChecked}
+                onCheckedChange={(checked) => setRevokeChoice({ sessionId: session.id, checked })}
+              />
+            ) : null}
+          </DecisionDialogBody>
+        )}
+        <DecisionDialogFooter>
           <AlertDialogCancel className="h-11 w-full sm:h-9 sm:w-auto">
             {t("cancel")}
           </AlertDialogCancel>
@@ -127,6 +141,7 @@ export function ConversationDeleteConfirm({
             data-testid="conversation-delete-confirm-action"
             onClick={() => {
               if (!session) return
+              confirmedRef.current = true
               if (revokeChecked) revokeLinks([session.id])
               setRevokeChoice(null)
               if (installedApps.length === 0) {
@@ -139,7 +154,7 @@ export function ConversationDeleteConfirm({
           >
             {t("deleteConfirmAction")}
           </AlertDialogAction>
-        </AlertDialogFooter>
+        </DecisionDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

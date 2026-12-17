@@ -139,6 +139,8 @@ jest.mock("@/lib/execution/child-run-ownership", () => ({
 const readCard = jest.fn()
 const readReceipt = jest.fn()
 jest.mock("@/lib/db/schema", () => ({
+  withDbReadRetry: (read: () => Promise<unknown>) =>
+    jest.requireActual("@/lib/db/schema").withDbReadRetry(read),
   captureDatabaseScope: () => ({ assertActive() {}, isActive: () => true }),
   getDb: () => ({
     messages: {
@@ -234,6 +236,7 @@ const companionTransportMock = (
 const mockProjectState = {
   activeProjectId: null as string | null,
   loaded: false,
+  loadFailed: false,
   projects: [] as Array<{ id: string }>,
   addSessionToProject: jest.fn(),
   // `startSession` hydrates the store once when the workspace the new row names
@@ -320,6 +323,7 @@ beforeEach(() => {
   enqueueHostStateIntentMock.mockReset().mockResolvedValue(null)
   mockProjectState.activeProjectId = null
   mockProjectState.loaded = false
+  mockProjectState.loadFailed = false
   mockProjectState.addSessionToProject.mockReset()
   mockedEmit.mockClear()
 })
@@ -475,10 +479,7 @@ describe("useSessions", () => {
     expect(result.current.sessions).toEqual([{ id: "s1" }])
   })
 
-  it("stays loading while the project store hydrates, even though the query answered []", () => {
-    // Before hydration there is no workspace to scope to, so the querier
-    // answers [] without asking Dexie. That is "not asked yet"; reporting it
-    // as loaded flashed the empty state on every cold start.
+  it("stays loading during hydration and accepts an empty result from the active workspace", () => {
     mockProjectState.loaded = false
     liveQueryMock.mockReturnValue([])
     const { result, rerender } = renderHook(() => useSessions())
@@ -490,11 +491,60 @@ describe("useSessions", () => {
     expect(result.current.isLoadingSessions).toBe(false)
   })
 
+  it.each(["saved history", "empty history"])(
+    "keeps the sidebar loading from workspace hydration through the first read of %s",
+    async (history) => {
+      mockRealLiveQuery = true
+      const saved = { id: "s1", projectId: "project-default", title: "Saved" }
+      const rows = history === "saved history" ? [saved] : []
+      let finish!: (value: typeof rows) => void
+      listSessionListRowsMock.mockReturnValueOnce(
+        new Promise<typeof rows>((resolve) => {
+          finish = resolve
+        })
+      )
+      jest.useFakeTimers()
+      const { result, rerender } = renderHook(() => useSessions({ listOnly: true }))
+      // Flush the first subscription before the workspace becomes available.
+      try {
+        await act(() => jest.advanceTimersByTimeAsync(20))
+      } finally {
+        jest.useRealTimers()
+      }
+      expect(listSessionListRowsMock).not.toHaveBeenCalled()
+      expect(result.current.isLoadingSessions).toBe(true)
+
+      mockProjectState.loaded = true
+      mockProjectState.activeProjectId = saved.projectId
+      rerender()
+      await waitFor(() => expect(listSessionListRowsMock).toHaveBeenCalledTimes(1))
+      expect(result.current.isLoadingSessions).toBe(true)
+      expect(result.current.retrySessionList).toBeUndefined()
+
+      await act(async () => finish(rows))
+      await waitFor(() => expect(result.current.isLoadingSessions).toBe(false))
+      expect(result.current.sessions).toEqual(rows)
+    }
+  )
+
   it("never reports loading for a disabled consumer", () => {
     mockProjectState.loaded = false
-    liveQueryMock.mockReturnValue([])
-    const { result } = renderHook(() => useSessions({ enabled: false }))
+    liveQueryMock.mockReturnValue(undefined)
+    const { result, rerender } = renderHook(() => useSessions({ enabled: false }))
     expect(result.current.isLoadingSessions).toBe(false)
+    liveQueryMock.mockReturnValue([])
+    rerender()
+    expect(result.current.isLoadingSessions).toBe(false)
+  })
+
+  it("does not wait for a query when the active workspace was explicitly cleared", () => {
+    mockProjectState.loaded = true
+    mockProjectState.activeProjectId = null
+    liveQueryMock.mockReturnValue(undefined)
+    const { result } = renderHook(() => useSessions({ listOnly: true }))
+    expect(result.current.isLoadingSessions).toBe(false)
+    expect(result.current.retrySessionList).toBeUndefined()
+    expect(result.current.sessions).toEqual([])
   })
 
   describe("structural sharing across live-query emissions", () => {
@@ -1669,6 +1719,79 @@ describe("encrypted list projection mode", () => {
 })
 
 describe("runtime scope and remote message refresh", () => {
+  it("retries workspace hydration when no active project could be loaded", () => {
+    mockProjectState.loaded = true
+    mockProjectState.loadFailed = true
+    mockProjectState.activeProjectId = null
+    mockProjectState.load.mockClear()
+    const { result } = renderHook(() => useSessions({ listOnly: true }))
+    expect(result.current.isLoadingSessions).toBe(false)
+    act(() => result.current.retrySessionList?.())
+    expect(mockProjectState.load).toHaveBeenCalledTimes(1)
+    expect(listSessionListRowsMock).not.toHaveBeenCalled()
+  })
+
+  it.each(["DatabaseClosedError", "AbortError"])(
+    "recovers the first sidebar read after %s and keeps watching the reopened database",
+    async (name) => {
+      mockRealLiveQuery = true
+      mockProjectState.loaded = true
+      mockProjectState.activeProjectId = "p"
+      const db = new Dexie("sidebar-reopen-" + name)
+      db.version(1).stores({ sessions: "id" })
+      await db.open()
+      const table = db.table("sessions")
+      await table.put({ id: "s1", projectId: "p", title: "Saved", updatedAt: 1 })
+      listSessionListRowsMock
+        .mockRejectedValueOnce(Object.assign(new Error("interrupted"), { name }))
+        .mockImplementation(() => table.toArray())
+      const hook = renderHook(() => useSessions({ listOnly: true }))
+      try {
+        await waitFor(() => expect(hook.result.current.sessions[0]?.title).toBe("Saved"))
+        expect(hook.result.current.isLoadingSessions).toBe(false)
+        await act(async () => {
+          await table.update("s1", { title: "Renamed", updatedAt: 2 })
+        })
+        await waitFor(() => expect(hook.result.current.sessions[0]?.title).toBe("Renamed"))
+      } finally {
+        hook.unmount()
+        await db.delete()
+      }
+    }
+  )
+
+  it("stops retrying a persistently aborted sidebar read and offers manual recovery", async () => {
+    mockRealLiveQuery = true
+    mockProjectState.loaded = true
+    mockProjectState.activeProjectId = "p"
+    listSessionListRowsMock.mockRejectedValue(new DOMException("cancelled", "AbortError"))
+    const { result } = renderHook(() => useSessions({ listOnly: true }))
+    await waitFor(() => expect(result.current.retrySessionList).toEqual(expect.any(Function)), {
+      timeout: 4000,
+    })
+    expect(listSessionListRowsMock).toHaveBeenCalledTimes(5)
+    expect(result.current.isLoadingSessions).toBe(false)
+    listSessionListRowsMock.mockResolvedValue([{ id: "s", title: "Saved", projectId: "p" }])
+    act(() => result.current.retrySessionList?.())
+    await waitFor(() => expect(result.current.sessions[0]?.title).toBe("Saved"))
+  })
+
+  it("offers a manual retry when the sidebar read fails without a transient error", async () => {
+    mockRealLiveQuery = true
+    mockProjectState.loaded = true
+    mockProjectState.activeProjectId = "p"
+    listSessionListRowsMock
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockResolvedValue([{ id: "restored", projectId: "p", title: "Restored" }])
+    const { result } = renderHook(() => useSessions({ listOnly: true }))
+    await waitFor(() => expect(result.current.retrySessionList).toEqual(expect.any(Function)))
+    expect(result.current.isLoadingSessions).toBe(false)
+    expect(listSessionListRowsMock).toHaveBeenCalledTimes(1)
+    act(() => result.current.retrySessionList?.())
+    await waitFor(() => expect(result.current.sessions[0]?.title).toBe("Restored"))
+    expect(result.current.retrySessionList).toBeUndefined()
+  })
+
   it("rebinds real Dexie subscriptions when Hosts reuse workspace and session IDs", async () => {
     mockRealLiveQuery = true
     const a = new Dexie("session-scope-a"),

@@ -9,7 +9,32 @@ import {
 import { type UseComposerGhostTextResult } from "@/hooks/chat/use-composer-ghost-text"
 import { useFollowUpSuggestions } from "@/hooks/chat/use-follow-up-suggestions"
 import { type DraftAttachmentMeta } from "@/lib/db/chat-drafts"
-import { useCallback } from "react"
+import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
+import { useChatStore } from "@/stores/chat"
+import { useCallback, useState } from "react"
+
+const TRIVIAL_REPLY_MAX_CHARS = 24
+
+function isTrivialShortAssistantReply(
+  messages: readonly { role?: string; parts?: readonly unknown[] }[] | undefined
+): boolean {
+  if (!messages || messages.length === 0) return false
+  const tail = messages[messages.length - 1]
+  if (!tail || tail.role !== "assistant" || !Array.isArray(tail.parts)) return false
+  let text = ""
+  for (const part of tail.parts) {
+    const p = part as { type?: string; text?: string }
+    if (typeof p.type === "string" && p.type.startsWith("tool-")) return false
+    if (p.type === "text" && typeof p.text === "string") text += p.text
+  }
+  const trimmed = text.trim()
+  return (
+    trimmed.length > 0 &&
+    trimmed.length < TRIVIAL_REPLY_MAX_CHARS &&
+    !trimmed.includes("?") &&
+    !trimmed.includes("？")
+  )
+}
 
 export interface ComposerSuggestionsInput {
   outboundBlocked: boolean
@@ -31,6 +56,12 @@ export interface ComposerSuggestionsInput {
   ghost: UseComposerGhostTextResult
   acceptedPredictionRef: React.RefObject<{ sessionId: string | null; text: string } | null>
   submit: () => Promise<boolean>
+  /**
+   * Defer automatic prediction calls while a higher-priority turn gate
+   * (`recoveryRequired` or a blocking approval takeover) owns the composer.
+   * The user can still request predictions explicitly via `requestDeferredPredictions`.
+   */
+  deferPredictions?: boolean
   props: Pick<ComposerInnerProps, "disabled" | "session" | "status">
 }
 
@@ -59,8 +90,36 @@ export function useComposerSuggestions(input: ComposerSuggestionsInput) {
     ghost,
     acceptedPredictionRef,
     submit,
+    deferPredictions = false,
     props,
   } = input
+
+  const [deferredRequestedKey, setDeferredRequestedKey] = useState<string | null>(null)
+  const [selectedSuggestionIndex, setSelectedSuggestionIndex] = useState(0)
+
+  const hasRunningSubagent = useSubagentRuntimeStore((state) => {
+    if (!sessionId) return false
+    for (const agent of Object.values(state.subAgents)) {
+      if (agent.sessionId === sessionId && agent.status === "running") return true
+    }
+    return false
+  })
+  const tailAssistantSignature = useChatStore((state) => {
+    if (!sessionId) return ""
+    const slice = state.sessions[sessionId]
+    if (!slice || slice.status !== "idle" || slice.messages.length === 0) return ""
+    const tail = slice.messages[slice.messages.length - 1]
+    if (!tail || tail.role !== "assistant") return ""
+    return `${tail.id}:${isTrivialShortAssistantReply(slice.messages) ? "trivial" : "substantive"}`
+  })
+  const lastAssistantTrivial = tailAssistantSignature.endsWith(":trivial")
+  const autoDeferred = Boolean(deferPredictions || hasRunningSubagent || lastAssistantTrivial)
+  const deferScopeKey = `${sessionId ?? "__none__"}:${tailAssistantSignature}:${deferPredictions ? "1" : "0"}:${hasRunningSubagent ? "1" : "0"}`
+  const deferredActive = autoDeferred && deferredRequestedKey !== deferScopeKey
+
+  const requestDeferredPredictions = useCallback(() => {
+    setDeferredRequestedKey(deferScopeKey)
+  }, [deferScopeKey])
 
   // Accept the inline ghost-text suggestion: write the completed value back
   // into the textarea and park the caret at the end. Shared by the keyboard
@@ -98,7 +157,24 @@ export function useComposerSuggestions(input: ComposerSuggestionsInput) {
     attachments.files.length === 0 &&
     restoredAttachments.length === 0 &&
     (!persistDrafts || draftHydratedFor === props.session.id)
-  const prediction = useFollowUpSuggestions(props.session, { enabled: predictionEligible })
+  const prediction = useFollowUpSuggestions(props.session, {
+    enabled: predictionEligible && !deferredActive,
+  })
+  const clampedSelectedIndex =
+    prediction.suggestions.length > 0
+      ? Math.max(0, Math.min(selectedSuggestionIndex, prediction.suggestions.length - 1))
+      : 0
+  const cycleSuggestion = useCallback(
+    (delta: 1 | -1) => {
+      const len = prediction.suggestions.length
+      if (len <= 1) return
+      setSelectedSuggestionIndex((prev) => {
+        const base = Math.max(0, Math.min(prev, len - 1))
+        return (base + delta + len) % len
+      })
+    },
+    [prediction.suggestions.length]
+  )
   const acceptPrediction = useCallback(
     (text: string, sendImmediately = false): boolean => {
       if (
@@ -146,5 +222,15 @@ export function useComposerSuggestions(input: ComposerSuggestionsInput) {
       turnInFlightRef,
     ]
   )
-  return { acceptGhost, predictionEligible, prediction, acceptPrediction }
+  return {
+    acceptGhost,
+    predictionEligible,
+    predictionsDeferred: predictionEligible && deferredActive,
+    requestDeferredPredictions,
+    prediction,
+    acceptPrediction,
+    selectedSuggestionIndex: clampedSelectedIndex,
+    setSelectedSuggestionIndex,
+    cycleSuggestion,
+  }
 }

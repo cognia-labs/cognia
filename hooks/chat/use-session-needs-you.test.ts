@@ -5,7 +5,11 @@ import { useAskUserStore } from "@/stores/agent/ask-user-store"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
 import { useSessionMessages, useSessionPendingApprovals } from "@/stores/chat"
 
-import { useSessionNeedsYou } from "./use-session-needs-you"
+import { messagesForToolCalls, useSessionNeedsYou } from "./use-session-needs-you"
+
+jest.mock("ai", () => {
+  throw new Error("Session indicators must not load the AI runtime")
+})
 
 jest.mock("@/stores/chat", () => ({
   useSessionPendingApprovals: jest.fn(() => []),
@@ -20,19 +24,47 @@ const question = (id: string, sessionId: string | undefined, text: string, toolU
   resolve: jest.fn(),
 })
 
-const toolCall = (toolCallId: string) => ({
-  type: "dynamic-tool",
-  toolName: "ask_user",
-  toolCallId,
-  state: "input-available",
-  input: {},
-})
+const toolCall = (toolCallId: string) =>
+  ({
+    type: "dynamic-tool",
+    toolName: "ask_user",
+    toolCallId,
+    state: "input-available",
+    input: {},
+  }) as const
 
 beforeEach(() => {
   jest.mocked(useSessionPendingApprovals).mockReturnValue([])
   jest.mocked(useSessionMessages).mockReturnValue([])
   useAskUserStore.setState({ active: null, queue: [] })
   useExternalElicitationStore.setState({ bySession: {} })
+})
+
+it("finds declared and dynamic tools and prefers the latest matching turn", () => {
+  const found = messagesForToolCalls(
+    [
+      {
+        id: "old",
+        role: "assistant",
+        parts: [
+          { type: "tool-read", toolCallId: "read", state: "input-available", input: {} },
+          toolCall("ask"),
+        ],
+      },
+      {
+        id: "new",
+        role: "assistant",
+        parts: [{ type: "text", text: "read" }, toolCall("ask")],
+      },
+    ],
+    new Set(["read", "ask"])
+  )
+  expect(found).toEqual(
+    new Map([
+      ["read", "old"],
+      ["ask", "new"],
+    ])
+  )
 })
 
 it("lists approvals, this session's questions and elicitations in that order", () => {

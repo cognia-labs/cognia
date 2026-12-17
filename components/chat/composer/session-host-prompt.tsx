@@ -2,16 +2,18 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { ArrowRightLeftIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { useExecutionHostSwitch } from "@/hooks/devices/use-execution-host-switch"
 import {
   executionHostOriginLabel,
@@ -85,29 +87,44 @@ export function SessionHostPromptDialog({
           if (!open) onAnswer(false)
         }}
       >
-        <DialogContent showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle>
+        <DialogContent
+          showCloseButton={false}
+          className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
+        >
+          <DecisionDialogHeader tone="warning" icon={<ArrowRightLeftIcon />}>
+            <DialogTitle className="text-[15px] leading-snug font-semibold">
               {t(prompt.decision === "switch-required" ? "switchTitle" : "unavailableTitle")}
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="text-[12.5px] leading-relaxed">
               {t(prompt.decision === "switch-required" ? "switchBody" : "unavailableBody", {
                 host: label,
               })}
             </DialogDescription>
-          </DialogHeader>
-          {prompt.decision === "host-unavailable" && (
-            <>
-              <p className="text-sm">{t("switchAnother")}</p>
-              <SessionHostTargetChip
-                session={{ id: prompt.sessionId, hostBinding: prompt.binding }}
-                onRebound={() => onAnswer(true)}
-              />
-            </>
+          </DecisionDialogHeader>
+          {(prompt.decision === "host-unavailable" || error || waiting) && (
+            <DecisionDialogBody>
+              {prompt.decision === "host-unavailable" && (
+                <div className="space-y-2 rounded-lg bg-muted/70 p-3">
+                  <p className="text-xs text-muted-foreground">{t("switchAnother")}</p>
+                  <SessionHostTargetChip
+                    session={{ id: prompt.sessionId, hostBinding: prompt.binding }}
+                    onRebound={() => onAnswer(true)}
+                  />
+                </div>
+              )}
+              {error && (
+                <DecisionCallout tone="danger" role="alert">
+                  {t("updateFailed")}
+                </DecisionCallout>
+              )}
+              {waiting && (
+                <DecisionCallout tone="info" role="status">
+                  {t("waiting", { host: label })}
+                </DecisionCallout>
+              )}
+            </DecisionDialogBody>
           )}
-          {error && <p role="alert">{t("updateFailed")}</p>}
-          {waiting && <p role="status">{t("waiting", { host: label })}</p>}
-          <DialogFooter>
+          <DecisionDialogFooter>
             <Button type="button" variant="outline" onClick={() => onAnswer(false)}>
               {t("cancel")}
             </Button>
@@ -120,7 +137,7 @@ export function SessionHostPromptDialog({
                 {t("wait")}
               </Button>
             )}
-          </DialogFooter>
+          </DecisionDialogFooter>
         </DialogContent>
       </Dialog>
       {dialog}

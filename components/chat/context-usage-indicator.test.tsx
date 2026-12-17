@@ -16,6 +16,10 @@ import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { compactSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { ChatScopeProvider } from "@/components/chat/chat-scope-provider"
+import {
+  __resetConversationFocusForTesting,
+  registerConversationFocusHandler,
+} from "@/lib/chat/conversation-focus"
 
 // Echo translation keys (with params appended) so assertions stay stable.
 jest.mock("next-intl", () => ({
@@ -609,6 +613,24 @@ describe("ContextUsageIndicator — SDK-authoritative usage", () => {
     render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" sdkUsage={null} />)
     const node = screen.getByTestId("context-usage-indicator")
     expect(node).toHaveAttribute("data-max-tokens", "1000000")
+  })
+
+  it("routes View full usage to ConversationFocus when a dock focus host is mounted", async () => {
+    const handler = jest.fn()
+    const release = registerConversationFocusHandler(handler)
+    try {
+      render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-6" />)
+      fireEvent.focus(screen.getByTestId("context-trigger"))
+      const btn = await screen.findByTestId("context-usage-open-full", {}, { timeout: 2000 })
+      fireEvent.click(btn)
+      expect(handler).toHaveBeenCalledWith(SID, { kind: "session-usage" })
+      await waitFor(() =>
+        expect(screen.queryByTestId("context-usage-open-full")).not.toBeInTheDocument()
+      )
+    } finally {
+      release()
+      __resetConversationFocusForTesting()
+    }
   })
 })
 

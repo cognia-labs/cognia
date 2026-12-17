@@ -105,18 +105,30 @@ describe("WebSearchCard", () => {
         part={part(
           { query: "q" },
           {
+            credibilityBasis: "domain-heuristic",
+            answerCleared: "policy-filtered",
+            degradedControls: ["recency"],
             results: [
               {
                 title: "Cognia",
                 url: "https://cognia.example/docs",
                 credibility: "high",
+                excerpt: "Detailed excerpt",
               },
             ],
           }
         )}
       />
     )
-    expect(screen.getByTestId("mcp-websearch-credibility")).toHaveTextContent("high")
+    const badge = screen.getByTestId("mcp-websearch-credibility")
+    expect(badge).toHaveTextContent("High")
+    expect(badge).toHaveAttribute(
+      "title",
+      "Domain-based heuristic estimate, not fact verification."
+    )
+    expect(screen.getByTestId("mcp-websearch-answer-cleared")).toBeInTheDocument()
+    expect(screen.getByTestId("mcp-websearch-degraded")).toHaveTextContent("recency")
+    expect(screen.getByText("Detailed excerpt")).toBeInTheDocument()
   })
 
   it("renders results that lack a URL as plain text", () => {

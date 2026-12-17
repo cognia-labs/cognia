@@ -62,7 +62,7 @@ function looksLikeJsonPayload(s: string): boolean {
  */
 export function WebFetchCard({ part }: { part: ToolUIPart }) {
   // On touch the copy button would sit over the page text for good (no hover
-  // to hide it again), so it takes its own line above the text (D2).
+  // to hide it again), so it takes its own line above the text.
   const touchShell = useTouchShell()
   const t = useTranslations("chat.toolCards.webFetch")
   const tRow = useTranslations("chat.toolRow")

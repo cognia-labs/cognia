@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * A member agent's live reply for one conversation (P6e).
+ * A member agent's live reply for one conversation.
  *
  * Folds the Host's `transcript://live` frames (`lib/chat/transcript/live-frames.ts`)
  * into the reply to draw, and lets go of a finished one once the timeline has

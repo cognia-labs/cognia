@@ -198,7 +198,7 @@ export function markMessagesDirty(sessionId: string, messageIds: readonly string
 }
 
 function armDirtyDrain(): void {
-  // No window means SSR or the headless brain, where `defaultSchedule` cannot
+  // No window means SSR or the headless Node backend, where `defaultSchedule` cannot
   // run anything and a request would only latch `scheduled`. Those hosts drain
   // explicitly in front of their reads.
   if (typeof window === "undefined") return

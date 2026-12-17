@@ -1477,7 +1477,7 @@ async function withReferenceLabels(c: EntityMentionCandidate): Promise<EntityMen
 /**
  * A history source that reads where the history actually is.
  *
- * On the host — the desktop, the headless brain, a standalone browser — that
+ * On the host — the desktop, the headless Node backend, a standalone browser — that
  * is this database. A paired phone or browser syncs only the recent end of each
  * conversation, so searching its copy would miss most of what `@msg:` exists to
  * find, and a record picked from the host's results may not be here at all.

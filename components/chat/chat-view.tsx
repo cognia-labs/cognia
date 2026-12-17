@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
 import {
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -27,6 +28,11 @@ import { withLiveReply } from "@/lib/chat/transcript/live-turn-view"
 import { useSharedLiveReply } from "@/hooks/chat/use-shared-live-reply"
 import { ChatHeader } from "./chat-header"
 import { ChatSessionGates } from "./chat-session-gates"
+import {
+  SessionDecisionDock,
+  useClaimSessionAskDock,
+  useSessionHasPendingDecision,
+} from "./decisions/session-decision-dock"
 import { useChatPaneRuntime } from "@/hooks/chat/use-chat-pane-runtime"
 import { PlatformConversationContext } from "@/components/inbox/platform-conversation-context"
 import { ChatColumn } from "./chat-column"
@@ -591,6 +597,16 @@ function ChatPaneContent({
   const coldHistoryLoading = !hasHistory && messagesLoading && !messagesLoadError
   const showHistoryLoader = useDeferredLoading(coldHistoryLoading, { key: boundId })
   const showHistorySurface = coldHistoryLoading || showHistoryLoader
+  // Gate docked decision rendering on whether `<Composer>` is actually mounted
+  // below — when `!hasHistory && (messagesLoadError || showHistorySurface)`,
+  // `composerEl` is omitted, so decisions must stay in modal fallback rather
+  // than stranding a blocking approval or `ask_user` prompt.
+  const composerSlotVisible =
+    Boolean(activeSession && activeSession.kind !== "subagent") &&
+    (hasHistory || (!messagesLoadError && !showHistorySurface))
+  const canDockDecisions = Boolean(boundId && ownsDecisions && composerSlotVisible)
+  useClaimSessionAskDock(boundId, canDockDecisions)
+  const hasPendingDecision = useSessionHasPendingDecision(boundId)
   const atCapacity = useIsAtStreamCap(boundId)
   // The in-app preference as well as the OS hint: the swap below used to read
   // only the OS one, so turning motion off in Settings left it playing.
@@ -685,17 +701,27 @@ function ChatPaneContent({
   const openWelcomeModelPicker = useCallback(() => {
     ;(activeSession ? internalComposerRef : heroComposerRef).current?.openModelPicker()
   }, [activeSession])
+  const settingsLoaded = useSettingsStore((s) => s.loaded)
   const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
   const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const routeDefaults = useMemo(
-    () => ({ defaultModel, defaultProvider, autoRouting }),
-    [defaultModel, defaultProvider, autoRouting]
+    () => (settingsLoaded ? { defaultModel, defaultProvider, autoRouting } : null),
+    [settingsLoaded, defaultModel, defaultProvider, autoRouting]
   )
+  // An active conversation is showing the empty welcome only after its history
+  // read has settled with no messages and no load error; gating notices on this
+  // avoids flashing welcome notices during cold Dexie reads.
+  const sessionWelcomeReady =
+    !hasHistory && !messagesLoadError && !showHistoryLoader && !coldHistoryLoading
   const quotaNotice = useWelcomeQuotaNotice({
     // History only counts inside a conversation: on the home the store can
-    // still hold the last conversation's messages.
-    enabled: welcomeNotices && (!activeSession || !hasHistory),
+    // still hold the last conversation's messages. Skip pending cold restores
+    // and read-only subagent sessions that render no notice surface.
+    enabled:
+      welcomeNotices &&
+      settingsLoaded &&
+      (!activeSession ? !sessionPending : sessionWelcomeReady && activeSession.kind !== "subagent"),
     session: activeSession ?? null,
     appSettings: routeDefaults,
     // A group chat routes each turn by member (ADR-0270 §5).
@@ -1184,6 +1210,11 @@ function ChatPaneContent({
   //
   // `subagent` sessions (ADR-0062) are read-only imported inner transcripts —
   // no composer at all (they have no continuation path).
+  const decisionDeck =
+    canDockDecisions && boundId && hasPendingDecision ? (
+      <SessionDecisionDock sessionId={boundId} respondToApproval={runtime.respondToApproval} />
+    ) : undefined
+
   const composerCore =
     activeSession?.kind === "subagent" ? null : (
       // Dev-only Profiler; the chat-surface benchmark counts Composer commits
@@ -1199,6 +1230,7 @@ function ChatPaneContent({
           // The send menu's "Stop and send": the run panel's Interrupt & send,
           // after the message has joined the queue (audit F05).
           {...(steerNow ? { onStopAndSend: steerNow } : {})}
+          {...(handleResumeInterrupted ? { onResumeInterrupted: handleResumeInterrupted } : {})}
           status={status}
           // Platform delivery does not consume an AI stream slot. For local chat,
           // the concurrent-stream cap blocks the composer (this pane isn't
@@ -1208,10 +1240,11 @@ function ChatPaneContent({
           // message in that state into the steer queue rather than a new turn.
           disabled={(atCapacity && !activeSession.platformBinding) || composerDisabled}
           // An empty conversation is the welcome too (ADR-0270 §8, A1).
-          welcomeNotice={hasHistory ? null : welcomeNotice}
+          welcomeNotice={sessionWelcomeReady ? welcomeNotice : null}
           disabledPlaceholder={composerDisabled ? composerDisabledPlaceholder : undefined}
           workflowMention={workflowMention}
           runStatus={composerRunStatus}
+          decisionDeck={decisionDeck}
         />
       </PerfBoundary>
     )
@@ -1224,7 +1257,7 @@ function ChatPaneContent({
     composerCore && welcomeNotices ? (
       <div className="flex w-full shrink-0 flex-col" data-ctxbar-scope>
         <WelcomeNoticeStripSlot
-          notice={hasHistory ? null : stripNotice}
+          notice={sessionWelcomeReady ? stripNotice : null}
           className="mx-auto w-full max-w-[52rem] px-3 sm:px-5"
         />
         {composerCore}
@@ -1352,7 +1385,11 @@ function ChatPaneContent({
         <ChatHeader session={activeSession} onSplitView={onSplitView} onExitSplit={onExitSplit} />
       )}
       {boundId && ownsDecisions && (
-        <ChatSessionGates sessionId={boundId} respondToApproval={runtime.respondToApproval} />
+        <ChatSessionGates
+          sessionId={boundId}
+          respondToApproval={runtime.respondToApproval}
+          presentation={canDockDecisions ? "dock" : "modal"}
+        />
       )}
       {activeSession?.platformBinding && (
         <PlatformConversationContext
@@ -1381,15 +1418,17 @@ function ChatPaneContent({
             onPickAnother={onPickCharacter ?? onCreate}
           />
         </ChatColumn>
-        {/* ADR-0123 — explains a turn that was durably accepted but is waiting,
-          held offline, or stopped for human recovery. Renders nothing when a
-          turn is streaming normally or the feature is off. */}
-        <ChatColumn className="mt-2">
-          <WorkSubmissionNotice
-            sessionId={activeSession.id}
-            {...(handleResumeInterrupted ? { onResume: handleResumeInterrupted } : {})}
-          />
-        </ChatColumn>
+        {/* ADR-0123 — read-only subagent transcripts have no composer, so a
+          work-submission notice falls back to the top banner stack. Ordinary
+          chat panes mount WorkSubmissionNotice flush inside Composer's upper deck. */}
+        {activeSession.kind === "subagent" ? (
+          <ChatColumn className="mt-2">
+            <WorkSubmissionNotice
+              sessionId={activeSession.id}
+              {...(handleResumeInterrupted ? { onResume: handleResumeInterrupted } : {})}
+            />
+          </ChatColumn>
+        ) : null}
         {/* ADR-0204 — a paused project's coordinator and threads refuse sends;
           this says why and offers Resume. Nothing while the project runs. */}
         {activeSession.projectRole && activeSession.projectId ? (
@@ -1429,7 +1468,7 @@ function ChatPaneContent({
           top"). This wrapper is the positioned offset parent that popLayout
           pins the exiting branch against; keep it `relative`. */}
         <div className="relative flex min-h-0 flex-1 flex-col" data-slot="chat-transcript-stage">
-          {boundId && !showHistorySurface && !messagesLoadError && (
+          {boundId && !hasHistory && !showHistorySurface && !messagesLoadError && (
             <ChatSwitchCommit sessionId={boundId} />
           )}
           <AnimatePresence mode="popLayout" initial={false} onExitComplete={restoreComposerFocus}>
@@ -1481,7 +1520,8 @@ function ChatPaneContent({
                       onCreate={onCreate}
                       onUseSample={fillWelcomeComposer}
                       hideCreateAction
-                      startersNoticeSlot={startersNotice}
+                      hideSamples={!composerCore}
+                      startersNoticeSlot={composerCore ? startersNotice : undefined}
                       characterSamples={characterSamples}
                       roomMembers={roomMemberNames}
                       aiSamples={aiStarters}
@@ -1492,8 +1532,9 @@ function ChatPaneContent({
                       pluginSection={welcomePluginSection}
                       hiddenSections={welcomeHidden}
                       onDismissSection={handleDismissSection}
-                      // Same density and name as the no-session welcome.
+                      // Same density, toggle and name as the no-session welcome.
                       welcomeStyle={welcomeStyle}
+                      onToggleStyle={handleToggleWelcomeStyle}
                       userName={userName}
                     />
                   )}
@@ -1524,19 +1565,23 @@ function ChatPaneContent({
                       </Button>
                     </div>
                   )}
-                  <ChatMessages
-                    sessionId={boundId}
-                    messageDisplayOverride={activeSession?.messageDisplayOverride}
-                    directCharacter={activeCharacter ?? null}
-                    projectRoot={projectRoot}
-                    onCopy={handleCopySuccess}
-                    onRegenerate={activeSession.platformBinding ? undefined : handleRegenerate}
-                    onEditResend={activeSession.platformBinding ? undefined : handleEditResend}
-                    onRewindFiles={
-                      onRewindFiles ?? (directSession ? runtime.rewindFiles : undefined)
-                    }
-                    useCompanionTranscript={usesCompanionTranscript}
-                  />
+                  {/* A pending renderer must not acknowledge a committed switch. */}
+                  <Suspense fallback={<HistoryLoadingIndicator label={tHistory("loading")} />}>
+                    {boundId && !messagesLoadError && <ChatSwitchCommit sessionId={boundId} />}
+                    <ChatMessages
+                      sessionId={boundId}
+                      messageDisplayOverride={activeSession?.messageDisplayOverride}
+                      directCharacter={activeCharacter ?? null}
+                      projectRoot={projectRoot}
+                      onCopy={handleCopySuccess}
+                      onRegenerate={activeSession.platformBinding ? undefined : handleRegenerate}
+                      onEditResend={activeSession.platformBinding ? undefined : handleEditResend}
+                      onRewindFiles={
+                        onRewindFiles ?? (directSession ? runtime.rewindFiles : undefined)
+                      }
+                      useCompanionTranscript={usesCompanionTranscript}
+                    />
+                  </Suspense>
                   {boundId && <ComputerUsePictureInPicture sessionId={boundId} />}
                 </div>
               </motion.div>
@@ -1564,7 +1609,9 @@ function ChatPaneContent({
         )}
         {supportPanel}
         {/* Modules' notice sources, while this conversation is still the welcome. */}
-        {welcomeNotices && !hasHistory ? <ModuleWelcomeNoticeSources /> : null}
+        {welcomeNotices && sessionWelcomeReady && composerCore !== null ? (
+          <ModuleWelcomeNoticeSources />
+        ) : null}
         {hasHistory && !showHistorySurface && runStatusEl}
         {(hasHistory || (!messagesLoadError && !showHistorySurface)) &&
           (boundId ? (

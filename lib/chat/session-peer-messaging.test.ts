@@ -363,4 +363,37 @@ describe("lifecycle-linked sessions", () => {
     )
     expect(receipt.status).toBe("target_unavailable")
   })
+
+  it("marks expired held messages as expired instead of delivering them on accept", async () => {
+    const { deps, delivered } = linked()
+    const baseDeps = {
+      ...deps,
+      now: () => 1_000,
+      getSession: async (id: string) => {
+        const s = await deps.getSession(id)
+        if (s && id === "receiver") {
+          return { ...s, crossSessionInboundPolicy: "hold" as const }
+        }
+        return s
+      },
+    }
+    const held = await sendSessionPeerMessage(
+      {
+        senderSessionId: "thread",
+        receiverSessionId: "receiver",
+        content: "stale request",
+        intent: "trigger_turn",
+        origin: "agent",
+      },
+      baseDeps
+    )
+    expect(held.status).toBe("held")
+
+    const afterExpiry = await decideHeldSessionPeerMessage(held.id, "accept", "receiver", {
+      ...baseDeps,
+      now: () => held.expiresAt,
+    })
+    expect(afterExpiry.status).toBe("expired")
+    expect(delivered).toHaveLength(0)
+  })
 })

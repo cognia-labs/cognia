@@ -24,6 +24,7 @@ interface SearchResult {
   snippet?: string
   description?: string
   content?: string
+  excerpt?: string
   credibility?: string
   favicon?: string
   publishedDate?: string
@@ -36,12 +37,17 @@ interface SearchResult {
  */
 const SEARCH_RESULT_PREVIEW_ROWS = 5
 
+const CREDIBILITY_LEVELS = new Set(["high", "medium", "low", "unknown"])
+
 interface WebSearchOutput {
   ok?: boolean
   error?: string
   query?: string
   provider?: string
   answer?: string | null
+  answerCleared?: string
+  degradedControls?: string[]
+  credibilityBasis?: string
   results?: SearchResult[]
   items?: SearchResult[]
 }
@@ -90,14 +96,31 @@ export function WebSearchCard({ part }: { part: ToolUIPart }) {
           {unwrapUntrustedContent(parsed.answer)}
         </p>
       )}
+      {parsed?.answerCleared && !parsed.answer && (
+        <p
+          className="mb-1 text-[11px] text-muted-foreground"
+          data-testid="mcp-websearch-answer-cleared"
+        >
+          {t("answerCleared")}
+        </p>
+      )}
+      {Array.isArray(parsed?.degradedControls) && parsed.degradedControls.length > 0 && (
+        <p className="mb-1 text-[11px] text-muted-foreground" data-testid="mcp-websearch-degraded">
+          {t("degradedControls", { controls: parsed.degradedControls.join(", ") })}
+        </p>
+      )}
       {results.length === 0 ? (
         <p className="text-muted-foreground">{t("noResults")}</p>
       ) : (
         <ul className="space-y-0.5" data-testid="mcp-websearch-list">
           {clamped.visible.map((r, i) => {
             const host = r.url ? hostOf(r.url) : ""
-            const snippet = r.content ?? r.snippet ?? r.description
+            const snippet = r.excerpt ?? r.content ?? r.snippet ?? r.description
             const date = dateOf(r.publishedDate)
+            const credibilityLabel =
+              r.credibility && CREDIBILITY_LEVELS.has(r.credibility)
+                ? t(`credibility.${r.credibility as "high" | "medium" | "low" | "unknown"}`)
+                : r.credibility
             return (
               <li
                 key={`${r.url ?? r.title ?? "result"}-${i}`}
@@ -125,13 +148,18 @@ export function WebSearchCard({ part }: { part: ToolUIPart }) {
                   {date && (
                     <span className="shrink-0 text-2xs text-muted-foreground">· {date}</span>
                   )}
-                  {r.credibility && (
+                  {credibilityLabel && (
                     <Badge
                       variant="outline"
                       className="h-4 shrink-0 px-1 text-2xs"
                       data-testid="mcp-websearch-credibility"
+                      title={
+                        parsed?.credibilityBasis === "domain-heuristic"
+                          ? t("credibilityHeuristicNote")
+                          : undefined
+                      }
                     >
-                      {r.credibility}
+                      {credibilityLabel}
                     </Badge>
                   )}
                 </div>

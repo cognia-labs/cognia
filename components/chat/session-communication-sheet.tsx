@@ -80,9 +80,18 @@ export function SessionCommunicationSheet({ session, open, onOpenChange }: Props
   const [turns, setTurns] = useState(8)
   const [workspace, setWorkspace] = useState<"shared" | "independent">("shared")
   const [creating, setCreating] = useState(false)
-  const [policy, setPolicy] = useState<CrossSessionInboundPolicy>(
-    session.crossSessionInboundPolicy ?? "hold"
-  )
+  const propPolicy: CrossSessionInboundPolicy = session.crossSessionInboundPolicy ?? "hold"
+  const [policyOverride, setPolicyOverride] = useState<{
+    sessionId: string
+    base: CrossSessionInboundPolicy
+    value: CrossSessionInboundPolicy
+  } | null>(null)
+  const policy =
+    policyOverride && policyOverride.sessionId === session.id && policyOverride.base === propPolicy
+      ? policyOverride.value
+      : propPolicy
+  const setPolicy = (next: CrossSessionInboundPolicy) =>
+    setPolicyOverride({ sessionId: session.id, base: propPolicy, value: next })
   const [targetId, setTargetId] = useState("")
   const [peerText, setPeerText] = useState("")
   const [intent, setIntent] = useState<SessionPeerMessageIntent>("trigger_turn")

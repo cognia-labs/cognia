@@ -16,6 +16,7 @@
 import type { ReactElement } from "react"
 import { Slot } from "radix-ui"
 
+import { Surface } from "@/components/surface/surface"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -97,23 +98,24 @@ export function WelcomeNoticeChoiceCards({ notice, className }: WelcomeNoticeCho
           subscriptions, three with), stacked on a narrow one. */}
       <div className="grid grid-cols-1 gap-2 @lg:auto-cols-fr @lg:grid-flow-col @lg:grid-cols-none">
         {action.choices.map(({ id, icon: Icon, title, description, onSelect }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={onSelect}
-            className={cn(
-              "grid grid-cols-[1rem_1fr] items-start gap-x-2.5 gap-y-0.5 rounded-xl border border-border/70 bg-card px-3 py-2.5 text-left",
-              "transition-[border-color,box-shadow] duration-150 hover:border-border hover:shadow-sm",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            )}
-            data-testid={`welcome-notice-card-${id}`}
-          >
-            <Icon className="mt-0.5 size-4 text-muted-foreground" aria-hidden />
-            <span className="text-sm font-medium text-foreground">{title}</span>
-            <span className="col-start-2 text-xs text-pretty text-muted-foreground">
-              {description}
-            </span>
-          </button>
+          <Surface key={id} asChild layer="raised" radius="panel" elevation={0}>
+            <button
+              type="button"
+              onClick={onSelect}
+              className={cn(
+                "grid grid-cols-[1rem_1fr] items-start gap-x-2.5 gap-y-0.5 border border-border/70 px-3 py-2.5 text-left",
+                "transition-colors duration-150 hover:border-border hover:bg-accent/30",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              )}
+              data-testid={`welcome-notice-card-${id}`}
+            >
+              <Icon className="mt-0.5 size-4 text-muted-foreground" aria-hidden />
+              <span className="text-sm font-medium text-foreground">{title}</span>
+              <span className="col-start-2 text-xs text-pretty text-muted-foreground">
+                {description}
+              </span>
+            </button>
+          </Surface>
         ))}
       </div>
     </section>

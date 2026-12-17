@@ -16,6 +16,7 @@
  * part that must not drift between them — how a tool call is *shown*.
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { CodeBlock } from "@/components/ai-elements/code-block"
@@ -29,7 +30,15 @@ import {
   isScheduleApprovalTool,
   ScheduledTaskApprovalPreview,
 } from "@/components/chat/decisions/scheduled-task-approval-preview"
+import {
+  DecisionCallout,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { shellCommandOf } from "@/lib/chat/shell-command"
 import type { PendingApproval } from "@cognia/agent-config-types"
@@ -46,11 +55,136 @@ const WRITE_PREVIEW_LIMIT = 4000
  */
 const JSON_PREVIEW_LIMIT = 8000
 
+/** Cap on any single scalar value in the structured parameter table. */
+const KV_VALUE_LIMIT = 2000
+
 /** Bare tool name with the cognia-tools MCP prefix stripped. */
 export function bareToolName(toolName: string | undefined): string {
   const name = toolName ?? ""
   const CORE_PREFIX = "mcp__cognia-tools__"
   return name.startsWith(CORE_PREFIX) ? name.slice(CORE_PREFIX.length) : name
+}
+
+export interface ParsedToolDisplayMeta {
+  /** Human-readable headline (never a raw `mcp__...` slug). */
+  title: string
+  /** Origin category used for the compact source pill. */
+  sourceKind: "plugin-tools" | "mcp" | "builtin"
+  /** Humanized MCP server name when `sourceKind === "mcp"`. */
+  serverLabel?: string
+  /** Original raw tool identifier, preserved verbatim for auditability. */
+  rawName: string
+  /** True when `rawName` differs from `title` and should be shown as a mono pill. */
+  showRawName: boolean
+}
+
+function humanizeToolSlug(slug: string): string {
+  const cleaned = slug.replace(/^:+/, "").trim()
+  if (!cleaned) return ""
+  return cleaned
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[_\-./:]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ")
+}
+
+/**
+ * Turns raw tool names like `mcp__cognia-plugin-tools__desktop_window_read`
+ * into a scannable title (`Desktop Window Read`) plus a structured source tag
+ * (`Plugin Tools · MCP`) while keeping the verbatim identifier available as
+ * secondary metadata.
+ */
+export function parseToolDisplayMeta(approval: PendingApproval): ParsedToolDisplayMeta {
+  const rawName = approval.toolName ?? ""
+  const pluginPrefix = "mcp__cognia-plugin-tools__"
+  const corePrefix = "mcp__cognia-tools__"
+
+  let sourceKind: ParsedToolDisplayMeta["sourceKind"] = "builtin"
+  let serverLabel: string | undefined
+  let toolSlug = rawName
+
+  if (rawName.startsWith(pluginPrefix)) {
+    sourceKind = "plugin-tools"
+    toolSlug = rawName.slice(pluginPrefix.length)
+  } else if (rawName.startsWith(corePrefix)) {
+    sourceKind = "builtin"
+    toolSlug = rawName.slice(corePrefix.length)
+  } else if (rawName.startsWith("mcp__")) {
+    const rest = rawName.slice("mcp__".length)
+    const sepIdx = rest.indexOf("__")
+    if (sepIdx > 0) {
+      sourceKind = "mcp"
+      serverLabel = humanizeToolSlug(rest.slice(0, sepIdx))
+      toolSlug = rest.slice(sepIdx + 2)
+    } else {
+      sourceKind = "mcp"
+      toolSlug = rest
+    }
+  }
+
+  const annotatedTitle = approval.toolAnnotations?.title?.trim()
+  const displayName = approval.displayName?.trim()
+  const explicitTitle = approval.title?.trim()
+  const usableExplicitTitle =
+    explicitTitle && explicitTitle !== rawName && !explicitTitle.includes("mcp__")
+      ? explicitTitle
+      : undefined
+  const usableDisplayName =
+    displayName && !displayName.startsWith("mcp__") ? displayName : undefined
+
+  const title =
+    annotatedTitle ||
+    usableDisplayName ||
+    usableExplicitTitle ||
+    humanizeToolSlug(toolSlug) ||
+    rawName
+
+  return {
+    title,
+    sourceKind,
+    serverLabel,
+    rawName,
+    showRawName: Boolean(rawName && rawName !== title),
+  }
+}
+
+function isFlatPreviewObject(input: Record<string, unknown>): boolean {
+  const entries = Object.entries(input)
+  if (entries.length === 0 || entries.length > 12) return false
+  return entries.every(([, value]) => {
+    if (
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      return true
+    }
+    if (Array.isArray(value) && value.length <= 6) {
+      return value.every(
+        (item) =>
+          item === null ||
+          typeof item === "string" ||
+          typeof item === "number" ||
+          typeof item === "boolean"
+      )
+    }
+    return false
+  })
+}
+
+function formatScalarPreviewValue(value: unknown): string {
+  if (value === null) return "null"
+  if (typeof value === "string") {
+    const bounded = value.length > KV_VALUE_LIMIT ? `${value.slice(0, KV_VALUE_LIMIT)}…` : value
+    return bounded
+  }
+  if (Array.isArray(value)) {
+    const joined = value.map((item) => String(item)).join(", ")
+    return joined.length > KV_VALUE_LIMIT ? `${joined.slice(0, KV_VALUE_LIMIT)}…` : joined
+  }
+  return String(value)
 }
 
 /** Keys the shell block itself shows; anything else is listed beneath it. */
@@ -94,6 +228,8 @@ function boundedJson(value: unknown): string {
  */
 export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
   const t = useTranslations("chat.toolApproval")
+  const [rawJsonRequestId, setRawJsonRequestId] = useState<string | null>(null)
+  const showRawJson = rawJsonRequestId === approval.requestId
   const name = bareToolName(approval.toolName)
   const input = (approval.input ?? {}) as Record<string, unknown>
 
@@ -109,9 +245,7 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
     const label = approval.title || approval.displayName || approval.toolName
     return (
       <div data-testid="approval-input-fallback" className="space-y-1">
-        <p className="break-all rounded-md border border-transparent bg-muted/70 px-3 py-2 font-mono text-xs">
-          {label}
-        </p>
+        <p className="break-all rounded-lg bg-muted/70 px-3 py-2 font-mono text-xs">{label}</p>
         <p className="text-xs text-muted-foreground">{t("noInputDetails")}</p>
       </div>
     )
@@ -125,10 +259,10 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
       Object.entries(input).filter(([key]) => !SHELL_SHOWN_KEYS.has(key))
     )
     return (
-      <div data-testid="approval-bash-preview" className="space-y-1">
+      <div data-testid="approval-bash-preview" className="space-y-1.5">
         <pre
           data-testid="approval-bash-command"
-          className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-transparent bg-muted/70 px-3 py-2 font-mono text-xs leading-relaxed"
+          className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-(--terminal-surface) px-3 py-2.5 font-mono text-xs leading-relaxed text-(--terminal-foreground)"
         >
           <code>{command}</code>
         </pre>
@@ -152,7 +286,7 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
   ) {
     const filePath = filePathOf(input)
     return (
-      <div data-testid="approval-edit-preview" className="space-y-1">
+      <div data-testid="approval-edit-preview" className="space-y-1.5">
         {filePath && (
           <p className="break-all font-mono text-xs text-muted-foreground">{filePath}</p>
         )}
@@ -166,7 +300,7 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
     isMultiEditShaped(input)
   ) {
     return (
-      <div data-testid="approval-multi-edit-preview" className="space-y-1">
+      <div data-testid="approval-multi-edit-preview" className="space-y-1.5">
         {typeof input.file_path === "string" && (
           <p className="break-all font-mono text-xs text-muted-foreground">{input.file_path}</p>
         )}
@@ -198,12 +332,54 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
 
   if ((name === "write" || name === "Write") && typeof input.content === "string") {
     return (
-      <div data-testid="approval-write-preview" className="space-y-1">
+      <div data-testid="approval-write-preview" className="space-y-1.5">
         {typeof input.file_path === "string" && (
           <p className="break-all font-mono text-xs text-muted-foreground">{input.file_path}</p>
         )}
         <DiffPreview oldText="" newText={input.content.slice(0, WRITE_PREVIEW_LIMIT)} />
       </div>
+    )
+  }
+
+  if (isFlatPreviewObject(input)) {
+    const toggleButton = (
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        data-testid="approval-toggle-json"
+        onClick={() => setRawJsonRequestId(showRawJson ? null : approval.requestId)}
+      >
+        {showRawJson ? t("showParameters") : t("showJson")}
+      </Button>
+    )
+
+    if (showRawJson) {
+      return (
+        <DecisionSurfaceBox label={t("inputLabel")} action={toggleButton}>
+          <div className="p-2">
+            <CodeBlock
+              code={boundedJson(approval.input)}
+              language="json"
+              themes={CHAT_CODE_BLOCK_THEMES}
+            />
+          </div>
+        </DecisionSurfaceBox>
+      )
+    }
+
+    return (
+      <DecisionSurfaceBox
+        label={t("parametersLabel")}
+        action={toggleButton}
+        data-testid="approval-kv-preview"
+      >
+        <DecisionKeyValueList>
+          {Object.entries(input).map(([key, value]) => (
+            <DecisionKeyValueRow key={key} label={key} value={formatScalarPreviewValue(value)} />
+          ))}
+        </DecisionKeyValueList>
+      </DecisionSurfaceBox>
     )
   }
 
@@ -220,6 +396,11 @@ export interface ToolDecisionContentProps {
    * are the part that carries file contents, commands and credentials.
    */
   mode?: "control" | "observe"
+  /**
+   * Omit the inline `TOOL` header when the enclosing modal or composer dock
+   * already displays the parsed tool title, source pill, and raw identifier.
+   */
+  hideToolHeader?: boolean
   className?: string
 }
 
@@ -230,17 +411,22 @@ export interface ToolDecisionContentProps {
 export function ToolDecisionContent({
   approval,
   mode = "control",
+  hideToolHeader = false,
   className,
 }: ToolDecisionContentProps) {
   const t = useTranslations("chat.toolApproval")
   const isSubagent = approval.origin === "subagent"
   const interrupted = approval.status === "interrupted"
+  const meta = parseToolDisplayMeta(approval)
 
   return (
     // `min-w-0` lets this shrink below its content's intrinsic width so the
     // code/JSON previews scroll inside their own `overflow-x-auto` box instead
     // of stretching the container past its max width.
-    <div className={cn("min-w-0 space-y-3 text-sm", className)} data-testid="tool-decision-content">
+    <div
+      className={cn("min-w-0 space-y-2.5 text-sm", className)}
+      data-testid="tool-decision-content"
+    >
       {isSubagent && (
         <p className="text-xs text-muted-foreground" data-testid="approval-subagent-origin">
           {t("askedBySubagent", {
@@ -249,39 +435,38 @@ export function ToolDecisionContent({
           })}
         </p>
       )}
-      {approval.description && <p className="text-muted-foreground">{approval.description}</p>}
-      <div className="min-w-0">
-        <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          {t("toolLabel")}
-        </div>
-        {/* Namespaced tool names (e.g. mcp__cognia-plugin-tools__…) have no
-            spaces; `break-all` wraps them instead of overflowing. */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="break-all font-mono text-sm">
-            {approval.toolAnnotations?.title ?? approval.displayName ?? approval.toolName}
-          </span>
-          {approval.toolAnnotations?.destructiveHint === true && (
-            <Badge
-              variant="destructive"
-              className="h-4 px-1.5 text-[10px]"
-              data-testid="approval-destructive-badge"
-            >
-              {t("destructiveHint")}
-            </Badge>
-          )}
-        </div>
-        {approval.toolAnnotations?.title &&
-          approval.toolAnnotations.title !== approval.toolName && (
-            <div className="mt-0.5 break-all font-mono text-xs text-muted-foreground">
-              {approval.toolName}
+      {approval.description && (
+        <p className="text-xs leading-relaxed text-muted-foreground">{approval.description}</p>
+      )}
+      {!hideToolHeader && (
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="break-all text-sm font-medium">{meta.title}</span>
+            {approval.toolAnnotations?.destructiveHint === true && (
+              <Badge
+                variant="destructive"
+                className="h-4 px-1.5 text-[10px]"
+                data-testid="approval-destructive-badge"
+              >
+                {t("destructiveHint")}
+              </Badge>
+            )}
+          </div>
+          {meta.showRawName && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {meta.sourceKind === "plugin-tools" && (
+                <DecisionPill>{t("sourcePluginTools")}</DecisionPill>
+              )}
+              {meta.sourceKind === "mcp" && meta.serverLabel && (
+                <DecisionPill>{t("sourceMcp", { server: meta.serverLabel })}</DecisionPill>
+              )}
+              <DecisionPill mono>{meta.rawName}</DecisionPill>
             </div>
           )}
-      </div>
+        </div>
+      )}
       {mode === "control" ? (
         <div className="min-w-0">
-          <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {t("inputLabel")}
-          </div>
           <ToolInputPreview approval={approval} />
         </div>
       ) : (
@@ -297,11 +482,11 @@ export function ToolDecisionContent({
         // — there is nothing left to answer, so Approve/Deny would be a lie.
         // "superseded" names the specific cause (a new instruction made the
         // ask stale) rather than the generic interruption wording.
-        <p data-testid="approval-interrupted-notice" className="text-xs text-warning-ink">
+        <DecisionCallout tone="warning" data-testid="approval-interrupted-notice">
           {approval.interruptReason === "superseded"
             ? t("supersededNotice")
             : t("interruptedNotice")}
-        </p>
+        </DecisionCallout>
       )}
     </div>
   )

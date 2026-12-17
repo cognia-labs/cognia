@@ -1,5 +1,5 @@
 /**
- * Team file inputs on a chat turn (ADR-0262 S6).
+ * Team file inputs on a chat turn (ADR-0262).
  *
  * A person picks team file versions for their next message (the composer's
  * `+` menu, or Files' "Use in chat"). The turn carries them as

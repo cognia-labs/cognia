@@ -13,7 +13,10 @@ function render(ui: ReactElement) {
 
 describe("FollowUpSuggestions", () => {
   beforeEach(() => {
-    useUIStore.setState({ predictionSetupHintHidden: false })
+    useUIStore.setState({
+      predictionSetupHintHidden: false,
+      followUpPresentation: "list",
+    })
   })
 
   it("hides the setup hint in every pane without hiding errors or predictions", async () => {
@@ -124,5 +127,87 @@ describe("FollowUpSuggestions", () => {
     )
     await user.click(screen.getByRole("button", { name: "dismiss" }))
     expect(onDismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders mobile M1 single foldable row and expands remaining suggestions on demand", async () => {
+    const user = userEvent.setup()
+    const onAccept = jest.fn()
+    render(
+      <FollowUpSuggestions
+        compact
+        suggestions={["First step", "Second step", "Third step"]}
+        onAccept={onAccept}
+        onDismiss={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("follow-up-suggestions")).toHaveAttribute(
+      "data-presentation",
+      "mobile-m1"
+    )
+    expect(screen.getByText("First step")).toBeVisible()
+    expect(screen.queryByText("Second step")).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "expandMore" }))
+    expect(screen.getByText("Second step")).toBeVisible()
+    expect(screen.getByText("Third step")).toBeVisible()
+
+    await user.click(screen.getByText("Third step"))
+    expect(onAccept).toHaveBeenCalledWith("Third step")
+  })
+
+  it("supports ghost switcher and cards presentations", async () => {
+    const user = userEvent.setup()
+    const onSelectIndex = jest.fn()
+    const onAccept = jest.fn()
+    const view = render(
+      <FollowUpSuggestions
+        presentation="ghost"
+        suggestions={["One", "Two"]}
+        selectedIndex={1}
+        onSelectIndex={onSelectIndex}
+        onAccept={onAccept}
+        onDismiss={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("follow-up-suggestions")).toHaveAttribute(
+      "data-presentation",
+      "ghost"
+    )
+    await user.click(screen.getByRole("button", { name: "accept" }))
+    expect(onAccept).toHaveBeenCalledWith("Two")
+
+    await user.click(screen.getAllByRole("button", { name: "selectCandidate" })[0])
+    expect(onSelectIndex).toHaveBeenCalledWith(0)
+
+    view.rerender(
+      <FollowUpSuggestions
+        presentation="cards"
+        suggestions={["One", "Two"]}
+        onAccept={onAccept}
+        onDismiss={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("follow-up-suggestions")).toHaveAttribute(
+      "data-presentation",
+      "cards"
+    )
+    expect(screen.getByText("One")).toBeVisible()
+    expect(screen.getByText("Two")).toBeVisible()
+  })
+
+  it("renders on-demand trigger when predictions are deferred during recovery", async () => {
+    const user = userEvent.setup()
+    const onRequestLoad = jest.fn()
+    render(
+      <FollowUpSuggestions
+        suggestions={[]}
+        deferred
+        onRequestLoad={onRequestLoad}
+        onAccept={jest.fn()}
+        onDismiss={jest.fn()}
+      />
+    )
+    await user.click(screen.getByRole("button", { name: "generateOnDemand" }))
+    expect(onRequestLoad).toHaveBeenCalledTimes(1)
   })
 })

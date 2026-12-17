@@ -11,8 +11,9 @@
  */
 
 import { useMemo } from "react"
-import { isToolUIPart, type UIMessage } from "ai"
+import type { UIMessage } from "ai"
 
+import { isToolPart } from "@/lib/chat/mentions/tool-output-text"
 import { useAskUserStore } from "@/stores/agent/ask-user-store"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
 import { useSessionMessages, useSessionPendingApprovals } from "@/stores/chat"
@@ -61,7 +62,7 @@ export function messagesForToolCalls(
   for (let index = messages.length - 1; index >= 0 && found.size < wanted.size; index -= 1) {
     const message = messages[index]
     for (const part of message.parts ?? []) {
-      if (!isToolUIPart(part)) continue
+      if (!isToolPart(part) || !("toolCallId" in part)) continue
       if (wanted.has(part.toolCallId) && !found.has(part.toolCallId)) {
         found.set(part.toolCallId, message.id)
       }

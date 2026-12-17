@@ -2,7 +2,7 @@
  * The host's answer to `session_reference_search` and `session_reference_snapshot`.
  *
  * Reached through the desktop-write bridge (`lib/companion/desktop-write-source.ts`)
- * on both hosts, the desktop renderer and the headless brain. It runs the exact
+ * on both hosts, the desktop renderer and the headless Node backend. It runs the exact
  * reads the host's own composer runs for `@msg:`, `@prompt:` and `^`
  * (`localHistoryReference`), so a phone sees the list the desktop would show for
  * the same query — the same exposure and archive rules, the same authorship

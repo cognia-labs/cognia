@@ -19,9 +19,9 @@
  * - otherwise → archive the candidates through `setSessionsArchived`, the one
  *   routed archive write every surface shares.
  *
- * "Running" is read from the kernel's own tables (ADR-0250 §5: state has one
- * owner), not only from the chat store: on the headless brain that store is
- * empty while the brain runs turns, delegations and queued work itself.
+ * "Running" is read from the kernel's authoritative state tables rather than
+ * only from the chat store (ADR-0250): on the headless Node backend that store
+ * is empty while the backend runs turns, delegations, and queued work itself.
  */
 
 import { ensureMaintenanceSchedule } from "@/lib/scheduler/managed-tasks"
@@ -103,7 +103,7 @@ const LIVE_HOST_STATE_TURNS: ReadonlySet<HostStateTurnStatus> = new Set([
  *   even when the durable ledger refused it (`backlog_full`) and re-dispatches
  *   pending actions after a restart, so a turn can be live with neither of
  *   the rows above; a restart settles stale live turns as interrupted.
- * This is the answer on every host, and the only one on the headless brain.
+ * This is the answer on every host, and the only one on the headless Node backend.
  */
 export async function readKernelRunningSessionIds(): Promise<Set<string>> {
   const db = getDb()
@@ -130,7 +130,7 @@ export async function readKernelRunningSessionIds(): Promise<Set<string>> {
  * ({@link readKernelRunningSessionIds}), plus what this host's chat store has
  * open or in flight. The store is loaded lazily so the scheduler's executor
  * chunk does not pull it into every host that only registers the task; on the
- * headless brain it is empty and contributes nothing.
+ * headless Node backend it is empty and contributes nothing.
  */
 async function readLiveState(): Promise<ConversationLiveState> {
   const kernelRunning = await readKernelRunningSessionIds()

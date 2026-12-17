@@ -4,7 +4,7 @@ import { COMPUTER_USE_PLUGIN_TOOL_NAMES } from "@/lib/claude/computer-use-tools"
 import { setToolSpanEventPublisher } from "@cognia/agent-trace/chat-tool-spans"
 import { emitSystemBusEvent } from "@/lib/plugin/messaging/message-bus"
 
-// ADR-0020 W3 — keep grant recording and send-side suppression on the
+// ADR-0020 — keep grant recording and send-side suppression on the
 // same visual/execution tool-name contract.
 export const COMPUTER_USE_PLUGIN_TOOL_NAME_SET = new Set<string>(COMPUTER_USE_PLUGIN_TOOL_NAMES)
 

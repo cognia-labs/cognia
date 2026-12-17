@@ -2063,6 +2063,54 @@ describe("steer queue + run timing", () => {
     expect(q.result.current).toEqual([])
     expect(timing.result.current.startedAt).toBeNull()
   })
+
+  it("stamps firstTokenAt only on genuinely new assistant output and never on reattached or metadata-only writes", () => {
+    const existingAssistant = {
+      id: "a1",
+      role: "assistant",
+      parts: [{ type: "text", text: "partial prior turn" }],
+    } as never
+    act(() => {
+      useChatStore.getState().setSessionMessages("s-ttft", [existingAssistant])
+      useChatStore.getState().setSessionStatus("s-ttft", "streaming")
+    })
+    // Resumed turn metadata-only rewrite of the same tail must NOT fabricate TTFT.
+    act(() => {
+      useChatStore
+        .getState()
+        .replaceSessionMessages("s-ttft", [
+          { ...(existingAssistant as object), metadata: { retry: true } } as never,
+        ])
+    })
+    expect(useChatStore.getState().sessions["s-ttft"]?.runTiming.firstTokenAt).toBeUndefined()
+
+    // Upserting genuinely new text growth DOES stamp firstTokenAt once.
+    act(() => {
+      useChatStore.getState().upsertSessionMessages("s-ttft", [
+        {
+          id: "a1",
+          role: "assistant",
+          parts: [{ type: "text", text: "partial prior turn + new token" }],
+        } as never,
+      ])
+    })
+    const stamped = useChatStore.getState().sessions["s-ttft"]?.runTiming.firstTokenAt
+    expect(typeof stamped).toBe("number")
+
+    // Reattached turns with a back-dated startedAt never stamp TTFT.
+    act(() => {
+      useChatStore
+        .getState()
+        .setSessionStatus("s-reattach", "streaming", { startedAt: Date.now() - 10_000 })
+      useChatStore.getState().appendSessionMessage("s-reattach", {
+        id: "a2",
+        role: "assistant",
+        parts: [{ type: "text", text: "streamed" }],
+      } as never)
+    })
+    expect(useChatStore.getState().sessions["s-reattach"]?.runTiming.reattached).toBe(true)
+    expect(useChatStore.getState().sessions["s-reattach"]?.runTiming.firstTokenAt).toBeUndefined()
+  })
 })
 
 describe("runId + tool timestamps", () => {

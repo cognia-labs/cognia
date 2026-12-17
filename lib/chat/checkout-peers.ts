@@ -1,6 +1,6 @@
 /**
  * Conversations that already have a turn running in one local checkout
- * (ADR-0268 P2). A new conversation that also runs there edits the same files
+ * (ADR-0268). A new conversation that also runs there edits the same files
  * at the same time, so the new-chat picker counts these and offers a worktree
  * instead. Worktree conversations are left out: each has a checkout of its own.
  */

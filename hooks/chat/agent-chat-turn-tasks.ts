@@ -297,7 +297,7 @@ async function stopGoalTurn(sessionId: string): Promise<void> {
 
 /**
  * Schedule (or hold/defer) a goal continuation per the pacing gate
- * (ADR-0019 Phase 2). Re-reads the goal each attempt so a pause/stop between
+ * (ADR-0019). Re-reads the goal each attempt so a pause/stop between
  * the turn-driver decision and dispatch cancels cleanly. Re-entrant: a defer
  * timer re-invokes this, and a fresh turn supersedes any prior pending one.
  *
@@ -453,7 +453,7 @@ export function renderPlanExitCard(title: string, status: PlanStatus, reason: st
  * Render the system-message card shown when the `/goal` loop reaches a
  * terminal/exit state. Hard-coded English for Phase 1, consistent with the
  * existing slash-command cards in `lib/slash-commands/actions/goal.ts`; both
- * get i18n-wired together in the ADR-0019 console phase (Phase 3).
+ * get i18n-wired together in the ADR-0019 console phase.
  */
 export function renderGoalExitCard(resultingStatus: GoalStatus, reason: string): string {
   const head: Record<string, string> = {

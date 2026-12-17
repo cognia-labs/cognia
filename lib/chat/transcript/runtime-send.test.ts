@@ -33,3 +33,27 @@ it("rebuilds only earlier turns and runs history through the provider gate", asy
   expect(JSON.stringify(messages)).toContain("Call")
   expect(JSON.stringify(messages)).not.toContain("415 555 2671")
 })
+
+it("keeps earlier prose while dropping unfinished tool calls from SDK history", async () => {
+  const messages = await buildAiSdkInitialConversation(
+    [
+      {
+        id: "previous",
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Checking" },
+          {
+            type: "dynamic-tool",
+            toolName: "read",
+            toolCallId: "unfinished",
+            state: "input-available",
+            input: {},
+          },
+        ],
+      },
+    ],
+    null
+  )
+  expect(JSON.stringify(messages)).toContain("Checking")
+  expect(JSON.stringify(messages)).not.toContain("unfinished")
+})

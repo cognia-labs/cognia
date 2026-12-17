@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Turn a picked remote document into a staged composer attachment (ADR-0134).
  *
@@ -25,6 +23,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  *     it.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { RemoteDocumentProvenanceV1 } from "@/lib/docs-providers/document-provenance"
 import { captureKeptCopyProvenance } from "@/lib/docs-providers/kept-copy-source"
 import { deleteRemoteDocumentConnection } from "@/lib/db/remote-document-connections"

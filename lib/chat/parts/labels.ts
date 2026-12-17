@@ -1,7 +1,7 @@
 /**
  * The words an exported part is drawn with: the headings, the notes that stand
  * where a part is not exported, and the one-line representations of cards that
- * have no text of their own (D11). Resolved by the caller from
+ * have no text of their own. Resolved by the caller from
  * `export.document.parts` in the locale the user reads, so the part renderers
  * in `./descriptors.ts` stay pure and synchronous.
  */

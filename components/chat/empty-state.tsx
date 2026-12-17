@@ -464,7 +464,9 @@ export function EmptyChatState({
           its data; recents arrive late): the composer jumped ~20px
           every time Rich was switched on. Now the band only moves the
           composer once it is taller than the lower spacer's share. */}
-      {dashboard ? <div aria-hidden className="min-h-0 flex-[2_1_0%]" /> : null}
+      {dashboard ? (
+        <div aria-hidden className={cn("min-h-0", docked ? "flex-[1_1_0%]" : "flex-[2_1_0%]")} />
+      ) : null}
       <div
         className={cn("relative flex w-full shrink-0 flex-col", dashboard ? null : "flex-1")}
         ref={firstScreenRef}
@@ -484,7 +486,7 @@ export function EmptyChatState({
         ) : null}
         <div
           aria-hidden
-          className={cn("min-h-6", docked ? "flex-[1_1_0%]" : dashboard ? null : "flex-1")}
+          className={cn("min-h-6", dashboard ? null : docked ? "flex-[1_1_0%]" : "flex-1")}
         />
 
         <motion.div
@@ -596,7 +598,7 @@ export function EmptyChatState({
             </motion.div>
           ) : showChips ? (
             <motion.div
-              className="flex flex-wrap items-center justify-center gap-2"
+              className="flex flex-wrap items-center justify-center gap-1.5"
               variants={STAGGER_CHILD}
               data-testid="welcome-chips"
             >
@@ -635,77 +637,84 @@ export function EmptyChatState({
                       suggestion={prompt}
                       onClick={onUseSample}
                       aria-label={title}
-                      className="gap-2 text-muted-foreground hover:text-foreground"
+                      className="gap-1.5 px-3 text-muted-foreground hover:text-foreground"
                     >
                       <Icon className="size-3.5 shrink-0" aria-hidden />
                       <span className="truncate">{title}</span>
                     </Suggestion>
                   ))
                 : null}
-              {showStarters && moreStarters.length > 0 ? (
-                <DropdownMenu>
-                  {/* A glyph, like the ✕ beside it: a spelled-out chip
-                    pushed itself and the ✕ onto a second line under the
-                    four starters even at desktop widths. */}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="icon-sm"
-                          aria-label={t("moreSamples")}
-                          className="cursor-pointer rounded-pill text-muted-foreground hover:text-foreground"
-                          data-testid="welcome-more-starters"
-                        >
-                          <EllipsisIcon className="size-4" aria-hidden />
-                        </Button>
-                      </DropdownMenuTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent>{t("moreSamples")}</TooltipContent>
-                  </Tooltip>
-                  <DropdownMenuContent
-                    align="center"
-                    className="w-72"
-                    onCloseAutoFocus={(event) => {
-                      const picked = pickedMoreRef.current
-                      if (picked === null) return
-                      pickedMoreRef.current = null
-                      event.preventDefault()
-                      onUseSample(picked)
-                    }}
-                  >
-                    {moreStarters.map(({ key, icon: Icon, title, prompt }) => (
-                      <DropdownMenuItem
-                        key={key}
-                        className="items-start gap-2"
-                        onSelect={() => {
-                          pickedMoreRef.current = prompt
+              {showStarters && (moreStarters.length > 0 || onDismissSection) ? (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1"
+                  data-testid="welcome-starter-controls"
+                >
+                  {moreStarters.length > 0 ? (
+                    <DropdownMenu>
+                      {/* A glyph, like the ✕ beside it: a spelled-out chip
+                        pushed itself and the ✕ onto a second line under the
+                        four starters even at desktop widths. */}
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-sm"
+                              aria-label={t("moreSamples")}
+                              className="cursor-pointer rounded-pill text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+                              data-testid="welcome-more-starters"
+                            >
+                              <EllipsisIcon className="size-4" aria-hidden />
+                            </Button>
+                          </DropdownMenuTrigger>
+                        </TooltipTrigger>
+                        <TooltipContent>{t("moreSamples")}</TooltipContent>
+                      </Tooltip>
+                      <DropdownMenuContent
+                        align="center"
+                        className="w-72 max-w-[calc(100vw-2rem)]"
+                        onCloseAutoFocus={(event) => {
+                          const picked = pickedMoreRef.current
+                          if (picked === null) return
+                          pickedMoreRef.current = null
+                          event.preventDefault()
+                          onUseSample(picked)
                         }}
                       >
-                        <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
-                        <span className="flex min-w-0 flex-col gap-0.5">
-                          <span>{title}</span>
-                          <span className="line-clamp-2 text-xs text-muted-foreground">
-                            {prompt}
-                          </span>
-                        </span>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
-              {showStarters && onDismissSection ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => onDismissSection("tryPrompt")}
-                  aria-label={t("dismiss")}
-                  className="size-6 shrink-0 text-muted-foreground/70 hover:text-foreground"
-                >
-                  <XIcon className="size-3.5" aria-hidden />
-                </Button>
+                        {moreStarters.map(({ key, icon: Icon, title, prompt }) => (
+                          <DropdownMenuItem
+                            key={key}
+                            className="items-start gap-2"
+                            onSelect={() => {
+                              pickedMoreRef.current = prompt
+                            }}
+                          >
+                            <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
+                            <span className="flex min-w-0 flex-col gap-0.5">
+                              <span>{title}</span>
+                              <span className="line-clamp-2 text-xs text-muted-foreground">
+                                {prompt}
+                              </span>
+                            </span>
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : null}
+                  {onDismissSection ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => onDismissSection("tryPrompt")}
+                      aria-label={t("dismiss")}
+                      className="size-6 shrink-0 text-muted-foreground/70 hover:text-foreground pointer-coarse:size-11"
+                    >
+                      <XIcon className="size-3.5" aria-hidden />
+                    </Button>
+                  ) : null}
+                </span>
               ) : null}
             </motion.div>
           ) : null}
@@ -732,20 +741,33 @@ export function EmptyChatState({
         </motion.div>
         <div
           aria-hidden
-          className={cn("min-h-6", docked ? "flex-[2_1_0%]" : dashboard ? null : "flex-1")}
+          className={cn("min-h-6", dashboard ? null : docked ? "flex-[2_1_0%]" : "flex-1")}
         />
       </div>
 
       {/* The dashboard band: the Glance overview, then the plugins'
           sections. One width and one left edge, the composer's, so the page
-          hangs on a single axis. */}
-      {dashboard ? (
-        // `flex-[3_1_0%]` with the default `min-height: auto`: the item
-        // takes 3/5 of the free space, but never less than the band.
-        <div className="flex flex-[3_1_0%] flex-col" data-testid="welcome-lower">
+          hangs on a single axis. Keeping the wrapper at a fixed tree position
+          whenever `sectionOn` is true lets an empty `welcome.section` wake
+          `onView:` plugins with zero layout footprint (`contents`) and avoids
+          unmounting/remounting the slot once an extension appears. */}
+      {dashboard || sectionOn ? (
+        // `flex-[3_1_0%]` (desktop 2:3) or `flex-[2_1_0%]` (docked 1:2) with
+        // default `min-height: auto` takes the lower share without shrinking
+        // below the band's content.
+        <div
+          className={
+            dashboard ? cn("flex flex-col", docked ? "flex-[2_1_0%]" : "flex-[3_1_0%]") : "contents"
+          }
+          data-testid={dashboard ? "welcome-lower" : undefined}
+        >
           <div
-            className="relative z-10 mx-auto flex w-full max-w-[46rem] shrink-0 flex-col gap-8 px-4 pb-10"
-            data-testid="welcome-dashboard"
+            className={
+              dashboard
+                ? "relative z-10 mx-auto flex w-full max-w-[46rem] shrink-0 flex-col gap-8 px-4 pb-10"
+                : "contents"
+            }
+            data-testid={dashboard ? "welcome-dashboard" : undefined}
           >
             {overviewSlot ? (
               <div className="w-full" data-testid="welcome-overview-slot">
@@ -755,11 +777,7 @@ export function EmptyChatState({
             {section}
           </div>
         </div>
-      ) : (
-        // Empty, the point draws nothing; it is mounted only to wake the
-        // plugins that activate on it.
-        section
-      )}
+      ) : null}
     </div>
   )
   if (!docked) return scroller

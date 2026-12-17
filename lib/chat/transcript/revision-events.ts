@@ -322,14 +322,14 @@ export async function publishTranscriptRevision(
     payload.runtimeGeneration = runtimeGeneration
     payload.databaseName = getDb().name
   }
-  // The headless brain shims `window` to the bare Node global, which has no
+  // The headless Node backend shims `window` to the bare Node global, which has no
   // event target; it has no in-process UI listener either (the bridge below
   // reaches paired clients).
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new CustomEvent(TRANSCRIPT_REVISION_EVENT, { detail: payload }))
   }
   // The host-neutral publisher: Tauri `emit` on the desktop, the bridge route
-  // in the headless brain. Emitting through Tauri alone meant a headless host
+  // in the headless Node backend. Emitting through Tauri alone meant a headless host
   // never told paired clients that a transcript moved, so a reply it kept for
   // a paired browser appeared there only after a reload. Best effort either
   // way: the persisted revision stays authoritative for reconnect.

@@ -23,6 +23,11 @@
  */
 
 import { useMemo, useState } from "react"
+import { ArrowUpRightIcon } from "lucide-react"
+import {
+  inspectConversationFocus,
+  useCanInspectConversationFocus,
+} from "@/lib/chat/conversation-focus"
 import { useShallow } from "zustand/react/shallow"
 import { useTranslations } from "next-intl"
 import type { UIMessage } from "ai"
@@ -250,6 +255,8 @@ export function ContextUsageIndicator({
     session.totalCostUsd > 0
       ? session.totalCostUsd
       : estimateCostFromTotals(session, modelId, providerId)
+  const canInspectFocus = useCanInspectConversationFocus()
+  const [cardOpen, setCardOpen] = useState(false)
 
   return (
     <div
@@ -262,6 +269,8 @@ export function ContextUsageIndicator({
       data-window-source={selectedModelContextWindow === null ? "unknown" : win.windowSource}
     >
       <Context
+        open={cardOpen}
+        onOpenChange={setCardOpen}
         maxTokens={win.max}
         modelId={modelId}
         usedTokens={win.used}
@@ -338,11 +347,29 @@ export function ContextUsageIndicator({
               />
             </div>
           </ContextContentBody>
-          <ContextContentFooter>
-            <span className="text-muted-foreground">{t("sessionCost")}</span>
-            <span className="font-mono tabular-nums">
-              {sessionCostUsd > 0 ? sessionCost.format(sessionCostUsd) : UNKNOWN}
-            </span>
+          <ContextContentFooter className="flex-col items-stretch gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">{t("sessionCost")}</span>
+              <span className="font-mono tabular-nums">
+                {sessionCostUsd > 0 ? sessionCost.format(sessionCostUsd) : UNKNOWN}
+              </span>
+            </div>
+            {sessionId && canInspectFocus ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="h-6 w-full justify-between px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                data-testid="context-usage-open-full"
+                onClick={() => {
+                  setCardOpen(false)
+                  inspectConversationFocus(sessionId, { kind: "session-usage" })
+                }}
+              >
+                <span>{t("viewFullUsage")}</span>
+                <ArrowUpRightIcon className="size-3" aria-hidden />
+              </Button>
+            ) : null}
           </ContextContentFooter>
         </ContextContent>
       </Context>

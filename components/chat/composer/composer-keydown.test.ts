@@ -169,3 +169,49 @@ it("deletes a whole pill on Backspace next to it", () => {
   expect(ctx.deletePillAtCaret).toHaveBeenCalledWith(backspace.currentTarget, "backward")
   expect(backspace.preventDefault).toHaveBeenCalled()
 })
+
+it("cycles follow-up suggestions on Alt+]/Alt+[ by physical code and keeps plain ArrowUp for input history", () => {
+  const cycleSuggestion = jest.fn()
+  const acceptPrediction = jest.fn(() => true)
+  const recall = jest.fn(() => "previous prompt")
+  const ctx = context("", {
+    predictionEligible: true,
+    prediction: { suggestions: ["First", "Second", "Third"], dismiss: jest.fn() } as never,
+    selectedSuggestionIndex: 1,
+    cycleSuggestion,
+    acceptPrediction,
+    history: { recall, entries: ["previous prompt"] } as never,
+  })
+
+  // macOS Option+] emits `‘` with physical code `BracketRight`
+  const forward = key("‘", { altKey: true, code: "BracketRight" })
+  handleComposerKeyDown(ctx, forward)
+  expect(cycleSuggestion).toHaveBeenCalledWith(1)
+  expect(forward.preventDefault).toHaveBeenCalled()
+
+  const backward = key("“", { altKey: true, code: "BracketLeft" })
+  handleComposerKeyDown(ctx, backward)
+  expect(cycleSuggestion).toHaveBeenCalledWith(-1)
+
+  const tab = key("Tab")
+  handleComposerKeyDown(ctx, tab)
+  expect(acceptPrediction).toHaveBeenCalledWith("Second")
+  expect(tab.preventDefault).toHaveBeenCalled()
+
+  // Plain ArrowUp must still route to input history, never hijacked by suggestions
+  const up = key("ArrowUp")
+  handleComposerKeyDown(ctx, up)
+  expect(recall).toHaveBeenCalledWith("up", { value: "", caretAtStart: true })
+})
+
+test("Escape cancels an open inline work-recovery confirmation from the textarea", () => {
+  const onCancelWorkRecoveryConfirm = jest.fn()
+  const ctx = context("", {
+    workRecoveryConfirming: true,
+    onCancelWorkRecoveryConfirm,
+  })
+  const esc = key("Escape")
+  handleComposerKeyDown(ctx, esc)
+  expect(onCancelWorkRecoveryConfirm).toHaveBeenCalledTimes(1)
+  expect(esc.preventDefault).toHaveBeenCalled()
+})

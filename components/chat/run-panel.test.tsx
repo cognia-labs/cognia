@@ -9,6 +9,15 @@ import { RunPanel } from "./run-panel"
 import { useChatStore, makeSessionSlice, type SessionChatSlice } from "@/stores/chat"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useSettingsStore } from "@/stores/settings"
+import { useUIStore } from "@/stores/ui/ui-store"
+import {
+  __resetConversationFocusForTesting,
+  registerConversationFocusHandler,
+} from "@/lib/chat/conversation-focus"
+import {
+  clearAllMockExtensions,
+  registerMockExtension,
+} from "@/components/plugins/test-utils/register-mock-extension"
 import { useConversationActivity } from "@/hooks/connectors/use-conversation-activity"
 import { persistMessages } from "@/lib/db/messages"
 
@@ -238,7 +247,23 @@ describe("RunPanel — expansion", () => {
 })
 
 describe("RunPanel — idle replay", () => {
-  it("shows a Last-run bar when idle with a settled record", () => {
+  afterEach(() => {
+    useUIStore.setState({ runShowWhenIdle: false, runShowTtft: true, runInspectBehavior: "auto" })
+    __resetConversationFocusForTesting()
+  })
+
+  it("hides the idle Last-run bar by default until runShowWhenIdle is enabled", () => {
+    useUIStore.setState({ runShowWhenIdle: false })
+    seed({
+      status: "idle",
+      messages: [assistant([toolPart("t1", "Read", "output-available", { file_path: "/a" })])],
+    })
+    const { container } = render(<RunPanel sessionId={SID} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it("shows a Last-run bar when idle with a settled record and runShowWhenIdle opted in", () => {
+    useUIStore.setState({ runShowWhenIdle: true })
     seed({
       status: "idle",
       messages: [assistant([toolPart("t1", "Read", "output-available", { file_path: "/a" })])],
@@ -250,6 +275,7 @@ describe("RunPanel — idle replay", () => {
   })
 
   it("reports a reloaded turn's duration from its persisted timestamps, never 0s", () => {
+    useUIStore.setState({ runShowWhenIdle: true })
     // After a reload the live clock is idle and was never persisted; the
     // turn's own run stamp is what still knows it took minutes.
     seed({
@@ -271,6 +297,7 @@ describe("RunPanel — idle replay", () => {
   })
 
   it("omits the duration when nothing recorded how long the turn took", () => {
+    useUIStore.setState({ runShowWhenIdle: true })
     seed({
       status: "idle",
       messages: [assistant([toolPart("t1", "Read", "output-available", { file_path: "/a" })])],
@@ -283,6 +310,7 @@ describe("RunPanel — idle replay", () => {
   })
 
   it("banks the live clock when the turn settles, so the summary matches the ticker", () => {
+    useUIStore.setState({ runShowWhenIdle: true })
     const messages = [assistant([toolPart("t1", "Bash", "output-available")])]
     seed({
       status: "streaming",
@@ -311,6 +339,86 @@ describe("RunPanel — idle replay", () => {
       )
     } finally {
       nowSpy.mockRestore()
+    }
+  })
+
+  it("displays conditional TTFT only when measured on a locally initiated turn", () => {
+    seed({
+      status: "streaming",
+      messages: [assistant([toolPart("t1", "Bash", "input-available")])],
+      runTiming: { startedAt: 10_000, pausedAt: null, pausedAccumMs: 0, firstTokenAt: 10_820 },
+    })
+    const { rerender } = render(<RunPanel sessionId={SID} />)
+    expect(screen.getByTestId("run-status-ttft")).toHaveTextContent('metricTtft:{"value":"820ms"}')
+
+    seed({
+      status: "streaming",
+      messages: [assistant([toolPart("t1", "Bash", "input-available")])],
+      runTiming: {
+        startedAt: 10_000,
+        pausedAt: null,
+        pausedAccumMs: 0,
+        firstTokenAt: 10_820,
+        reattached: true,
+      },
+    })
+    rerender(<RunPanel sessionId={SID} />)
+    expect(screen.queryByTestId("run-status-ttft")).not.toBeInTheDocument()
+  })
+
+  it("routes Inspect to ConversationFocus when a dock host is mounted and hides it under inline mode", () => {
+    const focusHandler = jest.fn()
+    const release = registerConversationFocusHandler(focusHandler)
+    try {
+      seed({
+        status: "streaming",
+        messages: [assistant([toolPart("tc-7", "Read", "input-available", { file_path: "/x" })])],
+        runTiming: { startedAt: Date.now() - 2_000, pausedAt: null, pausedAccumMs: 0 },
+      })
+      const { rerender } = render(<RunPanel sessionId={SID} />)
+      // Clicking the active tool label itself routes straight to Trace under default "auto" mode,
+      // and avoids rendering a redundant second Inspect button on the same line.
+      fireEvent.click(screen.getByTestId("run-status-current-tool"))
+      expect(focusHandler).toHaveBeenCalledWith(SID, { kind: "tool-call", callId: "tc-7" })
+      expect(screen.queryByTestId("run-panel-body")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("run-panel-inspect")).not.toBeInTheDocument()
+
+      // When streaming without a running tool label, the explicit Inspect button appears.
+      seed({
+        status: "streaming",
+        messages: [assistant([toolPart("tc-7", "Read", "output-available", { file_path: "/x" })])],
+        runTiming: { startedAt: Date.now() - 2_000, pausedAt: null, pausedAccumMs: 0 },
+      })
+      rerender(<RunPanel sessionId={SID} />)
+      fireEvent.click(screen.getByTestId("run-panel-inspect"))
+      expect(focusHandler).toHaveBeenCalledWith(SID, { kind: "run-trace" })
+
+      act(() => useUIStore.getState().setRunInspectBehavior("inline"))
+      rerender(<RunPanel sessionId={SID} />)
+      expect(screen.queryByTestId("run-panel-inspect")).not.toBeInTheDocument()
+    } finally {
+      release()
+    }
+  })
+
+  it("mounts chat.input.activity plugin indicators while streaming with status and toolCount context", () => {
+    const seen: Array<Record<string, unknown> | undefined> = []
+    const ActivityChip = ({ context }: { context?: Record<string, unknown> }) => {
+      seen.push(context)
+      return <span data-testid="plugin-activity-chip">MCP: ok</span>
+    }
+    registerMockExtension("chat.input.activity", ActivityChip)
+    try {
+      seed({
+        status: "streaming",
+        messages: [assistant([toolPart("tc-1", "Read", "input-available")])],
+        runTiming: { startedAt: Date.now() - 1_000, pausedAt: null, pausedAccumMs: 0 },
+      })
+      render(<RunPanel sessionId={SID} />)
+      expect(screen.getByTestId("plugin-activity-chip")).toBeInTheDocument()
+      expect(seen.at(-1)).toEqual({ sessionId: SID, status: "streaming", toolCount: 1 })
+    } finally {
+      clearAllMockExtensions()
     }
   })
 

@@ -46,7 +46,7 @@ export function TranscriptMessageList({
   const tTimeline = useTranslations("chat.timeline")
   const fallbackMessageDisplay = useMessageDisplay()
   const messageDisplay = providedMessageDisplay ?? fallbackMessageDisplay
-  // Read-only: the rows get the display settings and no actions (D10).
+  // Read-only: the rows get the display settings and no actions.
   const renderContext = useMemo(() => ({ messageDisplay }), [messageDisplay])
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)

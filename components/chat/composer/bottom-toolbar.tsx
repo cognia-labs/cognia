@@ -48,7 +48,7 @@ import { WebGlobalStatusInline, WebSessionStatus } from "@/components/shell/web-
 import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { useOptionalCharacter } from "@/lib/data-hooks/context"
-import { memo, useRef, useState, type ReactNode } from "react"
+import { memo, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { MoreHorizontalIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -397,6 +397,20 @@ function GenericBottomToolbar({
   // turn is sandboxed.
   const sandboxIndicator = <SandboxShield session={session} />
 
+  // Stabilized plugin slot context bags: never allocate fresh literals per render.
+  const actionSlotContext = useMemo(
+    () => ({ sessionId: session?.id, disabled: isStreaming, compact: glyphChips }),
+    [session?.id, isStreaming, glyphChips]
+  )
+  const effortFullContext = useMemo(
+    () => ({ sessionId: session?.id, disabled: isStreaming, compact: false }),
+    [session?.id, isStreaming]
+  )
+  const effortGlyphContext = useMemo(
+    () => ({ sessionId: session?.id, disabled: isStreaming, compact: true }),
+    [session?.id, isStreaming]
+  )
+
   // Plugin-contributed composer actions. Each renders arbitrary plugin UI,
   // often with its own trigger, and the overflow Popover is the container
   // already proven safe for that. All three self-hide when no plugin
@@ -406,6 +420,7 @@ function GenericBottomToolbar({
       <PluginExtensionSlotWithOverflow
         point="chat.input.actions"
         limit={3}
+        context={actionSlotContext}
         className="flex items-center gap-1 empty:hidden"
         overflowLabel={t("pluginExtensionOverflow")}
       />
@@ -415,6 +430,7 @@ function GenericBottomToolbar({
       <PluginExtensionSlotWithOverflow
         point="chat.input.menu"
         limit={3}
+        context={actionSlotContext}
         className="flex items-center gap-1 empty:hidden"
         overflowLabel={t("pluginExtensionOverflow")}
       />
@@ -440,7 +456,7 @@ function GenericBottomToolbar({
       // What the host chip below knows, so a replacing dial can act on this
       // composer's session, go inert while a reply streams, and fold to a
       // glyph with the toolbar (`ChatInputEffortSlotContext`).
-      context={{ sessionId: session?.id, disabled: isStreaming, compact: glyphForm }}
+      context={glyphForm ? effortGlyphContext : effortFullContext}
       compact={glyphForm}
       fallback={
         <EffortChip
@@ -761,6 +777,9 @@ function GenericBottomToolbar({
             // The only chip on a narrow folded row (a phone's in-box composer):
             // the short name ("Sonnet 5") instead of "Claude So…".
             compactLabel={glyphChips}
+            onConfigureProvider={
+              onOpenProviderSettings ? () => onOpenProviderSettings() : undefined
+            }
             className={cn(TOOLBAR_CHIP, "max-w-[9rem]")}
           />
         )}

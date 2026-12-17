@@ -4,7 +4,7 @@
  * The group chat a welcome starts in (ADR-0270 §5).
  *
  * A group chat's "+" opens the same welcome as New conversation, so the
- * welcome has to say where its first message lands: "Start in the 前端评审
+ * welcome has to say where its first message lands: "Start in the Frontend Review
  * group chat". The conversation is created on send, in that group chat. The
  * line names a group chat that still exists; while the row loads, or once the
  * group chat is gone, it says nothing rather than a bare id.

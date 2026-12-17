@@ -2,7 +2,7 @@
 
 /**
  * How many conversations have a turn running directly in the checkout at
- * `rootPath` right now (ADR-0268 P2). The new-chat picker shows it beside the
+ * `rootPath` right now (ADR-0268). The new-chat picker shows it beside the
  * worktree choice, so starting a second agent in a busy checkout is a decision
  * rather than a surprise.
  *

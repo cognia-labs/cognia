@@ -1,4 +1,10 @@
 "use client"
+
+/**
+ * Primary chat message composer component supporting text input, file and media
+ * attachments, slash commands, context mentions, turn routing, and keyboard
+ * avoidance across desktop and mobile viewports.
+ */
 import {
   PromptInputProvider,
   usePromptInputAttachments,
@@ -26,6 +32,7 @@ import {
   useChatStore,
   useComposerPermissionMode,
   type ChatStatus as StoreChatStatus,
+  type PermissionMode,
 } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import type { ContextRef } from "@/lib/chat/mentions/types"
@@ -47,7 +54,7 @@ import {
   useComposerImageInput,
   type ComposerImageInput,
 } from "./composer/hooks/use-composer-image-input"
-import { ComposerBox, composerNoticeVars } from "./composer/composer-box"
+import { ComposerBox, composerCardRadiusPx, composerNoticeVars } from "./composer/composer-box"
 import {
   resolveComposerSkin,
   toolbarSitsInBox,
@@ -132,14 +139,22 @@ import { BottomToolbar, type ComposerMoreItem } from "./composer/bottom-toolbar"
 import { Collapse } from "./composer/collapse"
 import { SkillChipRow } from "./composer/skill-chip-row"
 import { HelperHints } from "./composer/helper-hints"
-import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
+import {
+  PluginExtensionSlot,
+  usePluginSlotHasExtensions,
+} from "@/components/plugins/plugin-extension-slot"
 import { EnhanceButton } from "./composer/enhance-button"
 import { ComposerSessionProvider } from "./composer/composer-session-context"
 import { ComposerAppendBridge } from "./composer/composer-append-bridge"
 import { ComposerCapabilityMenu } from "./composer/composer-capability-menu"
 import { ComposerStatusBands } from "./composer/composer-status-bands"
 import { ComposerPasteReminder, ComposerPastedChips } from "./composer/composer-pasted-chips"
-import { ComposerRunStatusStrip } from "./composer/composer-run-status-strip"
+import { WorkSubmissionNotice } from "./work-submission-notice"
+import {
+  inspectConversationFocus,
+  useCanInspectConversationFocus,
+} from "@/lib/chat/conversation-focus"
+import { useUIStore } from "@/stores/ui/ui-store"
 import {
   VoiceTranscriptionBridge,
   WelcomeVoiceTranscription,
@@ -188,6 +203,12 @@ interface Props {
    * runs; omit where the host has no such control.
    */
   onStopAndSend?: () => void | Promise<void>
+  /**
+   * Silently continue a parked `recovery_required` chat turn (`runResumeInterrupted`).
+   * Unified onto the composer's `▷` resume control so recovery and ordinary
+   * continuation never surface duplicate Resume buttons.
+   */
+  onResumeInterrupted?: () => Promise<void> | void
   disabled?: boolean
   /**
    * The welcome's notice (ADR-0270 amendment A1), on the home's composer and
@@ -263,6 +284,13 @@ interface Props {
    * instead of floating above the dock's scrim padding as a separate band.
    */
   runStatus?: ReactNode
+  /**
+   * Active session decision deck (`SessionDecisionDock`) fused onto the top of
+   * the input card so approvals and `ask_user` prompts stay anchored above the
+   * composer without dimming or blocking the transcript, PiP windows, or split
+   * panes. Omit when the session has no pending decision to keep the normal layout.
+   */
+  decisionDeck?: ReactNode
 }
 
 /**
@@ -303,7 +331,7 @@ import {
 import { useComposerSkillChips } from "./composer/hooks/use-composer-skill-chips"
 import { useComposerGhostFeed } from "./composer/hooks/use-composer-ghost-feed"
 import { useComposerSendButton } from "./composer/hooks/use-composer-send-button"
-import { useComposerResume } from "./composer/hooks/use-composer-resume"
+import { useUnifiedComposerResume } from "./composer/hooks/use-unified-composer-resume"
 
 /**
  * Imperative handle exposed by `<Composer>`. The desktop shell uses it to
@@ -458,6 +486,16 @@ export interface ComposerInnerProps {
   toolbar?: ReactNode
   /** See the outer `Props.runStatus`. */
   runStatus?: ReactNode
+  /** Fused upper-deck work submission / recovery notice for this session. */
+  workNotice?: ReactNode
+  /** True while a durable work submission is parked in `recoveryRequired`. */
+  hasWorkRecovery?: boolean
+  /** True while the inline side-effect safety confirmation is active. */
+  workRecoveryConfirming?: boolean
+  /** Dismisses the inline side-effect confirmation (bound to Escape). */
+  onCancelWorkRecoveryConfirm?: () => void
+  /** See the outer `Props.decisionDeck`. */
+  decisionDeck?: ReactNode
   /**
    * Whether this conversation could take an original video file. Resolved by
    * the outer `Composer`, whose `handleSubmit` reads the same verdict.
@@ -968,7 +1006,17 @@ function ComposerInner(props: ComposerInnerProps) {
       tCommands,
     ]
   )
-  const { acceptGhost, predictionEligible, prediction, acceptPrediction } = useComposerSuggestions({
+  const {
+    acceptGhost,
+    predictionEligible,
+    prediction,
+    acceptPrediction,
+    selectedSuggestionIndex,
+    setSelectedSuggestionIndex,
+    cycleSuggestion,
+    predictionsDeferred,
+    requestDeferredPredictions,
+  } = useComposerSuggestions({
     outboundBlocked,
     persistDrafts,
     textValue,
@@ -988,8 +1036,33 @@ function ComposerInner(props: ComposerInnerProps) {
     ghost,
     acceptedPredictionRef,
     submit,
+    deferPredictions: Boolean(props.hasWorkRecovery || props.decisionDeck),
     props,
   })
+  const followUpPresentation = useUIStore((s) => s.followUpPresentation)
+  const abovePromptCollapsed = useUIStore((s) => s.abovePromptCollapsed)
+  const setAbovePromptCollapsed = useUIStore((s) => s.setAbovePromptCollapsed)
+  const hasAbovePromptExtensions = usePluginSlotHasExtensions("chat.input.above")
+  const blockingTakeover = Boolean(props.decisionDeck) || Boolean(props.workRecoveryConfirming)
+  // Keyboard shortcuts (`Tab`/`→`/`Alt+]`/`[`) and inline `followUpGhost` activate
+  // only once suggestions are loaded (not while deferred or blocked by a takeover).
+  const effectivePredictionEligible =
+    predictionEligible && !blockingTakeover && !predictionsDeferred
+  const showFollowUpSurface = predictionEligible && !blockingTakeover
+  const hasDraft = textValue.trim().length > 0
+  const pluginSlotContext = useMemo(
+    () => ({
+      sessionId: props.session?.id,
+      disabled: Boolean(props.disabled),
+      compact: Boolean(compactLayout),
+      hasDraft,
+    }),
+    [props.session?.id, props.disabled, compactLayout, hasDraft]
+  )
+  const followUpGhostText =
+    followUpPresentation === "ghost" && effectivePredictionEligible
+      ? (prediction.suggestions[selectedSuggestionIndex] ?? null)
+      : null
   const { stepToParam, deletePillAtCaret } = useComposerPillEditing({
     textInput,
     textareaRef,
@@ -1029,9 +1102,13 @@ function ComposerInner(props: ComposerInnerProps) {
           dismissPopover,
           submit,
           acceptGhost,
-          predictionEligible,
+          predictionEligible: effectivePredictionEligible,
           prediction,
+          selectedSuggestionIndex,
+          cycleSuggestion,
           acceptPrediction,
+          workRecoveryConfirming: props.workRecoveryConfirming,
+          onCancelWorkRecoveryConfirm: props.onCancelWorkRecoveryConfirm,
           stepToParam,
           deletePillAtCaret,
           turnStatus,
@@ -1042,8 +1119,10 @@ function ComposerInner(props: ComposerInnerProps) {
     [
       isComposing,
       textInput,
-      predictionEligible,
+      effectivePredictionEligible,
       prediction,
+      selectedSuggestionIndex,
+      cycleSuggestion,
       completionTrigger,
       deletePillAtCaret,
       ghost,
@@ -1191,202 +1270,249 @@ function ComposerInner(props: ComposerInnerProps) {
             onCopy={copyToClipboard}
             onCopyPage={copyPageToClipboard}
           />
-          <PluginExtensionSlot point="chat.input.above" className="px-1 empty:hidden" />
-          <Collapse>
-            <MemoSkillChipRow
-              ids={ephemeralSkillIds}
-              onRemove={removeEphemeralSkill}
-              disabledIds={props.session?.disabledSkillIds}
+          {!blockingTakeover && hasAbovePromptExtensions ? (
+            <div className="mb-1 flex items-center justify-end px-[var(--composer-notice-inset,0.5rem)]">
+              <button
+                type="button"
+                onClick={() => setAbovePromptCollapsed(!abovePromptCollapsed)}
+                aria-expanded={!abovePromptCollapsed}
+                className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                data-testid="composer-above-prompt-toggle"
+              >
+                {abovePromptCollapsed ? t("abovePrompt.expand") : t("abovePrompt.collapse")}
+              </button>
+            </div>
+          ) : null}
+          {!blockingTakeover && !abovePromptCollapsed ? (
+            <PluginExtensionSlot
+              point="chat.input.above"
+              context={pluginSlotContext}
+              className="px-[var(--composer-notice-inset,0.5rem)] empty:hidden"
             />
-          </Collapse>
-          <Collapse>
-            <ComposerPastedChips
-              text={textValue}
-              pastedBlocks={pastedBlocks}
-              onRemove={removePastedBlock}
-            />
-          </Collapse>
-          <Collapse>
-            <ComposerPasteReminder text={textValue} pastedBlocks={pastedBlocks} />
-          </Collapse>
-          <ComposerStatusBands sessionId={sessionId} />
-          {predictionEligible && (
+          ) : null}
+          {!blockingTakeover ? (
+            <>
+              <Collapse>
+                <MemoSkillChipRow
+                  ids={ephemeralSkillIds}
+                  onRemove={removeEphemeralSkill}
+                  disabledIds={props.session?.disabledSkillIds}
+                />
+              </Collapse>
+              <Collapse>
+                <ComposerPastedChips
+                  text={textValue}
+                  pastedBlocks={pastedBlocks}
+                  onRemove={removePastedBlock}
+                />
+              </Collapse>
+              <Collapse>
+                <ComposerPasteReminder text={textValue} pastedBlocks={pastedBlocks} />
+              </Collapse>
+              <ComposerStatusBands sessionId={sessionId} />
+            </>
+          ) : null}
+          {showFollowUpSurface && (
             <FollowUpSuggestions
               suggestions={prediction.suggestions}
               onAccept={(text) => acceptPrediction(text, predictionAcceptance === "send")}
               onDismiss={prediction.dismiss}
               directSend={predictionAcceptance === "send"}
+              presentation={followUpPresentation}
+              compact={compactLayout}
+              selectedIndex={selectedSuggestionIndex}
+              onSelectIndex={setSelectedSuggestionIndex}
+              deferred={predictionsDeferred}
+              onRequestLoad={requestDeferredPredictions}
               status={prediction.status}
               onRetry={prediction.retry}
               onConfigure={() => props.onOpenSettings("conversation")}
             />
           )}
         </div>
-        {props.runStatus ? (
-          <ComposerRunStatusStrip skin={props.skin} compactLayout={compactLayout}>
-            {props.runStatus}
-          </ComposerRunStatusStrip>
-        ) : null}
-        <ComposerBox
+        <ComposerFusedWrapper
           skin={props.skin}
           compactLayout={compactLayout}
-          isMobile={isMobile}
-          onReviewDrafts={props.onReviewDrafts}
-          pendingDraftCount={props.pendingDraftCount}
-          nativeShell={nativeMobile}
-          touchInput={touchInput}
-          disabled={props.disabled}
           permissionMode={permissionMode}
-          placeholder={props.placeholder}
-          disabledPlaceholder={props.disabledPlaceholder}
-          placeholderHints={props.placeholderHints}
-          onActiveHintChange={noteActiveHint}
-          textInput={controller.textInput}
-          textareaRef={textareaRef}
-          chipOverlayRef={chipOverlayRef}
-          shellDiagnosticOverlayRef={shellDiagnosticOverlayRef}
-          shellDiagnostics={shellDiagnosticsForOverlay}
-          shellDiagnosticsLabel={tShellUi("shell.diagnosticsLabel")}
-          ghostOverlayRef={ghostOverlayRef}
-          overlaySegments={overlaySegments}
-          maxHeightRem={COMPOSER_MAX_HEIGHT_REM}
-          onChange={onChange}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          onSelect={onSelect}
-          onMouseUp={onTextareaMouseUp}
-          paramState={paramPillState}
-          commandScope={commandScope}
-          routeState={routeState}
-          preview={preview}
-          saveAsTemplate={textValue.trim().length > 0 ? () => setSaveTemplateOpen(true) : null}
-          enhance={
-            // Same gate as the bookmark beside it: a wand over an empty box has
-            // nothing to rewrite, and `enhancePrompt` would only answer
-            // "empty". Off entirely when the user disabled the feature.
-            enhanceEnabled && textValue.trim().length > 0 ? (
-              <EnhanceButton
-                value={textValue}
-                onApply={(next) => textInput.setInput(next)}
-                session={props.session}
-                disabled={props.disabled || props.status === "streaming"}
-                className="size-6 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
-                onOpenProviderSettings={() => props.onOpenSettings("api-key")}
+          runStatus={props.runStatus}
+          workNotice={props.workNotice}
+          decisionDeck={props.decisionDeck}
+          pluginDeck={
+            !props.decisionDeck && !props.workNotice ? (
+              <PluginExtensionSlot
+                point="chat.input.deck"
+                limit={1}
+                context={pluginSlotContext}
+                className="empty:hidden"
               />
-            ) : null
+            ) : undefined
           }
-          onCompositionStart={() => setIsComposing(true)}
-          onCompositionEnd={() => setIsComposing(false)}
-          isComposing={isComposing}
-          onBlur={onBlur}
-          onCopy={linkFolding.onCopy}
-          onCut={linkFolding.onCut}
-          ghost={ghost}
-          acceptGhost={acceptGhost}
-          fileInputRef={fileInputRef}
-          attachmentAccept={
-            supportsQQOriginalFiles(props.session)
-              ? "*/*"
-              : props.session?.platformBinding
-                ? ATTACHMENT_ACCEPT
-                : MOTION_ATTACHMENT_ACCEPT
-          }
-          onFilePick={onFilePick}
-          openFileDialog={openFileDialog}
-          acceptFiles={acceptFiles}
-          onPlusAttach={onPlusAttach}
-          captureSmartSnapshot={captureSmartSnapshot}
-          smartSnapshotPending={smartSnapshotPending}
-          capabilityMenu={capabilityMenu}
-          // The `+` menu's namespace entries (`@lark:`, `@issue:`, `/goal`)
-          // work by TYPING: the composer's own trigger detection is what opens
-          // each panel, so the menu puts the caret in front of it rather than
-          // owning a second picker. Append, never replace — a half-written
-          // message is not the menu's to discard.
-          onInsertText={(text) => {
-            const current = textInput.value
-            const needsSpace = current.length > 0 && !/\s$/.test(current)
-            textInput.setInput(`${current}${needsSpace ? " " : ""}${text}`)
-            textareaRef.current?.focus()
-          }}
-          onOpenExternalServices={() => props.onOpenSettings("services")}
-          isDragging={isDragging}
-          onDragEnter={onDragEnter}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          onDrop={onDrop}
-          sendButton={sendButton}
-          sendBlockedReason={welcomeNoticeSendHint(props.welcomeNotice)}
-          sendIconTransition={sendIconTransition}
-          isPreparingAttachments={isPreparingAttachments}
-          submit={() => void submit()}
-          followUp={{
-            choice: followUpChoice,
-            sendOnEnter,
-            send: (intent: FollowUpIntent) => void submit({ followUpIntent: intent }),
-            ...(props.onStopAndSend && followUpChoice.steerBlock !== "host"
-              ? {
-                  stopAndSend: () =>
-                    void submit({ followUpIntent: "queue" }).then((sent) => {
-                      if (sent) return props.onStopAndSend?.()
-                    }),
-                }
-              : {}),
-          }}
-          onStop={() => void props.onStop()}
-          toolbar={props.toolbar}
-          bridges={
-            <>
-              {props.voiceInMore ? null : (
-                <VoiceTranscriptionBridge
-                  disabled={props.disabled}
-                  textInput={textInput}
-                  destinationKey={sessionId}
+        >
+          <ComposerBox
+            fusedTop={Boolean(props.decisionDeck || props.workNotice)}
+            suppressGhostCard={blockingTakeover}
+            translucent={!Boolean(props.decisionDeck || props.workNotice)}
+            followUpGhost={followUpGhostText}
+            skin={props.skin}
+            compactLayout={compactLayout}
+            isMobile={isMobile}
+            onReviewDrafts={props.onReviewDrafts}
+            pendingDraftCount={props.pendingDraftCount}
+            nativeShell={nativeMobile}
+            touchInput={touchInput}
+            disabled={props.disabled}
+            permissionMode={permissionMode}
+            placeholder={props.placeholder}
+            disabledPlaceholder={props.disabledPlaceholder}
+            placeholderHints={props.placeholderHints}
+            onActiveHintChange={noteActiveHint}
+            textInput={controller.textInput}
+            textareaRef={textareaRef}
+            chipOverlayRef={chipOverlayRef}
+            shellDiagnosticOverlayRef={shellDiagnosticOverlayRef}
+            shellDiagnostics={shellDiagnosticsForOverlay}
+            shellDiagnosticsLabel={tShellUi("shell.diagnosticsLabel")}
+            ghostOverlayRef={ghostOverlayRef}
+            overlaySegments={overlaySegments}
+            maxHeightRem={COMPOSER_MAX_HEIGHT_REM}
+            onChange={onChange}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            onSelect={onSelect}
+            onMouseUp={onTextareaMouseUp}
+            paramState={paramPillState}
+            commandScope={commandScope}
+            routeState={routeState}
+            preview={preview}
+            saveAsTemplate={textValue.trim().length > 0 ? () => setSaveTemplateOpen(true) : null}
+            enhance={
+              // Same gate as the bookmark beside it: a wand over an empty box has
+              // nothing to rewrite, and `enhancePrompt` would only answer
+              // "empty". Off entirely when the user disabled the feature.
+              enhanceEnabled && textValue.trim().length > 0 ? (
+                <EnhanceButton
+                  value={textValue}
+                  onApply={(next) => textInput.setInput(next)}
+                  session={props.session}
+                  disabled={props.disabled || props.status === "streaming"}
+                  className="size-6 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+                  onOpenProviderSettings={() => props.onOpenSettings("api-key")}
                 />
-              )}
-              <ComposerAppendBridge
-                sessionId={props.session?.id}
-                textInput={textInput}
-                addFiles={addStagedFiles}
-                requestSubmit={(text, onSubmitted) => {
-                  pendingAutoSendRef.current?.onSubmitted?.(false)
-                  pendingAutoSendRef.current = {
-                    text,
-                    sessionId,
-                    onSubmitted,
-                    recoverHandoff: true,
-                    citations: selectComposerCitedRefs(useChatStore.getState(), sessionId),
+              ) : null
+            }
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => setIsComposing(false)}
+            isComposing={isComposing}
+            onBlur={onBlur}
+            onCopy={linkFolding.onCopy}
+            onCut={linkFolding.onCut}
+            ghost={ghost}
+            acceptGhost={acceptGhost}
+            fileInputRef={fileInputRef}
+            attachmentAccept={
+              supportsQQOriginalFiles(props.session)
+                ? "*/*"
+                : props.session?.platformBinding
+                  ? ATTACHMENT_ACCEPT
+                  : MOTION_ATTACHMENT_ACCEPT
+            }
+            onFilePick={onFilePick}
+            openFileDialog={openFileDialog}
+            acceptFiles={acceptFiles}
+            onPlusAttach={onPlusAttach}
+            captureSmartSnapshot={captureSmartSnapshot}
+            smartSnapshotPending={smartSnapshotPending}
+            capabilityMenu={capabilityMenu}
+            // The `+` menu's namespace entries (`@lark:`, `@issue:`, `/goal`)
+            // work by TYPING: the composer's own trigger detection is what opens
+            // each panel, so the menu puts the caret in front of it rather than
+            // owning a second picker. Append, never replace — a half-written
+            // message is not the menu's to discard.
+            onInsertText={(text) => {
+              const current = textInput.value
+              const needsSpace = current.length > 0 && !/\s$/.test(current)
+              textInput.setInput(`${current}${needsSpace ? " " : ""}${text}`)
+              textareaRef.current?.focus()
+            }}
+            onOpenExternalServices={() => props.onOpenSettings("services")}
+            isDragging={isDragging}
+            onDragEnter={onDragEnter}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            sendButton={sendButton}
+            sendBlockedReason={welcomeNoticeSendHint(props.welcomeNotice)}
+            sendIconTransition={sendIconTransition}
+            isPreparingAttachments={isPreparingAttachments}
+            submit={() => void submit()}
+            followUp={{
+              choice: followUpChoice,
+              sendOnEnter,
+              send: (intent: FollowUpIntent) => void submit({ followUpIntent: intent }),
+              ...(props.onStopAndSend && followUpChoice.steerBlock !== "host"
+                ? {
+                    stopAndSend: () =>
+                      void submit({ followUpIntent: "queue" }).then((sent) => {
+                        if (sent) return props.onStopAndSend?.()
+                      }),
                   }
-                }}
+                : {}),
+            }}
+            onStop={() => void props.onStop()}
+            toolbar={props.toolbar}
+            bridges={
+              <>
+                {props.voiceInMore ? null : (
+                  <VoiceTranscriptionBridge
+                    disabled={props.disabled}
+                    textInput={textInput}
+                    destinationKey={sessionId}
+                  />
+                )}
+                <ComposerAppendBridge
+                  sessionId={props.session?.id}
+                  textInput={textInput}
+                  addFiles={addStagedFiles}
+                  requestSubmit={(text, onSubmitted) => {
+                    pendingAutoSendRef.current?.onSubmitted?.(false)
+                    pendingAutoSendRef.current = {
+                      text,
+                      sessionId,
+                      onSubmitted,
+                      recoverHandoff: true,
+                      citations: selectComposerCitedRefs(useChatStore.getState(), sessionId),
+                    }
+                  }}
+                />
+              </>
+            }
+            contextRow={
+              // One row, and only for what has no form in the text: attachments,
+              // @-references, artifacts — plus any command that FAILED. Commands
+              // and links show up in the text itself. Rendered INSIDE the input
+              // card so staged media reads as part of the message being written.
+              <MemoContextChipBar
+                videoRoute={props.videoRoute}
+                imageInput={props.imageInput}
+                onExtractImageText={handleExtractImageText}
+                onRunOcr={handleRunOcrForPanel}
+                ocrBusy={ocr.status === "running"}
+                onExtractOcrToInput={handleExtractOcrToInput}
+                onViewOcrDetail={ocrBubbleResult ? openOcrBubble : undefined}
+                preparingImageCount={preparingImageCount}
+                // The segments are read ONLY to name the commands that failed.
+                // Passed on every keystroke they re-rendered the whole row —
+                // attachments, references, artifacts — for a list that is empty
+                // unless a command failed.
+                segments={commandErrors.length > 0 ? segments : undefined}
+                commandErrors={commandErrors}
+                onRemoveCommand={removeCommandSegment}
               />
-            </>
-          }
-          contextRow={
-            // One row, and only for what has no form in the text: attachments,
-            // @-references, artifacts — plus any command that FAILED. Commands
-            // and links show up in the text itself. Rendered INSIDE the input
-            // card so staged media reads as part of the message being written.
-            <MemoContextChipBar
-              videoRoute={props.videoRoute}
-              imageInput={props.imageInput}
-              onExtractImageText={handleExtractImageText}
-              onRunOcr={handleRunOcrForPanel}
-              ocrBusy={ocr.status === "running"}
-              onExtractOcrToInput={handleExtractOcrToInput}
-              onViewOcrDetail={ocrBubbleResult ? openOcrBubble : undefined}
-              preparingImageCount={preparingImageCount}
-              // The segments are read ONLY to name the commands that failed.
-              // Passed on every keystroke they re-rendered the whole row —
-              // attachments, references, artifacts — for a list that is empty
-              // unless a command failed.
-              segments={commandErrors.length > 0 ? segments : undefined}
-              commandErrors={commandErrors}
-              onRemoveCommand={removeCommandSegment}
-            />
-          }
-          t={t}
-          tAttach={tAttach}
-        />
+            }
+            t={t}
+            tAttach={tAttach}
+          />
+        </ComposerFusedWrapper>
 
         <CommandHintBar trigger={completionTrigger} commandMap={commandMap} value={textValue} />
 
@@ -1405,7 +1531,11 @@ function ComposerInner(props: ComposerInnerProps) {
           <ScheduleSuggestion value={textValue} sessionId={props.session?.id} className="mx-1" />
         ) : null}
 
-        <PluginExtensionSlot point="chat.input.below" className="px-1 pt-1 empty:hidden" />
+        <PluginExtensionSlot
+          point="chat.input.below"
+          context={pluginSlotContext}
+          className="px-1 pt-1 empty:hidden"
+        />
 
         {/* Mounted only while open: it takes the draft as its body, so a
             closed dialog rendered again on every keystroke. */}
@@ -1495,6 +1625,100 @@ function ComposerInner(props: ComposerInnerProps) {
  */
 const MemoContextChipBar = memo(ContextChipBar)
 const MemoSkillChipRow = memo(SkillChipRow)
+
+function ComposerFusedWrapper({
+  skin,
+  compactLayout,
+  permissionMode,
+  runStatus,
+  workNotice,
+  decisionDeck,
+  pluginDeck,
+  children,
+}: {
+  skin: ResolvedComposerSkin
+  compactLayout: boolean
+  permissionMode?: PermissionMode | null
+  runStatus?: ReactNode
+  workNotice?: ReactNode
+  decisionDeck?: ReactNode
+  pluginDeck?: ReactNode
+  children: ReactNode
+}) {
+  const radius = `${composerCardRadiusPx(skin, compactLayout)}px`
+  const hasExplicitDeck = Boolean(decisionDeck || workNotice)
+  // Keep ONE invariant div and keep `children` (`ComposerBox`) in the exact
+  // same child position across idle ↔ runStatus ↔ pluginDeck ↔ workNotice ↔ approval
+  // so React never unmounts the textarea, IME session, or attachment bindings.
+  //
+  // Keep `overflow-visible` on the outer shell so `ComposerGhostCard` (which
+  // positions itself `absolute bottom-full` above `ComposerBox`) is never
+  // clipped. Round and clip ONLY the upper deck's top corners instead.
+  //
+  // When `runStatus` or `pluginDeck` mounts visible content while
+  // `hasExplicitDeck` is false, CSS `:has()` promotes the outer shell to the
+  // unified flush card and flattens `ComposerBox`'s top seam without altering
+  // `ComposerBox`'s idle classic class string or triggering a remount.
+  return (
+    <div
+      data-slot="composer-fused-shell"
+      data-composer-skin={skin.id}
+      data-fused-active={hasExplicitDeck ? "true" : undefined}
+      data-tonality={hasExplicitDeck ? "translucent" : undefined}
+      style={{ borderRadius: radius }}
+      className={cn(
+        "relative",
+        hasExplicitDeck
+          ? "border border-transparent bg-popover shadow-(--composer-shadow) ring-1 ring-border transition-[box-shadow] duration-200 focus-within:shadow-(--composer-shadow-focus)"
+          : cn(
+              "has-[[data-slot='composer-run-status']>*]:border has-[[data-slot='composer-run-status']>*]:border-transparent has-[[data-slot='composer-run-status']>*]:bg-card/85 has-[[data-slot='composer-run-status']>*]:backdrop-blur-sm has-[[data-slot='composer-run-status']>*]:shadow-(--composer-shadow) has-[[data-slot='composer-run-status']>*]:ring-1 has-[[data-slot='composer-run-status']>*]:ring-border has-[[data-slot='composer-run-status']>*]:transition-[box-shadow] has-[[data-slot='composer-run-status']>*]:duration-200 has-[[data-slot='composer-run-status']>*]:focus-within:shadow-(--composer-shadow-focus)",
+              "has-[[data-slot='composer-run-status']>*]:[&>[data-composer-skin]]:rounded-t-none has-[[data-slot='composer-run-status']>*]:[&>[data-composer-skin]]:border-t has-[[data-slot='composer-run-status']>*]:[&>[data-composer-skin]]:border-t-border/70 has-[[data-slot='composer-run-status']>*]:[&>[data-composer-skin]]:bg-transparent has-[[data-slot='composer-run-status']>*]:[&>[data-composer-skin]]:shadow-none has-[[data-slot='composer-run-status']>*]:[&>[data-composer-skin]]:focus-within:shadow-none",
+              "has-[[data-slot='composer-plugin-deck']>*]:border has-[[data-slot='composer-plugin-deck']>*]:border-transparent has-[[data-slot='composer-plugin-deck']>*]:bg-card/85 has-[[data-slot='composer-plugin-deck']>*]:backdrop-blur-sm has-[[data-slot='composer-plugin-deck']>*]:shadow-(--composer-shadow) has-[[data-slot='composer-plugin-deck']>*]:ring-1 has-[[data-slot='composer-plugin-deck']>*]:ring-border has-[[data-slot='composer-plugin-deck']>*]:transition-[box-shadow] has-[[data-slot='composer-plugin-deck']>*]:duration-200 has-[[data-slot='composer-plugin-deck']>*]:focus-within:shadow-(--composer-shadow-focus)",
+              "has-[[data-slot='composer-plugin-deck']>*]:[&>[data-composer-skin]]:rounded-t-none has-[[data-slot='composer-plugin-deck']>*]:[&>[data-composer-skin]]:border-t has-[[data-slot='composer-plugin-deck']>*]:[&>[data-composer-skin]]:border-t-border/70 has-[[data-slot='composer-plugin-deck']>*]:[&>[data-composer-skin]]:bg-transparent has-[[data-slot='composer-plugin-deck']>*]:[&>[data-composer-skin]]:shadow-none has-[[data-slot='composer-plugin-deck']>*]:[&>[data-composer-skin]]:focus-within:shadow-none"
+            ),
+        "has-[[data-testid='session-decision-dock'][data-tone='warning']]:ring-warning/40",
+        "has-[[data-testid='session-decision-dock'][data-tone='danger']]:ring-destructive/45",
+        "has-[[data-testid='session-decision-dock'][data-tone='info']]:ring-info/35",
+        "has-[[data-testid='work-submission-recovery'][data-tone='warning']]:ring-warning/40",
+        "has-[[data-testid='work-submission-recovery'][data-tone='danger']]:ring-destructive/45",
+        permissionMode === "plan" &&
+          (hasExplicitDeck
+            ? "[--composer-edge:var(--color-amber-500)] [--composer-edge-focus:70%] [--composer-edge-rest:50%] ring-warning/50"
+            : cn(
+                "has-[[data-slot='composer-run-status']>*]:[--composer-edge:var(--color-amber-500)] has-[[data-slot='composer-run-status']>*]:[--composer-edge-focus:70%] has-[[data-slot='composer-run-status']>*]:[--composer-edge-rest:50%] has-[[data-slot='composer-run-status']>*]:ring-warning/50",
+                "has-[[data-slot='composer-plugin-deck']>*]:[--composer-edge:var(--color-amber-500)] has-[[data-slot='composer-plugin-deck']>*]:[--composer-edge-focus:70%] has-[[data-slot='composer-plugin-deck']>*]:[--composer-edge-rest:50%] has-[[data-slot='composer-plugin-deck']>*]:ring-warning/50"
+              ))
+      )}
+    >
+      <div
+        className="divide-y divide-border/70 overflow-hidden empty:hidden"
+        style={{ borderTopLeftRadius: radius, borderTopRightRadius: radius }}
+      >
+        {runStatus ? (
+          <div data-slot="composer-run-status" className="bg-muted/45 empty:hidden">
+            {runStatus}
+          </div>
+        ) : null}
+        {pluginDeck ? (
+          <div data-slot="composer-plugin-deck" className="empty:hidden">
+            {pluginDeck}
+          </div>
+        ) : null}
+        {workNotice ? (
+          <div data-slot="composer-work-notice" className="empty:hidden">
+            {workNotice}
+          </div>
+        ) : null}
+        {decisionDeck ? (
+          <div data-slot="composer-decision-deck" className={cn(skin.mono && "font-mono")}>
+            {decisionDeck}
+          </div>
+        ) : null}
+      </div>
+      {children}
+    </div>
+  )
+}
 const MemoDraftRestoredAttachments = memo(DraftRestoredAttachments)
 const MemoOcrResultBubble = memo(OcrResultBubble)
 
@@ -1523,6 +1747,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     onSend,
     onStop,
     onStopAndSend,
+    onResumeInterrupted,
     disabled,
     welcomeNotice,
     placeholder,
@@ -1535,6 +1760,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     placeholderHints,
     welcomeMore,
     runStatus,
+    decisionDeck,
   },
   ref
 ) {
@@ -1629,7 +1855,52 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
   const toolbarInBox = toolbarSitsInBox(skin.toolbarLayout) || compactLayout
   const focusedStatus = useChatStore((s) => s.status)
   const status = paneStatus ?? focusedStatus
-  const { canResume, handleResume } = useComposerResume({ session, paneStatus, onSend, disabled })
+  const unifiedResume = useUnifiedComposerResume({
+    session,
+    paneStatus,
+    onSend,
+    onResumeInterrupted,
+    disabled,
+  })
+  const canInspectFocus = useCanInspectConversationFocus()
+  const runInspectBehavior = useUIStore((s) => s.runInspectBehavior)
+  const activeSessionId = session?.id
+  const workStatus = unifiedResume.workStatus
+  const workNoticeDeck = useMemo(
+    () =>
+      activeSessionId && workStatus.state !== "idle" ? (
+        <WorkSubmissionNotice
+          sessionId={activeSessionId}
+          statusOverride={workStatus}
+          fused
+          compact={compactLayout}
+          unifiedResume={unifiedResume.kind === "work-recovery"}
+          confirming={unifiedResume.confirming}
+          resuming={unifiedResume.resuming}
+          onConfirmResume={unifiedResume.confirmResume}
+          onCancelConfirm={unifiedResume.cancelConfirm}
+          onResume={onResumeInterrupted}
+          onInspect={
+            canInspectFocus && runInspectBehavior !== "inline"
+              ? () => inspectConversationFocus(activeSessionId, { kind: "run-trace" })
+              : undefined
+          }
+        />
+      ) : undefined,
+    [
+      activeSessionId,
+      canInspectFocus,
+      compactLayout,
+      onResumeInterrupted,
+      runInspectBehavior,
+      unifiedResume.cancelConfirm,
+      unifiedResume.confirmResume,
+      unifiedResume.confirming,
+      unifiedResume.kind,
+      unifiedResume.resuming,
+      workStatus,
+    ]
+  )
   const setPermissionMode = useChatStore((s) => s.setPermissionMode)
   // Keyed by THIS composer's session, not by focus: in split view the
   // unfocused pane echoed its slash-command results into the other pane's
@@ -1890,8 +2161,8 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   videoRoute={videoRoute}
                   imageInput={imageInput}
                   status={promptStatus}
-                  canResume={canResume}
-                  onResume={handleResume}
+                  canResume={unifiedResume.canResume}
+                  onResume={unifiedResume.requestResume}
                   disabled={disabled}
                   onSubmit={handleSubmit}
                   attachmentCitations={attachmentCitations}
@@ -1925,6 +2196,11 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
                   compactLayout={compactLayout}
                   skin={skin}
                   runStatus={runStatus}
+                  workNotice={workNoticeDeck}
+                  hasWorkRecovery={unifiedResume.hasWorkRecovery}
+                  workRecoveryConfirming={unifiedResume.confirming}
+                  onCancelWorkRecoveryConfirm={unifiedResume.cancelConfirm}
+                  decisionDeck={decisionDeck}
                   toolbar={
                     // The skin decides WHERE the status row sits. `detached` keeps
                     // it below the box (today's desktop default); every other

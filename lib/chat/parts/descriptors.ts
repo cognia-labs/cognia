@@ -1,6 +1,6 @@
 /**
  * One description per message part type of what the part is outside the live
- * chat (D11): its text for search, the Inbox preview and model context; what
+ * chat: its text for search, the Inbox preview and model context; what
  * copy and native share hand over; and its Markdown, HTML and plain-text
  * export. The exporters, the share and copy path, the Inbox extractor and the
  * search projection all derive from here, so a part type is described once

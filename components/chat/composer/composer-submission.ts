@@ -7,7 +7,7 @@
  * staged chips and citations used to be read from the store at the END of that
  * wait, so a reply target picked meanwhile rode the older text; and the
  * success path cleared each list wholesale, so a chip added for the next
- * message while this one was being delivered vanished with it (F23). Both now
+ * message while this one was being delivered vanished with it. Both now
  * go through one capture: the turn sends what was staged when it was
  * submitted, and success removes exactly that, one for one.
  */

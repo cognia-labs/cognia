@@ -449,6 +449,51 @@ describe("StagedAttachmentsProvider — seeding a restored draft", () => {
   // The provider mints ids internally and `add()` returns nothing, so a
   // restored draft cannot address its file by id. Entries are matched by
   // filename instead, and must be queued BEFORE the file is staged.
+  it("restores a cached image with its OCR tokens on the first ready render", async () => {
+    mount()
+    const source = new File(["shot"], "shot.png", { type: "image/png" })
+    const contentHash = await sha256Blob(source)
+    await act(async () => {
+      captured.store.seedIncoming([
+        {
+          filename: source.name,
+          sizeBytes: source.size,
+          state: {
+            status: "ready",
+            sizeBytes: source.size,
+            ocrText: "cached words",
+            includeOcr: true,
+            extracted: {
+              ...imageResult(),
+              extractedContent: {
+                attachmentId: "old-id",
+                contentHash,
+                status: "ready",
+                segments: [
+                  {
+                    id: "body",
+                    text: "cached words",
+                    locator: { type: "text", start: 0, end: 12 },
+                  },
+                ],
+                processor: { id: "image", version: "1" },
+              },
+            },
+          },
+        },
+      ])
+      captured.addFiles([source])
+    })
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("ready"))
+    const id = captured.store.order[0]!
+    expect(extractMock).not.toHaveBeenCalled()
+    expect(captured.store.precomputed.get(id)?.ocr?.text).toContain("cached words")
+    expect(captured.store.totalTokens).toBeGreaterThan(0)
+    await act(async () => captured.store.toggleIncludeOcr(id))
+    expect(captured.store.precomputed.get(id)?.ocr).toBeUndefined()
+    expect(captured.store.totalTokens).toBe(0)
+  })
+
   it("adopts a queued extraction instead of re-parsing the restored file", async () => {
     mount()
     const source = txt("a.txt")

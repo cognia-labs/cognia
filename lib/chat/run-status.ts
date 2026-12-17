@@ -21,6 +21,14 @@ export interface RunTiming {
   pausedAt: number | null
   /** Accumulated paused (awaiting-approval) ms banked across this turn. */
   pausedAccumMs: number
+  /**
+   * Epoch ms the first visible model token / reasoning / tool call arrived for
+   * a locally initiated turn. Omitted or null on reattached turns so TTFT is
+   * never fabricated.
+   */
+  firstTokenAt?: number | null
+  /** True when the clock was back-dated from a reattached/reloaded run. */
+  reattached?: boolean
 }
 
 export const IDLE_TIMING: RunTiming = { startedAt: null, pausedAt: null, pausedAccumMs: 0 }
@@ -39,6 +47,7 @@ export function nextRunTiming(prev: RunTiming, next: RunStatus, now: number): Ru
   if (next === "streaming") {
     if (prev.pausedAt != null) {
       return {
+        ...prev,
         startedAt: prev.startedAt ?? now,
         pausedAt: null,
         pausedAccumMs: prev.pausedAccumMs + Math.max(0, now - prev.pausedAt),
@@ -53,6 +62,58 @@ export function nextRunTiming(prev: RunTiming, next: RunStatus, now: number): Ru
     return { ...prev, pausedAt: now }
   }
   return IDLE_TIMING
+}
+
+/**
+ * Measured Time-To-First-Token in milliseconds for locally initiated turns.
+ * Returns `null` when reattached, unmeasured, or non-positive so the UI hides
+ * TTFT rather than showing a placeholder or fabricated latency.
+ */
+export function measureTtftMs(timing: RunTiming): number | null {
+  if (timing.reattached) return null
+  if (timing.startedAt == null || timing.firstTokenAt == null) return null
+  const ms = timing.firstTokenAt - timing.startedAt
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  return ms
+}
+
+/** Compact TTFT readout (`420ms` below 1s, `1.4s` at/above 1s). */
+export function formatTtftMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms"
+  if (ms < 1_000) return `${Math.round(ms)}ms`
+  return `${(ms / 1_000).toFixed(1)}s`
+}
+
+function visibleAssistantOutputScore(message: UIMessage | undefined): number {
+  if (!message || message.role !== "assistant" || !Array.isArray(message.parts)) return 0
+  let score = 0
+  for (const part of message.parts) {
+    const p = part as { type?: string; text?: string }
+    if ((p.type === "text" || p.type === "reasoning") && typeof p.text === "string") {
+      score += p.text.length
+    } else if (typeof p.type === "string" && p.type.startsWith("tool-")) {
+      score += 1
+    }
+  }
+  return score
+}
+
+/**
+ * True when `nextMessages` introduces brand-new visible assistant output
+ * compared to `prevMessages`. Guards `firstTokenAt` against fabricating ~0ms
+ * TTFT on resumed (`skipUserAppend: true`) or metadata-only message updates
+ * where an earlier assistant message is still at the tail.
+ */
+export function hasNewAssistantOutput(
+  prevMessages: readonly UIMessage[],
+  nextMessages: readonly UIMessage[]
+): boolean {
+  const nextTail = nextMessages[nextMessages.length - 1]
+  const nextScore = visibleAssistantOutputScore(nextTail)
+  if (nextScore <= 0 || !nextTail) return false
+  const prevTail = prevMessages[prevMessages.length - 1]
+  if (!prevTail || prevTail.id !== nextTail.id) return true
+  return nextScore > visibleAssistantOutputScore(prevTail)
 }
 
 /**

@@ -36,11 +36,13 @@
 // out.
 
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
-import { useState } from "react"
+import { useCallback, useMemo, useState } from "react"
+import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   AtSignIcon,
+  AppWindowIcon,
   CameraIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -56,10 +58,29 @@ import {
   SquareDashedMousePointerIcon,
   TargetIcon,
   UsersIcon,
+  XIcon,
 } from "lucide-react"
 import { useChatStore, useComposerPermissionMode } from "@/stores/chat"
 import { usePlatform } from "@/hooks/use-platform"
 import { captureScreenshot } from "@/lib/ui/screenshot"
+import type { WindowScope } from "@/lib/automation/client"
+import { canUseBackgroundWindowChat } from "@/lib/automation/window-chat"
+import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
+import { resolveCharacterById } from "@/lib/db/characters"
+import { getSession } from "@/lib/db/sessions"
+import { useSessionSandboxSettings } from "@/hooks/automation/use-session-sandbox-desktop"
+import {
+  BackgroundWindowPicker,
+  useBackgroundWindowAvailable,
+  useBackgroundWindowTargets,
+} from "@/components/automation/background-window-picker"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -136,6 +157,42 @@ export interface ComposerAttachMenuProps {
 /** Which panel the popover is showing. The submenus drill down in place. */
 type MenuView = "root" | "docs" | "records"
 
+// The focused pane may belong to another session. Use the same eligibility
+// policy as the tools and discard a stale live query during a pane switch.
+function useWindowOwner(desktop: boolean, sessionId: string | null | undefined) {
+  const available = useBackgroundWindowAvailable(desktop && !!sessionId)
+  const context = useClientLiveQuery(
+    async () => {
+      if (!available || !sessionId) return undefined
+      const session = await getSession(sessionId).catch(() => undefined)
+      if (!session?.characterId) return undefined
+      const character = await resolveCharacterById(session.characterId).catch(() => undefined)
+      return { session, character }
+    },
+    [available, sessionId],
+    undefined
+  )
+  const sandboxSettings = useSessionSandboxSettings()
+  const branch = useChatStore((s) => {
+    const selected = sessionId ? s.sessions[sessionId]?.activeBranchByGroup : undefined
+    return selected && Object.keys(selected).length ? selected : undefined
+  })
+  const characterId =
+    available &&
+    context &&
+    context.session.id === sessionId &&
+    canUseBackgroundWindowChat(context.session, context.character, sandboxSettings)
+      ? context.character?.id
+      : undefined
+  return useMemo(
+    () =>
+      sessionId && characterId
+        ? { scope: { source: "chat", sessionId } satisfies WindowScope, branch, characterId }
+        : undefined,
+    [sessionId, characterId, branch]
+  )
+}
+
 export function ComposerAttachMenu({
   disabled,
   onPickFiles,
@@ -157,6 +214,12 @@ export function ComposerAttachMenu({
   const addReferencedPath = useChatStore((s) => s.addReferencedPath)
   const setPermissionMode = useChatStore((s) => s.setPermissionMode)
   const composerSessionId = useComposerSessionId()
+  const tWindow = useTranslations("automation.backgroundWindow")
+  const windowOwner = useWindowOwner(isDesktop, composerSessionId)
+  const [windowPicker, setWindowPicker] = useState<typeof windowOwner>()
+  const windows = useBackgroundWindowTargets(windowOwner?.scope)
+  const single = windows.targets.length === 1 ? windows.targets[0] : undefined
+  const boundLabel = single && windows.display(single)
   // THIS composer's conversation, matching the `setPermissionMode` write below.
   // The store-level `permissionMode` is a live mirror of the ACTIVE session, so
   // in a background pane it would light the row for someone else's plan mode
@@ -187,15 +250,28 @@ export function ComposerAttachMenu({
   const chatServices = listExternalCapabilities({ surface: "chat" })
 
   /** Close, and put the panel back on the root for the next open. */
-  const closeMenu = () => {
+  const closeMenu = useCallback(() => {
     setOpen(false)
     setView("root")
-  }
+  }, [])
 
-  const insertAndClose = (text: string) => {
-    closeMenu()
-    onInsert?.(text)
-  }
+  const insertAndClose = useCallback(
+    (text: string) => {
+      closeMenu()
+      onInsert?.(text)
+    },
+    [closeMenu, onInsert]
+  )
+
+  const attachSlotContext = useMemo(
+    () => ({
+      sessionId: composerSessionId ?? undefined,
+      disabled: Boolean(disabled),
+      closeMenu,
+      ...(onInsert ? { insertText: insertAndClose } : {}),
+    }),
+    [closeMenu, composerSessionId, disabled, insertAndClose, onInsert]
+  )
 
   // 32px like every other icon button on the box's action row (the voice
   // controls beside it); the send button is the one 36px control, because it
@@ -268,7 +344,14 @@ export function ComposerAttachMenu({
           </TooltipTrigger>
           <TooltipContent>{t("attachMenu.trigger")}</TooltipContent>
         </Tooltip>
-        <PopoverContent align="start" side="top" className="w-64 p-1">
+        <PopoverContent
+          align="start"
+          side="top"
+          className="w-64 p-1"
+          onCloseAutoFocus={(event) => {
+            if (windowOwner && windowPicker === windowOwner) event.preventDefault()
+          }}
+        >
           {view === "docs" ? (
             <SubPanel title={t("attachMenu.cloudDocs")} onBack={() => setView("root")}>
               {docsProviders.map((provider) => (
@@ -341,6 +424,16 @@ export function ComposerAttachMenu({
                       disabled={smartSnapshotPending}
                     />
                   ) : null}
+                  {windowOwner && windows.next && (
+                    <PanelItem
+                      icon={<AppWindowIcon className="size-4" />}
+                      label={windows.targets.length ? tWindow("addWindow") : tWindow("title")}
+                      onSelect={() => {
+                        closeMenu()
+                        setWindowPicker(windowOwner)
+                      }}
+                    />
+                  )}
                   {regionPicker?.supported ? (
                     <PanelItem
                       icon={<SquareDashedMousePointerIcon className="size-4" />}
@@ -457,10 +550,110 @@ export function ComposerAttachMenu({
                   }}
                 />
               ) : null}
+              <PluginExtensionSlot
+                point="chat.input.attach"
+                limit={5}
+                context={attachSlotContext}
+                className="mt-1 border-t border-border/60 pt-1 empty:hidden"
+              />
             </>
           )}
         </PopoverContent>
       </Popover>
+
+      {single && boundLabel && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="max-w-36 min-w-0"
+          aria-label={tWindow("disconnect", { window: boundLabel })}
+          title={tWindow("disconnect", { window: boundLabel })}
+          onClick={() => windows.disconnect(single.scope)}
+        >
+          <AppWindowIcon className="size-4 shrink-0" />
+          <span className="truncate">{boundLabel}</span>
+          <XIcon className="size-3 shrink-0" />
+        </Button>
+      )}
+      {windowOwner && windows.targets.length > 1 && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="max-w-48 min-w-0"
+          aria-label={tWindow("manage", { count: windows.targets.length })}
+          aria-haspopup="dialog"
+          title={windows.targets.map(windows.display).join("\n")}
+          onClick={() => setWindowPicker(windowOwner)}
+        >
+          <AppWindowIcon className="size-4 shrink-0" />
+          <span className="truncate font-mono text-xs">
+            {windows.targets
+              .map(({ scope, expired }) => {
+                const window = tWindow("slot", { slot: scope.slot ?? 1 })
+                return expired ? tWindow("expired", { window }) : window
+              })
+              .join(" ")}
+          </span>
+        </Button>
+      )}
+      {windowOwner && windowPicker === windowOwner && (
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setWindowPicker(undefined)
+          }}
+        >
+          <DialogContent className="max-h-[85dvh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>{tWindow("title")}</DialogTitle>
+              <DialogDescription>
+                {windows.limit > 1
+                  ? tWindow("multiPrompt", { limit: windows.limit })
+                  : tWindow("prompt")}
+              </DialogDescription>
+            </DialogHeader>
+            {windows.targets.length > 0 && (
+              <ul aria-label={tWindow("targets")} className="min-w-0 divide-y">
+                {windows.targets.map((target) => {
+                  const label = windows.display(target)
+                  return (
+                    <li key={target.scope.slot ?? 1} className="flex items-center gap-2 py-1">
+                      <span className="min-w-0 flex-1 break-all text-sm">{label}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={tWindow("disconnect", { window: label })}
+                        onClick={() => windows.disconnect(target.scope)}
+                      >
+                        <XIcon />
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {windows.next && (
+              <>
+                {windows.limit > 1 && (
+                  <p className="text-sm font-medium">
+                    {tWindow("bindSlot", { slot: windows.next.slot ?? 1 })}
+                  </p>
+                )}
+                <BackgroundWindowPicker
+                  scope={windows.next}
+                  onBound={(_, label) => {
+                    windows.add(label)
+                    setWindowPicker(undefined)
+                  }}
+                />
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
 
       {teamFiles ? (
         <teamFiles.PickInputsDialog

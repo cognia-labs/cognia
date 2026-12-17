@@ -1,7 +1,5 @@
 "use client"
 
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-
 /**
  * Backing state for the composer's `@lark:` / `@gdoc:` panel (ADR-0134).
  *
@@ -19,6 +17,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
  * link", which is a complete answer for a user who has the link.
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { loggers } from "@cognia/logging"
 import { useDocsProvidersRevision } from "./use-docs-providers"

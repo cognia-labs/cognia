@@ -16,6 +16,8 @@
  * text before it can be a prompt.
  */
 
+import { formatErrorValue } from "@/lib/error/serialize-error"
+
 /** Per-output ceiling. The staged snapshot has its own, much larger, cap. */
 export const TOOL_OUTPUT_MAX_CHARS = 8_000
 
@@ -193,7 +195,7 @@ export function readToolOutput(
     // which are truthy and would render as `Error: ""`. The emptiness test has
     // to happen before the encoding, not after it.
     if (error === undefined || error === null || error === "") return NO_OUTPUT
-    const text = typeof error === "string" ? error : JSON.stringify(error)
+    const text = formatErrorValue(error, "")
     if (!text) return NO_OUTPUT
     full = `Error: ${text}`
   } else {

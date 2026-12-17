@@ -1,4 +1,17 @@
 jest.mock("@/hooks/use-platform", () => ({ usePlatform: jest.fn(() => "tauri") }))
+jest.mock("@/hooks/data/use-client-live-query", () => ({ useClientLiveQuery: jest.fn() }))
+jest.mock("@/lib/automation/client", () => ({
+  backgroundWindow: {
+    supported: jest.fn(async () => false),
+    slotLimit: jest.fn(async () => 1),
+    onExpired: jest.fn(() => jest.fn()),
+    unbindAll: jest.fn(async () => undefined),
+    list: jest.fn(),
+    bind: jest.fn(),
+    unbind: jest.fn(async () => undefined),
+  },
+  desktop: { listApps: jest.fn() },
+}))
 jest.mock("@/lib/ui/screenshot", () => ({ captureScreenshot: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 jest.mock("@/components/ai-elements/prompt-input", () => ({
@@ -30,7 +43,14 @@ jest.mock("@/components/ui/popover", () => ({
 import { registerDocsProvider } from "@/lib/docs-providers/registry"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
+import { backgroundWindow, desktop, type WindowBinding } from "@/lib/automation/client"
+import { ComposerSessionProvider } from "./composer-session-context"
 import { ComposerAttachMenu } from "./attach-menu"
+import {
+  clearAllMockExtensions,
+  registerMockExtension,
+} from "@/components/plugins/test-utils/register-mock-extension"
 import { usePlatform } from "@/hooks/use-platform"
 import { pickFolder, summarizeFolder, type FolderSummary } from "@/lib/chat/folder-context"
 import { captureScreenshot } from "@/lib/ui/screenshot"
@@ -93,6 +113,11 @@ async function clickLabel(label: string | RegExp) {
 }
 
 beforeEach(() => {
+  jest.mocked(useClientLiveQuery).mockReset()
+  jest.mocked(backgroundWindow.supported).mockResolvedValue(false)
+  jest.mocked(backgroundWindow.slotLimit).mockResolvedValue(1)
+  jest.mocked(backgroundWindow.unbindAll).mockClear()
+  jest.mocked(backgroundWindow.unbind).mockClear()
   acceptFiles.mockClear()
   useChatStore.getState().clear()
   useComposerTeamInputsStore.setState({ inputs: {} })
@@ -438,4 +463,199 @@ describe("ComposerAttachMenu — team files (ADR-0262 S6)", () => {
     expect(toast.error).toHaveBeenCalledTimes(1)
     expect(useComposerTeamInputsStore.getState().inputs.s1).toHaveLength(TEAM_FILE_INPUTS_MAX)
   })
+})
+
+it("keeps slot numbers stable across apps, individual disconnects and slot reuse", async () => {
+  const api = jest.mocked(backgroundWindow)
+  const scope = { source: "chat", sessionId: "multi-pane" } as const
+  jest.mocked(useClientLiveQuery).mockReturnValue({
+    session: { id: scope.sessionId, characterId: "agent", kind: "direct" },
+    character: { id: "agent", enableComputerUse: true },
+  })
+  api.supported.mockResolvedValue(true)
+  api.slotLimit.mockResolvedValue(4)
+  jest.mocked(desktop.listApps).mockResolvedValue([
+    { displayName: "Search", processId: 42, bundleId: null, path: null },
+    { displayName: "Library", processId: 43, bundleId: null, path: null },
+  ])
+  const { unmount } = render(
+    <TooltipProvider>
+      <ComposerSessionProvider value={scope.sessionId}>
+        <ComposerAttachMenu onPickFiles={jest.fn()} onAcceptFiles={acceptFiles} />
+      </ComposerSessionProvider>
+    </TooltipProvider>
+  )
+  for (const slot of [1, 2, 3, 4]) {
+    const id = String(slot)
+    const target = slot === 1 ? scope : { ...scope, slot }
+    api.list.mockResolvedValueOnce([
+      { candidateId: id, title: "Book " + id, bounds: { x: 0, y: 0, width: 400, height: 300 } },
+    ])
+    api.bind.mockResolvedValueOnce({ appName: slot === 1 ? "Search" : "Library", windowRef: id })
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: slot === 1 ? "Background window" : "Add window",
+      })
+    )
+    expect(await screen.findByText(/Refer to windows as W1, W2/)).toBeInTheDocument()
+    await screen.findByRole("option", { name: /Library/ })
+    const processId = slot === 1 ? 42 : 43
+    fireEvent.change(screen.getByRole("combobox", { name: "Running application" }), {
+      target: { value: String(processId) },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "List windows" }))
+    fireEvent.click(await screen.findByRole("button", { name: new RegExp("Book " + id) }))
+    await screen.findByRole("button", {
+      name: slot === 1 ? /Disconnect W1.*Search.*Book 1/ : /Manage background windows/,
+    })
+    expect(api.list).toHaveBeenLastCalledWith(target, processId)
+    expect(api.bind).toHaveBeenLastCalledWith(target, id)
+  }
+  expect(screen.queryByRole("button", { name: "Add window" })).toBeNull()
+  const manager = screen.getByRole("button", { name: /Manage background windows/ })
+  expect(manager).toHaveTextContent("W1 W2 W3 W4")
+  const expire = api.onExpired.mock.calls.at(-1)![0]
+  act(() => expire(scope))
+  expect(manager).toHaveTextContent("Expired · W1 W2 W3 W4")
+  expect(api.unbind).not.toHaveBeenCalled()
+  fireEvent.click(manager)
+  expect(screen.queryByRole("button", { name: "List windows" })).toBeNull()
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Disconnect Expired.*W1.*Search.*Book 1/ })
+  )
+  expect(api.unbind).toHaveBeenCalledTimes(1)
+  expect(api.unbind).toHaveBeenCalledWith(scope)
+  expect(await screen.findByText("Choose a window for W1")).toBeInTheDocument()
+  expect(manager).toHaveTextContent(/^W2 W3 W4$/)
+  for (const slot of [2, 3, 4]) {
+    expect(
+      screen.getByRole("button", {
+        name: new RegExp("Disconnect W" + slot + ".*Library.*Book " + slot),
+      })
+    ).toBeInTheDocument()
+  }
+  // A delayed reply to a replacement in W1 must not restore W4 if the
+  // user disconnected W4 while the Host was confirming W1.
+  let confirm!: (result: WindowBinding) => void
+  api.bind.mockReturnValueOnce(
+    new Promise((resolve) => {
+      confirm = resolve
+    })
+  )
+  api.list.mockResolvedValueOnce([
+    { candidateId: "new", title: "Notes", bounds: { x: 0, y: 0, width: 400, height: 300 } },
+  ])
+  await screen.findByRole("option", { name: /Search/ })
+  fireEvent.click(screen.getByRole("button", { name: "List windows" }))
+  fireEvent.click(await screen.findByRole("button", { name: /Notes/ }))
+  expect(api.bind).toHaveBeenLastCalledWith(scope, "new")
+  fireEvent.click(screen.getByRole("button", { name: /Disconnect W4.*Book 4/ }))
+  expect(api.unbind).toHaveBeenLastCalledWith({ ...scope, slot: 4 })
+  await act(async () => confirm({ appName: "Search", windowRef: "new" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Manage background windows (3)" }))
+  expect(screen.getByRole("button", { name: /Disconnect W1.*Notes/ })).toBeInTheDocument()
+  expect(screen.queryByText(/Book 4/)).toBeNull()
+  expect(screen.getByText("Choose a window for W4")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Close" }))
+  expect(api.unbind).toHaveBeenCalledTimes(2)
+  expect(acceptFiles).not.toHaveBeenCalled()
+  expect(captureMock).not.toHaveBeenCalled()
+  unmount()
+  expect(api.unbindAll).toHaveBeenCalledWith(scope)
+})
+
+it.each(["conversation", "branch", "target", "character"])(
+  "binds only the pane's conversation and releases it on a %s change",
+  async (change) => {
+    const context = {
+      session: { id: "other-pane", characterId: "agent", kind: "direct" },
+      character: { id: "agent", enableComputerUse: true },
+    }
+    jest.mocked(useClientLiveQuery).mockReturnValue(context)
+    const api = jest.mocked(backgroundWindow)
+    api.supported.mockResolvedValue(true)
+    jest
+      .mocked(desktop.listApps)
+      .mockResolvedValue([{ displayName: "Search", processId: 42, bundleId: null, path: null }])
+    api.list.mockResolvedValue([
+      { candidateId: "b", title: "Document B", bounds: { x: 10, y: 50, width: 400, height: 300 } },
+    ])
+    api.bind.mockResolvedValue({ appName: "Search", windowRef: "only-b" })
+    const menu = (id: string) => (
+      <TooltipProvider>
+        <ComposerSessionProvider value={id}>
+          <ComposerAttachMenu onPickFiles={jest.fn()} onAcceptFiles={acceptFiles} />
+        </ComposerSessionProvider>
+      </TooltipProvider>
+    )
+    const { rerender } = render(menu("other-pane"))
+    fireEvent.click(await screen.findByRole("button", { name: "Background window" }))
+    await screen.findByRole("option", { name: /Search/ })
+    fireEvent.click(screen.getByRole("button", { name: "List windows" }))
+    fireEvent.click(await screen.findByRole("button", { name: /Document B/ }))
+    expect(
+      await screen.findByRole("button", { name: /Disconnect.*Document B/ })
+    ).toBeInTheDocument()
+    expect(api.bind).toHaveBeenCalledWith({ source: "chat", sessionId: "other-pane" }, "b")
+    expect(screen.queryByRole("button", { name: "Add window" })).toBeNull()
+    expect(acceptFiles).not.toHaveBeenCalled()
+    expect(captureMock).not.toHaveBeenCalled()
+    // Creating the first live slice for an initially empty session does not change branches.
+    act(() => useChatStore.getState().setSessionMessages("other-pane", []))
+    expect(api.unbind).not.toHaveBeenCalled()
+    if (change === "branch") {
+      act(() => useChatStore.getState().setSessionActiveBranch("other-pane", "group", "next"))
+    } else if (change === "conversation") {
+      rerender(menu("next"))
+    } else {
+      jest.mocked(useClientLiveQuery).mockReturnValue(
+        change === "target"
+          ? {
+              ...context,
+              session: { ...context.session, computerUseTarget: { connectionId: "managed" } },
+            }
+          : { ...context, character: { ...context.character, enableComputerUse: false } }
+      )
+      rerender(menu("other-pane"))
+      expect(screen.queryByRole("button", { name: "Background window" })).toBeNull()
+    }
+    expect(api.unbind).toHaveBeenCalledWith({ source: "chat", sessionId: "other-pane" })
+    expect(screen.queryByText(/Document B/)).toBeNull()
+    api.supported.mockResolvedValue(false)
+  }
+)
+
+it("mounts chat.input.attach extensions inside the + menu popover with closeMenu and insertText", async () => {
+  const onInsert = jest.fn()
+  const AttachEntry = ({
+    context,
+  }: {
+    context?: { closeMenu?: () => void; insertText?: (text: string) => void }
+  }) => (
+    <button
+      type="button"
+      data-testid="plugin-attach-item"
+      onClick={() => context?.insertText?.("@plugin:doc")}
+    >
+      Attach plugin doc
+    </button>
+  )
+  registerMockExtension("chat.input.attach", AttachEntry)
+  try {
+    render(
+      <TooltipProvider>
+        <ComposerAttachMenu
+          onPickFiles={jest.fn()}
+          onAcceptFiles={jest.fn(async () => {})}
+          onInsert={onInsert}
+        />
+      </TooltipProvider>
+    )
+    fireEvent.click(screen.getByTestId("composer-attach-menu"))
+    const item = await screen.findByTestId("plugin-attach-item")
+    fireEvent.click(item)
+    expect(onInsert).toHaveBeenCalledWith("@plugin:doc")
+  } finally {
+    clearAllMockExtensions()
+  }
 })

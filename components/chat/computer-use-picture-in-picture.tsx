@@ -144,7 +144,7 @@ export function ComputerUsePictureInPicture({ sessionId }: { sessionId: string }
   const ids = useComputerUsePipPresentationIds(sessionId)
   const alwaysHidden = useComputerUsePipAlwaysHidden()
   const { ref, geometry, hasHost } = useComputerUsePipHost(ids.length > 0 && !alwaysHidden)
-  const suppressed = useComputerUsePipCaptureSuppressed()
+  const suppressed = useComputerUsePipCaptureSuppressed(sessionId)
   const runId = useSessionRunId(sessionId)
   const status = useSessionStatus(sessionId)
   const busy = status === "streaming" || status === "awaiting_approval"
@@ -267,13 +267,16 @@ function ComputerUsePipSelectorButton({
   number: number
 }) {
   const t = useTranslations("automation.pictureInPicture")
+  const tWindow = useTranslations("chat.backgroundWindowActivity")
   const snapshot = useComputerUsePip(sessionId, presentationId)
   const target = useSessionSandboxDesktop(sessionId, snapshot.targetConnectionId ?? null)
-  const label = t("previewLabel", {
-    app: snapshot.label ?? t("title"),
-    number,
-    desktop: target?.name ?? t(snapshot.targetConnectionId ? "remoteDesktop" : "localDesktop"),
-  })
+  const label = snapshot.windowActivity
+    ? tWindow("title", { slot: snapshot.windowActivity.slot })
+    : t("previewLabel", {
+        app: snapshot.label ?? t("title"),
+        number,
+        desktop: target?.name ?? t(snapshot.targetConnectionId ? "remoteDesktop" : "localDesktop"),
+      })
   return (
     <Button
       type="button"
@@ -288,7 +291,9 @@ function ComputerUsePipSelectorButton({
         onSelect(presentationId)
       }}
     >
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="min-w-0 truncate">
+        {snapshot.windowActivity ? tWindow("slot", { slot: snapshot.windowActivity.slot }) : label}
+      </span>
     </Button>
   )
 }
@@ -315,7 +320,10 @@ function ComputerUsePipSurface({
   preferenceLoaded: boolean
 }) {
   const t = useTranslations("automation.pictureInPicture")
+  const tWindow = useTranslations("chat.backgroundWindowActivity")
   const snapshot = useComputerUsePip(sessionId, presentationId)
+  const activity = snapshot.windowActivity
+  const label = activity ? tWindow("title", { slot: activity.slot }) : snapshot.label
   const targetDesktop = useSessionSandboxDesktop(sessionId, snapshot.targetConnectionId ?? null)
   const hasActivity = snapshot.action != null
   const hasFrame = snapshot.frame != null
@@ -325,9 +333,9 @@ function ComputerUsePipSurface({
   const status = useSessionStatus(sessionId)
   const runId = useSessionRunId(sessionId)
   const previewSandbox =
-    targetDesktop?.connectionId === snapshot.targetConnectionId ? targetDesktop : null
+    !activity && targetDesktop?.connectionId === snapshot.targetConnectionId ? targetDesktop : null
   const canRevealDesktop = Boolean(
-    sandboxDesktop && sandboxDesktop.connectionId === snapshot.targetConnectionId
+    !activity && sandboxDesktop && sandboxDesktop.connectionId === snapshot.targetConnectionId
   )
   const streamKey = `${sessionId}:${presentationId}:${runId}:${previewSandbox?.connectionId ?? "host"}`
   const [streamPresentation, setStreamPresentation] = useState<{
@@ -383,7 +391,7 @@ function ComputerUsePipSurface({
       }
     : geometry.host
       ? computePictureInPictureSize({
-          aspectRatio: frameWidth && frameHeight ? frameWidth / frameHeight : 1,
+          aspectRatio: activity ? 2 : frameWidth && frameHeight ? frameWidth / frameHeight : 1,
           preferredLongEdge: userBox,
           hostWidth: baseRect.width,
           hostHeight: baseRect.height,
@@ -465,7 +473,15 @@ function ComputerUsePipSurface({
 
   // Terminal → auto-collapse to the pill after a short beat.
   useEffect(() => {
-    if (!snapshot.ended || terminalErrored || interacting || zoomOpen || !pageVisible) return
+    if (
+      !snapshot.ended ||
+      terminalErrored ||
+      activity?.result === "deliveredUnverified" ||
+      interacting ||
+      zoomOpen ||
+      !pageVisible
+    )
+      return
     const id = setTimeout(
       () => setComputerUsePipHidden(sessionId, true, presentationId),
       TERMINAL_COLLAPSE_MS
@@ -473,6 +489,7 @@ function ComputerUsePipSurface({
     return () => clearTimeout(id)
   }, [
     snapshot.ended,
+    activity?.result,
     terminalErrored,
     interacting,
     sessionId,
@@ -567,6 +584,7 @@ function ComputerUsePipSurface({
     return null
 
   if (snapshot.hidden) {
+    const showLabel = activity ? tWindow("show", { slot: activity.slot }) : t("show")
     return (
       <div
         ref={rootRef}
@@ -585,11 +603,11 @@ function ComputerUsePipSurface({
             variant="secondary"
             size="sm"
             className="max-w-full gap-2 overflow-hidden shadow-(--elevation-2)"
-            aria-label={t("show")}
+            aria-label={showLabel}
             onClick={() => setComputerUsePipHidden(sessionId, false, presentationId)}
           >
             <MonitorPlay className="size-4" aria-hidden />
-            <span className="truncate">{t("show")}</span>
+            <span className="truncate">{showLabel}</span>
           </Button>
         </motion.div>
       </div>
@@ -621,7 +639,7 @@ function ComputerUsePipSurface({
       <motion.div
         ref={rootRef}
         role="region"
-        aria-label={snapshot.label ?? t("title")}
+        aria-label={label ?? t("title")}
         data-pip-presentation={presentationId}
         className={cn(
           "absolute z-30 flex select-none overflow-hidden rounded-xl border bg-background/95 shadow-(--elevation-3) backdrop-blur",
@@ -658,7 +676,9 @@ function ComputerUsePipSurface({
                 <MonitorPlay className="size-4 shrink-0 text-primary" aria-hidden />
               )}
               <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                {snapshot.label ?? (dims.width >= 220 ? t("title") : null)}
+                {activity
+                  ? tWindow("slot", { slot: activity.slot })
+                  : (label ?? (dims.width >= 220 ? t("title") : null))}
               </span>
               {snapshot.phase === "running" && !snapshot.ended && (
                 <LoaderCircle className="size-3.5 animate-spin text-muted-foreground" aria-hidden />
@@ -741,99 +761,127 @@ function ComputerUsePipSurface({
                 </TooltipContent>
               </Tooltip>
             </div>
-            <div className="relative min-h-0 flex-1 bg-black">
-              {snapshot.frame ||
-              (previewSandbox?.enabled && previewSandbox.allowStreaming !== false) ? (
-                <button
-                  type="button"
-                  aria-label={t("viewLarger")}
-                  disabled={!snapshot.frame && !(canRevealDesktop && previewSandbox?.enabled)}
-                  onClick={() =>
-                    previewSandbox?.enabled && canRevealDesktop
-                      ? revealSessionPanel(sessionId, SANDBOX_DESKTOP_PANEL_ID)
-                      : snapshot.frame && setZoomOpen(true)
-                  }
-                  className="group absolute inset-0 cursor-zoom-in disabled:cursor-default"
-                >
-                  {/* A stable image keeps transitions from retaining every incoming frame. */}
-                  {snapshot.frame && (
-                    // eslint-disable-next-line @next/next/no-img-element -- ephemeral native screenshot
-                    <img
-                      src={snapshot.frame.src}
-                      alt={t("screenAlt")}
-                      decoding="async"
-                      draggable={false}
-                      className={cn(
-                        "absolute inset-0 size-full object-contain",
-                        failedFrameSrc === snapshot.frame.src && "opacity-0"
-                      )}
-                      onLoad={() => {
-                        if (failedFrameSrc !== null) setFailedFrameSrc(null)
-                      }}
-                      onError={() => setFailedFrameSrc(snapshot.frame?.src ?? null)}
-                    />
-                  )}
-                  {snapshot.frame && failedFrameSrc === snapshot.frame.src && (
-                    <span
-                      role="status"
-                      className="absolute inset-0 flex items-center justify-center px-3 text-xs text-white/70"
-                    >
-                      {t("previewUnavailable")}
-                    </span>
-                  )}
-                  {!snapshot.frame && (
-                    <span className="text-xs text-white/70">
-                      {t(snapshot.frameUnavailable ? "previewUnavailable" : "waitingForFrame")}
-                    </span>
-                  )}
-                  {previewSandbox?.enabled && previewSandbox.allowStreaming !== false && (
-                    <ComputerUseStreamPreview
-                      key={`${sessionId}:${presentationId}:${runId}:${previewSandbox.connectionId}`}
-                      connectionId={previewSandbox.connectionId}
-                      active={busy && !snapshot.ended && pageVisible}
-                      priority={focused}
-                      onReadyChange={onStreamReady}
-                      hasFrame={hasFrame}
-                    />
-                  )}
-                  <Maximize2
-                    className="absolute right-1.5 top-1.5 size-4 text-white/70 opacity-0 transition-opacity group-hover:opacity-100"
-                    aria-hidden
-                  />
-                </button>
-              ) : (
-                <div className="flex size-full items-center justify-center text-xs text-white/70">
-                  {t(snapshot.frameUnavailable ? "previewUnavailable" : "waitingForFrame")}
-                </div>
-              )}
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1 bg-black/70 px-2 py-1 text-2xs text-white">
-                <span
+            {activity ? (
+              <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto bg-muted/30 px-2 py-2 text-center">
+                <div
+                  className="mt-auto w-full shrink-0 space-y-1 text-xs text-balance wrap-anywhere"
                   role="status"
                   aria-live="polite"
-                  className={cn(
-                    "flex min-w-0 flex-1 items-center gap-1 truncate",
-                    errored && "text-red-300",
-                    snapshot.ended && !errored && "text-emerald-300"
-                  )}
+                  aria-atomic="true"
                 >
-                  {errored ? (
-                    (snapshot.error ?? t("failed"))
-                  ) : snapshot.ended ? (
-                    <>
-                      <CircleCheckBig className="size-3 shrink-0" aria-hidden />
-                      {t("done")}
-                    </>
-                  ) : (
-                    t(streamLive ? "liveActivity" : "activity", { action: actionLabel })
-                  )}
+                  <span className="sr-only">{label}</span>
+                  <div className="font-medium">{tWindow(activity.operation)}</div>
+                  <div
+                    className={cn(
+                      "text-muted-foreground",
+                      activity.result === "verified" && "text-emerald-700 dark:text-emerald-400",
+                      (snapshot.phase === "error" || activity.result === "deliveryUncertain") &&
+                        "text-destructive"
+                    )}
+                  >
+                    {tWindow(activity.result ?? "running")}
+                  </div>
+                </div>
+                <span className="mb-auto flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                  <EyeOff className="size-3" aria-hidden />
+                  {tWindow("private")}
                 </span>
-                {freshness && (
-                  <span aria-hidden className="shrink-0 text-white/60">
-                    {freshness}
-                  </span>
-                )}
               </div>
-            </div>
+            ) : (
+              <div className="relative min-h-0 flex-1 bg-black">
+                {snapshot.frame ||
+                (previewSandbox?.enabled && previewSandbox.allowStreaming !== false) ? (
+                  <button
+                    type="button"
+                    aria-label={t("viewLarger")}
+                    disabled={!snapshot.frame && !(canRevealDesktop && previewSandbox?.enabled)}
+                    onClick={() =>
+                      previewSandbox?.enabled && canRevealDesktop
+                        ? revealSessionPanel(sessionId, SANDBOX_DESKTOP_PANEL_ID)
+                        : snapshot.frame && setZoomOpen(true)
+                    }
+                    className="group absolute inset-0 cursor-zoom-in disabled:cursor-default"
+                  >
+                    {/* A stable image keeps transitions from retaining every incoming frame. */}
+                    {snapshot.frame && (
+                      // eslint-disable-next-line @next/next/no-img-element -- ephemeral native screenshot
+                      <img
+                        src={snapshot.frame.src}
+                        alt={t("screenAlt")}
+                        decoding="async"
+                        draggable={false}
+                        className={cn(
+                          "absolute inset-0 size-full object-contain",
+                          failedFrameSrc === snapshot.frame.src && "opacity-0"
+                        )}
+                        onLoad={() => {
+                          if (failedFrameSrc !== null) setFailedFrameSrc(null)
+                        }}
+                        onError={() => setFailedFrameSrc(snapshot.frame?.src ?? null)}
+                      />
+                    )}
+                    {snapshot.frame && failedFrameSrc === snapshot.frame.src && (
+                      <span
+                        role="status"
+                        className="absolute inset-0 flex items-center justify-center px-3 text-xs text-white/70"
+                      >
+                        {t("previewUnavailable")}
+                      </span>
+                    )}
+                    {!snapshot.frame && (
+                      <span className="text-xs text-white/70">
+                        {t(snapshot.frameUnavailable ? "previewUnavailable" : "waitingForFrame")}
+                      </span>
+                    )}
+                    {previewSandbox?.enabled && previewSandbox.allowStreaming !== false && (
+                      <ComputerUseStreamPreview
+                        key={`${sessionId}:${presentationId}:${runId}:${previewSandbox.connectionId}`}
+                        connectionId={previewSandbox.connectionId}
+                        active={busy && !snapshot.ended && pageVisible}
+                        priority={focused}
+                        onReadyChange={onStreamReady}
+                        hasFrame={hasFrame}
+                      />
+                    )}
+                    <Maximize2
+                      className="absolute right-1.5 top-1.5 size-4 text-white/70 opacity-0 transition-opacity group-hover:opacity-100"
+                      aria-hidden
+                    />
+                  </button>
+                ) : (
+                  <div className="flex size-full items-center justify-center text-xs text-white/70">
+                    {t(snapshot.frameUnavailable ? "previewUnavailable" : "waitingForFrame")}
+                  </div>
+                )}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1 bg-black/70 px-2 py-1 text-2xs text-white">
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    className={cn(
+                      "flex min-w-0 flex-1 items-center gap-1 truncate",
+                      errored && "text-red-300",
+                      snapshot.ended && !errored && "text-emerald-300"
+                    )}
+                  >
+                    {errored ? (
+                      (snapshot.error ?? t("failed"))
+                    ) : snapshot.ended ? (
+                      <>
+                        <CircleCheckBig className="size-3 shrink-0" aria-hidden />
+                        {t("done")}
+                      </>
+                    ) : (
+                      t(streamLive ? "liveActivity" : "activity", { action: actionLabel })
+                    )}
+                  </span>
+                  {freshness && (
+                    <span aria-hidden className="shrink-0 text-white/60">
+                      {freshness}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
           {!slot && (
             <button
@@ -859,6 +907,7 @@ function ComputerUsePipSurface({
               }}
               className={cn(
                 "absolute z-10 flex size-5 touch-none items-center justify-center rounded-sm text-white/60 outline-none focus-visible:ring-2 focus-visible:ring-primary",
+                activity && "text-muted-foreground",
                 HANDLE_CORNER[alignment],
                 alignment === "bottomRight" || alignment === "topLeft"
                   ? "cursor-nwse-resize"

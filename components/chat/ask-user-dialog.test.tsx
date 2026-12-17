@@ -123,4 +123,51 @@ describe("AskUserDialog", () => {
     render(<AskUserDialog />)
     expect(screen.getByText("queued")).toBeInTheDocument()
   })
+
+  it("defers to a mounted SessionDecisionDock when the active prompt's session is claimed", () => {
+    const release = useAskUserStore.getState().claimDock("s1")
+    useAskUserStore.setState({
+      active: { id: "p1", sessionId: "s1", request: baseRequest(), resolve: jest.fn() },
+      queue: [],
+    })
+    const { rerender } = render(<AskUserDialog />)
+    expect(screen.queryByTestId("ask-user-dialog")).toBeNull()
+    act(() => {
+      release()
+    })
+    rerender(<AskUserDialog />)
+    expect(screen.getByTestId("ask-user-dialog")).toBeInTheDocument()
+  })
+
+  it("does not head-of-line block an unclaimed background session behind a docked session's active prompt", async () => {
+    const user = userEvent.setup()
+    const release = useAskUserStore.getState().claimDock("s-docked")
+    const resolveDocked = jest.fn()
+    const resolveBg = jest.fn()
+    useAskUserStore.setState({
+      active: {
+        id: "p-docked",
+        sessionId: "s-docked",
+        request: baseRequest({ question: "Docked question" }),
+        resolve: resolveDocked,
+      },
+      queue: [
+        {
+          id: "p-bg",
+          sessionId: "s-background",
+          request: baseRequest({ question: "Background question" }),
+          resolve: resolveBg,
+        },
+      ],
+    })
+
+    render(<AskUserDialog />)
+    expect(screen.getByText("Background question")).toBeInTheDocument()
+    expect(screen.queryByText("Docked question")).toBeNull()
+    await user.click(screen.getByLabelText("Apple"))
+    await user.click(screen.getByRole("button", { name: "submit" }))
+    expect(resolveBg).toHaveBeenCalledWith({ selected: ["a"], text: "", cancelled: false })
+    expect(resolveDocked).not.toHaveBeenCalled()
+    release()
+  })
 })

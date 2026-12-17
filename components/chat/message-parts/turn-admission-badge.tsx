@@ -109,7 +109,7 @@ export function TurnAdmissionBadge({
 
   const display = resolveTurnAdmissionDisplay(meta, { stillQueued: isChatTurnQueued(sessionId) })
   const idle = status === "idle" || status === "error"
-  // F9: never offer a blind Retry while Host execution outcome is unknown.
+  // Never offer a blind Retry while Host execution outcome is unknown.
   const canRetry =
     !refusal && display !== "queued" && display !== "outcome_unknown" && idle && isLastUserTurn
   const canCheckOutcome =

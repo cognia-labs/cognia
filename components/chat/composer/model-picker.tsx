@@ -186,7 +186,7 @@ export function ModelPicker({
   )
   const cogniaModels = useCogniaGatewayModels(session?.id)
   /**
-   * An org member on a shared Host (P6g). Their turns run on what the org
+   * An org member on a shared Host. Their turns run on what the org
    * serves, never on this device's own providers, so those are the only
    * choice offered: the org's models for this conversation's agent, or for
    * tool-less chat every model the org holds a key for. Auto routing goes

@@ -134,6 +134,7 @@ describe("buildAttachmentBlocks — images", () => {
 
 describe("buildAttachmentBlocks — documents", () => {
   it("authorizes matching binary attachments for their importer plugin", async () => {
+    initializePluginPermissions("office", ["filesystem:read"])
     createImportAPI("office").registerImporter({
       id: "xlsx",
       name: "Excel",
@@ -143,7 +144,6 @@ describe("buildAttachmentBlocks — documents", () => {
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       import: () => ({ success: true }),
     })
-    initializePluginPermissions("office", ["filesystem:read"])
     const { blocks, manifest } = await buildAttachmentBlocks([
       {
         url: dataUrl(

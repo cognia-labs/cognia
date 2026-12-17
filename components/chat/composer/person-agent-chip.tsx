@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The composer's agent chip for an org member on a shared Host (P6g).
+ * The composer's agent chip for an org member on a shared Host.
  *
  * It replaces the runtime selector there: a member's conversation runs as one
  * of the agents the org allows, inside the member's sandbox, and the agent is

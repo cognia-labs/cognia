@@ -224,4 +224,16 @@ describe("<ConversationDeleteConfirm />", () => {
     expect(await screen.findByRole("checkbox", { name: "revoke share links" })).not.toBeChecked()
     expect(revokeLinks).not.toHaveBeenCalled()
   })
+
+  it("does not invoke onCancel when confirming deletion", async () => {
+    const user = userEvent.setup()
+    const onCancel = jest.fn()
+    const onConfirm = jest.fn()
+    render(
+      <ConversationDeleteConfirm session={session} onCancel={onCancel} onConfirm={onConfirm} />
+    )
+    await user.click(screen.getByTestId("conversation-delete-confirm-action"))
+    expect(onConfirm).toHaveBeenCalledWith(session)
+    expect(onCancel).not.toHaveBeenCalled()
+  })
 })

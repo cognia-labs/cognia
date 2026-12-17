@@ -249,7 +249,7 @@ export async function respondToChatApproval(
         await useSettingsStore.getState().toggleAlwaysAllow(approval.toolName, true)
       }
     }
-    // ADR-0020 W3 — remember the operator's Allow for any computer-use
+    // ADR-0020 — remember the operator's Allow for any computer-use
     // plugin tool so subsequent turns inside this session skip the chat
     // modal when the active character's `chatConsentMode ===
     // "session-grant"`. The Rust ConsentBroker keeps its own

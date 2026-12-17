@@ -657,9 +657,13 @@ describe("<EmptyChatState />", () => {
       expect(screen.queryByRole("button", { name: `samples.${id}Title` })).not.toBeInTheDocument()
     const more = screen.getByTestId("welcome-more-starters")
     expect(more).toHaveAccessibleName("moreSamples")
-    // The chip sits after the starters and before the ✕.
+    // The chip sits after the starters and stays grouped beside ✕ so ✕ cannot wrap alone.
     const dismiss = screen.getByRole("button", { name: "dismiss" })
+    const controls = screen.getByTestId("welcome-starter-controls")
+    expect(controls).toContainElement(more)
+    expect(controls).toContainElement(dismiss)
     expect(more.compareDocumentPosition(dismiss) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole("button", { name: "samples.exploreTitle" })).toHaveClass("px-3")
 
     await user.click(more)
     const items = await screen.findAllByRole("menuitem")
@@ -879,12 +883,17 @@ describe("<EmptyChatState />", () => {
       expect(screen.getByTestId("welcome-first-screen").className).toContain("flex-1")
     })
 
-    it("draws a section a plugin registers while the welcome is up", () => {
+    it("draws a section a plugin registers while the welcome is up without remounting the slot wrapper", () => {
       render(<EmptyChatState {...baseProps()} welcomeStyle="rich" pluginSection />)
       expect(screen.queryByTestId("plugin-section")).not.toBeInTheDocument()
+      const firstScreen = screen.getByTestId("welcome-first-screen")
+      const lowerBefore = firstScreen.nextElementSibling
+      expect(lowerBefore).not.toBeNull()
       act(() => {
         registerMockExtension("welcome.section", Section)
       })
+      const lowerAfter = screen.getByTestId("welcome-lower")
+      expect(lowerAfter).toBe(lowerBefore)
       expect(screen.getByTestId("welcome-dashboard")).toContainElement(
         screen.getByTestId("plugin-section")
       )
@@ -937,6 +946,16 @@ describe("<EmptyChatState />", () => {
         screen.getByTestId("home-modules").compareDocumentPosition(section) &
           Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy()
+      // Docked mobile keeps its 1:2 outer spacer ratio without stacking inner flex spacers.
+      const firstScreen = screen.getByTestId("welcome-first-screen")
+      expect(firstScreen.previousElementSibling?.className).toContain("flex-[1_1_0%]")
+      expect(screen.getByTestId("welcome-lower").className).toContain("flex-[2_1_0%]")
+      const innerSpacers = Array.from(firstScreen.children).filter(
+        (child) =>
+          child.getAttribute("aria-hidden") === "true" &&
+          child.getAttribute("data-testid") !== "welcome-bloom"
+      )
+      expect(innerSpacers.map((spacer) => spacer.className)).toEqual(["min-h-6", "min-h-6"])
     })
   })
 

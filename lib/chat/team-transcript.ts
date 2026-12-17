@@ -108,7 +108,7 @@ export interface BuildTeamTranscriptInput {
   handoffEnabled?: boolean | undefined
   /**
    * The names this member may hand the floor to (`TeamMember.handoffTargets`
-   * resolved to names, ADR-0177 batch 3). Absent means anyone. An empty list
+   * resolved to names, ADR-0177). Absent means anyone. An empty list
    * means nobody, and the member is told so rather than left to address a
    * teammate the runner will not send the turn to.
    */
@@ -237,7 +237,7 @@ export interface TeamTranscript {
    * The shared scratchpad, the roster and the conversation: text the room's
    * people and participants wrote. It opens the member's user turn
    * ({@link withRoomRecord}); in the system prompt a participant's words would
-   * carry instruction authority (F18).
+   * carry instruction authority.
    */
   record: string
 }
@@ -352,7 +352,7 @@ function transcriptLines(
     if (!body) continue
 
     // A reply reference and the reactions on a turn are facts the room can
-    // see, so a member reads them too (ADR-0177 batch 2): the reply line says
+    // see, so a member reads them too (ADR-0177): the reply line says
     // which message the user was answering, and the reaction tally says how
     // the room received a turn without naming who reacted.
     const replyTo = readReplyTo(message)

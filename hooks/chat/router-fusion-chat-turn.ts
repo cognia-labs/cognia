@@ -1,6 +1,6 @@
 /**
  * A chat turn the send pipeline stamped as a cascade or panel run
- * (ADR-0188 B3, D7/D19/D38).
+ * (ADR-0188).
  *
  * The chat controller hands the turn here after the person's message is in the
  * store and the session is `streaming`, the same point a Squad turn branches.
@@ -60,7 +60,7 @@ function isImagePart(part: UIMessage["parts"][number]): boolean {
  * system message, oldest first. Reasoning, tool calls and cards carry no text a
  * fusion run can use; a message with nothing else is left out.
  *
- * Cascade and panel runs read text only (ADR-0188 B3). An image anywhere in
+ * Cascade and panel runs read text only (ADR-0188). An image anywhere in
  * the conversation would be dropped from what the models see while the person
  * believes they are answering about it, so it is refused as
  * `FUSION_TEXT_ONLY` instead of silently left out.
@@ -157,7 +157,7 @@ async function failureDiagnostic(
   const refusal = refusalOf(error)
   if (refusal) return deps.refusalDiagnostic({ ...refusal, sessionId })
   if (error instanceof RouterFusionUnavailableError) {
-    // Explicit fusion work is never answered by the ordinary path instead (D38).
+    // Explicit fusion work is never answered by the ordinary path instead.
     return deps.refusalDiagnostic({
       code: error.code,
       reasons: [error.fault.code],

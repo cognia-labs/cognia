@@ -43,6 +43,10 @@ export interface ComposerKeyDownContext {
   predictionEligible: boolean
   prediction: UseFollowUpSuggestionsResult
   acceptPrediction: (text: string, sendImmediately?: boolean) => boolean
+  selectedSuggestionIndex?: number
+  cycleSuggestion?: (delta: 1 | -1) => void
+  workRecoveryConfirming?: boolean
+  onCancelWorkRecoveryConfirm?: () => void
   stepToParam: (direction: 1 | -1) => boolean
   deletePillAtCaret: (ta: HTMLTextAreaElement, direction: "backward" | "forward") => boolean
   turnStatus: ChatStatus
@@ -76,6 +80,10 @@ export function handleComposerKeyDown(
     | "predictionEligible"
     | "prediction"
     | "acceptPrediction"
+    | "selectedSuggestionIndex"
+    | "cycleSuggestion"
+    | "workRecoveryConfirming"
+    | "onCancelWorkRecoveryConfirm"
     | "stepToParam"
     | "deletePillAtCaret"
     | "turnStatus"
@@ -108,6 +116,10 @@ export function handleComposerKeyDown(
     predictionEligible,
     prediction,
     acceptPrediction,
+    selectedSuggestionIndex = 0,
+    cycleSuggestion,
+    workRecoveryConfirming,
+    onCancelWorkRecoveryConfirm,
     stepToParam,
     deletePillAtCaret,
     turnStatus,
@@ -127,6 +139,12 @@ export function handleComposerKeyDown(
     props.onOpenCheatsheet()
     return
   }
+  // Dismiss an open inline recovery confirmation on Escape from the textarea.
+  if (e.key === "Escape" && workRecoveryConfirming && onCancelWorkRecoveryConfirm) {
+    e.preventDefault()
+    onCancelWorkRecoveryConfirm()
+    return
+  }
   // Shift+Tab cycles permission mode regardless of popover state.
   if (e.key === "Tab" && e.shiftKey) {
     e.preventDefault()
@@ -134,16 +152,41 @@ export function handleComposerKeyDown(
     setPermissionMode(next, props.session?.id ?? null)
     return
   }
+  // Cycle follow-up suggestions with Alt+] / Alt+[ (same physical-key
+  // bindings as inline ghost candidates — plain ↑/↓ stays owned by
+  // `useInputHistory`). Yields to active ghost cards and completion popovers.
   if (
     predictionEligible &&
-    prediction.suggestions[0] &&
+    prediction.suggestions.length > 1 &&
+    cycleSuggestion &&
+    !completionTrigger &&
+    !(ghost.ghost || ghost.querying || ghost.completionError) &&
+    e.altKey &&
+    !e.ctrlKey &&
+    !e.metaKey
+  ) {
+    const forward = e.code === "BracketRight" || e.key === "]"
+    const backward = e.code === "BracketLeft" || e.key === "["
+    if (forward || backward) {
+      e.preventDefault()
+      cycleSuggestion(forward ? 1 : -1)
+      return
+    }
+  }
+  if (
+    predictionEligible &&
+    prediction.suggestions.length > 0 &&
     !e.ctrlKey &&
     !e.metaKey &&
     !e.altKey &&
     !e.shiftKey
   ) {
-    if (e.key === "Tab" || e.key === "ArrowRight") {
-      if (acceptPrediction(prediction.suggestions[0])) e.preventDefault()
+    const activeSuggestion =
+      prediction.suggestions[
+        Math.max(0, Math.min(selectedSuggestionIndex, prediction.suggestions.length - 1))
+      ] ?? prediction.suggestions[0]
+    if ((e.key === "Tab" || e.key === "ArrowRight") && activeSuggestion) {
+      if (acceptPrediction(activeSuggestion)) e.preventDefault()
       return
     }
     if (e.key === "Escape") {

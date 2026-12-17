@@ -64,6 +64,15 @@ describe("moduleWelcomeNoticeEntries", () => {
     expect(moduleWelcomeNoticeEntries([zeta])[0]!.Component).toBe(first)
   })
 
+  it("replaces the cached lazy component when a manifest swaps its loader", () => {
+    const first = moduleWelcomeNoticeEntries([zeta])[0]!.Component
+    const updated = {
+      id: "zeta",
+      welcomeNotices: [{ id: "review", priority: 40, load: source("Review updated") }],
+    } as unknown as UiModuleManifest
+    expect(moduleWelcomeNoticeEntries([updated])[0]!.Component).not.toBe(first)
+  })
+
   it("reads the active modules by default, so an experimental module adds nothing", () => {
     const active = new Set(activeUiModules().map((manifest) => manifest.id))
     for (const entry of moduleWelcomeNoticeEntries()) expect(active.has(entry.module)).toBe(true)

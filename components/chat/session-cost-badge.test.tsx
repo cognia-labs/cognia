@@ -4,6 +4,10 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import userEvent from "@testing-library/user-event"
 import { SessionCostBadge } from "./session-cost-badge"
+import {
+  __resetConversationFocusForTesting,
+  registerConversationFocusHandler,
+} from "@/lib/chat/conversation-focus"
 
 let liveQueryReturn: unknown[] | undefined
 
@@ -453,5 +457,26 @@ describe("SessionCostBadge — popover with persisted rows", () => {
     void user
     const list = await screen.findByTestId("cost-popover-by-model")
     expect(list).toHaveTextContent("2.5M")
+  })
+
+  it("offers View full usage in the popover when a dock focus host is mounted", async () => {
+    const handler = jest.fn()
+    const release = registerConversationFocusHandler(handler)
+    try {
+      renderUI(
+        <SessionCostBadge
+          sessionId="s1"
+          inMemoryUsage={{ inputTokens: 100, outputTokens: 20 }}
+          tokensLabel={tokens}
+        />
+      )
+      fireEvent.click(screen.getByTestId("session-cost-trigger"))
+      const btn = await screen.findByTestId("session-cost-open-usage")
+      fireEvent.click(btn)
+      expect(handler).toHaveBeenCalledWith("s1", { kind: "session-usage" })
+    } finally {
+      release()
+      __resetConversationFocusForTesting()
+    }
   })
 })

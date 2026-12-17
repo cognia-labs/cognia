@@ -36,6 +36,7 @@ import { tryBuildMemoryDeps } from "@/lib/memory/runtime/build-deps"
 import { generateSafeEmbedding } from "@/lib/retrieval/safe-embedding"
 import { resolveMemoryConfig } from "@/types/memory/memory"
 import type { Character, ChatSession, SendOptions } from "@cognia/agent-config-types"
+import type { ResolveLocalRunAdmission } from "@/lib/claude/build-options"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { selectComposerEphemeralSkillIds, useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
@@ -224,6 +225,7 @@ export async function buildSendOptions(
     executionRunId?: string
     /** Route first; the controller admits a row only for a local turn. */
     deferExecutionRun?: boolean
+    onLocalRunAdmission?: (finalize: ResolveLocalRunAdmission) => void
     projectThreadPhase?: "preflight" | "direct"
     localAuthorization?: import("@/lib/execution/acting-authority").LocalPersonRun
     routerFusionSurface?: "chat"
@@ -601,6 +603,14 @@ export async function buildSendOptions(
     // Only a turn typed in this chat pane can answer a built-in skill's
     // approval dialog; see `dispatch.interactive`.
     interactiveChat: dispatch?.interactive === true,
+    ...(turnRunId &&
+    dispatch?.interactive &&
+    dispatch.deferExecutionRun &&
+    !dispatch.hostState &&
+    !session?.projectThread?.parentExecutionRunId &&
+    credentialContext.localAuthorization === LOCAL_PERSON_RUN
+      ? { onLocalRunAdmission: dispatch.onLocalRunAdmission }
+      : {}),
     ...(dispatch?.compositionOverride
       ? { compositionSelection: dispatch.compositionOverride }
       : officialExternal

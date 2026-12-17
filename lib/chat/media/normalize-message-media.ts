@@ -56,7 +56,7 @@ function isBinaryMediaDataUrl(value: unknown): value is string {
 
 /**
  * Move inline media bytes (images, audio, video) out of a message before it
- * reaches IndexedDB or Thread Handoff canonicalization (F05).
+ * reaches IndexedDB or Thread Handoff canonicalization.
  *
  * The adapter, composer and import paths all project visible media to AI SDK
  * `file` parts. Keeping the normalization at the persistence boundary makes

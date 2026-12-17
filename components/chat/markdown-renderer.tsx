@@ -229,7 +229,7 @@ function withMentions(
 /**
  * Chat Markdown. Without `markdown`, a renderer inside a message (a tool card,
  * a subagent transcript, a file preview) takes the knobs of the transcript it
- * sits in (D10); outside one, the chat defaults.
+ * sits in; outside one, the chat defaults.
  */
 export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRendererProps) {
   const inherited = useMessageRenderContext().messageDisplay?.markdown
@@ -264,7 +264,7 @@ function MarkdownRendererBody({
   headingIds,
   mentions,
 }: MarkdownRendererProps) {
-  // One configuration for both chat engines (D7). Each explicit prop overrides
+  // One configuration for both chat engines. Each explicit prop overrides
   // its `markdown` knob, so non-chat callers keep their own choices.
   const config = resolveChatMarkdownConfig(
     {

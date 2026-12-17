@@ -1,7 +1,5 @@
 "use client"
 
-import { approvalElicitationRequest } from "@/lib/mcp/elicitation"
-
 /**
  * One open decision — body and actions — with no container of its own.
  *
@@ -36,6 +34,7 @@ import { approvalElicitationRequest } from "@/lib/mcp/elicitation"
  * vocabulary names it and the refusal path is live; pinned by a test.
  */
 
+import { approvalElicitationRequest } from "@/lib/mcp/elicitation"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 
@@ -99,6 +98,14 @@ export interface PendingDecisionSurfaceProps {
    * must call it to let the approval through. Absent means no extra gate.
    */
   confirmAllow?: (run: () => Promise<void>) => Promise<void>
+  /**
+   * Presentation layout:
+   * - `inline` (default): unframed body + action group (mobile cards & embeds).
+   * - `dock`: bounded scrollable body + compact tonal footer bar for the
+   *   composer's fused upper deck (`SessionDecisionDock`).
+   * - `modal`: 3-zone dialog body + tonal footer bar (`ToolApprovalDialog`).
+   */
+  layout?: "inline" | "dock" | "modal"
 }
 
 export function PendingDecisionSurface({
@@ -110,19 +117,27 @@ export function PendingDecisionSurface({
   onDismiss,
   onCancelRun,
   confirmAllow,
+  layout = "inline",
 }: PendingDecisionSurfaceProps) {
   const terminal = TERMINAL_STATUSES.includes(status)
   const actionable = mode === "control" && !terminal
   const approvalElicitation =
     decision.kind === "tool-approval" ? approvalElicitationRequest(decision.approval) : undefined
+  const framed = layout !== "inline"
 
   return (
-    <div className="min-w-0 space-y-3" data-testid="pending-decision-surface" data-status={status}>
+    <div
+      className={cn("min-w-0", framed ? "flex min-h-0 flex-1 flex-col" : "space-y-3")}
+      data-testid="pending-decision-surface"
+      data-status={status}
+      data-layout={layout}
+    >
       {decision.kind === "tool-approval" && approvalElicitation ? (
         <ElicitationDecision
           request={approvalElicitation}
           actionable={actionable}
           responding={status === "responding"}
+          layout={layout}
           onRespond={async (response) => {
             const run = async () => {
               await onApprovalRespond?.(
@@ -144,6 +159,7 @@ export function PendingDecisionSurface({
           request={decision.request}
           actionable={actionable}
           responding={status === "responding"}
+          layout={layout}
           onRespond={onElicitationRespond}
           onDismiss={terminal ? onDismiss : undefined}
         />
@@ -153,6 +169,7 @@ export function PendingDecisionSurface({
           mode={mode}
           actionable={actionable}
           responding={status === "responding"}
+          layout={layout}
           onRespond={onApprovalRespond}
           onDismiss={terminal ? onDismiss : undefined}
           onCancelRun={onCancelRun}
@@ -168,6 +185,7 @@ function ApprovalDecisionBody({
   mode,
   actionable,
   responding,
+  layout,
   onRespond,
   onDismiss,
   onCancelRun,
@@ -177,6 +195,7 @@ function ApprovalDecisionBody({
   mode: "control" | "observe"
   actionable: boolean
   responding: boolean
+  layout: "inline" | "dock" | "modal"
   onRespond?: (
     decision: ApprovalDecision,
     options?: ApprovalResponseOptions
@@ -187,6 +206,18 @@ function ApprovalDecisionBody({
 }) {
   const t = useTranslations("chat.toolApproval")
   const outbound = mode === "control" && approval.outbound?.enforced ? approval.outbound : undefined
+  // Keyed to the request id so a half-written note never carries over to the next ask.
+  const [reasonState, setReasonState] = useState<{
+    requestId: string
+    open: boolean
+    text: string
+  }>({ requestId: approval.requestId, open: false, text: "" })
+  const reasonOpen = reasonState.requestId === approval.requestId && reasonState.open
+  const reasonText = reasonState.requestId === approval.requestId ? reasonState.text : ""
+  const setReasonOpen = (open: boolean) =>
+    setReasonState({ requestId: approval.requestId, open, text: open ? reasonText : "" })
+  const setReasonText = (text: string) =>
+    setReasonState({ requestId: approval.requestId, open: true, text })
 
   const respond = async (decision: ApprovalDecision, options?: ApprovalResponseOptions) => {
     if (!onRespond) return
@@ -203,18 +234,134 @@ function ApprovalDecisionBody({
     })
   }
 
+  const framed = layout !== "inline"
+  const bodyContent = (
+    <>
+      <ToolDecisionContent approval={approval} mode={mode} hideToolHeader={framed} />
+      {outbound ? <OutboundRecipients targets={outbound.targets} fenceNotice={actionable} /> : null}
+      {framed && actionable && reasonOpen ? (
+        <DenyWithReasonForm
+          reason={reasonText}
+          responding={responding}
+          onChange={setReasonText}
+          onCancel={() => setReasonOpen(false)}
+          onSubmit={(message) => void respond("deny", { message })}
+        />
+      ) : null}
+    </>
+  )
+
+  if (!framed) {
+    return (
+      <>
+        {bodyContent}
+        {onDismiss ? (
+          <div className="flex justify-end">
+            <Button variant="secondary" size="sm" onClick={onDismiss}>
+              {t("dismiss")}
+            </Button>
+          </div>
+        ) : actionable ? (
+          <>
+            <ApprovalActions
+              approval={approval}
+              responding={responding}
+              onAllowOnce={() => void respond("allow")}
+              onAllowAlways={() => void respond("allow_always")}
+              onAllowForRequest={
+                outbound && outboundGrantableForRequest(outbound)
+                  ? () => void respond("allow", { forRequest: true })
+                  : undefined
+              }
+              onDeny={() => void respond("deny")}
+              onCancelRun={onCancelRun}
+            />
+            {reasonOpen ? (
+              <DenyWithReasonForm
+                reason={reasonText}
+                responding={responding}
+                onChange={setReasonText}
+                onCancel={() => setReasonOpen(false)}
+                onSubmit={(message) => void respond("deny", { message })}
+              />
+            ) : (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  disabled={responding}
+                  onClick={() => setReasonOpen(true)}
+                  data-testid="decision-deny-with-reason"
+                  className="h-auto px-0 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t("denyWithReason")}
+                </Button>
+              </div>
+            )}
+          </>
+        ) : null}
+      </>
+    )
+  }
+
+  const cancellableRunId =
+    approval.origin === "subagent" && onCancelRun ? approval.subagentRunId : undefined
+
   return (
     <>
-      <ToolDecisionContent approval={approval} mode={mode} />
-      {outbound ? <OutboundRecipients targets={outbound.targets} fenceNotice={actionable} /> : null}
+      <div
+        className={cn(
+          "min-h-0 flex-1 space-y-2.5 overflow-y-auto",
+          layout === "dock" ? "max-h-[34vh] px-3.5 pb-3" : "px-5 pb-4"
+        )}
+      >
+        {bodyContent}
+      </div>
       {onDismiss ? (
-        <div className="flex justify-end">
+        <div
+          className={cn(
+            "flex shrink-0 justify-end bg-muted/65",
+            layout === "dock" ? "px-3.5 py-2" : "px-5 py-3"
+          )}
+        >
           <Button variant="secondary" size="sm" onClick={onDismiss}>
             {t("dismiss")}
           </Button>
         </div>
       ) : actionable ? (
-        <>
+        <div
+          className={cn(
+            "flex shrink-0 flex-col-reverse gap-2 bg-muted/65 sm:flex-row sm:items-center sm:justify-between",
+            layout === "dock" ? "px-3.5 py-2" : "px-5 py-3"
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {cancellableRunId && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onCancelRun?.(cancellableRunId)}
+                data-testid="decision-cancel-run"
+                className="text-destructive hover:text-destructive"
+              >
+                {t("cancelRun")}
+              </Button>
+            )}
+            {!reasonOpen && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={responding}
+                onClick={() => setReasonOpen(true)}
+                data-testid="decision-deny-with-reason"
+                className="text-xs text-muted-foreground hover:text-foreground"
+              >
+                {t("denyWithReason")}
+              </Button>
+            )}
+          </div>
           <ApprovalActions
             approval={approval}
             responding={responding}
@@ -226,65 +373,44 @@ function ApprovalDecisionBody({
                 : undefined
             }
             onDeny={() => void respond("deny")}
-            onCancelRun={onCancelRun}
+            compact={layout === "dock"}
           />
-          <DenyWithReason
-            key={approval.requestId}
-            responding={responding}
-            onDeny={(message) => void respond("deny", { message })}
-          />
-        </>
+        </div>
       ) : null}
     </>
   )
 }
 
 /**
- * "Deny, and here is what to do instead" as one answer.
+ * Inline expandable form for "Deny, and here is what to do instead".
  *
  * Plain Deny stays a single click — the reason is optional, never a toll on the
- * safe direction. Opening this adds a short note; submitting denies the call
- * and hands the note to the model with the refusal, so "don't delete it, back
- * it up" no longer takes a deny followed by a separate message. Keyed by the
- * request so a half-written note never carries over to the next ask.
+ * safe direction. Submitting denies the call and hands the note to the model
+ * with the refusal.
  */
-function DenyWithReason({
+function DenyWithReasonForm({
+  reason,
   responding,
-  onDeny,
+  onChange,
+  onCancel,
+  onSubmit,
 }: {
+  reason: string
   responding: boolean
-  onDeny: (message: string) => void
+  onChange: (next: string) => void
+  onCancel: () => void
+  onSubmit: (message: string) => void
 }) {
   const t = useTranslations("chat.toolApproval")
-  const [open, setOpen] = useState(false)
-  const [reason, setReason] = useState("")
   const trimmed = reason.trim()
-
-  if (!open) {
-    return (
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          disabled={responding}
-          onClick={() => setOpen(true)}
-          data-testid="decision-deny-with-reason"
-          className="h-auto px-0 text-xs text-muted-foreground hover:text-foreground"
-        >
-          {t("denyWithReason")}
-        </Button>
-      </div>
-    )
-  }
 
   const submit = () => {
     if (!trimmed || responding) return
-    onDeny(trimmed)
+    onSubmit(trimmed)
   }
 
   return (
-    <div className="space-y-2" data-testid="decision-deny-reason-form">
+    <div className="space-y-2 rounded-lg bg-muted/70 p-2.5" data-testid="decision-deny-reason-form">
       <label className="block text-xs text-muted-foreground" htmlFor="decision-deny-reason">
         {t("denyReasonLabel")}
       </label>
@@ -295,7 +421,7 @@ function DenyWithReason({
         value={reason}
         disabled={responding}
         placeholder={t("denyReasonPlaceholder")}
-        onChange={(event) => setReason(event.target.value)}
+        onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           // Enter answers, Shift+Enter is a newline, Escape folds the note
           // back without answering — the decision is still open.
@@ -305,10 +431,10 @@ function DenyWithReason({
           } else if (event.key === "Escape") {
             event.preventDefault()
             event.stopPropagation()
-            setOpen(false)
+            onCancel()
           }
         }}
-        className="min-h-16 resize-none text-sm"
+        className="min-h-14 resize-none bg-popover text-sm"
         data-testid="decision-deny-reason"
       />
       <div className="flex justify-end gap-2">
@@ -316,19 +442,18 @@ function DenyWithReason({
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => setOpen(false)}
+          onClick={onCancel}
           data-testid="decision-deny-reason-cancel"
         >
           {t("denyReasonCancel")}
         </Button>
         <Button
           type="button"
-          variant="outline"
+          variant="destructive"
           size="sm"
           disabled={!trimmed || responding}
           onClick={submit}
           data-testid="decision-deny-reason-submit"
-          className="text-destructive hover:text-destructive"
         >
           {t("denyReasonSubmit")}
         </Button>
@@ -364,6 +489,7 @@ function ApprovalActions({
   onAllowForRequest,
   onDeny,
   onCancelRun,
+  compact = false,
 }: {
   approval: PendingApproval
   responding: boolean
@@ -373,6 +499,7 @@ function ApprovalActions({
   onAllowForRequest?: () => void
   onDeny: () => void
   onCancelRun?: (runId: string) => void
+  compact?: boolean
 }) {
   const t = useTranslations("chat.toolApproval")
   // A per-call tool (ADR-0201) or a withheld grant never offers a standing rule.
@@ -381,6 +508,7 @@ function ApprovalActions({
   const offerRequest = !offerAlways && onAllowForRequest !== undefined
   const cancellableRunId =
     approval.origin === "subagent" && onCancelRun ? approval.subagentRunId : undefined
+  const buttonSize = compact ? "sm" : "default"
 
   return (
     <div
@@ -390,6 +518,7 @@ function ApprovalActions({
       className="flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center"
     >
       <Button
+        size={buttonSize}
         disabled={responding}
         onClick={onAllowOnce}
         data-testid="decision-allow"
@@ -406,6 +535,7 @@ function ApprovalActions({
       >
         {offerRequest && (
           <Button
+            size={buttonSize}
             variant="outline"
             disabled={responding}
             onClick={onAllowForRequest}
@@ -417,6 +547,7 @@ function ApprovalActions({
         )}
         {offerAlways && (
           <Button
+            size={buttonSize}
             variant="outline"
             disabled={responding}
             onClick={onAllowAlways}
@@ -428,6 +559,7 @@ function ApprovalActions({
         )}
         {/* Deny only this tool call; the subagent run remains alive. */}
         <Button
+          size={buttonSize}
           variant="outline"
           disabled={responding}
           onClick={onDeny}
@@ -440,6 +572,7 @@ function ApprovalActions({
       </div>
       {cancellableRunId && (
         <Button
+          size={buttonSize}
           variant="ghost"
           onClick={() => onCancelRun?.(cancellableRunId)}
           data-testid="decision-cancel-run"
@@ -452,28 +585,18 @@ function ApprovalActions({
   )
 }
 
-/**
- * Holds the in-progress answer for exactly one request.
- *
- * The values live in state here rather than in the caller because every caller
- * would otherwise need the same slot; what matters is that the state is keyed
- * to the REQUEST. `useState`'s initializer runs once per mounted instance, so a
- * surface that swaps one decision for another at the same position — the remote
- * queue moving to the next open prompt — would otherwise re-use the previous
- * request's answers against the new request's schema. Resetting on a changed
- * `request.id` makes the identity explicit instead of depending on every caller
- * remembering to pass a `key`.
- */
 function ElicitationDecision({
   request,
   actionable,
   responding,
+  layout,
   onRespond,
   onDismiss,
 }: {
   request: AcpElicitationRequest
   actionable: boolean
   responding: boolean
+  layout: "inline" | "dock" | "modal"
   onRespond?: (response: AcpElicitationResponse) => void | Promise<void>
   onDismiss?: () => void
 }) {
@@ -491,6 +614,7 @@ function ElicitationDecision({
     setValues(initialElicitationValues(properties))
   }
   const complete = isElicitationComplete(properties, required, values, request)
+  const framed = layout !== "inline"
 
   const respond = (action: AcpElicitationResponse["action"]) =>
     void onRespond?.({
@@ -499,7 +623,7 @@ function ElicitationDecision({
       content: action === "accept" ? values : undefined,
     })
 
-  return (
+  const formContent = (
     <>
       <p className="text-sm">{request.message}</p>
       <ElicitationForm
@@ -508,30 +632,55 @@ function ElicitationDecision({
         onValuesChange={setValues}
         disabled={!actionable}
       />
-      {onDismiss ? (
-        <div className="flex justify-end">
-          <Button variant="secondary" size="sm" onClick={onDismiss}>
-            {t("dismiss")}
-          </Button>
-        </div>
-      ) : actionable ? (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={responding}
-            onClick={() => respond("decline")}
-          >
-            {t("decline")}
-          </Button>
-          <Button
-            size="sm"
-            disabled={!complete || responding}
-            onClick={() => respond("accept")}
-            data-testid="decision-submit"
-          >
-            {t("submit")}
-          </Button>
+    </>
+  )
+
+  const footerContent = onDismiss ? (
+    <div className="flex justify-end">
+      <Button variant="secondary" size="sm" onClick={onDismiss}>
+        {t("dismiss")}
+      </Button>
+    </div>
+  ) : actionable ? (
+    <div className="flex justify-end gap-2">
+      <Button variant="ghost" size="sm" disabled={responding} onClick={() => respond("decline")}>
+        {t("decline")}
+      </Button>
+      <Button
+        size="sm"
+        disabled={!complete || responding}
+        onClick={() => respond("accept")}
+        data-testid="decision-submit"
+      >
+        {t("submit")}
+      </Button>
+    </div>
+  ) : null
+
+  if (!framed) {
+    return (
+      <>
+        {formContent}
+        {footerContent}
+      </>
+    )
+  }
+
+  return (
+    <>
+      <div
+        className={cn(
+          "min-h-0 flex-1 space-y-2.5 overflow-y-auto",
+          layout === "dock" ? "max-h-[34vh] px-3.5 pb-3" : "px-5 pb-4"
+        )}
+      >
+        {formContent}
+      </div>
+      {footerContent ? (
+        <div
+          className={cn("shrink-0 bg-muted/65", layout === "dock" ? "px-3.5 py-2" : "px-5 py-3")}
+        >
+          {footerContent}
         </div>
       ) : null}
     </>

@@ -3,7 +3,7 @@ import {
   runtimeSurfaceDigest,
 } from "@cognia/agent-contracts/session-operations"
 import type { ChatSession, RuntimeSessionStatus, SendOptions } from "@cognia/agent-config-types"
-import { convertToModelMessages, type UIMessage } from "ai"
+import type { UIMessage } from "ai"
 import { timeDispatchSegment } from "@/lib/perf/app-timing"
 import { getSession, updateEngineSession } from "@/lib/db/sessions"
 import {
@@ -69,6 +69,7 @@ export async function buildAiSdkInitialConversation(
     messages: materialized,
     sendOptions: { contentSafety },
   })
+  const { convertToModelMessages } = await import("ai")
   return await convertToModelMessages(gated.messages, { ignoreIncompleteToolCalls: true })
 }
 

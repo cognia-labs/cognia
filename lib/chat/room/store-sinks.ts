@@ -2,7 +2,7 @@
  * `RoomRunnerSinks` over the zustand stores.
  *
  * The desktop renderer uses this directly (the same three stores the hook
- * always wrote), and the headless brain wraps it (`lib/headless/runtimes/
+ * always wrote), and the headless Node backend wraps it (`lib/headless/runtimes/
  * room-runner.ts`) to add host-event fan-out. Zustand stores are plain
  * modules, so the same object works in Node: `useUIStore.getState()` is a
  * function call, not a hook, and nothing here subscribes.

@@ -31,7 +31,7 @@ import type { RoomRunnerDeps, RoomRunnerSinks } from "./runner-deps"
 let hostRunner: RoomRunner | null = null
 let companionProjector: CompanionRoomProjector | null = null
 
-/** The host's runner: desktop renderer, headless brain, and the RPC arm share it. */
+/** The host's runner: desktop renderer, headless Node backend, and the RPC arm share it. */
 export function getHostRoomRunner(): RoomRunner {
   if (!hostRunner) hostRunner = new RoomRunner(createProductionRoomDeps(), createStoreRoomSinks())
   return hostRunner

@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Side-sheet panel for converting a local chat session into a shared
+ * collaborative room, managing invites, member roles, room silence settings,
+ * summary drafts, and shared-transcript reference scans.
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { liveQuery } from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
@@ -143,7 +149,7 @@ export function SharedSessionPanel({
   const [breakGlassEventsGrantId, setBreakGlassEventsGrantId] = useState<string | null>(null)
   // One request, one operation id: a retry after a lost response reuses it,
   // so the server answers with the grant it already made instead of opening
-  // a second one (A09). A different reason is a different request.
+  // a second one. A different reason is a different request.
   const breakGlassOperationRef = useRef<{ reason: string; id: string } | null>(null)
   const [summary, setSummary] = useState<HistorySummary>({ messages: 0, attachments: 0 })
   const [inviteUserId, setInviteUserId] = useState("")
@@ -177,7 +183,7 @@ export function SharedSessionPanel({
       )[0]
   }, [session.id, Boolean(session.collaboration)])
 
-  // An asleep room answers nobody, a request included (ADR-0177 batch 5): the
+  // An asleep room answers nobody, a request included (ADR-0177): the
   // button stays, inert, and says why. The server refuses it regardless.
   const roomAsleep = resolveRoomSettings(session).replyMode === "asleep"
   const requestAI = (takeover = false) => {

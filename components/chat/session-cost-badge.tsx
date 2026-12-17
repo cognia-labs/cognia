@@ -4,7 +4,7 @@
  * Per-session cost / token badge surfaced in the chat header.
  *
  * Hover or click to see the per-model breakdown sourced from the
- * `sessionUsage` Dexie table (Stage 2 of the ClaudeCode 完整化 plan). The
+ * `sessionUsage` Dexie table. The
  * collapsed badge keeps showing the in-memory totals from the active
  * messages so the indicator updates as soon as a turn streams in — the
  * popover then enriches it with the persistent per-model split (tokens, cost,
@@ -17,14 +17,18 @@
  * silently reading as free.
  */
 
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { CircleDollarSignIcon } from "lucide-react"
+import { ArrowUpRightIcon, CircleDollarSignIcon } from "lucide-react"
 import { useLiveQuery } from "dexie-react-hooks"
 
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import {
+  inspectConversationFocus,
+  useCanInspectConversationFocus,
+} from "@/lib/chat/conversation-focus"
 import { listUsageForSession, type SessionUsageRow } from "@/lib/db/session-usage"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import { UNKNOWN_COST, aggregateByModel } from "@/lib/usage/session-analytics"
@@ -111,9 +115,11 @@ export function SessionCostBadge({
   const inputs = breakdown.inputTokens
   const outputs = breakdown.outputTokens
   const cost = breakdown.costUsd
+  const canInspectFocus = useCanInspectConversationFocus()
+  const [popoverOpen, setPopoverOpen] = useState(false)
 
   return (
-    <Popover>
+    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
@@ -229,6 +235,24 @@ export function SessionCostBadge({
             </ul>
           </div>
         )}
+        {canInspectFocus ? (
+          <div className="border-t pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-7 w-full justify-between px-2 text-xs text-muted-foreground hover:text-foreground"
+              data-testid="session-cost-open-usage"
+              onClick={() => {
+                setPopoverOpen(false)
+                inspectConversationFocus(sessionId, { kind: "session-usage" })
+              }}
+            >
+              <span>{t("viewFullUsage")}</span>
+              <ArrowUpRightIcon className="size-3.5" aria-hidden />
+            </Button>
+          </div>
+        ) : null}
       </PopoverContent>
     </Popover>
   )

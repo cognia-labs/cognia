@@ -131,28 +131,81 @@ describe("WorkSubmissionNotice", () => {
     })
 
     it.each(["observed-tool-activity", "ambiguous-side-effects", "unconfirmed-attempt"])(
-      "asks first when the turn was parked for %s, and only continues on Continue",
+      "asks inline first when the turn was parked for %s, focuses Cancel, and only continues on Continue",
       async (errorCode) => {
         parked(errorCode)
         const onResume = jest.fn(async () => {})
         render(<WorkSubmissionNotice sessionId="session-1" onResume={onResume} />)
         fireEvent.click(screen.getByRole("button", { name: "Continue from where it stopped" }))
-        const dialog = await screen.findByRole("alertdialog")
-        expect(dialog).toHaveTextContent("Continuing can repeat their effects")
+
+        const alert = await screen.findByTestId("work-submission-recovery")
+        expect(alert).toHaveAttribute("data-confirming", "true")
+        expect(alert).toHaveTextContent("continuing could repeat effects")
+        expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus()
         expect(onResume).not.toHaveBeenCalled()
 
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
-        await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+        await waitFor(() =>
+          expect(screen.getByTestId("work-submission-recovery")).not.toHaveAttribute(
+            "data-confirming"
+          )
+        )
         expect(onResume).not.toHaveBeenCalled()
 
         fireEvent.click(screen.getByRole("button", { name: "Continue from where it stopped" }))
-        await screen.findByRole("alertdialog")
+        const secondAlert = await screen.findByTestId("work-submission-recovery")
+        // Pressing Escape dismisses inline confirmation cleanly.
+        fireEvent.keyDown(secondAlert, { key: "Escape" })
+        await waitFor(() =>
+          expect(screen.getByTestId("work-submission-recovery")).not.toHaveAttribute(
+            "data-confirming"
+          )
+        )
+        expect(onResume).not.toHaveBeenCalled()
+
+        fireEvent.click(screen.getByRole("button", { name: "Continue from where it stopped" }))
+        await screen.findByRole("button", { name: "Continue" })
         await act(async () => {
           fireEvent.click(screen.getByRole("button", { name: "Continue" }))
         })
         expect(onResume).toHaveBeenCalledTimes(1)
       }
     )
+
+    it("renders compact fused bar without a duplicate Continue button when unifiedResume owns ▷", () => {
+      parked("observed-tool-activity")
+      const onInspect = jest.fn()
+      render(
+        <WorkSubmissionNotice
+          sessionId="session-1"
+          onResume={jest.fn()}
+          fused
+          unifiedResume
+          onInspect={onInspect}
+        />
+      )
+      expect(screen.getByTestId("work-submission-recovery")).toHaveAttribute("data-tone", "warning")
+      expect(
+        screen.queryByRole("button", { name: "Continue from where it stopped" })
+      ).not.toBeInTheDocument()
+      expect(screen.getByText(/Press ▷ to continue/)).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("work-submission-inspect"))
+      expect(onInspect).toHaveBeenCalledTimes(1)
+    })
+
+    it("toggles inline details in fused mode when no dock inspector is mounted", () => {
+      parked("observed-tool-activity")
+      render(
+        <WorkSubmissionNotice sessionId="session-1" onResume={jest.fn()} fused unifiedResume />
+      )
+      const toggle = screen.getByTestId("work-submission-details-toggle")
+      expect(toggle).toHaveAttribute("aria-expanded", "false")
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute("aria-expanded", "true")
+      expect(
+        screen.getByText(/This turn stopped after it had already started using tools/)
+      ).toBeVisible()
+    })
 
     it("offers nothing where the host cannot continue, or for work that is not a chat turn", () => {
       parked("unconfirmed-attempt")

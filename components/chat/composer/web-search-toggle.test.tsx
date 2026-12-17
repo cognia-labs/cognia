@@ -446,4 +446,32 @@ describe("WebSearchToggle inside the mobile sheet", () => {
     expect(registerPanel).not.toHaveBeenCalled()
     expect(WEB_SEARCH_SETUP_MENU_PANEL_ID).toBe("web-search-setup")
   })
+
+  it("shows informative setupNativePreSearch when native web search is active and no BYOK search provider exists", async () => {
+    mockStandalone.current = false
+    settingsState = { defaultProvider: "anthropic", searchEnabled: false, searchProviders: {} }
+    const user = userEvent.setup()
+    renderInSheet()
+    await user.click(screen.getByRole("menuitem", { name: "ariaToggleWebSearch" }))
+    const slot = screen.getByTestId("sheet-slot")
+    expect(within(slot).getByTestId("web-search-setup-panel")).toHaveTextContent(
+      "setupNativePreSearch"
+    )
+    mockStandalone.current = true
+  })
+
+  it("shows setupSwitchOff (not setupNativePreSearch) in native mode when a search provider IS already configured", async () => {
+    mockStandalone.current = false
+    settingsState = {
+      defaultProvider: "anthropic",
+      searchEnabled: false,
+      searchProviders: configuredProvider,
+    }
+    const user = userEvent.setup()
+    renderInSheet()
+    await user.click(screen.getByRole("menuitem", { name: "ariaToggleWebSearch" }))
+    const slot = screen.getByTestId("sheet-slot")
+    expect(within(slot).getByTestId("web-search-setup-panel")).toHaveTextContent("setupSwitchOff")
+    mockStandalone.current = true
+  })
 })

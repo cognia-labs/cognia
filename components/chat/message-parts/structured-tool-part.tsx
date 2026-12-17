@@ -1,8 +1,5 @@
 "use client"
 
-import { useRememberedDisclosure } from "@/hooks/chat/use-remembered-disclosure"
-import { toolResultMetadata } from "@/lib/chat/parts-extensions"
-
 /**
  * StructuredToolPart — every tool call that is neither Bash nor a file tool
  * (WebFetch / WebSearch, the cognia bridge tools runtime_query / spawn_task,
@@ -21,6 +18,8 @@ import { toolResultMetadata } from "@/lib/chat/parts-extensions"
  * `describeToolResult`, body = whatever `ToolDetailBody` resolves.
  */
 
+import { useRememberedDisclosure } from "@/hooks/chat/use-remembered-disclosure"
+import { toolResultMetadata } from "@/lib/chat/parts-extensions"
 import { memo, useMemo } from "react"
 import type { ToolUIPart } from "ai"
 import { useTranslations } from "next-intl"

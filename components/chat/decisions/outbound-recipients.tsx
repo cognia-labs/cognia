@@ -16,6 +16,7 @@
 import { useTranslations } from "next-intl"
 import { SendIcon } from "lucide-react"
 
+import { DecisionCallout, DecisionSurfaceBox } from "@/components/shared/decision-dialog-shell"
 import type { PendingOutboundTarget } from "@cognia/agent-config-types"
 import { outboundRecipientId } from "@/lib/policy/action-review/outbound-targets"
 import { cn } from "@/lib/utils"
@@ -54,27 +55,32 @@ export function OutboundRecipients({ targets, fenceNotice, className }: Outbound
   }
 
   return (
-    <div className={cn("space-y-1.5", className)} data-testid="outbound-recipients">
-      <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <SendIcon className="size-3" aria-hidden="true" />
-        {t("recipientsLabel")}
-      </p>
-      <ul className="space-y-1">
-        {targets.map((target) => (
-          <li
-            key={`${target.channel}|${target.recipient}`}
-            className="break-all rounded bg-muted px-2 py-1 font-mono text-xs"
-            data-testid="outbound-recipient"
-            data-kind={target.kind}
-          >
-            {label(target)}
-          </li>
-        ))}
-      </ul>
+    <div className={cn("space-y-2", className)} data-testid="outbound-recipients">
+      <DecisionSurfaceBox
+        label={
+          <span className="inline-flex items-center gap-1.5">
+            <SendIcon className="size-3" aria-hidden="true" />
+            {t("recipientsLabel")}
+          </span>
+        }
+      >
+        <ul className="divide-y divide-border/70 px-3 py-1">
+          {targets.map((target) => (
+            <li
+              key={`${target.channel}|${target.recipient}`}
+              className="break-all py-1.5 font-mono text-xs"
+              data-testid="outbound-recipient"
+              data-kind={target.kind}
+            >
+              {label(target)}
+            </li>
+          ))}
+        </ul>
+      </DecisionSurfaceBox>
       {fenceNotice ? (
-        <p className="text-xs text-muted-foreground" data-testid="outbound-deny-fences">
+        <DecisionCallout tone="warning" data-testid="outbound-deny-fences">
           {t("denyFencesNotice")}
-        </p>
+        </DecisionCallout>
       ) : null}
     </div>
   )

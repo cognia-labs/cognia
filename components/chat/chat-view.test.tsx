@@ -268,6 +268,7 @@ jest.mock("@/stores/chat", () => ({
 // Welcome-section dismissal persistence (AppSettings.welcomeHidden).
 jest.mock("@/stores/settings", () => {
   const state = {
+    loaded: true,
     settings: null as {
       welcomeHidden?: { tryPrompt?: boolean }
       welcomeStyle?: "rich" | "minimal"
@@ -409,6 +410,7 @@ const { __unarchive: unarchiveMock } = jest.requireMock(
 ) as { __unarchive: jest.Mock }
 
 const settingsState = useSettingsStore.getState() as unknown as {
+  loaded: boolean
   settings: {
     welcomeHidden?: { tryPrompt?: boolean }
     welcomeStyle?: "rich" | "minimal"
@@ -616,6 +618,30 @@ describe("ChatPane", () => {
     inScopeMock = false
   })
 
+  it("does not acknowledge a switch while the transcript renderer is suspended", async () => {
+    const loading = Promise.withResolvers<void>()
+    let pending = true
+    const list = MessageList as jest.Mock
+    list.mockImplementation(() => {
+      if (pending) throw loading.promise
+      return null
+    })
+    chatSwitchPerformance.begin("s1", "first-open")
+    chatSwitchPerformance.markFull("s1")
+    try {
+      render(<ChatPane {...makeProps()} />)
+      expect(chatSwitchPerformance.pendingCommit("s1")).toBeDefined()
+      await act(async () => {
+        pending = false
+        loading.resolve()
+      })
+      expect(chatSwitchPerformance.pendingCommit("s1")).toBeUndefined()
+    } finally {
+      list.mockImplementation(() => null)
+      chatSwitchPerformance.cancel()
+    }
+  })
+
   it("acknowledges only a matching committed chat switch", () => {
     chatSwitchPerformance.begin("s1", "first-open")
     chatSwitchPerformance.markFull("s1")
@@ -645,7 +671,13 @@ describe("ChatPane", () => {
       render(
         <ChatPane
           {...makeProps()}
-          activeSession={banner === "archived" ? { ...mockSession, archivedAt: 1 } : mockSession}
+          activeSession={
+            banner === "archived"
+              ? { ...mockSession, archivedAt: 1 }
+              : banner === "recovery"
+                ? { ...mockSession, kind: "subagent" }
+                : mockSession
+          }
           runtimeNotice={banner === "runtime" ? <div role="status">Runtime notice</div> : undefined}
         />
       )
@@ -1750,6 +1782,37 @@ describe("ChatPane", () => {
       expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
     })
 
+    it("waits for settings hydration before querying quota notices", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      settingsState.loaded = false
+      try {
+        render(<ChatPane {...makeProps()} welcomeNotices />)
+        expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false, appSettings: null })
+      } finally {
+        settingsState.loaded = true
+        storeState.messages = saved
+      }
+    })
+
+    it("suppresses welcome notices and quota queries during cold history loading", () => {
+      const savedMessages = storeState.messages
+      const savedLoading = storeState.messagesLoading
+      storeState.messages = []
+      storeState.messagesLoading = true
+      mockComposerProps.length = 0
+      queueWelcomeNotice(STRIP_NOTICE)
+      try {
+        render(<ChatPane {...makeProps()} welcomeNotices />)
+        expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
+        expect(mockComposerProps.at(-1)?.welcomeNotice).toBeNull()
+        expect(screen.queryByTestId("welcome-notice-strip")).toBeNull()
+      } finally {
+        storeState.messages = savedMessages
+        storeState.messagesLoading = savedLoading
+      }
+    })
+
     it("leaves a conversation with history free to send", () => {
       mockComposerProps.length = 0
       queueWelcomeNotice(STRIP_NOTICE)
@@ -1760,7 +1823,7 @@ describe("ChatPane", () => {
 
     // ADR-0270 §6: an empty conversation draws the home's welcome — same
     // density and name — without a composer or a New chat action of its own.
-    it("gives an empty conversation the same welcome density and name", () => {
+    it("gives an empty conversation the same welcome density, style toggle, and name", () => {
       const saved = storeState.messages
       storeState.messages = []
       EmptyChatState.mockClear()
@@ -1771,6 +1834,8 @@ describe("ChatPane", () => {
         const props = EmptyChatState.mock.calls.at(-1)?.[0]
         expect(props).not.toHaveProperty("variant")
         expect(props?.hideCreateAction).toBe(true)
+        expect(props?.hideSamples).toBe(false)
+        expect(typeof props?.onToggleStyle).toBe("function")
         expect(props?.welcomeStyle).toBe("rich")
         expect(props?.userName).toBe("Max")
         // The phone has no overview band: its usage and activity are the
@@ -1781,6 +1846,33 @@ describe("ChatPane", () => {
         settingsState.settings = null
         storeState.messages = saved
       }
+    })
+
+    it("hides interactive starters and starter-slot notices on an empty read-only subagent session", () => {
+      const saved = storeState.messages
+      storeState.messages = []
+      EmptyChatState.mockClear()
+      queueWelcomeNotice({ ...STRIP_NOTICE, placement: "starters" })
+      try {
+        render(
+          <ChatPane
+            {...makeProps()}
+            activeSession={{ ...mockSession, kind: "subagent" } as ChatSession}
+            welcomeNotices
+          />
+        )
+        const props = EmptyChatState.mock.calls.at(-1)?.[0]
+        expect(props?.hideSamples).toBe(true)
+        expect(props?.startersNoticeSlot).toBeUndefined()
+        expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
+      } finally {
+        storeState.messages = saved
+      }
+    })
+
+    it("skips quota notices on the home slot while a session restore is still pending", () => {
+      render(<ChatPane {...makeProps()} activeSession={null} sessionPending welcomeNotices />)
+      expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
     })
 
     it("docks the composer below the empty state instead of centering it inside", () => {

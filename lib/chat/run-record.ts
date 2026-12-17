@@ -19,6 +19,8 @@ const TODO_TOOL_TYPES = new Set(["tool-TodoWrite", "tool-mcp__cognia-tools__Todo
 export interface RunToolEntry {
   /** `toolCallId` (or a positional fallback). */
   id: string
+  /** Owning transcript message id (enables `chat.tool-call.actions` plugins). */
+  messageId?: string
   /** Raw tool name, e.g. `Bash` / `mcp__x__y`. */
   toolName: string
   /** The live AI-SDK part — rendered directly by `<ToolCallView>`. */
@@ -109,6 +111,7 @@ export function deriveRunRecord(input: DeriveRunRecordInput): RunRecordView {
       const ts = toolTimestamps?.[id]
       tools.push({
         id,
+        messageId: message.id,
         toolName: type.slice("tool-".length),
         part,
         status: part.state,

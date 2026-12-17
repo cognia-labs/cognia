@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Virtualized chat transcript list component rendering messages, compaction and
+ * notice markers, unread dividers, search highlights, jump-to-message controls,
+ * and multi-message transcript selection across desktop and touch viewports.
+ */
+
 import { ChatThinkingIndicator } from "@/components/chat/thinking-indicator"
 import type { UIMessage } from "ai"
 import { MessageRenderer } from "./message-renderer"
@@ -183,7 +189,7 @@ export function MessageList({
   const ownsShortcuts = paneSessionId == null || paneSessionId === sessionId
   const platform = usePlatform()
   const isMobile = platform === "mobile"
-  // Touch interactions follow the input, not the runtime (D2): a phone browser
+  // Touch interactions follow the input, not the runtime: a phone browser
   // long-presses into the same sheet the app does; a mouse keeps hover actions.
   const touchShell = useTouchShell()
   // Pane width, not viewport width: this list is hosted at 56% of the window in
@@ -257,7 +263,7 @@ export function MessageList({
     pinKey: messages,
   })
 
-  // Where "new messages" starts for this visit (ADR-0177 batch 2). The shell
+  // Where "new messages" starts for this visit (ADR-0177). The shell
   // captured the read pointer before it marked the session read, so the line
   // sits above the first message newer than that, and stays until a send or
   // a switch away drops the marker.
@@ -900,7 +906,7 @@ export function MessageList({
     }
   }, [ownsShortcuts])
 
-  // D10: what every row reads the same way, supplied once.
+  // What every row reads the same way, supplied once.
   const renderContext = useMemo<MessageRenderContextValue>(
     () => ({
       characterById,
@@ -987,7 +993,7 @@ export function MessageList({
         <div className="relative flex flex-1 overflow-hidden" data-chat-scroll-surface>
           {showLongPressHint ? (
             // An overlay, not a row: it takes no layout, so the transcript does
-            // not jump when it retires at the third message (D15). It ignores
+            // not jump when it retires at the third message. It ignores
             // the pointer, so a tap or long-press under it reaches the message.
             <div
               className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4"

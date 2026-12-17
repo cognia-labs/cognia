@@ -1,5 +1,5 @@
 /**
- * In-app references in plain chat text (D16, D23–D25).
+ * In-app references in plain chat text.
  *
  * A subsystem whose objects have a printable reference (an issue's `MERC-12`)
  * registers its syntax here once at boot. Both sanitized Markdown pipelines
@@ -15,7 +15,7 @@
  * the message. A kind calls `notifyInlineLinksChanged` when it does.
  *
  * Addresses are always relative in-app paths, so a reference in text a third
- * party wrote can never point outside the app (D25).
+ * party wrote can never point outside the app.
  */
 
 export interface InlineLinkKind {

@@ -1,5 +1,5 @@
 /**
- * The one way a conversation's title is written (ADR-0253 D06).
+ * The one way a conversation's title is written (ADR-0253).
  *
  * A title has two authors and two carriers. A person renames; a machine names
  * (the first message's preview, then the utility model's title after the first

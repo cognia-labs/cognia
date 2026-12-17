@@ -12,7 +12,7 @@ import { resolveChatStreamdownConfig } from "./chat-streamdown-config"
 
 /**
  * Assistant Markdown outside the chat transcript (the pet's replies, the
- * skill editor's suggestions) drawn with the chat configuration (D7): the
+ * skill editor's suggestions) drawn with the chat configuration: the
  * user's display knobs, the app's fence renderers, and the chat sanitize and
  * URL policy, which a bare `MessageResponse` leaves at Streamdown's defaults.
  * The surface keeps its own typography; only the knob classes are added.
@@ -27,7 +27,7 @@ export const ChatMarkdownResponse = memo(function ChatMarkdownResponse({
   /** True while the text is still arriving. */
   isAnimating?: boolean
 }) {
-  // Inside a message it draws with that transcript's knobs (D10).
+  // Inside a message it draws with that transcript's knobs.
   const inherited = useMessageRenderContext().messageDisplay?.markdown
   const display = useMessageDisplay()
   const streamdown = resolveChatStreamdownConfig(inherited ?? display.markdown)

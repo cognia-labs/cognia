@@ -40,7 +40,7 @@ export const THUMBNAIL_MIN_SOURCE_BYTES = 64 * 1024
 /** Hard boundary for untrusted inline image payloads entering chat storage. */
 export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
 
-/** Hard boundary for untrusted inline audio/video media payloads entering chat storage (F05). */
+/** Hard boundary for untrusted inline audio/video media payloads entering chat storage. */
 export const MAX_BINARY_MEDIA_INPUT_BYTES = 25 * 1024 * 1024
 
 /** Thrown when an inline audio/video payload exceeds `MAX_BINARY_MEDIA_INPUT_BYTES`. */
@@ -175,7 +175,7 @@ export async function ingestImageDataUrl(
 /**
  * Store inline non-image binary media (e.g. A2A/ACP `audio/*` or `video/*`
  * artifacts) in the content-addressed store without image canvas processing,
- * so persistence and Thread Handoff treat audio/video identically to images (F05).
+ * so persistence and Thread Handoff treat audio/video identically to images.
  */
 export async function ingestBinaryMediaDataUrl(
   dataUrl: string,

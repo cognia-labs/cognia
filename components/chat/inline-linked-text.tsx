@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Plain text with its in-app references linked (D23): the same references,
+ * Plain text with its in-app references linked: the same references,
  * addresses and rule as chat Markdown (`lib/chat/inline-links.ts`), for text
  * that is never parsed as Markdown — issue descriptions and comments, commit
  * messages, a quoted IM reply.

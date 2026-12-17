@@ -1,15 +1,15 @@
 "use client"
 
 /**
- * In-chat memory transparency chips (ADR-0069 round 2).
+ * In-chat memory transparency chips (ADR-0069).
  *
  * Rendered under an assistant message once its turn has completed:
- * - `MemoryLearnedChip` — "记住了 N 条": what the async post-turn extraction
+ * - `MemoryLearnedChip` — "Learned N": what the async post-turn extraction
  *   learned from this reply. Reactive via the v122 `sourceMessageId` index, so
  *   the chip appears when the job lands (seconds after the turn) and updates
- *   live on edit/撤销. Popover rows offer inline edit, undo (soft-invalidate),
+ *   live on edit/undo. Popover rows offer inline edit, undo (soft-invalidate),
  *   and a deep link into the /memory console.
- * - `MemoryRecalledChip` — "引用了 N 条记忆": which stored memories were
+ * - `MemoryRecalledChip` — "Referenced N memories": which stored memories were
  *   injected into this turn's context. Data source is the message's persisted
  *   SourcesPart (`origin: "memory"`), so it survives reloads; rows resolve to
  *   live Dexie rows when possible and fall back to the persisted snippet.
@@ -72,7 +72,7 @@ function ChipSurface({
   title: string
   children: React.ReactNode
 }) {
-  // A finger gets the sheet, a pointer the popover (D2), whatever the runtime.
+  // A finger gets the sheet, a pointer the popover, whatever the runtime.
   const touchShell = useTouchShell()
   if (touchShell) {
     return (
@@ -107,7 +107,7 @@ function surfaceMutationError(
   return true
 }
 
-/** "记住了 N 条" — memories extracted from this assistant reply. */
+/** "Learned N" — memories extracted from this assistant reply. */
 export function MemoryLearnedChip({ messageId }: { messageId: string }) {
   const t = useTranslations("chat")
   const memories = useLearnedMemories(messageId)
@@ -258,7 +258,7 @@ function LearnedRow({ memory }: { memory: Memory }) {
   )
 }
 
-/** "引用了 N 条记忆" — stored memories injected into this turn's context. */
+/** "Referenced N memories" — stored memories injected into this turn's context. */
 export function MemoryRecalledChip({ part }: { part: SourcesPart }) {
   const t = useTranslations("chat")
   const router = useRouter()

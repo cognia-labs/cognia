@@ -51,7 +51,7 @@ export function ReplyToQuote({ replyTo, sessionId, className }: ReplyToQuoteProp
 
   const preview = replyTo.preview.trim()
   // A quote that jumps is a button, which cannot hold links; a plain quote
-  // links the references in its text (D23).
+  // links the references in its text.
   const body = (
     <>
       <CornerUpLeftIcon className="size-3 shrink-0" aria-hidden />

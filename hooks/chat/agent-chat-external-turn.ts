@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * External agent turn runner (`runExternalAgentTurn`) and host thread system
+ * prompt resolver.
+ *
+ * Drives a single turn against an external agent runtime, bridging local tool
+ * host entries, approvals, steering queues, paired stop controls, and behavior
+ * telemetry.
+ */
 import type React from "react"
 import type { EngineMode } from "@cognia/agent-contracts/engine-mode"
 import { drainSteerVia, tryAutoModeDecision } from "./agent-chat-events"
@@ -349,7 +357,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // ADR-0182: a project run is readied WHERE its runtime environment
     // puts it — resolved first, refused before any process starts, and
     // restarted if the agent is running somewhere else. A session with
-    // no project has nothing to resolve and connects as before (Q39).
+    // no project has nothing to resolve and connects as before.
     const readiness = await ensureExternalAgentReady(extAgentId, {
       deferConnect: managedGatewayTask,
       ...(runProjectId
@@ -640,7 +648,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
   const gatewayController = new AbortController()
   // The run id a host turn is addressed by. Hoisted above `try` so both the
   // event handler and the catch-path outcome-unknown guard reference the exact
-  // same run id (F9).
+  // same run id.
   const remoteRunId = hostSelection
     ? `rer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     : null
@@ -1836,7 +1844,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       return true
     }
 
-    // F9: when control was lost after dispatch, the Host may still be running
+    // When control was lost after dispatch, the Host may still be running
     // or have already completed the task. Never delete the partial reply, never
     // fall back to built-in, and never offer a blind Retry with a new runId.
     const controlLost =
@@ -1876,7 +1884,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // only useful thing to show. Checked before the `finalResponse`
     // fallback below, which would otherwise paint an empty string over
     // the reason. Guarded on there being no visible content (text or media)
-    // so a turn that recovered with a media-only reply is still a success (F01).
+    // so a turn that recovered with a media-only reply is still a success.
     if (!hasVisibleContent && externalErrorDetail && !incompleteReply) {
       await handleExternalFailure(externalErrorDetail)
       return true
@@ -1971,7 +1979,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       // On a Cognia model the gateway booked every request it served, under
       // this conversation and its workspace, so the turn books nothing more;
       // the message keeps the agent's own accounting. On the agent's own
-      // models Cognia paid nothing, and the row says so (F02).
+      // models Cognia paid nothing, and the row says so.
       await recordExternalAgentUsage({
         sessionId,
         messageId: assistantId,
@@ -2036,7 +2044,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       if (remoteRunDispatched) await markUnknownOutcome(error.message)
       return true
     }
-    // F9: if `startRemoteExternalTurn` was already dispatched over the wire and
+    // If `startRemoteExternalTurn` was already dispatched over the wire and
     // failed with an ambiguous transport/timeout error (not a definitive
     // pre-dispatch capability/policy refusal), treat the outcome as unknown
     // instead of offering a blind Retry that could duplicate side effects.

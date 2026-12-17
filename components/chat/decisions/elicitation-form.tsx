@@ -25,6 +25,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
+import { DecisionCallout, DecisionSurfaceBox } from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import type {
   AcpElicitationPropertySchema,
   AcpElicitationRequest,
@@ -251,29 +253,34 @@ export function ElicitationForm({
 
   if (request.mode === "url") {
     return (
-      <div className="space-y-2 text-sm" data-testid="elicitation-url">
+      <div className="space-y-2.5 text-sm" data-testid="elicitation-url">
         {request.hasPunycodeWarning ? (
-          <p className="flex items-start gap-2 text-warning-ink">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <span>{t("punycodeWarning")}</span>
-          </p>
+          <DecisionCallout tone="warning" icon={<TriangleAlert />}>
+            {t("punycodeWarning")}
+          </DecisionCallout>
         ) : null}
-        <a
-          href={request.url}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="inline-flex items-center gap-1.5 break-all underline underline-offset-4"
-        >
-          <ExternalLink className="size-3.5 shrink-0" aria-hidden />
-          {request.url}
-        </a>
-        {request.origin ? <p className="text-muted-foreground text-xs">{request.origin}</p> : null}
+        <DecisionSurfaceBox>
+          <div className="space-y-1 px-3 py-2.5">
+            <a
+              href={request.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex items-center gap-1.5 break-all font-mono text-xs underline underline-offset-4"
+            >
+              <ExternalLink className="size-3.5 shrink-0" aria-hidden />
+              {request.url}
+            </a>
+            {request.origin ? (
+              <p className="text-xs text-muted-foreground">{request.origin}</p>
+            ) : null}
+          </div>
+        </DecisionSurfaceBox>
       </div>
     )
   }
 
   return (
-    <div className="space-y-4" data-testid="elicitation-form">
+    <div className="space-y-3.5" data-testid="elicitation-form">
       {orderedKeys.map((key) => {
         const schema = properties[key]
         const fieldId = `elicitation-${request.id}-${key}`
@@ -294,29 +301,45 @@ export function ElicitationForm({
           : []
 
         return (
-          <div key={key} className="space-y-2">
+          <div key={key} className="space-y-1.5">
             {schema.type === "boolean" ? (
-              <div className="flex items-center gap-2">
+              <Label
+                htmlFor={fieldId}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg bg-muted/70 px-3 py-2 text-xs leading-snug font-medium transition-colors",
+                  disabled ? "cursor-default opacity-60" : "cursor-pointer hover:bg-muted",
+                  value === true && "bg-popover ring-1 ring-foreground/25"
+                )}
+              >
                 <Checkbox
                   id={fieldId}
                   disabled={disabled}
                   checked={value === true}
                   onCheckedChange={(checked) => setValue(key, checked === true)}
                 />
-                <Label htmlFor={fieldId}>{label}</Label>
-              </div>
+                <span className="min-w-0 flex-1">{label}</span>
+              </Label>
             ) : schema.type === "array" ? (
               // A multi-select. This used to fall through to the single-line
               // text input below, so an agent that asked the user to pick
               // several options got a box to type them into by hand.
-              <fieldset className="space-y-2" aria-label={label}>
-                <legend className="text-sm font-medium">{label}</legend>
+              <fieldset className="space-y-1.5" aria-label={label}>
+                <legend className="mb-1 text-xs font-medium text-muted-foreground">{label}</legend>
                 {elicitationChoices(schema.items ?? {}).map((choice) => {
                   const checked = selected.includes(choice.value)
                   return (
-                    <div key={choice.value} className="flex items-center gap-2">
+                    <Label
+                      key={choice.value}
+                      htmlFor={`${fieldId}-${choice.value}`}
+                      className={cn(
+                        "flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2 leading-snug font-normal transition-colors",
+                        disabled ? "cursor-default opacity-60" : "cursor-pointer hover:bg-muted",
+                        checked && "bg-popover ring-1 ring-foreground/25"
+                      )}
+                    >
                       <Checkbox
                         id={`${fieldId}-${choice.value}`}
+                        className="mt-0.5"
                         disabled={disabled}
                         checked={checked}
                         onCheckedChange={(next) =>
@@ -328,41 +351,61 @@ export function ElicitationForm({
                           )
                         }
                       />
-                      <Label htmlFor={`${fieldId}-${choice.value}`} className="font-normal">
-                        <span>{choice.label}</span>
+                      <span className="min-w-0 flex-1 space-y-0.5">
+                        <span className="block text-[13px] font-medium">{choice.label}</span>
                         {optionDescription(choice.value) && (
                           <span className="block text-xs text-muted-foreground">
                             {optionDescription(choice.value)}
                           </span>
                         )}
-                      </Label>
-                    </div>
+                      </span>
+                    </Label>
                   )
                 })}
               </fieldset>
             ) : (
               <>
-                <Label htmlFor={fieldId}>{label}</Label>
+                <Label htmlFor={fieldId} className="text-xs font-medium text-muted-foreground">
+                  {label}
+                </Label>
                 {choices.length > 0 ? (
                   <>
                     <RadioGroup
+                      className="gap-1.5"
                       value={typeof value === "string" ? value : ""}
                       disabled={disabled}
                       onValueChange={(next) => setValue(key, next)}
                     >
-                      {choices.map((choice) => (
-                        <div key={choice.value} className="flex items-center gap-2">
-                          <RadioGroupItem id={`${fieldId}-${choice.value}`} value={choice.value} />
-                          <Label htmlFor={`${fieldId}-${choice.value}`} className="font-normal">
-                            <span>{choice.label}</span>
-                            {optionDescription(choice.value) && (
-                              <span className="block text-xs text-muted-foreground">
-                                {optionDescription(choice.value)}
-                              </span>
+                      {choices.map((choice) => {
+                        const active = value === choice.value
+                        return (
+                          <Label
+                            key={choice.value}
+                            htmlFor={`${fieldId}-${choice.value}`}
+                            className={cn(
+                              "flex items-start gap-2.5 rounded-lg bg-muted/70 px-3 py-2 leading-snug font-normal transition-colors",
+                              disabled
+                                ? "cursor-default opacity-60"
+                                : "cursor-pointer hover:bg-muted",
+                              active && "bg-popover ring-1 ring-foreground/25"
                             )}
+                          >
+                            <RadioGroupItem
+                              id={`${fieldId}-${choice.value}`}
+                              value={choice.value}
+                              className="mt-0.5"
+                            />
+                            <span className="min-w-0 flex-1 space-y-0.5">
+                              <span className="block text-[13px] font-medium">{choice.label}</span>
+                              {optionDescription(choice.value) && (
+                                <span className="block text-xs text-muted-foreground">
+                                  {optionDescription(choice.value)}
+                                </span>
+                              )}
+                            </span>
                           </Label>
-                        </div>
-                      ))}
+                        )
+                      })}
                     </RadioGroup>
                     {preview && (
                       <pre className="max-h-64 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">

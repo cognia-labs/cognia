@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * React hook coordinating active agent chat sessions, turn locks, streaming
+ * message persistence, approval bridges, peer-message delivery, and steer lanes
+ * between the UI and the sidecar execution runtime.
+ */
+
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 
 import {
@@ -215,7 +221,7 @@ export function useAgentChat() {
       const named = (attachments: ReadonlyArray<number | null>) => {
         // Deduplicate by distinct attachment identity rather than filename so
         // multi-block parts of one attachment count once while two separate files
-        // sharing the same filename still report count=2 (F03).
+        // sharing the same filename still report count=2.
         const seen = new Set<string | AttachmentManifestEntry>()
         const names: string[] = []
         attachments.forEach((index, position) => {
@@ -457,7 +463,7 @@ export function useAgentChat() {
   // `interruptSession` instead).
   const standaloneAbortRef = useRef<Map<string, AbortController>>(new Map())
   const externalGatewayAbortRef = useRef<Map<string, AbortController>>(new Map())
-  // Per-session abort for the turn's working-copy checkout (ADR-0176 A1). Stop
+  // Per-session abort for the turn's working-copy checkout (ADR-0176). Stop
   // aborts it, which cancels the checkout on the host: the git it waits on is
   // killed and the worktree rolled back, instead of Stop waiting it out.
   const checkoutAbortRef = useRef<Map<string, AbortController>>(new Map())

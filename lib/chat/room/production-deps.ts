@@ -1,7 +1,7 @@
 /**
  * The real `RoomRunnerDeps`: the same lib modules `use-team-chat.ts` always
  * imported, gathered behind one factory so the desktop renderer, the
- * headless brain and the `room_send` RPC arm construct one runner the same
+ * headless Node backend and the `room_send` RPC arm construct one runner the same
  * way. Nothing here is React or store bound, which is the whole point.
  *
  * Tests that mock a module by specifier (`jest.mock("@/lib/ai/agent/execution/sidecar-client")`)

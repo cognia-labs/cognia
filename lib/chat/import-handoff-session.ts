@@ -1,4 +1,3 @@
-import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
 /**
  * Import a transcript handed off from the standalone CLI into a desktop chat
  * session the user can continue.
@@ -15,6 +14,7 @@ import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/exec
  * unit-testable with a fake-indexeddb Dexie.
  */
 
+import { preservePersonalMarkMetadata } from "@cognia/plugin-contract/types/execution/acting-identity"
 import type { UIMessage } from "ai"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"

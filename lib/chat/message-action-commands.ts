@@ -213,7 +213,7 @@ export function foldedBarCommandIds(
  * What a thumb reaches for first on the touch sheet, in this order. The sheet
  * draws the first {@link MESSAGE_SHEET_PRIMARY_MAX} of these that the message
  * offers as one strip above the list, so the common actions never sit below
- * the fold of a long list (D15).
+ * the fold of a long list.
  */
 const SHEET_PRIMARY_ORDER: readonly MessageActionCommandId[] = [
   "copy",
@@ -280,7 +280,7 @@ export function resolveMessageActionCommands(
     add("bar", "resend", { disabled: streaming })
   }
   // A reply needs a conversation to answer into and words to quote: a
-  // tool-only turn has nothing a preview could show (ADR-0177 batch 2).
+  // tool-only turn has nothing a preview could show (ADR-0177).
   if (hasSession && hasContent) add("bar", "reply")
   // Only ever on the user's own turn: the values belong to the question, and
   // offering it on the answer would read as "regenerate", which is a different

@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Chat composer submit pipeline (`runComposerSubmit`).
+ *
+ * Captures draft or isolated submissions, prepares attachments and remote
+ * documents, expands folded links, pastes, and templates, runs slash commands,
+ * resolves follow-up intents, and settles persisted drafts.
+ */
+
 import type { ComposerInnerProps } from "../composer"
 import type React from "react"
 import {

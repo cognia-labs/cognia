@@ -44,13 +44,7 @@ import {
   type ReactNode,
 } from "react"
 import { usePromptInputAttachments } from "@/components/ai-elements/prompt-input"
-import {
-  extractAttachment,
-  extractedFromVideoResult,
-  withImageOcrText,
-  type ExtractedAttachment,
-  type RejectReason,
-} from "@/lib/chat/attachments/dispatch"
+import type { ExtractedAttachment, RejectReason } from "@/lib/chat/attachments/dispatch"
 import {
   COMPOSER_MAX_ATTACHMENT_BYTES,
   getOriginalComposerAttachment,
@@ -74,11 +68,7 @@ import {
 import { loggers } from "@cognia/logging"
 import { hashSessionAssetSource } from "@/lib/db/session-assets"
 import { runAttachmentProcessing } from "@/lib/chat/attachments/processing-queue"
-import {
-  processAttachmentMedia,
-  restoreDerivedAttachment,
-  type AttachmentMediaOptions,
-} from "@/lib/chat/attachments/media-extraction"
+import type { AttachmentMediaOptions } from "@/lib/chat/attachments/media-extraction"
 import {
   readAttachmentExtractedContent,
   type AttachmentExtractedContent,
@@ -281,6 +271,10 @@ export function StagedAttachmentsProvider({
    * rejects it). Both are derived instead — an id with no entry IS extracting,
    * and an id that is no longer live is simply never read.
    */
+  // Publish the synchronous OCR formatter before the corresponding image
+  // settles, including on draft restore. Toggling OCR must update the
+  // outbound manifest and exact token count in the same render.
+  const [dispatch, setDispatch] = useState<typeof import("@/lib/chat/attachments/dispatch")>()
   const [results, setResults] = useState<ReadonlyMap<string, StagedAttachmentState>>(new Map())
   /** User-defined chip order. Written only from `reorder`, i.e. an event. */
   const [orderOverride, setOrderOverride] = useState<readonly string[]>([])
@@ -370,7 +364,10 @@ export function StagedAttachmentsProvider({
           const bytes =
             blob.size <= COMPOSER_MAX_ATTACHMENT_BYTES ? await readBlobBytes(blob) : undefined
           if (!isCurrent()) return
-          const sourceHash = await hashSessionAssetSource(blob)
+          const [sourceHash, { extractedFromVideoResult }] = await Promise.all([
+            hashSessionAssetSource(blob),
+            import("@/lib/chat/attachments/dispatch"),
+          ])
           if (!isCurrent()) return
           let extracted = extractedFromVideoResult(outcome.result, { filename, groupId: file.id })
           extracted.original = blob
@@ -384,6 +381,9 @@ export function StagedAttachmentsProvider({
           }
           const restoredContent = restoredContentRef.current.get(file.id)
           if (restoredContent) {
+            const { restoreDerivedAttachment } =
+              await import("@/lib/chat/attachments/media-extraction")
+            if (!isCurrent()) return
             extracted = restoreDerivedAttachment(
               extracted,
               { ...restoredContent, attachmentId: file.id },
@@ -513,13 +513,16 @@ export function StagedAttachmentsProvider({
           const blob = file.sourceFile
             ? getOriginalComposerAttachment(file.sourceFile)
             : await (await fetch(file.url ?? "")).blob()
-          const hash = await hashSessionAssetSource(blob)
+          const [hash, loaded] = await Promise.all([
+            hashSessionAssetSource(blob),
+            import("@/lib/chat/attachments/dispatch"),
+          ])
           if (!stillStaged(file.id)) return
           if (hash !== cachedContent.contentHash) {
             extractAsDocumentOrImage(file)
             return
           }
-          if (!stillStaged(file.id)) return
+          setDispatch(loaded)
           const extracted = entry!.state.extracted!
           setResults((prev) =>
             new Map(prev).set(file.id, {
@@ -600,7 +603,9 @@ export function StagedAttachmentsProvider({
           }
           const { dataUrl, size, bytes } = payload
           controller.signal.throwIfAborted()
-          let extracted = await extractAttachment(
+          const loaded = await import("@/lib/chat/attachments/dispatch")
+          controller.signal.throwIfAborted()
+          let extracted = await loaded.extractAttachment(
             {
               url: dataUrl,
               mediaType: payloadMediaType,
@@ -641,6 +646,9 @@ export function StagedAttachmentsProvider({
           }
           const restoredContent = restoredContentRef.current.get(file.id)
           if (restoredContent) {
+            const { restoreDerivedAttachment } =
+              await import("@/lib/chat/attachments/media-extraction")
+            controller.signal.throwIfAborted()
             extracted = restoreDerivedAttachment(
               extracted,
               { ...restoredContent, attachmentId: file.id },
@@ -650,6 +658,7 @@ export function StagedAttachmentsProvider({
           }
           if (!stillStaged(file.id) || controller.signal.aborted) return
           motionRunsRef.current.delete(file.id)
+          setDispatch(loaded)
           const restoredOcr = restoredOcrRef.current.get(file.id)
           restoredOcrRef.current.delete(file.id)
           setResults((prev) =>
@@ -733,8 +742,12 @@ export function StagedAttachmentsProvider({
       bytes += settled.sizeBytes
       if (settled.extracted) {
         const outbound =
-          settled.includeOcr && settled.ocrText
-            ? withImageOcrText(settled.extracted, file.filename ?? "attachment", settled.ocrText)
+          settled.includeOcr && settled.ocrText && dispatch
+            ? dispatch.withImageOcrText(
+                settled.extracted,
+                file.filename ?? "attachment",
+                settled.ocrText
+              )
             : settled.extracted
         precomputedMap.set(file.id, outbound)
         tokens += outbound.tokens
@@ -748,7 +761,7 @@ export function StagedAttachmentsProvider({
       totalTokens: tokens,
       precomputed: precomputedMap as ReadonlyMap<string, ExtractedAttachment>,
     }
-  }, [files, results, orderOverride])
+  }, [files, results, orderOverride, dispatch])
 
   // Let `whenSettled()` resolve without polling: park resolvers here and flush
   // them the moment the last extraction lands. `isExtractingRef` mirrors the
@@ -802,18 +815,18 @@ export function StagedAttachmentsProvider({
             processingError: undefined,
           })
         )
-        void runAttachmentProcessing(
-          () =>
-            processAttachmentMedia(current.extracted!, file.filename ?? "attachment", {
-              ...options,
-              signal: controller.signal,
-              onProgress: (processing) => {
-                if (controller.signal.aborted) return
-                mutateResult(id, (cur) => ({ ...cur, processing }))
-              },
-            }),
-          controller.signal
-        )
+        void runAttachmentProcessing(async () => {
+          const { processAttachmentMedia } = await import("@/lib/chat/attachments/media-extraction")
+          controller.signal.throwIfAborted()
+          return processAttachmentMedia(current.extracted!, file.filename ?? "attachment", {
+            ...options,
+            signal: controller.signal,
+            onProgress: (processing) => {
+              if (controller.signal.aborted) return
+              mutateResult(id, (cur) => ({ ...cur, processing }))
+            },
+          })
+        }, controller.signal)
           .then((extracted) => {
             if (motionRunsRef.current.get(id) !== controller || !startedRef.current.has(id)) return
             motionRunsRef.current.delete(id)

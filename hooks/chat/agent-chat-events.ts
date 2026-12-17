@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Streaming event handler (`handleEvent`) and turn-coordination helpers for
+ * active chat sessions.
+ *
+ * Processes runtime stream events, coalesces UI message updates, coordinates
+ * tool approvals and auto-mode decisions, and drains queued steering turns.
+ */
 import { bindPersonalMessageChanges } from "@/lib/execution/personal-marks"
 
 import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-interception"
@@ -354,7 +361,7 @@ export async function tryAutoModeDecision(
         locale: settings?.language,
         pluginRules: getPluginCommandRulesets(),
         // Where the command starts: the session's effective working directory,
-        // the same chain the send path resolves (F20). Read only when the
+        // the same chain the send path resolves. Read only when the
         // request is a shell command under Auto-mode.
         resolveCwd: async () => {
           const session = await getSession(evt.sessionId)
@@ -462,7 +469,7 @@ async function planOutboundAsk(
   unattended: boolean,
   executionRunId: string
 ) {
-  // A GitHub write (ADR-0239 phase 2) is told apart by its arguments there.
+  // A GitHub write (ADR-0239) is told apart by its arguments there.
   if (!mayBeOutboundCall(evt.toolName, evt.input)) return null
   const { planOutboundAsk: plan } = await import("@/lib/policy/action-review/plan-tool-call")
   return plan(
@@ -773,7 +780,7 @@ export async function handleEvent(
       }
       if (sealOpen) {
         if (evt.error) {
-          // ADR-0043 Phase 4 — record the failure against the provider that
+          // ADR-0043 — record the failure against the provider that
           // errored BEFORE any fallback re-issues against the next chain entry
           // (which overwrites the cached send). Trips its breaker after repeats.
           const failedSend = useChatStore.getState().lastSendBySession[evt.sessionId]
@@ -1912,7 +1919,7 @@ export async function handleEvent(
         // cached on `lastSendBySession.options` (set right after
         // `sendPrompt` in `send`). `endSpan` is idempotent — fallback retries
         // that reuse the same spanId are safe.
-        // ADR-0043 Phase 4 — feed provider reliability telemetry on a clean
+        // ADR-0043 — feed provider reliability telemetry on a clean
         // turn (drives the health-metrics + circuit-breaker stores the routing
         // engine reads). Best-effort; recordProviderOutcome never throws.
         const telemetryProvider = servedProvider
@@ -2403,7 +2410,7 @@ export async function handleEvent(
               if (!isCurrentEvent()) return
               const { buildGoalJudgeClient } = await import("@/lib/goal/judge-client")
               const judgeClient = buildGoalJudgeClient(goalSession, appSettings, {
-                // Per-goal judge model/provider (ADR-0019 Phase 2); undefined
+                // Per-goal judge model/provider (ADR-0019); undefined
                 // → falls back to the session/app-default provider.
                 model: goal.config.judgeModel,
                 provider: goal.config.judgeProvider,
@@ -2443,7 +2450,7 @@ export async function handleEvent(
                     lastResponse,
                     tokensDelta,
                     // Its usage is this conversation's chat row above; the
-                    // goal books nothing of its own (F02).
+                    // goal books nothing of its own.
                     budgetExceeded:
                       (sdkResult as unknown as { subtype?: string } | null)?.subtype ===
                       "error_max_budget_usd",
@@ -2479,7 +2486,7 @@ export async function handleEvent(
                     () => {}
                   )
                 } else if (outcome.kind === "continue") {
-                  // Pacing gate (ADR-0019 Phase 2): dispatch now / hold for a
+                  // Pacing gate (ADR-0019): dispatch now / hold for a
                   // manual "Continue" / defer past quiet-hours or the interval.
                   // The scheduler re-reads the goal so a pause/stop in the tiny
                   // window after handleTurnComplete returned cancels cleanly.

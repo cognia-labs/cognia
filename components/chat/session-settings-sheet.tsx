@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Per-session settings drawer (`SessionSettingsSheet`) and section-state
+ * helpers.
+ *
+ * Lets users inspect and configure a chat session's agent composition, model,
+ * runtime target, workspace host capabilities, and advanced execution options.
+ */
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CompositionPicker } from "@/components/agent/composition/composition-picker"
@@ -842,7 +849,7 @@ export function SessionSettingsSheet({
                 developerMode={developerMode}
                 advancedOpen={compositionAdvancedOpen}
                 onAdvancedOpenChange={setCompositionAdvancedOpen}
-                // Code presentation needs a strict sandbox (ADR-0117 Phase 4).
+                // Code presentation needs a strict sandbox (ADR-0117).
                 // When the execution Host cannot provide one the options stay
                 // listed and disabled with its reason, and a stored `code`
                 // selection degrades to `native` with a visible warning rather

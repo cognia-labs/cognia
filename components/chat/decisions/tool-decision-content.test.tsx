@@ -1,9 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
-import { ToolDecisionContent, bareToolName } from "./tool-decision-content"
+import { ToolDecisionContent, bareToolName, parseToolDisplayMeta } from "./tool-decision-content"
 import type { PendingApproval } from "@cognia/agent-config-types"
 
 jest.mock("next-intl", () => ({
@@ -48,6 +48,32 @@ describe("bareToolName", () => {
     expect(bareToolName("mcp__cognia-tools__bash")).toBe("bash")
     expect(bareToolName("mcp__other__bash")).toBe("mcp__other__bash")
     expect(bareToolName(undefined)).toBe("")
+  })
+})
+
+describe("parseToolDisplayMeta", () => {
+  it("humanizes plugin-tools and generic MCP names without losing the raw identifier", () => {
+    expect(
+      parseToolDisplayMeta(
+        approval({ toolName: "mcp__cognia-plugin-tools__desktop_window_read", input: {} })
+      )
+    ).toEqual({
+      title: "Desktop Window Read",
+      sourceKind: "plugin-tools",
+      serverLabel: undefined,
+      rawName: "mcp__cognia-plugin-tools__desktop_window_read",
+      showRawName: true,
+    })
+
+    expect(
+      parseToolDisplayMeta(approval({ toolName: "mcp__lark_bot__send_message", input: {} }))
+    ).toEqual({
+      title: "Send Message",
+      sourceKind: "mcp",
+      serverLabel: "Lark Bot",
+      rawName: "mcp__lark_bot__send_message",
+      showRawName: true,
+    })
   })
 })
 
@@ -199,10 +225,13 @@ describe("<ToolDecisionContent /> · external agent payloads", () => {
     expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
   })
 
-  it("highlights the generic fallback with the app's code themes", () => {
+  it("renders flat unknown inputs as a parameter table and highlights JSON with the app's code themes on toggle", () => {
     render(
       <ToolDecisionContent approval={approval({ toolName: "unknown_tool", input: { a: 1 } })} />
     )
+    expect(screen.getByTestId("approval-kv-preview")).toHaveTextContent("a")
+    expect(screen.getByTestId("approval-kv-preview")).toHaveTextContent("1")
+    fireEvent.click(screen.getByTestId("approval-toggle-json"))
     expect(screen.getByTestId("code-block")).toHaveAttribute("data-themes", "app-light app-dark")
   })
 

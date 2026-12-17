@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The thread's project actions (ADR-0268 P2) in the composer's More menu: the
+ * The thread's project actions (ADR-0268) in the composer's More menu: the
  * actions its workspace declares, run against the thread's working copy (its
  * worktree or checkout). `useThreadProjectActions` loads them; the toolbar
  * offers the row only when there is something to run.

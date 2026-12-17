@@ -1,6 +1,6 @@
 /**
  * The Router + Fusion mode the composer asks for, per conversation
- * (ADR-0188 B3, D23).
+ * (ADR-0188).
  *
  * `auto` — the default, and what an absent entry means — lets the router
  * decide (a direct turn unless an approved rule row picks a cascade or panel).
@@ -8,7 +8,7 @@
  * verified run explicitly.
  *
  * Read only while Router + Fusion chat is on: with it off the send path never
- * asks, so a stored choice changes nothing (D37). The picker is hidden then.
+ * asks, so a stored choice changes nothing. The picker is hidden then.
  * A per-device convenience, like the reply target, kept in local storage.
  */
 

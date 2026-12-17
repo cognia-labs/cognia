@@ -10,7 +10,7 @@
 //   - dashed  Shield      / sky     — sandbox enabled, microvm tier
 //   - box     Container   / teal    — sandbox enabled, container tier: the
 //                                     project's runtime environment on an
-//                                     always-on host (ADR-0224 A8)
+//                                     always-on host (ADR-0224)
 //   - monitor MonitorCheck/ violet  — sandbox enabled, cua-desktop tier: shell,
 //                                     file AND GUI work run inside a bound
 //                                     sandbox connection (Epic 5)

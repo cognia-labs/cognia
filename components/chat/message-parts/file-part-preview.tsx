@@ -1,8 +1,5 @@
 "use client"
 
-import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import { personalMessageEgressSource } from "@/lib/execution/personal-marks"
-
 // Inline preview for non-image `file` message parts. Markdown files use the
 // shared rendered/source surfaces, HTML files render live in the same
 // sanitized sandbox iframe the static artifact preview uses, other text files
@@ -10,6 +7,8 @@ import { personalMessageEgressSource } from "@/lib/execution/personal-marks"
 // play in the shared VideoBlock player. Binary or unknown files and fetch
 // failures retain the plain download fallback.
 
+import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
+import { personalMessageEgressSource } from "@/lib/execution/personal-marks"
 import { memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   detectDocumentTypeFromFilename,

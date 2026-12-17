@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { LimitsMeter } from "@/types/subscription"
@@ -101,6 +101,7 @@ describe("useWelcomeQuotaNotice", () => {
       providerId: "codex",
       sessionAccountId: undefined,
       characterAccountIdOverride: "pinned",
+      enabled: true,
     })
     expect(limitsHook).toHaveBeenCalledWith("anthropic", "acct-1")
   })
@@ -204,5 +205,74 @@ describe("useWelcomeQuotaNotice", () => {
   it("draws nothing once the exceeded window has reset", () => {
     limitsHook.mockReturnValue(reading([exceeded(Date.now() - 1000)]))
     expect(render()).toBeNull()
+  })
+
+  it("skips account IPC and limits queries when disabled or ineligible", () => {
+    render({ enabled: false })
+    expect(accountHook).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+    expect(limitsHook).toHaveBeenLastCalledWith("anthropic", "")
+  })
+
+  it("does not start a recurring timer for stale or already-reset readings, and clears the timer on reset", () => {
+    jest.useFakeTimers()
+    try {
+      const start = new Date("2026-12-16T12:00:00Z").getTime()
+      jest.setSystemTime(start)
+
+      // Stale reading starts no interval.
+      limitsHook.mockReturnValue(reading([exceeded(start + HOUR)], 16 * 60_000))
+      const stale = renderHook(() => useWelcomeQuotaNotice(input()))
+      expect(stale.result.current).toBeNull()
+      expect(jest.getTimerCount()).toBe(0)
+      stale.unmount()
+
+      // Active reading starts one 30s interval and clears it once resetAt passes.
+      limitsHook.mockReturnValue({
+        snapshot: {
+          provider: "anthropic",
+          meters: [exceeded(start + 45_000)],
+          fetchedAt: start - 10_000,
+        },
+      })
+      const active = renderHook(() => useWelcomeQuotaNotice(input()))
+      expect(active.result.current).not.toBeNull()
+      expect(jest.getTimerCount()).toBe(1)
+
+      act(() => {
+        jest.advanceTimersByTime(60_000)
+      })
+      expect(active.result.current).toBeNull()
+      expect(jest.getTimerCount()).toBe(0)
+      active.unmount()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("floors reset formatting against snapshot.fetchedAt on a long-mounted pane", () => {
+    jest.useFakeTimers()
+    try {
+      const mountTime = new Date("2026-12-16T12:00:00Z").getTime()
+      jest.setSystemTime(mountTime)
+      limitsHook.mockReturnValue({ snapshot: null })
+      const { result, rerender } = renderHook(() => useWelcomeQuotaNotice(input()))
+      expect(result.current).toBeNull()
+
+      // Three hours later, a fresh exhausted snapshot arrives resetting in 30 minutes.
+      const later = mountTime + 3 * HOUR
+      jest.setSystemTime(later)
+      limitsHook.mockReturnValue({
+        snapshot: {
+          provider: "anthropic",
+          meters: [exceeded(later + 30 * 60_000)],
+          fetchedAt: later,
+        },
+      })
+      rerender()
+      expect(result.current?.notice.description).toMatch(/30 minutes/)
+      expect(result.current?.notice.description).not.toMatch(/hour/)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

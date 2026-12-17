@@ -50,7 +50,7 @@ export function readReplyTo(message: { metadata?: unknown }): MessageReplyTo | n
 
 /**
  * A reply reference the way an RPC payload may carry it, or `null` when the
- * value is not one. Strict on purpose: the companion arm hands the result to
+ * value is not one. Strict on purpose: the companion RPC handler hands the result to
  * the runner unchanged, so an unexpected key must not ride into the row.
  */
 export function parseReplyToPayload(value: unknown): MessageReplyTo | null {

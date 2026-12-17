@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Interactive conversation minimap and turn-navigation rail for chat transcripts.
+ *
+ * Renders collapsed scrub markers and an expanded virtualized turn outline synced
+ * with viewport scroll position, date headers, bookmarks, and anchor shortcuts.
+ */
+
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { UIMessage } from "ai"
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual"

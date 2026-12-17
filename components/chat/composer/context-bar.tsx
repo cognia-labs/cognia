@@ -196,7 +196,7 @@ function validateWorktreeName(name: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// 环境 — the ProjectEnvironment the chat runs under.
+// Environment — the ProjectEnvironment the chat runs under.
 // ---------------------------------------------------------------------------
 
 const ENV_DEFAULT = "__default__"
@@ -255,8 +255,8 @@ function EnvSelect({ model, project, execution, onExecutionChange, t }: ControlP
 }
 
 // ---------------------------------------------------------------------------
-// 仓库 — which workspace root, and (in local mode) which branch the checkout
-// should be on when the conversation starts.
+// Repository — which workspace root, and (in local mode) which branch the
+// checkout should be on when the conversation starts.
 // ---------------------------------------------------------------------------
 
 function RepoControl({ model, project, execution, onExecutionChange, t }: ControlProps) {

@@ -6,7 +6,7 @@
  * everything that reports state to whoever is watching: session status,
  * member status, approvals, the steer queue, settings. The split is what lets
  * one orchestration run in three places. The desktop renderer and the
- * headless brain share `createProductionRoomDeps()` (the same lib modules
+ * headless Node backend share `createProductionRoomDeps()` (the same lib modules
  * work in both) and differ only in sinks, and a node test hands in fakes for
  * both without a store or a database in sight.
  */
@@ -250,10 +250,10 @@ export interface RoomRunnerSinks {
   }
   members: {
     setStatus: (sessionId: string, characterId: string, status: MemberStatus) => void
-    /** The tool a member is on, `Read · foo.ts`, or `null` when none (ADR-0177 batch 2). */
+    /** The tool a member is on, `Read · foo.ts`, or `null` when none (ADR-0177). */
     setActivity: (sessionId: string, characterId: string, activity: string | null) => void
     clearFor: (sessionId: string) => void
-    /** The user asked for one member to stop (ADR-0177 batch 3). */
+    /** The user asked for one member to stop (ADR-0177). */
     requestStop: (sessionId: string, characterId: string) => void
     isStopRequested: (sessionId: string, characterId: string) => boolean
     clearStopRequest: (sessionId: string, characterId: string) => void
@@ -287,9 +287,9 @@ export interface RoomRunnerSinks {
   }
   referencedPaths: () => { absolute: string; isDir: boolean }[]
   /**
-   * The human's typing signal (ADR-0177 batch 3). `lastTypedAt` is the time
+   * The human's typing signal (ADR-0177). `lastTypedAt` is the time
    * of the last keystroke in this room's composer, or `null` when the host
-   * has no such signal (a headless brain, whose humans type on companions).
+   * has no such signal (a headless Node backend, whose humans type on companions).
    */
   human: {
     lastTypedAt: (sessionId: string) => number | null

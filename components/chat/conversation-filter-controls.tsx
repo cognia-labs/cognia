@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Conversation list filter controls (`ConversationFilterMenu`,
+ * `ConversationSearchScopeControl`, and `ConversationFilterChips`).
+ *
+ * Provides sorting, search scope selection, saved filter views, and active
+ * filter chip rendering for the chat sidebar.
+ */
 import {
   ArrowDownUpIcon,
   BookmarkIcon,

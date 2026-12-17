@@ -41,7 +41,7 @@ interface ProjectTimelineOptions {
   /**
    * Optional broader branch-context messages (e.g. from across timeline page
    * boundaries) used to evaluate session-wide branch winners and `branchOwnerId`
-   * visibility so cross-turn edit branches stay consistent across pages (F18).
+   * visibility so cross-turn edit branches stay consistent across pages.
    */
   branchContextMessages?: readonly StoredMessage[]
 }
@@ -300,7 +300,7 @@ function completedTurn(
   globalBranchGroups: readonly TranscriptBranchGroupSummary[]
 ): TranscriptTimelineItem | null {
   // Use the session-wide visible set so cross-turn edit branches and their
-  // `branchOwnerId` follow-ups stay hidden rather than leaking into older turns (F18).
+  // `branchOwnerId` follow-ups stay hidden rather than leaking into older turns.
   const visible = messages.filter((message) => visibleIds.has(message.id))
   if (visible.length === 0) return null
   const userMessages = visible.filter((message) => message.role === "user")
@@ -370,7 +370,7 @@ export function projectTranscriptTimeline(
   const { messages, revision, activeTurnKey, activeBranchByGroup, branchContextMessages } = options
   // Evaluate branch visibility across the full span BEFORE partitioning into
   // turns so cross-turn edit siblings (`edit::...`) and `branchOwnerId`
-  // follow-ups hide unselected branches cleanly (F18).
+  // follow-ups hide unselected branches cleanly.
   const contextPool = branchContextMessages
     ? (() => {
         const byId = new Map<string, StoredMessage>()

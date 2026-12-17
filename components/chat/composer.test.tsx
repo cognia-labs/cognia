@@ -14,6 +14,10 @@ jest.mock("@/hooks/chat/use-remote-doc-staging", () => ({
   ),
 }))
 import { useRemoteDocStaging } from "@/hooks/chat/use-remote-doc-staging"
+import {
+  clearAllMockExtensions,
+  registerMockExtension,
+} from "@/components/plugins/test-utils/register-mock-extension"
 jest.mock("@/lib/i18n/runtime-translator", () => ({
   getRuntimeTranslator: async () => (key: string) => key,
 }))
@@ -303,10 +307,11 @@ describe("Composer — side chat input ownership", () => {
   }
   function renderComposer(onSend: jest.Mock = jest.fn(async () => undefined), id = "ses_42") {
     const Wrapper = withAdapter(makeAdapter())
-    const tree = (target: string) => (
+    const tree = (target: string, decisionDeck?: ReactNode) => (
       <Wrapper>
         <Composer
           session={mkSession({ id: target })}
+          decisionDeck={decisionDeck}
           onStartNewSession={async () => undefined}
           onOpenSettings={() => undefined}
           onSend={onSend}
@@ -317,6 +322,19 @@ describe("Composer — side chat input ownership", () => {
     const view = render(tree(id))
     return { view, tree, onSend, textarea: screen.getByRole("textbox") as HTMLTextAreaElement }
   }
+
+  it("keeps the attachment owner mounted while opening and resolving a tool approval", () => {
+    const { view, tree, textarea } = renderComposer()
+    const attach = screen.getByRole("button", { name: /attach$/i })
+    view.rerender(tree("ses_42", <button>Review request</button>))
+    expect(screen.getByRole("button", { name: "Review request" })).toBeVisible()
+    expect(attach).toBeInTheDocument()
+    expect(screen.getByRole("textbox")).toBe(textarea)
+    view.rerender(tree("ses_42"))
+    expect(screen.queryByRole("button", { name: "Review request" })).toBeNull()
+    expect(attach).toBeInTheDocument()
+    expect(screen.getByRole("textbox")).toBe(textarea)
+  })
 
   beforeEach(async () => {
     const { ensureResourceWorkbenchSession } =
@@ -1201,7 +1219,7 @@ describe("Composer — # file memory", () => {
 })
 
 describe("Composer — run status slot", () => {
-  it("docks the host's run strip directly on top of the input card, inset by the skin radius", () => {
+  it("docks the host's run strip flush inside the unified fused card matching the skin radius", () => {
     const Wrapper = withAdapter(makeAdapter())
     render(
       <Wrapper>
@@ -1215,25 +1233,33 @@ describe("Composer — run status slot", () => {
         />
       </Wrapper>
     )
+    const shell = document.querySelector('[data-slot="composer-fused-shell"]') as HTMLElement
     const slot = document.querySelector('[data-slot="composer-run-status"]') as HTMLElement
+    expect(shell).toContainElement(slot)
     expect(slot).toContainElement(screen.getByTestId("run-strip"))
-    // Classic skin: 16px card radius → the strip's sides land where the
-    // card's top edge turns straight (16px inset), 10px strip corners.
-    expect(slot.style.paddingInline).toBe("16px")
-    expect(slot.style.getPropertyValue("--run-strip-radius")).toBe("10px")
-    // Flush against the card: the very next element is the box itself.
-    expect(slot.nextElementSibling).toBe(document.querySelector("[data-composer-layout]"))
+    // Classic skin: 16px unified card radius, flush full-width upper deck (no inset hat).
+    expect(shell.style.borderRadius).toBe("16px")
+    expect(slot.style.paddingInline).toBe("")
   })
 
-  // The phone card rounds to 28px, not the classic skin's 16px. Insetting by
-  // the skin's radius ended the strip's sides on the card's curve, leaving a
-  // visible gap at both ends above the card.
-  it("insets the strip by the stacked card's own radius on the phone layout", () => {
+  it("matches the stacked card's 28px radius on the compact phone layout without remounting the textarea", () => {
     useSettingsStore.setState({
       settings: { composerBehavior: { compactLayout: true } } as never,
     })
     const Wrapper = withAdapter(makeAdapter())
-    render(
+    const { rerender } = render(
+      <Wrapper>
+        <Composer
+          session={mkSession()}
+          onStartNewSession={async () => undefined}
+          onOpenSettings={() => undefined}
+          onSend={async () => undefined}
+          onStop={() => undefined}
+        />
+      </Wrapper>
+    )
+    const initialTextarea = screen.getByRole("textbox")
+    rerender(
       <Wrapper>
         <Composer
           session={mkSession()}
@@ -1245,13 +1271,14 @@ describe("Composer — run status slot", () => {
         />
       </Wrapper>
     )
-    const slot = document.querySelector('[data-slot="composer-run-status"]') as HTMLElement
+    const shell = document.querySelector('[data-slot="composer-fused-shell"]') as HTMLElement
     expect(document.querySelector("[data-composer-layout]")).toHaveAttribute(
       "data-composer-layout",
       "compact"
     )
-    expect(slot.style.paddingInline).toBe("28px")
-    expect(slot.style.getPropertyValue("--run-strip-radius")).toBe("17px")
+    expect(shell.style.borderRadius).toBe("28px")
+    // Zero remount across idle -> fused transition preserves textarea focus & DOM identity.
+    expect(screen.getByRole("textbox")).toBe(initialTextarea)
   })
 
   it("renders no slot when the host has no run strip", () => {
@@ -1268,6 +1295,43 @@ describe("Composer — run status slot", () => {
       </Wrapper>
     )
     expect(document.querySelector('[data-slot="composer-run-status"]')).toBeNull()
+  })
+
+  it("mounts chat.input.deck inside the fused upper deck and yields when a decisionDeck takes over", () => {
+    const PluginDeck = () => <div data-testid="plugin-composer-deck">Plugin Deck</div>
+    registerMockExtension("chat.input.deck", PluginDeck)
+    try {
+      const Wrapper = withAdapter(makeAdapter())
+      const { rerender } = render(
+        <Wrapper>
+          <Composer
+            session={mkSession()}
+            onStartNewSession={async () => undefined}
+            onOpenSettings={() => undefined}
+            onSend={async () => undefined}
+            onStop={() => undefined}
+          />
+        </Wrapper>
+      )
+      expect(screen.getByTestId("plugin-composer-deck")).toBeInTheDocument()
+
+      rerender(
+        <Wrapper>
+          <Composer
+            session={mkSession()}
+            onStartNewSession={async () => undefined}
+            onOpenSettings={() => undefined}
+            onSend={async () => undefined}
+            onStop={() => undefined}
+            decisionDeck={<div data-testid="host-decision-deck">Approve tool</div>}
+          />
+        </Wrapper>
+      )
+      expect(screen.getByTestId("host-decision-deck")).toBeInTheDocument()
+      expect(screen.queryByTestId("plugin-composer-deck")).not.toBeInTheDocument()
+    } finally {
+      clearAllMockExtensions()
+    }
   })
 })
 

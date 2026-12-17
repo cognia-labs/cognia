@@ -310,7 +310,7 @@ export function AttachmentPreview(props: AttachmentPreviewProps) {
   // Images and sampled video frames are what a recipient that cannot see
   // images misses; documents still reach it as text. Only a native video route
   // on the built-in lane bypasses vision — sampled frames/storyboards on a
-  // visionless built-in model still require image vision (F03).
+  // visionless built-in model still require image vision.
   const imageInput = props.imageInput
   const agentLane =
     imageInput?.accepted === false &&

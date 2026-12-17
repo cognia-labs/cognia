@@ -1,7 +1,7 @@
 /**
  * Message Markdown as standalone HTML, for the places a message leaves the app
  * as markup: the HTML export, a shared conversation page and the rich
- * clipboard (D11). Block Markdown renders as blocks (headings, lists, tables,
+ * clipboard. Block Markdown renders as blocks (headings, lists, tables,
  * fenced code), so a shared answer reads the way it did in the chat.
  *
  * The output is safe to drop into a page another person opens: raw HTML in the

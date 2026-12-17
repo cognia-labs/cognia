@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The catch-up card of a shared room (ADR-0177 batch 5, ADR-0252 §6).
+ * The catch-up card of a shared room (ADR-0177, ADR-0252 §6).
  *
  * Drawn by the message list above the "new messages" line when the room is
  * shared and enough is unread to be worth a summary. It asks nothing until

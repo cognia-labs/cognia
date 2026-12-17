@@ -152,13 +152,15 @@ describe("ToolApprovalDialog — input previews", () => {
     expect(screen.getByTestId("approval-write-preview")).toHaveTextContent("new.ts")
   })
 
-  it("falls back to the JSON dump for unknown tools", () => {
+  it("renders a structured parameter table and switches to JSON dump for unknown tools", () => {
     render(
       <ToolApprovalDialog
         approval={approval({ toolName: "mystery", input: { a: 1 } })}
         onRespond={jest.fn()}
       />
     )
+    expect(screen.getByTestId("approval-kv-preview")).toHaveTextContent("1")
+    fireEvent.click(screen.getByTestId("approval-toggle-json"))
     expect(screen.getByTestId("code-block")).toHaveAttribute("data-language", "json")
   })
 
@@ -213,7 +215,9 @@ describe("ToolApprovalDialog — input previews", () => {
     )
     const name = screen.getByText("mcp__cognia-plugin-tools__some_extremely_long_tool_name")
     expect(name).toHaveClass("break-all")
-    // The JSON preview sits inside a shrinkable (`min-w-0`) section.
+    // Both the structured table and toggled JSON preview sit inside shrinkable (`min-w-0`) sections.
+    expect(screen.getByTestId("approval-kv-preview").closest(".min-w-0")).not.toBeNull()
+    fireEvent.click(screen.getByTestId("approval-toggle-json"))
     const preview = screen.getByTestId("code-block")
     expect(preview.closest(".min-w-0")).not.toBeNull()
   })

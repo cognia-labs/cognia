@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Live-Text-style selectable overlay (ADR-0024 Phase 2 / 2b).
+ * Live-Text-style selectable overlay (ADR-0024 / 2b).
  *
  * Renders the source page image with transparent, user-selectable text spans
  * positioned over each block's bbox (Apple Live Text / PowerToys Text Extractor

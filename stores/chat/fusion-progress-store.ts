@@ -1,6 +1,6 @@
 /**
  * The Router + Fusion cascade or panel run in flight in each conversation
- * (ADR-0188 B3, D7/D23).
+ * (ADR-0188).
  *
  * A fusion turn is verified_buffered: nothing is shown until the answer has
  * been checked. The progress card above the composer reads this store so the

@@ -1237,6 +1237,36 @@ describe("Claude chat send-option seam", () => {
     )
   })
 
+  it("only registers admission for a new local interactive run", async () => {
+    const onLocalRunAdmission = jest.fn()
+    const send = (interactive: boolean) =>
+      buildSendOptions(
+        { id: "s1" } as never,
+        "hello",
+        undefined,
+        { runId: "r1", turnId: "t1", attemptId: "a1" },
+        undefined,
+        {
+          deferExecutionRun: true,
+          localAuthorization: LOCAL_PERSON_RUN,
+          interactive,
+          onLocalRunAdmission,
+        }
+      )
+    await send(true)
+    expect(jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0].onLocalRunAdmission).toBe(
+      onLocalRunAdmission
+    )
+    await send(false)
+    expect(
+      jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0].onLocalRunAdmission
+    ).toBeUndefined()
+    jest.mocked(getExecutionRun).mockResolvedValueOnce({ id: "accepted" } as never)
+    await send(true)
+    expect(
+      jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0].onLocalRunAdmission
+    ).toBeUndefined()
+  })
   it("carries a reserved turn identity through deferred resolution without creating its row", async () => {
     await buildSendOptions(
       { id: "s1" } as never,

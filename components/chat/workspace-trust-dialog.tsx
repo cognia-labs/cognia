@@ -3,15 +3,19 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { ShieldAlertIcon } from "lucide-react"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import { trustWorkspaceRoot } from "@/lib/workspace/trust-actions"
 import { loggers } from "@cognia/logging"
 
@@ -72,57 +76,52 @@ export function WorkspaceTrustDialog({ workspacePath, pendingActions, onResolved
     <Dialog open={open}>
       <DialogContent
         showCloseButton={false}
-        className="max-w-xl max-w-[calc(100vw-2rem)] sm:max-w-xl"
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-xl")}
       >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldAlertIcon className="size-4 text-warning" />
-            {t("title")}
-          </DialogTitle>
-          <DialogDescription>{t("description")}</DialogDescription>
-        </DialogHeader>
+        <DecisionDialogHeader tone="warning" icon={<ShieldAlertIcon />}>
+          <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
+            {t("description")}
+          </DialogDescription>
+        </DecisionDialogHeader>
 
         {workspacePath && (
-          <div className="space-y-3 text-sm">
-            <div>
-              <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                {t("workspaceLabel")}
-              </div>
-              <div className="break-all font-mono text-xs">{workspacePath}</div>
-            </div>
-            {pendingActions.length > 0 && (
-              <div>
-                <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  {t("aboutToRunLabel")}
-                </div>
-                <ul className="list-disc pl-5 text-sm">
-                  {pendingActions.map((a, i) => (
-                    <li key={i}>{a}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+          <DecisionDialogBody>
+            <DecisionSurfaceBox>
+              <DecisionKeyValueList>
+                <DecisionKeyValueRow label={t("workspaceLabel")} value={workspacePath} />
+                {pendingActions.length > 0 && (
+                  <DecisionKeyValueRow
+                    label={t("aboutToRunLabel")}
+                    mono={false}
+                    value={
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {pendingActions.map((a, i) => (
+                          <li key={i}>{a}</li>
+                        ))}
+                      </ul>
+                    }
+                  />
+                )}
+              </DecisionKeyValueList>
+            </DecisionSurfaceBox>
             <p className="text-xs text-muted-foreground">{t("revokeHint")}</p>
             {errorMessage ? (
-              <p
-                role="alert"
-                className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
-                data-testid="workspace-trust-error"
-              >
+              <DecisionCallout tone="danger" role="alert" data-testid="workspace-trust-error">
                 {errorMessage}
-              </p>
+              </DecisionCallout>
             ) : null}
-          </div>
+          </DecisionDialogBody>
         )}
 
-        <DialogFooter>
+        <DecisionDialogFooter>
           <Button variant="outline" disabled={busy} onClick={() => onResolved(false)}>
             {t("dontRun")}
           </Button>
           <Button disabled={busy} onClick={handleTrust}>
             {busy ? t("saving") : t("trust")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

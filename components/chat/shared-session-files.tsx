@@ -232,7 +232,7 @@ export function SharedSessionFiles({
     }
   }
 
-  // "Save to team files" (ADR-0262 S5): the file's bytes, read through the
+  // "Save to team files" (ADR-0262): the file's bytes, read through the
   // host when the save runs, so its host must be online then.
   const teamFiles = usePort("team-files")
   const [saveSource, setSaveSource] = useState<SaveToTeamFilesSource | null>(null)

@@ -37,7 +37,7 @@ export interface TranscriptSource {
   capabilities(): Promise<TranscriptCapabilitiesV1>
   timeline(request: SessionTimelineRequest): Promise<SessionTimelinePage>
   turnMessages(request: SessionTurnMessagesRequest): Promise<SessionTurnMessagesPage>
-  /** Locate a specific message inside the Host's timeline projection (F6). */
+  /** Locate a specific message inside the Host's timeline projection. */
   locateMessage?(request: { sessionId: string; messageId: string }): Promise<SessionMessageLocation>
   /**
    * `turnKeys` names the turns the bump changed, when the Host could name
@@ -160,7 +160,7 @@ export function createRemoteTranscriptSource(
     },
     async turnMessages(request) {
       // The wire pages by pageSize/pageToken and answers the page envelope
-      // (ADR-0175 B3). The transcript protocol keeps its own cursor words,
+      // (ADR-0175). The transcript protocol keeps its own cursor words,
       // so the token rides in `nextCursor` and comes back as `cursor`.
       const page = await current().call<
         Page<SessionTurnMessagesPage["messages"][number]> &

@@ -97,7 +97,7 @@ export function CompanionTranscriptMessages({
   const refusedMessages = refused.messages
   const characterById = useStableCharacterById(useCharacters())
   const messageDisplay = useMessageDisplay(messageDisplayOverride)
-  // A member agent's reply arrives live from the person brain (P6e), never
+  // A member agent's reply arrives live from the person brain, never
   // through this store: draw it in place of the timeline's older copy.
   const liveReply = useTranscriptLiveTurn(
     sessionId,

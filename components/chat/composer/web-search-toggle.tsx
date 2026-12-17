@@ -148,10 +148,18 @@ export function WebSearchToggle({
   // its tab.
   const webToolsOff = settings?.webTools?.enabled === false
   // `searchEnabled` defaults OFF (the resolver reads `?? false`), so anything
-  // but an explicit true means the master switch is the thing to flip.
+  // but an explicit true means the master switch is the thing to flip. When
+  // the runtime already provides native WebSearch, show an informative note
+  // rather than a misleading "no search provider" error.
   const searchOff = settings?.searchEnabled !== true
   const unavailable = !webAccess.preSearch
-  const setupKey = webToolsOff ? "setupToolsOff" : searchOff ? "setupSwitchOff" : "setupNoProvider"
+  const setupKey = webToolsOff
+    ? "setupToolsOff"
+    : webAccess.mode === "native" && !webAccess.searchProviderId
+      ? "setupNativePreSearch"
+      : searchOff
+        ? "setupSwitchOff"
+        : "setupNoProvider"
   // The settings tab the setup card offers — null when the row behaves as a
   // real toggle (or has nowhere to send the user).
   const setupTab: SettingsTab | null =

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The team files the next message brings (ADR-0262 S6): one chip per file,
+ * The team files the next message brings (ADR-0262): one chip per file,
  * staged by the `+` menu's picker or Files' "Use in chat". The Host that runs
  * the turn fetches each into the working folder before the agent starts.
  *

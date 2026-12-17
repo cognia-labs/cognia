@@ -60,7 +60,7 @@ export interface AgentChatSessionControlContext {
 }
 
 /**
- * Pinned cancel handle for an in-flight paired-Host external turn (A10).
+ * Pinned cancel handle for an in-flight paired-Host external turn.
  * Registered before the start RPC leaves the client so clicking Stop before
  * `session_start` establishes a native session link — or after the user
  * switches active Hosts — still routes `external_agent_cancel_run` to the
@@ -109,7 +109,7 @@ export async function abortRunningChatTurn(
     // Durable HostState action owns the interrupt; the runner retries it
     // with the same action id after reconnect.
   } else if (pairedStop) {
-    // R-09 (A10): start the pinned cancel RPC BEFORE aborting `gatewayController`
+    // Start the pinned cancel RPC BEFORE aborting `gatewayController`
     // so the shared `pendingCancelDelivery` promise captures the live `runOrigins`
     // pin (`pin.refs > 0`) and avoids duplicate or broken cancel calls.
     const cancelling = pairedStop.cancel()
@@ -302,7 +302,7 @@ export async function stopChatTurn(
     // turn still running, and a cancelled checkout would strand it.
     checkoutAbortRef.current.get(sessionId)?.abort()
     checkoutAbortRef.current.delete(sessionId)
-    // A15: dispatch the interrupt BEFORE transitioning chat status to `idle`,
+    // Dispatch the interrupt BEFORE transitioning chat status to `idle`,
     // so `subscribeToSettleEdges` never starts workspace settlement before the
     // interrupt has been sent. The UI still leaves streaming immediately while
     // workspace settlement waits for `stopProof` (bounded by `stopDeadline`).
@@ -396,7 +396,7 @@ export async function closeChatSession(
       localController.abort()
       standaloneAbortRef.current.delete(sessionId)
     } else if (pairedStop) {
-      // P2-5 (A10): closing a paired external chat tab cancels the pinned Host run.
+      // Closing a paired external chat tab cancels the pinned Host run.
       const cancelling = pairedStop.cancel()
       gatewayController?.abort()
       await cancelling

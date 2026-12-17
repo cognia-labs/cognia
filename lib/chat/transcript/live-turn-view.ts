@@ -1,5 +1,5 @@
 /**
- * Drawing a member agent's live reply beside the Host's timeline (P6e).
+ * Drawing a member agent's live reply beside the Host's timeline.
  *
  * The brain persists the reply about once a second while the live frames
  * (`live-frames.ts`) arrive every tenth of a second, so a timeline read during

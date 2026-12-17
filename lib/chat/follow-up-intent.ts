@@ -41,7 +41,7 @@ export interface LiveSteerFacts {
   room?: boolean
   /** The turn is still waiting to start (its working tree, its admission). */
   turnQueued?: boolean
-  /** A Cascade or Panel run (ADR-0188 D19). */
+  /** A Cascade or Panel run (ADR-0188). */
   fusionTurn?: boolean
   /** The Host takes `turn.steer` from this device; `false` only when it is known not to. */
   hostTakesSteer?: boolean

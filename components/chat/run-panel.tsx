@@ -18,7 +18,7 @@
  * Mounts while the bound session is busy OR has a queued steer, and ALSO when
  * idle if the last turn left a replayable record (a one-line "Last run" bar
  * that expands to the same sections), or while the conversation has open task
- * work: the task chip ("Step 3/7 · Run the tests") rides the strip and opens
+ * work: the task chip ("Step 3/7 · Run the tests") appears on the strip and opens
  * the dock's Tasks panel, which holds the full list on every form factor. The elapsed timer ticks once a second and
  * only while busy, reading the active-work clock so it freezes during approval.
  *
@@ -38,6 +38,7 @@ import { useShallow } from "zustand/react/shallow"
 import { useTranslations } from "next-intl"
 import { motion } from "motion/react"
 import {
+  ArrowUpRightIcon,
   BotIcon,
   ChevronRightIcon,
   GripVerticalIcon,
@@ -99,9 +100,16 @@ import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import {
   activeElapsedMs,
   formatRunElapsed,
+  formatTtftMs,
+  measureTtftMs,
   selectActiveToolLines,
   selectRunningSubagentChip,
 } from "@/lib/chat/run-status"
+import {
+  inspectConversationFocus,
+  useCanInspectConversationFocus,
+} from "@/lib/chat/conversation-focus"
+import { useUIStore } from "@/stores/ui/ui-store"
 import { deriveRunRecord, toRunStatus } from "@/lib/chat/run-record"
 import { getLatestUsage } from "@/lib/usage/context-usage"
 import { useSettingsStore } from "@/stores/settings"
@@ -116,6 +124,8 @@ import type { RunStatusBarSettings } from "@cognia/agent-config-types"
 import { formatBucketCost } from "@/lib/usage/session-analytics"
 import { formatTokens, formatTokensPerSec, tokensPerSecond } from "@/types/system/usage"
 import { TaskProgressChip, useSessionTaskChip } from "@/components/tasks/task-progress-chip"
+import { usePluginSlotHasExtensions } from "@/components/plugins/plugin-extension-slot"
+import { PluginExtensionSlotWithOverflow } from "@/components/plugins/plugin-extension-slot-with-overflow"
 import { useConversationActivity } from "@/hooks/connectors/use-conversation-activity"
 import { useConversationAssignmentEvents } from "@/hooks/connectors/use-conversation-assignment-events"
 import { ConversationActivityNotice } from "@/components/inbox/conversation-activity-log"
@@ -559,6 +569,11 @@ function RunPanelImpl({
   const subAgents = useSubagentRuntimeStore((s) => s.subAgents)
   const runBarCfg = useSettingsStore((s) => s.settings?.runStatusBar)
   const resolvedBar = useMemo(() => resolveRunStatusBarSettings(runBarCfg), [runBarCfg])
+  const runShowWhenIdle = useUIStore((s) => s.runShowWhenIdle)
+  const runShowTtft = useUIStore((s) => s.runShowTtft)
+  const runInspectBehavior = useUIStore((s) => s.runInspectBehavior)
+  const canInspectFocus = useCanInspectConversationFocus()
+  const hasActivityExtensions = usePluginSlotHasExtensions("chat.input.activity")
   const jumpToMessage = useChatViewportStore((s) => s.jumpToMessage)
   const steerInterruptConfirmed = useSettingsStore((s) => s.settings?.steerInterruptConfirmed)
   const saveSettings = useSettingsStore((s) => s.save)
@@ -590,6 +605,14 @@ function RunPanelImpl({
         toolTimestamps,
       }),
     [sessionId, runId, messages, timing, status, toolTimestamps]
+  )
+  const activitySlotContext = useMemo(
+    () => ({
+      sessionId: sessionId ?? undefined,
+      status: toRunStatus(status),
+      toolCount: record.counts.tools,
+    }),
+    [record.counts.tools, sessionId, status]
   )
   // The live clock above is reset the instant a turn settles, so the replay
   // summary reads the finished turn's duration from here instead — `null`
@@ -640,21 +663,44 @@ function RunPanelImpl({
   // The queue is a section of the expanded body, so a queue alone is enough to
   // make the panel expandable — a turn can have follow-ups before its first tool.
   const expandable = hasWork || queueDepth > 0 || activityCount > 0
-  const replay = !busy && steerQueue.length === 0 && hasWork
+  // Idle "Last run" replay is off by default (`runShowWhenIdle: false`) so a
+  // quiet composer shows zero clutter above the input box unless opted in.
+  const replay = !busy && steerQueue.length === 0 && hasWork && runShowWhenIdle
 
-  // Nothing live, nothing queued, no replayable record, no open tasks → nothing.
+  // Nothing live, nothing queued, no opted-in replayable record, no open tasks → nothing.
   if (!busy && steerQueue.length === 0 && !replay && activityCount === 0 && !taskChip) return null
 
   const elapsedMs = activeElapsedMs(timing, toRunStatus(status), now) ?? (busy ? null : lastTurnMs)
   const elapsed = elapsedMs != null ? formatRunElapsed(elapsedMs) : null
-  // The newest running tool rides the summary line; the expanded body lists
+  const ttftMs = busy && runShowTtft ? measureTtftMs(timing) : null
+  // The newest running tool appears on the summary line; the expanded body lists
   // them all. Parallel calls collapse to the newest plus a count.
   const activeTools = busy ? selectActiveToolLines(messages, Number.MAX_SAFE_INTEGER) : []
   const currentTool = activeTools.length > 0 ? activeTools[activeTools.length - 1] : null
   const subagentChip = busy ? selectRunningSubagentChip(subAgents) : null
   const awaitingApproval = status === "awaiting_approval"
   const verb = awaitingApproval ? t("waitingApproval") : t("working")
-  const toggle = () => setExpanded((v) => !v)
+  const canDockInspect = Boolean(sessionId && canInspectFocus && runInspectBehavior !== "inline")
+  const openTraceInspector = () => {
+    if (!sessionId) return
+    const routed = inspectConversationFocus(
+      sessionId,
+      currentTool ? { kind: "tool-call", callId: currentTool.id } : { kind: "run-trace" }
+    )
+    if (!routed && expandable) setExpanded((v) => !v)
+  }
+  const toggle = () => {
+    if (
+      runInspectBehavior === "dock" &&
+      canDockInspect &&
+      queueDepth === 0 &&
+      activityCount === 0
+    ) {
+      openTraceInspector()
+      return
+    }
+    setExpanded((v) => !v)
+  }
 
   // The summary line. One line at every width: the state and the clock never
   // wrap, the running tool takes whatever is left and truncates.
@@ -679,6 +725,17 @@ function RunPanelImpl({
           </span>
         </>
       )}
+      {ttftMs != null && (
+        <>
+          <Dot />
+          <span
+            className="shrink-0 tabular-nums text-muted-foreground"
+            data-testid="run-status-ttft"
+          >
+            {t("metricTtft", { value: formatTtftMs(ttftMs) })}
+          </span>
+        </>
+      )}
       {resolvedBar.showTools && record.counts.tools > 0 && (
         <>
           <Dot />
@@ -690,7 +747,7 @@ function RunPanelImpl({
           </span>
         </>
       )}
-      {currentTool && (
+      {currentTool && !canDockInspect && (
         <>
           <Dot />
           <span
@@ -741,41 +798,71 @@ function RunPanelImpl({
       aria-live="polite"
       aria-atomic="false"
       data-testid="run-status-bar"
-      // A tab on the card's top edge rather than a floating band: open at the
-      // bottom so it meets the card's border, top corners following the card
-      // (`--run-strip-radius`, set by the composer's slot), quieter fill than
-      // the card itself.
-      className={cn(
-        "@container/runpanel flex flex-col gap-1 rounded-t-[var(--run-strip-radius,0.625rem)] border border-b-0 border-border/60 bg-muted/45 px-2.5 py-1 text-xs backdrop-blur-sm",
-        className
-      )}
+      // Flush full-width upper deck inside `ComposerFusedWrapper` (which owns
+      // the outer rounded top shell & hairline separator).
+      className={cn("@container/runpanel flex flex-col gap-1 px-3 py-1.5 text-xs", className)}
     >
-      {summary &&
-        (expandable ? (
-          // The whole summary line is the disclosure: a big target on a phone,
-          // and nothing on the strip that a stray tap could turn into an
-          // interrupt.
-          <button
-            type="button"
-            onClick={toggle}
-            aria-expanded={expanded}
-            aria-controls={PANEL_BODY_ID}
-            data-testid="run-panel-toggle"
-            className="-mx-1 flex min-h-6 min-w-0 items-center gap-1.5 rounded px-1 text-left hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <ChevronRightIcon
-              className={cn(
-                "size-3 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
-                expanded && "rotate-90"
-              )}
-              aria-hidden
-            />
-            <span className="sr-only">{expanded ? tp("collapse") : tp("expand")}</span>
-            {summary}
-          </button>
-        ) : (
-          <div className="flex min-h-6 min-w-0 items-center gap-1.5">{summary}</div>
-        ))}
+      {summary && (
+        <div className="flex min-h-6 min-w-0 items-center gap-1.5">
+          {expandable ? (
+            // The summary line opens inline details (or dock trace when configured
+            // to "dock" with no queue), with nothing a stray tap could turn into
+            // an interrupt.
+            <button
+              type="button"
+              onClick={toggle}
+              aria-expanded={expanded}
+              aria-controls={PANEL_BODY_ID}
+              data-testid="run-panel-toggle"
+              className="-mx-1 flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1 text-left hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11"
+            >
+              <ChevronRightIcon
+                className={cn(
+                  "size-3 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+                  expanded && "rotate-90"
+                )}
+                aria-hidden
+              />
+              <span className="sr-only">{expanded ? tp("collapse") : tp("expand")}</span>
+              {summary}
+            </button>
+          ) : (
+            <div className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5">{summary}</div>
+          )}
+
+          {busy && currentTool && canDockInspect ? (
+            <button
+              type="button"
+              onClick={openTraceInspector}
+              title={currentTool.label}
+              aria-label={`${currentTool.label} — ${t("inspectTool")}`}
+              data-testid="run-status-current-tool"
+              className="flex min-w-0 max-w-[45%] shrink items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground/90 underline-offset-2 hover:bg-foreground/5 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11"
+            >
+              <span className="min-w-0 truncate">{currentTool.label}</span>
+              {activeTools.length > 1 ? (
+                <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground/70">
+                  {`+${activeTools.length - 1}`}
+                </span>
+              ) : null}
+              <ArrowUpRightIcon className="size-3 shrink-0 opacity-70" aria-hidden />
+            </button>
+          ) : canDockInspect && (busy || hasWork) ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={openTraceInspector}
+              data-testid="run-panel-inspect"
+              className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground pointer-coarse:min-h-11"
+              aria-label={t("inspectTool")}
+            >
+              <span>{t("inspectTool")}</span>
+              <ArrowUpRightIcon className="size-3" aria-hidden />
+            </Button>
+          ) : null}
+        </div>
+      )}
 
       {!busy && !replay && queueDepth > 0 && (
         // Not busy, not replayable, but a queue lingers — the turn ended
@@ -827,7 +914,7 @@ function RunPanelImpl({
 
       <RunBarMetrics totals={usageTotals} cfg={resolvedBar} />
 
-      {(queueDepth > 0 || subagentChip) && (
+      {(queueDepth > 0 || subagentChip || (busy && hasActivityExtensions)) && (
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
           {queueDepth > 0 && (
             <SteerQueueChip count={queueDepth} expanded={expanded} onToggle={toggle} />
@@ -840,6 +927,15 @@ function RunPanelImpl({
               {subagentChip.count > 1 ? `×${subagentChip.count}` : ""}
             </span>
           )}
+          {busy && hasActivityExtensions ? (
+            <PluginExtensionSlotWithOverflow
+              point="chat.input.activity"
+              limit={2}
+              context={activitySlotContext}
+              className="flex items-center gap-1 empty:hidden"
+              overflowLabel={tp("activityPluginOverflow")}
+            />
+          ) : null}
           {queueDepth > 0 && busy && onSteerNow && (
             <Button
               type="button"

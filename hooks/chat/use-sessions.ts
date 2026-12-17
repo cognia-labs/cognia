@@ -43,7 +43,7 @@ import {
   getRuntimeTargetScopeKey,
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
-import { getDb } from "@/lib/db/schema"
+import { getDb, withDbReadRetry } from "@/lib/db/schema"
 import type { SessionListReadCache } from "@/lib/db/session-list"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -157,6 +157,12 @@ export function useSessions({
   // isolated. Re-runs the live query on a project switch (it's in the deps).
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const projectStoreLoaded = useProjectStore((s) => s.loaded)
+  const projectLoadFailed = useProjectStore((s) => s.loadFailed)
+  const [listAttempt, setListAttempt] = useState(0)
+  const retrySessionList = useCallback(() => {
+    if (projectLoadFailed) void useProjectStore.getState().load()
+    else setListAttempt((attempt) => attempt + 1)
+  }, [projectLoadFailed])
   const previousScopeRef = useRef(scopeKey)
   useEffect(() => {
     if (!ownsTranscript || previousScopeRef.current === scopeKey) return
@@ -193,16 +199,27 @@ export function useSessions({
   // previous array, which `useLiveQuery` skips without rendering at all.
   const listRead = useLiveQuery(
     async function readSessionList() {
-      if (typeof window === "undefined") return { key: scopeKey, rows: EMPTY_SESSIONS }
-      if (!enabled) return { key: scopeKey, rows: EMPTY_SESSIONS }
-      if (!projectStoreLoaded || !activeProjectId) return { key: scopeKey, rows: EMPTY_SESSIONS }
+      // useLiveQuery retains its last result while the next query runs. Publishing
+      // [] before hydration would briefly show an empty workspace on first load.
+      if (typeof window === "undefined" || !enabled || !projectStoreLoaded || !activeProjectId)
+        return undefined
       // Scoped reads keep the conversations of NO workspace (a paired client's
       // host-synced history, pre-workspace chats) — see `listWorkspaceSessions`.
-      const rows = await (listOnly
-        ? listSessionListRows(crossWorkspace ? undefined : activeProjectId, listCache)
-        : crossWorkspace
-          ? listSessions()
-          : listWorkspaceSessions(activeProjectId))
+      let rows: ChatSession[]
+      try {
+        rows = await withDbReadRetry(() =>
+          listOnly
+            ? listSessionListRows(crossWorkspace ? undefined : activeProjectId, listCache)
+            : crossWorkspace
+              ? listSessions()
+              : listWorkspaceSessions(activeProjectId)
+        )
+      } catch (error) {
+        if (!isCurrentScope()) return undefined
+        if (!listOnly) throw error
+        chatLog.warn("Conversation list read failed", { error })
+        return { key: scopeKey, failedAttempt: listAttempt, rows: undefined }
+      }
       if (!isCurrentScope()) return undefined
       const previous = sharedSessionsRef.current
       const shared = shareUnchangedSessions(
@@ -216,9 +233,25 @@ export function useSessions({
       sharedSessionsRef.current = snapshot
       return snapshot
     },
-    [activeProjectId, projectStoreLoaded, crossWorkspace, enabled, listOnly, scopeKey, listCache]
+    [
+      activeProjectId,
+      projectStoreLoaded,
+      crossWorkspace,
+      enabled,
+      listOnly,
+      scopeKey,
+      listCache,
+      listAttempt,
+    ]
   )
   const sessions = listRead?.key === scopeKey ? listRead.rows : undefined
+  const listFailed =
+    enabled &&
+    projectStoreLoaded &&
+    ((projectLoadFailed && !activeProjectId) ||
+      (listRead?.key === scopeKey &&
+        "failedAttempt" in listRead &&
+        listRead.failedAttempt === listAttempt))
   const exposedSessions = useMemo(() => {
     if (!Array.isArray(sessions)) return []
     const exposed = filterExposedSessions(sessions, "main-list")
@@ -968,13 +1001,12 @@ export function useSessions({
      * pending, not gone. Always false for a full (non-`listOnly`) list.
      */
     paneSessionsPending: listOnly && paneRows === undefined && paneIds.length > 0,
-    // `useLiveQuery` returns `undefined` until the first Dexie read resolves;
-    // distinguishing that from a genuinely empty list lets the session list
-    // show a skeleton instead of flashing the empty state on cold start. The
-    // query also answers `[]` while the project store is still hydrating (it
-    // has no workspace to scope to yet), so that counts as loading too — that
-    // `[]` is "not asked yet", not "you have no conversations".
-    isLoadingSessions: sessions === undefined || (enabled && !projectStoreLoaded),
+    // Once hydration finishes, an explicitly cleared workspace has no read pending.
+    isLoadingSessions:
+      enabled &&
+      !listFailed &&
+      (!projectStoreLoaded || (!!activeProjectId && sessions === undefined)),
+    retrySessionList: listFailed ? retrySessionList : undefined,
     activeSessionId,
     /** The active session's row, or null while pending / absent. */
     activeSession: activeSessionResolution.session,

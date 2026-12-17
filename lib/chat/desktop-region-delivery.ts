@@ -1,8 +1,7 @@
 "use client"
 
 /**
- * Hand a confirmed region picker result to the chat (region picker plan §1
- * step 5, D5/D6).
+ * Hand a confirmed region picker result to the chat.
  *
  * The image goes through the composer's own attachment gate (`acceptFiles`),
  * into the composer `resolveComposerDestination` picks — the one being typed
@@ -16,8 +15,9 @@
  * account switch) is reported as such and nothing is staged.
  *
  * Each delivery logs how long it took from the stored result to the draft
- * (plan §6 诊断, numbers only; the crop before it is the host's `confirm_ms`). In development builds the image is also
- * read back for the hand-test fixture's calibration card (plan §7 A5).
+ * (diagnostics, numbers only; the crop before it is the host's `confirm_ms`).
+ * In development builds the image is also read back for the hand-test
+ * fixture's calibration card.
  */
 
 import { loggers } from "@cognia/logging"

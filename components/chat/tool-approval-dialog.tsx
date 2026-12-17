@@ -1,20 +1,27 @@
 "use client"
 
 /**
- * Desktop modal wrapper around the shared decision surface.
+ * Fallback modal wrapper around the shared decision surface.
  *
- * Everything readable and every action now lives in
- * `components/chat/decisions/pending-decision-surface.tsx`; what is left here is
- * the modal itself — the part that is genuinely desktop-specific, because the
- * Claude side blocks until we respond and the dialog must not offer a close
- * button that would orphan the pending promise.
+ * Interactive chat panes now render pending tool approvals inside the
+ * skin-aware Fused Upper Deck (`SessionDecisionDock`) so the transcript,
+ * floating PiP windows, and sidebar remain visible. This modal stays as the
+ * non-composer fallback (read-only/subagent panes or standalone callers) and
+ * uses the unified 3-zone `DecisionDialogShell`.
  */
 
 import { useTranslations } from "next-intl"
 import { ShieldAlertIcon } from "lucide-react"
 
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { PendingDecisionSurface } from "@/components/chat/decisions/pending-decision-surface"
+import { parseToolDisplayMeta } from "@/components/chat/decisions/tool-decision-content"
+import {
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionDialogHeader,
+  DecisionPill,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import type {
   ApprovalDecision,
   ApprovalResponseOptions,
@@ -34,33 +41,61 @@ interface Props {
 
 export function ToolApprovalDialog({ approval, onRespond, onDismiss, onCancelRun }: Props) {
   const t = useTranslations("chat.toolApproval")
+  const meta = approval ? parseToolDisplayMeta(approval) : null
+  const isDestructive = approval?.toolAnnotations?.destructiveHint === true
+
   return (
     <Dialog open={!!approval}>
       <DialogContent
         // The Claude side blocks until we respond — preventing close avoids
         // an "X" button that would orphan the pending Promise.
         showCloseButton={false}
-        // One `max-w` per breakpoint: two base-width utilities on the same
-        // element only look like a base plus a clamp — tailwind-merge keeps the
-        // last and drops the other.
-        className="max-w-[calc(100vw-2rem)] sm:max-w-xl"
+        aria-describedby={undefined}
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-xl")}
       >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldAlertIcon className="size-4 text-warning" />
-            {approval?.title ?? t("titleFallback", { tool: approval?.toolName ?? "" })}
-          </DialogTitle>
-        </DialogHeader>
+        {approval && meta ? (
+          <>
+            <DecisionDialogHeader
+              tone={isDestructive ? "danger" : "warning"}
+              icon={<ShieldAlertIcon />}
+              badge={
+                isDestructive ? (
+                  <DecisionPill tone="danger" data-testid="approval-destructive-badge">
+                    {t("destructiveHint")}
+                  </DecisionPill>
+                ) : null
+              }
+              meta={
+                <>
+                  {meta.sourceKind === "plugin-tools" && (
+                    <DecisionPill>{t("sourcePluginTools")}</DecisionPill>
+                  )}
+                  {meta.sourceKind === "mcp" && meta.serverLabel && (
+                    <DecisionPill>{t("sourceMcp", { server: meta.serverLabel })}</DecisionPill>
+                  )}
+                  {meta.showRawName && (
+                    <DecisionPill mono title={meta.rawName}>
+                      {meta.rawName}
+                    </DecisionPill>
+                  )}
+                </>
+              }
+            >
+              <DialogTitle className="text-[15px] leading-snug font-semibold">
+                {meta.title || t("titleFallback", { tool: approval.toolName })}
+              </DialogTitle>
+            </DecisionDialogHeader>
 
-        {approval && (
-          <PendingDecisionSurface
-            decision={{ kind: "tool-approval", approval }}
-            status={approval.status === "interrupted" ? "interrupted" : "pending"}
-            onApprovalRespond={onRespond}
-            onDismiss={onDismiss}
-            onCancelRun={onCancelRun}
-          />
-        )}
+            <PendingDecisionSurface
+              decision={{ kind: "tool-approval", approval }}
+              status={approval.status === "interrupted" ? "interrupted" : "pending"}
+              layout="modal"
+              onApprovalRespond={onRespond}
+              onDismiss={onDismiss}
+              onCancelRun={onCancelRun}
+            />
+          </>
+        ) : null}
       </DialogContent>
     </Dialog>
   )

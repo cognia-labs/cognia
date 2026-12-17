@@ -4,7 +4,10 @@ import {
   activeElapsedMs,
   formatRunElapsed,
   formatToolLine,
+  formatTtftMs,
+  hasNewAssistantOutput,
   lastTurnElapsedMs,
+  measureTtftMs,
   nextRunTiming,
   selectActiveToolLines,
   selectRunningSubagentChip,
@@ -349,5 +352,74 @@ describe("lastTurnElapsedMs", () => {
   it("is null for a tool that never finished", () => {
     const parts = [{ type: "tool-Bash", toolCallId: "t1", state: "input-available" }]
     expect(lastTurnElapsedMs([assistant({}, parts)], { t1: { startedAt: 5_000 } })).toBeNull()
+  })
+})
+
+describe("TTFT helpers", () => {
+  it("measures TTFT only for locally initiated turns with a positive firstTokenAt delta", () => {
+    expect(measureTtftMs(IDLE_TIMING)).toBeNull()
+    expect(
+      measureTtftMs({ startedAt: 1_000, pausedAt: null, pausedAccumMs: 0, firstTokenAt: 1_000 })
+    ).toBeNull()
+    expect(
+      measureTtftMs({
+        startedAt: 1_000,
+        pausedAt: null,
+        pausedAccumMs: 0,
+        firstTokenAt: 1_450,
+        reattached: true,
+      })
+    ).toBeNull()
+    expect(
+      measureTtftMs({ startedAt: 1_000, pausedAt: null, pausedAccumMs: 0, firstTokenAt: 1_450 })
+    ).toBe(450)
+  })
+
+  it("formats sub-second TTFT in ms and >=1s in tenths of a second", () => {
+    expect(formatTtftMs(420)).toBe("420ms")
+    expect(formatTtftMs(1_000)).toBe("1.0s")
+    expect(formatTtftMs(1_840)).toBe("1.8s")
+  })
+
+  it("detects genuinely new assistant output and ignores resumed/metadata-only rewrites", () => {
+    const existingAssistant = {
+      id: "a1",
+      role: "assistant",
+      parts: [{ type: "text", text: "partial reply" }],
+    } as unknown as UIMessage
+    const metadataOnlyClone = {
+      id: "a1",
+      role: "assistant",
+      parts: [{ type: "text", text: "partial reply" }],
+      metadata: { updated: true },
+    } as unknown as UIMessage
+    const grownAssistant = {
+      id: "a1",
+      role: "assistant",
+      parts: [{ type: "text", text: "partial reply + more" }],
+    } as unknown as UIMessage
+    const freshAssistant = {
+      id: "a2",
+      role: "assistant",
+      parts: [{ type: "text", text: "H" }],
+    } as unknown as UIMessage
+
+    expect(hasNewAssistantOutput([existingAssistant], [metadataOnlyClone])).toBe(false)
+    expect(hasNewAssistantOutput([existingAssistant], [grownAssistant])).toBe(true)
+    expect(hasNewAssistantOutput([existingAssistant], [existingAssistant, freshAssistant])).toBe(
+      true
+    )
+    expect(
+      hasNewAssistantOutput(
+        [],
+        [
+          {
+            id: "a0",
+            role: "assistant",
+            parts: [{ type: "text", text: "" }],
+          } as unknown as UIMessage,
+        ]
+      )
+    ).toBe(false)
   })
 })

@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Pure and side-effect helpers supporting chat turn preparation and dispatch.
+ *
+ * Covers aside-context delivery modes, slash-command overrides, external agent
+ * turn prompts, personal-egress execution wrappers, and streaming message persistence.
+ */
+
 import {
   canonicalEventFromExternalEvent,
   captureEventFromCanonical,
@@ -661,7 +668,7 @@ export function createExternalIdleEventConsumer(
     if (disposed || !run) return
     if (run.usage) {
       // A turn the runtime ran on its own: on the agent's own models Cognia
-      // paid nothing; on a Cognia task the gateway booked the money (F02).
+      // paid nothing; on a Cognia task the gateway booked the money.
       const { getSession } = await import("@/lib/db/sessions")
       const projectId = (await getSession(chatSessionId).catch(() => undefined))?.projectId
       await recordExternalAgentUsage({
@@ -770,7 +777,7 @@ export interface AgentChatSendCallOptions {
   /** Search sources resolved by the composer before this turn dispatches. */
   webSearchContext?: SendOptions["webSearchContext"]
   /** Team file versions to fetch into the run directory before the agent
-   *  starts (ADR-0262 S6, `lib/chat/team-file-inputs.ts`). A new turn only:
+   *  starts (ADR-0262, `lib/chat/team-file-inputs.ts`). A new turn only:
    *  a follow-up to a running turn refuses them. */
   teamFileInputs?: readonly TeamFileRunInput[]
   /** Isolated immediate send: do not read or clear draft ephemeral skills,
@@ -818,7 +825,7 @@ export interface AgentChatSendCallOptions {
    *  that never runs is consumed by the NEXT turn's first reply. */
   regenerateBranch?: { anchorId: string }
   /**
-   * The message this turn answers (ADR-0177 batch 2). Persisted as
+   * The message this turn answers (ADR-0177). Persisted as
    * `metadata.replyTo` on the user row, and read to the model as one
    * line ahead of the prompt, so the quoted text never becomes part of
    * what the user is recorded as having typed.

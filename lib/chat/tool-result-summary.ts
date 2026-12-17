@@ -286,7 +286,7 @@ export function describeToolResult(part: ToolPartLike): ToolResultDescriptor | n
   }
 
   // Any other completed tool that produced output text still gets a size hint —
-  // a raw line count — so *every* collapsed row shows some result体量, matching
+  // a raw line count — so *every* collapsed row shows some result volume, matching
   // the TUI's "N lines" hint rather than leaving generic/MCP tools blank.
   return { kind: "lines", count: countLines(text), tone: "neutral" }
 }

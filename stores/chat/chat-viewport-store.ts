@@ -66,7 +66,7 @@ export interface ChatViewportState {
   sessionJumps: Readonly<Record<string, JumpToMessage>>
   /** Returns an owner-scoped cleanup; a stale unmount cannot remove a newer list. */
   registerSessionJump: (sessionId: string, jump: JumpToMessage) => () => void
-  /** Async jump handlers for Host-projected timeline surfaces that may page/expand before scrolling (F6). */
+  /** Async jump handlers for Host-projected timeline surfaces that may page/expand before scrolling. */
   sessionAsyncJumps: Readonly<Record<string, AsyncJumpToMessage>>
   registerSessionAsyncJump: (sessionId: string, jump: AsyncJumpToMessage) => () => void
 }

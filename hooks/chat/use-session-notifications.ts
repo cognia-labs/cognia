@@ -1,5 +1,4 @@
 "use client"
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 
 // Notify when a conversation the user is not watching needs them: it finished,
 // it failed, or it is waiting for an approval. Every live session counts — the
@@ -9,6 +8,7 @@ import * as personalSinkHost from "@/lib/execution/personal-sink"
 // session's workspace is resolved from `sourceRef`, so per-workspace rules
 // apply. Mounted once near the root via `tauri-provider.tsx`.
 
+import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { useEffect, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { useChatStore, type ChatStatus } from "@/stores/chat"

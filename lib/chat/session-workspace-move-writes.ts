@@ -115,7 +115,7 @@ async function planOnThisDevice(
  * The writes a move is: the row, its rebuilt context, the conversation's own
  * rows (messages, goals, plans, artifacts…) re-stamped with the new workspace
  * so workspace-scoped reads and a later delete of the old workspace follow it
- * (F10), and both rosters.
+ *, and both rosters.
  */
 async function writePlannedMove(
   sessionId: string,

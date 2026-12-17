@@ -45,7 +45,7 @@ export interface MessageShellProps {
   speakerAvatar?: AvatarSubject
   isStreaming?: boolean
   /**
-   * Stop this speaker alone (ADR-0177 batch 3). Set only while a room
+   * Stop this speaker alone (ADR-0177). Set only while a room
    * member is mid-reply, so the header offers the per-member interrupt
    * exactly when there is one to make, and the rest of the room goes on.
    */
@@ -293,7 +293,7 @@ export function MessageShell({
     Boolean(route) ||
     (isAssistant && multiAgent) ||
     display.metadata.identity === "header"
-  // Auto-routing explainability chip (ADR-0043 Phase 12). Opt-out: the flag
+  // Auto-routing explainability chip (ADR-0043). Opt-out: the flag
   // defaults to on and only an explicit `false` hides it.
   const showRoutingIndicator =
     useSettingsStore((s) => s.settings?.autoRouting?.showRoutingIndicator) !== false

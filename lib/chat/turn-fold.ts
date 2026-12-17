@@ -69,7 +69,7 @@ export function foldTurnParts<P extends FoldablePart>(parts: readonly P[]): Turn
 }
 
 /**
- * The fold of a turn that is still being written (D14): every process part
+ * The fold of a turn that is still being written: every process part
  * that has settled goes into the fold as it settles, so the turn has its
  * final shape before it ends.
  *

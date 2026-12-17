@@ -19,6 +19,7 @@ import { routeChatApprovalDecision } from "@/lib/chat/approval-routing"
 export function ChatSessionGates({
   sessionId,
   respondToApproval,
+  presentation = "modal",
 }: {
   sessionId: string
   respondToApproval: (
@@ -26,6 +27,12 @@ export function ChatSessionGates({
     decision: ApprovalDecision,
     options?: ApprovalResponseOptions
   ) => Promise<void>
+  /**
+   * `"dock"` keeps remote-run recovery wired while delegating UI rendering to
+   * the composer's Fused Upper Deck (`SessionDecisionDock`). `"modal"`
+   * (default) renders the fallback blocking dialogs for non-composer hosts.
+   */
+  presentation?: "modal" | "dock"
 }) {
   const approvals = useSessionPendingApprovals(sessionId)
   const approval = approvals.find((a) => a.status !== "interrupted") ?? approvals[0] ?? null
@@ -165,6 +172,8 @@ export function ChatSessionGates({
     },
     [approval, respondToApproval]
   )
+  if (presentation === "dock") return null
+
   return (
     <>
       <ToolApprovalDialog

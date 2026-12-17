@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The React half of `lib/chat/message-render-context.ts` (D10). A list shell
+ * The React half of `lib/chat/message-render-context.ts`. A list shell
  * provides it once; every `MessageRenderer` and the renderers nested inside a
  * message read it. Providers nest: an inner one overrides the keys it sets and
  * narrows `canMutate`.

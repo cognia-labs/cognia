@@ -1,5 +1,5 @@
 /**
- * The team files a composer's next message brings (ADR-0262 S6): what the
+ * The team files a composer's next message brings (ADR-0262): what the
  * `+` menu's team file picker and Files' "Use in chat" stage, shown as chips
  * over the composer and sent as the turn's `teamFileInputs`.
  *

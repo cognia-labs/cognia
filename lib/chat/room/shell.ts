@@ -1,7 +1,7 @@
 /**
  * Which side of a room a shell is on (ADR-0177).
  *
- * A host (the Tauri desktop, the headless brain) runs the room. A companion
+ * A host (the Tauri desktop, the headless Node backend) runs the room. A companion
  * (the Capacitor shell, a web build paired to a host) never does: it sends
  * `room_send` and `room_stop` and projects the events the host streams back.
  * `useTeamChat` and the per-member stop in the message header route on this

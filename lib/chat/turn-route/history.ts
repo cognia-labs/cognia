@@ -42,7 +42,7 @@ import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
  * says, and is treated as the same memory as any external lane, which is the
  * comparison those replies were always judged by.
  *
- * `fusion` is a Router + Fusion run's answer (ADR-0188 B3): its roles ran in
+ * `fusion` is a Router + Fusion run's answer (ADR-0188): its roles ran in
  * throwaway turns, so no lane's memory holds it, and every lane is handed it
  * the way it is handed another runtime's reply (ADR-0268 R4).
  */

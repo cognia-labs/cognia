@@ -16,7 +16,7 @@
  * fold the reader opened stays open when the virtualized list scrolls it out
  * of its window and back.
  *
- * A Host's folded turn (D12) draws the same row from the turn's activity
+ * A Host's folded turn draws the same row from the turn's activity
  * summary, before its detail is loaded: `onOpen` then fetches the turn, whose
  * messages bring their own folds, and `detail` names what the turn used.
  */
@@ -43,7 +43,7 @@ export interface TurnProcessFoldProps {
   durationMs?: number
   /**
    * The turn is still being written: its settled steps fold here as they
-   * settle (D14), and the row counts them instead of claiming a duration.
+   * settle, and the row counts them instead of claiming a duration.
    */
   live?: boolean
   /**

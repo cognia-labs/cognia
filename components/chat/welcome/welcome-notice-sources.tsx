@@ -11,7 +11,7 @@
  * (`activeUiModules`).
  */
 
-import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react"
+import { lazy, memo, Suspense, useMemo, type ComponentType, type LazyExoticComponent } from "react"
 
 import { ModuleBoundary } from "@/components/modules/module-boundary"
 import { activeUiModules } from "@/components/modules/registry"
@@ -26,7 +26,8 @@ export interface ModuleWelcomeNoticeEntry {
   Component: LazyExoticComponent<ComponentType>
 }
 
-const components = new Map<string, LazyExoticComponent<ComponentType>>()
+type NoticeLoader = () => Promise<{ default: ComponentType }>
+let components = new WeakMap<NoticeLoader, LazyExoticComponent<ComponentType>>()
 
 /** The active modules' notice sources, in module id order and then manifest order. */
 export function moduleWelcomeNoticeEntries(
@@ -37,38 +38,64 @@ export function moduleWelcomeNoticeEntries(
     .flatMap((manifest) =>
       (manifest.welcomeNotices ?? []).map((source) => {
         const key = `${manifest.id}:${source.id}`
-        let Component = components.get(key)
+        let Component = components.get(source.load)
         if (!Component) {
           Component = lazy(source.load)
-          components.set(key, Component)
+          components.set(source.load, Component)
         }
         return { key, module: manifest.id, priority: source.priority, Component }
       })
     )
 }
 
+const ScopedWelcomeNoticeSource = memo(function ScopedWelcomeNoticeSource({
+  id,
+  module,
+  priority,
+  Component,
+}: {
+  id: string
+  module: string
+  priority: number
+  Component: LazyExoticComponent<ComponentType>
+}) {
+  const scope = useMemo(() => ({ id, priority }), [id, priority])
+  return (
+    <ModuleBoundary module={module} part={`welcome-notice:${id}`}>
+      <WelcomeNoticeSourceScope.Provider value={scope}>
+        <Suspense fallback={null}>
+          <Component />
+        </Suspense>
+      </WelcomeNoticeSourceScope.Provider>
+    </ModuleBoundary>
+  )
+})
+
 export interface ModuleWelcomeNoticeSourcesProps {
   /** Test seam: the manifests to read instead of the active registry. */
   modules?: readonly UiModuleManifest[]
 }
 
-export function ModuleWelcomeNoticeSources({ modules }: ModuleWelcomeNoticeSourcesProps) {
+export const ModuleWelcomeNoticeSources = memo(function ModuleWelcomeNoticeSources({
+  modules,
+}: ModuleWelcomeNoticeSourcesProps) {
+  const entries = useMemo(() => moduleWelcomeNoticeEntries(modules), [modules])
   return (
     <>
-      {moduleWelcomeNoticeEntries(modules).map(({ key, module, priority, Component }) => (
-        <ModuleBoundary key={key} module={module} part={`welcome-notice:${key}`}>
-          <WelcomeNoticeSourceScope.Provider value={{ id: key, priority }}>
-            <Suspense fallback={null}>
-              <Component />
-            </Suspense>
-          </WelcomeNoticeSourceScope.Provider>
-        </ModuleBoundary>
+      {entries.map(({ key, module, priority, Component }) => (
+        <ScopedWelcomeNoticeSource
+          key={key}
+          id={key}
+          module={module}
+          priority={priority}
+          Component={Component}
+        />
       ))}
     </>
   )
-}
+})
 
 /** Test seam: forget the loaded components. */
 export function __resetModuleWelcomeNoticesForTests(): void {
-  components.clear()
+  components = new WeakMap()
 }

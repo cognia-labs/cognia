@@ -24,7 +24,7 @@ export interface ComposerTurnMetadata {
   /** A new instruction continuing this interrupted user turn, preserving its runtime. */
   continuationOf?: string
   webSearchContext?: SendOptions["webSearchContext"]
-  /** The message this turn answers (ADR-0177 batch 2). */
+  /** The message this turn answers (ADR-0177). */
   replyTo?: MessageReplyTo
   /**
    * The room members the user picked to answer this turn (ADR-0177 batch
@@ -57,7 +57,7 @@ export interface ComposerTurnMetadata {
    */
   route?: TurnRoute
   /**
-   * Team file versions the person picked for this turn (ADR-0262 S6). The
+   * Team file versions the person picked for this turn (ADR-0262). The
    * Host that runs it fetches them into the working directory before the
    * agent starts (`lib/chat/team-file-inputs.ts`).
    */

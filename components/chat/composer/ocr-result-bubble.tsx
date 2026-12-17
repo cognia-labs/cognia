@@ -31,7 +31,7 @@ export interface OcrResultBubbleProps {
   onCopy?: (text: string) => Promise<void> | void
   onCopyPage?: (pageNumber: number, text: string) => Promise<void> | void
   /**
-   * Source image for the Live-Text overlay (ADR-0024 Phase 2). When supplied
+   * Source image for the Live-Text overlay (ADR-0024). When supplied
    * and the result is a single page with bbox'd blocks, the sheet shows the
    * image with selectable text positioned over it.
    */

@@ -5,12 +5,14 @@ import { endSpan } from "@cognia/agent-trace/emitter"
 import { candidateFromSpan } from "@/lib/logging/transports/eval-online-transport"
 import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import type { SendOptions } from "@cognia/agent-config-types"
+import { LOCAL_PERSON_RUN, toolCallExecutionRunId } from "@/lib/execution/acting-authority"
 import {
   turnVerificationTarget,
   turnModeUsageRecorder,
   startChatRetrySpan,
   standaloneInputHistory,
   chatResolutionPhase,
+  bindDirectWindowTurn,
   runChatSend,
   isRemoteWorkspaceTurn,
   pinnedLocalTurnCwd,
@@ -18,6 +20,39 @@ import {
   squadStartRefusal,
   type AgentChatSendContext,
 } from "./agent-chat-send"
+
+it("correlates only a fresh local person's window turn with its exact Host execution and attempt", async () => {
+  const sessionId = "window-turn-session"
+  const sendOptions: SendOptions = {
+    turnId: "typed",
+    pluginTools: [
+      {
+        name: "desktop_window_read",
+        pluginId: "cognia-automation-builtin",
+        description: "read",
+        jsonSchema: {},
+      },
+    ],
+  }
+  const user = { localAuthorization: LOCAL_PERSON_RUN } as const
+  const bind = (
+    turnId: string,
+    options: Parameters<typeof bindDirectWindowTurn>[3],
+    replay = false
+  ) => bindDirectWindowTurn(sessionId, "window-run", { ...sendOptions, turnId }, options, replay)
+  await bind("typed", user)
+  expect(toolCallExecutionRunId(sessionId, "typed")).toBe("window-run")
+  expect(toolCallExecutionRunId(sessionId, "typed", "other-attempt")).toBe("")
+  await bind("untrusted", {})
+  await bind("retry", user, true)
+  await bind("regenerate", { ...user, regenerateBranch: { anchorId: "typed" } })
+  await bind("edit", { ...user, branchOwnerId: "edited" })
+  await bind("steer", { ...user, steerDrain: true })
+  await bind("shared", { ...user, sharedRequest: { messageId: "row", queueItemId: "q" } })
+  for (const turnId of ["untrusted", "retry", "regenerate", "edit", "steer", "shared"]) {
+    expect(toolCallExecutionRunId(sessionId, turnId)).toBe("")
+  }
+})
 
 it("retains chat accounting for an admitted direct project child without rerouting to a panel", () => {
   expect(
@@ -255,17 +290,17 @@ describe("a turn in a lightweight SSH workspace", () => {
     ).toBeNull()
   })
 
-  it("tells a conversation whose Squad cannot follow it to the SSH host why", () => {
+  it("tells a conversation whose row could not be read why its Squad did not start", () => {
     const tInlineErr = ((key: string) =>
       `inline:${key}`) as unknown as AgentChatSendContext["tInlineErr"]
     expect(
       squadStartRefusal(
-        { reason: "remote_workspace" },
+        { reason: "workspace_unreadable" },
         { sessionId: "s1", squadId: "sq1", tInlineErr }
       )
     ).toMatchObject({
-      code: "capabilityUnsatisfied",
-      message: "inline:sshWorkspaceSquad",
+      code: "squadDispatchFailed",
+      message: "inline:squadWorkspaceUnreadable",
       meta: { sessionId: "s1", extra: { squadId: "sq1" } },
     })
     // Every other refusal keeps its own code and detail.

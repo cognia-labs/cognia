@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Zustand chat state store (`useChatStore`) and session-scoped selector hooks.
+ *
+ * Tracks per-session messages, streaming status, concurrent stream limits,
+ * pending tool approvals, steering queues, command overrides, and composer
+ * references.
+ */
 import type { UIMessage } from "ai"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { create } from "zustand"
@@ -28,7 +35,12 @@ import {
 } from "@/lib/automation/computer-use-pip"
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { useApprovalJournalStore, toPersistedApproval } from "@/stores/agent/approval-journal-store"
-import { IDLE_TIMING, nextRunTiming, type RunTiming } from "@/lib/chat/run-status"
+import {
+  IDLE_TIMING,
+  hasNewAssistantOutput,
+  nextRunTiming,
+  type RunTiming,
+} from "@/lib/chat/run-status"
 import { nextToolTimestamps } from "@/lib/chat/run-record"
 import { useMemo, useSyncExternalStore } from "react"
 import {
@@ -354,7 +366,7 @@ export interface SessionChatSlice {
   webSearchOnForNextSend: boolean
   ephemeralSkillIds: string[]
   /**
-   * The message the next send answers (ADR-0177 batch 2). Set by a row's
+   * The message the next send answers (ADR-0177). Set by a row's
    * reply action, shown as a chip over the composer, stamped as
    * `metadata.replyTo` on the user turn, and cleared once that turn commits.
    */
@@ -594,6 +606,27 @@ function sliceForId(state: ChatState, id: string): SessionChatSlice {
 }
 
 /**
+ * Stamp `runTiming.firstTokenAt` once when the first visible assistant output
+ * (text, reasoning, or tool call) arrives on a locally initiated streaming turn.
+ * Skipped on reattached turns so TTFT is never fabricated from a back-dated start.
+ */
+function maybeStampFirstToken(
+  slice: SessionChatSlice,
+  messages: readonly UIMessage[]
+): Partial<SessionChatSlice> | undefined {
+  if (
+    slice.status !== "streaming" ||
+    slice.runTiming.startedAt == null ||
+    slice.runTiming.firstTokenAt != null ||
+    slice.runTiming.reattached
+  ) {
+    return undefined
+  }
+  if (!hasNewAssistantOutput(slice.messages, messages)) return undefined
+  return { runTiming: { ...slice.runTiming, firstTokenAt: Date.now() } }
+}
+
+/**
  * Status-change patch that also advances the run clock. Every status mutation
  * (setStatus / setSessionStatus / setError / pushApproval / clearApproval)
  * routes through this so the elapsed timer starts, pauses on approval, and
@@ -610,13 +643,20 @@ function statusPatch(
   // Only a fresh clock can be back-dated; a running or paused one already
   // carries the turn's real start.
   const freshClock = prev.runTiming?.startedAt == null
+  const backdated =
+    freshClock &&
+    typeof opts?.startedAt === "number" &&
+    Number.isFinite(opts.startedAt) &&
+    opts.startedAt < now - 500
   const startedAt =
     freshClock && typeof opts?.startedAt === "number" && Number.isFinite(opts.startedAt)
       ? Math.min(opts.startedAt, now)
       : now
+  const nextTiming = nextRunTiming(prev.runTiming, next, startedAt)
   const patch: Partial<SessionChatSlice> = {
     status: next,
-    runTiming: nextRunTiming(prev.runTiming, next, startedAt),
+    runTiming:
+      backdated && nextTiming.startedAt != null ? { ...nextTiming, reattached: true } : nextTiming,
   }
   // The error's start, for the live band's "Mark handled" (ADR-0270 §4).
   if (next === "error") patch.errorAt = prev.status === "error" ? (prev.errorAt ?? now) : now
@@ -1303,7 +1343,11 @@ export const useChatStore = create<ChatState>((set) => ({
     ),
   replaceMessages: (msgs) => set((s) => patchActiveState(s, { messages: msgs })),
   replaceMessagesForSession: (sessionId, msgs) =>
-    set((s) => patchComposerState(s, sessionId, { messages: msgs })),
+    set((s) => {
+      const targetId = sessionId ?? s.activeSessionId
+      const ttftPatch = targetId ? maybeStampFirstToken(sliceForId(s, targetId), msgs) : undefined
+      return patchComposerState(s, sessionId, { messages: msgs, ...ttftPatch })
+    }),
   setMessagesLoading: (v) => set((s) => patchActiveState(s, { messagesLoading: v })),
   setMessagesLoadError: (msg) =>
     set((s) => patchActiveState(s, { messagesLoadError: msg, messagesLoading: false })),
@@ -1336,11 +1380,23 @@ export const useChatStore = create<ChatState>((set) => ({
       return patchActiveState(s, { errorMessage: msg, status: next, ...timing })
     }),
   setSessionMessages: (id, msgs) =>
-    set((s) =>
-      patchSliceState(s, id, { messages: msgs, messagesLoading: false, messagesLoadError: null })
-    ),
+    set((s) => {
+      const slice = sliceForId(s, id)
+      const ttftPatch = maybeStampFirstToken(slice, msgs)
+      return patchSliceState(s, id, {
+        messages: msgs,
+        messagesLoading: false,
+        messagesLoadError: null,
+        ...ttftPatch,
+      })
+    }),
   appendSessionMessage: (id, msg) =>
-    set((s) => patchSliceState(s, id, { messages: [...sliceForId(s, id).messages, msg] })),
+    set((s) => {
+      const slice = sliceForId(s, id)
+      const nextMsgs = [...slice.messages, msg]
+      const ttftPatch = maybeStampFirstToken(slice, nextMsgs)
+      return patchSliceState(s, id, { messages: nextMsgs, ...ttftPatch })
+    }),
   replaceSessionMessages: (id, msgs) =>
     set((s) => {
       const slice = sliceForId(s, id)
@@ -1363,7 +1419,8 @@ export const useChatStore = create<ChatState>((set) => ({
           }
         }
       }
-      return patchSliceState(s, id, { messages })
+      const ttftPatch = maybeStampFirstToken(slice, messages)
+      return patchSliceState(s, id, { messages, ...ttftPatch })
     }),
   upsertSessionMessages: (id, msgs) =>
     set((s) => {
@@ -1391,7 +1448,8 @@ export const useChatStore = create<ChatState>((set) => ({
         if (insertAt < 0) messages.push(message)
         else messages.splice(insertAt, 0, message)
       }
-      return patchSliceState(s, id, { messages })
+      const ttftPatch = maybeStampFirstToken(sliceForId(s, id), messages)
+      return patchSliceState(s, id, { messages, ...ttftPatch })
     }),
   setSessionMessagesLoading: (id, v) => set((s) => patchSliceState(s, id, { messagesLoading: v })),
   setSessionMessagesLoadError: (id, msg) =>

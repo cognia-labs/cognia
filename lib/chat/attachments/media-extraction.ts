@@ -235,7 +235,7 @@ export async function processAttachmentMedia(
   // The executor import may have yielded after the first cancellation check.
   if (options.signal?.aborted) abort()
   // A ledgered description already projects its usage via the utility outbox.
-  // Off and bypassed calls still need the local usage row (F30).
+  // Off and bypassed calls still need the local usage row.
   // A transcription is billed per audio minute, a unit the ledger has no field
   // for, so its row says the spend happened at an unknown price.
   const record = injected?.recordUsage ?? recordSurfaceUsage

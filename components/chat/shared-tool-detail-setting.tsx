@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * How much of a tool call a shared conversation's members see (ADR-0241 D18).
+ * How much of a tool call a shared conversation's members see (ADR-0241).
  *
  * Off (the default, `summary`): which tools ran, the workspace files they
  * touched and how much changed. On (`full`): also the commands, edits,

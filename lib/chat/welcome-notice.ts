@@ -58,7 +58,7 @@ export interface WelcomeNotice {
   /**
    * Where the welcome draws it. `"strip"` (default) is the one-line strip on
    * the composer. `"starters"` takes the starter row instead, with a
-   * `choices` action drawn as cards under the title (ADR-0270 A2: a missing
+   * `choices` action drawn as cards under the title (ADR-0270: a missing
    * model on a first run, when no starter could be sent anyway).
    */
   placement?: "strip" | "starters"
@@ -86,7 +86,7 @@ export interface WelcomeNoticeSourceKey {
 export const WELCOME_NOTICE_PRIORITY = {
   /** No model can be reached (onboarding's setup status). */
   model: 1000,
-  /** The selected model's account is out of quota (ADR-0270 A1). */
+  /** The selected model's account is out of quota (ADR-0270). */
   quota: 900,
   /** The highest priority a module's `welcomeNotices` entry may declare. */
   moduleMax: 899,

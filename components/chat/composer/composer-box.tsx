@@ -17,7 +17,7 @@
  * notices follow the input without widening the box's prop surface.
  */
 
-import { useEffect, useId } from "react"
+import { useEffect, useId, useMemo } from "react"
 import type { ChangeEvent, ClipboardEvent, DragEvent, ReactNode, RefObject } from "react"
 import { AnimatePresence, motion, type Transition } from "motion/react"
 import {
@@ -41,6 +41,9 @@ import { cn } from "@/lib/utils"
 import { markComposerReady } from "@/lib/perf/app-timing"
 import type { PermissionMode } from "@/stores/chat/chat-store"
 
+import { usePluginSlotHasExtensions } from "@/components/plugins/plugin-extension-slot"
+import { PluginExtensionSlotWithOverflow } from "@/components/plugins/plugin-extension-slot-with-overflow"
+import { useComposerSessionId } from "@/components/chat/composer/composer-session-context"
 import { ComposerLinkPreview } from "@/components/chat/composer/composer-link-preview"
 import {
   ComposerChipOverlay,
@@ -180,6 +183,24 @@ export interface ComposerBoxProps {
    * the parent uses it for Tab-to-accept on an empty input.
    */
   onActiveHintChange?: (hint: string) => void
+  /**
+   * Follow-up suggestion rendered directly inside an empty input when
+   * `followUpPresentation === "ghost"`. Takes priority over `placeholderHints`
+   * and the native placeholder (DSH `conversation.input.placeholder` chain).
+   */
+  followUpGhost?: string | null
+  /**
+   * Suppress the floating `ComposerGhostCard` (only when a blocking decision
+   * deck sits directly above the box). Kept separate from `fusedTop` so
+   * ordinary live-status or recovery bars never kill inline completions.
+   */
+  suppressGhostCard?: boolean
+  /**
+   * Opt this box into wallpaper `data-tonality="translucent"`. Defaults true;
+   * `ComposerFusedWrapper` sets false when the outer fused shell owns the
+   * translucent backdrop so wallpaper mode never stacks double backdrop-blur.
+   */
+  translucent?: boolean
 
   // ── text ────────────────────────────────────────────────────────────────
   textInput: { value: string; setInput: (next: string) => void }
@@ -338,6 +359,12 @@ export interface ComposerBoxProps {
 
   t: (key: string, values?: Record<string, string | number | Date>) => string
   tAttach: (key: string, values?: Record<string, string | number | Date>) => string
+  /**
+   * True when the composer box is fused flush beneath a `ComposerFusedShell`
+   * decision deck: drops top corners and outer shadow so the deck and input
+   * read as one continuous surface across every composer skin.
+   */
+  fusedTop?: boolean
 }
 
 export function ComposerBox({
@@ -352,6 +379,9 @@ export function ComposerBox({
   disabledPlaceholder,
   placeholderHints,
   onActiveHintChange,
+  followUpGhost,
+  suppressGhostCard,
+  translucent = true,
   textInput,
   textareaRef,
   chipOverlayRef,
@@ -410,6 +440,7 @@ export function ComposerBox({
   contextRow,
   t,
   tAttach,
+  fusedTop = false,
 }: ComposerBoxProps) {
   // The "+" bottom sheet follows the input, not the runtime (D2).
   const touchShell = useTouchShell()
@@ -476,24 +507,58 @@ export function ComposerBox({
   }, [disabled])
 
   // The floating corner controls fill right-to-left from the text's trailing
-  // edge: preview toggle, then the bookmark, then the wand. Each is 24px in a
-  // 24px step, so the slots are fixed classes rather than arithmetic — and the
-  // count decides how much trailing room the text has to give up, which every
-  // layer painting that text has to agree on (see `padEndClass`).
-  const cornerSlots = ["end-1", "end-7", "end-13"] as const
+  // edge: preview toggle, then the bookmark, then the wand, then optional
+  // plugin draft actions (`chat.input.draft.actions`, limit 2 + overflow).
+  const composerSessionId = useComposerSessionId()
+  const hasDraftActionExtensions = usePluginSlotHasExtensions("chat.input.draft.actions")
+  const hasNonEmptyDraft = textInput.value.trim().length > 0
+  const showDraftActions = hasDraftActionExtensions && hasNonEmptyDraft
+  const draftActionsContext = useMemo(
+    () => ({
+      sessionId: composerSessionId ?? undefined,
+      disabled: Boolean(disabled),
+      compact: Boolean(compactLayout),
+      hasDraft: hasNonEmptyDraft,
+    }),
+    [composerSessionId, disabled, compactLayout, hasNonEmptyDraft]
+  )
+  const cornerSlots = ["end-1", "end-7", "end-13", "end-19"] as const
   let takenSlots = 0
   const previewSlot = preview ? cornerSlots[takenSlots++] : null
   const saveSlot = saveAsTemplate ? cornerSlots[takenSlots++] : null
   const enhanceSlot = enhance ? cornerSlots[takenSlots++] : null
-  // `pe-10` is the historic reservation for one control. Two and three need
-  // their own, or the first line of the message runs under the buttons.
-  const padEndClass = takenSlots >= 3 ? "pe-20" : takenSlots === 2 ? "pe-14" : "pe-10"
+  const draftActionsSlot = showDraftActions ? cornerSlots[takenSlots++] : null
+  // `pe-10` is the historic reservation for one 24px control. When
+  // `chat.input.draft.actions` is active (limit 2 + optional overflow trigger,
+  // up to ~84px wide growing leftward from `draftActionsSlot`), expand the
+  // trailing text inset so first-line text never runs underneath plugin icons.
+  const padEndClass = showDraftActions
+    ? takenSlots <= 1
+      ? "pe-24"
+      : takenSlots === 2
+        ? "pe-28"
+        : takenSlots === 3
+          ? "pe-36"
+          : "pe-44"
+    : takenSlots >= 3
+      ? "pe-20"
+      : takenSlots === 2
+        ? "pe-14"
+        : "pe-10"
 
-  // The hint carousel is the placeholder while it is on screen — an empty,
-  // editable, non-previewing, non-composing box. Anything else (typed text,
-  // the param preview, an IME candidate, a disabled composer) needs the native
-  // placeholder or nothing, never a second layer of text.
+  // DSH `conversation.input.placeholder` priority chain for an empty, editable
+  // box: `followUpGhost` (ghost-mode follow-up suggestion) > `showHintCarousel`
+  // (welcome hero hints) > native `placeholder`. Never double-paints and hides
+  // immediately on IME composition, parameter preview, or typed text.
+  const showFollowUpGhost =
+    !disabled &&
+    !preview?.on &&
+    !isComposing &&
+    textInput.value === "" &&
+    Boolean(followUpGhost && followUpGhost.trim().length > 0)
+
   const showHintCarousel =
+    !showFollowUpGhost &&
     !disabled &&
     !preview?.on &&
     !isComposing &&
@@ -503,8 +568,12 @@ export function ComposerBox({
   // The floating suggestion card opens when there is something to show: a
   // ranked candidate, a model call in flight (post-debounce — the armed timer
   // alone does not count, or the card would flap on every keystroke), or a
-  // failed round offering retry.
+  // failed round offering retry. Suppressed only while a blocking decision
+  // deck sits above (`suppressGhostCard`, defaulting to `fusedTop` for legacy
+  // callers).
+  const ghostCardSuppressed = suppressGhostCard ?? fusedTop
   const ghostCardOpen =
+    !ghostCardSuppressed &&
     !disabled &&
     preview?.on !== true &&
     (ghost.candidates.length > 0 || ghost.querying || ghost.completionError)
@@ -519,6 +588,8 @@ export function ComposerBox({
         // getting a rem→px conversion right. See `composer-skin.ts`.
         skin.isClassic ? CLASSIC_BOX : SKIN_BOX,
         skin.isClassic && compactLayout && COMPACT_CLASSIC_BOX,
+        fusedTop &&
+          "rounded-t-none border-t border-t-border/70 shadow-none focus-within:shadow-none",
         // Plan mode: amber tint on the input surface (with the banner above)
         // so the read-only state is unmistakable (Claude Code parity).
         permissionMode === "plan" &&
@@ -532,7 +603,7 @@ export function ComposerBox({
       // + blur, so the composer adapts like every other surface and honours
       // prefers-reduced-transparency. Falls back to bg-background/70 when no
       // wallpaper is set.
-      data-tonality="translucent"
+      data-tonality={translucent ? "translucent" : undefined}
       data-composer-layout={compactLayout ? "compact" : "default"}
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
@@ -605,6 +676,7 @@ export function ComposerBox({
           // `capture="environment"` picker, which a phone answers with its
           // camera. A mouse keeps the paperclip, narrow window or not.
           <ComposerPlusMenu
+            disabled={disabled}
             showVoice={false}
             fileAccept={attachmentAccept}
             onAttach={onPlusAttach}
@@ -701,7 +773,30 @@ export function ComposerBox({
         ) : null}
         {/* Painted BEFORE the textarea so the caret (drawn by the textarea at
             z-[1]) sits over the hint glyphs, same as a native placeholder. */}
-        {showHintCarousel ? (
+        {showFollowUpGhost ? (
+          <div
+            aria-hidden="true"
+            data-testid="composer-follow-up-ghost"
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+          >
+            <div
+              className={cn(
+                "flex min-h-9 w-full items-center gap-2 text-muted-foreground/70",
+                compactLayout ? "min-h-14 items-start py-1.5" : "h-9",
+                skin.mono && "font-mono",
+                TEXTAREA_TYPOGRAPHY,
+                padEndClass
+              )}
+              style={{ fontSize: OVERLAY_FONT_SIZE }}
+            >
+              <span
+                className={cn("min-w-0", compactLayout ? "line-clamp-2 break-words" : "truncate")}
+              >
+                {followUpGhost}
+              </span>
+            </div>
+          </div>
+        ) : showHintCarousel ? (
           <ComposerHintCarousel
             hints={placeholderHints ?? []}
             onActiveHint={onActiveHintChange}
@@ -791,7 +886,7 @@ export function ComposerBox({
           placeholder={
             disabled
               ? (disabledPlaceholder ?? t("placeholderDisabled"))
-              : showHintCarousel
+              : showFollowUpGhost || showHintCarousel
                 ? ""
                 : (placeholder ?? t("placeholder"))
           }
@@ -871,6 +966,20 @@ export function ComposerBox({
             {enhance}
           </span>
         ) : null}
+        {showDraftActions ? (
+          <span
+            className={cn("absolute top-0 z-[3] flex h-6 items-center gap-0.5", draftActionsSlot)}
+            data-testid="composer-draft-actions-slot"
+          >
+            <PluginExtensionSlotWithOverflow
+              point="chat.input.draft.actions"
+              limit={2}
+              context={draftActionsContext}
+              className="flex items-center gap-0.5 empty:hidden"
+              overflowLabel={t("draftActionsOverflow")}
+            />
+          </span>
+        ) : null}
         <CharCounter {...(isMobile ? { hideBelow: MOBILE_CHAR_COUNTER_FROM } : {})} />
       </div>
 
@@ -910,6 +1019,9 @@ export function ComposerBox({
               // the focus stop live on a wrapper while the send is held.
               <span
                 tabIndex={0}
+                role="group"
+                aria-label={t("ariaSend")}
+                aria-describedby={heldReasonId}
                 className="inline-flex rounded-[var(--composer-inner-radius)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 data-testid="composer-send-held"
               >

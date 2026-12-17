@@ -1,7 +1,7 @@
 "use client"
 
 // Composer chip for the Router + Fusion run mode of this conversation
-// (ADR-0188 B3, D23): Auto, Direct, Cascade or Panel.
+// (ADR-0188): Auto, Direct, Cascade or Panel.
 //
 // Cascade and Panel ask for a verified run explicitly, and the answer appears
 // once it is checked; they need Router + Fusion on, not chat routing. On

@@ -16,8 +16,6 @@
  *
  * Open state is controllable from the parent tree (expand-all / collapse-all)
  * via `open` + `onToggle`; omit both for self-managed toggling.
- *
- * Phase 8 of the ClaudeCode 完整化 plan.
  */
 
 import { useTranscriptSessionId } from "@/components/chat/transcript-session-context"

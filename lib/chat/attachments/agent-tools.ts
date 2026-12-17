@@ -212,7 +212,7 @@ export async function runAttachmentBuiltinTool(
       if (selected.some((segment) => !segment)) return failure("revision_changed")
       if (!hasNoLeakingPiiDeep(selected)) return failure("attachment_content_blocked_by_pii_gate")
       // Commit personal marks only after revision & PII gates pass so failed
-      // reads never taint the consuming run (A06).
+      // reads never taint the consuming run.
       if (sessionMessages && visibleHits.length > 0) {
         const { authorizeSessionMediaRead } =
           await import("@/lib/execution/session-media-visibility")

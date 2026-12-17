@@ -1,5 +1,5 @@
 /**
- * Streamdown's half of the chat Markdown configuration (D7), derived from the
+ * Streamdown's half of the chat Markdown configuration, derived from the
  * same resolved object `MarkdownRenderer` reads: the plugin set for the knobs
  * with the app's fence renderers (mermaid, inline charts, diffs, A2UI), the
  * sanitize and URL policy, and line numbers. Kept apart from

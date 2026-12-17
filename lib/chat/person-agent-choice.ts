@@ -1,5 +1,5 @@
 /**
- * An org member's agent choices on a shared Host (P6g, plan §9b.6).
+ * An org member's agent choices on a shared Host.
  *
  * The member's person brain declares them on its `host_feature_manifest`
  * (`personAgents`): the agents the org allows, the models the org serves them
@@ -54,7 +54,7 @@ export type PersonTurnResolution =
   | { kind: "refused"; problem: PersonAgentProblem; runtimeId?: string; explicit?: boolean }
 
 /**
- * How a member's turn runs, or why it is refused (ADR-0253 D09).
+ * How a member's turn runs, or why it is refused (ADR-0253).
  *
  * 1. The conversation's own `agentRuntimeId`, else the org default.
  * 2. Neither: tool-less chat, on a model the org serves.
@@ -189,7 +189,7 @@ export function personServedModels(
  * pick when the org serves it, else the app default when the org serves that,
  * else the first model the org serves. `null` when the org serves nothing
  * here, so the caller keeps its own default and the composer says why a turn
- * would be refused. The one default pick (ADR-0253 D08): the composer names
+ * would be refused. The one default pick (ADR-0253): the composer names
  * what `startNewSession` seeds, because both ask here.
  */
 export function personDefaultModel(

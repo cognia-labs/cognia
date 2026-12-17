@@ -1,4 +1,3 @@
-import { bindPersonalMessageChanges, bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 /**
  * The room runner: character-team orchestration with no React in it
  * (ADR-0177, batch 1).
@@ -13,7 +12,7 @@ import { bindPersonalMessageChanges, bindPersonalMessageRun } from "@/lib/execut
  *
  * Everything the hook did is now a method on `RoomRunner`, with IO behind
  * `RoomRunnerDeps` and observers behind `RoomRunnerSinks`. The desktop
- * renderer, the headless brain and a node test construct it the same way.
+ * renderer, the headless Node backend and a node test construct it the same way.
  * The hook is a thin adapter that builds store-backed sinks and forwards.
  *
  * # What did not change
@@ -36,6 +35,7 @@ import { bindPersonalMessageChanges, bindPersonalMessageRun } from "@/lib/execut
  * stands down once they send.
  */
 
+import { bindPersonalMessageChanges, bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import type { UIMessage } from "ai"
 import {
@@ -207,7 +207,7 @@ export interface RoomSendOptions {
   /** Search sources resolved by the composer before this team turn. */
   webSearchContext?: SendOptions["webSearchContext"]
   /**
-   * The message this turn answers (ADR-0177 batch 2). Stamped as
+   * The message this turn answers (ADR-0177). Stamped as
    * `metadata.replyTo` on the user row and read by the transcript, so every
    * member sees which message the user was answering.
    */
@@ -219,7 +219,7 @@ export interface RoomSendOptions {
    */
   author?: { kind: "human"; id: string; displayName?: string; source?: string }
   /**
-   * The members the user picked in the composer (ADR-0177 batch 3), in pick
+   * The members the user picked in the composer (ADR-0177), in pick
    * order. Routes above every policy, mute and reply mode included, the way
    * an explicit `@` does. This is how a `manual` team gets its reply.
    */
@@ -1090,7 +1090,7 @@ export class RoomRunner {
   }
 
   /**
-   * Stop one member without stopping the room (ADR-0177 batch 3). A member
+   * Stop one member without stopping the room (ADR-0177). A member
    * that is mid-reply is interrupted and its partial reply stays; one that
    * has not started yet is skipped when its turn comes. The others go on,
    * and the auto rounds still run.
@@ -1810,7 +1810,7 @@ export class RoomRunner {
           : undefined,
       })
       // The system prompt keeps what the host wrote; what people and
-      // participants wrote opens the member's turn as the room record (F18).
+      // participants wrote opens the member's turn as the room record.
       const finalSystemPrompt = [
         baseOpts.systemPrompt,
         promptAddendum,
@@ -1948,7 +1948,7 @@ export class RoomRunner {
     }
     if (typeof evt.sessionId !== "string") return
     // An IM room member's run is the connector runtime's: it answers the
-    // member's approvals in the group and writes its reply (ADR-0177 batch 4).
+    // member's approvals in the group and writes its reply (ADR-0177).
     if (isImRoomMemberSessionId(evt.sessionId)) return
     const decoded = decodeSubSession(evt.sessionId)
     if (!decoded) return
@@ -2163,7 +2163,7 @@ export class RoomRunner {
           })
         }
 
-        // The status string (ADR-0177 batch 2): the tool this member is on,
+        // The status string (ADR-0177): the tool this member is on,
         // read off its own slice so another member's tools never show here.
         this.publishActivity(
           teamSessionId,

@@ -79,9 +79,9 @@ export interface TeamSendOptions {
   /** What the person picked for a message sent while the room's turn runs (audit F05). */
   followUpIntent?: FollowUpIntent
   webSearchContext?: SendOptions["webSearchContext"]
-  /** The message this turn answers (ADR-0177 batch 2). */
+  /** The message this turn answers (ADR-0177). */
   replyTo?: MessageReplyTo
-  /** The members the composer picked to answer (ADR-0177 batch 3), in pick order. */
+  /** The members the composer picked to answer (ADR-0177), in pick order. */
   targetMemberIds?: readonly string[]
   /** What the context envelope carries (`lib/chat/prompt-preamble.ts`). */
   promptPreamble?: PromptPreambleSummary

@@ -32,9 +32,6 @@ import type { BuiltinEngine } from "@/lib/ai/agent/runtime-catalog/types"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
 
-/** What the user asked of THIS turn, from the composer's web control. */
-export type WebTurnIntent = "auto" | "force" | "off"
-
 /** Which implementation serves one web tool this turn. */
 export type WebToolRoute = "native" | "cognia" | "none"
 
@@ -54,8 +51,6 @@ export type WebAccessMode =
 export type WebAccessReason =
   /** `webTools.enabled === false` — the user turned the capability off. */
   | "disabled"
-  /** This turn only: the composer's control is set to "off". */
-  | "turn-off"
   /** No runtime native and no configured search provider. */
   | "no-native-no-provider"
 
@@ -93,8 +88,6 @@ export interface WebAccessInput {
    * silently remove `web_search` from every install that left it off.
    */
   searchEnabled?: boolean
-  /** The composer's per-turn choice. Defaults to `auto`. */
-  turnIntent?: WebTurnIntent
 }
 
 export interface WebAccessResolution {
@@ -107,8 +100,6 @@ export interface WebAccessResolution {
   reason?: WebAccessReason
   /** The provider a Cognia-routed search would run against, when there is one. */
   searchProviderId?: string
-  /** The user asked this turn to search rather than leaving it to the model. */
-  forced: boolean
   /**
    * May the composer offer "search before sending"? Needs both the master
    * switch and a configured provider — it runs the search itself, so a runtime
@@ -187,7 +178,6 @@ export function configuredSearchProviders(
  */
 export function resolveWebAccess(input: WebAccessInput): WebAccessResolution {
   const enabled = input.webTools?.enabled ?? true
-  const intent = input.turnIntent ?? "auto"
   const providers = configuredSearchProviders(input.searchProviders, input.defaultSearchProvider)
   const byoProviderId = providers[0]
   const preSearch = (input.searchEnabled ?? false) && byoProviderId !== undefined
@@ -198,22 +188,10 @@ export function resolveWebAccess(input: WebAccessInput): WebAccessResolution {
       search: "none",
       fetch: "none",
       reason: "disabled",
-      forced: false,
       preSearch: false,
     }
   }
-  if (intent === "off") {
-    return {
-      mode: "off",
-      search: "none",
-      fetch: "none",
-      reason: "turn-off",
-      forced: false,
-      preSearch,
-    }
-  }
 
-  const forced = intent === "force"
   // Each operation resolves on its own availability and preference. Search
   // and fetch fail apart (fetch needs no key), so a single shared signal made
   // "keep native search, read through Cognia's Reader" impossible without a
@@ -238,7 +216,6 @@ export function resolveWebAccess(input: WebAccessInput): WebAccessResolution {
     mode,
     search,
     fetch,
-    forced,
     preSearch,
     ...(mode === "search-unavailable" ? { reason: "no-native-no-provider" as const } : {}),
     ...(byoProviderId ? { searchProviderId: byoProviderId } : {}),
@@ -268,8 +245,7 @@ export function resolveTurnWebAccess(
   settings?: Pick<
     AppSettings,
     "webTools" | "searchProviders" | "defaultSearchProvider" | "searchEnabled"
-  > | null,
-  turnIntent?: WebTurnIntent
+  > | null
 ): WebAccessResolution {
   const sdkNativeWeb =
     !runtime.externalRuntime &&
@@ -287,6 +263,5 @@ export function resolveTurnWebAccess(
       ? { defaultSearchProvider: settings.defaultSearchProvider }
       : {}),
     ...(settings?.searchEnabled !== undefined ? { searchEnabled: settings.searchEnabled } : {}),
-    ...(turnIntent ? { turnIntent } : {}),
   })
 }

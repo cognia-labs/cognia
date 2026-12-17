@@ -1,5 +1,12 @@
 "use client"
 
+/**
+ * Virtualized timeline surface for rendering paged and live chat transcripts.
+ *
+ * Combines collapsible historical turns, upward infinite paging, jump-to-message
+ * flashing, stick-to-bottom behavior, and live streaming message rendering.
+ */
+
 import {
   useCallback,
   useEffect,
@@ -109,7 +116,7 @@ function previewMessage(
 }
 
 /**
- * The stamp that lets a folded turn's reply draw its fold row (D12), when the
+ * The stamp that lets a folded turn's reply draw its fold row, when the
  * Host summarised the turn's activity and the turn has a reply to carry it.
  */
 function activityStampOf(
@@ -238,7 +245,7 @@ export function TranscriptTimelineSurface(props: TranscriptTimelineSurfaceProps)
     (message, { regenerate }) => setSheet({ message, regenerate }),
     []
   )
-  // A folded turn's fold row opens the turn (D12). Read through a ref so the
+  // A folded turn's fold row opens the turn. Read through a ref so the
   // rows' context stays the same object while the caller's handler changes.
   const onExpandRef = useRef(props.onExpand)
   useIsomorphicLayoutEffect(() => {

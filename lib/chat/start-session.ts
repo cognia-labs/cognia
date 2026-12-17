@@ -123,7 +123,7 @@ export interface NewSessionInput extends SessionSeed {
 }
 
 /**
- * An org member's new conversation starts on a model the org serves (P6g):
+ * An org member's new conversation starts on a model the org serves:
  * the app default when the org serves it, else the first one it does. This
  * device's own default names a provider the member's Host does not hold a key
  * for, and the first turn was refused `model_access_unavailable`. A caller

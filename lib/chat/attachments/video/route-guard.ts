@@ -63,7 +63,7 @@ export function enforceVideoDeliveryForRoute(
   let dropped = 0
   // Key by stable attachment identity (`groupId` / `attachmentId`) rather than
   // object identity alone: steer queue replay clones manifest entries per block,
-  // which otherwise downgraded the same multi-block video twice (A03).
+  // which otherwise downgraded the same multi-block video twice.
   const replaced = new Set<string | AttachmentManifestEntry>()
   const nativeIdentity = (entry: AttachmentManifestEntry): string | AttachmentManifestEntry =>
     entry.video?.info.groupId || entry.extractedContent?.attachmentId || entry

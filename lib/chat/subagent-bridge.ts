@@ -1,7 +1,7 @@
 // Bridge between the SubAgent runtime store (producer) and assistant
 // UIMessage parts (consumer / renderer).
 //
-// Phase 8 of the ClaudeCode 完整化 plan. The adapter is intentionally pure
+// The adapter is intentionally pure
 // (no React or store subscription); the chat hook (`use-agent-chat.ts`)
 // subscribes to `useSubagentRuntimeStore` and feeds events into
 // `applySubagentUpdate`. That keeps `lib/chat/sdk-message-adapter.ts` independent of

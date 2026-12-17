@@ -340,7 +340,7 @@ export interface SearchChatHistoryWithHostOptions {
 /**
  * Search chat history locally, and when paired to a Host, also query the Host's
  * full history corpus via `session_history_search` so messages older than the
- * initial 500-row sync tail are still discoverable (F16).
+ * initial 500-row sync tail are still discoverable.
  */
 export async function searchChatHistoryWithHost(
   query: ChatSearchQuery,

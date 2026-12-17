@@ -36,7 +36,7 @@ export type FollowUpIntent = "steer" | "queue"
  *  • `runtime`     — the runtime running this turn takes no live input, or refused it.
  *  • `attachments` — the runtime takes live text only, and this follow-up carries files.
  *  • `notStarted`  — the turn was still waiting to start; there was no input to join.
- *  • `fusion`      — a Cascade or Panel run, which takes no steer (ADR-0188 D19).
+ *  • `fusion`      — a Cascade or Panel run, which takes no steer (ADR-0188).
  */
 export type SteerFallbackReason = "runtime" | "attachments" | "notStarted" | "fusion"
 

@@ -5,8 +5,6 @@
  * `<dispatch to="...">...</dispatch>` directive parsed out of a supervisor
  * turn. Renders as a banner with from→to arrow, the task body (markdown),
  * and a link to the addressed teammate's panel.
- *
- * Phase 8 of the ClaudeCode 完整化 plan.
  */
 
 import { AgentTeamIcon } from "@/components/mobile/mobile-spot-icon"

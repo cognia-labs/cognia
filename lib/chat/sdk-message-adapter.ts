@@ -1,6 +1,11 @@
+/**
+ * Adapter translating Claude Agent SDK stream events (received from the
+ * sidecar) into AI SDK `UIMessage` parts and usage metrics.
+ *
+ * Handles incremental tool-input streaming, media and remote-document parts,
+ * session notices, user message construction, and web/twin source extraction.
+ */
 import { bindPluginAttachmentMessage } from "@/lib/plugin/api/files-api"
-// Translates SDKMessage events from the Claude Agent SDK (via the sidecar)
-// into UIMessage parts in the shape AI SDK Elements expect.
 
 import {
   REMOTE_DOC_PART_KEY,
@@ -642,7 +647,7 @@ interface SystemEventFields extends HookTimings {
   additional_context?: string
   warnings?: string[]
   // `hook_audit` fields (`sidecar/src/hooks/run-groups.ts:hookAuditOf`): one
-  // configured entry's record for one fire (F09).
+  // configured entry's record for one fire.
   entryId?: string
   hookEvent?: string
   stage?: string
@@ -682,7 +687,7 @@ function hookAuditEffect(evt: SystemEventFields): HookEntryEffect | undefined {
  * The sidecar has emitted these for every matched handler for a long time and
  * this adapter dropped them on the floor — so "why didn't my hook fire?" had no
  * answer anywhere in the product. Each is now one configured entry's record for
- * the fire (F09), unmatched entries included, landed by the span writer the
+ * the fire, unmatched entries included, landed by the span writer the
  * Host bridge's records share (`entry-audit-span.ts`).
  */
 function landHookAudit(evt: SystemEventFields, sessionId: string): void {

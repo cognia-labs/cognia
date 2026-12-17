@@ -57,7 +57,7 @@ export const CapabilityRow = forwardRef<HTMLButtonElement, CapabilityRowProps>(
   ) {
     // The row takes its host's shape: the "+" sheet offers in-place panels,
     // the desktop popover does not. Asking the platform instead drew a desktop
-    // row in a phone browser's sheet (D2).
+    // row in a phone browser's sheet.
     const isMobile = useComposerMenuPanels() !== null
     const row = (
       <button

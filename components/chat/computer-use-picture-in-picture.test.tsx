@@ -90,9 +90,12 @@ jest.mock("motion/react", () => {
 
 import {
   COMPUTER_USE_PIP_LAYOUT_STORAGE_KEY,
+  beginBackgroundWindowActivity,
+  clearBackgroundWindowPresentation,
   clearComputerUsePipState,
   getComputerUsePipSnapshot,
   publishComputerUseActivity,
+  setComputerUsePipAlwaysHidden,
   setComputerUsePipRunEnded,
   suppressComputerUsePipForCapture,
   COMPUTER_USE_PIP_RETENTION_MS,
@@ -102,6 +105,177 @@ import { makeSessionSlice, useChatStore } from "@/stores/chat"
 import { ComputerUsePictureInPicture, resizeGrowth } from "./computer-use-picture-in-picture"
 
 const SID = "session-1"
+
+it.each([
+  ["insertText", "Insert text at caret", "documentChanged", "Document text changed"],
+  ["zoomIn", "Zoom in", "pageEnlarged", "PDF page enlarged"],
+  ["zoomOut", "Zoom out", "pageReduced", "PDF page reduced"],
+  ["sortByName", "Toggle name sorting", "orderChanged", "Row order changed"],
+] as const)(
+  "shows %s progress and the concrete verified effect without a preview",
+  async (operation, label, effect, message) => {
+    seedStatus(SID, "streaming")
+    const dispatch = beginBackgroundWindowActivity(SID, 1, operation)
+    render(
+      <div data-computer-use-pip-host>
+        <ComputerUsePictureInPicture sessionId={SID} />
+      </div>
+    )
+    const region = await screen.findByRole("region", { name: "Background window W1" })
+    const status = within(region).getByRole("status")
+    expect(status).toHaveTextContent(label)
+    act(() => dispatch("deliveredUnverified"))
+    expect(status).toHaveTextContent("Accepted, awaiting verification")
+    expect(status).not.toHaveTextContent(message)
+    act(() => {
+      beginBackgroundWindowActivity(SID, 1, "wait")(effect)
+      seedStatus(SID, "idle")
+    })
+    expect(status).toHaveTextContent(message)
+    expect(screen.queryByRole("img")).toBeNull()
+    expect(screen.queryByText(/Done|Result verified/i)).toBeNull()
+  }
+)
+
+it.each([
+  ["contentMatched", "Matching text found"],
+  ["noMatch", "No match in readable content"],
+  ["inconclusive", "Unable to determine a match"],
+  ["windowUnavailable", "Selected window unavailable"],
+] as const)(
+  "shows %s as a local content check, distinct from field verification",
+  async (result, message) => {
+    seedStatus(SID, "streaming")
+    const finish = beginBackgroundWindowActivity(SID, 1, "find")
+    beginBackgroundWindowActivity(SID, 3, "setValue")("deliveredUnverified")
+    beginBackgroundWindowActivity(SID, 3, "wait")("fieldUpdated")
+    render(
+      <div data-computer-use-pip-host>
+        <ComputerUsePictureInPicture sessionId={SID} />
+      </div>
+    )
+    const content = await screen.findByRole("region", { name: "Background window W1" })
+    const field = screen.getByRole("region", { name: "Background window W3" })
+    expect(within(content).getByRole("status")).toHaveTextContent(
+      "Find locally in accessible content"
+    )
+    act(() => {
+      finish(result)
+      seedStatus(SID, "idle")
+    })
+    expect(within(content).getByRole("status")).toHaveTextContent(message)
+    expect(within(field).getByRole("status")).toHaveTextContent("Only the field value was verified")
+    expect(screen.queryByText(/Done|Result verified|Search complete/i)).toBeNull()
+    expect(screen.queryByRole("img")).toBeNull()
+  }
+)
+
+it("renders localized window progress and final evidence without screen media", async () => {
+  seedStatus(SID, "streaming")
+  mockSandboxDesktop = { connectionId: "remote", enabled: true }
+  const stream = jest.mocked(useSandboxDesktopStream)
+  stream.mockClear()
+  const read = beginBackgroundWindowActivity(SID, 1, "read")
+  const write = beginBackgroundWindowActivity(SID, 3, "setValue")
+  render(
+    <div data-computer-use-pip-host>
+      <ComputerUsePictureInPicture sessionId={SID} />
+    </div>
+  )
+  const first = await screen.findByRole("region", { name: "Background window W1" })
+  const third = screen.getByRole("region", { name: "Background window W3" })
+  expect(within(first).getByRole("status")).toHaveTextContent("Read window")
+  expect(within(third).getByRole("status")).toHaveTextContent("Set search value")
+  expect(screen.queryByRole("img")).toBeNull()
+  expect(screen.queryByRole("button", { name: /view larger|open sandbox desktop/i })).toBeNull()
+  expect(screen.queryByText(/waiting for the first screenshot/i)).toBeNull()
+  expect(stream).not.toHaveBeenCalled()
+  act(() => {
+    read("observed")
+    write("deliveryUncertain")
+    seedStatus(SID, "idle")
+  })
+  expect(within(first).getByRole("status")).toHaveTextContent("Observed")
+  expect(within(third).getByRole("status")).toHaveTextContent("Delivery unknown")
+  expect(screen.queryByText("Done")).toBeNull()
+  fireEvent.click(within(third).getByRole("button", { name: /hide picture/i }))
+  expect(screen.queryByRole("region", { name: "Background window W3" })).toBeNull()
+  const selector = screen.getByRole("button", { name: "Show preview: Background window W3" })
+  expect(selector).toHaveTextContent(/^W3$/)
+  fireEvent.click(selector)
+  act(() => clearBackgroundWindowPresentation(SID, 1))
+  expect(screen.queryByRole("region", { name: "Background window W1" })).toBeNull()
+  expect(await screen.findByRole("region", { name: "Background window W3" })).toHaveTextContent(
+    "Delivery unknown"
+  )
+})
+
+it("hides every window card for desktop capture and the always-hidden preference", async () => {
+  seedStatus(SID, "streaming")
+  beginBackgroundWindowActivity(SID, 1, "read")
+  beginBackgroundWindowActivity(SID, 2, "wait")
+  render(
+    <div data-computer-use-pip-host>
+      <ComputerUsePictureInPicture sessionId={SID} />
+    </div>
+  )
+  const regions = () => screen.queryAllByRole("region", { name: /Background window/ })
+  await waitFor(() => expect(regions()).toHaveLength(2))
+  let release = () => {}
+  await act(async () => {
+    release = await suppressComputerUsePipForCapture("other", "local-desktop")
+  })
+  expect(regions()).toHaveLength(0)
+  act(() => release())
+  expect(regions()).toHaveLength(2)
+  act(() => setComputerUsePipAlwaysHidden(true))
+  expect(regions()).toHaveLength(0)
+  act(() => setComputerUsePipAlwaysHidden(false))
+  expect(regions()).toHaveLength(2)
+})
+
+it("keeps capture suppression scoped to a session across a desktop-to-window switch", async () => {
+  seedStatus(SID, "streaming")
+  publishComputerUseActivity(SID, "screenshot")
+  render(
+    <div data-computer-use-pip-host>
+      <ComputerUsePictureInPicture sessionId={SID} />
+    </div>
+  )
+  await screen.findByRole("region", { name: /computer use/i })
+  let release = () => {}
+  await act(async () => {
+    release = await suppressComputerUsePipForCapture(SID)
+    beginBackgroundWindowActivity(SID, 1, "read")
+    beginBackgroundWindowActivity(SID, 2, "wait")
+  })
+  expect(screen.queryByRole("region")).toBeNull()
+  act(() => release())
+  expect(screen.getAllByRole("region")).toHaveLength(2)
+  await act(async () => {
+    release = await suppressComputerUsePipForCapture("other")
+  })
+  expect(screen.getAllByRole("region")).toHaveLength(2)
+  act(() => release())
+})
+
+it("keeps an unverified accepted action distinct from a verified result at turn end", async () => {
+  seedStatus(SID, "streaming")
+  beginBackgroundWindowActivity(SID, 2, "click")("deliveredUnverified")
+  beginBackgroundWindowActivity(SID, 4, "wait")("verified")
+  render(
+    <div data-computer-use-pip-host>
+      <ComputerUsePictureInPicture sessionId={SID} />
+    </div>
+  )
+  const pending = await screen.findByRole("region", { name: "Background window W2" })
+  act(() => seedStatus(SID, "idle"))
+  expect(within(pending).getByRole("status")).toHaveTextContent("Accepted, awaiting verification")
+  expect(screen.getByRole("region", { name: "Background window W4" })).toHaveTextContent(
+    "Result verified"
+  )
+  expect(screen.queryByText("Done")).toBeNull()
+})
 
 it("shows independent target cards and restores a selected hidden target", async () => {
   for (const id of ["Editor", "Browser"]) {

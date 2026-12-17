@@ -115,18 +115,16 @@ function toolInputText(input: unknown): string {
 }
 
 /**
- * One part as a reference reads it.
+ * Project one message part for a reference snapshot.
  *
- * Not `projectSearchText`, which this used to be. That projection collapses all
- * whitespace (a search haystack has no use for newlines) and cuts each message
- * at 8k characters without saying so — both right for an index and both wrong
- * for text a model is asked to reason about: a code reply turned into one line,
- * and a long answer silently lost its end. The snapshot's own clamp
- * (`clampEntitySnapshot`) bounds the total and says when it cut.
+ * Distinct from `projectSearchText` on purpose: search projection collapses
+ * newlines and silently truncates at 8k characters, whereas model-facing
+ * references must preserve code formatting and defer total-length clamping to
+ * `clampEntitySnapshot` (which emits an explicit truncation marker).
  *
- * Reasoning is left out on purpose. It is the model's scratch work, frequently
- * longer than the answer, and the turn's conclusion is already in its text; the
- * message "quote" action has always excluded it for the same reason.
+ * Reasoning parts are omitted because they are scratch work (often longer
+ * than the answer) and the turn's conclusion already lives in its text,
+ * matching the message "quote" action.
  */
 export function projectReferencePart(part: unknown): string {
   if (!part || typeof part !== "object") return ""
@@ -241,14 +239,12 @@ function anchorTruncated(text: string, budget: number): string {
  * Format the anchor plus its neighbours, marking which one was pointed at, within
  * `budget` characters.
  *
- * The anchor is placed first and the neighbours are added nearest-first,
- * alternating after/before, while they fit. The text used to be joined in time
- * order and cut at the end to the reference allowance — so one long message
- * before the anchor pushed the anchor itself (and everything after it) out of
- * the body, while the chip kept claiming to reference it. A side stops at its
- * first neighbour that does not fit, so what is kept is always a contiguous run
- * around the anchor, and `span` reports how far it actually reaches: that is
- * what the chip counts and what a later staleness check re-reads.
+ * The anchor is budgeted first and neighbours are added nearest-first,
+ * alternating after/before while they fit, so a long preceding message can
+ * never push the anchor itself out of the snapshot. Each side stops at the
+ * first neighbour that does not fit so the kept messages always form a
+ * contiguous run around the anchor, and `span` reports the exact reach used
+ * by the chip display and later staleness checks.
  */
 export function formatMessageWindow(
   messages: readonly BodyMessage[],
@@ -361,11 +357,9 @@ const WINDOW_READ_SLACK = 4
  * The anchor and its readable neighbours, in the order the timeline shows them.
  *
  * The timeline orders a conversation by `[createdAt, id]` — the index key, then
- * the primary key for messages that share a millisecond. The neighbours are read
- * in exactly that order: rows strictly earlier or later than the anchor's
- * instant, plus the anchor's same-millisecond siblings split by id. Reading both
- * sides inclusive of the anchor's instant (as this used to) returned a tied
- * sibling on BOTH sides, so it was referenced twice.
+ * the primary key for messages that share a millisecond. Neighbours are read
+ * strictly earlier or later than the anchor's instant, with same-millisecond
+ * siblings partitioned by `id` so tied rows are never duplicated on both sides.
  *
  * A neighbour that projects to nothing (an image with no description) is not a
  * turn the span can count, so it is skipped rather than spending the span.

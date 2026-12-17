@@ -19,7 +19,7 @@
  * `lib/chat/room/`) enforce the same rule, so the module-scope pieces — the
  * arm-set, the drain, and the message-state transitions — live here and are
  * shared by both. No React: it sits below the UI layer so the runner, which
- * the headless brain also runs, need not import a hook (ADR-0252 §6).
+ * the headless Node backend also runs, need not import a hook (ADR-0252 §6).
  */
 
 import { useChatStore, type ChatStatus, type SteerEntry } from "@/stores/chat"
@@ -771,7 +771,7 @@ export function maybeDrainSteer(
  * Report how a queued follow-up that carried references left the queue: the
  * part of "were they delivered" the send-time event cannot see, since a queued
  * turn reaches the model (or does not) later. Counts only. Loaded on demand:
- * the headless brain runs this module too.
+ * the headless Node backend runs this module too.
  */
 function reportQueueSettled(
   outcome: "delivered" | "put_back" | "failed",

@@ -57,18 +57,6 @@ describe("resolveWebAccess", () => {
     expect(r.reason).toBe("disabled")
   })
 
-  it("honours a per-turn off without touching the setting", () => {
-    const r = resolveWebAccess({ nativeAvailable: true, turnIntent: "off" })
-    expect(r.mode).toBe("off")
-    expect(r.reason).toBe("turn-off")
-  })
-
-  it("reports a forced turn without changing which route serves it", () => {
-    const r = resolveWebAccess({ nativeAvailable: true, turnIntent: "force" })
-    expect(r.forced).toBe(true)
-    expect(r.mode).toBe("native")
-  })
-
   it("lets preferCognia override a native, but only when it can be served", () => {
     const served = resolveWebAccess({
       webTools: { enabled: true, preferCognia: true },
@@ -129,11 +117,10 @@ describe("resolveWebAccess", () => {
       expect(r.fetch).toBe("cognia")
     })
 
-    it("still honours off over any per-operation preference", () => {
+    it("still honours webTools.enabled=false over any per-operation preference", () => {
       const r = resolveWebAccess({
-        webTools: { enabled: true, preferCogniaFetch: true },
+        webTools: { enabled: false, preferCogniaFetch: true },
         nativeAvailable: true,
-        turnIntent: "off",
       })
       expect(r.search).toBe("none")
       expect(r.fetch).toBe("none")

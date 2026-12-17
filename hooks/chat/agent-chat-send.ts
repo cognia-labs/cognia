@@ -1,6 +1,7 @@
 "use client"
 
 import type React from "react"
+import type { ResolveLocalRunAdmission } from "@/lib/claude/build-options"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { drainSteerVia } from "./agent-chat-events"
 import { runExternalAgentTurn } from "./agent-chat-external-turn"
@@ -429,6 +430,35 @@ export interface AgentChatSendContext {
   readSettings: () => import("@cognia/agent-config-types").AppSettings | null
 }
 
+/** Use the live Host launch, never a persisted SendOptions identity, as authority. */
+export async function bindDirectWindowTurn(
+  sessionId: string,
+  runId: string,
+  options: SendOptions,
+  call: AgentChatSendCallOptions | undefined,
+  replay: boolean
+): Promise<void> {
+  if (
+    !options.turnId ||
+    !runId ||
+    replay ||
+    !localChatRunAuthorization(call) ||
+    call?.sharedRequest ||
+    call?.skipUserAppend ||
+    call?.continuationOf ||
+    call?.branchOwnerId ||
+    call?.regenerateBranch ||
+    call?.steerDrain ||
+    call?.planStep ||
+    !options.pluginTools?.some(
+      (tool) => tool.pluginId === "cognia-automation-builtin" && tool.name === "desktop_window_read"
+    )
+  )
+    return
+  const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
+  bindToolCallRun(sessionId, options.turnId, runId, options.execution?.identity?.attemptId)
+}
+
 /** The preflight only chooses the owner. A direct child is billed on its own admitted run. */
 export function chatResolutionPhase(input: {
   executionRunId: string
@@ -576,8 +606,8 @@ export function remoteWorkspaceLaneRefusal(input: {
 
 /**
  * The diagnostic a Squad turn gets when `startSquadRun` refuses it. A
- * conversation in a lightweight SSH workspace is told why in words: its Squad's
- * members would work in local worktrees, not in its folder (ADR-0082 D1.2).
+ * conversation whose row could not be read to tell where it works (on this
+ * desktop, or in a lightweight SSH workspace) is told so in words.
  */
 export function squadStartRefusal(
   result: Pick<
@@ -587,10 +617,10 @@ export function squadStartRefusal(
   input: { sessionId: string; squadId: string; tInlineErr: AgentChatSendContext["tInlineErr"] }
 ): CogniaDiagnostic {
   const { sessionId, squadId } = input
-  if (result.reason === "remote_workspace") {
-    return createDiagnostic("capabilityUnsatisfied", {
+  if (result.reason === "workspace_unreadable") {
+    return createDiagnostic("squadDispatchFailed", {
       source: "chat",
-      message: input.tInlineErr("sshWorkspaceSquad"),
+      message: input.tInlineErr("squadWorkspaceUnreadable"),
       meta: { sessionId, extra: { squadId } },
     })
   }
@@ -1729,6 +1759,7 @@ export async function runChatSend(
   const localThread = Boolean(
     session?.projectThread?.parentExecutionRunId && !earlySquad.squadId && !hostStateForeseen
   )
+  let finalizeAdmission: ResolveLocalRunAdmission | undefined
   const resolveTurnSendOptions = (deferred = true) =>
     buildSendOptions(
       session,
@@ -1769,6 +1800,24 @@ export async function runChatSend(
           chatRouting: !turnRoute && !isSessionAside && !continuationSource && !opts,
         }),
         ...(hostStateForeseen ? { hostState: true } : {}),
+        ...(deferred &&
+        !opts &&
+        !isSessionAside &&
+        !earlySquad.squadId &&
+        !hostStateForeseen &&
+        !turnRoute &&
+        !continuationSource &&
+        !turnsRunOnPairedHost() &&
+        !isMemberOnPartition() &&
+        !callOptions?.skipUserAppend &&
+        !callOptions?.sharedRequest &&
+        turnLane.kind === "builtin"
+          ? {
+              onLocalRunAdmission: (finalize: ResolveLocalRunAdmission) => {
+                finalizeAdmission = finalize
+              },
+            }
+          : {}),
         localAuthorization: localChatRunAuthorization(callOptions),
         interactive:
           !callOptions?.sharedRequest &&
@@ -3721,6 +3770,9 @@ export async function runChatSend(
       sendOptions,
       sendOptions.runAuthority?.skills?.only
     )
+    // The queued row now belongs to this turn. Resolve the provisional privacy
+    // decision against the actual journal before freezing the dispatch.
+    if (finalizeAdmission) sendOptions = await finalizeAdmission(sendOptions)
   } catch (error) {
     return await refuseTurn({
       errorCode: "execution_run_start_failed",
@@ -4657,8 +4709,10 @@ export async function runChatSend(
         chatTurnPerformance.markDispatched(sessionId, "sidecar")
         // A paired host admits the turn under the id of the user row shown
         // here, so its copy of the transcript keeps the same row.
-        const pairedMessage =
-          turnMessage && turnsRunOnPairedHost() ? { messageId: turnMessage } : {}
+        const paired = turnsRunOnPairedHost()
+        const pairedMessage = turnMessage && paired ? { messageId: turnMessage } : {}
+        if (!paired)
+          await bindDirectWindowTurn(sessionId, executionRunId, sendOptions, callOptions, !!opts)
         if (dispatchClaim === "claimed") {
           await sendPrompt(sessionId, effectiveContent, sendOptions, {
             commandId: chatSubmissionId(executionRunId),

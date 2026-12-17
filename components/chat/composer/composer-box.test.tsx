@@ -11,6 +11,10 @@ import { followUpChoiceOf } from "@/lib/chat/follow-up-intent"
 import { ComposerBox, composerNoticeVars, type ComposerBoxProps } from "./composer-box"
 import { resolveComposerSkin, type ComposerSkinId } from "@/lib/chat/composer-skin"
 import { markComposerReady } from "@/lib/perf/app-timing"
+import {
+  clearAllMockExtensions,
+  registerMockExtension,
+} from "@/components/plugins/test-utils/register-mock-extension"
 
 // The box is presentational, but its children are not: the attach menus, the
 // char counter and the overlays all reach for the prompt-input controller or a
@@ -355,6 +359,9 @@ describe("ComposerBox — send button", () => {
     // and opens the tooltip.
     const held = screen.getByTestId("composer-send-held")
     expect(held).toHaveAttribute("tabindex", "0")
+    expect(held).toHaveAttribute("role", "group")
+    expect(held).toHaveAccessibleName("ariaSend")
+    expect(held).toHaveAccessibleDescription("Connect a model to send")
     await userEvent.setup().hover(held)
     expect((await screen.findAllByText("Connect a model to send")).length).toBeGreaterThan(1)
     send.click()
@@ -520,6 +527,104 @@ describe("ComposerBox — slots", () => {
   it("mounts the store-backed bridges passed from the composer", () => {
     render(<ComposerBox {...props({ bridges: <div data-testid="bridges" /> })} />)
     expect(screen.getByTestId("bridges")).toBeInTheDocument()
+  })
+
+  it("paints followUpGhost in an empty editable input, takes priority over placeholderHints, and hides on typing or IME", () => {
+    const { rerender } = render(
+      <ComposerBox
+        {...props({
+          followUpGhost: "Continue with W2",
+          placeholderHints: ["Welcome hint"],
+        })}
+      />
+    )
+    expect(screen.getByTestId("composer-follow-up-ghost")).toHaveTextContent("Continue with W2")
+    expect(screen.getByRole("textbox")).toHaveAttribute("placeholder", "")
+
+    rerender(
+      <ComposerBox
+        {...props({
+          followUpGhost: "Continue with W2",
+          textInput: { value: "hi", setInput: jest.fn() },
+        })}
+      />
+    )
+    expect(screen.queryByTestId("composer-follow-up-ghost")).not.toBeInTheDocument()
+
+    rerender(
+      <ComposerBox
+        {...props({
+          followUpGhost: "Continue with W2",
+          isComposing: true,
+        })}
+      />
+    )
+    expect(screen.queryByTestId("composer-follow-up-ghost")).not.toBeInTheDocument()
+  })
+
+  it("allows ComposerGhostCard when fusedTop is true if suppressGhostCard is explicitly false", () => {
+    render(
+      <ComposerBox
+        {...props({
+          fusedTop: true,
+          suppressGhostCard: false,
+          translucent: false,
+          ghost: {
+            ghost: " the tests",
+            querying: false,
+            streaming: false,
+            completionError: false,
+            suggestion: { id: "1", text: " the tests", source: "ai", providerId: "p", score: 1 },
+            candidates: [{ id: "1", text: " the tests", source: "ai", providerId: "p", score: 1 }],
+            index: 0,
+            manualAvailable: false,
+            manualPending: false,
+            dismiss: jest.fn(),
+            cycleNext: jest.fn(),
+            cyclePrev: jest.fn(),
+            cycleTo: jest.fn(),
+            retry: jest.fn(),
+          },
+        })}
+      />
+    )
+    expect(screen.getByTestId("composer-ghost-card")).toBeInTheDocument()
+    expect(box()).not.toHaveAttribute("data-tonality")
+  })
+
+  it("mounts chat.input.draft.actions only when contributed and the draft is non-empty", () => {
+    const received: Array<Record<string, unknown> | undefined> = []
+    const DraftAction = ({ context }: { context?: Record<string, unknown> }) => {
+      received.push(context)
+      return <button data-testid="plugin-draft-action">fmt</button>
+    }
+    registerMockExtension("chat.input.draft.actions", DraftAction)
+    try {
+      const { rerender } = render(<ComposerBox {...props()} />)
+      expect(screen.queryByTestId("composer-draft-actions-slot")).not.toBeInTheDocument()
+
+      rerender(<ComposerBox {...props({ textInput: { value: "hello", setInput: jest.fn() } })} />)
+      expect(screen.getByTestId("composer-draft-actions-slot")).toBeInTheDocument()
+      expect(screen.getByTestId("plugin-draft-action")).toBeInTheDocument()
+      expect(received.at(-1)).toMatchObject({ hasDraft: true, disabled: false, compact: false })
+      // Reserves pe-24 when draft actions own the corner so first-line text never overlaps plugin icons.
+      expect(screen.getByRole("textbox").className).toContain("pe-24")
+
+      // With preview + save + enhance + draftActions all present, reserves pe-44.
+      rerender(
+        <ComposerBox
+          {...props({
+            textInput: { value: "hello", setInput: jest.fn() },
+            preview: { on: false, text: "hello", toggle: jest.fn() },
+            saveAsTemplate: jest.fn(),
+            enhance: <button data-testid="enhance">wand</button>,
+          })}
+        />
+      )
+      expect(screen.getByRole("textbox").className).toContain("pe-44")
+    } finally {
+      clearAllMockExtensions()
+    }
   })
 })
 
@@ -759,5 +864,26 @@ describe("ComposerBox — keyboard hints follow the input, not the width", () =>
     expect(screen.getByTestId("composer-ghost-card")).not.toHaveAttribute("data-touch")
     rerender(<ComposerBox {...querying(true)} />)
     expect(screen.getByTestId("composer-ghost-card")).toHaveAttribute("data-touch", "true")
+  })
+})
+
+describe("ComposerBox — fusedTop decision deck integration", () => {
+  it("drops top radius and outer shadow when fused beneath a SessionDecisionDock", () => {
+    const { container } = render(<ComposerBox {...props({ fusedTop: true })} />)
+    const box = container.querySelector('[data-composer-skin="classic"]')
+    expect(box).toHaveClass("rounded-t-none", "shadow-none")
+  })
+
+  it("suppresses the floating ghost suggestion card while fused beneath a decision deck", () => {
+    const base = props()
+    render(
+      <ComposerBox
+        {...props({
+          fusedTop: true,
+          ghost: { ...base.ghost, querying: true },
+        })}
+      />
+    )
+    expect(screen.queryByTestId("composer-ghost-card")).not.toBeInTheDocument()
   })
 })

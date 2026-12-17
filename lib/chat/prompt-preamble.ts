@@ -66,7 +66,7 @@ export interface PromptPreambleSection {
  * Stable order, independent of the order a caller happens to build sections in.
  * Receipts first because they answer the previous turn; web results last because
  * they are the freshest material and sit nearest the question. Team files (where
- * the turn's team file inputs were put, ADR-0262 S6) sit with the references.
+ * the turn's team file inputs were put, ADR-0262) sit with the references.
  */
 const SECTION_ORDER: readonly PromptPreambleSectionKind[] = [
   "reviewReceipts",

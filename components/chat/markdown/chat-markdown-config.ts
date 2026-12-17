@@ -1,5 +1,5 @@
 /**
- * One Markdown configuration for chat (D7).
+ * One Markdown configuration for chat.
  *
  * Chat draws Markdown with two engines: react-markdown (`MarkdownRenderer`) for
  * finished text and Streamdown for text still arriving (the streaming answer,

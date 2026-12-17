@@ -19,10 +19,20 @@ import { createContext, useContext, useEffect, useId } from "react"
 import {
   pickWelcomeNotice,
   type WelcomeNotice,
+  type WelcomeNoticeAction,
+  type WelcomeNoticeChoice,
   type WelcomeNoticeEntry,
   type WelcomeNoticeSourceKey,
 } from "@/lib/chat/welcome-notice"
 import { useWelcomeNoticeStore } from "@/stores/chat/welcome-notice-store"
+
+export type {
+  WelcomeNotice,
+  WelcomeNoticeAction,
+  WelcomeNoticeChoice,
+  WelcomeNoticeEntry,
+  WelcomeNoticeSourceKey,
+}
 
 /** A built-in source's report, under its own id and priority. */
 export function useReportWelcomeNotice(

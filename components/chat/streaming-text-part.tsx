@@ -244,7 +244,7 @@ function FinalizedMarkdownSection({
       ref={rootRef}
       data-testid={visible ? "finalized-markdown-section" : "finalized-markdown-placeholder"}
       className="[content-visibility:auto]"
-      // Sized from the section's own source before it first renders (D14), the
+      // Sized from the section's own source before it first renders, the
       // estimate the transcript's virtualizer uses, so a reply scrolled into
       // does not grow under the reader. `auto` keeps the real size once known.
       style={{ containIntrinsicSize: `auto ${placeholderHeight}px` }}
@@ -442,7 +442,7 @@ function StreamingTextPartInner({
   // too: text then lands sharp the moment it arrives.
   //
   // Ink runs on the trailing block only, and not at all past `INK_REPLY_LIMIT`
-  // (D9). The tail index rides to every block as `data-tail-block`; it comes
+  //. The tail index rides to every block as `data-tail-block`; it comes
   // from the preprocessed text before remend, which splits into the same blocks
   // as the remended text Streamdown renders. Were they ever to differ, a block would only lose (or
   // keep) the reveal, never its text.

@@ -46,7 +46,7 @@ export type TurnAdmissionMeta =
   | {
       /**
        * A remote external run was dispatched (or lost control) and its outcome
-       * on the Host could not be confirmed (F9). Blind Retry is suppressed so a
+       * on the Host could not be confirmed. Blind Retry is suppressed so a
        * duplicate runId cannot re-execute side effects until the original runId
        * is checked on the Host.
        */

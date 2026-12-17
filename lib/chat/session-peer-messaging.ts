@@ -279,6 +279,9 @@ export async function decideHeldSessionPeerMessage(
     throw new Error(`Session ${receiverSessionId} does not own peer message ${messageId}`)
   }
   if (decision === "refuse") return refuse(row, "Receiver refused the held message", deps)
+  if (row.expiresAt <= deps.now()) {
+    return deps.transitionMessage(row.id, "expired", deps.now(), "Message expired before approval")
+  }
   const queued = await deps.transitionMessage(row.id, "queued", deps.now())
   if (!deps.isReachable(row.receiverSessionId) || isBusy(deps.getStatus(row.receiverSessionId))) {
     return queued

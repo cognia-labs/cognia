@@ -92,7 +92,7 @@ export function HookNoticeRow({ data: part }: { data: HookNoticePartData }) {
   // stopped instead. Never read as an ordinary block that took effect.
   const notDelivered = part.outcome === "blocked" && part.enforcement === "failed"
   // A block or context on an event the agent only reports to hooks: shown as
-  // observed, never as something that took effect (F07).
+  // observed, never as something that took effect.
   const observedOnly = part.outcome !== "warning" && part.enforcement === "observed"
   const outcomeLabel = notDelivered
     ? t("outcome.blockNotDelivered")

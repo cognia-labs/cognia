@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The message commands whose work is the same on every surface (D10): reply,
+ * The message commands whose work is the same on every surface: reply,
  * rerun the template a turn was written from, save as a memory or an issue,
  * and hand a message back up (bring back / send to main). The desktop bar and
  * "…" menu and the phone's long-press sheet call these, so the sheet offers
@@ -85,7 +85,7 @@ export function useMessageCommands({
     [message]
   )
 
-  // Aim the composer's next send at this row (ADR-0177 batch 2). The store
+  // Aim the composer's next send at this row (ADR-0177). The store
   // keeps one target per conversation, so a second click on another row simply
   // replaces the first, and the chip over the composer is the only UI state.
   const reply = useCallback(() => {

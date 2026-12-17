@@ -1,3 +1,10 @@
+/**
+ * Stateful pagination and turn-detail controller for paged chat transcripts.
+ *
+ * Coordinates reverse-chronological timeline pages, stale-revision retries,
+ * bounded turn message windows, message lookup, and cached turn expansion.
+ */
+
 import type {
   SessionTimelinePage,
   SessionTurnMessagesPage,
@@ -105,7 +112,7 @@ export class TranscriptController {
    * Highest revision reflected by a FULL window read (initial load or whole
    * refresh). A newest-page splice does NOT advance this, so an out-of-order
    * notice naming an older turn at a revision between `appliedFullRevision` and
-   * `snapshot.revision` is never dropped (F17).
+   * `snapshot.revision` is never dropped.
    */
   private appliedFullRevision: number | null = null
   private requestedRevision = 0
@@ -158,7 +165,7 @@ export class TranscriptController {
         // newest-page splice can raise `snapshot.revision` while leaving older
         // loaded turns untouched, so an out-of-order notice for an older turn
         // with `appliedFullRevision < revision <= snapshot.revision` must still
-        // trigger a refresh (F17).
+        // trigger a refresh.
         if (this.appliedFullRevision !== null && revision <= this.appliedFullRevision) return
         if (
           this.snapshot.revision !== null &&
@@ -454,7 +461,7 @@ export class TranscriptController {
       // Compare against BOTH request-start revision AND the CURRENT snapshot
       // revision (plus any higher requested revision). If a deletion or update
       // advanced the timeline while this older page was in flight, committing
-      // the older page's pre-change rows would resurrect deleted turns (F17).
+      // the older page's pre-change rows would resurrect deleted turns.
       const currentRevision = this.snapshot.revision
       if (
         (revision !== null && page.revision < revision) ||
@@ -690,7 +697,7 @@ export class TranscriptController {
   /**
    * Ensure a target message is loaded in the timeline (and expand/page its turn
    * if it sits inside collapsed detail) so permalinks and search hits land on
-   * the exact row on paired devices (F6).
+   * the exact row on paired devices.
    */
   async locateMessage(messageId: string): Promise<LocateTranscriptMessageResult> {
     if (!messageId) return { found: false }

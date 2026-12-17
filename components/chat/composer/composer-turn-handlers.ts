@@ -3,15 +3,13 @@
 import type React from "react"
 import { routeFailureText } from "@/components/squads/agent-mention-picker"
 import { detectInteractiveCommand } from "@/lib/ai/agent/execution/permissions/interactive-command"
-import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import { formatReviewReceiptsForLLM } from "@/lib/artifacts/format-review-receipt"
 import { formatContextSelectionsForLLM } from "@/lib/artifacts/format-selection-context"
-import {
-  INLINE_TOKEN_CEILING,
-  buildSendContent,
-  type AttachmentManifestEntry,
-  type ExtractedAttachment,
-  type SubmittedFile,
+import { INLINE_TOKEN_CEILING, buildSendContent } from "@/lib/chat/attachments/send-content"
+import type {
+  AttachmentManifestEntry,
+  ExtractedAttachment,
+  SubmittedFile,
 } from "@/lib/chat/attachments/dispatch"
 import { type NativeVideoVerdict } from "@/lib/chat/attachments/video/delivery-gate"
 import { buildLinkContextBlocks, withLinkContext } from "@/lib/chat/link-context"
@@ -44,6 +42,7 @@ import {
 } from "@/lib/inbox/manual-send"
 import { searchWithAppSettings } from "@/lib/search/configured-search"
 import { formatSearchResultsForLLM } from "@/lib/search/search-service"
+import { currentWebScope } from "@/lib/web/web-scope"
 import { runShellLine } from "@/lib/shell-intelligence/execute"
 import { startShellJob, type ShellJobCopy } from "@/lib/shell-intelligence/shell-job"
 import { buildShellJobCardMessage, startShellJobRun } from "@/lib/shell-intelligence/shell-job-run"
@@ -677,7 +676,11 @@ export async function runComposerTurn(
   }).preSearch
   if (webOn && proactiveSearchEnabled && trimmed) {
     try {
-      const resp = await searchWithAppSettings(trimmed)
+      const scope = currentWebScope()
+      const resp = await searchWithAppSettings(trimmed, {
+        scope,
+        activeScope: currentWebScope,
+      })
       webSearchSection = wrapUntrustedContent(formatSearchResultsForLLM(resp))
       webSearchContext = {
         provider: resp.provider,
@@ -695,7 +698,7 @@ export async function runComposerTurn(
         })}`
       )
     } catch (err) {
-      loggers.chat.error("web search failed", err, { query: trimmed })
+      loggers.chat.error("web search failed", err, { queryLen: trimmed.length })
       toast.error(
         tWebSearch("searchFailed", {
           message: err instanceof Error ? err.message : String(err),
@@ -792,8 +795,10 @@ export async function runComposerTurn(
   const rejected = attachmentResult.rejected
   // The envelope counts too. The ceiling used to see attachments and links
   // only, so twenty staged references went out with no confirmation at all.
-  const tokens =
-    attachmentResult.tokens + linkContext.tokens + estimateFallbackTokens(turn.preamble)
+  const preambleTokens = turn.preamble
+    ? (await import("@/lib/ai/tokens/fallback-estimator")).estimateFallbackTokens(turn.preamble)
+    : 0
+  const tokens = attachmentResult.tokens + linkContext.tokens + preambleTokens
   const isEmpty =
     (typeof content === "string" && !content.trim()) ||
     (Array.isArray(content) && content.length === 0)

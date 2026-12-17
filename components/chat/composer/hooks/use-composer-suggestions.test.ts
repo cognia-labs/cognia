@@ -6,6 +6,8 @@ import type { UseComposerGhostTextResult } from "@/hooks/chat/use-composer-ghost
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { useComposerSuggestions, type ComposerSuggestionsInput } from "./use-composer-suggestions"
+import { makeSessionSlice, useChatStore } from "@/stores/chat"
+import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 
 const dismiss = jest.fn()
 const useFollowUpSuggestions = jest.fn((..._args: unknown[]) => ({
@@ -121,4 +123,82 @@ it("accepts ghost text into the box", () => {
 
   const none = input()
   expect(renderHook(() => useComposerSuggestions(none)).result.current.acceptGhost()).toBe(false)
+})
+
+it("defers follow-up requests while deferPredictions is true until explicitly requested", () => {
+  const deps = input({ deferPredictions: true })
+  const { result } = renderHook(() => useComposerSuggestions(deps))
+
+  expect(result.current.predictionEligible).toBe(true)
+  expect(result.current.predictionsDeferred).toBe(true)
+  expect(useFollowUpSuggestions).toHaveBeenLastCalledWith(expect.anything(), { enabled: false })
+
+  act(() => {
+    result.current.requestDeferredPredictions()
+  })
+  expect(result.current.predictionsDeferred).toBe(false)
+  expect(useFollowUpSuggestions).toHaveBeenLastCalledWith(expect.anything(), { enabled: true })
+})
+
+it("cycles selectedSuggestionIndex across multiple suggestions with wraparound", () => {
+  useFollowUpSuggestions.mockReturnValue({
+    suggestions: ["One", "Two", "Three"],
+    dismiss,
+  })
+  const { result } = renderHook(() => useComposerSuggestions(input()))
+  expect(result.current.selectedSuggestionIndex).toBe(0)
+
+  act(() => result.current.cycleSuggestion(1))
+  expect(result.current.selectedSuggestionIndex).toBe(1)
+
+  act(() => result.current.cycleSuggestion(-1))
+  expect(result.current.selectedSuggestionIndex).toBe(0)
+
+  act(() => result.current.cycleSuggestion(-1))
+  expect(result.current.selectedSuggestionIndex).toBe(2)
+})
+
+it("auto-defers predictions on trivial short assistant replies and while a session subagent is running", () => {
+  useChatStore.setState({
+    sessions: {
+      s1: {
+        ...makeSessionSlice(),
+        status: "idle",
+        messages: [
+          { id: "m-short", role: "assistant", parts: [{ type: "text", text: "Done." }] } as never,
+        ],
+      },
+    },
+  })
+  const shortHook = renderHook(() => useComposerSuggestions(input()))
+  expect(shortHook.result.current.predictionsDeferred).toBe(true)
+
+  // A question stays active even if short.
+  useChatStore.setState({
+    sessions: {
+      s1: {
+        ...makeSessionSlice(),
+        status: "idle",
+        messages: [
+          { id: "m-q", role: "assistant", parts: [{ type: "text", text: "Continue?" }] } as never,
+        ],
+      },
+    },
+  })
+  const questionHook = renderHook(() => useComposerSuggestions(input()))
+  expect(questionHook.result.current.predictionsDeferred).toBe(false)
+
+  // Active running subagent in this session defers predictions.
+  useSubagentRuntimeStore.setState({
+    subAgents: {
+      sub1: { id: "sub1", sessionId: "s1", status: "running", name: "Worker" } as never,
+    },
+  })
+  try {
+    const subHook = renderHook(() => useComposerSuggestions(input()))
+    expect(subHook.result.current.predictionsDeferred).toBe(true)
+  } finally {
+    useSubagentRuntimeStore.setState({ subAgents: {} })
+    useChatStore.setState({ sessions: {} })
+  }
 })

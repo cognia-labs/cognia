@@ -6,7 +6,7 @@
  *
  *  - BEFORE it builds the send options, with what it already knows, so a turn
  *    that will be handed to the Host is never sealed as a Router + Fusion run
- *    (ADR-0188 B1: host-state sends never stamp; no run would ever be created
+ *    (ADR-0188: host-state sends never stamp; no run would ever be created
  *    for the seal here, and its route would sit remembered for nothing).
  *  - Right before the hand-off, with the final content and options. A turn the
  *    early answer did not foresee as host-state was sealed; it is then NOT
@@ -58,7 +58,7 @@ export interface HostStateSendFacts {
   /** The standalone engine, which reads the whole transcript itself. */
   standalone: boolean
   /**
-   * Team files ride the turn (ADR-0262 S6). They are send options the Host
+   * Team files ride the turn (ADR-0262). They are send options the Host
    * fetches before the agent starts; the intent carries none.
    */
   carriesTeamFileInputs: boolean

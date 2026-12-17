@@ -70,7 +70,7 @@ export function useComposerTextarea(input: ComposerTextareaInput) {
       textInput.setInput(e.target.value)
       setCaret(e.target.selectionStart ?? e.target.value.length)
       // A team room's members wait for the human to finish a sentence before
-      // an auto round (ADR-0177 batch 3). The runner polls this at round
+      // an auto round (ADR-0177). The runner polls this at round
       // boundaries, so a keystroke here is the whole signal.
       if (props.session?.kind === "team" && props.session.teamId) {
         noteComposerTyping(props.session.id)

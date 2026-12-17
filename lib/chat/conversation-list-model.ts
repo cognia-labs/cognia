@@ -1,3 +1,9 @@
+/**
+ * Pure conversation-list model that filters, sorts, and groups chat sessions
+ * into deterministic `Section[]` buckets shared by desktop and mobile list
+ * views. Callers inject `now` so relative date-bucket boundaries stay pure and
+ * testable; see `hooks/chat/use-conversation-list-model.ts`.
+ */
 import { calendarDaysBetween } from "@/lib/chat/conversation-timestamp"
 import {
   EMPTY_CONVERSATION_FILTERS,
@@ -17,18 +23,6 @@ import type {
   ConversationSortBy,
   SessionFolder,
 } from "@cognia/agent-config-types"
-
-/**
- * Conversation-list model — the single, pure, exhaustively-testable source of
- * truth for how the session list is grouped/filtered. Both the desktop
- * (`components/desktop/channel-list.tsx`) and mobile
- * (`components/mobile/shell/mobile-channel-list.tsx`) surfaces render the
- * `Section[]` it produces; each keeps its own row markup and gestures.
- *
- * Pure by design: no `Date.now()` inside — the caller injects `now`, so
- * date-bucket boundaries are deterministic in tests. See the headless wrapper
- * `hooks/chat/use-conversation-list-model.ts`.
- */
 
 /** ChatGPT-style relative date buckets, ordered newest → oldest. */
 export type DateBucket = "today" | "yesterday" | "prev7" | "prev30" | "older"
@@ -144,7 +138,7 @@ export interface BuildSectionsOptions {
    * a row stamped with yesterday's date. Omitted = the device's local zone.
    */
   timeZone?: string
-  /** Folder ids the user has collapsed (P3). */
+  /** Folder ids the user has collapsed. */
   collapsedFolderIds: ReadonlySet<string>
   /**
    * Primary grouping axis for whatever is left after pinned + folders.

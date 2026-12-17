@@ -116,7 +116,7 @@ export function chatMarkdownUrlTransform(url: string, key?: string): string {
 export function untrustedMarkdownUrlTransform(url: string, key?: string): string {
   if (/^data:image\//i.test(url)) return key === "src" ? url : ""
   // The one relative target allowed: a registered in-app reference, which
-  // names an object by its printable id and nothing else (D25).
+  // names an object by its printable id and nothing else.
   if (resolveInlineLinkHref(url)) return key === "src" ? "" : url
   const colon = url.indexOf(":")
   if (colon === -1) return ""

@@ -1,6 +1,6 @@
 /**
  * What a message list supplies to every `MessageRenderer` it draws, and to the
- * renderers nested inside a message (D10): the characters a reply may speak
+ * renderers nested inside a message: the characters a reply may speak
  * as, the row actions, which rows may change, the project root links resolve
  * against, the resolved display settings, and whether the host opens a
  * long-press action sheet.
@@ -79,7 +79,7 @@ export interface MessageRenderContextValue {
    */
   actionSheet?: ComponentType<MessageActionSheetHostProps>
   /**
-   * Open a Host turn's detail (D12): a folded turn's reply draws its fold row
+   * Open a Host turn's detail: a folded turn's reply draws its fold row
    * from the turn's activity summary, and the row asks for the turn here.
    * Supplied by the transcript timeline.
    */

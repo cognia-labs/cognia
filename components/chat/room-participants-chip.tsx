@@ -77,7 +77,7 @@ interface Row {
   subject: AvatarSubject
   label: string
   role?: string
-  /** What the member is doing right now, for a team room (ADR-0177 batch 2). */
+  /** What the member is doing right now, for a team room (ADR-0177). */
   activity?: string
 }
 

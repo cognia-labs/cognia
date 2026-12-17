@@ -133,7 +133,7 @@ export const RichBlockFrame = forwardRef<HTMLDivElement, RichBlockFrameProps>(
                   data-message-rich-control
                   className={cn(
                     // A horizontal toolbar of caller-passed controls: each
-                    // answers a thumb at the 44px floor (D2).
+                    // answers a thumb at the 44px floor.
                     "touch-hit-each ms-auto flex items-center gap-0.5",
                     HOVER_REVEAL_GROUP_BASE_CLASS,
                     RICH_BLOCK_ACTIONS_HOVER_CLASS

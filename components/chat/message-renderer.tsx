@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Memoized chat message renderer (`MessageRenderer`) and related display
+ * helpers.
+ *
+ * Renders user and assistant `UIMessage` parts—including markdown, tool calls,
+ * remote documents, created-document actions, and hover-revealed message
+ * actions—within the active transcript session.
+ */
 import { turnAdmissionMetaOf } from "@/lib/chat/turn-admission"
 import { CreatedDocumentAction } from "./message-parts/created-document-action"
 import { ChatDocumentSessionContext } from "./markdown/chat-link-options"
@@ -354,8 +362,8 @@ function MessageRendererInner({
   messageDisplay,
 }: Props & { messageDisplay: ResolvedMessageDisplayOptions }) {
   const tActivity = useTranslations("inbox.activity.kind")
-  // The commands this surface can carry out, when it supports only some (D10),
-  // and how a Host turn's folded reply opens the turn (D12).
+  // The commands this surface can carry out, when it supports only some,
+  // and how a Host turn's folded reply opens the turn.
   const { allowedCommands, expandTurn } = useMessageRenderContext()
   const tTurnFold = useTranslations("chat.turnFold")
   const isWithdrawn =
@@ -447,7 +455,7 @@ function MessageRendererInner({
     if (!senderId || !characterById) return null
     return characterById.get(senderId) ?? null
   }, [senderId, characterById])
-  // The per-member stop (ADR-0177 batch 3): offered on the reply a room
+  // The per-member stop (ADR-0177): offered on the reply a room
   // member is writing right now, read off the member's live status rather
   // than the row's streaming flag, so two members replying at once each get
   // their own. A sealed reply has run metadata; a live one does not yet.
@@ -469,11 +477,10 @@ function MessageRendererInner({
       )
     }
   }, [memberBusy, branchSessionId, senderId])
-  // Who authored this, through the one resolver the prompt side also uses
-  // (`lib/chat/speaker.ts`). Two ad-hoc reads used to live here, one for a
-  // shared session's `AuthorRef` and one for `senderId`, and neither knew about
-  // `metadata.platformMessage.sender` — so in an IM group every human message,
-  // whoever sent it, rendered as "You".
+  // Resolve the message author through `lib/chat/speaker.ts` (shared with the
+  // prompt side) so shared-session `AuthorRef`, `senderId`, and IM group
+  // `metadata.platformMessage.sender` all map consistently instead of falling
+  // back to "You" for non-local senders.
   const resolvedSpeaker = useMemo(() => resolveMessageSpeaker(message as SpeakerSource), [message])
   // A real name wins (a shared session's author, an IM sender), then the local
   // character behind a team turn, then the stable pseudonym. The pseudonym is
@@ -572,10 +579,10 @@ function MessageRendererInner({
   // A turn folds its process under one "Worked for …" row and keeps the
   // conclusion on screen (`lib/chat/turn-fold.ts`). While the row is still
   // being written, by the live tail or by a room member, each step folds as it
-  // settles and the running one stays open (D14), so the turn already has its
+  // settles and the running one stays open, so the turn already has its
   // finished shape and nothing moves when it ends.
   const turnLive = isStreaming || memberBusy
-  // What a turn leaves behind once it ends (D14): the workflows it fired
+  // What a turn leaves behind once it ends: the workflows it fired
   // (`lib/chat/trigger-audit-ring`) and the memories it learned and recalled.
   // They sit in the footer line with the actions and the run summary, which
   // keeps a row reserved while the turn is live, instead of each opening a
@@ -616,7 +623,7 @@ function MessageRendererInner({
   )
 
   // A Host turn folded to its reply carries the turn's activity summary
-  // instead of its process: the same row, which opens the turn (D12).
+  // instead of its process: the same row, which opens the turn.
   const hostActivity = useMemo(
     () =>
       message.role === "assistant" && !isStreaming && !turnFold && expandTurn
@@ -772,7 +779,7 @@ function MessageRendererInner({
   )
 
   // Known character names a user's `@Name` may refer to, drawn as mentions
-  // inside the message's Markdown (D7).
+  // inside the message's Markdown.
   const mentions = useMemo<readonly MarkdownMention[] | null>(() => {
     if (!characterById || characterById.size === 0) return null
     const list = [...characterById.values()]
@@ -877,7 +884,7 @@ function MessageRendererInner({
 
   const usage = (message as { metadata?: { usage?: UsageInfo } }).metadata?.usage
 
-  // One drawing per command for each placement (D10): the bar (and, with
+  // One drawing per command for each placement: the bar (and, with
   // `actions === "all"`, every command inline) and the "…" menu. A command
   // with no drawing on this surface (the sheet's `selectText`, `delete`) is
   // never resolved here, so it draws nothing.
@@ -1712,7 +1719,7 @@ function MessageRendererInner({
                 // and no reactions or meta to show, the line has no children
                 // and must not keep a row of gap under the bubble. While an
                 // assistant turn is live the line keeps one button row
-                // instead (D14): the bar, chips and run summary a finished
+                // instead: the bar, chips and run summary a finished
                 // turn shows fill space that is already there.
                 "flex min-w-0 items-center gap-2",
                 turnLive && message.role === "assistant" ? "min-h-8" : "empty:hidden",
@@ -2047,7 +2054,7 @@ export function messageAgentCatalogId(
 }
 
 function MessageRendererWithAgentCatalog(suppliedProps: Props) {
-  // D10: what the list shell supplies once; a prop on this row still wins.
+  // What the list shell supplies once; a prop on this row still wins.
   const context = useMessageRenderContext()
   const fallbackMessageDisplay = useMessageDisplay()
   const messageDisplay =
@@ -2189,10 +2196,9 @@ function toolDisclosureKey(
 /**
  * Build a single tool-call element for standard/detailed modes (or a compact
  * row for simplified), plus the per-call plugin action slot. Shared by the
- * inline single-tool path and the activity group's `renderChild`, so a grouped
- * tool and a standalone one are rendered by the exact same code — including the
- * plugin slot, which used to be dropped for every tool inside a simplified
- * group.
+ * inline single-tool path and the activity group's `renderChild`, ensuring
+ * grouped and standalone tools render identically — including the plugin
+ * action slot inside simplified groups.
  *
  * The body itself lives in `ToolDetailBody` and is identical across modes; only
  * the chrome differs by mode. Grouped children receive controlled disclosure
@@ -2471,7 +2477,7 @@ function renderPart(
         <ReasoningToolRow
           text={reasoningMarkdown.config.preprocess(text)}
           streamdownProps={{
-            // D7: the answer body's configuration — fence renderers, sanitize
+            // The answer body's configuration — fence renderers, sanitize
             // and URL policy, line numbers, and the class-borne knobs.
             className: reasoningMarkdown.config.className,
             // Reasoning uses the same typography, but stays outside plugin URL matching.

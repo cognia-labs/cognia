@@ -26,7 +26,7 @@
  * to pick another model.
  */
 
-import { useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { GaugeIcon } from "lucide-react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 
@@ -92,22 +92,7 @@ export function useWelcomeQuotaNotice({
     character,
     appSettings,
   })
-  const providerId = selection.provider ?? "anthropic"
-
-  const account = useEffectiveSubscriptionAccount({
-    providerId,
-    sessionAccountId: session?.accountId,
-    characterAccountIdOverride: character?.accountIdOverride,
-  })
-  // Read for a placeholder key when there is no account: it matches no row.
-  const { snapshot } = useProviderLimits(
-    account.subscriptionProvider ?? "anthropic",
-    account.effectiveAccountId ?? ""
-  )
-  const anyExceeded = Boolean(snapshot?.meters.some((meter) => meter.status === "exceeded"))
-  const now = useNow(enabled && anyExceeded ? { updateInterval: CLOCK_MS } : undefined)
-
-  const matched =
+  const routeEligible =
     enabled &&
     !room &&
     session?.kind !== "team" &&
@@ -115,11 +100,66 @@ export function useWelcomeQuotaNotice({
     personAgents === null &&
     !selection.autoRequested &&
     // A character still loading has not named its provider or its pin yet.
-    !(characterId && character === undefined) &&
+    !(characterId && character === undefined)
+
+  const account = useEffectiveSubscriptionAccount({
+    providerId: selection.provider,
+    sessionAccountId: session?.accountId,
+    characterAccountIdOverride: character?.accountIdOverride,
+    enabled: routeEligible,
+  })
+  const matched =
+    routeEligible &&
     account.subscriptionProvider !== null &&
     account.effectiveAccountId !== undefined
-  const exhaustion = matched ? limitsExhaustion(snapshot, now.getTime()) : null
+  // Empty accountId short-circuits the Dexie live query in `useProviderLimits`.
+  const { snapshot } = useProviderLimits(
+    account.subscriptionProvider ?? "anthropic",
+    matched ? (account.effectiveAccountId ?? "") : ""
+  )
+  const baseNow = useNow()
+  const [liveNow, setLiveNow] = useState<Date | null>(null)
+  const rawNow = liveNow ?? baseNow
+  // Never judge a freshly arrived reading against an older mount-time clock:
+  // floor `now` at `snapshot.fetchedAt` so relative reset times do not skew by
+  // hours before the effect syncs the clock.
+  const effectiveNow = useMemo(
+    () =>
+      snapshot && snapshot.fetchedAt > rawNow.getTime() ? new Date(snapshot.fetchedAt) : rawNow,
+    [snapshot, rawNow]
+  )
+  const exhaustion = matched ? limitsExhaustion(snapshot, effectiveNow.getTime()) : null
   const exhausted = exhaustion !== null
+
+  useEffect(() => {
+    if (!matched || !snapshot || snapshot.error) return
+    const current = Date.now()
+    const stillExhausted = limitsExhaustion(snapshot, current) !== null
+    // If a long-mounted pane still holds an older `now` that made a stale or
+    // already-reset reading look active, sync once asynchronously without
+    // starting a recurring timer.
+    if (!stillExhausted) {
+      if (!exhausted) return
+      const sync = window.setTimeout(() => setLiveNow(new Date()), 0)
+      return () => window.clearTimeout(sync)
+    }
+    const immediateSync =
+      current - effectiveNow.getTime() >= 1_000
+        ? window.setTimeout(() => setLiveNow(new Date()), 0)
+        : null
+    const id = window.setInterval(() => {
+      const tick = Date.now()
+      setLiveNow(new Date(tick))
+      if (!limitsExhaustion(snapshot, tick)) {
+        window.clearInterval(id)
+      }
+    }, CLOCK_MS)
+    return () => {
+      if (immediateSync !== null) window.clearTimeout(immediateSync)
+      window.clearInterval(id)
+    }
+  }, [matched, snapshot, exhausted, effectiveNow])
+
   const resetAt = exhaustion?.resetAt
 
   const effective = account.accounts.find((entry) => entry.id === account.effectiveAccountId)
@@ -129,7 +169,7 @@ export function useWelcomeQuotaNotice({
     account.definition?.name ||
     account.subscriptionProvider ||
     ""
-  const resetText = resetAt == null ? null : format.relativeTime(new Date(resetAt), now)
+  const resetText = resetAt == null ? null : format.relativeTime(new Date(resetAt), effectiveNow)
 
   return useMemo<WelcomeNoticeEntry | null>(() => {
     if (!exhausted) return null

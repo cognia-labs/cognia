@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * An org member's agent choices and month on the paired shared Host (P6g).
+ * An org member's agent choices and month on the paired shared Host.
  *
  * The facts arrive on the member's `host_feature_manifest` (`personAgents`),
  * negotiated when the device connects. Spend moves with every turn, so the

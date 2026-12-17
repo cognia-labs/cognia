@@ -208,7 +208,7 @@ export function ToolRowShell({
   // A finger has no hover to reveal the actions with, and drawn over the row
   // they would hide its result text for good. On touch they sit in the open:
   // at the top of the expanded body, or after the meta on a row with no body
-  // (D2).
+  //.
   const touchShell = useTouchShell()
   const actionsInBody = touchShell && actions != null && children != null
   const actionsInFlow = touchShell && actions != null && children == null
