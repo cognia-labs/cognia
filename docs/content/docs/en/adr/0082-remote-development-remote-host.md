@@ -495,3 +495,110 @@ effect mounted in the main window):
   and so does the agent's `schedule.*` preflight, before anyone is asked to
   confirm. The executor still refuses such a run. IM `/resume` refuses to link
   a bound conversation to a channel.
+
+## 2026-12-17 amendment — Squads work in a Lightweight SSH Workspace
+
+This supersedes the 2026-12-14 refusal of a Squad and of a plan's
+`teammate_dispatch` step in a bound conversation. A Squad started from such a
+conversation now runs there: every member works in its own Git worktree on the
+SSH host, and the run reviews and integrates in the host's repository through
+the same pipeline as a local run. The refusals of an external-agent subagent
+and of Router + Fusion engine roles stay as they were.
+
+- **Launch and authority.** `startSquadRun` reads the folder from the
+  conversation's row (a row that cannot be read refuses with
+  `workspace_unreadable` rather than running here), judges readiness for that
+  folder, and freezes the binding as `remoteWorkspace` beside the run's
+  execution constraints. The field is app-side: the plugin contract's
+  `AgentTeamExecutionConstraints` is unchanged, and every read validates it
+  (`readFrozenRemoteWorkspace`), so a field that is not a binding parks the run
+  with `missing_execution_constraints` instead of resuming it on this desktop.
+  A restart or a resume keeps the frozen folder. An IM team dispatch launches
+  through the same seam and no longer refuses.
+- **Readiness.** The folder replaces the Squad's own repository bindings and
+  the local Registry. Trust comes first: a restricted folder (or one whose host
+  key is not pinned) reports `remote_workspace_untrusted` with the trust
+  control, and nothing is run there to inspect it. Then the host
+  (`remote_profile_unavailable`, `remote_host_unreachable`,
+  `remote_host_unverified` with the reason), Git (`remote_git_missing`,
+  `remote_git_too_old` below 2.17) and the folder: `remote_not_git_repository`
+  and `remote_repository_no_commit` offer `git init` and a first commit
+  (credential-shaped files and ignored files left out) after a confirmation
+  that names the host and the folder, enabled only once the folder is trusted;
+  `remote_not_repository_root` tells the person to open the repository's top
+  folder and never offers an init, which would nest a repository;
+  `remote_linked_checkout` refuses a worktree or a submodule. At start (not on
+  re-entry) the checkout must be clean (`remote_checkout_dirty`, tracked files
+  only) and on a branch when the run integrates into it
+  (`remote_checkout_detached`). The codes for what cannot follow are listed
+  under refusals below. The readiness card shows in the footer of a Squad
+  conversation in an SSH folder, and in the Squad's own surfaces.
+- **Members.** `AgentTeamSshWorkspaceController`
+  (`lib/squads/workspace/ssh-workspace-controller.ts`) cuts one worktree per
+  task at `<git-dir>/cognia-worktrees/<run>/<teammate>/<task>` on branch
+  `cognia/squad/<run>/<teammate>/<task>`, from the run's `baseRef` or the
+  checkout's `HEAD`. Every Git command goes through the trust-gated agent
+  `exec` (`lib/terminal/ssh-workspace-git.ts`), never `personExec` or
+  `personStart`, with the login environment's `GIT_DIR` family unset, hooks off
+  (`core.hooksPath=/dev/null`, as `git_command` in
+  `crates/cognia-task-workspace/src/changeset.rs:164`) and the Host's identity
+  fallback. A member is a child session bound to `{ kind: "ssh", profileId,
+  remoteRoot: <its worktree> }`, which the folder's trust covers, so it has the
+  `ssh_workspace_*` tools and no local ones. The environment's setup script
+  runs in the worktree for the host's OS (`uname -s`) with its variables; only
+  the last 64 KiB of its output are kept. A turn settled ready commits on the
+  member branch with credential-shaped paths left out and reports its changes
+  as evidence; a failed or cancelled turn leaves its edits uncommitted for the
+  retry. The host has no sandbox or network policy this desktop enforces, so a
+  profile that requires one fails admission.
+- **Review and integration.** The lead's review reads the member worktree, and
+  `merge-all` runs `integrateTeamRun` and `createScmRuntime` unchanged, over a
+  remote `ScmHost` (`lib/scm/remote/remote-git-host.ts`) and source-control
+  backend (`lib/scm/remote/remote-source-control.ts`). Records live in the
+  repository: `refs/cognia/records/changeset/<id>` and
+  `refs/cognia/records/integration/<id>` point at JSON blobs and are written by
+  compare-and-swap `update-ref` transactions; `refs/cognia/changesets/<id>`
+  pins a changeset's head, as on the Host, and is removed when the changeset
+  is abandoned (its record stays); a candidate is built in
+  `<git-dir>/cognia-worktrees/integration/<id>`; publishing moves the target
+  by compare-and-swap. The state machine, eligibility, check gaps, dependency
+  order and sensitive paths are read from `protocol/scm-changeset-lifecycle.json`,
+  which the crate's parity tests also read. Supported: capture, ready, review,
+  approval, eligibility, analysis, prepare, publish, rebuild, abort, abandon,
+  listing and recovery of an interrupted run. Refused with the typed, translated
+  `unsupported_on_remote`: `recordChangesetPullRequest` and
+  `recordChangesetPullRequestMerge` (published from this desktop's GitHub
+  session), `recordIntegrationCheck` and `dropIntegrationItem` (candidate checks
+  run through an acceptance port that cannot reach the host) and
+  `rollbackIntegration`. As for a local run without an AI reviewer, a person
+  approves and integrates in "Agent changes", which the conversation's footer
+  opens over the host's Git.
+- **Disconnect and resume.** A host that stops answering, cannot be vouched for
+  (a changed or unknown host key, a one-time-code prompt) or a folder that
+  became restricted parks the run (`needs_input`) with
+  `ssh_host_unreachable`, `ssh_host_unverified` or `ssh_workspace_untrusted`,
+  puts the child back in the queue rather than failing it, and raises the
+  `team_recovery` review with `retry_same_host`, `restart_run` and
+  `terminate`, never `retry_host`. The worktrees stay on the host. The desktop
+  runtime `ssh-squad-host-watch` checks each parked run's host every minute and
+  on every trust change (trust first, then a trivial command) and, once it
+  answers, answers the review with `retry_same_host` through the control gate;
+  the footer's "Retry now" does the same at once. Re-entry judges readiness
+  again (trust, host key and repository; not the checkout's own state), then
+  takes back the run's worktrees and the tasks it had completed.
+- **Cleanup.** A run that ended removes its worktrees (`worktree remove
+  --force`) and member branches, then runs `worktree prune`; promotion
+  branches, the integration branch and changeset pins stay. Every run, at
+  admission, prunes the worktrees and branches of runs on that host that ended
+  without cleaning up.
+- **A plan's `teammate_dispatch`** works in the conversation's folder itself,
+  as the plan's other steps do, with no worktree.
+- **Refused, by name.** What has no counterpart on the host is refused before
+  a run starts, each with where to change it: more than one repository
+  (`remote_additional_repositories`), GitHub stacked delivery or PR feedback
+  (`remote_github_delivery`), required acceptance checks
+  (`remote_acceptance_checks`), an environment that reads this desktop's
+  keyring or runs a bootstrap agent (`remote_environment_secrets`), an
+  external-agent member (`remote_external_member`) and a Router + Fusion member
+  (`remote_member_fusion`). Dispatch refuses the last two again
+  (`ssh_squad_member_unsupported`) should a roster change mid-run.

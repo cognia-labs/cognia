@@ -32,12 +32,12 @@ flowchart LR
     CLI["CLI"]
   end
 
-  subgraph Core["lib/search/"]
+  subgraph Core["packages/web-search/src/"]
     Optimizer["search-query-optimizer<br/>strip pleasantries + truncate"]
     Cache["search-cache<br/>LRU + TTL (news has its own)"]
     Service["search-service<br/>provider selection + fallback"]
     Router["search-type-router<br/>dispatch by SearchType"]
-    Verify["source-verification<br/>credibility + cross-validation"]
+    Verify["source-verification<br/>domain heuristics + policy"]
   end
 
   subgraph Providers["packages/web-search/src/providers/"]
@@ -134,10 +134,10 @@ export async function search(
 
 Core public facades:
 
-- `search(query, opts)` — Main entry; allows failure fallback even when a provider is specified.
-- `autoSearch(query, providerSettings, opts)` — No provider passed; automatically picks by priority.
-- `searchWithProvider(provider, query, apiKey, opts)` — One-off call; does not read global settings.
-- `aggregateSearch(query, providerSettings, opts)` — Parallel calls to all enabled providers; results are deduplicated by URL, re-sorted by `score`, and top 20 retained.
+- `search(query, opts)` — Framework-agnostic core entry; handles eligibility, per-provider retry with multi-key rotation, circuit-breaker ordering, and cross-provider fallback.
+- `searchWithSettings(query, req)` (`lib/search/configured-search-core.ts`) — Store-independent canonical executor shared by app and CLI: applies query optimization, PII redaction (`redactText` + `hasNoLeakingPii`), cache lookup, host policy enforcement, and source verification.
+- `searchWithAppSettings(query, req)` (`lib/search/configured-search.ts`) — Renderer wrapper supplying live Zustand settings.
+- `formatSearchResultsForLLM(response, opts)` — Bounded Markdown formatter for model context.
 
 Failure fallback covers provider errors and responses that cannot satisfy the hard domain constraint. Desktop and web callers should use `searchWithAppSettings()` instead of assembling these options directly; it also ensures cached hits do not create a second provider request or usage charge.
 
@@ -154,7 +154,7 @@ User messages often contain pleasantries like "please help me look at" or "I'd l
 3. **Truncation** — `MAX_QUERY_LENGTH = 300`; tries extracting the core sentence first, then falls back to the first sentence, then to word-boundary truncation.
 4. **Whitespace cleanup** — Collapses multiple spaces.
 
-```ts title="lib/search/search-query-optimizer.ts"
+```ts title="packages/web-search/src/search-query-optimizer.ts"
 export function optimizeSearchQuery(message: string): string {
   if (!message || message.trim().length === 0) return ""
   const query = message.trim()
@@ -169,9 +169,9 @@ Callers generally invoke `optimizeSearchQuery(userMessage)` before passing to `s
 
 `search-cache.ts` implements LRU + TTL result caching:
 
-- Default `defaultTTL = 5 min`; `searchType === "news"` shrinks to `newsTTL = 1 min`.
+- Default `defaultTTL = 10 min`; `searchType === "news"` shrinks to `newsTTL = 5 min` (bounded by `defaultTTL`).
 - Key is a combined hash of query / provider order / maxResults / type / depth / recency / safe search / answer / rawContent / language / country / domain filter — any change counts as a cache miss.
-- Cache rows retain provider metadata, so Settings can call `invalidateProvider(provider)` instead of trying to match an opaque hash.
+- Cache rows retain normalized query and provider metadata, so Settings can call `invalidateProvider(provider)` or safe substring `invalidate(pattern)`.
 - `CacheStats` exposes `hits / misses / hitRate`, visible during debugging.
 
 The app binding applies the latest TTL and capacity before each use. The core cache remains optional for non-app hosts.
@@ -194,7 +194,7 @@ packages/web-search/src/providers/<name>.ts
 └── test<Name>Connection(apiKey)                    // connectivity button on the settings page
 ```
 
-Corresponding test files `<name>.test.ts` use `vi.mock(global.fetch)` to verify HTTP call shapes + response parsing. All providers skip `playwright-scraper` (depends on Node-only Puppeteer, unsuitable for `output: "export"` + Tauri webview).
+Corresponding test files `<name>.test.ts` use Jest mocks on the provider fetch wrapper to verify HTTP call shapes + response parsing. All providers skip `playwright-scraper` (depends on Node-only Puppeteer, unsuitable for `output: "export"` + Tauri webview).
 
 ### Provider Overview
 
@@ -260,7 +260,7 @@ An agent cannot turn off required distillation. Distillation uses the existing m
 
 ### Limits, host restrictions and tests
 
-`packages/web-search/src/operation-policy.ts` defines 30 seconds total Search, 60 seconds total read, 20 seconds per Reader attempt, and at most 3 adapter attempts including retries and fallback. Each scope admits 2 concurrent Search operations and 2 concurrent reads, with up to 8 pending per operation kind. Reader cache TTL is 5 minutes; cache reuse still obeys the current policy and scope. Time spent queued for a slot counts against the same read budget.
+`packages/web-search/src/operation-policy.ts` defines 30 seconds total Search, 60 seconds total read, 20 seconds per Reader attempt, and a base attempt budget of 3 (`MAX_OPERATION_ATTEMPTS`); `search()` scales total attempts automatically up to 18 across per-provider retries and fallback unless an explicit `maxAttempts` ceiling is supplied. Each scope admits 2 concurrent Search operations and 2 concurrent reads, with up to 8 pending per operation kind. Reader cache TTL is 5 minutes; cache reuse still obeys the current policy and scope. Time spent queued for a slot counts against the same read budget.
 
 In a plain browser, Jina, FxTwitter and original-site platform reading are unreachable because of CORS; direct and vendor endpoints remain subject to host transport/CORS constraints. Tauri and CLI use their own transport paths. On Capacitor, cancelling stops waiting and suppresses late results, but the native request may still complete; cancellation does not recall vendor work or guarantee a billing reversal.
 
@@ -270,7 +270,7 @@ No connection test or probe runs on load, save, or migration. Only an explicit c
 
 `proxy-search-fetch.ts` resolves the host-installed transport on each request through `setWebSearchRuntimeAdapters`. Desktop uses the Rust `proxy_http_request` bridge; without an installed host adapter it falls back to `fetch`. In development mode, `createSearchProviderFetch(providerName)` prints request/response timing to help pinpoint slow calls.
 
-## Source Credibility and Cross-Validation
+## Source Credibility and Domain Policy
 
 Search results are not always trustworthy — `source-verification.ts` scores each `SearchResult` individually:
 
@@ -304,12 +304,10 @@ export interface SourceVerificationResult {
 
 Classification criteria:
 
-- **Domain suffix** — `.gov` / `.edu` / `.gov.cn` / `.ac.uk` directly map to `high`; `.com` depends on the specific domain; social platforms (twitter / reddit) map to `social` + `low`.
+- **Domain suffix** — Exact `.gov` / `.gov.xx` / `.edu` / `.edu.xx` / `.ac.xx` endings map to `high`; social platforms (twitter / reddit) map to `social` + `low`.
 - **Protocol** — HTTPS adds points.
-- **trust indicators** — Known whitelist (Wikipedia, Nature, MIT) maps to `high`.
-- **warning indicators** — Known low-quality domains (content farm, expired SSL) map to `low`.
-
-`CrossValidationResult` cross-checks multiple results, finding supporting / opposing / neutral evidence, and yields a `consensusLevel` (`strong / moderate / weak / conflicting`). This layer mainly serves skills with fact-checking needs; not all callers are required to use it.
+- **User-configured lists** — `trustedDomains` receive `high` credibility and stay exempt from `autoFilterLowCredibility`; `blockedDomains` are merged into wire `excludeDomains` and post-filtered (including trailing-dot URLs and images).
+- **Relevance preserved** — `applySourceVerificationPolicy` filters blocked/low-credibility entries and attaches heuristic badges without re-sorting search engine relevance order.
 
 ## Usage Statistics
 

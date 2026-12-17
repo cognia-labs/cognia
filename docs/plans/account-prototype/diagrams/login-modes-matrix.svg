@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660">
+  <defs>
+    <linearGradient id="bgM" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFCFB"/>
+      <stop offset="100%" stop-color="#F5F5F2"/>
+    </linearGradient>
+    <linearGradient id="bandTop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#EEF2FF"/>
+      <stop offset="100%" stop-color="#F5F3FF"/>
+    </linearGradient>
+    <linearGradient id="bandBot" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F0FDF4"/>
+      <stop offset="100%" stop-color="#ECFEFF"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1160" height="660" rx="18" fill="url(#bgM)" stroke="#E5E5E2" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="46" font-family="Noto Sans SC, PingFang SC, sans-serif" font-size="22" font-weight="700" fill="#171717">Cognia 多模式登录全景：6 种身份登录模式 × 4 端回调通道自适应</text>
+  <text x="36" y="70" font-family="Noto Sans SC, PingFang SC, sans-serif" font-size="13" fill="#6B6B68">同一张统一登录卡片自动适配不同身份模式与客户端能力，彻底告别“一刀切弹窗”或“小屏手贴回调 URL”</text>
+
+  <!-- ==================== TOP: 6 LOGIN MODES ==================== -->
+  <rect x="32" y="92" width="1096" height="254" rx="16" fill="url(#bandTop)" stroke="#C7D2FE" stroke-width="1.5"/>
+  <rect x="48" y="106" width="196" height="26" rx="13" fill="#4F46E5"/>
+  <text x="146" y="123" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">轴 A · 6 种登录模式（身份层）</text>
+  <text x="258" y="124" font-family="Noto Sans SC, sans-serif" font-size="12.5" font-weight="600" fill="#3730A3">由卡片顶部「服务器上下文条」统一路由，按服务能力动态展示</text>
+
+  <!-- Mode 1 -->
+  <rect x="48" y="146" width="342" height="86" rx="11" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
+  <text x="64" y="170" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#171717">① 官方个人社交登录（默认）</text>
+  <text x="64" y="191" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">Better Auth (id.cognia.app) · 飞书/GitHub/Google/Apple</text>
+  <text x="64" y="211" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#4F46E5">按 /api/account/config 动态开关 · 标注「上次使用」</text>
+
+  <!-- Mode 2 -->
+  <rect x="408" y="146" width="342" height="86" rx="11" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
+  <text x="424" y="170" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#171717">② 云端恢复通行密钥（修 G5）</text>
+  <text x="424" y="191" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">社交账号丢失时的云端逃生通道，与本机解锁通行密钥分开</text>
+  <text x="424" y="211" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#16A34A">仅在服务端返回 passkeyRecovery=true 时呈现，旧服隐藏</text>
+
+  <!-- Mode 3 -->
+  <rect x="768" y="146" width="342" height="86" rx="11" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
+  <text x="784" y="170" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#171717">③ 企业自托管组织 SSO / Logto</text>
+  <text x="784" y="191" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">原位探测 GET /api/auth/config → 加载企业社交与 Logto</text>
+  <text x="784" y="211" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#4F46E5">登录后原位承接：多组织选择 / 邀请兑换 / 首次认领</text>
+
+  <!-- Mode 4 -->
+  <rect x="48" y="246" width="342" height="86" rx="11" fill="#FFFFFF" stroke="#D4D4CF" stroke-width="1.2"/>
+  <text x="64" y="270" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#171717">④ 手动 OIDC / 自签名证书直连</text>
+  <text x="64" y="291" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">支持自签名 64 位 SHA-256 指纹与 Issuer/ClientID 调试</text>
+  <text x="64" y="311" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#6B6B68">折叠收纳于「切换服务器 → 高级选项」，不干扰普通用户</text>
+
+  <!-- Mode 5 -->
+  <rect x="408" y="246" width="342" height="86" rx="11" fill="#FFFFFF" stroke="#D4D4CF" stroke-width="1.2"/>
+  <text x="424" y="270" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#171717">⑤ 纯本地 / 离线模式（含离线构建）</text>
+  <text x="424" y="291" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">克制放于卡片页脚右侧，与左下角「本机档案切换」成对</text>
+  <text x="424" y="311" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#6B6B68">关闭官方云开关时直达本地工作台，仍可按需连自托管</text>
+
+  <!-- Mode 6 -->
+  <rect x="768" y="246" width="342" height="86" rx="11" fill="#18181B" stroke="#3F3F46" stroke-width="1.3"/>
+  <text x="784" y="270" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">⑥ CLI / 无头服务器设备码模式</text>
+  <text x="784" y="291" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#D4D4D8">cognia-agent logto login --device-code（RFC 8628）</text>
+  <text x="784" y="311" font-family="monospace" font-size="11.5" font-weight="700" fill="#A5B4FC">展示 8 位设备码 WDJB-MJHT + 短链验证 + 倒计时轮询</text>
+
+  <!-- ==================== BOTTOM: 4 PLATFORM RETURN TRANSPORTS ==================== -->
+  <rect x="32" y="366" width="1096" height="266" rx="16" fill="url(#bandBot)" stroke="#86EFAC" stroke-width="1.5"/>
+  <rect x="48" y="382" width="224" height="26" rx="13" fill="#15803D"/>
+  <text x="160" y="399" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">轴 B · 4 端回调通道与专属兜底</text>
+  <text x="286" y="400" font-family="Noto Sans SC, sans-serif" font-size="12.5" font-weight="600" fill="#166534">交接卡片（Handoff Card）按运行壳层自动切换对应返回机制与异常处理</text>
+
+  <!-- Transport 1: Web -->
+  <rect x="48" y="424" width="256" height="188" rx="12" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.4"/>
+  <text x="66" y="452" font-family="Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#171717">🌐 Web 浏览器</text>
+  <rect x="66" y="464" width="220" height="24" rx="6" fill="#EFF6FF"/>
+  <text x="74" y="480" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">通道：弹窗 → /logto/callback</text>
+  <text x="66" y="508" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#171717">正常态：</text>
+  <text x="66" y="526" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">postMessage 自动回传并关窗</text>
+  <text x="66" y="552" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#B45309">专属兜底（无需贴码）：</text>
+  <text x="66" y="570" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">检测弹窗拦截 → 一键重弹窗口</text>
+  <text x="66" y="588" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">或改在当前标签页完成跳转</text>
+
+  <!-- Transport 2: Tauri Desktop -->
+  <rect x="318" y="424" width="256" height="188" rx="12" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.6"/>
+  <text x="336" y="452" font-family="Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#171717">🖥 Tauri 桌面端</text>
+  <rect x="336" y="464" width="220" height="24" rx="6" fill="#EEF2FF"/>
+  <text x="344" y="480" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#3730A3">通道：系统浏览器 → cognia:// 深链</text>
+  <text x="336" y="508" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#171717">正常态：</text>
+  <text x="336" y="526" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">OS 深链自动唤醒应用并推进进度</text>
+  <text x="336" y="552" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#B45309">专属兜底（渐进折叠抽屉）：</text>
+  <text x="336" y="570" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">12 秒未回跳自动展开粘贴抽屉</text>
+  <text x="336" y="588" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">一键粘贴 + 实时识别 URL/授权码</text>
+
+  <!-- Transport 3: Mobile -->
+  <rect x="588" y="424" width="256" height="188" rx="12" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.4"/>
+  <text x="606" y="452" font-family="Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#171717">📱 Capacitor 手机端</text>
+  <rect x="606" y="464" width="220" height="24" rx="6" fill="#F0FDF4"/>
+  <text x="614" y="480" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#166534">通道：应用内浏览器 / 飞书 App 跳转</text>
+  <text x="606" y="508" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#171717">正常态：</text>
+  <text x="606" y="526" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">Universal Link 返回或自动 Claim</text>
+  <text x="606" y="552" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#B45309">专属兜底（零手敲 URL）：</text>
+  <text x="606" y="570" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">切回 App 后一键「立即检查结果」</text>
+  <text x="606" y="588" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">或重新拉起应用内浏览器</text>
+
+  <!-- Transport 4: CLI -->
+  <rect x="858" y="424" width="252" height="188" rx="12" fill="#FFFFFF" stroke="#A3A3A3" stroke-width="1.4"/>
+  <text x="876" y="452" font-family="Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#171717">⌨️ CLI / 无头主机</text>
+  <rect x="876" y="464" width="216" height="24" rx="6" fill="#F4F4F5"/>
+  <text x="884" y="480" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#3F3F46">通道：127.0.0.1 回环 / 设备码</text>
+  <text x="876" y="508" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#171717">正常态：</text>
+  <text x="876" y="526" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">本地回环直收 code，隔离凭据库</text>
+  <text x="876" y="552" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#B45309">无浏览器兜底：</text>
+  <text x="876" y="570" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">RFC 8628 设备码 WDJB-MJHT</text>
+  <text x="876" y="588" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#525252">另一台设备扫码确认即完成</text>
+</svg>

@@ -1,0 +1,101 @@
+<h1>四、多模式登录与四端回调适配（6 种登录模式 × 4 端通道）</h1>
+
+<p>Cognia 并非只有单一桌面社交登录：统一卡片需要同时承接 <b>6 种身份模式</b>，并按运行壳层（Web / Tauri 桌面 / Capacitor 手机 / CLI）自动切换对应的回调与兜底交互，绝不让 Web 或手机用户看到无意义的手动粘贴 URL 输入框。</p>
+
+<whiteboard type="svg" path="@./docs/plans/account-prototype/diagrams/login-modes-matrix.svg"></whiteboard>
+
+<h2>4.1 按端自适应的专属登录交接与兜底画面</h2>
+
+<grid>
+  <column width-ratio="0.33">
+    <p><b>🌐 Web 端 · 弹窗被拦截专属恢复</b></p>
+    <p><span text-color="gray">无需粘贴回调码：识别 <code>window.open</code> 被拦后一键重弹或改在当前页跳转。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-mode-web-blocked.png" caption="Web 端弹窗拦截恢复卡片"/>
+  </column>
+  <column width-ratio="0.33">
+    <p><b>📱 手机端 · 应用内 / 跳飞书 Claim</b></p>
+    <p><span text-color="gray">绝不在小屏让用户手贴长链接：切回 App 后一键「立即检查结果」。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-mode-mobile-inapp.png" caption="Capacitor 手机端应用内浏览器 / 跳飞书交接"/>
+  </column>
+  <column width-ratio="0.34">
+    <p><b>⌨️ CLI / 无头主机 · 8 位设备码</b></p>
+    <p><span text-color="gray">SSH / 容器等无浏览器环境采用 RFC 8628 设备码，任意设备扫码验证。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-mode-cli-device.png" caption="CLI / 无头服务器 RFC 8628 设备码授权"/>
+  </column>
+</grid>
+
+<h1>五、账户总览、本地账户弹窗与手机端 /me 全量重构</h1>
+
+<p>沿用同一套克制、单一职责的设计语言，把飞书全景排查中暴露的 <b>G1–G17 全部缺口</b>按「一个入口，分别管理」的四对象分层架构彻底收口：</p>
+
+<whiteboard type="svg" path="@./docs/plans/account-prototype/diagrams/account-ia-before-vs-after.svg"></whiteboard>
+
+<h2>5.1 账户总览页重构（修 G1 / G8 / G9 / G10 / G11 / G13 / G14）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（首屏借用订阅，状态混杂）</b></span></p>
+    <p><span text-color="gray">「会话」读 Anthropic 订阅导致未配对 Web 进死胡同（G1）；个人资料显示「未登录」（G9）；看不到跨服务冲突（G8）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-0-overview.png" caption="现状：未配对 Web 账户首屏点「连接账号」跳入不可用订阅页"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（桌面完整四对象分层）</b></span></p>
+    <p><span text-color="gray">① 云身份主入口（含 G13/G14 半完成显式重试）② 本地档案与三层恢复 ③ 云同步 vs 配对主机分离 ④ 独立模型订阅与 G8 冲突。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-overview-desktop.png" caption="重构后：四对象清晰分层，每个状态与动作直指真实对象"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 未配对 Web 场景（彻底关闭 G1）</b></span></p>
+    <p><span text-color="gray">首屏直达「登录 Cognia 账号」；模型订阅按主机能力诚实灰态提示「仅桌面端可用」，不再诱导进入死胡同。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-overview-web-unpaired.png" caption="重构后未配对 Web：主入口直接登录 Cognia，订阅优雅降级"/>
+  </column>
+  <column width-ratio="0.5">
+    <callout emoji="🧩" background-color="light-gray" border-color="gray">
+      <p><b>本页一次性关闭 7 项缺口</b></p>
+      <ul>
+        <li><b>G1</b>：主入口读真实云会话，模型订阅独立成块并按主机能力显隐。</li>
+        <li><b>G8</b>：汇总飞书机器人/文档/GitHub/MCP 关联状态，冲突提供手动解决。</li>
+        <li><b>G9</b>：清晰标注「本地档案名 / 应用展示名 / 云端身份名」各自来源与范围。</li>
+        <li><b>G10 / G11</b>：自动解锁时直说空闲锁未生效；11 类同步表范围单源展开。</li>
+        <li><b>G13 / G14</b>：缓存写失败标「资料待补写」，退出部分失败逐项标出可安全重试。</li>
+      </ul>
+    </callout>
+  </column>
+</grid>
+
+<h2>5.2 本地账户管理弹窗重构（修 G4 / G5 / G6 / G7）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状（旧服报错、无自退同步、注销失配）</b></span></p>
+    <p><span text-color="gray">锁定旧服 8dccf4d 下返回 404；注销确认 30 天却按 7 天受理（G6）；同步列表无本机退出入口（G7）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-manage-dialog.png" caption="现状：旧服契约失配与设备列表缺失自移除"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（能力门控 + 409 守卫 + 本机退同步）</b></span></p>
+    <p><span text-color="gray">按服务版本自动门控 G4/G5；遇 409 冷静期变更阻断提交并强制二次核对（G6）；新增本机退出同步与退出影响预览（G7/G14）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-manage-g6-g7.png" caption="重构后：支持本机退出同步、409 期限失配拦截与服务能力门控"/>
+  </column>
+</grid>
+
+<h2>5.3 手机端 /me 重构（修 G1 / G3 / G9 / G17）</h2>
+
+<grid>
+  <column width-ratio="0.33">
+    <p><span text-color="red"><b>Before · 现状 /me</b></span></p>
+    <p><span text-color="gray">顶部卡片读模型订阅；底部红按钮含糊写「退出登录」，未配对也会误报清除成功（G3）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-mobile-me.png" caption="现状手机 /me：顶部借订阅，底部按钮对象模糊"/>
+  </column>
+  <column width-ratio="0.33">
+    <p><span text-color="green"><b>After · 重构后 /me</b></span></p>
+    <p><span text-color="gray">顶部回归 Cognia 云身份；底部明确写「断开『主机名』配对」（未配对时隐藏并改显配对入口）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-mobile-me-paired.png" caption="重构后手机 /me：对象清晰，底部写明目标主机"/>
+  </column>
+  <column width-ratio="0.34">
+    <p><span text-color="green"><b>After · 断开确认框（修 G17）</b></span></p>
+    <p><span text-color="gray">先列「将断开 / 保持不变」对照；提交进入不可中断阶段后立即禁用取消按钮，杜绝误关突跳。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-mobile-disconnect-modal.png" caption="重构后确认框：影响范围预览 + 提交中禁用取消"/>
+  </column>
+</grid>

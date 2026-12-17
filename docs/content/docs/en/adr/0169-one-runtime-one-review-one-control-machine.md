@@ -228,6 +228,36 @@ predecessor cleanup, uncertain replay, failed persistence, missing revisions,
 failed verification, workspace cleanup and delivery reconciliation. These tests do
 not substitute for live external-provider, remote-host or GitHub acceptance.
 
+## Lightweight SSH Workspace amendment (2026-12-17)
+
+A Squad run in a conversation bound to a folder on an SSH host (ADR-0082,
+2026-12-17 amendment) stays on this runtime, launch seam, review contract and
+control machine. What differs is only where its workspace is:
+
+- **Workspace controller.** The runtime takes `AgentTeamWorkspaceController`,
+  the contract the Registry controller already met, and a run in an SSH folder
+  gets `AgentTeamSshWorkspaceController`, which cuts each member's worktree on
+  the host. Dispatch, the lead's review evidence and the `merge-all` reconcile
+  node read it through that contract; `merge-all` reaches the same integration
+  queue over a remote `ScmHost`. A durable child now records its outcome on its
+  dispatch by child id (`recordChildResult`), so `merge-all` and `select` see
+  which candidates succeeded on the durable path too.
+- **Frozen authority.** The folder is frozen beside the launch constraints as
+  `remoteWorkspace` and validated on every read; a field that is not a binding
+  parks the run with `missing_execution_constraints`. The resume guard judges
+  readiness for the frozen folder.
+- **Readiness codes.** `SquadReadinessBlockerCode` gains the `remote_*` codes
+  (trust, host, Git, folder, checkout, and what cannot follow), with the
+  actions `trust_remote_folder`, `init_remote_repository`,
+  `configure_teammates` and `configure_delivery`. They are codes rendered
+  through i18n like every other blocker.
+- **Recovery reasons.** `ssh_host_unreachable`, `ssh_host_unverified` and
+  `ssh_workspace_untrusted` park a run waiting for its host. Their
+  `team_recovery` review offers `retry_same_host`, `restart_run` and
+  `terminate`; `retry_host` is not offered, because no other host has the
+  folder. The desktop runtime `ssh-squad-host-watch` answers `retry_same_host`
+  through the control gate once the host answers.
+
 ## Related
 
 - Docs: [HITL reviews](/docs/chat/agent-teams/hitl-gates),

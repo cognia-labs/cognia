@@ -208,6 +208,16 @@ revision, and opening a hit lands the find bar on the match.
   that cannot read v2 records, continues from that last checkpoint. Rewinding
   into an earlier turn of the copy has no checkpoint to restore. `/export`
   without a format writes Markdown with the message text only.
+- **Incognito (`--no-session`).** `cognia-agent chat --no-session` and
+  `cognia-agent run --no-session` keep transcripts and checkpoints in memory,
+  run the built-in Claude Agent SDK on the sidecar's memory store with a
+  private `0700` temporary `CLAUDE_CONFIG_DIR` removed after every turn
+  (keeping credentials on the real home via `CLAUDE_SECURESTORAGE_CONFIG_DIR`),
+  and run native model hooks inside that same private home with
+  `persistSession: false`. Because the temporary config home is isolated,
+  user-level Claude Code settings, memory, and skills (`user` setting source)
+  are not loaded in incognito mode; Cognia emits a warning when they are
+  requested. External agents keep their own session history and warn at startup.
 - **Native input cursor.** Set `COGNIA_TUI_CURSOR=native` before starting the TUI
   for terminals that anchor IME composition to the hardware cursor. This mode
   reserves one terminal row. The default keeps the inline caret.

@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660">
+  <defs>
+    <linearGradient id="bgCanvas" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFCFB"/>
+      <stop offset="100%" stop-color="#F6F6F3"/>
+    </linearGradient>
+    <linearGradient id="beforeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFF5F5"/>
+      <stop offset="100%" stop-color="#FEF2F2"/>
+    </linearGradient>
+    <linearGradient id="afterGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F0FDF4"/>
+      <stop offset="100%" stop-color="#EEF2FF"/>
+    </linearGradient>
+    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1160" height="660" rx="18" fill="url(#bgCanvas)" stroke="#E5E5E2" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="46" font-family="Noto Sans SC, PingFang SC, sans-serif" font-size="22" font-weight="700" fill="#171717">Cognia 云端登录链路全景对比：现状割裂迷宫 vs 重构单卡片闭环</text>
+  <text x="36" y="70" font-family="Noto Sans SC, PingFang SC, sans-serif" font-size="13" fill="#6B6B68">消除官方/自托管切换断点、空白等待屏与独立丑陋回调页，全部状态收敛在同一个居中卡片内原位流转</text>
+
+  <!-- Legend pills -->
+  <rect x="830" y="28" width="94" height="26" rx="13" fill="#FEE2E2" stroke="#FCA5A5" stroke-width="1"/>
+  <circle cx="846" cy="41" r="4.5" fill="#DC2626"/>
+  <text x="858" y="45" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#991B1B">现状断点</text>
+
+  <rect x="936" y="28" width="94" height="26" rx="13" fill="#DCFCE7" stroke="#86EFAC" stroke-width="1"/>
+  <circle cx="952" cy="41" r="4.5" fill="#16A34A"/>
+  <text x="964" y="45" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#166534">原位闭环</text>
+
+  <rect x="1042" y="28" width="84" height="26" rx="13" fill="#E0E7FF" stroke="#A5B4FC" stroke-width="1"/>
+  <circle cx="1058" cy="41" r="4.5" fill="#4F46E5"/>
+  <text x="1070" y="45" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#3730A3">兜底保护</text>
+
+  <!-- ==================== TOP BAND: BEFORE (CURRENT) ==================== -->
+  <rect x="32" y="94" width="1096" height="252" rx="16" fill="url(#beforeGrad)" stroke="#FECACA" stroke-width="1.5"/>
+  <rect x="48" y="108" width="132" height="26" rx="13" fill="#DC2626"/>
+  <text x="114" y="125" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">BEFORE · 现状痛点</text>
+  <text x="194" y="126" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="600" fill="#991B1B">想换企业自托管需绕 5 层设置 + 重载；登录中与粘贴码各自硬切整页</text>
+
+  <!-- Row 1 of Before: Official -> Forced Offline -> 4-layer Settings -> Reload -> Self-hosted -->
+  <rect x="52" y="150" width="166" height="66" rx="10" fill="#FFFFFF" stroke="#E5E5E2" stroke-width="1.2"/>
+  <text x="135" y="177" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#171717">① 官方登录页</text>
+  <text x="135" y="198" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#DC2626">无自托管切换入口</text>
+
+  <polyline points="218,183 250,183" fill="none" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="256,183 247,178 247,188" fill="#DC2626"/>
+
+  <rect x="256" y="150" width="174" height="66" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+  <text x="343" y="177" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#991B1B">被迫点「离线继续」</text>
+  <text x="343" y="198" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">退出登录流再找入口</text>
+
+  <polyline points="430,183 462,183" fill="none" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="468,183 459,178 459,188" fill="#DC2626"/>
+
+  <rect x="468" y="150" width="220" height="66" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+  <text x="578" y="176" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#991B1B">钻 4 层设置改网关</text>
+  <text x="578" y="198" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#6B6B68">设置→账户→管理→身份→底部</text>
+
+  <polyline points="688,183 720,183" fill="none" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="726,183 717,178 717,188" fill="#DC2626"/>
+
+  <rect x="726" y="150" width="166" height="66" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+  <text x="809" y="177" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#991B1B">整页刷新重载</text>
+  <text x="809" y="198" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">window.location.reload</text>
+
+  <polyline points="892,183 924,183" fill="none" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+  <polygon points="930,183 921,178 921,188" fill="#DC2626"/>
+
+  <rect x="930" y="150" width="178" height="66" rx="10" fill="#FFFFFF" stroke="#E5E5E2" stroke-width="1.2"/>
+  <text x="1019" y="176" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#171717">② 孤立自托管登录页</text>
+  <text x="1019" y="198" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#DC2626">切不回官方 · 底部堆手动表单</text>
+
+  <!-- Row 2 of Before: Fragmented Waiting / Paste / Conflict -->
+  <rect x="52" y="242" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+  <text x="72" y="268" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#991B1B">③ 「正在登录」空白屏割裂 + G16 误报</text>
+  <text x="72" y="290" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">整页清空仅剩 4 字与孤零零转圈，看不到服务器</text>
+  <text x="72" y="309" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">无「重新打开浏览器/复制链接」；取消反而报错</text>
+
+  <rect x="398" y="242" width="340" height="84" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+  <text x="418" y="268" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#991B1B">④ 「粘贴回调码」硬切独立丑陋页面</text>
+  <text x="418" y="290" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">与等待页割裂为两个屏幕，裸输入框缺乏引导</text>
+  <text x="418" y="309" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">无一键粘贴，也不知道粘完整 URL 还是纯授权码</text>
+
+  <rect x="764" y="242" width="344" height="84" rx="10" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.4"/>
+  <text x="784" y="268" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#991B1B">⑤ G2 换人冲突死循环 &amp; G15 邀请丢失</text>
+  <text x="784" y="290" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">A 已退出，B 登录仍只弹红字「请先在那里退出」</text>
+  <text x="784" y="309" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">离线打开的组织邀请，联网后静默挂起不续接</text>
+
+  <!-- ==================== BOTTOM BAND: AFTER (REDESIGNED) ==================== -->
+  <rect x="32" y="366" width="1096" height="266" rx="16" fill="url(#afterGrad)" stroke="#86EFAC" stroke-width="1.5"/>
+  <rect x="48" y="382" width="152" height="26" rx="13" fill="#16A34A"/>
+  <text x="124" y="399" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">AFTER · 重构闭环方案</text>
+  <text x="214" y="400" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="600" fill="#166534">对标 Bitwarden + Linear + Raycast + VS Code：单卡片锚点原位切换，0 跳页、0 死胡同</text>
+
+  <!-- Unified Flow Step 1: Entry + Top Server Bar -->
+  <rect x="52" y="424" width="230" height="106" rx="12" fill="#FFFFFF" stroke="#16A34A" stroke-width="1.6"/>
+  <rect x="52" y="424" width="230" height="28" rx="12" fill="#F0FDF4"/>
+  <circle cx="70" cy="438" r="4" fill="#16A34A"/>
+  <text x="80" y="442" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="700" fill="#166534">顶部常驻：官方云 ⇄ 切换</text>
+  <text x="167" y="476" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#171717">① 统一登录入口卡</text>
+  <text x="167" y="497" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">页脚左：本机档案切换</text>
+  <text x="167" y="515" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#6B6B68">页脚右：克制的离线继续</text>
+
+  <!-- Bidirectional Switch to Server Picker -->
+  <polyline points="167,530 167,554" fill="none" stroke="#4F46E5" stroke-width="2"/>
+  <polygon points="167,558 162,549 172,549" fill="#4F46E5"/>
+  <rect x="52" y="558" width="230" height="54" rx="10" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.4"/>
+  <text x="167" y="581" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12.5" font-weight="700" fill="#3730A3">原位服务器切换 &amp; 自动探测</text>
+  <text x="167" y="600" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#4F46E5">官方 / 已保存网关 / 新 URL + 折叠高级项</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <polyline points="282,477 328,477" fill="none" stroke="#16A34A" stroke-width="2.2"/>
+  <polygon points="334,477 324,471 324,483" fill="#16A34A"/>
+
+  <!-- Unified Flow Step 2: Browser Handoff + Inline Paste -->
+  <rect x="334" y="424" width="286" height="188" rx="12" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.6"/>
+  <rect x="352" y="440" width="38" height="30" rx="8" fill="url(#brandGrad)"/>
+  <text x="371" y="460" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">C</text>
+  <circle cx="404" cy="455" r="3" fill="#818CF8"/>
+  <circle cx="416" cy="455" r="3" fill="#6366F1"/>
+  <circle cx="428" cy="455" r="3" fill="#818CF8"/>
+  <rect x="442" y="440" width="84" height="30" rx="8" fill="#F4F4F1" stroke="#D4D4CF"/>
+  <text x="484" y="459" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="600" fill="#171717">飞书 / SSO</text>
+  <text x="536" y="459" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="700" fill="#3730A3">② 浏览器交接</text>
+
+  <text x="352" y="494" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="600" fill="#171717">• 3 步实时进度条（授权 → 校验 → 加载）</text>
+  <text x="352" y="514" font-family="Noto Sans SC, sans-serif" font-size="12" fill="#525252">• 「重新打开浏览器」「复制登录链接」</text>
+  <text x="352" y="534" font-family="Noto Sans SC, sans-serif" font-size="12" fill="#16A34A">• 取消静默复位，不再误报红错（修 G16）</text>
+
+  <rect x="350" y="548" width="254" height="50" rx="9" fill="#FEFCE8" stroke="#FCD34D" stroke-width="1.2"/>
+  <text x="364" y="569" font-family="Noto Sans SC, sans-serif" font-size="11.5" font-weight="700" fill="#92400E">底部渐进式兜底抽屉（默认收起 / 超时展开）</text>
+  <text x="364" y="588" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#78350F">一键粘贴 + 实时识别 URL/授权码，零跳页</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <polyline points="620,477 666,477" fill="none" stroke="#16A34A" stroke-width="2.2"/>
+  <polygon points="672,477 662,471 662,483" fill="#16A34A"/>
+
+  <!-- Unified Flow Step 3: Clean Resolution Cards -->
+  <rect x="672" y="424" width="210" height="86" rx="11" fill="#FFFFFF" stroke="#16A34A" stroke-width="1.5"/>
+  <text x="777" y="452" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#166534">③ 正常完成 / 选组织</text>
+  <text x="777" y="474" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">官方：直达应用工作台</text>
+  <text x="777" y="494" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">自托管：原位选组织/兑换邀请</text>
+
+  <rect x="672" y="526" width="210" height="86" rx="11" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.5"/>
+  <text x="777" y="553" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13" font-weight="700" fill="#92400E">G2 归属冲突三选一卡</text>
+  <text x="777" y="574" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#78350F">1. 新建独立本地档案</text>
+  <text x="777" y="594" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#78350F">2. 切已有档案 · 3. 原号重登</text>
+
+  <!-- Arrow 2 -> Conflict branch -->
+  <polyline points="620,568 666,568" fill="none" stroke="#D97706" stroke-width="2" stroke-dasharray="5 3"/>
+  <polygon points="672,568 662,562 662,574" fill="#D97706"/>
+
+  <!-- Arrow 3 -> Final Outcome -->
+  <polyline points="882,467 922,467" fill="none" stroke="#16A34A" stroke-width="2.2"/>
+  <polygon points="928,467 918,461 918,473" fill="#16A34A"/>
+
+  <rect x="928" y="424" width="180" height="188" rx="12" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.5"/>
+  <text x="1018" y="454" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#166534">核心收益指标</text>
+  <line x1="948" y1="468" x2="1088" y2="468" stroke="#E5E7EB" stroke-width="1"/>
+  <text x="946" y="494" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#171717">切服务器：5步 → 1步</text>
+  <text x="946" y="514" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#6B6B68">无需离线、无需重载整页</text>
+  <text x="946" y="544" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#171717">登录态：3屏 → 1卡</text>
+  <text x="946" y="564" font-family="Noto Sans SC, sans-serif" font-size="11" fill="#6B6B68">等待与粘贴兜底零割裂</text>
+  <text x="946" y="594" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#16A34A">一并修复 G2/G5/G15/G16</text>
+</svg>

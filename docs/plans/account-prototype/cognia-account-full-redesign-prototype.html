@@ -1,0 +1,1865 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cognia 账号管理与登录全量重构原型（G1–G17 · 6 模式 × 4 端）</title>
+  <style>
+/* ==========================================================================
+   Cognia Full-Ecosystem Account & Sign-In Redesign Prototype Styles
+   ========================================================================== */
+:root {
+  --background: #f9f9f7;
+  --canvas-glow: radial-gradient(680px 420px at 50% 16%, rgba(99, 102, 241, 0.06), transparent 72%);
+  --foreground: #171717;
+  --card: #ffffff;
+  --card-header: #fafaf8;
+  --sidebar: #f5f5f2;
+  --sidebar-hover: #ecece8;
+  --muted: #f3f3ef;
+  --muted-foreground: #6b6b68;
+  --primary: #1c1c1b;
+  --primary-hover: #2f2f2d;
+  --primary-foreground: #fafafa;
+  --border: #e6e6e2;
+  --border-strong: #d4d4cf;
+  --ring: rgba(28, 28, 27, 0.14);
+
+  --success: #15803d;
+  --success-bg: rgba(22, 163, 74, 0.1);
+  --success-border: rgba(22, 163, 74, 0.25);
+  --warning: #b45309;
+  --warning-bg: rgba(217, 119, 6, 0.1);
+  --warning-border: rgba(217, 119, 6, 0.28);
+  --destructive: #dc2626;
+  --destructive-bg: rgba(220, 38, 38, 0.08);
+  --destructive-border: rgba(220, 38, 38, 0.26);
+  --info: #2563eb;
+  --info-bg: rgba(37, 99, 235, 0.08);
+  --info-border: rgba(37, 99, 235, 0.24);
+  --purple: #6d28d9;
+  --purple-bg: rgba(109, 40, 217, 0.08);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 34px -8px rgba(0, 0, 0, 0.08);
+  --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.2);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Geist", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.dark {
+  --background: #0b0b0a;
+  --canvas-glow: radial-gradient(680px 420px at 50% 16%, rgba(129, 140, 248, 0.09), transparent 72%);
+  --foreground: #f4f4f2;
+  --card: #161615;
+  --card-header: #1c1c1a;
+  --sidebar: #121211;
+  --sidebar-hover: #21211f;
+  --muted: #222220;
+  --muted-foreground: #9b9b96;
+  --primary: #f2f2ef;
+  --primary-hover: #ffffff;
+  --primary-foreground: #141413;
+  --border: #2a2a27;
+  --border-strong: #3a3a36;
+  --ring: rgba(242, 242, 239, 0.2);
+
+  --success: #4ade80;
+  --success-bg: rgba(34, 197, 94, 0.14);
+  --success-border: rgba(34, 197, 94, 0.3);
+  --warning: #fbbf24;
+  --warning-bg: rgba(245, 158, 11, 0.14);
+  --warning-border: rgba(245, 158, 11, 0.32);
+  --destructive: #f87171;
+  --destructive-bg: rgba(239, 68, 68, 0.14);
+  --destructive-border: rgba(239, 68, 68, 0.34);
+  --info: #60a5fa;
+  --info-bg: rgba(96, 165, 250, 0.14);
+  --info-border: rgba(96, 165, 250, 0.3);
+  --purple: #c4b5fd;
+  --purple-bg: rgba(139, 92, 246, 0.16);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 20px 50px -12px rgba(0, 0, 0, 0.72);
+  --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: var(--background); color: var(--foreground);
+  font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font-family: inherit; color: inherit; }
+svg { width: 16px; height: 16px; flex-shrink: 0; display: inline-block; vertical-align: middle; }
+code, .font-mono { font-family: var(--font-mono); }
+
+.root { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+/* Top Dock */
+.dock { flex-shrink: 0; background: #111214; color: #e5e7eb; border-bottom: 1px solid #262930; font-size: 12px; z-index: 50; }
+.dock-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 7px 14px; }
+.dock-row + .dock-row { border-top: 1px solid #1e2128; background: #16181d; padding: 6px 14px; }
+.dock-title { font-weight: 600; color: #fff; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.dock-pill { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 9999px; background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); }
+.dock-sep { width: 1px; height: 18px; background: #2c3038; flex-shrink: 0; }
+.dock-label { font-size: 11px; color: #9ca3af; white-space: nowrap; }
+.dock-btn {
+  height: 26px; padding: 0 9px; border-radius: 6px; border: 1px solid #2e333d; background: #1c1f26;
+  color: #d1d5db; font-size: 11.5px; font-weight: 500; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: background 0.12s, color 0.12s;
+}
+.dock-btn:hover { background: #282c36; color: #fff; }
+.dock-btn.active { background: #f3f4f6; color: #111214; border-color: #f3f4f6; font-weight: 600; }
+.dock-select { height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid #2e333d; background: #1c1f26; color: #f3f4f6; font-size: 11.5px; cursor: pointer; }
+.dock-btn svg { width: 13px; height: 13px; }
+
+/* Stage */
+.stage { flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative; background: var(--background); }
+
+/* Desktop Shell */
+.icon-rail {
+  width: 52px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 6px;
+}
+.rail-logo {
+  width: 34px; height: 34px; border-radius: 10px;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #db2777);
+  color: #fff; font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; margin-bottom: 6px; cursor: pointer;
+}
+.rail-btn {
+  width: 36px; height: 36px; border-radius: 10px; border: none; background: transparent; color: var(--muted-foreground);
+  display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative;
+}
+.rail-btn:hover, .rail-btn.active { background: var(--sidebar-hover); color: var(--foreground); }
+.rail-btn svg { width: 18px; height: 18px; }
+.rail-spacer { flex: 1; }
+
+.settings-nav {
+  width: 212px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border);
+  padding: 12px 8px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto;
+}
+.settings-nav-title { font-size: 11px; font-weight: 600; color: var(--muted-foreground); padding: 0 8px 4px; }
+.settings-nav-item {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 8px;
+  border: none; background: transparent; color: var(--muted-foreground); font-size: 13px; text-align: left; cursor: pointer;
+}
+.settings-nav-item:hover { background: var(--sidebar-hover); color: var(--foreground); }
+.settings-nav-item.active { background: var(--card); color: var(--foreground); font-weight: 500; box-shadow: var(--shadow-sm); }
+.settings-nav-item svg { width: 15px; height: 15px; }
+
+.settings-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.settings-header {
+  height: 44px; flex-shrink: 0; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: var(--background);
+}
+.settings-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 36px 56px; }
+.settings-container { max-width: 840px; }
+
+/* Cards, Blocks & Primitives */
+.page-head { margin-bottom: 20px; }
+.page-head h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+.page-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted-foreground); }
+
+.obj-card {
+  background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+  overflow: hidden; box-shadow: var(--shadow-sm);
+}
+.obj-card-head {
+  padding: 13px 18px; background: var(--card-header); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.obj-card-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+.surface-muted { background: var(--muted); border-radius: 10px; padding: 12px; }
+.surface-dashed { border: 1px dashed var(--border-strong); background: color-mix(in srgb, var(--muted) 45%, transparent); border-radius: 10px; padding: 10px 12px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 12px; border-radius: 8px; font-size: 13px; font-weight: 500;
+  border: 1px solid transparent; cursor: pointer; white-space: nowrap; transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+}
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn svg { width: 14px; height: 14px; }
+.btn-lg { height: 42px; padding: 0 16px; font-size: 14px; }
+.btn-sm { height: 30px; padding: 0 10px; font-size: 12.5px; }
+.btn-xs { height: 25px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
+.btn-primary { background: var(--primary); color: var(--primary-foreground); }
+.btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.btn-outline { background: var(--card); border-color: var(--border); color: var(--foreground); box-shadow: var(--shadow-sm); }
+.btn-outline:hover:not(:disabled) { background: var(--muted); border-color: var(--border-strong); }
+.btn-secondary { background: var(--muted); color: var(--foreground); }
+.btn-secondary:hover:not(:disabled) { background: var(--sidebar-hover); }
+.btn-ghost { background: transparent; color: var(--muted-foreground); }
+.btn-ghost:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+.btn-destructive { background: var(--destructive); color: #fff; }
+.btn-destructive-outline { background: var(--card); border-color: var(--destructive-border); color: var(--destructive); }
+.btn-destructive-outline:hover:not(:disabled) { background: var(--destructive-bg); }
+.btn-full { width: 100%; }
+
+.input, .select, .textarea {
+  width: 100%; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--card);
+  color: var(--foreground); font-size: 13px; padding: 7px 11px; outline: none;
+}
+.input:focus, .select:focus, .textarea:focus { border-color: var(--foreground); box-shadow: 0 0 0 3px var(--ring); }
+.input-sm { height: 32px; font-size: 12.5px; padding: 4px 10px; }
+.select-sm { height: 30px; font-size: 12px; padding: 2px 8px; width: auto; }
+.field-label { display: block; font-size: 12.5px; font-weight: 500; margin-bottom: 5px; }
+.field-hint { font-size: 11.5px; color: var(--muted-foreground); margin: 4px 0 0; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+  font-size: 11px; font-weight: 500; white-space: nowrap;
+}
+.badge svg { width: 12px; height: 12px; }
+.badge-muted { background: var(--muted); color: var(--muted-foreground); }
+.badge-outline { border: 1px solid var(--border); color: var(--foreground); }
+.badge-success { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+.badge-warning { background: var(--warning-bg); color: var(--warning); border: 1px solid var(--warning-border); }
+.badge-destructive { background: var(--destructive-bg); color: var(--destructive); border: 1px solid var(--destructive-border); }
+.badge-info { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-border); }
+.badge-purple { background: var(--purple-bg); color: var(--purple); }
+
+.alert {
+  border-radius: 10px; padding: 11px 13px; font-size: 12.5px;
+  display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border);
+}
+.alert-warning { background: var(--warning-bg); border-color: var(--warning-border); }
+.alert-destructive { background: var(--destructive-bg); border-color: var(--destructive-border); }
+.alert-info { background: var(--info-bg); border-color: var(--info-border); }
+.alert-success { background: var(--success-bg); border-color: var(--success-border); }
+
+.progress-track { width: 100%; height: 6px; border-radius: 9999px; background: var(--muted); overflow: hidden; }
+.progress-bar { height: 100%; border-radius: 9999px; background: var(--primary); }
+
+.avatar {
+  border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 600; color: #fff; flex-shrink: 0;
+}
+.sep { height: 1px; background: var(--border); border: none; margin: 4px 0; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
+@media (max-width: 720px) { .grid-2 { grid-template-columns: 1fr; } }
+
+/* Switch */
+.switch {
+  position: relative; display: inline-flex; width: 34px; height: 20px; border-radius: 9999px;
+  background: var(--border-strong); border: none; padding: 2px; cursor: pointer; flex-shrink: 0;
+}
+.switch[aria-checked="true"] { background: var(--primary); }
+.switch-thumb { width: 16px; height: 16px; border-radius: 9999px; background: var(--card); transition: transform 0.14s; }
+.switch[aria-checked="true"] .switch-thumb { transform: translateX(14px); }
+
+/* Tabs */
+.tabs-list { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; padding: 3px; border-radius: 9px; background: var(--muted); }
+.tabs-trigger { border: none; background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+.tabs-trigger.active { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-sm); }
+.seg-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 9px; background: var(--muted); }
+.seg-tab { height: 30px; border: none; border-radius: 7px; background: transparent; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.seg-tab.active { background: var(--card); color: var(--foreground); box-shadow: var(--shadow-sm); }
+
+/* ==========================================================================
+   Redesigned Unified Cloud Sign-In Card (6 Modes x 4 Platform Transports)
+   ========================================================================== */
+.auth-stage {
+  flex: 1; min-height: 0; overflow-y: auto; background-color: var(--background); background-image: var(--canvas-glow);
+  display: flex; flex-direction: column; align-items: center; padding: 20px 16px 36px;
+}
+.auth-subbar {
+  width: 100%; max-width: 980px; margin-bottom: 16px; padding: 8px 12px;
+  border-radius: 11px; border: 1px solid var(--border); background: var(--card);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px;
+}
+.auth-inner { width: 100%; max-width: 448px; margin: auto 0; display: flex; flex-direction: column; gap: 14px; }
+.brand-top { display: flex; align-items: center; justify-content: center; gap: 9px; }
+.brand-mark {
+  width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #db2777);
+  color: #fff; font-weight: 700; font-size: 14px; display: inline-flex; align-items: center; justify-content: center;
+}
+.auth-card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-card); }
+.server-bar {
+  background: var(--card-header); border-bottom: 1px solid var(--border); border-top-left-radius: 15px; border-top-right-radius: 15px;
+  padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.status-dot { width: 8px; height: 8px; border-radius: 9999px; flex-shrink: 0; }
+.dot-official { background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16); }
+.dot-custom { background: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18); }
+.dot-offline { background: #a1a1aa; box-shadow: 0 0 0 3px rgba(161, 161, 170, 0.18); }
+.dot-error { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18); }
+.auth-body { padding: 24px 24px 22px; display: flex; flex-direction: column; gap: 16px; }
+.auth-body h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.02em; }
+.auth-body .lead { margin: 5px 0 0; font-size: 13px; color: var(--muted-foreground); }
+.provider-btn {
+  width: 100%; height: 42px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--card); color: var(--foreground); font-size: 13.5px; font-weight: 500;
+  display: flex; align-items: center; justify-content: center; gap: 10px; cursor: pointer; position: relative; box-shadow: var(--shadow-sm);
+}
+.provider-btn:hover { background: var(--muted); border-color: var(--border-strong); }
+.provider-btn.primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.provider-btn svg { width: 18px; height: 18px; }
+.last-used { position: absolute; right: 11px; font-size: 10.5px; padding: 2px 7px; border-radius: 6px; background: var(--muted); color: var(--muted-foreground); }
+.or-divider { display: flex; align-items: center; gap: 10px; color: var(--muted-foreground); font-size: 11.5px; }
+.or-divider::before, .or-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+.auth-footer {
+  border-top: 1px solid var(--border); background: var(--card-header); border-bottom-left-radius: 15px; border-bottom-right-radius: 15px;
+  padding: 11px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted-foreground); position: relative;
+}
+.profile-popover {
+  position: absolute; left: 14px; bottom: calc(100% + 6px); width: 248px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 11px; box-shadow: var(--shadow-card); padding: 5px; z-index: 30;
+}
+.handoff-bridge { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 6px 0 2px; }
+.bridge-tile {
+  width: 50px; height: 50px; border-radius: 14px; border: 1px solid var(--border); background: var(--card-header);
+  display: flex; align-items: center; justify-content: center;
+}
+.bridge-tile.cognia { background: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #db2777); border-color: transparent; color: #fff; font-weight: 700; font-size: 19px; }
+.bridge-tile svg { width: 22px; height: 22px; }
+.bridge-dots { display: flex; gap: 6px; }
+.bridge-dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--info); opacity: 0.45; }
+
+.stepper { display: flex; flex-direction: column; gap: 7px; padding: 12px 14px; border-radius: 10px; background: var(--muted); border: 1px solid var(--border); }
+.step-row { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--muted-foreground); }
+.step-row.active { color: var(--foreground); font-weight: 500; }
+.step-row.done { color: var(--success); }
+
+.device-code-box {
+  background: #141416; color: #f4f4f5; border-radius: 12px; padding: 16px; text-align: center;
+  border: 1px solid #2a2a2f; display: flex; flex-direction: column; gap: 8px;
+}
+.device-code-digits { font-family: var(--font-mono); font-size: 28px; font-weight: 700; letter-spacing: 0.22em; color: #a5b4fc; }
+
+/* Modals */
+.modal-backdrop {
+  position: absolute; inset: 0; background: rgba(0, 0, 0, 0.48);
+  display: flex; align-items: center; justify-content: center; z-index: 60; padding: 16px;
+}
+.modal-card {
+  background: var(--card); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-xl);
+  width: 100%; max-width: 720px; max-height: 86vh; display: flex; flex-direction: column; overflow: hidden; position: relative;
+}
+.modal-card-sm { max-width: 460px; }
+.modal-header { padding: 18px 42px 12px 22px; border-bottom: 1px solid var(--border); }
+.modal-title { margin: 0; font-size: 16px; font-weight: 600; }
+.modal-desc { margin: 3px 0 0; font-size: 12.5px; color: var(--muted-foreground); }
+.modal-close { position: absolute; top: 14px; right: 14px; width: 28px; height: 28px; border-radius: 7px; border: none; background: transparent; color: var(--muted-foreground); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.modal-close:hover { background: var(--muted); color: var(--foreground); }
+.modal-body { padding: 18px 22px; overflow-y: auto; flex: 1; min-height: 0; }
+.modal-footer { padding: 12px 22px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; background: var(--card-header); }
+.manage-grid { display: grid; grid-template-columns: 215px minmax(0, 1fr); gap: 18px; min-height: 430px; }
+@media (max-width: 680px) { .manage-grid { grid-template-columns: 1fr; } }
+
+/* Mobile Phone Frame */
+.mobile-stage {
+  flex: 1; min-height: 0; overflow-y: auto; display: flex; align-items: flex-start; justify-content: center; gap: 26px;
+  padding: 22px 20px 48px; background: color-mix(in srgb, var(--muted) 55%, var(--background));
+}
+.phone-frame {
+  width: 390px; min-height: 780px; max-height: 844px; background: var(--background);
+  border: 10px solid #18181b; border-radius: 44px; box-shadow: var(--shadow-xl);
+  display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0;
+}
+.phone-notch { height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font-size: 11px; font-weight: 600; }
+.phone-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.me-header { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--background) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.me-section-box { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+.me-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 14px; border: none; border-bottom: 1px solid var(--border); background: transparent; font-size: 13.5px; text-align: left; cursor: pointer; }
+.me-row:last-child { border-bottom: none; }
+.me-row:hover { background: var(--muted); }
+.me-row svg { color: var(--muted-foreground); }
+
+/* Toast */
+.toast-wrap { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.toast { pointer-events: auto; background: #18181b; color: #fafafa; border: 1px solid #333; border-radius: 9999px; padding: 8px 16px; font-size: 12.5px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+.spin { animation: spin 0.9s linear infinite; }
+
+/* Helpers */
+.flex { display: flex; } .flex-col { display: flex; flex-direction: column; } .flex-wrap { flex-wrap: wrap; }
+.items-center { align-items: center; } .items-start { align-items: flex-start; } .justify-between { justify-content: space-between; }
+.gap-1 { gap: 4px; } .gap-1-5 { gap: 6px; } .gap-2 { gap: 8px; } .gap-3 { gap: 12px; } .gap-4 { gap: 16px; }
+.min-w-0 { min-width: 0; } .flex-1 { flex: 1; } .w-full { width: 100%; } .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.text-xs { font-size: 12px; } .text-11 { font-size: 11px; } .text-sm { font-size: 13.5px; } .text-muted { color: var(--muted-foreground); }
+.font-medium { font-weight: 500; } .font-semibold { font-weight: 600; }
+
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+/* === state-and-icons.js === */
+/* ==========================================================================
+   Shared Icons & Unified State for Cognia Full-Ecosystem Redesign Prototype
+   ========================================================================== */
+(function () {
+  "use strict";
+
+  const SVG = {
+    arrowLeft: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`,
+    arrowRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>`,
+    arrowLeftRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>`,
+    chevronDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+    chevronRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+    cloud: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`,
+    cloudOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/></svg>`,
+    wifiOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="m2 2 20 20"/></svg>`,
+    userRound: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>`,
+    usersRound: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg>`,
+    building: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/></svg>`,
+    lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+    keyRound: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>`,
+    shieldCheck: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    shieldAlert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
+    laptop: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg>`,
+    smartphone: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg>`,
+    terminal: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>`,
+    globe: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></svg>`,
+    zap: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>`,
+    cable: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a1 1 0 0 1-1-1v-1a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1a1 1 0 0 1-1 1"/><path d="M19 15V6.5a1 1 0 0 0-7 0v11a1 1 0 0 1-7 0V9"/></svg>`,
+    refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>`,
+    check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+    x: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+    logIn: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>`,
+    logOut: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>`,
+    externalLink: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
+    copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
+    clipboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`,
+    fingerprint: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M2 12a10 10 0 0 1 18-6"/></svg>`,
+    mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+    sliders: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/></svg>`,
+    trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/></svg>`,
+    scan: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/></svg>`,
+    settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    spinner: `<svg class="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`,
+    feishu: `<svg viewBox="0 0 24 24"><path fill="#00D6B9" d="M3.5 5.6 11.2 12l-3.9 2.3L3 9.7c-.4-.4-.5-1.1-.2-1.7l.7-2.4Z"/><path fill="#3370FF" d="M3.5 5.6c.4-.5 1.1-.6 1.7-.3l11.6 5.9-5.6 3.5-7.7-9.1Z"/><path fill="#133C9A" d="M11.2 12l5.6-3.5 4.2 3.1c.6.4.6 1.3 0 1.7L9.3 19.6c-.7.4-1.6.1-1.9-.6l-.1-4.7L11.2 12Z"/></svg>`,
+    github: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>`,
+    google: `<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M21.8 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.5c-.2 1.3-1 2.3-2 3v2.5h3.3c1.9-1.8 3-4.4 3-7.4z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.7-2.4l-3.3-2.5c-.9.6-2 1-3.4 1-2.6 0-4.9-1.8-5.7-4.2H2.9v2.6C4.6 19.8 8 22 12 22z"/><path fill="#FBBC05" d="M6.3 13.9c-.2-.6-.3-1.3-.3-1.9s.1-1.3.3-1.9V7.5H2.9C2.3 8.8 2 10.4 2 12s.3 3.2.9 4.5l3.4-2.6z"/><path fill="#EA4335" d="M12 5.9c1.5 0 2.8.5 3.9 1.5l2.9-2.9C17 2.9 14.7 2 12 2 8 2 4.6 4.2 2.9 7.5l3.4 2.6c.8-2.4 3.1-4.2 5.7-4.2z"/></svg>`,
+    apple: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/></svg>`,
+  };
+
+  const STATE = {
+    locale: "zh-CN",
+    theme: "light",
+    surface: "overview", // "overview" | "manage" | "signin" | "mobile"
+    shell: "desktop", // "web-unpaired" | "desktop" | "mobile" | "cli"
+
+    // Cloud Identity
+    serviceVersion: "candidate-7e48c82", // "pinned-8dccf4d" | "candidate-7e48c82"
+    cloudStatus: "active", // "signed-out" | "active" | "reauth-required" | "offline" | "error"
+    partialOutcome: null, // null | "g13-profile-repair" | "g14-signout-partial"
+    server: {
+      kind: "official", // "official" | "custom" | "offline-build"
+      name: "Cognia 官方云",
+      host: "id.cognia.app",
+      providers: ["feishu", "github", "google", "apple"],
+      hasLogto: false,
+      passkeyRecovery: true,
+    },
+    savedServers: [
+      { kind: "custom", name: "Acme AI Labs 部署", host: "cognia.acme.internal", providers: ["feishu", "github"], hasLogto: true, passkeyRecovery: false },
+    ],
+    cloudUser: { displayName: "Alice Chen", email: "alice@cognia.dev", orgId: "org-acme", orgName: "Acme AI Labs", orgRole: "Owner", expiresAt: "2026-12-17 16:45" },
+
+    // Local Profiles
+    profiles: [
+      { id: "p-alice", name: "Alice Work", color: "#5b6cf9", createdAt: "2026-10-08", rememberOnDevice: false, autoLockMinutes: 15, quickUnlock: ["PIN", "本地通行密钥"] },
+      { id: "p-sandbox", name: "Personal Sandbox", color: "#10b981", createdAt: "2026-11-19", rememberOnDevice: true, autoLockMinutes: 15, quickUnlock: [] },
+    ],
+    activeProfileId: "p-alice",
+    manageSelectedId: "p-alice",
+    manageTab: "identity", // "profile" | "security" | "identity" | "danger"
+
+    // Profile Display Settings (Source-explicit — G9!)
+    appDisplayName: "Alice Chen",
+    appPronouns: "she/her",
+    appStatus: "Designing Cognia v2 account flows",
+
+    // Account Sync (G7 & G11)
+    syncEnabled: true,
+    syncScopeOpen: false,
+    syncDevices: [
+      { id: "d-mac", name: "Alice's MacBook Pro", platform: "desktop", self: true, via: "第一台设备" },
+      { id: "d-ios", name: "iPhone 16 Pro", platform: "mobile", self: false, via: "由 MacBook Pro 批准" },
+      { id: "d-web", name: "Chrome (Work)", platform: "web", self: false, via: "使用同步恢复密钥添加" },
+    ],
+    syncSelfRemoveModal: false,
+    syncSelfRemoveLockLocal: true,
+
+    // Companion Hosts & Subscription
+    paired: true,
+    hosts: [
+      { id: "h-mbp", name: "Alice's MacBook Pro", kind: "desktop", active: true, online: true },
+      { id: "h-cloud", name: "Cognia Cloud Runner (sg-1)", kind: "cloud", active: false, online: true },
+    ],
+    anthropicActive: true,
+
+    // Cross-Service Integrations (G8)
+    externalLinks: [
+      { id: "ext-feishu-bot", name: "飞书机器人认人 (Principal)", status: "conflict", detail: "检测到飞书账号 ou_9a2f 与本地旧联系人归属冲突，已保留原归属（未静默合并）" },
+      { id: "ext-feishu-doc", name: "飞书文档 / OpenAPI 用户授权", status: "expired", detail: "用户 OAuth 令牌已过期，需重新授权（不会静默降级为机器人）" },
+      { id: "ext-github", name: "GitHub MCP 仓库凭据", status: "ok", detail: "已连接 · 独立于 Cognia 登录身份" },
+    ],
+
+    // Sign-In Redesign Sub-states (6 modes x 4 transports)
+    signInView: "signin", // "signin" | "server-picker" | "handoff" | "device-code" | "choose-org" | "unaffiliated" | "conflict-g2" | "unavailable" | "done"
+    signInTransport: "desktop", // "web-popup" | "web-blocked" | "desktop" | "mobile-inapp" | "cli-device"
+    activeProvider: "feishu",
+    handoffStep: 1,
+    fallbackOpen: false,
+    callbackInput: "",
+    pickerUrl: "https://cognia.acme.internal",
+    pickerProbe: "ready",
+    pickerAdvanced: false,
+    pickerManualOidc: false,
+    profileMenuOpen: false,
+    pendingInvite: null,
+    unaffTab: "invite",
+
+    // Modals (Impact Previews for Sign-Out G14, Deletion G6, Mobile Disconnect G3/G17)
+    signOutModalOpen: false,
+    deletionPhase: "idle", // "idle" | "confirming" | "period-mismatch" | "pending"
+    deletionDays: 30,
+    mobileSub: "hub", // "hub" | "cloud" | "profile" | "sync"
+    mobileDisconnectOpen: false,
+    mobileDisconnectSubmitting: false,
+
+    toasts: [],
+  };
+
+  function esc(s) { return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;"); }
+  function activeProfile() { return STATE.profiles.find((p) => p.id === STATE.activeProfileId) || STATE.profiles[0]; }
+  function providerName(p) {
+    const map = { feishu: "飞书", github: "GitHub", google: "Google", apple: "Apple", logto: "企业 SSO / Logto", passkey: "恢复通行密钥" };
+    return map[p] || p;
+  }
+  function providerIcon(p) { return SVG[p] || (p === "passkey" ? SVG.fingerprint : SVG.logIn); }
+
+  window.R = { SVG, STATE, esc, activeProfile, providerName, providerIcon };
+})();
+
+
+/* === view-overview.js === */
+/* ==========================================================================
+   Surface 1: Redesigned Settings → Account Overview ("一个入口，分别管理")
+   Fixes G1, G8, G9, G10, G11, G13, G14
+   ========================================================================== */
+(function () {
+  "use strict";
+  const { SVG, STATE, esc, activeProfile } = window.R;
+
+  function renderCloudStatusBadge() {
+    const map = {
+      active: `<span class="badge badge-success">已登录 · 有效</span>`,
+      "signed-out": `<span class="badge badge-muted">未登录 · 仅本地使用</span>`,
+      "reauth-required": `<span class="badge badge-warning">会话失效 · 需重新验证</span>`,
+      offline: `<span class="badge badge-info">离线 · 保留凭据</span>`,
+      error: `<span class="badge badge-destructive">服务异常</span>`,
+    };
+    return map[STATE.cloudStatus] || "";
+  }
+
+  function renderOverview() {
+    const S = STATE;
+    const prof = activeProfile();
+    const isUnpairedWeb = S.shell === "web-unpaired";
+    const lockEffective = !prof.rememberOnDevice && prof.autoLockMinutes > 0;
+    const passkeySupported = S.serviceVersion === "candidate-7e48c82";
+
+    return `
+      <div class="settings-container flex-col gap-4">
+        <div class="page-head flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h2>账户总览（一个入口，分别管理）</h2>
+            <p>清晰拆分「Cognia 云身份」「本地档案」「同步与主机设备」「外部授权与模型订阅」四个对象，不再混淆状态与入口。</p>
+          </div>
+          <div class="flex flex-wrap gap-1-5">
+            ${["signed-out", "active", "reauth-required", "offline", "error"].map((cs) => `
+              <button type="button" class="btn btn-xs ${S.cloudStatus === cs ? "btn-primary" : "btn-outline"}" data-action="set-cloud-status" data-status="${cs}">${cs}</button>
+            `).join("")}
+          </div>
+        </div>
+
+        <!-- OBJECT 1: Cognia Cloud Identity (Primary Entry — Fixes G1, G13, G14!) -->
+        <section class="obj-card">
+          <div class="obj-card-head">
+            <div class="flex items-center gap-2">
+              ${SVG.cloud}
+              <span class="font-semibold text-sm">1. Cognia 云账号</span>
+              ${renderCloudStatusBadge()}
+              <span class="badge badge-outline">${S.server.kind === "official" ? "官方个人云" : "企业自托管"} · ${esc(S.server.host)}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              ${S.cloudStatus === "active"
+                ? `<button type="button" class="btn btn-outline btn-sm" data-action="open-manage" data-tab="identity">登录记录与管理</button>
+                   <button type="button" class="btn btn-ghost btn-sm" data-action="open-signout-modal">${SVG.logOut} 退出云账号</button>`
+                : `<button type="button" class="btn btn-primary btn-sm" data-action="goto-surface" data-surface="signin">${SVG.logIn} ${S.cloudStatus === "reauth-required" ? "重新验证身份" : "登录 Cognia 账号"}</button>`
+              }
+            </div>
+          </div>
+
+          <div class="obj-card-body">
+            ${S.cloudStatus === "active" ? `
+              <div class="flex items-center justify-between gap-3 flex-wrap">
+                <div class="flex items-center gap-3">
+                  <span class="avatar" style="width:40px;height:40px;background:#4f46e5;font-size:14px;">AC</span>
+                  <div>
+                    <div class="font-semibold text-sm">${esc(S.cloudUser.displayName)} <span class="text-xs text-muted font-medium">(${esc(S.cloudUser.email)})</span></div>
+                    <div class="text-xs text-muted">
+                      ${S.server.kind === "official" ? "登录方式：飞书、GitHub · 令牌 15 分钟自动续期" : `当前组织：${esc(S.cloudUser.orgName)} (${S.cloudUser.orgRole})`}
+                    </div>
+                  </div>
+                </div>
+                <div class="flex gap-1-5">
+                  <button type="button" class="btn btn-xs btn-outline" data-action="trigger-partial" data-kind="g13-profile-repair">模拟 G13 资料待补写</button>
+                  <button type="button" class="btn btn-xs btn-outline" data-action="trigger-partial" data-kind="g14-signout-partial">模拟 G14 退出部分完成</button>
+                </div>
+              </div>
+            ` : `
+              <div class="flex items-center justify-between gap-3 flex-wrap">
+                <div class="text-xs text-muted">
+                  ${S.cloudStatus === "signed-out"
+                    ? "当前仅使用本机加密档案（所有对话与设置均离线保存）。随时可登录官方个人账号或企业自托管服务器——即使在未配对 Web 上也直达登录页（修复 G1）。"
+                    : S.cloudStatus === "offline"
+                      ? "暂时联系不上身份服务，已保留本机凭据材料。可继续使用本地数据，恢复网络后点重试。"
+                      : "当前会话已过期或凭据与档案绑定不匹配，请使用原身份重新验证。"}
+                </div>
+                <button type="button" class="btn btn-outline btn-xs" data-action="goto-surface" data-surface="signin">切换官方 / 自托管服务器</button>
+              </div>
+            `}
+
+            ${S.partialOutcome === "g13-profile-repair" ? `
+              <div class="alert alert-warning">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold">已登录有效，但本地身份资料缓存写入失败（修复 G13）</span>
+                  <button type="button" class="btn btn-outline btn-xs" data-action="clear-partial">${SVG.refresh} 补写资料缓存</button>
+                </div>
+                <div class="text-xs text-muted">你的云会话已核对为 active，不会误报「登录失败」。点击右侧按钮可按同身份安全补写缓存。</div>
+              </div>
+            ` : S.partialOutcome === "g14-signout-partial" ? `
+              <div class="alert alert-warning">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold">本机已退出，但部分清理尚未完成（修复 G14）</span>
+                  <button type="button" class="btn btn-outline btn-xs" data-action="clear-partial">${SVG.refresh} 重试未完成项</button>
+                </div>
+                <div class="flex flex-wrap gap-2 text-xs">
+                  <span class="badge badge-success">✓ 本机凭据已清除</span>
+                  <span class="badge badge-warning">! 档案绑定停用待重试</span>
+                  <span class="badge badge-warning">! 远端令牌撤销未确认</span>
+                </div>
+              </div>
+            ` : ""}
+          </div>
+        </section>
+
+        <!-- OBJECT 2: Local Profile & Security (Fixes G5 & G10!) -->
+        <section class="obj-card">
+          <div class="obj-card-head">
+            <div class="flex items-center gap-2">
+              ${SVG.lock}
+              <span class="font-semibold text-sm">2. 本地档案与锁屏安全</span>
+              <span class="badge badge-outline">${esc(prof.name)}</span>
+              ${prof.rememberOnDevice
+                ? `<span class="badge badge-warning">自动解锁已开启 · 空闲锁定未生效（修 G10）</span>`
+                : `<span class="badge badge-success">密码保护 · 闲置 ${prof.autoLockMinutes} 分钟自动锁定</span>`
+              }
+            </div>
+            <div class="flex items-center gap-2">
+              ${!prof.rememberOnDevice ? `<button type="button" class="btn btn-ghost btn-sm" data-action="toast" data-msg="本地保险库已立即锁定">${SVG.lock} 立即锁定</button>` : ""}
+              <button type="button" class="btn btn-outline btn-sm" data-action="open-manage" data-tab="security">管理本地档案 (${S.profiles.length})</button>
+            </div>
+          </div>
+
+          <div class="obj-card-body">
+            <div class="grid-2">
+              <div class="surface-muted flex-col gap-1">
+                <div class="text-xs font-semibold">三层恢复能力明确隔离（修 G5 / G10）</div>
+                <div class="text-11 text-muted">• <b>本地保险库恢复密钥</b>：仅解锁本机加密库，改密码后继续有效直至手动更换</div>
+                <div class="text-11 text-muted">• <b>云端恢复通行密钥</b>：${passkeySupported ? "当前服务支持 · 已登记 1 个（与本地通行密钥分开）" : "当前服务版本（8dccf4d）暂不支持，已隐藏入口"}</div>
+                <div class="text-11 text-muted">• <b>云同步恢复密钥</b>：仅用于在无旧设备时加入端到端同步空间</div>
+              </div>
+              <div class="surface-muted flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold">快速切换本地档案</span>
+                  <button type="button" class="btn btn-xs btn-outline" data-action="toggle-prof-remember">${prof.rememberOnDevice ? "关闭自动解锁" : "开启自动解锁 (看 G10 修复)"}</button>
+                </div>
+                <select class="select select-sm w-full" data-action="switch-profile">
+                  ${S.profiles.map((p) => `<option value="${p.id}" ${p.id === prof.id ? "selected" : ""}>${esc(p.name)}（${p.rememberOnDevice ? "自动解锁" : "密码保护"}）</option>`).join("")}
+                </select>
+                <div class="text-11 text-muted">切换档案会更换独立的本地数据库与凭据隔离域，不影响其他档案。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- OBJECT 3: Devices & Connectivity (Sync vs Paired Host side-by-side — Fixes G7 & G11!) -->
+        <section class="obj-card">
+          <div class="obj-card-head">
+            <div class="flex items-center gap-2">
+              ${SVG.laptop}
+              <span class="font-semibold text-sm">3. 设备与连接（云同步 vs 配对主机分离管理）</span>
+            </div>
+          </div>
+          <div class="obj-card-body">
+            <div class="grid-2">
+              <!-- Sync space -->
+              <div class="card flex-col gap-2" style="padding:13px;">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-xs flex items-center gap-1-5">${SVG.refresh} 端到端账号同步</span>
+                  <span class="badge ${S.syncEnabled ? "badge-success" : "badge-muted"}">${S.syncEnabled ? `已登记 ${S.syncDevices.length} 台` : "构建已关闭"}</span>
+                </div>
+                <div class="text-11 text-muted">由 TABLE_POLICIES 驱动：同步 11 类内容与共享设置；API 密钥与本机路径留在各自设备（修 G11）。</div>
+                <div class="flex flex-wrap gap-1-5 mt-1">
+                  <button type="button" class="btn btn-outline btn-xs" data-action="toggle-sync-scope">${S.syncScopeOpen ? "收起 11 类同步清单" : "查看 11 类同步范围"}</button>
+                  <button type="button" class="btn btn-outline btn-xs" data-action="open-manage" data-tab="identity">设备列表</button>
+                  <button type="button" class="btn btn-destructive-outline btn-xs" data-action="open-sync-self-remove">本机退出同步 (修 G7)</button>
+                </div>
+                ${S.syncScopeOpen ? `
+                  <div class="surface-muted text-11 text-muted">
+                    <b>同步 11 类表：</b>对话、消息、角色、技能、记忆、项目、文件夹、提示词预设、提示词覆盖、模板、共享设置。<br/>
+                    <b>不随同步复制：</b>模型 API 密钥、OS 钥匙串令牌、本机目录路径、配对主机凭据。
+                  </div>
+                ` : ""}
+              </div>
+
+              <!-- Paired companion hosts -->
+              <div class="card flex-col gap-2" style="padding:13px;">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-xs flex items-center gap-1-5">${SVG.smartphone} 已配对主机 (Companion)</span>
+                  <span class="badge ${S.paired ? "badge-info" : "badge-muted"}">${S.paired ? `${S.hosts.length} 台主机` : "未配对"}</span>
+                </div>
+                <div class="text-11 text-muted">独立于 Cognia 云账号。退出云账号不会解除主机配对；断开主机也不会退出云账号。</div>
+                ${S.paired ? `
+                  <div class="flex-col gap-1">
+                    ${S.hosts.map((h) => `
+                      <div class="flex items-center justify-between text-xs surface-muted" style="padding:6px 9px;">
+                        <span class="truncate font-medium">${esc(h.name)}</span>
+                        <span class="badge badge-success" style="font-size:10px;">在线</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : `<div class="text-xs text-muted">当前无已配对主机，点击下方扫码配对。</div>`}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- OBJECT 4: Model Subscription & External Authorizations (Fixes G1 & G8!) -->
+        <section class="obj-card">
+          <div class="obj-card-head">
+            <div class="flex items-center gap-2">
+              ${SVG.zap}
+              <span class="font-semibold text-sm">4. 模型订阅与外部服务授权（独立于 Cognia 登录）</span>
+            </div>
+          </div>
+          <div class="obj-card-body">
+            <!-- Model Subscription row — graceful degradation on Unpaired Web! -->
+            <div class="surface-muted flex items-center justify-between gap-3 flex-wrap">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2 text-xs font-semibold">
+                  <span>模型服务订阅（Anthropic / Codex / OpenCode）</span>
+                  ${isUnpairedWeb
+                    ? `<span class="badge badge-muted">需桌面端或已配对主机（修 G1：不再诱导跳死胡同）</span>`
+                    : `<span class="badge badge-success">Claude MAX · 5h 用量 38%</span>`
+                  }
+                </div>
+                <div class="text-11 text-muted mt-1">仅用于驱动 AI 模型额度与 CLI 凭据，不会替代或改变你的 Cognia 个人/组织身份。</div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" ${isUnpairedWeb ? "disabled title='未配对 Web 不可管理主机钥匙串订阅'" : ""} data-action="toast" data-msg="打开独立模型订阅账号中心">
+                ${isUnpairedWeb ? "仅桌面端可用" : "管理模型订阅"}
+              </button>
+            </div>
+
+            <!-- Cross-service links & conflicts (G8!) -->
+            <div class="flex-col gap-2">
+              <div class="text-xs font-semibold text-muted">跨服务关联与凭据健康（汇总展示 · 冲突显式处理 · 修 G8）</div>
+              ${S.externalLinks.map((lnk) => `
+                <div class="flex items-center justify-between gap-3" style="border:1px solid var(--border);border-radius:10px;padding:9px 12px;">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2 text-xs font-semibold">
+                      ${SVG.cable} <span>${esc(lnk.name)}</span>
+                      <span class="badge ${lnk.status === "ok" ? "badge-success" : lnk.status === "conflict" ? "badge-destructive" : "badge-warning"}">
+                        ${lnk.status === "ok" ? "已连接" : lnk.status === "conflict" ? "身份冲突" : "授权过期"}
+                      </span>
+                    </div>
+                    <div class="text-11 text-muted mt-1">${esc(lnk.detail)}</div>
+                  </div>
+                  <button type="button" class="btn btn-outline btn-xs" data-action="resolve-ext" data-id="${lnk.id}">
+                    ${lnk.status === "conflict" ? "手动解决冲突" : lnk.status === "expired" ? "重新授权" : "管理"}
+                  </button>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        </section>
+
+        <!-- OBJECT 5: Profile with Explicit Name Source Labels (Fixes G9!) -->
+        <section class="obj-card">
+          <div class="obj-card-head">
+            <div class="flex items-center gap-2">
+              ${SVG.userRound}
+              <span class="font-semibold text-sm">5. 个人资料（明确标注名称来源与影响范围 · 修 G9）</span>
+            </div>
+          </div>
+          <div class="obj-card-body">
+            <div class="grid-2 text-xs">
+              <div class="surface-muted flex-col gap-1">
+                <span class="text-11 text-muted">本机档案名（影响侧栏与本机切换器）</span>
+                <span class="font-semibold">${esc(prof.name)}</span>
+              </div>
+              <div class="surface-muted flex-col gap-1">
+                <span class="text-11 text-muted">云端身份名（来自 id.cognia.app，不可从订阅邮箱推导）</span>
+                <span class="font-semibold">${S.cloudStatus === "active" ? esc(S.cloudUser.displayName) : "未登录云端（不显示「Signed-out」占位错觉）"}</span>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div>
+                <label class="field-label">应用内展示名（仅影响对话与协同设备）</label>
+                <input class="input input-sm" value="${esc(S.appDisplayName)}" placeholder="输入你希望被称呼的名字" />
+              </div>
+              <div>
+                <label class="field-label">称谓 / 状态</label>
+                <input class="input input-sm" value="${esc(S.appPronouns)} · ${esc(S.appStatus)}" />
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  window.R_OVERVIEW = { renderOverview };
+})();
+
+
+/* === view-manage.js === */
+/* ==========================================================================
+   Surface 2: Redesigned AccountManageDialog & Impact Preview Modals
+   Fixes G4, G5, G6, G7, G10, G13, G14
+   ========================================================================== */
+(function () {
+  "use strict";
+  const { SVG, STATE, esc } = window.R;
+
+  function renderManagePage() {
+    const S = STATE;
+    const sel = S.profiles.find((p) => p.id === S.manageSelectedId) || S.profiles[0];
+    const isOldService = S.serviceVersion === "pinned-8dccf4d";
+
+    return `
+      <div class="settings-container flex-col gap-4">
+        <div class="page-head flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <h2>本地账户管理弹窗重构（AccountManageDialog）</h2>
+            <p>按服务能力动态降级（修 G4/G5）、注销期限二次核对（修 G6）、支持本机退出同步（修 G7）、退出前预览影响范围（修 G14）。</p>
+          </div>
+          <div class="flex gap-1-5">
+            <button type="button" class="btn btn-xs ${isOldService ? "btn-primary" : "btn-outline"}" data-action="set-svc" data-ver="pinned-8dccf4d">锁定旧服务 8dccf4d（测 G4/G5/G6 降级）</button>
+            <button type="button" class="btn btn-xs ${!isOldService ? "btn-primary" : "btn-outline"}" data-action="set-svc" data-ver="candidate-7e48c82">新版候选服务 7e48c82（全能力）</button>
+          </div>
+        </div>
+
+        <div class="obj-card" style="box-shadow:var(--shadow-card);">
+          <div class="obj-card-head">
+            <div>
+              <div class="font-semibold text-sm">本地账户管理</div>
+              <div class="text-11 text-muted">每份本地账户拥有独立加密数据库与凭据范围</div>
+            </div>
+          </div>
+
+          <div class="obj-card-body">
+            <div class="manage-grid">
+              <!-- Left Profile List -->
+              <div class="flex-col gap-2">
+                ${S.profiles.map((p) => `
+                  <button type="button" class="btn ${p.id === sel.id ? "btn-secondary" : "btn-ghost"} w-full" style="justify-content:flex-start;height:auto;padding:8px 10px;" data-action="select-manage-prof" data-id="${p.id}">
+                    <span class="avatar" style="width:28px;height:28px;background:${p.color};font-size:11px;">${esc(p.name.slice(0,2).toUpperCase())}</span>
+                    <span class="flex-col min-w-0 flex-1" style="text-align:left;">
+                      <span class="text-xs font-semibold truncate">${esc(p.name)}</span>
+                      <span class="text-11 text-muted">${p.id === S.activeProfileId ? "当前活动" : "已锁定"}</span>
+                    </span>
+                  </button>
+                `).join("")}
+              </div>
+
+              <!-- Right Detail -->
+              <div class="flex-col gap-4 min-w-0">
+                <div class="tabs-list">
+                  ${[
+                    ["profile", "资料"],
+                    ["security", "安全与锁屏"],
+                    ["identity", "云身份与同步"],
+                    ["danger", "危险区"],
+                  ].map(([id, lbl]) => `
+                    <button type="button" class="tabs-trigger ${S.manageTab === id ? "active" : ""}" data-action="set-manage-tab" data-tab="${id}">${lbl}</button>
+                  `).join("")}
+                </div>
+
+                ${S.manageTab === "identity" ? `
+                  <div class="flex-col gap-3">
+                    <!-- Service Capability Gate Banner for G4 / G5 -->
+                    ${isOldService ? `
+                      <div class="alert alert-info">
+                        <div class="font-semibold">当前身份服务版本（8dccf4d）能力边界（修复 G4 / G5）</div>
+                        <div class="text-xs text-muted">
+                          • 云端登录记录与远程下线（<code>/api/account/access</code>）：暂不支持，已自动隐藏操作入口。<br/>
+                          • 云端恢复通行密钥（<code>passkeyRecovery</code>）：未启用，说明文案已同步隐藏，避免与「安全」页本地通行密钥混淆。
+                        </div>
+                      </div>
+                    ` : `
+                      <div class="card flex-col gap-2" style="padding:12px;">
+                        <div class="flex items-center justify-between">
+                          <span class="text-xs font-semibold">云端登录记录与恢复通行密钥（7e48c82 已就绪 · G4/G5）</span>
+                          <span class="badge badge-success">GET /api/account/access 200</span>
+                        </div>
+                        <div class="text-xs text-muted">• Cognia Desktop (macOS) · 当前登录　• Cognia iOS (iPhone 16 Pro) · [远程下线]</div>
+                        <div class="text-xs text-muted">• 云端恢复通行密钥：iCloud Keychain（已登记 · 独立于本机解锁通行密钥）</div>
+                      </div>
+                    `}
+
+                    <!-- Sync Device List with Self-Remove (G7!) -->
+                    <div class="card flex-col gap-2" style="padding:12px;">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold">端到端同步设备列表（修复 G7：支持本机退出同步）</span>
+                        <button type="button" class="btn btn-destructive-outline btn-xs" data-action="open-sync-self-remove">让此设备退出同步</button>
+                      </div>
+                      ${S.syncDevices.map((d) => `
+                        <div class="flex items-center justify-between text-xs surface-muted" style="padding:7px 10px;">
+                          <span><b>${esc(d.name)}</b> ${d.self ? `<span class="badge badge-info" style="font-size:10px;">此设备</span>` : ""} <span class="text-muted">· ${d.via}</span></span>
+                          ${d.self
+                            ? `<button type="button" class="btn btn-ghost btn-xs" data-action="open-sync-self-remove">退出同步…</button>`
+                            : `<button type="button" class="btn btn-ghost btn-xs" data-action="toast" data-msg="已撤销 ${d.name}：该设备下次连网将清同步密钥并按策略锁定档案">移除</button>`
+                          }
+                        </div>
+                      `).join("")}
+                    </div>
+
+                    <!-- Deletion with G6 Cooling-Off Mismatch Guard! -->
+                    <div class="card flex-col gap-2" style="padding:12px;border-color:var(--destructive-border);">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold" style="color:var(--destructive);">注销官方云账号（修复 G6 冷静期核对）</span>
+                        <span class="badge ${isOldService ? "badge-warning" : "badge-success"}">${isOldService ? "旧服务缺期限校验 · 暂缓新申请" : "支持 409 period_changed 校验"}</span>
+                      </div>
+                      ${isOldService ? `
+                        <div class="text-xs text-muted">
+                          为避免出现「页面承诺 30 天、服务端按 7 天执行」的期限不一致风险（G6），在服务升级支持 <code>expectedCoolingOffDays</code> 强校验前，暂缓发起新注销申请（保留查询与撤回）。
+                        </div>
+                      ` : S.deletionPhase === "period-mismatch" ? `
+                        <div class="alert alert-warning">
+                          <div class="font-semibold">冷静期已从 30 天变更为 7 天（HTTP 409 period_changed）</div>
+                          <div class="text-xs">服务端拒绝了过期确认，未建立任何注销申请。请核对新的 <b>7 天</b>冷静期后再重新确认。</div>
+                          <div class="flex gap-2">
+                            <button type="button" class="btn btn-destructive btn-xs" data-action="del-reconfirm-7d">我已核对 7 天冷静期 · 重新确认</button>
+                            <button type="button" class="btn btn-ghost btn-xs" data-action="del-reset">取消</button>
+                          </div>
+                        </div>
+                      ` : S.deletionPhase === "pending" ? `
+                        <div class="alert alert-info">
+                          <div class="flex items-center justify-between">
+                            <span>已按核对后的 <b>7 天</b> 冷静期安排注销（复读确认一致）。</span>
+                            <button type="button" class="btn btn-outline btn-xs" data-action="del-reset">撤销注销</button>
+                          </div>
+                        </div>
+                      ` : `
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-xs text-muted">当前显示冷静期：${S.deletionDays} 天（仅删除云端账号与同步空间，本机数据保留）。</span>
+                          <button type="button" class="btn btn-destructive-outline btn-xs" data-action="sim-g6-409">发起注销（模拟服务端改 7 天触发 409）</button>
+                        </div>
+                      `}
+                    </div>
+
+                    <div class="flex gap-2">
+                      <button type="button" class="btn btn-outline btn-sm" data-action="open-signout-modal">${SVG.logOut} 退出云账号（含影响范围预览）</button>
+                    </div>
+                  </div>
+                ` : S.manageTab === "security" ? `
+                  <div class="flex-col gap-3 text-xs">
+                    <div class="surface-muted flex-col gap-1">
+                      <div class="font-semibold">本地保险库恢复密钥（统一口径 · 修 G10）</div>
+                      <div class="text-muted">该恢复密钥仅用于在本机忘记密码时重设密码；重设后原恢复密钥保持有效，直到你在此手动更换新密钥。它与云端恢复通行密钥、云同步恢复密钥彼此独立。</div>
+                    </div>
+                    <div class="surface-muted flex items-center justify-between">
+                      <div>
+                        <div class="font-semibold">在这台设备上自动解锁</div>
+                        <div class="text-muted">${sel.rememberOnDevice ? "已开启：空闲自动锁定不生效，且账户总览同步标明原因。" : "已关闭：闲置 15 分钟后自动锁定。"}</div>
+                      </div>
+                      <button type="button" class="switch" role="switch" aria-checked="${sel.rememberOnDevice}" data-action="toggle-prof-remember"><span class="switch-thumb"></span></button>
+                    </div>
+                  </div>
+                ` : S.manageTab === "profile" ? `
+                  <div class="flex-col gap-3 text-xs">
+                    <div class="surface-muted">修改此处仅变更<b>本地档案名称</b>（侧栏/切换器显示），不会修改云端姓名或应用个人资料显示名（修 G9）。</div>
+                    <input class="input input-sm" value="${esc(sel.name)}" />
+                  </div>
+                ` : `
+                  <div class="alert alert-destructive text-xs">
+                    <div class="font-semibold">删除本地档案「${esc(sel.name)}」</div>
+                    <div>仅永久删除本机加密数据库（含 8 秒可撤销窗口），不会注销官方云账号，也不会自动从同步设备列表撤销本机。</div>
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderModals() {
+    const S = STATE;
+    let html = "";
+
+    // 1. Cloud Sign-Out Impact Preview Modal (Fixes G14!)
+    if (S.signOutModalOpen) {
+      html += `
+        <div class="modal-backdrop" data-action="close-modals">
+          <div class="modal-card modal-card-sm">
+            <button type="button" class="modal-close" data-action="close-modals">${SVG.x}</button>
+            <div class="modal-header">
+              <h3 class="modal-title">退出 Cognia 云账号？</h3>
+              <p class="modal-desc">确认前预览本次操作的影响范围（修复 G14 与概念混淆）</p>
+            </div>
+            <div class="modal-body flex-col gap-3 text-xs">
+              <div class="alert alert-warning">
+                <div class="font-semibold">将会改变：</div>
+                <div>• 清除本机云会话令牌，停止端到端账号同步与协作推送</div>
+                <div>• 尝试通知身份服务撤销远端会话令牌</div>
+              </div>
+              <div class="alert alert-success">
+                <div class="font-semibold">保持不变：</div>
+                <div>• 本机加密档案「Alice Work」的对话与文件完整保留（归属仍受保护）</div>
+                <div>• 已配对的桌面 / 云端主机连接保留，模型订阅凭据不受影响</div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline btn-sm" data-action="close-modals">取消</button>
+              <button type="button" class="btn btn-primary btn-sm" data-action="confirm-signout">确认退出并逐项核对结果</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // 2. Sync Self-Remove Modal (Fixes G7!)
+    if (S.syncSelfRemoveModal) {
+      html += `
+        <div class="modal-backdrop" data-action="close-modals">
+          <div class="modal-card modal-card-sm">
+            <button type="button" class="modal-close" data-action="close-modals">${SVG.x}</button>
+            <div class="modal-header">
+              <h3 class="modal-title">让此设备退出端到端同步？（修 G7）</h3>
+              <p class="modal-desc">把「停止同步」「锁定本机」「删除本地数据」清晰拆开承诺</p>
+            </div>
+            <div class="modal-body flex-col gap-3 text-xs">
+              <div class="surface-muted flex-col gap-1">
+                <div>• <b>立即停止同步</b>：撤销本机同步公钥并删除本机同步密钥。</div>
+                <div>• <b>保留本地数据</b>：本设备已有对话与文件不会被擦除。</div>
+                <div>• <b>保留主机配对</b>：如需断开配对主机请到设备列表单独处理。</div>
+              </div>
+              <label class="flex items-start gap-2" style="cursor:pointer;">
+                <input type="checkbox" ${S.syncSelfRemoveLockLocal ? "checked" : ""} data-action="toggle-self-remove-lock" style="margin-top:2px;" />
+                <span>退出同步后同时<b>锁定本机档案</b>（符合 ADR-0215 §10，需输入本地密码再次进入）</span>
+              </label>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-outline btn-sm" data-action="close-modals">取消</button>
+              <button type="button" class="btn btn-destructive btn-sm" data-action="confirm-sync-self-remove">确认退出同步</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return html;
+  }
+
+  window.R_MANAGE = { renderManagePage, renderModals };
+})();
+
+
+/* === view-signin.js === */
+/* ==========================================================================
+   Surface 3: Unified Cloud Sign-In — ALL 6 Login Modes x 4 Platform Transports
+   ========================================================================== */
+(function () {
+  "use strict";
+  const { SVG, STATE, esc, activeProfile, providerName, providerIcon } = window.R;
+
+  function parseCb(raw) {
+    const v = raw.trim();
+    if (!v) return null;
+    if (/^(cognia:\/\/|https?:\/\/).*(code=|state=)/i.test(v)) return "url";
+    if (/^[A-Za-z0-9_\-]{12,}$/.test(v)) return "code";
+    return "invalid";
+  }
+
+  function renderServerBar() {
+    const S = STATE;
+    const s = S.server;
+    const inPicker = S.signInView === "server-picker";
+    const dot = S.signInView === "unavailable" ? "dot-error" : s.kind === "offline-build" ? "dot-offline" : s.kind === "official" ? "dot-official" : "dot-custom";
+
+    return `
+      <div class="server-bar">
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          <span class="status-dot ${dot}"></span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1-5 text-xs font-semibold">
+              <span class="truncate">${esc(s.name)}</span>
+              <span class="badge badge-muted" style="font-size:10px;">${s.kind === "official" ? "默认官方" : s.kind === "offline-build" ? "纯离线构建" : "企业自托管"}</span>
+            </div>
+            <div class="text-11 text-muted font-mono truncate">${esc(s.host)}</div>
+          </div>
+        </div>
+        ${inPicker
+          ? `<button type="button" class="btn btn-outline btn-xs" data-action="signin-view" data-view="signin">${SVG.arrowLeft} 返回登录</button>`
+          : `<button type="button" class="btn btn-outline btn-xs" data-action="signin-view" data-view="server-picker" ${S.signInView === "handoff" ? "disabled" : ""}>${SVG.arrowLeftRight} 切换服务器</button>`
+        }
+      </div>
+    `;
+  }
+
+  function renderFooterProfileAndOffline() {
+    const S = STATE;
+    const prof = activeProfile();
+    return `
+      <div class="auth-footer">
+        <button type="button" class="btn btn-ghost btn-xs" style="padding:0 6px;" data-action="toggle-prof-menu">
+          <span class="avatar" style="width:18px;height:18px;background:${prof.color};font-size:10px;">${esc(prof.name.slice(0,1).toUpperCase())}</span>
+          <span>档案：${esc(prof.name)}</span>
+          ${SVG.chevronDown}
+        </button>
+        ${S.profileMenuOpen ? `
+          <div class="profile-popover">
+            <div class="text-11 text-muted" style="padding:4px 8px;">云端身份将绑定到此本地档案</div>
+            ${S.profiles.map((p) => `
+              <button type="button" class="btn btn-ghost btn-sm w-full" style="justify-content:flex-start;" data-action="pick-signin-profile" data-id="${p.id}">
+                <span class="avatar" style="width:18px;height:18px;background:${p.color};font-size:10px;">${esc(p.name.slice(0,1).toUpperCase())}</span>
+                <span class="flex-1 truncate" style="text-align:left;">${esc(p.name)}</span>
+                ${p.id === prof.id ? SVG.check : ""}
+              </button>
+            `).join("")}
+          </div>
+        ` : ""}
+        <button type="button" class="btn btn-ghost btn-xs" style="color:var(--foreground);" data-action="goto-surface" data-surface="overview">
+          ${SVG.wifiOff} 离线继续 ${SVG.arrowRight}
+        </button>
+      </div>
+    `;
+  }
+
+  function renderHandoffByTransport() {
+    const S = STATE;
+    const tr = S.signInTransport;
+    const p = S.activeProvider;
+    const parsed = parseCb(S.callbackInput);
+
+    // Transport 4: CLI / Headless Device Code Flow (RFC 8628)
+    if (tr === "cli-device" || S.signInView === "device-code") {
+      return `
+        <div class="auth-body">
+          <div style="text-align:center;">
+            <h1>设备码授权（CLI / 无头服务器）</h1>
+            <p class="lead">适用于 SSH 远程主机、Docker 容器或无本地浏览器的命令行环境（<code>cognia-agent logto login --device-code</code>）。</p>
+          </div>
+          <div class="device-code-box">
+            <div class="text-11" style="color:#a1a1aa;">在任意手机或电脑浏览器打开验证页并输入以下 8 位设备码：</div>
+            <div class="device-code-digits">WDJB-MJHT</div>
+            <div class="text-xs font-mono" style="color:#e4e4e7;">https://${esc(S.server.host)}/device</div>
+            <div class="flex justify-center gap-2 mt-1" style="justify-content:center;">
+              <button type="button" class="btn btn-outline btn-xs" style="background:#27272a;color:#fff;border-color:#3f3f46;" data-action="toast" data-msg="已复制设备码 WDJB-MJHT">${SVG.copy} 复制设备码</button>
+              <button type="button" class="btn btn-outline btn-xs" style="background:#27272a;color:#fff;border-color:#3f3f46;" data-action="toast" data-msg="已打开验证短链">${SVG.externalLink} 打开验证页</button>
+            </div>
+          </div>
+          <div class="stepper">
+            <div class="step-row active">${SVG.spinner} <span>等待你在浏览器确认授权（剩余 09:42）…</span></div>
+            <div class="step-row"><span>②</span> <span>轮询颁发设备令牌并写入 CLI 独立凭据范围</span></div>
+          </div>
+          <div class="flex gap-2">
+            <button type="button" class="btn btn-primary btn-sm flex-1" data-action="sim-handoff-ok">模拟浏览器确认完成</button>
+          </div>
+        </div>
+        <div class="auth-footer">
+          <button type="button" class="btn btn-ghost btn-xs" data-action="signin-view" data-view="signin">${SVG.arrowLeft} 取消设备码登录</button>
+        </div>
+      `;
+    }
+
+    // Transport 1b: Web Popup Blocked!
+    if (tr === "web-blocked") {
+      return `
+        <div class="auth-body">
+          <div class="handoff-bridge">
+            <div class="bridge-tile cognia">C</div>
+            <div class="bridge-dots"><span class="bridge-dot" style="background:var(--warning);opacity:1;"></span><span class="bridge-dot" style="background:var(--warning);opacity:1;"></span></div>
+            <div class="bridge-tile">${providerIcon(p)}</div>
+          </div>
+          <div style="text-align:center;">
+            <h1>浏览器拦截了 ${providerName(p)} 登录弹窗</h1>
+            <p class="lead">Web 端通过独立弹窗返回 <code>/logto/callback</code>，无需手动粘贴回调码。请允许弹窗或改在当前页继续：</p>
+          </div>
+          <div class="alert alert-warning text-xs">
+            <div class="font-semibold">检测到 window.open 被浏览器拦截</div>
+            <div>点击下方按钮直接重新拉起弹窗（带用户手势激活），或直接在当前标签页完成跳转。</div>
+          </div>
+          <div class="flex-col gap-2">
+            <button type="button" class="btn btn-primary btn-full" data-action="sim-handoff-ok">${SVG.externalLink} 重新弹出 ${providerName(p)} 登录窗口</button>
+            <button type="button" class="btn btn-outline btn-full" data-action="sim-handoff-ok">改在当前标签页跳转登录</button>
+          </div>
+        </div>
+        <div class="auth-footer">
+          <button type="button" class="btn btn-ghost btn-xs" data-action="signin-view" data-view="signin">${SVG.arrowLeft} 取消并返回</button>
+        </div>
+      `;
+    }
+
+    // Transport 3: Mobile Capacitor In-App Browser / App Jump + Claim Poll (NO manual URL paste!)
+    if (tr === "mobile-inapp") {
+      return `
+        <div class="auth-body">
+          <div class="handoff-bridge">
+            <div class="bridge-tile cognia">C</div>
+            <div class="bridge-dots"><span class="bridge-dot"></span><span class="bridge-dot"></span><span class="bridge-dot"></span></div>
+            <div class="bridge-tile">${providerIcon(p)}</div>
+          </div>
+          <div style="text-align:center;">
+            <h1>正在${p === "feishu" ? "飞书 App / 应用内浏览器" : "应用内浏览器"}中验证</h1>
+            <p class="lead">手机端完成后将通过深链自动回到 Cognia；若系统未自动唤起，切回 App 后点下方按钮即可取回结果（无需手敲回调码）。</p>
+          </div>
+          <div class="stepper">
+            <div class="step-row active">${SVG.spinner} <span>等待 ${providerName(p)} 完成授权并切回 Cognia</span></div>
+            <div class="step-row"><span>②</span> <span>校验回调或通过 claim 接口取回凭据</span></div>
+          </div>
+          <div class="flex-col gap-2">
+            <button type="button" class="btn btn-primary btn-full" data-action="sim-handoff-ok">${SVG.refresh} 我已完成授权，立即检查结果</button>
+            <button type="button" class="btn btn-outline btn-full" data-action="toast" data-msg="已重新拉起应用内浏览器">${SVG.externalLink} 重新打开应用内浏览器</button>
+          </div>
+        </div>
+        <div class="auth-footer">
+          <button type="button" class="btn btn-ghost btn-xs" data-action="signin-view" data-view="signin">${SVG.arrowLeft} 取消并返回</button>
+        </div>
+      `;
+    }
+
+    // Transport 1a (Web Popup Normal) & Transport 2 (Tauri Desktop Deep Link + Progressive Inline Fallback Paste)
+    const isDesktop = tr === "desktop";
+    return `
+      <div class="auth-body">
+        <div class="handoff-bridge">
+          <div class="bridge-tile cognia">C</div>
+          <div class="bridge-dots"><span class="bridge-dot"></span><span class="bridge-dot"></span><span class="bridge-dot"></span></div>
+          <div class="bridge-tile">${providerIcon(p)}</div>
+        </div>
+        <div style="text-align:center;">
+          <h1>${isDesktop ? `请在系统浏览器中完成 ${providerName(p)} 登录` : `请在弹出窗口中完成 ${providerName(p)} 登录`}</h1>
+          <p class="lead">${isDesktop ? `授权完成后浏览器将通过 cognia:// 深链自动唤醒桌面应用。` : `授权完成后弹窗将自动关闭并返回当前页面。`}</p>
+        </div>
+        <div class="stepper">
+          <div class="step-row active">${SVG.spinner} <span>① 在浏览器中授权 ${providerName(p)}（${esc(S.server.host)}）</span></div>
+          <div class="step-row"><span>②</span> <span>校验 PKCE 回调与本地档案归属</span></div>
+          <div class="step-row"><span>③</span> <span>建立会话并就绪同步 / 工作区上下文</span></div>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" class="btn btn-outline btn-sm flex-1" data-action="toast" data-msg="已重新打开浏览器">${SVG.externalLink} 重新打开</button>
+          <button type="button" class="btn btn-outline btn-sm flex-1" data-action="toast" data-msg="已复制登录链接">${SVG.copy} 复制链接</button>
+        </div>
+
+        ${isDesktop ? `
+          <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--card-header);">
+            <button type="button" class="btn btn-ghost btn-sm w-full" style="justify-content:space-between;height:38px;border-radius:0;" data-action="toggle-fallback">
+              <span class="flex items-center gap-1-5 text-xs">${SVG.clipboard} 浏览器没有自动跳回？手动完成验证</span>
+              ${SVG.chevronDown}
+            </button>
+            ${S.fallbackOpen ? `
+              <div class="flex-col gap-2" style="padding:12px;border-top:1px solid var(--border);background:var(--card);">
+                <div class="flex gap-2">
+                  <input id="rd-cb-inp" class="input input-sm font-mono flex-1" value="${esc(S.callbackInput)}" placeholder="cognia://logto/callback?code=...&state=..." data-bind="callbackInput" />
+                  <button type="button" class="btn btn-outline btn-sm" data-action="paste-sample-cb">${SVG.clipboard} 粘贴</button>
+                </div>
+                ${parsed === "url" ? `<div class="badge badge-success">${SVG.check} 已识别完整回调链接（含 code 与 state）</div>` : parsed === "invalid" ? `<div class="badge badge-destructive">格式无效，请粘贴完整回调链接</div>` : ""}
+                <button type="button" class="btn btn-primary btn-sm w-full" ${parsed !== "url" && parsed !== "code" ? "disabled" : ""} data-action="sim-handoff-ok">验证并完成登录</button>
+              </div>
+            ` : ""}
+          </div>
+        ` : ""}
+      </div>
+      <div class="auth-footer">
+        <button type="button" class="btn btn-ghost btn-xs" data-action="signin-view" data-view="signin">${SVG.arrowLeft} 取消并返回（静默复位 · 修 G16）</button>
+        <button type="button" class="btn btn-outline btn-xs" data-action="sim-handoff-ok">模拟回调成功 →</button>
+      </div>
+    `;
+  }
+
+  function renderSignInSurface() {
+    const S = STATE;
+    const v = S.signInView;
+    const s = S.server;
+    const passkeyOn = s.kind === "official" && S.serviceVersion === "candidate-7e48c82";
+
+    let body = "";
+    if (v === "server-picker") {
+      body = `
+        <div class="auth-body">
+          <div>
+            <h1>选择登录模式与服务器</h1>
+            <p class="lead">覆盖全部 6 种登录模式：官方云、企业自托管、手动 OIDC、设备码与纯离线模式。</p>
+          </div>
+          <div class="flex-col gap-2">
+            <button type="button" class="btn btn-outline w-full" style="height:auto;padding:10px 12px;justify-content:space-between;" data-action="pick-srv-official">
+              <span class="flex items-center gap-2">${SVG.cloud} <span style="text-align:left;"><b>① Cognia 官方云（默认）</b><br/><span class="text-11 text-muted">id.cognia.app · 个人账号与云同步</span></span></span>
+              ${s.kind === "official" ? SVG.check : SVG.chevronRight}
+            </button>
+            <button type="button" class="btn btn-outline w-full" style="height:auto;padding:10px 12px;justify-content:space-between;" data-action="pick-srv-custom">
+              <span class="flex items-center gap-2">${SVG.building} <span style="text-align:left;"><b>③ Acme AI Labs（企业自托管）</b><br/><span class="text-11 text-muted">cognia.acme.internal · 组织 SSO + 协作</span></span></span>
+              ${s.kind === "custom" ? SVG.check : SVG.chevronRight}
+            </button>
+            <button type="button" class="btn btn-outline w-full" style="height:auto;padding:10px 12px;justify-content:space-between;" data-action="pick-srv-offline-build">
+              <span class="flex items-center gap-2">${SVG.wifiOff} <span style="text-align:left;"><b>⑤ 纯本地离线构建</b><br/><span class="text-11 text-muted">关闭官方云开关 · 无组织网关时仅本地档案</span></span></span>
+              ${s.kind === "offline-build" ? SVG.check : SVG.chevronRight}
+            </button>
+          </div>
+
+          <div class="flex-col gap-2">
+            <label class="field-label" style="margin:0;">连接新网关（自动探测 GET /api/auth/config）</label>
+            <div class="flex gap-2">
+              <input class="input input-sm font-mono flex-1" value="${esc(S.pickerUrl)}" />
+              <button type="button" class="btn btn-outline btn-sm" data-action="pick-srv-custom">探测并连接</button>
+            </div>
+            <div class="alert alert-success text-xs">
+              <div class="font-semibold">✓ 已验证多用户组织网关 · HTTPS</div>
+              <div class="text-muted">支持：飞书、GitHub、Logto SSO · 策略：invite_only</div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" style="align-self:flex-start;" data-action="toggle-picker-adv">${SVG.sliders} 高级：④ 手动 OIDC 参数 / 自签名 SHA-256 指纹</button>
+            ${S.pickerAdvanced ? `
+              <div class="surface-muted flex-col gap-2">
+                <input class="input input-sm font-mono" placeholder="SHA-256 指纹（64 位十六进制，仅自签名主机）" />
+                <input class="input input-sm font-mono" placeholder="Issuer / Client ID / API Resource（手动 OIDC 调试）" />
+              </div>
+            ` : ""}
+          </div>
+        </div>
+      `;
+    } else if (v === "handoff" || v === "device-code") {
+      body = renderHandoffByTransport();
+    } else if (v === "conflict-g2") {
+      body = `
+        <div class="auth-body">
+          <div class="alert alert-warning">
+            <div class="font-semibold">此本地档案已归属另一位用户（修复 G2）</div>
+            <div class="text-xs">本地档案「Alice Work」保留着 <b>Alice Chen</b> 的数据归属，新登录的 <b>Bob Lin</b> 不能接管这份数据。</div>
+          </div>
+          <div class="flex-col gap-2">
+            <button type="button" class="btn btn-primary btn-full" data-action="goto-surface" data-surface="overview">为 Bob Lin 新建独立本地档案并进入</button>
+            <button type="button" class="btn btn-outline btn-full" data-action="goto-surface" data-surface="overview">切换到已有的其他本地档案…</button>
+            <button type="button" class="btn btn-ghost btn-full" data-action="signin-view" data-view="signin">改用 Alice Chen 原账号重新登录</button>
+          </div>
+        </div>
+      `;
+    } else if (v === "choose-org") {
+      body = `
+        <div class="auth-body">
+          <div><h1>选择要进入的组织</h1><p class="lead">你在 Acme 部署下属于 2 个组织，随时可在侧栏切换。</p></div>
+          <button type="button" class="btn btn-outline w-full" style="height:auto;padding:11px 13px;justify-content:space-between;" data-action="goto-surface" data-surface="overview">
+            <span style="text-align:left;"><b>Acme AI Labs</b><br/><span class="text-11 text-muted">Owner · 4 个工作区</span></span>${SVG.chevronRight}
+          </button>
+          <button type="button" class="btn btn-outline w-full" style="height:auto;padding:11px 13px;justify-content:space-between;" data-action="goto-surface" data-surface="overview">
+            <span style="text-align:left;"><b>Cognia Design Guild</b><br/><span class="text-11 text-muted">Member · 2 个工作区</span></span>${SVG.chevronRight}
+          </button>
+        </div>
+      `;
+    } else {
+      // Main Sign-In view (Official / Self-Hosted / Offline Build)
+      body = `
+        <div class="auth-body">
+          <div>
+            <h1>${s.kind === "offline-build" ? "仅本地模式（未启用云服务）" : s.kind === "official" ? "登录 Cognia 账号" : `登录 ${esc(s.name)}`}</h1>
+            <p class="lead">${s.kind === "offline-build"
+              ? "当前构建关闭了官方个人账号开关。你可直接离线使用本地档案，或点右上角连接企业自托管部署。"
+              : s.kind === "official"
+                ? "一个账号同步你在所有设备上的对话与设置。你的本地数据始终掌握在自己手中。"
+                : "使用组织共享身份登录，自动接入团队工作区与协作服务。"}</p>
+          </div>
+
+          ${s.kind !== "offline-build" ? `
+            <div class="flex-col gap-2">
+              ${s.providers.map((p, i) => `
+                <button type="button" class="provider-btn ${s.kind === "custom" && i === 0 ? "primary" : ""}" data-action="start-login" data-provider="${p}">
+                  ${providerIcon(p)} <span>使用 ${providerName(p)} 继续</span>
+                  ${i === 0 ? `<span class="last-used">上次使用</span>` : ""}
+                </button>
+              `).join("")}
+              ${s.hasLogto ? `
+                <button type="button" class="provider-btn" data-action="start-login" data-provider="logto">
+                  ${SVG.logIn} <span>使用企业 SSO / Logto 账号登录</span>
+                </button>
+              ` : ""}
+            </div>
+
+            ${passkeyOn ? `
+              <div class="or-divider">或</div>
+              <button type="button" class="btn btn-outline btn-full" data-action="start-login" data-provider="passkey">
+                ${SVG.fingerprint} 使用账号恢复通行密钥登录（② 恢复模式 · G5 能力驱动）
+              </button>
+            ` : ""}
+
+            ${S.signInTransport === "cli-device" ? `
+              <button type="button" class="btn btn-secondary btn-full" data-action="signin-view" data-view="device-code">
+                ${SVG.terminal} 使用 8 位设备码登录（⑥ CLI / 无头服务器模式）
+              </button>
+            ` : ""}
+          ` : `
+            <button type="button" class="btn btn-primary btn-full" data-action="goto-surface" data-surface="overview">进入本地工作台</button>
+            <button type="button" class="btn btn-outline btn-full" data-action="signin-view" data-view="server-picker">${SVG.building} 连接企业自托管服务器</button>
+          `}
+        </div>
+        ${renderFooterProfileAndOffline()}
+      `;
+    }
+
+    return `
+      <div class="auth-stage">
+        <!-- Interactive Mode & Platform Transport Matrix Bar -->
+        <div class="auth-subbar">
+          <div class="flex flex-wrap items-center gap-1-5">
+            <span class="text-11 text-muted font-semibold">4 端回调通道：</span>
+            ${[
+              ["desktop", "🖥 Tauri 桌面深链+粘贴"],
+              ["web-popup", "🌐 Web 弹窗正常"],
+              ["web-blocked", "🚫 Web 弹窗被拦截"],
+              ["mobile-inapp", "📱 手机应用内/跳飞书"],
+              ["cli-device", "⌨️ CLI 设备码"],
+            ].map(([id, lbl]) => `
+              <button type="button" class="btn btn-xs ${S.signInTransport === id ? "btn-primary" : "btn-outline"}" data-action="set-transport" data-tr="${id}">${lbl}</button>
+            `).join("")}
+          </div>
+          <div class="flex flex-wrap items-center gap-1">
+            <button type="button" class="btn btn-xs btn-outline" data-action="signin-view" data-view="server-picker">切服/6模式</button>
+            <button type="button" class="btn btn-xs btn-outline" data-action="signin-view" data-view="conflict-g2">G2 冲突卡</button>
+            <button type="button" class="btn btn-xs btn-outline" data-action="toggle-invite">${S.pendingInvite ? "关 G15 邀请条" : "开 G15 邀请条"}</button>
+          </div>
+        </div>
+
+        <div class="auth-inner">
+          <div class="brand-top"><span class="brand-mark">C</span><span class="font-semibold">Cognia</span></div>
+          <section class="auth-card">
+            ${renderServerBar()}
+            ${S.pendingInvite ? `
+              <div style="background:var(--info-bg);border-bottom:1px solid var(--info-border);padding:9px 16px;font-size:12px;" class="flex items-center justify-between gap-2">
+                <span>${SVG.mail} 待加入邀请：<b>Acme AI Labs</b>（联网已恢复，登录后自动续接 · 修 G15）</span>
+                <button type="button" class="btn btn-ghost btn-xs" style="height:20px;padding:0 4px;" data-action="toggle-invite">${SVG.x}</button>
+              </div>
+            ` : ""}
+            ${body}
+          </section>
+        </div>
+      </div>
+    `;
+  }
+
+  window.R_SIGNIN = { renderSignInSurface };
+})();
+
+
+/* === view-mobile.js === */
+/* ==========================================================================
+   Surface 4: Redesigned Mobile "/me" Hub + Sub-Pages + Targeted Disconnect
+   Fixes G1, G3, G9, G17
+   ========================================================================== */
+(function () {
+  "use strict";
+  const { SVG, STATE, esc } = window.R;
+
+  function renderMobileSurface() {
+    const S = STATE;
+    const activeHost = S.hosts.find((h) => h.active) || S.hosts[0];
+
+    let body = "";
+    if (S.mobileSub === "cloud") {
+      body = `
+        <div class="me-header">
+          <button type="button" class="btn btn-ghost btn-xs" data-action="set-mob-sub" data-sub="hub">${SVG.arrowLeft}</button>
+          <span class="font-semibold text-sm flex-1">Cognia 云账号</span>
+        </div>
+        <div class="flex-col gap-3" style="padding:14px 16px 32px;">
+          <div class="card flex-col gap-2">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-sm">${S.cloudStatus === "active" ? esc(S.cloudUser.displayName) : "未登录 Cognia"}</span>
+              <span class="badge ${S.cloudStatus === "active" ? "badge-success" : "badge-muted"}">${S.cloudStatus === "active" ? "官方云 · 有效" : "仅本机"}</span>
+            </div>
+            <div class="text-xs text-muted">${S.cloudStatus === "active" ? esc(S.cloudUser.email) : "登录以启用端到端同步或连接组织工作区"}</div>
+            <div class="flex gap-2 mt-1">
+              ${S.cloudStatus === "active"
+                ? `<button type="button" class="btn btn-outline btn-sm flex-1" data-action="open-signout-modal">${SVG.logOut} 退出云账号（保留配对）</button>`
+                : `<button type="button" class="btn btn-primary btn-sm flex-1" data-action="goto-surface" data-surface="signin">${SVG.logIn} 登录 Cognia</button>`
+              }
+            </div>
+          </div>
+          <div class="card flex-col gap-2 text-xs">
+            <div class="font-semibold">端到端同步（本机）</div>
+            <div class="text-muted">已登记 ${S.syncDevices.length} 台设备 · 11 类表端到端加密同步</div>
+            <button type="button" class="btn btn-destructive-outline btn-xs" style="align-self:flex-start;" data-action="open-sync-self-remove">让此手机退出同步 (修 G7)</button>
+          </div>
+        </div>
+      `;
+    } else {
+      body = `
+        <div class="me-header">
+          <h1 style="margin:0;font-size:21px;font-weight:600;">我的</h1>
+          <span class="badge ${S.paired ? "badge-success" : "badge-muted"}">${S.paired ? `已连 ${esc(activeHost.name)}` : "未配对主机"}</span>
+        </div>
+
+        <div class="flex-col gap-3" style="padding:12px 14px 36px;">
+          <!-- Top Identity Card: REAL Cognia Cloud Identity (NOT Anthropic Subscription — Fixes G1/G9!) -->
+          <div class="card flex-col gap-2" style="padding:13px;cursor:pointer;" data-action="set-mob-sub" data-sub="cloud">
+            <div class="flex items-center gap-3">
+              <span class="avatar" style="width:44px;height:44px;background:#4f46e5;font-size:15px;">${S.cloudStatus === "active" ? "AC" : "L"}</span>
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1-5">
+                  <span class="text-sm font-semibold truncate">${S.cloudStatus === "active" ? esc(S.cloudUser.displayName) : "本机档案（未登录云端）"}</span>
+                  <span class="badge ${S.cloudStatus === "active" ? "badge-success" : "badge-muted"}" style="font-size:10px;">${S.cloudStatus === "active" ? "Cognia 云" : "仅本机"}</span>
+                </div>
+                <div class="text-xs text-muted truncate">${S.cloudStatus === "active" ? `${esc(S.cloudUser.email)} · 已同步 ${S.syncDevices.length} 台设备` : "点击登录 Cognia 官方云或企业服务器"}</div>
+              </div>
+              ${SVG.chevronRight}
+            </div>
+          </div>
+
+          <div class="text-xs font-semibold text-muted" style="padding:2px 4px 0;">身份、主机与模型（职责分离）</div>
+          <div class="me-section-box">
+            <button type="button" class="me-row" data-action="set-mob-sub" data-sub="cloud">
+              ${SVG.cloud} <span class="flex-1">Cognia 云账号与端到端同步</span>
+              <span class="text-xs text-muted">${S.cloudStatus === "active" ? "管理" : "去登录"}</span>
+            </button>
+            <button type="button" class="me-row" data-action="toast" data-msg="打开个人资料（明确标注仅改应用展示名）">
+              ${SVG.userRound} <span class="flex-1">个人资料</span>
+              <span class="text-xs text-muted">${esc(S.appDisplayName)}</span>
+            </button>
+            <button type="button" class="me-row" data-action="toast" data-msg="${S.paired ? "查看桌面模型订阅用量" : "模型订阅需配对桌面端后使用"}">
+              ${SVG.zap} <span class="flex-1">模型订阅（独立）</span>
+              <span class="text-xs text-muted">${S.paired ? "Claude MAX · 38%" : "需配对桌面"}</span>
+            </button>
+            <button type="button" class="me-row" data-action="toast" data-msg="查看已配对桌面主机与表同步状态">
+              ${SVG.laptop} <span class="flex-1">桌面主机配对与同步</span>
+              <span class="text-xs text-muted">${S.paired ? esc(activeHost.name) : "未配对"}</span>
+            </button>
+          </div>
+
+          <!-- Bottom Action: Explicit Target! Hidden when Unpaired (Fixes G3 & G17!) -->
+          <div style="margin-top:8px;">
+            ${S.paired ? `
+              <button type="button" class="btn btn-destructive-outline btn-lg w-full" data-action="open-mob-disconnect">
+                ${SVG.logOut} 断开「${esc(activeHost.name)}」配对
+              </button>
+              <div class="text-11 text-muted" style="text-align:center;margin-top:6px;">仅断开当前桌面主机，保留本机数据与 Cognia 云账号登录</div>
+            ` : `
+              <button type="button" class="btn btn-primary btn-lg w-full" data-action="toggle-paired">
+                ${SVG.scan} 配对桌面主机（未配对时不显示“退出登录” · 修 G3）
+              </button>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="mobile-stage">
+        <div class="phone-frame">
+          <div class="phone-notch"><span>16:40</span><span>5G · 94%</span></div>
+          <div class="phone-body">${body}</div>
+        </div>
+
+        <aside style="width:310px;" class="flex-col gap-3">
+          <div class="card flex-col gap-3">
+            <div class="text-sm font-semibold">手机端 /me 核心改造（修 G1 / G3 / G9 / G17）</div>
+            <div class="text-xs text-muted flex-col gap-2">
+              <div><b>1. 顶部身份卡回归 Cognia 云身份</b>：不再借用 Anthropic 订阅，避免未连桌面时误判「未登录」。</div>
+              <div><b>2. 底部按钮写明具体目标主机（修 G3）</b>：已配对时写「断开『主机名』配对」；未配对时隐藏危险退出按钮，只显示「配对桌面主机」。</div>
+              <div><b>3. 提交断开后锁定取消按钮（修 G17）</b>：进入不可中断的网络移除阶段时禁用取消按钮，避免关框后仍突然弹窗跳转。</div>
+            </div>
+            <hr class="sep" />
+            <div class="flex items-center justify-between text-xs">
+              <span>切换桌面配对状态：</span>
+              <button type="button" class="btn btn-outline btn-xs" data-action="toggle-paired">${S.paired ? "切为未配对（看 G3 修复）" : "切为已配对（看 G17 修复）"}</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    `;
+  }
+
+  function renderMobileModal() {
+    const S = STATE;
+    if (!S.mobileDisconnectOpen) return "";
+    const activeHost = S.hosts.find((h) => h.active) || S.hosts[0];
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card modal-card-sm">
+          <div class="modal-header">
+            <h3 class="modal-title">断开「${esc(activeHost.name)}」配对？（修 G3 / G17）</h3>
+            <p class="modal-desc">明确列出影响范围，提交后禁止中途误关进度框</p>
+          </div>
+          <div class="modal-body flex-col gap-2 text-xs">
+            <div class="alert alert-warning">
+              <div><b>将会改变：</b>移除本手机与「${esc(activeHost.name)}」的配对凭据；如有其他已保存主机（Cognia Cloud Runner），将引导选择接替者。</div>
+            </div>
+            <div class="alert alert-success">
+              <div><b>保持不变：</b>你的 Cognia 云账号登录状态、端到端云同步空间与本机对话数据均不受影响。</div>
+            </div>
+            ${S.mobileDisconnectSubmitting ? `
+              <div class="surface-muted flex items-center gap-2 font-medium">${SVG.spinner} 正在断开与主机的配对（不可中断，已禁用取消按钮 · 修 G17）…</div>
+            ` : ""}
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-outline btn-sm" ${S.mobileDisconnectSubmitting ? "disabled" : ""} data-action="close-mob-disconnect">取消</button>
+            <button type="button" class="btn btn-destructive btn-sm" ${S.mobileDisconnectSubmitting ? "disabled" : ""} data-action="confirm-mob-disconnect">
+              ${S.mobileDisconnectSubmitting ? "正在断开…" : `确认断开「${esc(activeHost.name)}」`}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.R_MOBILE = { renderMobileSurface, renderMobileModal };
+})();
+
+
+/* === app.js === */
+/* ==========================================================================
+   Main Controller for Full-Ecosystem Account & Sign-In Redesign Prototype
+   ========================================================================== */
+(function () {
+  "use strict";
+  const { SVG, STATE, esc, activeProfile } = window.R;
+
+  function toast(msg) {
+    const id = Date.now() + Math.random();
+    STATE.toasts.push({ id, msg });
+    renderToasts();
+    setTimeout(() => { STATE.toasts = STATE.toasts.filter((t) => t.id !== id); renderToasts(); }, 3400);
+  }
+  function renderToasts() {
+    const el = document.getElementById("rd-toasts");
+    if (el) el.innerHTML = STATE.toasts.map((t) => `<div class="toast">${esc(t.msg)}</div>`).join("");
+  }
+
+  function renderDock() {
+    const S = STATE;
+    const surfaces = [
+      ["overview", "① 账户总览重构（修 G1/G8/G9/G10/G11/G13/G14）"],
+      ["manage", "② 本地账户管理弹窗（修 G4/G5/G6/G7）"],
+      ["signin", "③ 云端登录流 · 6 模式 × 4 端（修 G2/G5/G15/G16）"],
+      ["mobile", "④ 手机端 /me 全套（修 G1/G3/G9/G17）"],
+    ];
+    return `
+      <header class="dock">
+        <div class="dock-row">
+          <span class="dock-title">Cognia 账号体系全量重构原型 <span class="dock-pill">G1–G17 Full Closure</span></span>
+          <span class="dock-sep"></span>
+          <span class="dock-label">端形态：</span>
+          ${[
+            ["web-unpaired", "Web 未配对"],
+            ["desktop", "Tauri 桌面"],
+            ["mobile", "Capacitor 手机"],
+            ["cli", "CLI 无头"],
+          ].map(([id, lbl]) => `<button type="button" class="dock-btn ${S.shell === id ? "active" : ""}" data-action="set-shell" data-shell="${id}">${lbl}</button>`).join("")}
+          <span class="dock-sep"></span>
+          <button type="button" class="dock-btn" data-action="toggle-theme">${S.theme === "light" ? "☀ Light" : "☾ Dark"}</button>
+        </div>
+        <div class="dock-row">
+          ${surfaces.map(([id, lbl]) => `<button type="button" class="dock-btn ${S.surface === id ? "active" : ""}" data-action="goto-surface" data-surface="${id}">${lbl}</button>`).join("")}
+        </div>
+      </header>
+    `;
+  }
+
+  function renderDesktopChrome(innerHtml, crumb) {
+    const S = STATE;
+    const prof = activeProfile();
+    return `
+      <aside class="icon-rail">
+        <div class="rail-logo" data-action="goto-surface" data-surface="overview">C</div>
+        <button type="button" class="rail-btn ${S.surface === "overview" ? "active" : ""}" data-action="goto-surface" data-surface="overview" title="账户总览">${SVG.userRound}</button>
+        <button type="button" class="rail-btn ${S.surface === "manage" ? "active" : ""}" data-action="goto-surface" data-surface="manage" title="本地账户管理">${SVG.usersRound}</button>
+        <button type="button" class="rail-btn ${S.surface === "signin" ? "active" : ""}" data-action="goto-surface" data-surface="signin" title="云端登录流">${SVG.cloud}</button>
+        <button type="button" class="rail-btn ${S.surface === "mobile" ? "active" : ""}" data-action="goto-surface" data-surface="mobile" title="手机 /me">${SVG.smartphone}</button>
+        <div class="rail-spacer"></div>
+        <span class="avatar" style="width:28px;height:28px;background:${prof.color};font-size:11px;margin-bottom:4px;">${esc(prof.name.slice(0,1).toUpperCase())}</span>
+        <button type="button" class="rail-btn active">${SVG.settings}</button>
+      </aside>
+      <nav class="settings-nav">
+        <div>
+          <div class="settings-nav-title">账号与身份重构</div>
+          <button type="button" class="settings-nav-item ${S.surface === "overview" ? "active" : ""}" data-action="goto-surface" data-surface="overview">${SVG.userRound} 账户总览（四对象分层）</button>
+          <button type="button" class="settings-nav-item ${S.surface === "manage" ? "active" : ""}" data-action="goto-surface" data-surface="manage">${SVG.usersRound} 本地账户与同步管理</button>
+          <button type="button" class="settings-nav-item ${S.surface === "signin" ? "active" : ""}" data-action="goto-surface" data-surface="signin">${SVG.cloud} 统一登录流（6模式×4端）</button>
+          <button type="button" class="settings-nav-item ${S.surface === "mobile" ? "active" : ""}" data-action="goto-surface" data-surface="mobile">${SVG.smartphone} 手机端 /me 重构</button>
+        </div>
+      </nav>
+      <div class="settings-main">
+        <div class="settings-header">
+          <div class="flex items-center gap-2 text-sm">
+            <b>设置</b> <span class="text-muted">&rsaquo;</span> <span class="text-muted">${crumb}</span>
+          </div>
+          <span class="badge badge-outline">${S.shell} · ${S.serviceVersion === "candidate-7e48c82" ? "新服务 7e48c82" : "锁定服务 8dccf4d"}</span>
+        </div>
+        <div class="settings-scroll">${innerHtml}</div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const S = STATE;
+    document.documentElement.classList.toggle("dark", S.theme === "dark");
+    let stageHtml = "";
+    if (S.surface === "overview") stageHtml = renderDesktopChrome(window.R_OVERVIEW.renderOverview(), "账户总览");
+    else if (S.surface === "manage") stageHtml = renderDesktopChrome(window.R_MANAGE.renderManagePage(), "本地账户管理");
+    else if (S.surface === "signin") stageHtml = window.R_SIGNIN.renderSignInSurface();
+    else stageHtml = window.R_MOBILE.renderMobileSurface();
+
+    document.getElementById("app").innerHTML = `
+      <div class="root">
+        ${renderDock()}
+        <div class="stage">
+          ${stageHtml}
+          ${window.R_MANAGE.renderModals()}
+          ${window.R_MOBILE.renderMobileModal()}
+        </div>
+        <div class="toast-wrap" id="rd-toasts"></div>
+      </div>
+    `;
+    renderToasts();
+  }
+
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-action]");
+    if (!el) return;
+    if (el.tagName === "SELECT" || (el.tagName === "INPUT" && el.type !== "checkbox")) return;
+    const act = el.dataset.action;
+    const S = STATE;
+    if (act === "close-modals" && el.classList.contains("modal-backdrop") && e.target !== el) return;
+
+    switch (act) {
+      case "toggle-theme": S.theme = S.theme === "light" ? "dark" : "light"; break;
+      case "toast": toast(el.dataset.msg || "OK"); return;
+      case "goto-surface": S.surface = el.dataset.surface; S.profileMenuOpen = false; break;
+      case "set-shell":
+        S.shell = el.dataset.shell;
+        if (S.shell === "web-unpaired") S.paired = false;
+        if (S.shell === "desktop") S.paired = true;
+        if (S.shell === "mobile") { S.surface = "mobile"; S.signInTransport = "mobile-inapp"; }
+        if (S.shell === "cli") { S.surface = "signin"; S.signInTransport = "cli-device"; S.signInView = "device-code"; }
+        break;
+      case "set-cloud-status": S.cloudStatus = el.dataset.status; S.partialOutcome = null; break;
+      case "trigger-partial": S.partialOutcome = el.dataset.kind; break;
+      case "clear-partial": S.partialOutcome = null; toast("已按同身份完成补写 / 重试，状态一致"); break;
+      case "open-manage": S.surface = "manage"; if (el.dataset.tab) S.manageTab = el.dataset.tab; break;
+      case "select-manage-prof": S.manageSelectedId = el.dataset.id; break;
+      case "set-manage-tab": S.manageTab = el.dataset.tab; break;
+      case "set-svc": S.serviceVersion = el.dataset.ver; break;
+      case "toggle-prof-remember": {
+        const p = activeProfile(); p.rememberOnDevice = !p.rememberOnDevice;
+        toast(p.rememberOnDevice ? "已开启自动解锁（总览同步标明空闲锁定未生效）" : "已关闭自动解锁（恢复空闲锁定）");
+        break;
+      }
+      case "toggle-sync-scope": S.syncScopeOpen = !S.syncScopeOpen; break;
+      case "resolve-ext": {
+        const it = S.externalLinks.find((x) => x.id === el.dataset.id);
+        if (it) { it.status = "ok"; it.detail = "已手动确认处理，连接正常"; toast(`已处理：${it.name}`); }
+        break;
+      }
+      case "open-signout-modal": S.signOutModalOpen = true; break;
+      case "confirm-signout": S.signOutModalOpen = false; S.cloudStatus = "signed-out"; toast("退出完成：本机凭据已清 · 绑定已停用 · 远端令牌已撤销"); break;
+      case "open-sync-self-remove": S.syncSelfRemoveModal = true; break;
+      case "toggle-self-remove-lock": S.syncSelfRemoveLockLocal = !S.syncSelfRemoveLockLocal; break;
+      case "confirm-sync-self-remove":
+        S.syncSelfRemoveModal = false;
+        toast(S.syncSelfRemoveLockLocal ? "本机已退出同步并锁定本地档案（本地数据完好保留）" : "本机已退出同步（本地数据完好保留）");
+        break;
+      case "sim-g6-409": S.deletionPhase = "period-mismatch"; S.deletionDays = 7; break;
+      case "del-reconfirm-7d": S.deletionPhase = "pending"; toast("服务端二次核对 7 天一致，已受理注销"); break;
+      case "del-reset": S.deletionPhase = "idle"; S.deletionDays = 30; break;
+      case "close-modals": S.signOutModalOpen = false; S.syncSelfRemoveModal = false; break;
+
+      // Sign-in surface actions
+      case "set-transport":
+        S.signInTransport = el.dataset.tr;
+        S.signInView = S.signInTransport === "cli-device" ? "device-code" : "handoff";
+        S.fallbackOpen = S.signInTransport === "desktop";
+        break;
+      case "signin-view": S.signInView = el.dataset.view; S.profileMenuOpen = false; break;
+      case "toggle-invite": S.pendingInvite = S.pendingInvite ? null : { orgName: "Acme AI Labs" }; break;
+      case "toggle-prof-menu": S.profileMenuOpen = !S.profileMenuOpen; break;
+      case "pick-signin-profile": S.activeProfileId = el.dataset.id; S.profileMenuOpen = false; break;
+      case "pick-srv-official":
+        S.server = { kind: "official", name: "Cognia 官方云", host: "id.cognia.app", providers: ["feishu", "github", "google", "apple"], hasLogto: false, passkeyRecovery: true };
+        S.signInView = "signin";
+        break;
+      case "pick-srv-custom":
+        S.server = { ...S.savedServers[0] };
+        S.signInView = "signin";
+        break;
+      case "pick-srv-offline-build":
+        S.server = { kind: "offline-build", name: "纯本地离线构建", host: "local-only (无云服务)", providers: [], hasLogto: false, passkeyRecovery: false };
+        S.signInView = "signin";
+        break;
+      case "toggle-picker-adv": S.pickerAdvanced = !S.pickerAdvanced; break;
+      case "start-login":
+        S.activeProvider = el.dataset.provider;
+        S.signInView = S.signInTransport === "cli-device" ? "device-code" : "handoff";
+        break;
+      case "toggle-fallback": S.fallbackOpen = !S.fallbackOpen; break;
+      case "paste-sample-cb": S.callbackInput = "cognia://logto/callback?code=ac_9f2a8b14e7c3&state=st_77d10a"; break;
+      case "sim-handoff-ok":
+        S.cloudStatus = "active";
+        S.signInView = S.server.kind === "custom" ? "choose-org" : "signin";
+        if (S.server.kind !== "custom") { S.surface = "overview"; toast("登录成功，已进入账户总览"); }
+        break;
+
+      // Mobile actions
+      case "set-mob-sub": S.mobileSub = el.dataset.sub; break;
+      case "toggle-paired": S.paired = !S.paired; break;
+      case "open-mob-disconnect": S.mobileDisconnectOpen = true; S.mobileDisconnectSubmitting = false; break;
+      case "close-mob-disconnect": S.mobileDisconnectOpen = false; break;
+      case "confirm-mob-disconnect":
+        S.mobileDisconnectSubmitting = true;
+        render();
+        setTimeout(() => {
+          S.mobileDisconnectSubmitting = false;
+          S.mobileDisconnectOpen = false;
+          S.paired = false;
+          render();
+          toast("已断开「Alice's MacBook Pro」配对（本机数据与 Cognia 云账号保留）");
+        }, 700);
+        return;
+      default: return;
+    }
+    render();
+  });
+
+  document.addEventListener("change", (e) => {
+    if (e.target.dataset.action === "switch-profile") {
+      STATE.activeProfileId = e.target.value;
+      render();
+    }
+  });
+
+  document.addEventListener("input", (e) => {
+    if (e.target.dataset.bind === "callbackInput") {
+      const pos = e.target.selectionStart;
+      STATE.callbackInput = e.target.value;
+      render();
+      const next = document.getElementById("rd-cb-inp");
+      if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
+    }
+  });
+
+  render();
+})();
+
+  </script>
+</body>
+</html>

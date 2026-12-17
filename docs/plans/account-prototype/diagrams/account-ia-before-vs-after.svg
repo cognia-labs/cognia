@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 620" width="1160" height="620">
+  <defs>
+    <linearGradient id="bgIA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFCFB"/>
+      <stop offset="100%" stop-color="#F5F5F2"/>
+    </linearGradient>
+    <linearGradient id="leftBad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF5F5"/>
+      <stop offset="100%" stop-color="#FEF2F2"/>
+    </linearGradient>
+    <linearGradient id="rightGood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F0FDF4"/>
+      <stop offset="100%" stop-color="#EEF2FF"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1160" height="620" rx="18" fill="url(#bgIA)" stroke="#E5E5E2" stroke-width="1.5"/>
+
+  <text x="36" y="46" font-family="Noto Sans SC, PingFang SC, sans-serif" font-size="22" font-weight="700" fill="#171717">账户总览与手机端信息架构重构：从「状态混杂」到「四对象清晰分层」</text>
+  <text x="36" y="70" font-family="Noto Sans SC, PingFang SC, sans-serif" font-size="13" fill="#6B6B68">一个入口，分别管理：让用户随时看清“当前是谁、在哪个档案、哪些设备在线、点退出影响哪一层”</text>
+
+  <!-- ==================== LEFT: BEFORE ==================== -->
+  <rect x="32" y="96" width="446" height="492" rx="16" fill="url(#leftBad)" stroke="#FECACA" stroke-width="1.5"/>
+  <rect x="50" y="112" width="142" height="26" rx="13" fill="#DC2626"/>
+  <text x="121" y="129" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">BEFORE · 现状混杂</text>
+  <text x="204" y="130" font-family="Noto Sans SC, sans-serif" font-size="12.5" font-weight="600" fill="#991B1B">概念打架，入口指错路</text>
+
+  <rect x="50" y="156" width="410" height="88" rx="11" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.3"/>
+  <text x="68" y="182" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#991B1B">G1 · 账户总览首屏借用「模型订阅」</text>
+  <text x="68" y="204" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">未配对 Web 点「连接账号」跳入不可用订阅页</text>
+  <text x="68" y="224" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">真正的 Cognia 登录藏在「本地账户→管理→身份」</text>
+
+  <rect x="50" y="260" width="410" height="88" rx="11" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.3"/>
+  <text x="68" y="286" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#991B1B">G3 / G17 · 手机底部「退出登录」名不副实</text>
+  <text x="68" y="308" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">实际是断开桌面主机配对；未配对也提示清除成功</text>
+  <text x="68" y="328" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">提交中断点取消仅关框，后台仍完成并强行跳转</text>
+
+  <rect x="50" y="364" width="410" height="88" rx="11" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.3"/>
+  <text x="68" y="390" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#991B1B">G4 / G5 / G6 / G7 · 服务契约与撤销缺口</text>
+  <text x="68" y="412" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">旧服务 404 仍显示入口；注销 30 天被服务端按 7 天执行</text>
+  <text x="68" y="432" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">同步设备列表无法自移除，被撤销后未锁本地档案</text>
+
+  <rect x="50" y="468" width="410" height="96" rx="11" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.3"/>
+  <text x="68" y="494" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#991B1B">G8 / G9 / G10 / G13 / G14 · 状态分裂与半完成</text>
+  <text x="68" y="516" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">姓名四处分裂；自动解锁时仍谎报空闲锁定倒计时</text>
+  <text x="68" y="536" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">登录缓存失败却已生效，退出清凭据失败界面仍显示旧人</text>
+
+  <!-- Center Arrow -->
+  <polyline points="484,342 522,342" fill="none" stroke="#16A34A" stroke-width="3"/>
+  <polygon points="532,342 518,334 518,350" fill="#16A34A"/>
+
+  <!-- ==================== RIGHT: AFTER (4 OBJECTS) ==================== -->
+  <rect x="536" y="96" width="592" height="492" rx="16" fill="url(#rightGood)" stroke="#86EFAC" stroke-width="1.5"/>
+  <rect x="554" y="112" width="194" height="26" rx="13" fill="#16A34A"/>
+  <text x="651" y="129" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">AFTER · 四对象清晰分层</text>
+  <text x="760" y="130" font-family="Noto Sans SC, sans-serif" font-size="12.5" font-weight="600" fill="#166534">各端共用统一对象边界与影响预览</text>
+
+  <!-- Obj 1 -->
+  <rect x="554" y="156" width="270" height="148" rx="12" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.5"/>
+  <text x="572" y="182" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#3730A3">1. Cognia 云账号（主入口）</text>
+  <text x="572" y="205" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 直读 5 态云会话，未配对 Web 也可登录</text>
+  <text x="572" y="225" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• G4/G5 按服务能力门控，旧服优雅降级</text>
+  <text x="572" y="245" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• G6 注销 409 期限失配强制重确认</text>
+  <text x="572" y="265" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#16A34A">• G13/G14 逐项报告结果 + 退出影响预览</text>
+  <text x="572" y="287" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#4F46E5">关闭：G1 · G4 · G5 · G6 · G13 · G14</text>
+
+  <!-- Obj 2 -->
+  <rect x="840" y="156" width="270" height="148" rx="12" fill="#FFFFFF" stroke="#16A34A" stroke-width="1.5"/>
+  <text x="858" y="182" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#166534">2. 本地档案 &amp; 锁屏恢复</text>
+  <text x="858" y="205" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 自动解锁开启时显式标明空闲锁不生效</text>
+  <text x="858" y="225" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 明确隔离三层恢复密钥（本机/云/同步）</text>
+  <text x="858" y="245" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 个人资料标注名称来源与影响范围</text>
+  <text x="858" y="265" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#16A34A">• 不再从订阅邮箱推导姓名或显示 Signed-out</text>
+  <text x="858" y="287" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#166534">关闭：G9 · G10</text>
+
+  <!-- Obj 3 -->
+  <rect x="554" y="320" width="270" height="154" rx="12" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="1.5"/>
+  <text x="572" y="346" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#0369A1">3. 设备：云同步 vs 配对主机</text>
+  <text x="572" y="369" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 云同步：单源展示 11 类表范围 + 排除项</text>
+  <text x="572" y="389" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 支持本机退出同步 + 可选联动锁本机</text>
+  <text x="572" y="409" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 手机底部写明「断开『主机名』配对」</text>
+  <text x="572" y="429" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#16A34A">• 未配对隐藏断开；提交中禁用取消防误关</text>
+  <text x="572" y="453" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#0369A1">关闭：G3 · G7 · G11 · G17</text>
+
+  <!-- Obj 4 -->
+  <rect x="840" y="320" width="270" height="154" rx="12" fill="#FFFFFF" stroke="#D97706" stroke-width="1.5"/>
+  <text x="858" y="346" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#92400E">4. 模型订阅 &amp; 外部授权</text>
+  <text x="858" y="369" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 模型订阅独立成块，未配对 Web 诚实灰态</text>
+  <text x="858" y="389" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 汇总飞书机器人/文档/GitHub/MCP 状态</text>
+  <text x="858" y="409" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#525252">• 冲突显式暴露手动处理入口，禁止静默合并</text>
+  <text x="858" y="429" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#16A34A">• 复用 CredentialInventory，绝不暴露明文</text>
+  <text x="858" y="453" font-family="Noto Sans SC, sans-serif" font-size="11" font-weight="600" fill="#92400E">关闭：G1 · G8</text>
+
+  <!-- Bottom unified summary bar -->
+  <rect x="554" y="492" width="556" height="76" rx="12" fill="#18181B"/>
+  <text x="576" y="520" font-family="Noto Sans SC, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">全端一致承诺（Web · Tauri 桌面 · Capacitor 手机 · CLI）</text>
+  <text x="572" y="546" font-family="Noto Sans SC, sans-serif" font-size="11.5" fill="#A5B4FC">所有敏感动作（云退出 / 断主机 / 退同步 / 删档案 / 注销）均采用「操作前影响预览 → 操作后逐项报告」</text>
+</svg>

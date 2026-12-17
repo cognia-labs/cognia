@@ -1,0 +1,17 @@
+<grid>
+  <column width-ratio="0.34">
+    <p><b>✅ 全量账号与登录重构原型（推荐）</b></p>
+    <p><span text-color="gray">覆盖账户总览、本地弹窗、6 模式 × 4 端登录流、手机 /me 与 G1–G17 全量修复。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/account-prototype/cognia-account-full-redesign-prototype.html" name="Cognia-账号管理与登录全量重构原型.html"/></figure>
+  </column>
+  <column width-ratio="0.33">
+    <p><b>🎯 云端登录流专项重构原型</b></p>
+    <p><span text-color="gray">聚焦登录卡片 9 大状态、中英切换、深浅色与现状对比抽屉。</span></p>
+    <figure view-type="Card"><source token="CaWcb0CzQoFssjxFqSFcQ6konfb" name="Cognia-云端登录重构方案原型.html"/></figure>
+  </column>
+  <column width-ratio="0.33">
+    <p><b>🔎 现状完整复刻原型（对照用）</b></p>
+    <p><span text-color="gray">1:1 复刻当前全部账号与关联页面，含 G1–G17 红点缺口标注。</span></p>
+    <figure view-type="Card"><source token="P2tgbJ8scoh5fex3OCrc9LPSnuh" name="Cognia-账号管理现状完整复刻原型.html"/></figure>
+  </column>
+</grid>

@@ -1,0 +1,1959 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cognia 云端登录流重构原型 — 统一官方与自托管 · 优雅浏览器交接</title>
+  <style>
+    /* ==========================================================================
+       Cognia Sign-In Redesign Prototype — Tokens from app/globals.css & DESIGN.md
+       ========================================================================== */
+    :root {
+      --background: #f9f9f7;
+      --canvas-glow: radial-gradient(680px 420px at 50% 18%, rgba(99, 102, 241, 0.06), transparent 72%);
+      --foreground: #171717;
+      --card: #ffffff;
+      --card-header: #fafaf8;
+      --muted: #f4f4f1;
+      --muted-hover: #ecece8;
+      --muted-foreground: #6b6b68;
+      --primary: #1c1c1b;
+      --primary-hover: #2f2f2d;
+      --primary-foreground: #fafafa;
+      --border: #e6e6e2;
+      --border-strong: #d4d4cf;
+      --ring: rgba(28, 28, 27, 0.16);
+
+      --success: #15803d;
+      --success-bg: rgba(22, 163, 74, 0.1);
+      --success-border: rgba(22, 163, 74, 0.25);
+      --warning: #b45309;
+      --warning-bg: rgba(217, 119, 6, 0.1);
+      --warning-border: rgba(217, 119, 6, 0.28);
+      --destructive: #dc2626;
+      --destructive-bg: rgba(220, 38, 38, 0.07);
+      --destructive-border: rgba(220, 38, 38, 0.25);
+      --info: #2563eb;
+      --info-bg: rgba(37, 99, 235, 0.08);
+      --info-border: rgba(37, 99, 235, 0.24);
+
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 36px -8px rgba(0, 0, 0, 0.08);
+      --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.04);
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "Geist", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    .dark {
+      --background: #0b0b0a;
+      --canvas-glow: radial-gradient(680px 420px at 50% 18%, rgba(129, 140, 248, 0.09), transparent 72%);
+      --foreground: #f4f4f2;
+      --card: #161615;
+      --card-header: #1c1c1a;
+      --muted: #222220;
+      --muted-hover: #2b2b28;
+      --muted-foreground: #9b9b96;
+      --primary: #f2f2ef;
+      --primary-hover: #ffffff;
+      --primary-foreground: #141413;
+      --border: #2a2a27;
+      --border-strong: #3a3a36;
+      --ring: rgba(242, 242, 239, 0.2);
+
+      --success: #4ade80;
+      --success-bg: rgba(34, 197, 94, 0.14);
+      --success-border: rgba(34, 197, 94, 0.3);
+      --warning: #fbbf24;
+      --warning-bg: rgba(245, 158, 11, 0.14);
+      --warning-border: rgba(245, 158, 11, 0.32);
+      --destructive: #f87171;
+      --destructive-bg: rgba(239, 68, 68, 0.14);
+      --destructive-border: rgba(239, 68, 68, 0.34);
+      --info: #60a5fa;
+      --info-bg: rgba(96, 165, 250, 0.14);
+      --info-border: rgba(96, 165, 250, 0.3);
+
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 20px 50px -12px rgba(0, 0, 0, 0.72);
+      --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.3);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; color: inherit; }
+    svg { width: 16px; height: 16px; flex-shrink: 0; display: inline-block; vertical-align: middle; }
+    code, .font-mono { font-family: var(--font-mono); }
+
+    /* ==========================================================================
+       Prototype Top Dock (Review & State Simulation Bar)
+       ========================================================================== */
+    .root {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    .dock {
+      flex-shrink: 0;
+      background: #111214;
+      color: #e5e7eb;
+      border-bottom: 1px solid #262930;
+      font-size: 12px;
+      z-index: 40;
+    }
+    .dock-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 16px;
+    }
+    .dock-row + .dock-row {
+      border-top: 1px solid #1f2228;
+      background: #16181d;
+      padding: 6px 16px;
+    }
+    .dock-title {
+      font-weight: 600;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+    }
+    .dock-pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 9999px;
+      background: rgba(34, 197, 94, 0.18);
+      color: #86efac;
+      border: 1px solid rgba(34, 197, 94, 0.35);
+    }
+    .dock-sep { width: 1px; height: 18px; background: #2c3038; flex-shrink: 0; }
+    .dock-label { font-size: 11px; color: #9ca3af; white-space: nowrap; }
+    .dock-btn {
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid #2e333d;
+      background: #1c1f26;
+      color: #d1d5db;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+    .dock-btn:hover { background: #282c36; color: #fff; }
+    .dock-btn.active {
+      background: #f3f4f6;
+      color: #111214;
+      border-color: #f3f4f6;
+      font-weight: 600;
+    }
+    .dock-btn.accent {
+      background: rgba(99, 102, 241, 0.22);
+      border-color: rgba(129, 140, 248, 0.45);
+      color: #c7d2fe;
+    }
+    .dock-btn.accent:hover { background: rgba(99, 102, 241, 0.34); color: #fff; }
+
+    /* ==========================================================================
+       Main Stage & Unified Auth Card
+       ========================================================================== */
+    .stage {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      background-color: var(--background);
+      background-image: var(--canvas-glow);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 28px 16px 40px;
+      position: relative;
+    }
+
+    .stage-inner {
+      width: 100%;
+      max-width: 440px;
+      margin: auto 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Brand Wordmark above card */
+    .brand-top {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      margin-bottom: 2px;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #db2777);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 2px 10px rgba(99, 102, 241, 0.28);
+    }
+    .brand-name {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    /* The Single Cohesive Auth Card */
+    .auth-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow-card);
+      transition: border-color 0.2s;
+    }
+    .server-bar {
+      border-top-left-radius: 15px;
+      border-top-right-radius: 15px;
+    }
+    .card-footer {
+      border-bottom-left-radius: 15px;
+      border-bottom-right-radius: 15px;
+    }
+
+    /* Persistent Server Context Header Bar (Solves Official <-> Self-Hosted Split!) */
+    .server-bar {
+      background: var(--card-header);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .server-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      flex-shrink: 0;
+    }
+    .dot-official { background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16); }
+    .dot-custom { background: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18); }
+    .dot-error { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18); }
+
+    .server-meta { min-width: 0; flex: 1; }
+    .server-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .server-host {
+      font-size: 11px;
+      color: var(--muted-foreground);
+      font-family: var(--font-mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .server-switch-btn {
+      height: 27px;
+      padding: 0 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: var(--shadow-btn);
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .server-switch-btn:hover { background: var(--muted); border-color: var(--border-strong); }
+    .server-switch-btn svg { width: 13px; height: 13px; color: var(--muted-foreground); }
+
+    /* Optional Pending Invitation Top Banner (Fixes G15!) */
+    .invite-banner {
+      background: var(--info-bg);
+      border-bottom: 1px solid var(--info-border);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .invite-banner strong { color: var(--foreground); }
+
+    /* Main Card Body */
+    .card-body {
+      padding: 24px 24px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card-title-block h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.3;
+    }
+    .card-title-block p {
+      margin: 6px 0 0;
+      font-size: 13px;
+      color: var(--muted-foreground);
+      line-height: 1.5;
+    }
+
+    /* Profile Context Badge (who is being bound — prevents G2 confusion!) */
+    .profile-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px 3px 5px;
+      border-radius: 9999px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted-foreground);
+      margin-bottom: 10px;
+    }
+    .profile-chip-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      background: #6366f1;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Provider Buttons — Crisp, Tactile, Balanced */
+    .provider-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .provider-btn {
+      width: 100%;
+      height: 42px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      font-size: 13.5px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      cursor: pointer;
+      position: relative;
+      box-shadow: var(--shadow-btn);
+      transition: background 0.12s, border-color 0.12s, transform 0.08s;
+    }
+    .provider-btn:hover { background: var(--muted); border-color: var(--border-strong); }
+    .provider-btn:active { transform: scale(0.992); }
+    .provider-btn.primary {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .provider-btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+    .provider-btn svg { width: 18px; height: 18px; }
+
+    .last-used-tag {
+      position: absolute;
+      right: 11px;
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--muted);
+      color: var(--muted-foreground);
+    }
+
+    /* Subtle Divider */
+    .or-divider {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted-foreground);
+      font-size: 11.5px;
+    }
+    .or-divider::before, .or-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    /* Secondary Inline Links & Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 13px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 500;
+      border: 1px solid transparent;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn svg { width: 14px; height: 14px; }
+    .btn-sm { height: 32px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+    .btn-xs { height: 27px; padding: 0 9px; font-size: 11.5px; border-radius: 7px; }
+    .btn-primary { background: var(--primary); color: var(--primary-foreground); }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-outline { background: var(--card); border-color: var(--border); color: var(--foreground); box-shadow: var(--shadow-btn); }
+    .btn-outline:hover:not(:disabled) { background: var(--muted); border-color: var(--border-strong); }
+    .btn-ghost { background: transparent; color: var(--muted-foreground); }
+    .btn-ghost:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+    .btn-destructive { background: var(--destructive); color: #fff; }
+    .btn-full { width: 100%; }
+
+    /* Card Footer — Restrained Local Profile Switcher + Offline Continuation */
+    .card-footer {
+      border-top: 1px solid var(--border);
+      background: var(--card-header);
+      padding: 11px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted-foreground);
+      position: relative;
+    }
+    .profile-footer-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 7px;
+      border-radius: 7px;
+      cursor: pointer;
+      min-width: 0;
+      transition: background 0.12s, color 0.12s;
+    }
+    .profile-footer-btn:hover { background: var(--muted); color: var(--foreground); }
+    .profile-footer-avatar {
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .profile-footer-btn svg { width: 13px; height: 13px; opacity: 0.65; }
+
+    .profile-popover {
+      position: absolute;
+      left: 14px;
+      bottom: calc(100% + 6px);
+      width: 248px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      box-shadow: var(--shadow-card);
+      padding: 5px;
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .profile-popover-head {
+      padding: 5px 8px 4px;
+      font-size: 11px;
+      color: var(--muted-foreground);
+    }
+    .profile-popover-row {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--foreground);
+      padding: 6px 8px;
+      border-radius: 7px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .profile-popover-row:hover { background: var(--muted); }
+    .profile-popover-sep { height: 1px; background: var(--border); margin: 4px 2px; }
+
+    .offline-link {
+      border: none;
+      background: transparent;
+      color: var(--foreground);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      padding: 4px 7px;
+      border-radius: 7px;
+      white-space: nowrap;
+      transition: background 0.12s;
+    }
+    .offline-link:hover { background: var(--muted); }
+    .offline-link svg { width: 14px; height: 14px; color: var(--muted-foreground); }
+
+    /* ==========================================================================
+       Server Switcher & Auto-Discovery View (In-Place!)
+       ========================================================================== */
+    .server-option {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .server-option:hover { background: var(--muted); border-color: var(--border-strong); }
+    .server-option.selected {
+      border-color: var(--foreground);
+      background: color-mix(in srgb, var(--primary) 4%, var(--card));
+    }
+    .server-option-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .input {
+      width: 100%;
+      height: 38px;
+      padding: 0 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--card);
+      color: var(--foreground);
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.12s, box-shadow 0.12s;
+    }
+    .input:focus {
+      border-color: var(--foreground);
+      box-shadow: 0 0 0 3px var(--ring);
+    }
+    .input-sm { height: 34px; font-size: 12.5px; }
+    .field-label { display: block; font-size: 12px; font-weight: 500; margin-bottom: 5px; }
+    .field-hint { font-size: 11.5px; color: var(--muted-foreground); margin: 4px 0 0; }
+
+    .probe-card {
+      border-radius: 11px;
+      border: 1px solid var(--success-border);
+      background: var(--success-bg);
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .probe-card.probe-error {
+      border-color: var(--destructive-border);
+      background: var(--destructive-bg);
+    }
+
+    .disclosure {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--card-header);
+    }
+    .disclosure-trigger {
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      cursor: pointer;
+    }
+    .disclosure-trigger:hover { color: var(--foreground); background: var(--muted); }
+    .disclosure-body {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* ==========================================================================
+       Redesigned Browser Handoff ("Signing In") + Inline Fallback Paste!
+       ========================================================================== */
+    .handoff-bridge {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 10px 0 4px;
+    }
+    .bridge-tile {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--card-header);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: var(--shadow-btn);
+      position: relative;
+    }
+    .bridge-tile.cognia-tile {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed 55%, #db2777);
+      border-color: transparent;
+      color: #fff;
+      font-weight: 700;
+      font-size: 20px;
+    }
+    .bridge-tile svg { width: 24px; height: 24px; }
+
+    .bridge-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .bridge-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--muted-foreground);
+      opacity: 0.25;
+      animation: pulseDot 1.35s infinite ease-in-out;
+    }
+    .bridge-dot:nth-child(2) { animation-delay: 0.22s; }
+    .bridge-dot:nth-child(3) { animation-delay: 0.44s; }
+    .bridge-dots.done .bridge-dot {
+      animation: none;
+      opacity: 1;
+      background: var(--success);
+    }
+    @keyframes pulseDot {
+      0%, 80%, 100% { opacity: 0.22; transform: scale(0.85); }
+      40% { opacity: 1; transform: scale(1.2); background: var(--info); }
+    }
+
+    /* 3-Step Handoff Stepper */
+    .stepper {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border-radius: 11px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .step-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12.5px;
+      color: var(--muted-foreground);
+    }
+    .step-item.active { color: var(--foreground); font-weight: 500; }
+    .step-item.done { color: var(--success); }
+    .step-icon {
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .step-item.pending .step-icon { border: 1.5px solid var(--border-strong); color: var(--muted-foreground); }
+    .step-item.active .step-icon { background: var(--info-bg); color: var(--info); border: 1.5px solid var(--info); }
+    .step-item.done .step-icon { background: var(--success-bg); color: var(--success); }
+    .step-icon svg { width: 12px; height: 12px; }
+
+    /* Inline Fallback Callback Drawer — Calm, Progressive, Zero-Jank */
+    .fallback-box {
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      overflow: hidden;
+      background: var(--card-header);
+      transition: border-color 0.2s;
+    }
+    .fallback-box.open { border-color: var(--border-strong); }
+    .fallback-box.suggested { border-color: var(--warning-border); }
+
+    .fallback-trigger {
+      width: 100%;
+      padding: 10px 13px;
+      border: none;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      cursor: pointer;
+    }
+    .fallback-trigger:hover { color: var(--foreground); background: var(--muted); }
+
+    .fallback-body {
+      padding: 13px;
+      border-top: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .parse-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 7px;
+    }
+    .parse-chip.ok { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+    .parse-chip.bad { background: var(--destructive-bg); color: var(--destructive); border: 1px solid var(--destructive-border); }
+
+    /* Alerts & Conflict Decision Cards */
+    .alert {
+      border-radius: 11px;
+      padding: 12px 13px;
+      font-size: 12.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border: 1px solid var(--border);
+    }
+    .alert-warning { background: var(--warning-bg); border-color: var(--warning-border); }
+    .alert-destructive { background: var(--destructive-bg); border-color: var(--destructive-border); }
+    .alert-info { background: var(--info-bg); border-color: var(--info-border); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--muted);
+      color: var(--muted-foreground);
+    }
+    .badge-success { background: var(--success-bg); color: var(--success); }
+    .badge-info { background: var(--info-bg); color: var(--info); }
+
+    /* Segmented Tabs (Unaffiliated: Invite / Claim) */
+    .seg-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--muted);
+      gap: 3px;
+    }
+    .seg-tab {
+      height: 30px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .seg-tab.active {
+      background: var(--card);
+      color: var(--foreground);
+      box-shadow: var(--shadow-btn);
+    }
+
+    /* Organization Picker Row */
+    .org-row {
+      width: 100%;
+      padding: 12px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .org-row:hover { background: var(--muted); border-color: var(--border-strong); }
+    .org-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      background: var(--muted);
+      font-weight: 600;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Under-card legal & trust footer */
+    .below-card {
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--muted-foreground);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 0 8px;
+    }
+    .below-card a { color: var(--foreground); text-decoration: underline; text-underline-offset: 2px; opacity: 0.8; }
+
+    /* Design Rationale Drawer (Compare Before vs After) */
+    .compare-drawer {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      width: 410px;
+      max-width: calc(100vw - 32px);
+      max-height: 75vh;
+      overflow-y: auto;
+      background: #14161b;
+      color: #e5e7eb;
+      border: 1px solid #313644;
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      z-index: 50;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .compare-drawer h4 {
+      margin: 0 0 10px;
+      font-size: 13.5px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .compare-item {
+      padding: 9px 10px;
+      border-radius: 9px;
+      background: #1c1f27;
+      border: 1px solid #2a2e39;
+      margin-bottom: 8px;
+    }
+    .compare-item .tag-old { color: #fca5a5; font-weight: 600; }
+    .compare-item .tag-new { color: #86efac; font-weight: 600; }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      background: #18181b;
+      color: #fafafa;
+      border: 1px solid #333;
+      border-radius: 9999px;
+      padding: 8px 16px;
+      font-size: 12.5px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spin { animation: spin 0.9s linear infinite; }
+
+    .flex { display: flex; }
+    .flex-col { display: flex; flex-direction: column; }
+    .items-center { align-items: center; }
+    .justify-between { justify-content: space-between; }
+    .gap-1-5 { gap: 6px; }
+    .gap-2 { gap: 8px; }
+    .gap-3 { gap: 12px; }
+    .min-w-0 { min-width: 0; }
+    .flex-1 { flex: 1; }
+    .text-xs { font-size: 12px; }
+    .text-11 { font-size: 11px; }
+    .text-muted { color: var(--muted-foreground); }
+    .font-medium { font-weight: 500; }
+    .font-semibold { font-weight: 600; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const SVG = {
+        arrowLeft: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>`,
+        arrowRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>`,
+        arrowLeftRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>`,
+        chevronDown: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+        chevronRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+        cloud: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>`,
+        server: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>`,
+        building: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01M16 6h.01M12 6h.01M12 10h.01M12 14h.01M16 10h.01M16 14h.01M8 10h.01M8 14h.01"/></svg>`,
+        externalLink: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`,
+        copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
+        clipboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`,
+        check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+        spinner: `<svg class="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`,
+        fingerprint: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>`,
+        wifiOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="m2 2 20 20"/></svg>`,
+        shieldAlert: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>`,
+        logIn: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>`,
+        logOut: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>`,
+        mail: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`,
+        refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>`,
+        x: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+        sliders: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>`,
+        // Brand icons
+        feishu: `<svg viewBox="0 0 24 24"><path fill="#00D6B9" d="M3.5 5.6 11.2 12l-3.9 2.3L3 9.7c-.4-.4-.5-1.1-.2-1.7l.7-2.4Z"/><path fill="#3370FF" d="M3.5 5.6c.4-.5 1.1-.6 1.7-.3l11.6 5.9-5.6 3.5-7.7-9.1Z"/><path fill="#133C9A" d="M11.2 12l5.6-3.5 4.2 3.1c.6.4.6 1.3 0 1.7L9.3 19.6c-.7.4-1.6.1-1.9-.6l-.1-4.7L11.2 12Z"/></svg>`,
+        github: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>`,
+        google: `<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M21.8 12.2c0-.7-.1-1.4-.2-2H12v3.9h5.5c-.2 1.3-1 2.3-2 3v2.5h3.3c1.9-1.8 3-4.4 3-7.4z"/><path fill="#34A853" d="M12 22c2.7 0 5-.9 6.7-2.4l-3.3-2.5c-.9.6-2 1-3.4 1-2.6 0-4.9-1.8-5.7-4.2H2.9v2.6C4.6 19.8 8 22 12 22z"/><path fill="#FBBC05" d="M6.3 13.9c-.2-.6-.3-1.3-.3-1.9s.1-1.3.3-1.9V7.5H2.9C2.3 8.8 2 10.4 2 12s.3 3.2.9 4.5l3.4-2.6z"/><path fill="#EA4335" d="M12 5.9c1.5 0 2.8.5 3.9 1.5l2.9-2.9C17 2.9 14.7 2 12 2 8 2 4.6 4.2 2.9 7.5l3.4 2.6c.8-2.4 3.1-4.2 5.7-4.2z"/></svg>`,
+        apple: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z"/></svg>`,
+      };
+
+      const STATE = {
+        locale: "zh-CN", // "zh-CN" | "en"
+        theme: "light", // "light" | "dark"
+        showCompare: false,
+
+        // Unified Server Model (Official + Saved/Custom Self-Hosted)
+        server: {
+          kind: "official", // "official" | "custom"
+          name: "Cognia 官方云",
+          nameEn: "Cognia Cloud",
+          host: "id.cognia.app",
+          providers: ["feishu", "github", "google", "apple"],
+          hasLogto: false,
+          passkeyRecovery: true,
+          collabUrl: null,
+          policy: null,
+        },
+        savedServers: [
+          {
+            kind: "custom",
+            name: "Acme AI Labs 部署",
+            nameEn: "Acme AI Labs",
+            host: "cognia.acme.internal",
+            providers: ["feishu", "github"],
+            hasLogto: true,
+            passkeyRecovery: false,
+            collabUrl: "https://collab.acme.internal",
+            policy: "invite_only",
+          },
+        ],
+
+        // Unified View Machine (All within ONE spatial card!)
+        // "signin" | "server-picker" | "handoff" | "choose-org" | "unaffiliated" | "conflict-g2" | "unavailable" | "done"
+        view: "signin",
+
+        // Server Picker State
+        pickerUrl: "https://cognia.acme.internal",
+        pickerFp: "",
+        pickerProbing: false,
+        pickerProbe: null, // null | "ready" | "single-user" | "error"
+        pickerAdvancedOpen: false,
+        pickerManualOidc: false,
+
+        // Browser Handoff + Inline Fallback State (replaces ugly signing-in & awaiting-code!)
+        activeProvider: "feishu",
+        handoffStep: 1, // 1: browser auth | 2: verifying callback & binding | 3: loading org/workspace
+        fallbackOpen: false,
+        fallbackSuggested: false,
+        callbackInput: "",
+        callbackStatus: null, // null | "url" | "code" | "invalid"
+
+        // Pending Invitation Banner (fixes G15!)
+        pendingInvite: null, // null | { orgName: "Acme AI Labs", inviter: "Maya Lin", wasOffline: true }
+
+        // Unaffiliated Tab
+        unaffiliatedTab: "invite", // "invite" | "claim"
+
+        // Local profiles (clean footer switcher instead of noisy pill above H1)
+        localProfiles: [
+          { id: "p-alice", name: "Alice Work", color: "#5b6cf9" },
+          { id: "p-personal", name: "Personal Sandbox", color: "#10b981" },
+        ],
+        activeProfileId: "p-alice",
+        profileMenuOpen: false,
+
+        // Org list
+        orgs: [
+          { id: "org-acme", name: "Acme AI Labs", role: "Owner", workspaces: 4 },
+          { id: "org-design", name: "Cognia Design Guild", role: "Member", workspaces: 2 },
+        ],
+        chosenOrg: null,
+
+        toasts: [],
+      };
+
+      const PROVIDER_NAMES = {
+        feishu: { "zh-CN": "飞书", en: "Feishu" },
+        github: { "zh-CN": "GitHub", en: "GitHub" },
+        google: { "zh-CN": "Google", en: "Google" },
+        apple: { "zh-CN": "Apple", en: "Apple" },
+        logto: { "zh-CN": "企业 SSO / Logto", en: "Organization SSO / Logto" },
+        passkey: { "zh-CN": "恢复通行密钥", en: "Recovery Passkey" },
+      };
+
+      function esc(s) {
+        return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+      }
+
+      function toast(msg) {
+        const id = Date.now() + Math.random();
+        STATE.toasts.push({ id, msg });
+        renderToasts();
+        setTimeout(() => {
+          STATE.toasts = STATE.toasts.filter((t) => t.id !== id);
+          renderToasts();
+        }, 3200);
+      }
+
+      function renderToasts() {
+        const el = document.getElementById("toasts");
+        if (!el) return;
+        el.innerHTML = STATE.toasts.map((t) => `<div class="toast">${esc(t.msg)}</div>`).join("");
+      }
+
+      function parseCallbackInput(raw) {
+        const v = raw.trim();
+        if (!v) return null;
+        if (/^(cognia:\/\/|https?:\/\/).*(code=|state=)/i.test(v)) return "url";
+        if (/^[A-Za-z0-9_\-]{12,}$/.test(v)) return "code";
+        return "invalid";
+      }
+
+      function serverLabel(srv) {
+        return STATE.locale === "zh-CN" ? srv.name : srv.nameEn;
+      }
+
+      function providerLabel(p) {
+        return (PROVIDER_NAMES[p] && PROVIDER_NAMES[p][STATE.locale]) || p;
+      }
+
+      function providerIcon(p) {
+        if (p === "feishu" || p === "github" || p === "google" || p === "apple") return SVG[p];
+        if (p === "passkey") return SVG.fingerprint;
+        return SVG.logIn;
+      }
+
+      function renderDock() {
+        const zh = STATE.locale === "zh-CN";
+        const views = [
+          ["signin-official", zh ? "1. 官方登录" : "1. Official Sign-In"],
+          ["server-picker", zh ? "2. 切换/探测服务器" : "2. Server Switcher"],
+          ["signin-custom", zh ? "3. 自托管组织登录" : "3. Self-Hosted"],
+          ["handoff-clean", zh ? "4. 登录中（清爽态）" : "4. Browser Handoff"],
+          ["handoff-fallback", zh ? "5. 登录中 + 粘贴回调兜底" : "5. Handoff + Inline Paste"],
+          ["choose-org", zh ? "6. 多组织选择" : "6. Choose Org"],
+          ["unaffiliated", zh ? "7. 邀请 / 认领部署" : "7. Invite / Claim"],
+          ["conflict-g2", zh ? "8. 换人冲突卡片 (修 G2)" : "8. Conflict Card (G2)"],
+          ["unavailable", zh ? "9. 服务不可达" : "9. Unavailable"],
+        ];
+
+        const curKey = STATE.view === "signin"
+          ? (STATE.server.kind === "official" ? "signin-official" : "signin-custom")
+          : STATE.view === "handoff"
+            ? (STATE.fallbackOpen ? "handoff-fallback" : "handoff-clean")
+            : STATE.view;
+
+        return `
+          <header class="dock">
+            <div class="dock-row">
+              <span class="dock-title">
+                Cognia 云端登录重构方案原型
+                <span class="dock-pill">Redesigned UX · Best Practices</span>
+              </span>
+              <span class="dock-sep"></span>
+              <button type="button" class="dock-btn ${STATE.pendingInvite ? "active" : ""}" data-action="toggle-invite-banner">
+                ${SVG.mail} ${zh ? "模拟待处理邀请 (修 G15)" : "Toggle Pending Invite (G15)"}
+              </button>
+              <button type="button" class="dock-btn" data-action="toggle-locale">${zh ? "语言: 中文" : "Lang: EN"}</button>
+              <button type="button" class="dock-btn" data-action="toggle-theme">${STATE.theme === "light" ? "☀ Light" : "☾ Dark"}</button>
+              <button type="button" class="dock-btn accent" data-action="toggle-compare">
+                ${zh ? (STATE.showCompare ? "收起重构对比说明" : "查看：现状 vs 业内最佳实践对比") : "Before vs After Rationale"}
+              </button>
+            </div>
+            <div class="dock-row">
+              <span class="dock-label">${zh ? "直达状态:" : "States:"}</span>
+              ${views.map(([id, lbl]) => `
+                <button type="button" class="dock-btn ${curKey === id ? "active" : ""}" data-action="jump-state" data-state="${id}">${lbl}</button>
+              `).join("")}
+            </div>
+          </header>
+        `;
+      }
+
+      function renderServerBar() {
+        const zh = STATE.locale === "zh-CN";
+        const s = STATE.server;
+        const inPicker = STATE.view === "server-picker";
+        const dotClass = STATE.view === "unavailable" ? "dot-error" : s.kind === "official" ? "dot-official" : "dot-custom";
+
+        return `
+          <div class="server-bar">
+            <div class="server-bar-left">
+              <span class="status-dot ${dotClass}"></span>
+              <div class="server-meta">
+                <div class="server-name">
+                  <span class="truncate">${esc(serverLabel(s))}</span>
+                  <span class="badge" style="font-size:10px;">${s.kind === "official" ? (zh ? "默认官方" : "Official") : (zh ? "自托管" : "Self-hosted")}</span>
+                </div>
+                <div class="server-host">${esc(s.host)}</div>
+              </div>
+            </div>
+            ${inPicker ? `
+              <button type="button" class="server-switch-btn" data-action="close-picker">
+                ${SVG.arrowLeft} ${zh ? "返回登录" : "Back"}
+              </button>
+            ` : `
+              <button type="button" class="server-switch-btn" data-action="open-picker" ${STATE.view === "handoff" ? "disabled title='请先取消当前登录再切换服务器'" : ""}>
+                ${SVG.arrowLeftRight} ${zh ? "切换服务器" : "Switch server"}
+              </button>
+            `}
+          </div>
+        `;
+      }
+
+      function renderInviteBanner() {
+        if (!STATE.pendingInvite) return "";
+        const zh = STATE.locale === "zh-CN";
+        const inv = STATE.pendingInvite;
+        return `
+          <div class="invite-banner">
+            <div class="flex items-center gap-2 min-w-0">
+              ${SVG.mail}
+              <span class="truncate">
+                ${zh
+                  ? `待加入邀请：<strong>${esc(inv.orgName)}</strong>（已恢复联网，登录后自动续接）`
+                  : `Pending invite: <strong>${esc(inv.orgName)}</strong> (back online — continues after sign-in)`}
+              </span>
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" style="height:22px;padding:0 6px;" data-action="dismiss-invite">${SVG.x}</button>
+          </div>
+        `;
+      }
+
+      function activeProfile() {
+        return STATE.localProfiles.find((p) => p.id === STATE.activeProfileId) || STATE.localProfiles[0];
+      }
+
+      function renderSignInBody() {
+        const zh = STATE.locale === "zh-CN";
+        const s = STATE.server;
+        const isOfficial = s.kind === "official";
+        const prof = activeProfile();
+
+        return `
+          <div class="card-body">
+            <div class="card-title-block">
+              <h1>${isOfficial ? (zh ? "登录 Cognia 账号" : "Sign in to Cognia") : (zh ? `登录 ${esc(s.name)}` : `Sign in to ${esc(s.nameEn)}`)}</h1>
+              <p>${isOfficial
+                ? (zh ? "一个账号同步你在所有设备上的对话与设置。你的本地数据始终掌握在自己手中。" : "One account across all your devices. Your local data stays on this device either way.")
+                : (zh ? "使用你所在组织的共享身份登录，自动接入团队工作区与协作服务。" : "Sign in with your organization’s identity provider to access shared workspaces.")}</p>
+            </div>
+
+            <div class="provider-stack">
+              ${s.providers.map((p, idx) => `
+                <button type="button" class="provider-btn ${!isOfficial && idx === 0 ? "primary" : ""}" data-action="start-handoff" data-provider="${p}">
+                  ${providerIcon(p)}
+                  <span>${zh ? `使用 ${providerLabel(p)} 继续` : `Continue with ${providerLabel(p)}`}</span>
+                  ${idx === 0 ? `<span class="last-used-tag">${zh ? "上次使用" : "Last used"}</span>` : ""}
+                </button>
+              `).join("")}
+
+              ${s.hasLogto ? `
+                <button type="button" class="provider-btn" data-action="start-handoff" data-provider="logto">
+                  ${SVG.logIn}
+                  <span>${zh ? "使用企业 SSO / Logto 账号登录" : "Continue with Organization SSO / Logto"}</span>
+                </button>
+              ` : ""}
+            </div>
+
+            ${s.passkeyRecovery ? `
+              <div class="or-divider">${zh ? "或" : "or"}</div>
+              <button type="button" class="btn btn-outline btn-full" data-action="start-handoff" data-provider="passkey">
+                ${SVG.fingerprint} ${zh ? "使用账号恢复通行密钥登录" : "Sign in with a recovery passkey"}
+              </button>
+            ` : ""}
+          </div>
+
+          <div class="card-footer">
+            <button type="button" class="profile-footer-btn" data-action="toggle-profile-menu" title="${zh ? "切换要绑定的本机档案" : "Switch local profile"}">
+              <span class="profile-footer-avatar" style="background:${prof.color};">${esc(prof.name.slice(0, 1).toUpperCase())}</span>
+              <span class="truncate">${zh ? `档案：${esc(prof.name)}` : `Profile: ${esc(prof.name)}`}</span>
+              ${SVG.chevronDown}
+            </button>
+
+            ${STATE.profileMenuOpen ? `
+              <div class="profile-popover">
+                <div class="profile-popover-head">${zh ? "云端身份将绑定到此本地档案" : "Cloud sign-in binds to this local profile"}</div>
+                ${STATE.localProfiles.map((p) => `
+                  <button type="button" class="profile-popover-row" data-action="select-local-profile" data-id="${p.id}">
+                    <span class="profile-footer-avatar" style="background:${p.color};">${esc(p.name.slice(0, 1).toUpperCase())}</span>
+                    <span class="flex-1 truncate">${esc(p.name)}</span>
+                    ${p.id === prof.id ? SVG.check : ""}
+                  </button>
+                `).join("")}
+                <div class="profile-popover-sep"></div>
+                <button type="button" class="profile-popover-row" data-action="create-local-profile">
+                  <span class="profile-footer-avatar" style="background:var(--muted);color:var(--foreground);">+</span>
+                  <span>${zh ? "新建本地档案…" : "New local profile…"}</span>
+                </button>
+              </div>
+            ` : ""}
+
+            <button type="button" class="offline-link" data-action="go-offline">
+              ${SVG.wifiOff} ${zh ? "离线继续" : "Continue offline"} ${SVG.arrowRight}
+            </button>
+          </div>
+        `;
+      }
+
+      function renderServerPickerBody() {
+        const zh = STATE.locale === "zh-CN";
+        const curIsOfficial = STATE.server.kind === "official";
+
+        return `
+          <div class="card-body">
+            <div class="card-title-block">
+              <h1>${zh ? "选择要连接的服务器" : "Choose a server"}</h1>
+              <p>${zh ? "在 Cognia 官方云与企业自托管网关之间一键切换，无需离开登录流。" : "Switch seamlessly between Cognia Cloud and your organization’s self-hosted gateway."}</p>
+            </div>
+
+            <!-- 1. Official Cloud -->
+            <div class="flex-col gap-2">
+              <div class="text-11 font-semibold text-muted" style="letter-spacing:0.03em;text-transform:uppercase;">${zh ? "官方服务" : "Official"}</div>
+              <button type="button" class="server-option ${curIsOfficial ? "selected" : ""}" data-action="select-official">
+                <div class="server-option-icon">${SVG.cloud}</div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1-5 text-sm font-semibold">
+                    <span>${zh ? "Cognia 官方云" : "Cognia Cloud"}</span>
+                    <span class="badge badge-success" style="font-size:10px;">${zh ? "默认" : "Default"}</span>
+                  </div>
+                  <div class="text-xs text-muted">${zh ? "个人账号 · 端到端加密同步 · id.cognia.app" : "Personal account · E2E sync · id.cognia.app"}</div>
+                </div>
+                ${curIsOfficial ? `<span style="color:var(--foreground);">${SVG.check}</span>` : SVG.chevronRight}
+              </button>
+            </div>
+
+            <!-- 2. Saved Self-Hosted Servers -->
+            <div class="flex-col gap-2">
+              <div class="text-11 font-semibold text-muted" style="letter-spacing:0.03em;text-transform:uppercase;">${zh ? "已保存的企业 / 自托管部署" : "Saved self-hosted servers"}</div>
+              ${STATE.savedServers.map((sv, idx) => {
+                const isSel = STATE.server.kind === "custom" && STATE.server.host === sv.host;
+                return `
+                  <button type="button" class="server-option ${isSel ? "selected" : ""}" data-action="select-saved-server" data-idx="${idx}">
+                    <div class="server-option-icon">${SVG.building}</div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-sm font-semibold truncate">${esc(serverLabel(sv))}</div>
+                      <div class="text-xs text-muted font-mono truncate">${esc(sv.host)} · ${sv.providers.map(providerLabel).join(", ")} + SSO</div>
+                    </div>
+                    ${isSel ? `<span style="color:var(--foreground);">${SVG.check}</span>` : SVG.chevronRight}
+                  </button>
+                `;
+              }).join("")}
+            </div>
+
+            <!-- 3. Connect New Custom Server (Live Auto-Probe!) -->
+            <div class="flex-col gap-2">
+              <div class="text-11 font-semibold text-muted" style="letter-spacing:0.03em;text-transform:uppercase;">${zh ? "连接新的自定义网关" : "Connect another server"}</div>
+              <div class="input-row">
+                <input id="picker-url" class="input font-mono" style="font-size:12.5px;" value="${esc(STATE.pickerUrl)}" placeholder="https://cognia.company.com" data-bind="pickerUrl" />
+                <button type="button" class="btn btn-outline" style="height:38px;" ${STATE.pickerProbing ? "disabled" : ""} data-action="probe-server">
+                  ${STATE.pickerProbing ? SVG.spinner : ""} ${zh ? (STATE.pickerProbing ? "探测中" : "探测") : (STATE.pickerProbing ? "Checking" : "Check")}
+                </button>
+              </div>
+
+              ${STATE.pickerProbe === "ready" ? `
+                <div class="probe-card">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold" style="color:var(--success);display:inline-flex;align-items:center;gap:5px;">
+                      ${SVG.check} ${zh ? "已验证：支持多用户组织登录" : "Verified: Multi-tenant sign-in ready"}
+                    </span>
+                    <span class="badge badge-success">HTTPS</span>
+                  </div>
+                  <div class="text-xs text-muted">
+                    ${zh ? "登录方式：飞书、GitHub、Logto SSO · 协作服务：collab.acme.internal · 策略：仅限邀请" : "Methods: Feishu, GitHub, Logto SSO · Collab: collab.acme.internal · invite_only"}
+                  </div>
+                  <div>
+                    <button type="button" class="btn btn-primary btn-sm btn-full" data-action="apply-probed-server">
+                      ${zh ? "使用此服务器并前往登录" : "Use this server & sign in"} ${SVG.arrowRight}
+                    </button>
+                  </div>
+                </div>
+              ` : STATE.pickerProbe === "error" ? `
+                <div class="probe-card probe-error">
+                  <div class="font-semibold" style="color:var(--destructive);">${zh ? "无法连接该地址" : "Could not reach this server"}</div>
+                  <div class="text-xs text-muted">${zh ? "请确认地址以 https:// 开头，或若为内网自签名证书请在下方展开高级选项填写 SHA-256 指纹。" : "Check the https:// URL, or expand Advanced below for a self-signed SHA-256 fingerprint."}</div>
+                </div>
+              ` : ""}
+
+              <!-- Cleanly tucked-away Advanced Drawer (Self-Signed Fingerprint & Manual OIDC) -->
+              <div class="disclosure">
+                <button type="button" class="disclosure-trigger" data-action="toggle-picker-advanced">
+                  <span class="flex items-center gap-1-5">${SVG.sliders} ${zh ? "高级选项：自签名证书指纹 / 手动 OIDC 参数" : "Advanced: TLS fingerprint / Manual OIDC"}</span>
+                  ${SVG.chevronDown}
+                </button>
+                ${STATE.pickerAdvancedOpen ? `
+                  <div class="disclosure-body">
+                    <div>
+                      <label class="field-label">${zh ? "自签名证书 SHA-256 指纹（可选）" : "Self-signed certificate SHA-256 fingerprint (optional)"}</label>
+                      <input class="input input-sm font-mono" value="${esc(STATE.pickerFp)}" placeholder="64 位十六进制，仅内网自签名主机需要" data-bind="pickerFp" />
+                    </div>
+                    <label class="flex items-center gap-2 text-xs" style="cursor:pointer;">
+                      <input type="checkbox" ${STATE.pickerManualOidc ? "checked" : ""} data-action="toggle-manual-oidc" />
+                      <span>${zh ? "跳过自动发现，手动填写 Logto / OIDC 参数（仅调试）" : "Bypass discovery and configure OIDC / Logto manually"}</span>
+                    </label>
+                    ${STATE.pickerManualOidc ? `
+                      <div class="flex-col gap-2">
+                        <input class="input input-sm font-mono" placeholder="Issuer (https://logto.example.com/oidc)" />
+                        <input class="input input-sm font-mono" placeholder="Client ID" />
+                        <input class="input input-sm font-mono" placeholder="API Resource" />
+                        <button type="button" class="btn btn-outline btn-sm" data-action="start-handoff" data-provider="logto">${zh ? "用手动 OIDC 配置发起登录" : "Sign in with manual OIDC"}</button>
+                      </div>
+                    ` : ""}
+                  </div>
+                ` : ""}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function renderHandoffBody() {
+        const zh = STATE.locale === "zh-CN";
+        const p = STATE.activeProvider;
+        const step = STATE.handoffStep;
+        const parsed = STATE.callbackStatus;
+
+        return `
+          <div class="card-body">
+            <!-- Contextual Visual Handoff Bridge (App ⇄ Provider) -->
+            <div class="handoff-bridge">
+              <div class="bridge-tile cognia-tile">C</div>
+              <div class="bridge-dots ${step >= 3 ? "done" : ""}">
+                <span class="bridge-dot"></span>
+                <span class="bridge-dot"></span>
+                <span class="bridge-dot"></span>
+              </div>
+              <div class="bridge-tile">${providerIcon(p)}</div>
+            </div>
+
+            <div class="card-title-block" style="text-align:center;">
+              <h1>
+                ${step === 1
+                  ? (zh ? `请在浏览器中完成${providerLabel(p)}登录` : `Continue with ${providerLabel(p)} in your browser`)
+                  : step === 2
+                    ? (zh ? "正在校验登录凭据与档案归属…" : "Verifying credentials & profile binding…")
+                    : (zh ? "正在加载你的组织与工作区…" : "Loading your organizations & workspaces…")}
+              </h1>
+              <p>
+                ${step === 1
+                  ? (zh ? `已为你打开系统浏览器前往 ${esc(STATE.server.host)}。授权完成后将自动回到 Cognia。` : `Your browser opened ${esc(STATE.server.host)}. Once confirmed, Cognia continues automatically.`)
+                  : (zh ? "即将完成，请稍候片刻。" : "Almost there — just a moment.")}
+              </p>
+            </div>
+
+            <!-- 3-Step Live Progress Stepper -->
+            <div class="stepper">
+              ${[
+                [1, zh ? `在浏览器中授权 ${providerLabel(p)}` : `Authorize ${providerLabel(p)} in browser`],
+                [2, zh ? "校验 PKCE 回调与本地档案归属" : "Verify PKCE callback & profile ownership"],
+                [3, STATE.server.kind === "official" ? (zh ? "建立官方会话并就绪同步资格" : "Activate session & sync readiness") : (zh ? "拉取组织成员资格与协作令牌" : "Fetch organization memberships")],
+              ].map(([idx, text]) => {
+                const cls = step > idx ? "done" : step === idx ? "active" : "pending";
+                return `
+                  <div class="step-item ${cls}">
+                    <span class="step-icon">${cls === "done" ? SVG.check : cls === "active" ? SVG.spinner : idx}</span>
+                    <span>${text}</span>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+
+            <!-- Useful Browser Handoff Actions -->
+            <div class="flex gap-2">
+              <button type="button" class="btn btn-outline btn-sm flex-1" data-action="reopen-browser">
+                ${SVG.externalLink} ${zh ? "重新打开浏览器" : "Open browser again"}
+              </button>
+              <button type="button" class="btn btn-outline btn-sm flex-1" data-action="copy-auth-url">
+                ${SVG.copy} ${zh ? "复制登录链接" : "Copy sign-in URL"}
+              </button>
+            </div>
+
+            <!-- Inline Collapsible Fallback Callback Paste Drawer (Solves Ugly Separate Page!) -->
+            <div class="fallback-box ${STATE.fallbackOpen ? "open" : ""} ${STATE.fallbackSuggested ? "suggested" : ""}">
+              <button type="button" class="fallback-trigger" data-action="toggle-fallback">
+                <span class="flex items-center gap-1-5">
+                  ${STATE.fallbackSuggested ? `<span style="color:var(--warning);">${SVG.shieldAlert}</span>` : SVG.clipboard}
+                  <span>${STATE.fallbackSuggested
+                    ? (zh ? "等待较久？可手动粘贴浏览器回调地址或授权码" : "Taking a while? Paste the callback URL or code manually")
+                    : (zh ? "浏览器没有自动跳回？手动完成验证" : "Browser didn’t return? Complete manually")}</span>
+                </span>
+                ${SVG.chevronDown}
+              </button>
+
+              ${STATE.fallbackOpen ? `
+                <div class="fallback-body">
+                  <p class="text-xs text-muted" style="margin:0;">
+                    ${zh ? "复制浏览器最终跳转的地址栏完整链接（cognia:// 或 /callback?code=...），或页面显示的授权码粘贴到下方：" : "Copy the browser's final callback URL or authorization code and paste it below:"}
+                  </p>
+                  <div class="input-row">
+                    <input id="cb-input" class="input input-sm font-mono" value="${esc(STATE.callbackInput)}" placeholder="cognia://logto/callback?code=...&state=..." data-bind="callbackInput" />
+                    <button type="button" class="btn btn-outline btn-sm" style="height:34px;" data-action="paste-sample-callback" title="Simulate paste from clipboard">
+                      ${SVG.clipboard} ${zh ? "粘贴" : "Paste"}
+                    </button>
+                  </div>
+                  ${parsed === "url" ? `
+                    <div class="parse-chip ok">${SVG.check} ${zh ? "已识别完整回调链接（含 code 与 state 校验）" : "Valid callback URL detected (code + state)"}</div>
+                  ` : parsed === "code" ? `
+                    <div class="parse-chip ok">${SVG.check} ${zh ? "已识别授权码，可继续完成验证" : "Authorization code recognized"}</div>
+                  ` : parsed === "invalid" ? `
+                    <div class="parse-chip bad">${SVG.shieldAlert} ${zh ? "这不是有效的回调链接或授权码，请检查是否完整复制" : "Doesn't look like a callback URL or code"}</div>
+                  ` : ""}
+                  <button type="button" class="btn btn-primary btn-sm btn-full" ${parsed !== "url" && parsed !== "code" ? "disabled" : ""} data-action="submit-callback">
+                    ${zh ? "验证并完成登录" : "Verify & finish sign-in"}
+                  </button>
+                </div>
+              ` : ""}
+            </div>
+
+            <!-- Interactive Demo Simulation Bar (inside prototype for easy testing) -->
+            <div class="flex flex-wrap items-center justify-between gap-2" style="padding-top:4px;border-top:1px dashed var(--border);">
+              <span class="text-11 text-muted">${zh ? "原型模拟回调：" : "Simulate:"}</span>
+              <div class="flex flex-wrap gap-1-5">
+                <button type="button" class="btn btn-outline btn-xs" data-action="sim-handoff-success">${zh ? "✅ 自动回调成功" : "✅ Auto Success"}</button>
+                <button type="button" class="btn btn-outline btn-xs" data-action="sim-handoff-slow">${zh ? "⏱ 12s 未跳回" : "⏱ 12s Timeout"}</button>
+                <button type="button" class="btn btn-outline btn-xs" data-action="sim-handoff-g2">${zh ? "⚠️ 换人冲突 G2" : "⚠️ Conflict G2"}</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card-footer">
+            <button type="button" class="btn btn-ghost btn-xs" data-action="cancel-handoff">
+              ${SVG.arrowLeft} ${zh ? "取消并返回登录方式（静默复位 · 修 G16）" : "Cancel (quiet reset · fixes G16)"}
+            </button>
+          </div>
+        `;
+      }
+
+      function renderChooseOrgBody() {
+        const zh = STATE.locale === "zh-CN";
+        return `
+          <div class="card-body">
+            <div class="card-title-block">
+              <h1>${zh ? "选择要进入的组织" : "Choose an organization"}</h1>
+              <p>${zh ? "你在当前部署下属于多个组织，之后随时可在侧栏或账户设置中切换。" : "You belong to more than one organization here. You can switch anytime."}</p>
+            </div>
+            <div class="flex-col gap-2">
+              ${STATE.orgs.map((o) => `
+                <button type="button" class="org-row" data-action="enter-org" data-org="${o.id}">
+                  <div class="org-avatar">${esc(o.name.slice(0, 2).toUpperCase())}</div>
+                  <div class="min-w-0 flex-1">
+                    <div class="text-sm font-semibold truncate">${esc(o.name)}</div>
+                    <div class="text-xs text-muted">${o.role} · ${zh ? `${o.workspaces} 个工作区` : `${o.workspaces} workspaces`}</div>
+                  </div>
+                  ${SVG.chevronRight}
+                </button>
+              `).join("")}
+            </div>
+          </div>
+          <div class="card-footer">
+            <span class="truncate">${zh ? "已登录：Alice Chen (alice@acme.io)" : "Signed in as Alice Chen"}</span>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="sign-out-reset">${SVG.logOut} ${zh ? "退出登录" : "Sign out"}</button>
+          </div>
+        `;
+      }
+
+      function renderUnaffiliatedBody() {
+        const zh = STATE.locale === "zh-CN";
+        const tab = STATE.unaffiliatedTab;
+        return `
+          <div class="card-body">
+            <div class="card-title-block">
+              <h1>${zh ? "已登录，但尚未加入组织" : "Signed in, no organization yet"}</h1>
+              <p>${zh ? "兑换管理员发给你的邀请令牌，或作为首位运维人员认领这套新部署。" : "Redeem an invitation token, or claim this new deployment as its first owner."}</p>
+            </div>
+
+            <div class="seg-tabs">
+              <button type="button" class="seg-tab ${tab === "invite" ? "active" : ""}" data-action="set-unaff-tab" data-tab="invite">${zh ? "我有邀请令牌" : "Redeem invitation"}</button>
+              <button type="button" class="seg-tab ${tab === "claim" ? "active" : ""}" data-action="set-unaff-tab" data-tab="claim">${zh ? "认领新部署" : "Claim deployment"}</button>
+            </div>
+
+            ${tab === "invite" ? `
+              <div class="flex-col gap-3">
+                <div>
+                  <label class="field-label">${zh ? "邀请令牌" : "Invitation token"}</label>
+                  <input class="input font-mono" placeholder="inv_01JFMX8K..." />
+                </div>
+                <button type="button" class="btn btn-primary btn-full" data-action="complete-done">${zh ? "加入组织" : "Join organization"}</button>
+              </div>
+            ` : `
+              <div class="flex-col gap-3">
+                <div>
+                  <label class="field-label">${zh ? "一次性引导凭据" : "Bootstrap credential"}</label>
+                  <input type="password" class="input font-mono" placeholder="粘贴运维提供的凭据" />
+                </div>
+                <div>
+                  <label class="field-label">${zh ? "组织名称" : "Organization name"}</label>
+                  <input class="input" placeholder="Acme AI Labs" />
+                </div>
+                <button type="button" class="btn btn-primary btn-full" data-action="complete-done">${zh ? "创建组织并成为所有者" : "Create organization & claim"}</button>
+              </div>
+            `}
+          </div>
+          <div class="card-footer">
+            <span class="truncate">${zh ? "已登录：Alice Chen" : "Signed in as Alice Chen"}</span>
+            <button type="button" class="btn btn-ghost btn-xs" data-action="sign-out-reset">${SVG.logOut} ${zh ? "退出登录" : "Sign out"}</button>
+          </div>
+        `;
+      }
+
+      function renderConflictG2Body() {
+        const zh = STATE.locale === "zh-CN";
+        return `
+          <div class="card-body">
+            <div class="alert alert-warning">
+              <div class="flex items-center gap-2 font-semibold" style="color:var(--warning);">
+                ${SVG.shieldAlert} ${zh ? "此本地档案已归属另一位用户" : "This local profile belongs to another person"}
+              </div>
+              <p class="text-xs" style="margin:0;color:var(--foreground);">
+                ${zh
+                  ? "本地档案「Alice Work」保存着 <strong>Alice Chen</strong> 的历史对话与加密数据，即使退出后归属仍受保护。新登录的 <strong>Bob Lin</strong> 无法直接接管这份数据。"
+                  : "Local profile “Alice Work” belongs to <strong>Alice Chen</strong>. Signing out protects its data, so <strong>Bob Lin</strong> cannot take it over."}
+              </p>
+            </div>
+
+            <div class="flex-col gap-2">
+              <button type="button" class="btn btn-primary btn-full" data-action="conflict-new-profile">
+                ${zh ? "为 Bob Lin 新建一份独立本地档案并进入" : "Create a new local profile for Bob Lin"}
+              </button>
+              <button type="button" class="btn btn-outline btn-full" data-action="conflict-switch-profile">
+                ${zh ? "切换到已有的其他本地档案…" : "Switch to another existing profile…"}
+              </button>
+              <button type="button" class="btn btn-ghost btn-full" data-action="back-to-signin">
+                ${zh ? "改用 Alice Chen 的原账号重新登录" : "Sign in with Alice Chen’s original account"}
+              </button>
+            </div>
+          </div>
+          <div class="card-footer">
+            <span>${zh ? "原档案数据完整保留，未做任何修改" : "Original profile data is untouched"}</span>
+          </div>
+        `;
+      }
+
+      function renderUnavailableBody() {
+        const zh = STATE.locale === "zh-CN";
+        return `
+          <div class="card-body">
+            <div class="alert alert-destructive">
+              <div class="flex items-center gap-2 font-semibold" style="color:var(--destructive);">
+                ${SVG.wifiOff} ${zh ? "暂时无法连接到该服务器" : "Server is unreachable right now"}
+              </div>
+              <p class="text-xs text-muted" style="margin:0;">
+                ${zh
+                  ? `请求 https://${esc(STATE.server.host)}/api/auth/config 超时。系统不会默默把你切回官方账号，避免登录错身份。`
+                  : `Request to https://${esc(STATE.server.host)}/api/auth/config timed out. Cognia won't silently switch you to another server.`}
+              </p>
+            </div>
+            <div class="flex gap-2">
+              <button type="button" class="btn btn-primary flex-1" data-action="retry-server">${SVG.refresh} ${zh ? "重试连接" : "Try again"}</button>
+              <button type="button" class="btn btn-outline flex-1" data-action="open-picker">${SVG.arrowLeftRight} ${zh ? "更换服务器" : "Switch server"}</button>
+            </div>
+          </div>
+          <div class="card-footer">
+            <span>${zh ? "本地数据不受网络影响" : "Local data stays available"}</span>
+            <button type="button" class="offline-link" data-action="go-offline">${SVG.wifiOff} ${zh ? "离线继续" : "Continue offline"}</button>
+          </div>
+        `;
+      }
+
+      function renderDoneBody() {
+        const zh = STATE.locale === "zh-CN";
+        return `
+          <div class="card-body" style="text-align:center;align-items:center;padding:30px 24px;">
+            <div style="width:48px;height:48px;border-radius:9999px;background:var(--success-bg);color:var(--success);display:flex;align-items:center;justify-content:center;">
+              ${SVG.check}
+            </div>
+            <div class="card-title-block">
+              <h1>${zh ? "登录成功，已进入 Cognia" : "Signed in & ready"}</h1>
+              <p>${STATE.chosenOrg
+                ? (zh ? `当前身份：Alice Chen · 组织：${esc(STATE.chosenOrg)} · 服务器：${esc(STATE.server.host)}` : `Alice Chen · Org: ${esc(STATE.chosenOrg)} · ${esc(STATE.server.host)}`)
+                : (zh ? `当前身份：Alice Chen · ${esc(serverLabel(STATE.server))} (${esc(STATE.server.host)})` : `Alice Chen · ${esc(serverLabel(STATE.server))}`)}</p>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" data-action="back-to-signin">${zh ? "重新体验登录流" : "Replay sign-in flow"}</button>
+          </div>
+        `;
+      }
+
+      function renderCompareDrawer() {
+        if (!STATE.showCompare) return "";
+        return `
+          <aside class="compare-drawer">
+            <h4>
+              <span>现状 vs 重构方案（业内最佳实践对照）</span>
+              <button type="button" class="dock-btn" data-action="toggle-compare">${SVG.x}</button>
+            </h4>
+            <div class="compare-item">
+              <div class="tag-old">✗ 现状痛点 1：官方登录与自托管完全割裂</div>
+              <div>官方页无自托管入口，必须先离线 → 进 4 层设置 → 填网关 → 重载；自托管页切不回官方，还把丑陋的手动 Logto 表单直接堆在底部。</div>
+              <div class="tag-new" style="margin-top:5px;">✓ 优化方案（对标 Bitwarden / Element / GitHub Enterprise）</div>
+              <div>卡片顶部常驻「服务器上下文条」+「切换服务器」按钮，原位平滑进入服务器选择与自动探测面板，官方云 / 已保存企业网关 / 新网关无缝互切；自签名指纹与手动 OIDC 收纳在高级抽屉中。</div>
+            </div>
+            <div class="compare-item">
+              <div class="tag-old">✗ 现状痛点 2：「登录中」空白割裂、缺乏掌控感</div>
+              <div>清掉整页只剩 4 个字和一个孤零零转圈，不知连向哪个平台/服务器；自托管取消还误报红字失败（G16）。</div>
+              <div class="tag-new" style="margin-top:5px;">✓ 优化方案（对标 Linear / Raycast / Warp）</div>
+              <div>保持同一居中卡片锚点，展示「Cognia ⇄ 渠道品牌」双向交接动画 + 3 步实时进度条 +「重新打开浏览器」「复制登录链接」实用按钮；取消静默复位，彻底消除 G16。</div>
+            </div>
+            <div class="compare-item">
+              <div class="tag-old">✗ 现状痛点 3：粘贴回调码生硬跳出独立丑页面</div>
+              <div>独立整页硬切，破坏主流程上下文，用户也不知道该粘什么格式。</div>
+              <div class="tag-new" style="margin-top:5px;">✓ 优化方案（对标 itch / VS Code / Claude Code）</div>
+              <div>合并为浏览器交接卡片底部的「渐进式折叠兜底区」：正常 3 秒自动回跳时完全不打扰；超时 12 秒或手动展开后，提供一键粘贴 + 回调 URL / 授权码实时格式校验，零跳页完成闭环。</div>
+            </div>
+            <div class="compare-item">
+              <div class="tag-old">✗ 现状痛点 4：换人冲突死循环（G2）& 邀请挂起（G15）</div>
+              <div>B 登录 A 的旧档案只报“请先在那里退出”死胡同；离线邀请联网后静默丢失。</div>
+              <div class="tag-new" style="margin-top:5px;">✓ 优化方案</div>
+              <div>冲突升级为清晰的三选一决策卡（新建档案 / 切换档案 / 原账号重登）；待处理邀请常驻卡片顶部上下文条，联网自动续接。</div>
+            </div>
+          </aside>
+        `;
+      }
+
+      function render() {
+        document.documentElement.classList.toggle("dark", STATE.theme === "dark");
+        const zh = STATE.locale === "zh-CN";
+
+        let body = "";
+        if (STATE.view === "signin") body = renderSignInBody();
+        else if (STATE.view === "server-picker") body = renderServerPickerBody();
+        else if (STATE.view === "handoff") body = renderHandoffBody();
+        else if (STATE.view === "choose-org") body = renderChooseOrgBody();
+        else if (STATE.view === "unaffiliated") body = renderUnaffiliatedBody();
+        else if (STATE.view === "conflict-g2") body = renderConflictG2Body();
+        else if (STATE.view === "unavailable") body = renderUnavailableBody();
+        else body = renderDoneBody();
+
+        document.getElementById("app").innerHTML = `
+          <div class="root">
+            ${renderDock()}
+            <main class="stage">
+              <div class="stage-inner">
+                <div class="brand-top">
+                  <span class="brand-mark">C</span>
+                  <span class="brand-name">Cognia</span>
+                </div>
+
+                <section class="auth-card" data-view="${STATE.view}">
+                  ${renderServerBar()}
+                  ${renderInviteBanner()}
+                  ${body}
+                </section>
+
+                <div class="below-card">
+                  <span>${zh ? "Cognia 仅保存你的身份标识（姓名、邮箱与关联方式），不会获取第三方账号权限。" : "Cognia stores only your identity, never access to your external account."}</span>
+                  <span>${zh ? '继续即表示同意 <a href="javascript:void(0)">服务条款</a> 与 <a href="javascript:void(0)">隐私政策</a>' : 'By continuing you agree to the <a href="javascript:void(0)">Terms</a> & <a href="javascript:void(0)">Privacy Policy</a>'}</span>
+                </div>
+              </div>
+            </main>
+            ${renderCompareDrawer()}
+            <div class="toast-wrap" id="toasts"></div>
+          </div>
+        `;
+        renderToasts();
+      }
+
+      document.addEventListener("click", (e) => {
+        const el = e.target.closest("[data-action]");
+        if (!el) {
+          if (STATE.profileMenuOpen && !e.target.closest(".profile-popover")) {
+            STATE.profileMenuOpen = false;
+            render();
+          }
+          return;
+        }
+        const act = el.dataset.action;
+        const zh = STATE.locale === "zh-CN";
+
+        if (act !== "toggle-profile-menu" && act !== "select-local-profile" && act !== "create-local-profile") {
+          STATE.profileMenuOpen = false;
+        }
+
+        switch (act) {
+          case "toggle-profile-menu": STATE.profileMenuOpen = !STATE.profileMenuOpen; break;
+          case "select-local-profile":
+            STATE.activeProfileId = el.dataset.id;
+            STATE.profileMenuOpen = false;
+            toast(zh ? `已切换本地档案：${activeProfile().name}` : `Switched profile: ${activeProfile().name}`);
+            break;
+          case "create-local-profile": {
+            const idx = STATE.localProfiles.length + 1;
+            const np = { id: "p-" + Date.now(), name: zh ? `本地档案 ${idx}` : `Profile ${idx}`, color: "#f97316" };
+            STATE.localProfiles.push(np);
+            STATE.activeProfileId = np.id;
+            STATE.profileMenuOpen = false;
+            toast(zh ? `已新建并切换至「${np.name}」` : `Created & switched to "${np.name}"`);
+            break;
+          }
+          case "toggle-locale": STATE.locale = zh ? "en" : "zh-CN"; break;
+          case "toggle-theme": STATE.theme = STATE.theme === "light" ? "dark" : "light"; break;
+          case "toggle-compare": STATE.showCompare = !STATE.showCompare; break;
+          case "toggle-invite-banner":
+            STATE.pendingInvite = STATE.pendingInvite ? null : { orgName: "Acme AI Labs", inviter: "Maya Lin", wasOffline: true };
+            break;
+          case "dismiss-invite": STATE.pendingInvite = null; break;
+
+          case "jump-state": {
+            const st = el.dataset.state;
+            if (st === "signin-official") {
+              STATE.server = { kind: "official", name: "Cognia 官方云", nameEn: "Cognia Cloud", host: "id.cognia.app", providers: ["feishu", "github", "google", "apple"], hasLogto: false, passkeyRecovery: true };
+              STATE.view = "signin";
+            } else if (st === "signin-custom") {
+              STATE.server = { ...STATE.savedServers[0] };
+              STATE.view = "signin";
+            } else if (st === "server-picker") {
+              STATE.view = "server-picker";
+              STATE.pickerProbe = "ready";
+            } else if (st === "handoff-clean") {
+              STATE.view = "handoff";
+              STATE.handoffStep = 1;
+              STATE.fallbackOpen = false;
+              STATE.fallbackSuggested = false;
+            } else if (st === "handoff-fallback") {
+              STATE.view = "handoff";
+              STATE.handoffStep = 1;
+              STATE.fallbackOpen = true;
+              STATE.fallbackSuggested = true;
+            } else {
+              STATE.view = st;
+            }
+            break;
+          }
+
+          case "open-picker": STATE.view = "server-picker"; STATE.pickerProbe = null; break;
+          case "close-picker": STATE.view = "signin"; break;
+          case "select-official":
+            STATE.server = { kind: "official", name: "Cognia 官方云", nameEn: "Cognia Cloud", host: "id.cognia.app", providers: ["feishu", "github", "google", "apple"], hasLogto: false, passkeyRecovery: true };
+            STATE.view = "signin";
+            toast(zh ? "已切换至 Cognia 官方云" : "Switched to Cognia Cloud");
+            break;
+          case "select-saved-server":
+            STATE.server = { ...STATE.savedServers[Number(el.dataset.idx)] };
+            STATE.view = "signin";
+            toast(zh ? `已切换至 ${STATE.server.name}` : `Switched to ${STATE.server.nameEn}`);
+            break;
+          case "probe-server":
+            STATE.pickerProbing = true;
+            STATE.pickerProbe = null;
+            render();
+            setTimeout(() => {
+              STATE.pickerProbing = false;
+              STATE.pickerProbe = /^https?:\/\/.+/.test(STATE.pickerUrl.trim()) ? "ready" : "error";
+              render();
+            }, 420);
+            return;
+          case "apply-probed-server": {
+            let host = STATE.pickerUrl.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+            STATE.server = {
+              kind: "custom",
+              name: host.includes("acme") ? "Acme AI Labs 部署" : `${host} 部署`,
+              nameEn: host,
+              host,
+              providers: ["feishu", "github"],
+              hasLogto: true,
+              passkeyRecovery: false,
+            };
+            STATE.view = "signin";
+            toast(zh ? `已连接 ${host}` : `Connected to ${host}`);
+            break;
+          }
+          case "toggle-picker-advanced": STATE.pickerAdvancedOpen = !STATE.pickerAdvancedOpen; break;
+          case "toggle-manual-oidc": STATE.pickerManualOidc = !STATE.pickerManualOidc; break;
+
+          case "start-handoff":
+            STATE.activeProvider = el.dataset.provider;
+            STATE.view = "handoff";
+            STATE.handoffStep = 1;
+            STATE.fallbackOpen = false;
+            STATE.fallbackSuggested = false;
+            STATE.callbackInput = "";
+            STATE.callbackStatus = null;
+            break;
+
+          case "reopen-browser": toast(zh ? "已在系统默认浏览器重新打开授权页" : "Reopened authorization page in browser"); return;
+          case "copy-auth-url": toast(zh ? "已复制登录授权链接，可粘贴到任意浏览器打开" : "Sign-in URL copied to clipboard"); return;
+          case "toggle-fallback": STATE.fallbackOpen = !STATE.fallbackOpen; break;
+          case "paste-sample-callback":
+            STATE.callbackInput = "cognia://logto/callback?code=ac_9f2a8b14e7c3&state=st_77d10a";
+            STATE.callbackStatus = parseCallbackInput(STATE.callbackInput);
+            break;
+          case "submit-callback":
+          case "sim-handoff-success":
+            STATE.handoffStep = 2;
+            render();
+            setTimeout(() => {
+              STATE.handoffStep = 3;
+              render();
+              setTimeout(() => {
+                STATE.chosenOrg = null;
+                STATE.view = STATE.server.kind === "custom" ? "choose-org" : "done";
+                render();
+              }, 480);
+            }, 460);
+            return;
+          case "sim-handoff-slow":
+            STATE.fallbackSuggested = true;
+            STATE.fallbackOpen = true;
+            break;
+          case "sim-handoff-g2":
+            STATE.view = "conflict-g2";
+            break;
+          case "cancel-handoff":
+            STATE.view = "signin";
+            toast(zh ? "已取消登录（安静返回，无误报错误）" : "Sign-in cancelled cleanly");
+            break;
+
+          case "enter-org": {
+            const org = STATE.orgs.find((o) => o.id === el.dataset.org);
+            STATE.chosenOrg = org ? org.name : null;
+            STATE.view = "done";
+            break;
+          }
+          case "set-unaff-tab": STATE.unaffiliatedTab = el.dataset.tab; break;
+          case "complete-done": STATE.chosenOrg = "Acme AI Labs"; STATE.view = "done"; break;
+          case "sign-out-reset":
+          case "back-to-signin":
+            STATE.view = "signin";
+            break;
+          case "conflict-new-profile":
+            STATE.view = "done";
+            toast(zh ? "已为 Bob Lin 创建全新本地档案并登录（Alice 数据完好保留）" : "Created new local profile for Bob Lin");
+            break;
+          case "conflict-switch-profile":
+            toast(zh ? "打开本地档案切换器（可选择 Bob 的已有档案）" : "Opening local profile switcher");
+            return;
+          case "retry-server":
+            STATE.view = "signin";
+            toast(zh ? "已重新连接服务器" : "Reconnected to server");
+            break;
+          case "go-offline":
+            toast(zh ? "已选择离线使用本机档案（随时可在设置 → 账户重新登录）" : "Continuing offline with local profile");
+            return;
+          default: return;
+        }
+        render();
+      });
+
+      document.addEventListener("input", (e) => {
+        const el = e.target;
+        if (!el.dataset.bind) return;
+        const id = el.id;
+        const pos = el.selectionStart;
+        STATE[el.dataset.bind] = el.value;
+        if (el.dataset.bind === "callbackInput") {
+          STATE.callbackStatus = parseCallbackInput(el.value);
+          render();
+          const next = document.getElementById(id);
+          if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch {} }
+        }
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<h1>六、G1–G17 全量闭环核对与工程落地映射</h1>
+
+<table>
+  <colgroup>
+    <col width="95"/>
+    <col width="220"/>
+    <col width="320"/>
+    <col width="195"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>缺口编号</b></p></th>
+      <th background-color="light-gray"><p><b>所属页面 / 环节</b></p></th>
+      <th background-color="light-gray"><p><b>重构落地方案</b></p></th>
+      <th background-color="light-gray"><p><b>对应核心源码</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td background-color="light-green"><p><b>G1</b></p></td>
+      <td><p>账户总览 · 手机 /me</p></td>
+      <td><p>主入口改读真实 <code>readCloudSessionState</code>；订阅独立成块并按主机能力显隐</p></td>
+      <td><p><code>account-overview-section.tsx</code><br/><code>account-card.tsx</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G2</b></p></td>
+      <td><p>云端登录卡（冲突 &amp; 页脚）</p></td>
+      <td><p>登录页脚前置本地档案切换；遇归属冲突弹三选一决策卡（新建 / 切档 / 原号重登）</p></td>
+      <td><p><code>cloud-sign-in-screen.tsx</code><br/><code>cloud-sign-in-gate.tsx</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G3 · G17</b></p></td>
+      <td><p>手机端 /me 底部操作</p></td>
+      <td><p>无配对隐藏并改显配对入口；有配对写明主机名；提交后禁用取消并列出影响预览</p></td>
+      <td><p><code>sign-out-button.tsx</code><br/><code>use-companion-sign-out.ts</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G4 · G5 · G6</b></p></td>
+      <td><p>管理弹窗 · 登录卡（服务契约）</p></td>
+      <td><p>按 <code>/api/account/config</code> 动态门控登录记录与云通行密钥；注销强制 409 期限二次核对</p></td>
+      <td><p><code>official-account-access.tsx</code><br/><code>official-account-deletion.tsx</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G7 · G11</b></p></td>
+      <td><p>同步设备列表 · 总览</p></td>
+      <td><p>新增本机退出同步 + 可选联动锁本机（对齐 ADR-0215 §10）；单源展示 11 类表同步范围</p></td>
+      <td><p><code>sync-device-list.tsx</code><br/><code>enrollment/revoked.ts</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G8 · G9 · G10</b></p></td>
+      <td><p>账户总览 · 个人资料 · 安全</p></td>
+      <td><p>显式汇总跨服务冲突与重试；标注三处名称来源；统一恢复密钥文案并在自动解锁时标明空闲锁未生效</p></td>
+      <td><p><code>profile-section.tsx</code><br/><code>account-security-tab.tsx</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G13 · G14</b></p></td>
+      <td><p>云登录与退出结果反馈</p></td>
+      <td><p>按持久化重读结果展示「已登录·资料待补写」与「本机已退出·待清理项安全重试」；退出前弹影响预览</p></td>
+      <td><p><code>personal-sign-in.ts</code><br/><code>account-identity-tab.tsx</code></p></td>
+    </tr>
+    <tr>
+      <td background-color="light-green"><p><b>G15 · G16</b></p></td>
+      <td><p>云登录交接 · 4 端通道</p></td>
+      <td><p>顶部常驻待处理邀请条并监听联网续接；按端定制弹窗拦截/深链折叠粘贴/手机 Claim/CLI 设备码；取消静默复位</p></td>
+      <td><p><code>cloud-sign-in-gate.tsx</code><br/><code>platform-drivers.ts</code></p></td>
+    </tr>
+  </tbody>
+</table>
+
+<callout emoji="🚀" background-color="light-green" border-color="green">
+  <p><b>交付与实施衔接</b>：本篇文档及顶部附带的 3 个可交互 HTML 原型已完整覆盖 Web、Tauri 桌面、Capacitor 手机与 CLI 全部核心路径。评审确认视觉与交互细节后，即可直接按 <code>docs/plans/2026-12-17-account-login-and-identity-lifecycle.md</code> 的分阶段路线图落地代码与自动化回归测试。</p>
+</callout>

@@ -99,6 +99,15 @@ description: "统一小队执行：durable-v2 为唯一运行时，ExecutionRunI
 
 回归测试覆盖准入取消、停止与完成竞争、前序运行清理、不确定重放、落盘失败、缺失 revision、验证失败、工作区清理与交付对账。这些测试不替代真实 external provider、远端主机或 GitHub 验收。
 
+## 轻量 SSH 工作区修订（2026-12-17）
+
+绑定到 SSH 主机文件夹的对话中的 Squad 运行（ADR-0082，2026-12-17 修订）仍使用同一运行时、同一发起入口、同一审查契约与同一控制状态机，区别只在于工作区所在的位置：
+
+- **工作区控制器。** 运行时接收 `AgentTeamWorkspaceController`，即 Registry 控制器原本就满足的契约；SSH 文件夹中的运行使用 `AgentTeamSshWorkspaceController`，在主机上为每个成员切出工作树。派发、负责人的审查证据与 `merge-all` 合并节点都经由该契约读取它；`merge-all` 通过远程 `ScmHost` 进入同一集成队列。持久子运行现在按子运行 id 在其派发上记录结果（`recordChildResult`），因此在持久路径上 `merge-all` 与 `select` 也能看到哪些候选成功。
+- **冻结的授权。** 文件夹作为 `remoteWorkspace` 冻结在启动约束旁，每次读取都会校验；不是绑定的字段以 `missing_execution_constraints` 挂起运行。续跑守卫针对冻结的文件夹评估就绪状态。
+- **就绪代码。** `SquadReadinessBlockerCode` 新增 `remote_*` 系列代码（信任、主机、Git、文件夹、检出以及无法跟随的内容），对应操作为 `trust_remote_folder`、`init_remote_repository`、`configure_teammates` 与 `configure_delivery`；与其他阻塞项一样，它们是经 i18n 渲染的代码。
+- **恢复原因。** `ssh_host_unreachable`、`ssh_host_unverified` 与 `ssh_workspace_untrusted` 表示运行在等待其主机而挂起。它们的 `team_recovery` 审查提供 `retry_same_host`、`restart_run` 与 `terminate`；不提供 `retry_host`，因为没有其他主机拥有该文件夹。桌面运行时 `ssh-squad-host-watch` 在主机重新响应后通过控制门回答 `retry_same_host`。
+
 ## 相关
 
 - 文档：[HITL 审批](/docs/chat/agent-teams/hitl-gates)、[数据模型](/docs/chat/agent-teams/data-model)、[界面](/docs/chat/agent-teams/surfaces)、[生命周期](/docs/chat/agent-teams/lifecycle-and-synthesis)。

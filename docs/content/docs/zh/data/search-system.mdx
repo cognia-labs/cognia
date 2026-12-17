@@ -14,17 +14,18 @@ Cognia 通过 provider 总线统一提供 AI 联网搜索。上层调用 `search
 ```mermaid
 flowchart LR
   subgraph App["调用方"]
-    Chat["聊天 send 路径"]
-    Twin["Twin / Skill"]
-    Plugin["插件 search API"]
+    Chat["会话预搜索"]
+    Page["独立搜索页"]
+    Agent["Agent / Deep Research"]
+    CLI["CLI"]
   end
 
-  subgraph Core["lib/search/"]
+  subgraph Core["packages/web-search/src/"]
     Optimizer["search-query-optimizer<br/>剥客套 + 截长"]
     Cache["search-cache<br/>LRU + TTL（新闻另算）"]
     Service["search-service<br/>provider 选择 + 故障回退"]
     Router["search-type-router<br/>按 SearchType 分派"]
-    Verify["source-verification<br/>可信度 + 交叉验证"]
+    Verify["source-verification<br/>域名启发式评分 + 策略"]
   end
 
   subgraph Providers["packages/web-search/src/providers/"]
@@ -38,8 +39,9 @@ flowchart LR
   end
 
   Chat --> Optimizer
-  Twin --> Optimizer
-  Plugin --> Optimizer
+  Page --> Optimizer
+  Agent --> Optimizer
+  CLI --> Optimizer
   Optimizer --> Cache
   Cache -- "miss" --> Service
   Service --> Router
@@ -118,12 +120,12 @@ export async function search(
 }
 ```
 
-三个对外门面：
+核心对外入口：
 
-- `search(query, opts)` — 主入口；指定 provider 时也允许故障回退。
-- `autoSearch(query, providerSettings, opts)` — 不传 provider，按优先级自动挑。
-- `searchWithProvider(provider, query, apiKey, opts)` — 一次性调用，不读全局设置。
-- `aggregateSearch(query, providerSettings, opts)` — 并行打所有启用的 provider，结果按 URL 归并去重，按 `score` 重新排序后保留 top 20。
+- `search(query, opts)` — 框架无关核心入口；负责资格检查、单 Provider 多 Key 轮询重试、熔断器排序与跨 Provider 故障回退。
+- `searchWithSettings(query, req)`（`lib/search/configured-search-core.ts`）— 应用与 CLI 共用的无 store 统一执行器；串联查询优化、PII 脱敏闸门（`redactText` + `hasNoLeakingPii`）、缓存、宿主策略与来源验证。
+- `searchWithAppSettings(query, req)`（`lib/search/configured-search.ts`）— 渲染进程薄封装，自动注入 Zustand 实时设置。
+- `formatSearchResultsForLLM(response, opts)` — 有界 Markdown 格式化器，用于向模型注入上下文。
 
 故障回退同时覆盖 Provider 报错和无法满足 Domain 强约束的响应。桌面与 Web 调用方应使用 `searchWithAppSettings()`，从而保证缓存命中不会再次发起 Provider 请求或重复计费。
 
@@ -140,7 +142,7 @@ export async function search(
 3. **截断** —— `MAX_QUERY_LENGTH = 300`；先尝试抽核心句、再退到首句、再退到按词边界截断。
 4. **空白清理** —— 多空格折叠。
 
-```ts title="lib/search/search-query-optimizer.ts"
+```ts title="packages/web-search/src/search-query-optimizer.ts"
 export function optimizeSearchQuery(message: string): string {
   if (!message || message.trim().length === 0) return ""
   const query = message.trim()
@@ -155,9 +157,9 @@ export function optimizeSearchQuery(message: string): string {
 
 `search-cache.ts` 实现了 LRU + TTL 的搜索结果缓存：
 
-- 默认 `defaultTTL = 5 min`；`searchType === "news"` 时缩到 `newsTTL = 1 min`。
+- 默认 `defaultTTL = 10 min`；`searchType === "news"` 时缩到 `newsTTL = 5 min`（受 `defaultTTL` 上限约束）。
 - Key 由 query / provider 顺序 / maxResults / type / depth / recency / safe search / answer / rawContent / language / country / domain filter 组合哈希得到。
-- 缓存条目保留 Provider 元数据，设置页通过 `invalidateProvider(provider)` 精确清理，不再匹配不可读哈希。
+- 缓存条目保留标准化查询文本与 Provider 元数据，设置页通过 `invalidateProvider(provider)` 或安全子串 `invalidate(pattern)` 精确清理。
 - `CacheStats` 暴露 `hits / misses / hitRate`，调试时可见。
 
 应用绑定在每次使用前应用最新 TTL 和容量；非应用宿主仍可选择不挂缓存。
@@ -180,7 +182,7 @@ packages/web-search/src/providers/<name>.ts
 └── test<Name>Connection(apiKey)                    // 设置页的连通性按钮
 ```
 
-对应测试文件 `<name>.test.ts` 用 `vi.mock(global.fetch)` 验证 HTTP 调用形态 + 响应解析。所有 provider 共同跳过 `playwright-scraper`（依赖 Node-only Puppeteer，不适合 `output: "export"` + Tauri webview）。
+对应测试文件 `<name>.test.ts` 用 Jest mock 拦截对应 provider fetch 包装器，验证 HTTP 调用形态与响应解析。所有 provider 共同跳过 `playwright-scraper`（依赖 Node-only Puppeteer，不适合 `output: "export"` + Tauri webview）。
 
 ### Provider 一览
 
@@ -246,7 +248,7 @@ Agent 不能关闭 required 策略。蒸馏经过已有模型预算与 PII 门�
 
 ### 预算、宿主限制与测试
 
-`packages/web-search/src/operation-policy.ts` 规定：Search 总预算 30 秒，阅读总预算 60 秒，每次阅读器尝试最多 20 秒，每次操作最多 3 次适配器尝试（含重试与回退）。每个 scope 允许 2 个并发 Search 和 2 个并发阅读，各操作类型最多排队 8 个。阅读缓存 TTL 为 5 分钟，复用仍受当前策略与 scope 约束。排队等待槽位的时间同样计入阅读总预算。
+`packages/web-search/src/operation-policy.ts` 规定：Search 总预算 30 秒，阅读总预算 60 秒，每次阅读器尝试最多 20 秒，基础尝试预算为 3（`MAX_OPERATION_ATTEMPTS`）；未显式指定 `maxAttempts` 时，`search()` 会按单 Provider 重试次数与回退列表自动扩展总尝试预算（上限 18），避免重试耗尽导致跨 Provider 回退失效。每个 scope 允许 2 个并发 Search 和 2 个并发阅读，各操作类型最多排队 8 个。阅读缓存 TTL 为 5 分钟，复用仍受当前策略与 scope 约束。排队等待槽位的时间同样计入阅读总预算。
 
 普通浏览器受 CORS 限制，无法使用 Jina、FxTwitter 和原站平台阅读；direct 与服务商端点也取决于宿主传输和 CORS 条件。Tauri 与 CLI 使用各自的传输路径。Capacitor 上取消会停止等待并抑制迟到结果，但已发出的原生请求可能继续完成；取消不撤回服务商工作，也不保证退款。
 
@@ -256,7 +258,7 @@ Agent 不能关闭 required 策略。蒸馏经过已有模型预算与 PII 门�
 
 `proxy-search-fetch.ts` 每次请求都通过 `setWebSearchRuntimeAdapters` 解析宿主安装的传输适配器。桌面使用 Rust `proxy_http_request` 桥接；没有宿主适配器时使用 `fetch`。开发模式下 `createSearchProviderFetch(providerName)` 会打印请求/响应耗时，帮助定位慢调用。
 
-## 来源可信度与交叉验证
+## 来源可信度与域名策略
 
 搜出来的结果不见得都靠谱 —— `source-verification.ts` 给每条 `SearchResult` 单独打分：
 
@@ -290,12 +292,10 @@ export interface SourceVerificationResult {
 
 分类的依据：
 
-- **域名后缀** —— `.gov` / `.edu` / `.gov.cn` / `.ac.uk` 直接 `high`；`.com` 看具体 domain；社交平台（twitter / reddit）归 `social` + `low`。
+- **域名后缀** —— 严格匹配 `.gov` / `.gov.xx` / `.edu` / `.edu.xx` / `.ac.xx` 后缀（防止子域名伪造）归入 `high`；社交平台（twitter / reddit）归 `social` + `low`。
 - **协议** —— HTTPS 加分。
-- **trust indicators** —— 已知白名单（Wikipedia、Nature、MIT）入 `high`。
-- **warning indicators** —— 已知低质域名（content farm、过期 SSL）打入 `low`。
-
-`CrossValidationResult` 把多条结果交叉比对，找支持 / 反对 / 中立证据，给出 `consensusLevel`（`strong / moderate / weak / conflicting`）。这一层主要面向有事实核查需求的 skill，不是所有调用方都必须接。
+- **用户信任 / 屏蔽列表** —— `trustedDomains` 直接标记高可信并豁免低可信过滤；`blockedDomains` 合并进线端 `excludeDomains` 并在宿主侧二次过滤（覆盖尾随点域名与图片）。
+- **保持相关性排序** —— `applySourceVerificationPolicy` 仅做过滤与启发式徽章评估，不再用静态域名分重排搜索引擎的相关性结果顺序。
 
 ## 用量统计
 

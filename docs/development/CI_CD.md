@@ -30,8 +30,8 @@ what to do when one goes red, and how to set up the optional integrations.
 
 Tauri **bundling** is deliberately off the hot path — it is the largest
 wall-clock item in the repo. The Tauri crate is compiled for affected PRs and full runs:
-`cargo-test-windows` builds the static export and then runs `cargo test`
-inside `src-tauri`, which is a full compile of the desktop app.
+`cargo-test-windows` runs `cargo test --locked` inside `src-tauri` using
+the development URL. Packaging and Tauri E2E still require the built frontend.
 
 `CI Gate` is the only check branch protection should require. It uses
 `if: always()` and fails unless both reusable workflows complete successfully,
@@ -447,9 +447,130 @@ artifacts does not remove the VSCode postinstall dependency installation. The
 standalone Worker jobs use only pnpm and need no additional npm cache. Node-only
 quality registry checks perform no install and need neither cache.
 
-Local development keeps its existing policy: production Webpack caches normally,
-while the repository's default Turbopack development cache opt-out and explicit
-`dev:cached` opt-in remain unchanged. Marketing builds and their caches now
+### Build targets and local measurements
+
+Web dev and production prepare the browser assets. Tauri and the editor call
+`desktop:prepare:dev` or `desktop:prepare:build` for the native helpers.
+The shared Next launcher uses the experimental `next-rspack` integration for
+web, desktop, portless and editor sessions. The CLI may print Turbopack before
+the config selects Rspack. Use `pnpm dev:webpack` or set
+`COGNIA_DEV_BUNDLER=webpack` to diagnose bundler issues. Mobile and production
+keep their existing compilers. Both dev compilers share async dependencies
+and retain source maps. The Rspack client loader isolates chunk lists so
+compiling a new route does not invalidate mounted React components.
+The main Rspack web and local desktop profiles compile selected dynamic
+imports on first use. `pnpm tauri:debug:agent` inherits the same frontend
+preparation and compiler selection as `pnpm tauri dev`. Next proxies the
+same-origin `/_cognia/dev/compile` POST to Rspack on
+an ephemeral loopback port. Its lifetime follows the client watcher. Keep
+the HMR connection open when testing this path. The first use of a feature
+can take a rebuild. Explicit `TAURI_DEV_HOST`, mobile, E2E, eager and
+production builds skip this bridge. To isolate a desktop regression, run
+`NEXT_PUBLIC_COGNIA_BOOT_PROFILE=eager pnpm tauri dev` to compare boot
+profiles or `COGNIA_DEV_BUNDLER=webpack pnpm tauri:debug:agent` to switch
+compilers. Stop the previous session first. A reused agent session keeps
+its original compiler. `--no-watch` only controls Rust watching.
+
+Local desktop Rspack clients use the
+[default stylesheet insertion](https://rspack.rs/plugins/css-extract-rspack-plugin#insert)
+for hot updates. When updating the compiler, edit a rule in `app/globals.css`
+with the pet and region picker open. Check both the new computed style and
+its removal in the same document. A successful compilation alone can miss
+a detached replacement stylesheet. Local desktop development also uses
+[chunk IDs](https://rspack.rs/config/output#outputchunkfilename) for async
+JavaScript filenames so an existing window can request a newly compiled
+route before it receives the updated name map. Check the first navigation
+to Settings, return to the conversation, and verify the draft.
+
+The registry generator also emits `lib/modules/generated/dev-lazy.json`.
+It lists optional implementations, preserving startup effects, runtime
+adapters and synchronous declarations. Search providers compile together
+and execute when search opens. Browser dev reuses the generated Lucide
+geometry with the installed React icon factory. Loading and error entries
+share the icon data. Both icon details and command policies decode on
+demand. The main web dev profile uses the bundled Motion and Culori
+entries and groups asynchronous application code by directory. Check
+that a new tab can reach the composer while another tab activates a
+preview, and that navigating to Settings after a hot edit keeps the
+document alive.
+
+To compare versions, record time from
+the command to the first HTTP 200 and separately to an editable Message
+box, then compare Next RSS, browser heap and decoded JavaScript bytes.
+`pnpm dev:analyze` counts module build events per layer, including repeated
+builds and dynamic import helpers. Its RSS maximum covers only the reported
+trace samples. Use `pnpm build:measure -- --interval-ms 1000 -- pnpm tauri dev`
+to catch spikes between requests. Separate Cargo builds from the running
+desktop and check idle memory again after the overlay windows open. In a
+fresh desktop profile, verify the message box, a draft across a hot edit,
+search, Settings, and the pet window before comparing memory.
+
+Run `node scripts/build/gen-module-registry.mjs` followed by
+`node --test scripts/build/{mobile-config,dev-import-loader,dev-lazy-compilation,dev-catalog-loader,dev-registry-imports}.test.mjs`
+after upgrading Next or Rspack. Test a hot edit followed by navigation to
+Settings, then open search while a second tab opens history. Verify the
+first tab keeps its draft. The Next 16.4.5 hash and hot update guards in the
+loader depend on the installed App Router client. Exercise an attachment
+upload during a refresh and confirm the original document stays open.
+`pnpm dev --turbopack` explicitly selects a diagnostic path that
+can duplicate shared dependencies across thousands of chunks on this app.
+Next expires its previous output at startup. This cannot limit a single run.
+`pnpm build:profile` exports to `out-profile/` and leaves `out/` in place.
+Next still coordinates production builds through its internal `.next` lock.
+
+Web, desktop and mobile generation share `public/` and the generated plugin
+catalogs. Use one checkout per simultaneous Web and mobile session. For a clean
+copy of a committed revision, run `git worktree add --detach ../cognia-mobile HEAD`
+then install from the new checkout root with `pnpm install --frozen-lockfile`.
+Uncommitted inputs stay in the original checkout. Changing ports alone cannot
+isolate the plugin inputs. Respect an `artifact_in_use` result.
+
+- `pnpm --silent build:footprint` prints a read-only JSON inventory. Hard links
+  count once in each scope's unique bytes. Review candidates need an ownership
+  check before any deletion. A lock file on disk can outlive its owner.
+  Add `--cargo-variants` to inspect repeated `tokio_unstable` flags, manifest
+  locations and linked incremental sessions. `--cargo-max-mib 20000`, for
+  example, makes the command exit with status 1 above 20,000 MiB of allocated
+  Cargo files. Neither option changes the cache.
+- Use ordinary Cargo in a long-lived development checkout. For a disposable
+  checkout, run `pnpm rust:worktree <checkout> check -p cognia-next` or
+  `pnpm rust:worktree <checkout> test -p cognia-terminal --features tauri-host --lib`
+  from the main checkout. On compatible Unix checkouts the command reads the
+  main Cargo config once, reuses dependencies and keeps separate non-incremental
+  workspace artifacts per checkout. Those artifacts remain in the shared target.
+  Clippy, Windows, incompatible configs and custom incremental or workspace
+  wrapper settings use the disposable checkout's own target. Keep worktrees
+  outside the main checkout to avoid Cargo merging ancestor config arrays.
+- `pnpm build:measure -- --interval-ms 250 --next-trace .next/trace -- pnpm build`
+  records a command and descendant samples under `.cache/build-measurements/`.
+  Use `pnpm build:measure -- pnpm tauri dev` for a desktop session. On POSIX the
+  RSS sum can count shared pages more than once and miss short-lived processes.
+  Windows records elapsed time and exit status. Measure first-window usability
+  separately. Keep the same commit, toolchain, features, workload and target
+  directory for warm repeats. For cold measurements use a new target directory.
+- `pnpm dev:analyze --json` reports live development output by directory,
+  JS and source map bytes, even before the trace flushes. These counts overlap.
+  Inline Webpack maps count toward JS. A warning above 8 GiB prompts inspection.
+  Use `pnpm dev:analyze .next-mobile-dev/dev/trace --json` for mobile. Startup,
+  clean, compilation and route spans can overlap. Missing samples remain null.
+- `pnpm clean:cache` requests Next locks for each target and skips busy outputs.
+  It includes Web and mobile development outputs and the production Webpack cache.
+  Use the inventory first. This command does not remove Cargo or plugin caches.
+
+The macOS arm64 CLI checks the unpacked application (including embedded Bun),
+shared runtime files and the separate Claude executable independently. Each cap
+uses the measured baseline in `scripts/build/cli-artifact-size.mjs` plus 1%.
+Each variant also has an independent compressed cap. Building both requires at
+least a 65% reduction for slim. A runtime upgrade must be measured again with
+`pnpm cli:build:binary -- --target darwin-arm64 --variant all --archive` and
+`pnpm cli:smoke:bun -- darwin-arm64 --variant=all`. Compare the generated size
+report with the release signing job before accepting a new baseline.
+
+Default development sessions use in-process caching. `pnpm dev:cached` and
+`pnpm tauri:dev:cached` set `COGNIA_DEV_CACHE=1` to select Webpack with its
+persistent cache. `COGNIA_DISABLE_WEBPACK_CACHE=1` takes precedence
+for Webpack. Production Webpack still caches normally.
+Marketing builds and their caches now
 belong to [cognia-labs/cognia-website](https://github.com/cognia-labs/cognia-website).
 Compiler cache compression follows Next's defaults; the Actions cache service
 compresses the uploaded directory.
@@ -497,12 +618,60 @@ runtime savings require subsequent runs; no speedup percentage is established.
 | `playwright-report`   | 14 days   | merged HTML report                                         |
 | `playwright-json`     | 14 days   | merged JSON report (feeds failure + flake reporting)       |
 | `playwright-traces-*` | 14 days   | traces and screenshots, failures only                      |
-| `nextjs-build`        | 7 days    | the static export                                          |
+| `frontend-perf-*`     | 14 days   | static Chromium and emulated mobile journeys               |
+| `footprint-*`         | 90 days   | release sizes by format, target and commit                 |
+| `desktop-symbols-*`   | 90 days   | matched executable symbols, subject to access rules below  |
 | `nextjs-build-e2e`    | 3 days    | `NEXT_PUBLIC_E2E=1` export consumed by the e2e jobs        |
 
 `report.yml` reads `coverage-report` and `bundle-size` from **both** this run
 and the trunk branch's latest nightly run — which is why their retention is
 longer than the rest.
+
+### Comparing build footprints
+
+Run **Compare build footprints** with `calibrate`, supplying the run IDs
+that produced `bundle-size` (plain Web) and `bundle-size-web-image` (Compose)
+in that order. Both exports must be production builds of the same commit
+and version. Review `bundle-budget-candidate` against route goals before
+updating `scripts/ci/report/budgets.json`. The candidate keeps warning mode.
+Missing referenced assets or a missing script or Flight payload on a hydrated
+route fail the export even in warning mode.
+
+For release comparisons, select `compare` with two Release runs or two Images
+runs, newest first. Inspect `footprint-*` for the largest files or exact layer
+digests. The table compares matching targets. APK and IPA sizes measure the
+archive and its expanded files. Store thinning, device installation overhead
+and runtime storage require separate device measurements. Desktop reports
+use the bundled macOS app, the extracted Debian package or the MSI application
+directory. Each installer and update archive is counted independently.
+New image layer bytes assume all layers from the baseline remain cached.
+
+Nightly and manual CI runs report static journey deltas in **Compare static
+frontend journeys**. The public share fixture decrypts the same content on
+one cold navigation and three warm navigations. Only equivalent workloads
+are compared. Chromium mobile emulation does not measure a device.
+
+### Desktop symbol access
+
+The desktop job checks the macOS UUID, Windows PDB GUID or Linux build ID
+against the packaged executable before archiving its symbols. Keep the
+archive indexed by target and commit beyond the artifact retention period
+for supported releases. A private repository can store the archive directly.
+For public repositories configure the Actions variable
+`DESKTOP_SYMBOLS_CERT_PEM` with a PEM-encoded recipient X.509 certificate.
+Keep its private key offline. With the certificate configured the job
+uploads an encrypted archive. Without it a public job verifies the pair
+and emits a warning without uploading symbols.
+
+To recover a downloaded encrypted archive on a trusted workstation, run
+
+```sh
+openssl cms -decrypt -binary -inform DER -in desktop-symbols.cms \
+  -recip recipient.pem -inkey recipient.key -out desktop-symbols.tar.gz
+tar -xzf desktop-symbols.tar.gz
+```
+
+Match the identifier in `identity.json` to the crash before loading symbols.
 
 ---
 

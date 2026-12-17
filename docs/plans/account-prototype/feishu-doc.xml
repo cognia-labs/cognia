@@ -1,0 +1,256 @@
+<title>Cognia 云端登录流重构设计｜前后对比与交互原型</title>
+
+<p><span text-color="gray"><b>版本</b>：设计评审稿（2026-12-17）　｜　<b>适用端</b>：Web · Tauri 桌面 · Capacitor 手机　｜　<b>关联排查</b>：</span>Cognia 登录与账户管理全景（G1–G17）（评审稿，未随仓库发布）</p>
+
+<callout emoji="✨" background-color="light-blue" border-color="blue">
+  <p><b>一句话结论</b>：把割裂的官方登录、自托管切换、空白等待屏、独立回调粘贴页和报错死循环，全部收敛进<b>同一张居中卡片</b>内原位流转。</p>
+  <ul>
+    <li><b>切服务器</b>：从「被迫离线 → 钻 4 层设置 → 整页重载」缩短为卡片顶部 <b>1 次点击原位切换 + 自动探测</b>。</li>
+    <li><b>登录中 &amp; 粘贴回调码</b>：合二为一，正常态清爽展示品牌桥接与 3 步进度，超时才展开底部<b>一键粘贴 + 实时校验</b>兜底区。</li>
+    <li><b>顺带关闭 4 项审计缺口</b>：同步解决 <b>G2</b>（换人死循环）、<b>G5</b>（恢复通行密钥按能力展示）、<b>G15</b>（邀请挂起）与 <b>G16</b>（取消误报失败）。</li>
+  </ul>
+</callout>
+
+<h1>零、直接体验交互原型（下载双击即可打开）</h1>
+
+<p>以下两个独立 HTML 文件均为零依赖单文件，无需启动服务，下载后用浏览器直接打开即可交互点按全部状态、切换深浅色与中英文：</p>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><b>✅ 重构方案交互原型（推荐先点这个）</b></p>
+    <p><span text-color="gray">覆盖官方↔自托管切换、自动探测、浏览器交接、折叠粘贴校验、G2 冲突卡等 9 个完整状态。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/account-prototype/cognia-signin-redesign-prototype.html" name="Cognia-云端登录重构方案原型.html"/></figure>
+  </column>
+  <column width-ratio="0.5">
+    <p><b>🔎 现状完整复刻原型（全量对照用）</b></p>
+    <p><span text-color="gray">1:1 复刻当前账户总览、本地账户 4 Tab 弹窗、云登录 10 态、锁屏、订阅、手机 /me 与 G1–G17 标注。</span></p>
+    <figure view-type="Card"><source path="@./docs/plans/account-prototype/cognia-account-current-replica.html" name="Cognia-账号管理现状完整复刻原型.html"/></figure>
+  </column>
+</grid>
+
+<h1>一、全景链路对比：为什么现状割裂？重构后怎么闭环？</h1>
+
+<whiteboard type="svg" path="@./docs/plans/account-prototype/diagrams/flow-before-vs-after.svg"></whiteboard>
+
+<table>
+  <colgroup>
+    <col width="150"/>
+    <col width="270"/>
+    <col width="290"/>
+    <col width="130"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>痛点维度</b></p></th>
+      <th background-color="light-red"><p><b>现状（Before）</b></p></th>
+      <th background-color="light-green"><p><b>重构后（After）</b></p></th>
+      <th background-color="light-blue"><p><b>业内标杆模式</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><b>官方 ↔ 自托管切换</b></p></td>
+      <td><p>官方页无入口；被迫离线 → 钻 4 层设置 → 改网关 → 重载整页；自托管页底部硬塞手动 Logto 表单</p></td>
+      <td><p>顶部常驻服务器条「切换服务器」；原位选官方/已保存网关/新 URL 自动探测；指纹与手动 OIDC 收进高级抽屉</p></td>
+      <td><p>Bitwarden / Element / GitHub Enterprise</p></td>
+    </tr>
+    <tr>
+      <td><p><b>「登录中」等待态</b></p></td>
+      <td><p>清空整页只剩 4 字 + 孤立转圈；不知在连谁；取消自托管弹窗反而报红错（G16）</p></td>
+      <td><p>同卡片内展示「Cognia ⇄ 渠道」视觉桥接 + 3 步实时进度 + 重开浏览器/复制链接；取消静默复位</p></td>
+      <td><p>Linear / Raycast / Warp</p></td>
+    </tr>
+    <tr>
+      <td><p><b>粘贴回调码兜底</b></p></td>
+      <td><p>硬切到完全独立的丑陋白屏表单，无引导、无一键粘贴、无格式校验</p></td>
+      <td><p>合并进交接卡底部折叠区（正常隐藏、超时自动展开）；一键粘贴 + 实时识别 URL / 授权码</p></td>
+      <td><p>itch / VS Code / Claude Code</p></td>
+    </tr>
+    <tr>
+      <td><p><b>本机档案 &amp; G2 冲突</b></p></td>
+      <td><p>顶部浮标显累赘；换人登录旧档案只报红字「请先在那里退出」死循环</p></td>
+      <td><p>低调收纳到卡片页脚左侧可切档案；冲突升级为三选一决策卡（新建 / 切档 / 原号重登）</p></td>
+      <td><p>1Password / Chrome Profile</p></td>
+    </tr>
+    <tr>
+      <td><p><b>离线 &amp; 邀请（G15）</b></p></td>
+      <td><p>离线按钮与 OAuth 按钮视觉等重；离线打开的邀请联网后静默丢失</p></td>
+      <td><p>离线克制收纳在页脚右侧；待处理邀请常驻卡片顶部上下文条，联网自动续接</p></td>
+      <td><p>Obsidian / Slack</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<h1>二、统一登录卡片的五层信息架构</h1>
+
+<p>所有 9 个状态共享同一张 <b>440px 居中卡片</b>，每一层只干一件事，彻底杜绝页面跳变与控件打架：</p>
+
+<whiteboard type="svg" path="@./docs/plans/account-prototype/diagrams/unified-card-anatomy.svg"></whiteboard>
+
+<h1>三、逐屏前后对比（真实渲染截图对照）</h1>
+
+<h2>3.1 官方登录首屏：去除冗余浮标，页脚统一本机档案与离线入口</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">无自托管入口；「离线继续」与登录渠道视觉等重；看不出绑定到哪份本地档案。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-1-official.png" caption="现状：官方登录页无服务器切换，离线按钮过重"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">顶部常驻服务器切换条；标题区清爽零浮标；页脚左切本机档案、右放离线入口。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-1-official.png" caption="重构后：顶部服务器上下文 + 清爽标题 + 页脚档案与离线成对"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><b>交互细节 · 页脚原地切换本机档案</b></p>
+    <p><span text-color="gray">点击左下角「档案：Alice Work ▾」原地弹出切换/新建菜单，登录前就避免 G2 归属冲突。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-1b-profile-popover.png" caption="页脚向上弹出本机档案切换与新建入口"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><b>视觉一致 · 深色模式同步适配</b></p>
+    <p><span text-color="gray">严格沿用 app/globals.css 深色表面阶梯（#0b0b0a → #161615 → #222220）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-7-dark-official.png" caption="重构后深色模式效果"/>
+  </column>
+</grid>
+
+<h2>3.2 官方云 ↔ 企业自托管切换：5 步迷宫变 1 步原位探测</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">须绕 4 层设置 + 重载才能到达此页；无法切回官方；底部直接堆出难看的手动 Logto 表单。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-2-selfhosted.png" caption="现状：自托管页切不回官方，底部堆积手动 OIDC 表单"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（步骤 1：原位切服 + 自动探测）</b></span></p>
+    <p><span text-color="gray">点顶部「切换服务器」原位选官方 / 已保存网关 / 输入新地址自动探测；指纹与手动 OIDC 折叠收纳。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-2-server-picker.png" caption="重构后：原位服务器选择器与 HTTPS 自动探测结果"/>
+  </column>
+</grid>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后（步骤 2：同卡片加载自托管登录）</b></span></p>
+    <p><span text-color="gray">点击「使用此服务器并前往登录」后，卡片顶部无缝更新为紫色圆点 + 企业域名，随时可一键切回官方。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-2b-selfhosted.png" caption="重构后：自托管组织登录与官方登录共享完全一致的卡片框架"/>
+  </column>
+  <column width-ratio="0.5">
+    <callout emoji="🧭" background-color="light-gray" border-color="gray">
+      <p><b>切换逻辑彻底打通</b></p>
+      <ul>
+        <li><b>官方 → 自托管</b>：点顶部「切换服务器」→ 选已保存网关或输入新 URL 探测 → 立即加载该网关支持的渠道。</li>
+        <li><b>自托管 → 官方</b>：点顶部「切换服务器」→ 点选「Cognia 官方云（默认）」→ 0 刷新切回。</li>
+        <li><b>服务不可达时</b>：保留「重试连接」与「更换服务器」，绝不静默误切回官方账号。</li>
+      </ul>
+    </callout>
+  </column>
+</grid>
+
+<h2>3.3 「登录中」浏览器交接态：告别空白屏，补齐可控动作（修复 G16）</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">整页清空只留 4 个字；不知道打开了哪个渠道/服务器；主动取消自托管弹窗反而报红字失败（G16）。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-3-signing-in.png" caption="现状：空白屏孤立转圈，丢失所有上下文"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">保留同卡片与服务器上下文，展示「Cognia ⇄ 飞书」桥接动画、3 步进度条、重开浏览器、复制链接与静默取消。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-3-handoff.png" caption="重构后：清爽的浏览器交接态，底部折叠手动兜底入口"/>
+  </column>
+</grid>
+
+<h2>3.4 粘贴回调码：从丑陋独立页改为卡片内渐进折叠抽屉</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">硬切出独立页面，裸输入框配大灰离线按钮，视觉割裂且无格式校验反馈。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-4-awaiting-code.png" caption="现状：割裂丑陋的独立粘贴回调页"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">95% 自动跳回用户完全不被打扰；等待超时或点击展开后，原位出现「一键粘贴」+ 实时绿色格式校验。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-4-inline-paste.png" caption="重构后：交接卡底部原位展开粘贴区，实时识别 URL / 授权码"/>
+  </column>
+</grid>
+
+<h2>3.5 换人归属冲突（G2）&amp; 挂起邀请（G15）：从报错死循环变为可执行决策</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">A 退出后 B 仍被拒，只弹红字「请先在那里退出」死循环；离线收到的邀请恢复联网后静默消失。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-5-g2-error.png" caption="现状：底部孤立红条提示「请先在那里退出」，无解"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">顶部常驻蓝色待处理邀请条（修 G15）；冲突转为清晰三选一卡片：新建独立档案 / 切换已有档案 / 原号重登。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-5-g2-card.png" caption="重构后：顶部 G15 邀请提示条 + G2 三选一决策卡片"/>
+  </column>
+</grid>
+
+<h2>3.6 未加入组织：双表单堆叠改为分段切换</h2>
+
+<grid>
+  <column width-ratio="0.5">
+    <p><span text-color="red"><b>Before · 现状</b></span></p>
+    <p><span text-color="gray">普通受邀成员与首位运维认领人员两套表单竖向硬堆，首屏冗长易混淆。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/before-6-unaffiliated.png" caption="现状：邀请与认领两套表单竖向堆叠"/>
+  </column>
+  <column width-ratio="0.5">
+    <p><span text-color="green"><b>After · 重构后</b></span></p>
+    <p><span text-color="gray">使用分段 Tab（我有邀请令牌 / 认领新部署）按角色聚焦，大幅降低认知负担。</span></p>
+    <img path="@./docs/plans/account-prototype/screenshots/after-6-unaffiliated.png" caption="重构后：分段切换聚焦单一任务"/>
+  </column>
+</grid>
+
+<h1>四、工程落地映射清单</h1>
+
+<p>重构完全复用现有发现与认证基础设施，无需新增后端路由或 Dexie 表：</p>
+
+<table>
+  <colgroup>
+    <col width="280"/>
+    <col width="360"/>
+    <col width="180"/>
+  </colgroup>
+  <thead>
+    <tr>
+      <th background-color="light-gray"><p><b>改动文件</b></p></th>
+      <th background-color="light-gray"><p><b>核心改动点</b></p></th>
+      <th background-color="light-gray"><p><b>对应关闭缺口</b></p></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><p><code>components/account/cloud-sign-in-screen.tsx</code></p></td>
+      <td><p>重构为五层统一卡片：顶部 Server Bar、原位 Server Picker、合并 <code>signing-in</code> + <code>awaiting-code</code> + <code>settling</code> 为交接卡 + 折叠粘贴抽屉、页脚档案切换与离线入口</p></td>
+      <td><p>视觉割裂 · G2 · G5 · G15</p></td>
+    </tr>
+    <tr>
+      <td><p><code>components/account/cloud-sign-in-gate.tsx</code></p></td>
+      <td><p>支持无 reload 切服（复用 <code>saveDeploymentSource</code> + <code>discoveryEpoch</code>）；独立捕获驱动实例实现静默取消；监听 <code>online</code> 事件续接待处理邀请；暴露 G2 三选一回调</p></td>
+      <td><p>G2 · G15 · G16</p></td>
+    </tr>
+    <tr>
+      <td><p><code>components/settings/companion/cloud-deployment-card.tsx</code></p></td>
+      <td><p>抽离纯探针表单复用于登录卡的 Server Picker，保持设置页与登录页行为单一真相</p></td>
+      <td><p>官方/自托管切换统一</p></td>
+    </tr>
+    <tr>
+      <td><p><code>i18n/messages/{en,zh-CN}/account.json</code></p></td>
+      <td><p>补齐中英文交接进度、粘贴实时校验、G2 三选一决策与页脚档案切换文案</p></td>
+      <td><p>双语规范（Working rule 4）</p></td>
+    </tr>
+  </tbody>
+</table>
+
+<callout emoji="🚀" background-color="light-green" border-color="green">
+  <p><b>下一步建议</b>：评审确认本篇登录流重构方案后，可沿用同一套克制、统一语境的设计语言，继续重构<b>账户总览页（解决 G1 / G9 / G10）</b>与<b>手机端「我的」（解决 G3 / G17）</b>，随后按 <code>docs/plans/2026-12-17-account-login-and-identity-lifecycle.md</code> 分阶段合入代码。</p>
+</callout>

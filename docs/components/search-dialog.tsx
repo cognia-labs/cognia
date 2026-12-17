@@ -20,9 +20,11 @@ import {
   type SharedProps,
 } from "fumadocs-ui/components/dialog/search"
 import { useI18n } from "fumadocs-ui/contexts/i18n"
+import { useTranslations } from "next-intl"
 
 export default function StaticSearchDialog(props: SharedProps) {
   const { locale } = useI18n()
+  const t = useTranslations("docsSite")
   const { search, setSearch, query } = useDocsSearch({
     client: staticClient({ locale }),
   })
@@ -36,7 +38,13 @@ export default function StaticSearchDialog(props: SharedProps) {
           <SearchDialogInput />
           <SearchDialogClose />
         </SearchDialogHeader>
-        <SearchDialogList items={query.data !== "empty" ? query.data : null} />
+        {query.error ? (
+          <p role="alert" className="px-4 py-6 text-center text-sm text-destructive">
+            {t("searchError")}
+          </p>
+        ) : (
+          <SearchDialogList items={query.data !== "empty" ? query.data : null} />
+        )}
       </SearchDialogContent>
     </SearchDialog>
   )
