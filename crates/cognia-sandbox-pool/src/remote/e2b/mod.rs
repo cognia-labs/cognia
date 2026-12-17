@@ -108,7 +108,7 @@ pub struct E2bSettings {
     #[serde(default = "default_domain")]
     pub domain: String,
     /// Registries whose pull credentials may be handed to E2B's template build
-    /// (G12). Matched case-insensitively against the image registry host.
+    ///. Matched case-insensitively against the image registry host.
     #[serde(default)]
     pub delegated_registries: Vec<String>,
     /// The first part of every template name.

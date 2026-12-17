@@ -1,4 +1,4 @@
-//! Brain supervisor (ADR-0059 W4 / R8) — spawns and supervises the headless
+//! Brain supervisor (ADR-0059 / R8) — spawns and supervises the headless
 //! Node brain (`cognia-agent serve`) exactly as the desktop supervises the
 //! sidecar: spawn lock, generation epochs, crash backoff (shared
 //! `supervision_backoff`), a readiness watchdog, and log piping.
@@ -755,7 +755,7 @@ impl BrainSupervisor {
     /// build: the brain entry is replaced (an update swapped it), or the
     /// process restarts. Respawning the same build would be refused for the
     /// same reason every time, so the supervisor reports the state instead
-    /// of looping (ADR-0224 A10).
+    /// of looping (ADR-0224).
     async fn park(&self, reason: BrainParkReason, shutdown: &mut watch::Receiver<bool>) {
         let installed = entry_identity(&self.config.entry);
         *self.park_reason.lock() = Some(reason);

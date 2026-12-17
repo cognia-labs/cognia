@@ -507,7 +507,7 @@ pub struct Backfill {
 }
 
 /// One cone directory in the one form every consumer of it agrees on
-/// (ADR-0176 A2): repository-relative, `/`-separated, with no leading `./`,
+/// (ADR-0176): repository-relative, `/`-separated, with no leading `./`,
 /// no surrounding slashes or whitespace. Refuses an empty path, an absolute
 /// one, a `.` or `..` component, and a leading `-`, which `git sparse-checkout
 /// set` and `ls-tree` would otherwise read as an option, and a `\\` or `:`,
@@ -586,7 +586,7 @@ pub fn blob_ids(listing: &str) -> Vec<String> {
 }
 
 /// Make the mirror hold every file content a checkout of `commit` needs,
-/// narrowed to a cone-mode `cone` when one is given (ADR-0176 A2, D26).
+/// narrowed to a cone-mode `cone` when one is given (ADR-0176).
 ///
 /// The mirror never fetches on a derived checkout's behalf (see `plan`'s
 /// module header), so a supply has to backfill what it will serve before a

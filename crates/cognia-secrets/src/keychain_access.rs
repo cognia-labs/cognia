@@ -5,16 +5,20 @@
 //! per-query Data Protection authentication flags do not prevent UI. Every
 //! app-owned raw keyring access must use this boundary instead.
 
+/// Callers need to distinguish a missing item from a refused read without
+/// depending on the backend or configuring a second set of platform features.
+pub use keyring::Error as KeychainError;
+
 /// Read a credential in response to an explicit user operation. Missing and
 /// denied credentials remain distinct native errors.
-pub fn read_password(service: &str, account: &str) -> keyring::Result<String> {
+pub fn read_password(service: &str, account: &str) -> Result<String, KeychainError> {
     with_keychain_interaction(true, || {
         keyring::Entry::new(service, account)?.get_password()
     })
 }
 
 /// Passive discovery must never interrupt the user with a Keychain dialog.
-pub fn read_password_without_prompt(service: &str, account: &str) -> keyring::Result<String> {
+pub fn read_password_without_prompt(service: &str, account: &str) -> Result<String, KeychainError> {
     with_keychain_interaction(false, || {
         keyring::Entry::new(service, account)?.get_password()
     })
@@ -25,7 +29,7 @@ pub fn write_password_without_prompt(
     service: &str,
     account: &str,
     value: &str,
-) -> keyring::Result<()> {
+) -> Result<(), KeychainError> {
     with_keychain_interaction(false, || {
         keyring::Entry::new(service, account)?.set_password(value)
     })
@@ -132,14 +136,24 @@ mod tests {
     }
 
     #[test]
-    fn passive_read_restores_original_policy_even_when_access_is_denied() {
+    fn passive_read_preserves_missing_and_denied_errors_and_restores_policy() {
         let policy = Policy(Cell::new(true));
-        let error = with_policy(&policy, false, || {
+        let missing = with_policy(&policy, false, || {
             assert!(!policy.0.get());
             Err::<(), _>(keyring::Error::NoEntry)
         })
         .unwrap_err();
-        assert!(matches!(error, keyring::Error::NoEntry));
+        assert!(matches!(missing, KeychainError::NoEntry));
+        assert!(policy.0.get());
+
+        let denied = with_policy(&policy, false, || {
+            assert!(!policy.0.get());
+            Err::<(), _>(keyring::Error::NoStorageAccess(Box::new(
+                std::io::Error::other("denied"),
+            )))
+        })
+        .unwrap_err();
+        assert!(matches!(denied, KeychainError::NoStorageAccess(_)));
         assert!(policy.0.get());
     }
 

@@ -6,8 +6,10 @@ use base64::Engine;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
+/// Protocol version string embedded in every signed controller-to-agent operation.
 pub const AGENT_PROTOCOL_VERSION: &str = "deploy.cognia.dev/agent/v1alpha1";
 
+/// Ed25519-signed operation envelope sent from the ops controller to a deploy agent.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignedOperation {
@@ -34,6 +36,7 @@ struct SigningPayload<'a> {
 }
 
 impl SignedOperation {
+    /// Serializes the canonical payload bytes covered by the Ed25519 signature.
     pub fn signing_bytes(&self) -> Result<Vec<u8>, ProtocolError> {
         serde_json::to_vec(&SigningPayload {
             api_version: &self.api_version,
@@ -47,6 +50,7 @@ impl SignedOperation {
         .map_err(ProtocolError::Serialize)
     }
 
+    /// Verifies protocol version, target binding, validity window, and Ed25519 signature.
     pub fn verify(
         &self,
         expected_target: &str,
@@ -76,6 +80,7 @@ impl SignedOperation {
     }
 }
 
+/// Typed operation payload executed by a deploy agent on a target environment.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "parameters", rename_all = "kebab-case")]
 pub enum AgentOperation {
@@ -91,6 +96,7 @@ pub enum AgentOperation {
 }
 
 impl AgentOperation {
+    /// Returns the coarse-grained [`OperationKind`] corresponding to this payload variant.
     pub fn kind(&self) -> OperationKind {
         match self {
             Self::Preflight(_) => OperationKind::Preflight,

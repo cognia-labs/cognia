@@ -25,7 +25,7 @@ use crate::{chromium, firefox, safari, ImportError, ImportedCookie};
 pub struct CookieBatch {
     pub cookies: Vec<ImportedCookie>,
     pub skipped_app_bound: usize,
-    /// Partitioned (CHIPS) or non-default browser container cookies excluded from import (F7).
+    /// Partitioned (CHIPS) or non-default browser container cookies excluded from import.
     pub skipped_partitioned: usize,
 }
 

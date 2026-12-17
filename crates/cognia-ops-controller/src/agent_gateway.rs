@@ -1,3 +1,9 @@
+//! WebSocket gateway and Ed25519 operation signer for connected deploy agents.
+//!
+//! Authenticates agent connections, renews agent leases, signs queued
+//! controller-to-agent operations, and processes operation progress and status
+//! reports from remote targets.
+
 use crate::store::StoreError;
 use crate::{AppState, Operation, OpsErrorBody, ReleaseBundle};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -26,7 +32,7 @@ const AGENT_LEASE_SECONDS: i64 = 60;
 /// How long the gateway keeps asking the store to record the result an agent
 /// sent before it records the operation as failed instead. The agent sends a
 /// result once; a store that cannot take it (a malformed result, a database
-/// that stays down) must not hold the target's queue forever (F29).
+/// that stays down) must not hold the target's queue forever.
 const TERMINAL_RECORD_WINDOW: Duration = Duration::from_secs(300);
 
 /// A terminal result the agent sent, kept until the store has recorded it.
@@ -119,12 +125,14 @@ struct RestoreApiRequest {
     recovery_point_id: String,
 }
 
+/// Ed25519 signer producing short-lived [`SignedOperation`] envelopes for deploy agents.
 pub struct OperationSigner {
     key_id: String,
     key: SigningKey,
 }
 
 impl OperationSigner {
+    /// Decodes a 32-byte base64 Ed25519 private key and tags signatures with `key_id`.
     pub fn from_base64(key_id: String, encoded_key: &str) -> anyhow::Result<Arc<Self>> {
         let bytes = BASE64.decode(encoded_key)?;
         let bytes: [u8; 32] = bytes
@@ -136,6 +144,7 @@ impl OperationSigner {
         }))
     }
 
+    /// Wraps and signs an [`AgentOperation`] payload with an expiration bound to `AGENT_LEASE_SECONDS`.
     pub fn sign(
         &self,
         operation_id: String,
@@ -157,15 +166,18 @@ impl OperationSigner {
         Ok(operation)
     }
 
+    /// Returns the identifier of the active controller signing key.
     pub fn key_id(&self) -> &str {
         &self.key_id
     }
 
+    /// Returns the base64-encoded Ed25519 public verifying key shared with enrolling agents.
     pub fn verifying_key_base64(&self) -> String {
         BASE64.encode(self.key.verifying_key().to_bytes())
     }
 }
 
+/// Axum WebSocket upgrade handler authenticating trusted mTLS proxy headers for deploy agents.
 pub async fn connect(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -313,7 +325,7 @@ async fn run_socket(
                         // The store did not answer: keep the operation and ask again.
                         Err(error) => tracing::warn!(%error, %operation_id, "operation lease renewal failed"),
                     }
-                    // F29: the agent sent its result once; keep asking the store
+                    // The agent sent its result once; keep asking the store
                     // to record it rather than holding the lease on it forever.
                     if let Some(pending) = pending_terminal.as_mut() {
                         let outcome = record_terminal(

@@ -1,5 +1,5 @@
 //! What the proxy lets through in its sandbox pool role, decided from the
-//! request alone (ADR-0224 A8). The update agent's role is [`crate::compose`].
+//! request alone (ADR-0224). The update agent's role is [`crate::compose`].
 //!
 //! Pure: every decision here is a function of the method, the path, the query
 //! and the body. The two decisions that need the daemon's word (does this

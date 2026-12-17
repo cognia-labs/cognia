@@ -1,5 +1,5 @@
 //! `ExecBackend` — the execution-plane seam for external agents
-//! (ADR-0059 D2, slice R10).
+//! (ADR-0059, slice R10).
 //!
 //! `external_agent/process.rs` assumes "spawn = local tokio process". This
 //! trait collapses that assumption so the topology ladder can swap it:

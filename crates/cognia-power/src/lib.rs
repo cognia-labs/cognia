@@ -55,7 +55,7 @@ pub enum WakeReason {
     /// the same coordinator that drives the browser `navigator.wakeLock` on
     /// every non-desktop shell.
     ScreenAwake(String),
-    /// The desktop is in always-on host mode (ADR-0224 A3): it is the machine
+    /// The desktop is in always-on host mode (ADR-0224): it is the machine
     /// the account's bots, connectors and scheduled tasks run on, so it must
     /// not idle-sleep while the user is away. One holder, set with
     /// [`set_host_mode_hold`], never stacked.
@@ -322,7 +322,7 @@ pub fn set_screen_holds(holders: &[String]) {
     reconcile();
 }
 
-/// Hold or drop the always-on host mode's wake (ADR-0224 A3).
+/// Hold or drop the always-on host mode's wake (ADR-0224).
 ///
 /// A switch, not a counted pair: the mode is one persisted flag, and the
 /// desktop re-applies it at boot and on every change. Pairs would stack a

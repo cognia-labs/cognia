@@ -1,3 +1,9 @@
+//! Deployment platform drivers for the deploy agent.
+//!
+//! Defines the [`Driver`] trait and dispatches release activation, preflight
+//! checks, smoke tests, backups/restores, key rotation, status collection, and
+//! log streaming across Docker Compose and Kubernetes targets.
+
 use async_trait::async_trait;
 use cognia_deployment::agent_protocol::AgentRelease;
 use cognia_deployment::{DeploymentTarget, DeploymentTopology, SecretConfig, TlsConfig};
@@ -26,6 +32,7 @@ pub struct ActiveRelease<'a> {
     pub target: &'a DeploymentTarget,
 }
 
+/// Errors returned by deployment platform driver operations.
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {
     #[error("platform command failed: {0}")]
@@ -36,6 +43,8 @@ pub enum DriverError {
     Configuration(String),
 }
 
+/// Platform-agnostic interface implemented by each deployment target driver
+/// (Docker Compose and Kubernetes).
 #[async_trait]
 pub trait Driver: Send + Sync {
     async fn preflight(&self, target_revision: i64) -> Result<Value, DriverError>;
@@ -65,6 +74,8 @@ pub trait Driver: Send + Sync {
     ) -> Result<Value, DriverError>;
 }
 
+/// Concrete platform driver enum dispatching to either [`ComposeDriver`] or
+/// [`KubernetesDriver`].
 pub enum PlatformDriver {
     Compose(ComposeDriver),
     Kubernetes(KubernetesDriver),
@@ -2460,7 +2471,7 @@ esac
             ("", "pods", &["get", "list", "watch"]),
             ("", "pods/exec", &["create"]),
             ("", "pods/log", &["get"]),
-            // The restore PVC, and a retried restore's leftover (F30).
+            // The restore PVC, and a retried restore's leftover.
             ("", "persistentvolumeclaims", &["get", "create", "delete"]),
             (
                 "snapshot.storage.k8s.io",

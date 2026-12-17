@@ -1,5 +1,5 @@
 //! The companion's wire contract as compiled into the host (ADR-0175,
-//! ADR-0196 P4).
+//! ADR-0196).
 //!
 //! - [`command_manifest`] — every command descriptor, rendered from
 //!   `protocol/companion-commands.json` into `generated/known_commands.rs` by

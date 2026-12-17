@@ -1,4 +1,4 @@
-//! The agent's side of a Compose host's update (ADR-0224 A10).
+//! The agent's side of a Compose host's update (ADR-0224).
 //!
 //! 1. **Prepare**, while the host keeps taking writes: check the signed
 //!    catalog for the host's channel and platform, then the Worker's rollout

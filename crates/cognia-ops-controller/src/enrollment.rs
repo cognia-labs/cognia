@@ -1,3 +1,8 @@
+//! Client certificate issuance for deploy agent enrollment and rotation.
+//!
+//! Validates certificate signing requests (CSRs) from deploy agents and issues
+//! short-lived X.509 client certificates signed by the controller's CA.
+
 use chrono::{DateTime, Duration, Utc};
 use rcgen::{
     CertificateSigningRequestParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
@@ -6,6 +11,7 @@ use rcgen::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+/// Issued X.509 client certificate bundle returned to an enrolling deploy agent.
 #[derive(Clone, Debug)]
 pub struct IssuedCertificate {
     pub certificate_pem: String,
@@ -14,6 +20,7 @@ pub struct IssuedCertificate {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Abstraction for signing deploy agent CSRs with a certificate authority.
 pub trait CertificateIssuer: Send + Sync {
     fn issue(
         &self,
@@ -23,6 +30,7 @@ pub trait CertificateIssuer: Send + Sync {
     ) -> anyhow::Result<IssuedCertificate>;
 }
 
+/// `rcgen`-backed [`CertificateIssuer`] signing agent CSRs with a PEM-encoded CA key pair.
 pub struct RcgenCertificateIssuer {
     ca_certificate_pem: String,
     ca_issuer: rcgen::Issuer<'static, KeyPair>,
@@ -30,6 +38,7 @@ pub struct RcgenCertificateIssuer {
 }
 
 impl RcgenCertificateIssuer {
+    /// Loads a CA certificate and private key from PEM strings and configures issued certificate validity.
     pub fn from_pem(
         ca_certificate_pem: String,
         ca_private_key_pem: &str,

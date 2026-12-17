@@ -1,7 +1,7 @@
 //! `cognia://artifact-app/<installId>`: the one URL an entry opens (the
 //! launcher builds it, plan D1), parsed strictly at the host's event entry so
 //! every launch path, cold or warm, OS entry or in-app, shares one check
-//! (plan §5). The id is only a locator; everything else about the launch is
+//!. The id is only a locator; everything else about the launch is
 //! decided by the receipt, the lease rules and the main window.
 
 use crate::ids::InstallId;

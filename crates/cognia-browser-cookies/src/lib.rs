@@ -1,5 +1,5 @@
 //! Importing sign-ins from the browsers installed on this machine
-//! (ADR-0073, amended by ADR-0201; crate split in ADR-0196 P6g).
+//! (ADR-0073, amended by ADR-0201; crate split in ADR-0196).
 //!
 //! - [`browsers`] names every supported browser and finds its profiles on
 //!   macOS, Windows and Linux.

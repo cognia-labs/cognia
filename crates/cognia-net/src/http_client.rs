@@ -176,11 +176,16 @@ fn rate_limits() -> &'static Arc<Mutex<HashMap<String, TokenBucket>>> {
 /// whole test process shares a single per-host budget; they refill it here.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_rate_limits_for_tests() {
-    rate_limits().lock().unwrap().clear();
+    rate_limits()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
 }
 
 fn check_rate_limit(host: &str) -> Result<(), Duration> {
-    let mut map = rate_limits().lock().unwrap();
+    let mut map = rate_limits()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let bucket = map
         .entry(host.to_string())
         .or_insert_with(|| TokenBucket::new(DEFAULT_MAX_TOKENS));

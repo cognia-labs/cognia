@@ -1,11 +1,11 @@
-//! The always-on server host's own service (ADR-0224 A1).
+//! The always-on server host's own service (ADR-0224).
 //!
 //! A host install is a directory with a fixed layout (see [`HostLayout`]): the
 //! `cognia-server` front door, the brain, its sidecars and a pinned Node.
 //! Installing the service copies it into the data dir's install home
 //! (`install/versions/<version>`, with `install/current` pointing at it; see
 //! [`crate::install_home`]) and runs `cognia-server serve` through `current`, so
-//! the host can later swap in a new version itself (ADR-0224 A10). The master
+//! the host can later swap in a new version itself (ADR-0224). The master
 //! key lives in a 0600 file the service account owns, or, for a Linux system
 //! service, in a root-only file handed over as a systemd credential.
 

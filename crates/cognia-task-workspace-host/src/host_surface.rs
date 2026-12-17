@@ -1,6 +1,6 @@
 //! Shared task-workspace command surface for desktop and headless runtimes.
 //!
-//! ADR-0196 P6f: moved out of `app_lib`. The service slot, host maintenance,
+//! ADR-0196: moved out of `app_lib`. The service slot, host maintenance,
 //! the worktree-lifecycle hook sink and the command bodies are Tauri-free, so
 //! the headless server reaches them without the desktop. `tauri-host` adds the
 //! command attributes and the four commands that watch a run through the
@@ -77,7 +77,7 @@ pub fn install(data_dir: PathBuf) -> Result<Arc<TaskWorkspaceService>, String> {
         config.retention = std::time::Duration::from_secs(days.saturating_mul(24 * 60 * 60));
     }
     // A worktree over a supplied checkout backfills its own base into the
-    // mirror (ADR-0176 A2); a private repository needs the git credential a
+    // mirror (ADR-0176); a private repository needs the git credential a
     // paired device stored for its host, the one the supply itself uses.
     config.mirror_credentials = Some(cognia_task_workspace::MirrorCredentials::new(|remote| {
         cognia_secrets::host_secrets::git_token_for_remote(remote)
@@ -345,7 +345,7 @@ fn spawn_worktree_hook(
 }
 
 /// Who asked for a manual worktree operation, named in its hook payload
-/// (F33). The source-control panel and a paired client through the Host RPC
+///. The source-control panel and a paired client through the Host RPC
 /// pass it; every field is optional.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -685,7 +685,7 @@ pub async fn task_workspace_bundle_list() -> Result<Vec<WorkspaceBundle>, String
 /// service-token gated.
 ///
 /// A caller that sends no token gets the one this host keeps for the
-/// remote's git host, if a paired device stored one (ADR-0224 A6): an
+/// remote's git host, if a paired device stored one (ADR-0224): an
 /// always-on host clones for work nobody is there to authenticate.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_remote_source_ensure(
@@ -717,7 +717,7 @@ pub async fn task_workspace_session_scratch_ensure(
 }
 
 // ---------------------------------------------------------------------------
-// Working-copy snapshots (ADR-0224 A11b)
+// Working-copy snapshots (ADR-0224)
 // ---------------------------------------------------------------------------
 
 /// Snapshot a folder on this device for an always-on host: a binary patch
@@ -802,7 +802,7 @@ pub async fn code_snapshot_checkout_get(
     blocking(move |service| service.code_checkout(&checkout_id)).await
 }
 
-/// Export the work a handed-over checkout holds (ADR-0224 A11c). The push
+/// Export the work a handed-over checkout holds (ADR-0224). The push
 /// carries the git credential this host stored for the remote's host, as the
 /// fetch in [`code_snapshot_apply`] did; a caller never sends one.
 pub async fn code_checkout_export(mut input: ExportCodeCheckout) -> Result<CodeResult, String> {
@@ -1158,7 +1158,7 @@ pub async fn task_workspace_maintenance_run(
     .await
 }
 
-/// One page of workspace maintenance events (ADR-0175 B3). The store answers
+/// One page of workspace maintenance events (ADR-0175). The store answers
 /// its newest thousand at most and the page walks them.
 pub fn maintenance_events_page(
     service: &TaskWorkspaceService,
@@ -1168,7 +1168,7 @@ pub fn maintenance_events_page(
     cognia_problem::paging::Page::slice_all(all, page, 100).map_err(|error| error.to_string())
 }
 
-/// One page of a run's resource events in sequence order (ADR-0175 B3). The
+/// One page of a run's resource events in sequence order (ADR-0175). The
 /// token carries the last sequence the caller saw.
 pub fn resource_events_page(
     service: &TaskWorkspaceService,
@@ -1208,7 +1208,7 @@ pub async fn task_workspace_maintenance_events(
 
 /// Stop an acquisition in flight: a `task_workspace_begin` by its run id, a
 /// `task_workspace_bundle_acquire` by its owner, a restore by its workspace id
-/// (ADR-0176 A1). Synchronous: it only flips a token, and must not queue
+/// (ADR-0176). Synchronous: it only flips a token, and must not queue
 /// behind the acquisitions it exists to stop.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn task_workspace_acquisition_cancel(
@@ -1760,7 +1760,7 @@ pub async fn task_workspace_managed_delete(workspace_id: String) -> Result<(), S
 /// `git worktree add -b` for a manual caller, followed by its
 /// `WorktreeCreate` hook. The desktop's command and the Host RPC a paired
 /// client reaches both run this, so the Host that made the worktree reports
-/// it whichever client asked (F33).
+/// it whichever client asked.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn git_worktree_add(
     repo_path: String,
@@ -2111,7 +2111,7 @@ pub async fn task_resource_upload_abort(handle_id: String) -> Result<(), String>
     blocking(move |service| service.abort_resource_upload(&handle_id)).await
 }
 
-/// Open a verified, chunked upload into `root` (ADR-0262 S6): the bytes land
+/// Open a verified, chunked upload into `root` (ADR-0262): the bytes land
 /// at `rel_path` only once their length and SHA-256 match. The caller has
 /// authorized `root` (the companion RPC checks it before calling).
 /// `allow_sensitive` lets a person's explicit choice land at a name such as
@@ -2216,7 +2216,7 @@ pub async fn task_workspace_prune() -> Result<PruneOutcome, String> {
     blocking(TaskWorkspaceService::prune).await
 }
 
-// ── revision CAS over a workspace root (ADR-0188 B4, WP-D6's crate API) ──────
+// ── revision CAS over a workspace root (ADR-0188, WP-D6's crate API) ──────
 //
 // Three local-workspace operations the TS host had no way to reach: the
 // revision a delegate patch is cut from and checked against, the compare-and-
@@ -2241,7 +2241,7 @@ pub async fn task_workspace_revision_get(root: String) -> Result<WorkspaceRevisi
 }
 
 /// Apply a whole-file patch against the revision it declares. A workspace that
-/// moved is answered `conflict` with nothing written (DEL-04); a patch this
+/// moved is answered `conflict` with nothing written; a patch this
 /// host will not take — an unknown format, a path that leaves the root — is
 /// `refused` with the reason, never a partial write.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -2257,7 +2257,7 @@ pub async fn task_workspace_revision_apply(
 /// `whole: true` is the acceptance-report read: a report is parsed whole, so
 /// over its cap it answers `too_large` instead of truncating, and a command
 /// that wrote no report at all answers `missing` — which is what tells a run
-/// it is inconclusive rather than passed (DEL-02). Without it the read is the
+/// it is inconclusive rather than passed. Without it the read is the
 /// ordinary text read, which truncates at its limit and says so.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_revision_read(
@@ -3804,7 +3804,7 @@ mod tests {
         assert!(!whole.truncated);
 
         // A command that wrote no report at all is `missing`, which is what
-        // lets a run be called inconclusive instead of passed (DEL-02).
+        // lets a run be called inconclusive instead of passed.
         let missing =
             task_workspace_revision_read(root.clone(), "report.xml".into(), None, Some(true))
                 .await

@@ -68,7 +68,7 @@ pub enum SessionHistoryFsResult {
 
 const MAX_HISTORY_BLOB_BYTES: u64 = 32 * 1024 * 1024;
 /// Upper bound on text history payloads returned over IPC (plain or decompressed)
-/// to avoid unbounded allocation on corrupted or huge files (A21).
+/// to avoid unbounded allocation on corrupted or huge files.
 const MAX_HISTORY_TEXT_BYTES: u64 = 64 * 1024 * 1024;
 
 fn is_compressed_jsonl(path: &Path) -> bool {
@@ -167,7 +167,7 @@ fn confined_history_path(path: &Path, roots: &[PathBuf]) -> Result<Option<PathBu
     }
 }
 
-/// Narrow directory-existence check for native resume working directories (A07).
+/// Narrow directory-existence check for native resume working directories.
 ///
 /// Unlike `session_history_fs` (which confines reads strictly to agent history
 /// directories like `~/.codex/sessions`), a resumed session's `cwd` is an
@@ -742,7 +742,7 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
 
 /// Lightweight OpenCode session discovery that reads ONLY session metadata and
 /// per-session message counts/timestamps, completely skipping the `part` table
-/// (which holds the bulk of message/tool payload bytes) (A23).
+/// (which holds the bulk of message/tool payload bytes).
 fn build_session_summaries(conn: &Connection) -> Result<Vec<Value>, String> {
     let tables: Vec<String> = table_names_checked(conn)
         .map_err(|error| format!("opencode table discovery failed: {error}"))?
@@ -837,7 +837,7 @@ fn build_session_summaries(conn: &Connection) -> Result<Vec<Value>, String> {
 }
 
 /// Read lightweight summaries for every OpenCode session without scanning the
-/// `part` table (A23).
+/// `part` table.
 pub fn read_opencode_session_summaries(home: String) -> Result<Vec<Value>, String> {
     let path = candidate_db_paths(&home).into_iter().find(|p| p.exists());
     let Some(path) = path else {
@@ -858,7 +858,7 @@ pub fn read_opencode_session_summaries(home: String) -> Result<Vec<Value>, Strin
     })
 }
 
-/// Read only the requested OpenCode sessions (plus their descendants) (A23).
+/// Read only the requested OpenCode sessions (plus their descendants).
 pub fn read_opencode_sessions_by_ids(
     home: String,
     session_ids: Vec<String>,

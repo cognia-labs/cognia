@@ -334,9 +334,9 @@ pub const MAX_AUDIENCE_USERS: usize = 200;
 
 /// Who a grant is for.
 ///
-/// - `credentials`: whoever holds one of its WebDAV/SFTP credentials (P2).
+/// - `credentials`: whoever holds one of its WebDAV/SFTP credentials.
 /// - `collab`: members of the shared conversation the host is registered
-///   for on the collaboration server (P3). They reach the files through
+///   for on the collaboration server. They reach the files through
 ///   requests the server relays and this host answers; no credential exists.
 ///   `org_id` and `collab_session_id` are the registration the grant was made
 ///   under: a later registration does not inherit it.

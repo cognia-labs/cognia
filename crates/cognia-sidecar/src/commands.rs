@@ -1,3 +1,6 @@
+//! Host-agnostic Agent Host sidecar command builders, request validators,
+//! and stdin dispatchers shared by the desktop Tauri shell and headless RPC.
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -81,7 +84,7 @@ pub struct SendOptions {
     // ---- Provider routing (multi-provider port) -----------------------------
     /// Provider id this turn dispatches against. `None` (or `"anthropic"`)
     /// keeps the legacy Claude Agent SDK path; any other value flows through
-    /// `sidecar/dispatch/ai-sdk.mjs` (P2). Built-ins: `anthropic`, `openai`,
+    /// `sidecar/dispatch/ai-sdk.mjs`. Built-ins: `anthropic`, `openai`,
     /// `google`, `mistral`, `cohere`, `openrouter`. Custom provider ids also
     /// accepted (their AI SDK protocol arrives in `provider_credentials`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,11 +234,11 @@ impl SendOptions {
     }
 
     /// Fill the API key of a turn that names a provider but carries no key of
-    /// its own, from `key_for` (ADR-0224 A6: keys a paired owner device sealed
+    /// its own, from `key_for` (ADR-0224: keys a paired owner device sealed
     /// on this Host, which a phone driving the Host cannot hold). A key the
     /// turn carries always wins, Bedrock is left alone, and any non-empty
     /// `baseURL` must match the provider's canonical official endpoint so a
-    /// Host-sealed key can never be sent to an arbitrary custom endpoint (F14).
+    /// Host-sealed key can never be sent to an arbitrary custom endpoint.
     /// Returns whether it filled.
     pub fn fill_missing_provider_key(
         &mut self,
@@ -281,7 +284,7 @@ impl SendOptions {
 
 
 /// Canonical API hosts permitted to receive a Host-sealed key for a built-in
-/// provider (F14). Mirrors `BUILT_IN_PROVIDER_CATALOG` and `VENDOR_API_HOSTS`.
+/// provider. Mirrors `BUILT_IN_PROVIDER_CATALOG` and `VENDOR_API_HOSTS`.
 pub fn allows_host_sealed_provider_endpoint(provider: &str, base_url: &str) -> bool {
     let trimmed = base_url.trim();
     if trimmed.is_empty() {
@@ -395,6 +398,7 @@ fn canonical_cloud_provider_hosts(provider: &str) -> &'static [&'static str] {
     }
 }
 
+/// Snapshot of sidecar readiness, active session IDs, and sandbox capability flags.
 #[derive(Debug, Serialize)]
 pub struct SidecarStatus {
     pub ready: bool,
@@ -474,6 +478,7 @@ pub async fn claude_send_with_host(
     claude_send_with_host_and_id(host, state, session_id, prompt, options, None).await
 }
 
+/// Sends a prompt turn to the sidecar via `host`, attaching an optional command ID.
 pub async fn claude_send_with_host_and_id(
     host: Arc<dyn SidecarHost>,
     state: SidecarState,
@@ -561,6 +566,7 @@ fn validate_send_request(session_id: &str, prompt: &Value) -> Result<(), String>
     Ok(())
 }
 
+/// Writes a JSON control frame for an active sidecar run.
 pub async fn write_active_run_command(
     state: &SidecarState,
     message: &Value,
@@ -602,10 +608,12 @@ fn with_command_id(mut msg: Value, command_id: Option<String>) -> Value {
     msg
 }
 
+/// Requests interruption of an active sidecar session without an explicit command ID.
 pub async fn claude_interrupt_impl(state: &SidecarState, session_id: String) -> Result<(), String> {
     claude_interrupt_impl_with_id(state, session_id, None).await
 }
 
+/// Requests interruption of an active sidecar session with an optional command ID and waits for settlement.
 pub async fn claude_interrupt_impl_with_id(
     state: &SidecarState,
     session_id: String,
@@ -619,6 +627,7 @@ pub async fn claude_interrupt_impl_with_id(
     state.wait_automation_settled(Some(&session_id)).await
 }
 
+/// Triggers conversation compaction on an active sidecar session.
 pub async fn claude_compact_impl_with_id(
     state: &SidecarState,
     session_id: String,
@@ -632,6 +641,7 @@ pub async fn claude_compact_impl_with_id(
     state.write_command(&msg).await
 }
 
+/// Sends a tool-permission approval decision to the sidecar for an active session.
 #[allow(clippy::too_many_arguments)]
 pub async fn claude_approve_impl_with_id(
     state: &SidecarState,
@@ -662,6 +672,7 @@ pub async fn claude_approve_impl_with_id(
     state.write_command(&payload).await
 }
 
+/// Closes a live sidecar session and waits for pending automation state to settle.
 pub async fn claude_close_session_impl_with_id(
     state: &SidecarState,
     session_id: String,
@@ -675,6 +686,7 @@ pub async fn claude_close_session_impl_with_id(
     state.wait_automation_settled(Some(&session_id)).await
 }
 
+/// Returns the current sidecar readiness, live session list, and sandbox capability status.
 pub async fn claude_sidecar_status_impl(state: &SidecarState) -> Result<SidecarStatus, String> {
     Ok(SidecarStatus {
         ready: state.is_ready().await,
@@ -683,6 +695,7 @@ pub async fn claude_sidecar_status_impl(state: &SidecarState) -> Result<SidecarS
     })
 }
 
+/// Dispatches a session restore command to the sidecar.
 pub async fn claude_restore_impl(
     state: &SidecarState,
     session_id: String,
@@ -709,6 +722,7 @@ fn build_set_mode_payload(
     ))
 }
 
+/// Updates the active permission mode for a live sidecar session.
 pub async fn claude_set_mode_impl_with_id(
     state: &SidecarState,
     session_id: String,
@@ -891,6 +905,7 @@ pub async fn agent_session_api_impl(
     state.write_command(&payload).await
 }
 
+/// Validates and constructs a sidecar feature-call request payload.
 pub fn build_feature_call_payload(mut request: Value) -> Result<Value, String> {
     let object = request
         .as_object_mut()
@@ -1078,6 +1093,7 @@ pub fn build_remote_tool_host_payload(
     Ok(payload)
 }
 
+/// Dispatches a scoped remote tool-host control command through the sidecar.
 pub async fn remote_tool_host_control_impl(
     host: Arc<dyn SidecarHost>,
     state: SidecarState,
@@ -1107,6 +1123,7 @@ fn build_plugin_tool_response_payload(
     })
 }
 
+/// Sends a plugin tool execution response back to the sidecar for a pending call.
 pub async fn claude_plugin_tool_response_impl(
     state: &SidecarState,
     session_id: String,
@@ -1150,6 +1167,7 @@ fn build_tool_result_decision_payload(
     })
 }
 
+/// Sends a post-tool-result decision frame back to the sidecar.
 pub async fn claude_tool_result_decision_impl(
     state: &SidecarState,
     session_id: String,
@@ -1197,7 +1215,7 @@ fn build_call_reserve_decision_payload(
 }
 
 /// The body of `claude_call_reserve_decision`, shared with the companion
-/// RPC's `claude_call_reserve_respond` arm (ADR-0188 D25): a web or mobile
+/// RPC's `claude_call_reserve_respond` arm (ADR-0188): a web or mobile
 /// companion whose renderer started the turn answers the reservation through
 /// the paired host, which writes the same frame to its own sidecar.
 #[allow(clippy::too_many_arguments)]
@@ -1217,6 +1235,7 @@ pub async fn claude_call_reserve_decision_impl(
     state.write_command(&payload).await
 }
 
+/// Forwards a protocol-adapter control message to the sidecar.
 pub async fn claude_protocol_adapter_message_impl(
     state: &SidecarState,
     message: Value,

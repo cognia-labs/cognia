@@ -1,3 +1,9 @@
+//! Timeline rendering and effect/transition validation for local video exports.
+//!
+//! Translates multi-clip editing requests (trimming, playback speed, visual
+//! effects, and cross-clip transitions) into an FFmpeg `filter_complex` graph
+//! and executes the export with bounded duration and output size limits.
+
 use super::{run_process, VideoError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,9 +14,12 @@ use std::time::Duration;
 
 const RENDER_TIMEOUT: Duration = Duration::from_secs(1_200);
 const MAX_TIMELINE_CLIPS: usize = 64;
+/// Maximum total timeline duration accepted for native export (30 minutes).
 pub(crate) const MAX_TIMELINE_DURATION_SECONDS: f64 = 1_800.0;
+/// Maximum output file size accepted from a native timeline export (128 MiB).
 pub(crate) const MAX_EXPORT_BYTES: u64 = 128 * 1024 * 1024;
 
+/// A single visual effect applied to a clip during timeline rendering.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoEffectSpec {
@@ -19,6 +28,7 @@ pub struct VideoEffectSpec {
     pub params: HashMap<String, Value>,
 }
 
+/// A transition applied between two consecutive clips on the timeline.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoTransitionSpec {
@@ -87,6 +97,7 @@ fn effect_name(id: &str) -> &str {
     id.rsplit(':').next().unwrap_or(id)
 }
 
+/// Validates that an effect identifier is supported and its numeric parameters are within bounds.
 pub(crate) fn validate_effect(effect: &VideoEffectSpec) -> Result<(), VideoError> {
     match effect_name(&effect.id) {
         "brightness-contrast" => {
@@ -115,6 +126,7 @@ pub(crate) fn validate_effect(effect: &VideoEffectSpec) -> Result<(), VideoError
     Ok(())
 }
 
+/// Validates that a transition kind is supported and its duration fits both adjacent clips.
 pub(crate) fn validate_transition(
     transition: &VideoTransitionSpec,
     from_duration: f64,
@@ -510,6 +522,7 @@ fn output_args(options: &VideoExportOptions, output_path: &Path) -> Vec<OsString
     args
 }
 
+/// Validates, builds the FFmpeg filter graph, and renders the clip timeline to `output_path`.
 pub(crate) async fn render_timeline(
     clips: &[VideoRenderClip],
     options: &VideoExportOptions,

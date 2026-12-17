@@ -1,4 +1,4 @@
-//! The desktop's remote sandboxes (ADR-0221 D10).
+//! The desktop's remote sandboxes (ADR-0221).
 //!
 //! A desktop has no Ops Controller to hand it a baseline, so its "Remote
 //! sandboxes" settings section writes one document — the providers file plus

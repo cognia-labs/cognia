@@ -1,3 +1,8 @@
+//! Format-aware reading and atomic writing for external agent config files.
+//!
+//! Parses JSON, JSONC, and TOML files into a canonical JSON tree and writes
+//! updates back atomically while preserving existing TOML comments and key order.
+
 // Format-aware read/write for agent config files. JSON / JSONC / TOML.
 //
 // Read returns the canonical JSON tree the frontend adapters consume:

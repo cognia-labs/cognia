@@ -164,7 +164,7 @@ fn a_cold_launch_from_an_entry_waits_for_the_account_and_opens_only_the_app() {
     let apps = ArtifactApps::new();
     let start = Instant::now();
 
-    // D3: `Opened` arrives before `Ready`, before setup, before the locator.
+    // `Opened` arrives before `Ready`, before setup, before the locator.
     let captured = apps.capture_urls([url(1)], LaunchSource::Opened, start);
     assert_eq!(captured.queued, [install(1)]);
     assert!(captured.dispatch.is_empty(), "no account is unlocked yet");

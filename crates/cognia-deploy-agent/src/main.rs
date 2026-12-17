@@ -23,7 +23,7 @@ struct Args {
 enum Command {
     Run,
     Enroll(Box<EnrollArgs>),
-    /// Standalone host mode: update one always-on Compose host (ADR-0224 A10).
+    /// Standalone host mode: update one always-on Compose host (ADR-0224).
     #[cfg(unix)]
     HostUpdates(HostUpdatesArgs),
 }

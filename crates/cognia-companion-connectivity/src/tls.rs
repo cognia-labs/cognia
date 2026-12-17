@@ -13,7 +13,7 @@
 //! # Why not Let's Encrypt / ACME?
 //!
 //! The desktop server runs on a user's laptop with no public DNS. Issuing a
-//! real cert would require a tunnel (cloudflared) which is opt-in (Wave 1.6).
+//! real cert would require a tunnel (cloudflared) which is opt-in.
 //! The pinned-self-signed approach gives end-to-end encryption + identity
 //! without any infrastructure dependency.
 

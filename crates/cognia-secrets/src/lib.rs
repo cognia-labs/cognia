@@ -10,7 +10,7 @@
 //! - [`api_key`] — the in-process Anthropic provider env store pushed by the
 //!   frontend and injected into the sidecar environment at spawn.
 //! - [`host_secrets`] — provider, git and connector secrets a paired device
-//!   keeps on an always-on host, indexed by writer (ADR-0224 A6).
+//!   keeps on an always-on host, indexed by writer (ADR-0224).
 //!
 //! `app_lib` re-aliases each module (`pub use cognia_secrets::secret_store;`)
 //! so existing `crate::secret_store::…` call sites are unchanged. The thin

@@ -1,3 +1,8 @@
+//! Persistent storage abstraction and PostgreSQL/in-memory implementations for the ops controller.
+//!
+//! Manages deployment target registrations, operation lifecycles, idempotency
+//! keys, release bundle history, recovery points, admin leases, and audit logs.
+
 use crate::model::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -13,6 +18,7 @@ use tokio_postgres::{Config, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 
+/// Error variants returned by [`Store`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("record not found")]
@@ -29,31 +35,38 @@ pub enum StoreError {
     Database(String),
 }
 
+/// Async storage backend for deployment targets, operations, backups, and agent state.
 #[async_trait]
 pub trait Store: Send + Sync {
+    /// Registers or updates a deployment target idempotently for `tenant_id` and returns its detail.
     async fn register_target(
         &self,
         tenant_id: &str,
         target: DeploymentTarget,
         idempotency_key: &str,
     ) -> Result<ServerDetail, StoreError>;
+    /// Lists summary records for all deployment targets belonging to `tenant_id`.
     async fn list_servers(&self, tenant_id: &str) -> Result<Vec<ServerSummary>, StoreError>;
+    /// Fetches detailed target metadata, revision, and capabilities for a single server.
     async fn get_server(
         &self,
         tenant_id: &str,
         target_id: &str,
     ) -> Result<Option<ServerDetail>, StoreError>;
+    /// Retrieves the stored `DeploymentTarget` specification used to sign agent release operations.
     async fn get_deployment_target(
         &self,
         tenant_id: &str,
         target_id: &str,
     ) -> Result<Option<DeploymentTarget>, StoreError>;
+    /// Returns up to `limit` recent diagnostic log entries collected for `target_id`.
     async fn list_logs(
         &self,
         tenant_id: &str,
         target_id: &str,
         limit: usize,
     ) -> Result<Vec<LogEntry>, StoreError>;
+    /// Lists verified and unverified backup recovery points recorded for `target_id`.
     async fn list_backups(
         &self,
         tenant_id: &str,
@@ -67,12 +80,15 @@ pub trait Store: Send + Sync {
         tenant_id: &str,
         target_id: &str,
     ) -> Result<Vec<ReleaseBundle>, StoreError>;
+    /// Enqueues a new operation, enforcing idempotency keys and optional single-use admin leases.
     async fn create_operation(&self, input: NewOperation) -> Result<Operation, StoreError>;
+    /// Looks up a previously created operation by its tenant-scoped idempotency key.
     async fn operation_by_idempotency(
         &self,
         tenant_id: &str,
         idempotency_key: &str,
     ) -> Result<Option<Operation>, StoreError>;
+    /// Fetches a single operation record by tenant and operation UUID.
     async fn get_operation(
         &self,
         tenant_id: &str,
@@ -104,11 +120,13 @@ pub trait Store: Send + Sync {
         tenant_id: &str,
         operation_id: Uuid,
     ) -> Result<Vec<OperationEvent>, StoreError>;
+    /// Returns tenant operation events strictly newer than `event_id` for SSE replay and polling.
     async fn events_after(
         &self,
         tenant_id: &str,
         event_id: i64,
     ) -> Result<Vec<OperationEvent>, StoreError>;
+    /// Mints a short-lived, single-use admin lease authorizing `operation` on `target_id`.
     async fn create_admin_lease(
         &self,
         tenant_id: &str,
@@ -117,6 +135,7 @@ pub trait Store: Send + Sync {
         operation: OperationKind,
         ttl: Duration,
     ) -> Result<AdminLease, StoreError>;
+    /// Checks whether a supplied admin lease token is active and matches the tenant, subject, target, and operation.
     async fn validate_admin_lease(
         &self,
         tenant_id: &str,
@@ -125,6 +144,7 @@ pub trait Store: Send + Sync {
         operation: OperationKind,
         token: &str,
     ) -> Result<bool, StoreError>;
+    /// Issues a time-limited one-time enrollment token for registering a deploy agent on `target_id`.
     async fn create_enrollment_token(
         &self,
         tenant_id: &str,
@@ -132,7 +152,9 @@ pub trait Store: Send + Sync {
         created_by: &str,
         ttl: Duration,
     ) -> Result<EnrollmentToken, StoreError>;
+    /// Consumes a valid one-time enrollment token and returns the tenant/target grant it unlocks.
     async fn consume_enrollment(&self, token: &str) -> Result<EnrollmentGrant, StoreError>;
+    /// Persists an enrolled deploy agent and its issued client certificate fingerprint and expiry.
     async fn register_agent(
         &self,
         grant: &EnrollmentGrant,
@@ -140,18 +162,21 @@ pub trait Store: Send + Sync {
         certificate_fingerprint: &str,
         certificate_expires_at: DateTime<Utc>,
     ) -> Result<(), StoreError>;
+    /// Verifies an agent ID, target ID, and mTLS certificate fingerprint against enrolled records.
     async fn authenticate_agent(
         &self,
         agent_id: &str,
         target_id: &str,
         certificate_fingerprint: &str,
     ) -> Result<Option<AgentIdentity>, StoreError>;
+    /// Updates last-seen timestamp and optional workload readiness health for a connected agent's target.
     async fn record_agent_heartbeat(
         &self,
         tenant_id: &str,
         target_id: &str,
         ready: Option<bool>,
     ) -> Result<(), StoreError>;
+    /// Atomically claims the next queued operation for `target_id` under a target lock leased to `worker_id`.
     async fn claim_operation_for_target(
         &self,
         tenant_id: &str,
@@ -217,6 +242,7 @@ struct MemoryEnrollment {
     expires_at: DateTime<Utc>,
 }
 
+/// Mutex-guarded in-memory [`Store`] implementation used in tests and local development.
 #[derive(Default)]
 pub struct InMemoryStore {
     inner: Mutex<MemoryData>,
@@ -767,11 +793,13 @@ async fn cross_tenant_scope<'a>(
 /// outlive the statement that needed it.
 pub const SET_CROSS_TENANT_SQL: &str = "SELECT set_config('app.cross_tenant', 'on', true)";
 
+/// PostgreSQL-backed [`Store`] enforcing row-level tenant isolation and transactional leases.
 pub struct PgStore {
     pool: Pool,
 }
 
 impl PgStore {
+    /// Connects to PostgreSQL over TLS, builds a connection pool, and applies schema migrations.
     pub async fn connect(database_url: &str, max_connections: usize) -> anyhow::Result<Self> {
         let config: Config = database_url.parse()?;
         let native_certificates = rustls_native_certs::load_native_certs();
@@ -898,6 +926,7 @@ impl PgStore {
         Ok(changed == 1)
     }
 
+    /// Returns operations with expired agent leases back to `queued` and clears stale target locks.
     pub async fn requeue_expired_leases(&self) -> Result<u64, StoreError> {
         let mut client = self.client().await?;
         // Cross-tenant on purpose: a lease expires on wall-clock time, not on

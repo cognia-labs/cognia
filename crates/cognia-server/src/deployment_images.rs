@@ -1,4 +1,4 @@
-//! A production deployment runs only images pinned by digest (F05).
+//! A production deployment runs only images pinned by digest.
 //!
 //! The production Compose overlays name every image the stack runs, one
 //! variable each (`COGNIA_DEPLOYMENT_IMAGE_<NAME>`, so each overlay adds its
@@ -9,7 +9,7 @@
 //! code on the next pull, and a rollback would not return to what ran.
 //!
 //! The same flag makes the agent bundle required while the sandbox pool is
-//! on (F06): without one no task container starts, so the built-in Bash,
+//! on: without one no task container starts, so the built-in Bash,
 //! Edit and Write tools of every dispatched run are refused while the Host
 //! reports ready. A production stack that wants no sandbox says so with
 //! `COGNIA_SANDBOX_POOL_ENABLED=false`.

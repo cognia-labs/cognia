@@ -383,7 +383,7 @@ impl Proxy {
         Ok(replaced)
     }
 
-    /// The sandbox pool's checks (ADR-0224 A8).
+    /// The sandbox pool's checks (ADR-0224).
     async fn admit_pool(
         &self,
         policy: &PoolPolicy,

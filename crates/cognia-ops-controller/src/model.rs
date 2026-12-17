@@ -1,9 +1,12 @@
+//! Domain data types shared across the ops controller API, storage, and agent gateway.
+
 use chrono::{DateTime, Utc};
 use cognia_deployment::{OperationKind, OperationState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+/// Compact summary of a managed deployment target returned in fleet listings.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSummary {
@@ -16,6 +19,7 @@ pub struct ServerSummary {
     pub last_seen_at: Option<DateTime<Utc>>,
 }
 
+/// Aggregate health status reported for a managed deployment target.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerHealth {
@@ -25,6 +29,7 @@ pub enum ServerHealth {
     Unknown,
 }
 
+/// Detailed view of a deployment target including revision, certification issues, and capabilities.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerDetail {
@@ -36,6 +41,7 @@ pub struct ServerDetail {
     pub capabilities: ProviderCapabilities,
 }
 
+/// Supported topologies, snapshot/secret/TLS providers, and object-store protocols advertised by the controller.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCapabilities {
@@ -70,6 +76,7 @@ impl Default for ProviderCapabilities {
     }
 }
 
+/// Recorded backup snapshot or object-store archive available for target restore.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryPoint {
@@ -82,12 +89,14 @@ pub struct RecoveryPoint {
     pub verified: bool,
 }
 
+/// Structured backup completion payload reported by a deploy agent.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentBackupResult {
     pub recovery_points: Vec<AgentRecoveryPoint>,
 }
 
+/// Individual recovery point entry reported by a deploy agent after a backup operation.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentRecoveryPoint {
@@ -99,6 +108,7 @@ pub struct AgentRecoveryPoint {
     pub created_at: DateTime<Utc>,
 }
 
+/// Storage mechanism backing a [`RecoveryPoint`].
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RecoveryPointKind {
@@ -120,6 +130,7 @@ pub struct ReleaseBundle {
     pub last_active_at: DateTime<Utc>,
 }
 
+/// Persisted diagnostic log entry collected from a managed deployment target.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
@@ -131,6 +142,7 @@ pub struct LogEntry {
     pub message: String,
 }
 
+/// Stateful lifecycle operation queued by an operator and executed by a deploy agent.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
@@ -148,6 +160,7 @@ pub struct Operation {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Append-only state transition event emitted for an [`Operation`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationEvent {
@@ -159,12 +172,14 @@ pub struct OperationEvent {
     pub message: String,
 }
 
+/// Tenant-scoped wrapper pairing an [`OperationEvent`] with its owning tenant identifier.
 #[derive(Clone, Debug)]
 pub struct TenantOperationEvent {
     pub tenant_id: String,
     pub event: OperationEvent,
 }
 
+/// Machine-readable error envelope returned by controller APIs and failed operations.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsErrorBody {
@@ -174,6 +189,7 @@ pub struct OpsErrorBody {
     pub details: Option<Value>,
 }
 
+/// Input parameters for queuing a new idempotent operation in the store.
 #[derive(Clone, Debug)]
 pub struct NewOperation {
     pub tenant_id: String,
@@ -185,6 +201,7 @@ pub struct NewOperation {
     pub admin_lease: Option<String>,
 }
 
+/// Request payload for minting a single-use admin lease authorizing a high-risk operation.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateAdminLeaseRequest {
@@ -193,6 +210,7 @@ pub struct CreateAdminLeaseRequest {
     pub ttl_seconds: Option<u64>,
 }
 
+/// Issued single-use admin lease token and expiration timestamp.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminLease {
@@ -200,6 +218,7 @@ pub struct AdminLease {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Request payload for generating a time-limited deploy agent enrollment token.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateEnrollmentTokenRequest {
@@ -207,6 +226,7 @@ pub struct CreateEnrollmentTokenRequest {
     pub ttl_seconds: Option<u64>,
 }
 
+/// Issued one-time enrollment token and expiration timestamp for onboarding an agent.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnrollmentToken {
@@ -214,6 +234,7 @@ pub struct EnrollmentToken {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Request payload submitting an enrollment token and CSR to issue an agent client certificate.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnrollAgentRequest {
@@ -222,6 +243,7 @@ pub struct EnrollAgentRequest {
     pub csr_pem: String,
 }
 
+/// Enrollment response containing the signed client certificate, CA chain, and controller signing key.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnrollAgentResponse {
@@ -234,12 +256,14 @@ pub struct EnrollAgentResponse {
     pub controller_signing_key: String,
 }
 
+/// Tenant and target binding unlocked by consuming a valid enrollment token.
 #[derive(Clone, Debug)]
 pub struct EnrollmentGrant {
     pub tenant_id: String,
     pub target_id: String,
 }
 
+/// Authenticated deploy agent identity resolved from a verified client certificate fingerprint.
 #[derive(Clone, Debug)]
 pub struct AgentIdentity {
     pub tenant_id: String,

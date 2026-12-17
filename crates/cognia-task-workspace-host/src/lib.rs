@@ -1,4 +1,4 @@
-//! The task-workspace host surface (ADR-0196 P6f): the process's service
+//! The task-workspace host surface (ADR-0196): the process's service
 //! slot, daily maintenance, the worktree-lifecycle hook sink, the resource
 //! event sinks and the `task_workspace_*` command bodies, over the sync
 //! `cognia-task-workspace` service. It owns the async runtime work that crate

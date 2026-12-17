@@ -1,4 +1,4 @@
-//! Secrets a paired device keeps on this host (ADR-0224 A6).
+//! Secrets a paired device keeps on this host (ADR-0224).
 //!
 //! An always-on host runs work nobody is watching, so the credentials that
 //! work needs have to live on it: model provider keys for unattended runs,

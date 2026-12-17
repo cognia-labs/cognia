@@ -5,14 +5,21 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+/// Wire protocol version for Darwin guest framing.
 pub const VERSION: u32 = 1;
+/// Maximum permitted JSON frame header size in bytes (256 KiB).
 pub const MAX_HEADER: usize = 256 * 1024;
+/// Maximum permitted binary frame payload size in bytes (8 MiB).
 pub const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
+/// Maximum number of files permitted in a single packed workspace payload.
 pub const MAX_WORKSPACE_FILES: usize = 512;
 
+/// Expected macOS bundle path for the guest CUA driver application.
 pub const DRIVER_APP: &str = "/Applications/CuaDriver.app";
+/// Expected macOS executable path inside [`DRIVER_APP`].
 pub const DRIVER_EXECUTABLE: &str = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
 
+/// Verified macOS codesign identity and runtime process metadata for the guest CUA driver daemon.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DriverIdentity {
@@ -25,6 +32,7 @@ pub struct DriverIdentity {
     pub daemon_uid: u32,
 }
 impl DriverIdentity {
+    /// Returns `true` if both identities refer to the same signed driver binary and UID.
     pub fn same_artifact(&self, other: &Self) -> bool {
         self.executable == other.executable
             && self.executable_hash == other.executable_hash
@@ -33,6 +41,7 @@ impl DriverIdentity {
             && self.code_hash == other.code_hash
             && self.daemon_uid == other.daemon_uid
     }
+    /// Parses `codesign -dvvv` output and runtime daemon metadata into a validated [`DriverIdentity`].
     pub fn from_codesign(
         output: &str,
         executable_hash: String,
@@ -61,6 +70,7 @@ impl DriverIdentity {
         identity.validate()?;
         Ok(identity)
     }
+    /// Validates executable path, hashes, team identifier, Apple anchor requirement, and non-zero PID/UID.
     pub fn validate(&self) -> Result<(), String> {
         if self.executable != DRIVER_EXECUTABLE
             || self.executable_hash.len() != 64
@@ -122,6 +132,7 @@ pub fn workspace_excluded(path: &str) -> bool {
     })
 }
 
+/// Manifest entry describing a relative file packed into a Darwin guest workspace payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceFile {
@@ -154,6 +165,7 @@ pub fn pack_workspace(
     Ok((manifest, body))
 }
 
+/// Validates paths, sizes, Unicode case collisions, and SHA-256 hashes while unpacking a workspace body.
 pub fn unpack_workspace(
     manifest: &[WorkspaceFile],
     body: &[u8],
@@ -226,6 +238,7 @@ pub fn unpack_workspace(
     Ok(files)
 }
 
+/// Unpacks and writes a validated workspace manifest and binary payload into an empty root directory.
 #[cfg(unix)]
 pub fn import_workspace(
     root: &Path,
@@ -260,6 +273,7 @@ pub fn import_workspace(
     Ok(())
 }
 
+/// Walks a workspace root directory, skips excluded trees, rejects symlinks, and packs files into a payload.
 #[cfg(unix)]
 pub fn export_workspace(root: &Path) -> Result<(Vec<WorkspaceFile>, Vec<u8>), String> {
     use std::os::unix::fs::MetadataExt;
@@ -314,6 +328,7 @@ pub fn export_workspace(root: &Path) -> Result<(Vec<WorkspaceFile>, Vec<u8>), St
     Ok((manifest, body))
 }
 
+/// Versioned request envelope binding an operation ID, VM instance identity, and payload length.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Envelope {
@@ -327,6 +342,7 @@ pub struct Envelope {
     pub request: Request,
 }
 
+/// Tagged operation payload sent from the Host to the Darwin guest helper.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
@@ -350,6 +366,7 @@ pub enum Request {
     },
 }
 
+/// Anchored workspace file read, write, replace, or line-insert operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FileOperation {
@@ -392,6 +409,7 @@ impl FileOperation {
     }
 }
 
+/// Framed response header returned by the Darwin guest helper for a completed operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reply {
@@ -402,6 +420,7 @@ pub struct Reply {
     pub error_code: Option<String>,
 }
 
+/// Writes a length-prefixed JSON header followed by its raw binary payload to `writer`.
 pub fn write_frame<T: Serialize>(
     writer: &mut impl Write,
     header: &T,
@@ -419,6 +438,7 @@ pub fn write_frame<T: Serialize>(
     writer.flush().map_err(|_| "frame_flush".into())
 }
 
+/// Reads and deserializes a bounded length-prefixed JSON frame header from `reader`.
 pub fn read_header<T: serde::de::DeserializeOwned>(reader: &mut impl Read) -> Result<T, String> {
     let mut size = [0; 4];
     reader.read_exact(&mut size).map_err(|_| "frame_eof")?;
@@ -431,6 +451,7 @@ pub fn read_header<T: serde::de::DeserializeOwned>(reader: &mut impl Read) -> Re
     serde_json::from_slice(&header).map_err(|_| "frame_schema".into())
 }
 
+/// Reads an exact binary payload of `size` bytes from `reader`, enforcing `MAX_PAYLOAD`.
 pub fn read_payload(reader: &mut impl Read, size: usize) -> Result<Vec<u8>, String> {
     if size > MAX_PAYLOAD {
         return Err("payload_limit".into());
@@ -440,6 +461,7 @@ pub fn read_payload(reader: &mut impl Read, size: usize) -> Result<Vec<u8>, Stri
     Ok(bytes)
 }
 
+/// Computes the lowercase hex-encoded SHA-256 digest of `bytes`.
 pub fn content_hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }

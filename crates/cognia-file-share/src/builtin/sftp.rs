@@ -38,7 +38,7 @@ use crate::service::{FileShareService, LiveGuard};
 
 /// Largest single read answered (clients ask for 32–256 KiB).
 const MAX_READ: u32 = 256 * 1024;
-/// Upper bound on concurrently open SFTP file/directory handles per session (G4).
+/// Upper bound on concurrently open SFTP file/directory handles per session.
 const MAX_OPEN_HANDLES: usize = 256;
 
 /// Load the persistent host key, creating it on first use.

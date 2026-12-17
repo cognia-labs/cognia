@@ -87,7 +87,7 @@ impl AutomationProxy {
         // is gated + audited like every other surface. Previously this socket
         // called the worker handle directly, bypassing the permission gate.
         let enforcement = Arc::new(enforcement);
-        // ADR-0020 W3 — per-peer rate limiter shared across every
+        // ADR-0020 — per-peer rate limiter shared across every
         // accepted connection. One bucket per IP, cleaned on lockout
         // expiry. Keeps `automation_proxy` from being a DoS amplifier
         // when a misbehaving external agent fires screenshot calls in
@@ -178,7 +178,7 @@ async fn serve_connection(
             }
         };
 
-        // ADR-0020 W3 — per-peer token-bucket rate limit. Allowed
+        // ADR-0020 — per-peer token-bucket rate limit. Allowed
         // requests dispatch normally; throttled requests return a
         // uniform error so callers see consistent backpressure
         // semantics whether the cap was a soft refill stall or a

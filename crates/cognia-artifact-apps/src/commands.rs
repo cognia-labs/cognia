@@ -173,7 +173,7 @@ fn emit_launch_requests(app: &AppHandle, requests: &[LaunchRequest]) {
 
 // ----- adapters src-tauri calls ---------------------------------------------
 
-/// Capture launch URLs (D3): call from the run callback on
+/// Capture launch URLs: call from the run callback on
 /// `RunEvent::Opened` (also before `Ready`) with `LaunchSource::Opened`, and
 /// once in setup with `deep_link().get_current()` and
 /// `LaunchSource::CurrentUrl`, before [`ArtifactApps::mark_host_ready`].

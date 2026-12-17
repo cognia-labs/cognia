@@ -1,11 +1,11 @@
-//! Project-environment secrets with explicit per-workspace authorization (F3, F4, F21).
+//! Project-environment secrets with explicit per-workspace authorization.
 //!
 //! Physically isolated from connector credentials (`com.cognia.platforms`) and
 //! model/git host secrets. Values live under [`PROJECT_SECRET_SERVICE`] and
 //! never leave the Host. Value-free metadata (including a random 32-byte hex
 //! `revision` rotated on every write, plus explicit `authorized_workspaces`)
-//! lives under [`PROJECT_SECRET_INDEX_SERVICE`] so setup reuse (F21) and UI
-//! preflight (F3) can verify binding and detect rotation without reading any
+//! lives under [`PROJECT_SECRET_INDEX_SERVICE`] so setup reuse and UI
+//! preflight can verify binding and detect rotation without reading any
 //! secret value.
 
 use std::collections::BTreeSet;
@@ -90,7 +90,7 @@ struct IndexRecord {
     authorized_workspaces: Vec<String>,
 }
 
-/// Value-free preflight status for one secret reference on a target workspace (F3, F21).
+/// Value-free preflight status for one secret reference on a target workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectSecretStatus {
@@ -180,7 +180,7 @@ fn to_entry(name: String, record: IndexRecord) -> ProjectSecretEntry {
 }
 
 /// Create or rotate a project secret on this Host, optionally granting access
-/// to `workspace_root` in the same atomic write (F3, F4).
+/// to `workspace_root` in the same atomic write.
 pub fn set(
     name: &str,
     value: &str,
@@ -226,7 +226,7 @@ pub fn set(
     Ok(to_entry(name, record))
 }
 
-/// Authorize `workspace_root` to read an existing project secret (F3, F4).
+/// Authorize `workspace_root` to read an existing project secret.
 pub fn grant_workspace(
     name: &str,
     workspace_root: &Path,
@@ -252,7 +252,7 @@ pub fn grant_workspace(
     Ok(to_entry(name, record))
 }
 
-/// Revoke `workspace_root`'s authorization to read `name` (F4).
+/// Revoke `workspace_root`'s authorization to read `name`.
 pub fn revoke_workspace(
     name: &str,
     workspace_root: &Path,
@@ -296,7 +296,7 @@ pub fn delete(name: &str) -> Result<bool, ProjectSecretError> {
     Ok(true)
 }
 
-/// List all project secrets on this Host as value-free metadata entries (F3).
+/// List all project secrets on this Host as value-free metadata entries.
 pub fn list() -> Result<Vec<ProjectSecretEntry>, ProjectSecretError> {
     let _guard = PROJECT_SECRETS_LOCK.lock();
     let mut names = secret_store::list_accounts(PROJECT_SECRET_INDEX_SERVICE)
@@ -311,7 +311,7 @@ pub fn list() -> Result<Vec<ProjectSecretEntry>, ProjectSecretError> {
     Ok(out)
 }
 
-/// Value-free preflight check for a workspace's declared secret references (F3, F21).
+/// Value-free preflight check for a workspace's declared secret references.
 /// Never reads or returns secret values.
 pub fn preflight_check(
     workspace_root: &Path,
@@ -379,7 +379,7 @@ pub fn preflight_check(
 }
 
 /// Resolve a project secret value strictly for an explicitly authorized
-/// workspace root (F4). Refuses cross-namespace `:` references and refuses any
+/// workspace root. Refuses cross-namespace `:` references and refuses any
 /// workspace that has not been granted this secret.
 pub fn resolve_for_workspace(
     workspace_root: &Path,
@@ -400,7 +400,7 @@ pub fn resolve_for_workspace(
     Ok((value, record.revision))
 }
 
-/// Remove every project secret written by a revoked paired device (F4/F29).
+/// Remove every project secret written by a revoked paired device.
 pub fn forget_device(device_id: &str) -> Result<Vec<String>, ProjectSecretError> {
     let _guard = PROJECT_SECRETS_LOCK.lock();
     let names = secret_store::list_accounts(PROJECT_SECRET_INDEX_SERVICE)
@@ -433,7 +433,7 @@ pub fn forget_device(device_id: &str) -> Result<Vec<String>, ProjectSecretError>
 
 /// Every paired device id that currently owns at least one project secret on
 /// this Host, so offline revocation sweeps can purge project secrets alongside
-/// host secrets (F4/F29).
+/// host secrets.
 pub fn writer_device_ids() -> Result<BTreeSet<String>, ProjectSecretError> {
     let _guard = PROJECT_SECRETS_LOCK.lock();
     let names = secret_store::list_accounts(PROJECT_SECRET_INDEX_SERVICE)
@@ -477,7 +477,7 @@ mod tests {
         let dir_a = TestDir::new("a");
         let dir_b = TestDir::new("b");
 
-        // Cross-namespace connector reference syntax (`adapter:token`) is rejected outright (F4).
+        // Cross-namespace connector reference syntax (`adapter:token`) is rejected outright.
         let bad = resolve_for_workspace(dir_a.path(), "tg-personal:botToken").unwrap_err();
         assert_eq!(bad.code(), "invalid_ref");
 
@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(preflight_b[0].status, ProjectSecretStatus::Unauthorized);
         assert!(preflight_b[0].revision.is_none());
 
-        // Rotating the secret changes its value-free revision (F21) while preserving grants.
+        // Rotating the secret changes its value-free revision while preserving grants.
         let rotated = set(
             "npm_token_f4_test",
             "npm-secret-v2",

@@ -33,7 +33,7 @@ use webrtc::peer_connection::{
 /// `lib/signaling/types.ts:DATACHANNEL_LABEL`.
 pub const DATACHANNEL_LABEL: &str = "cognia.signaling";
 pub const TERMINAL_DATACHANNEL_LABEL: &str = "cognia.terminal";
-/// One remote desktop viewer stream per channel (ADR-0234 Phase 3). The phone
+/// One remote desktop viewer stream per channel (ADR-0234). The phone
 /// opens it on demand on the live peer; the first message attaches it to a
 /// session. Mirrored in `lib/tauri/transport-rtc.ts`.
 pub const RFB_DATACHANNEL_LABEL: &str = "cognia.rfb";

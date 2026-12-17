@@ -1,5 +1,5 @@
 //! The Docker API proxy an always-on host reaches the daemon through
-//! (ADR-0224 A8).
+//! (ADR-0224).
 //!
 //! The host runs agent work in containers from its sandbox pool, so it needs
 //! the Docker API, and the Docker API is root on the machine. A URL-prefix
@@ -26,7 +26,7 @@ pub mod proxy;
 /// client of one never reaches the other's routes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// `cognia-server`'s sandbox pool (ADR-0224 A8, ADR-0183).
+    /// `cognia-server`'s sandbox pool (ADR-0224, ADR-0183).
     Pool(policy::PoolPolicy),
     /// The host-updates agent (ADR-0265 §1).
     ComposeService(compose::ComposeServicePolicy),

@@ -311,7 +311,7 @@ pub async fn launch_named(token: &str, public_url: &str) -> Result<Arc<TunnelHan
 /// Default slot used by the Companion HTTPS remote-access listener.
 pub const COMPANION_TUNNEL_SLOT: &str = "companion";
 /// Independent slot used by the Connectors webhook receiver so starting it
-/// never terminates or collides with the Companion tunnel (G11).
+/// never terminates or collides with the Companion tunnel.
 pub const CONNECTORS_TUNNEL_SLOT: &str = "connectors";
 
 fn normalize_slot(slot: Option<&str>) -> &str {
@@ -324,7 +324,7 @@ fn normalize_slot(slot: Option<&str>) -> &str {
 /// Tauri-managed wrapper so tunnel lifecycles follow the companion server's
 /// start/stop. Each named slot (`companion`, `connectors`) owns its own
 /// independent `cloudflared` child so remote access and webhook ingress never
-/// clobber one another (G11).
+/// clobber one another.
 pub struct TunnelState {
     slots: Mutex<HashMap<String, Arc<TunnelHandle>>>,
     /// Cached named config for the default Companion slot so `current()` can

@@ -2,10 +2,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Schema version for serialized [`ProcessBoundaryReport`] payloads.
 pub const REPORT_VERSION: u32 = 1;
+/// Required workload isolation revision validated by Host admission.
 pub const ISOLATION_REVISION: u32 = 1;
+/// Six Linux kernel namespaces required to differ from the provider host namespace set.
 pub const NAMESPACES: [&str; 6] = ["user", "mnt", "net", "pid", "ipc", "uts"];
 
+/// Kernel observation of a single open file descriptor inside a confined process.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DescriptorObservation {
@@ -16,6 +20,7 @@ pub struct DescriptorObservation {
     pub socket_scope: Option<String>,
 }
 
+/// Lifecycle phase under which a `ProcessBoundaryReport` was captured.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ObservationPhase {
@@ -24,6 +29,7 @@ pub enum ObservationPhase {
     AcceptanceAdmission,
 }
 
+/// Snapshot of namespace, credential, capability, network, and descriptor state for a confined process.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProcessBoundaryReport {
@@ -192,6 +198,7 @@ impl ProcessBoundaryReport {
         }
         Ok(())
     }
+    /// Checks whether two boundary reports describe the same process, generation, and namespace set.
     pub fn same_boundary(&self, other: &Self) -> bool {
         self.phase == other.phase
             && self.report_version == other.report_version

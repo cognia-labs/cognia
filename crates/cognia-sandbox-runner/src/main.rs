@@ -1,4 +1,4 @@
-//! ADR-0028 Phase 4 — non-elevated Windows sandbox runner.
+//! ADR-0028 — non-elevated Windows sandbox runner.
 //!
 //! Reads a strict v2 JSON request from stdin (or rootless legacy argv), turns it into a
 //! [`LaunchPlan`](cognia_sandbox_runner::LaunchPlan) — which decides the

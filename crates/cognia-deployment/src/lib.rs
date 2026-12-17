@@ -7,6 +7,7 @@ pub mod agent_protocol;
 
 const IMMUTABLE_DIGEST_LEN: usize = 64;
 
+/// Top-level deployment target manifest describing a managed Cognia deployment.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentTarget {
@@ -17,17 +18,20 @@ pub struct DeploymentTarget {
     pub spec: DeploymentSpec,
 }
 
+/// Supported API schema versions for [`DeploymentTarget`] manifests.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub enum DeploymentApiVersion {
     #[serde(rename = "deploy.cognia.dev/v1alpha1")]
     V1Alpha1,
 }
 
+/// Resource kind discriminator for deployment target manifests.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub enum DeploymentKind {
     DeploymentTarget,
 }
 
+/// Identifying metadata for a deployment target.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentMetadata {
@@ -35,6 +39,7 @@ pub struct DeploymentMetadata {
     pub label: String,
 }
 
+/// Full desired-state specification for a deployment target, validated against its topology.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeploymentSpec {

@@ -429,7 +429,7 @@ mod tests {
             })
             .collect();
         // Six result mutations plus the acceptance runner's checkpoint and
-        // completion (ADR-0233 A6), which write results for their run.
+        // completion (ADR-0233), which write results for their run.
         assert_eq!(semantic.len(), 8);
         for descriptor in semantic {
             assert!(

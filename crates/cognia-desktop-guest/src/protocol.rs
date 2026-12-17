@@ -154,6 +154,7 @@ pub(crate) fn acceptance_path(path: &str) -> io::Result<()> {
     Ok(())
 }
 impl Request {
+    /// Validates operation ID, manifest digest, launch script name, transfer file bounds, and deadline.
     pub fn validate(&self) -> io::Result<Manifest> {
         if !canonical_uuid(&self.operation_id)
             || self.manifest.len() > 120 * 1024
@@ -212,6 +213,7 @@ impl Request {
         self.deadline()?;
         Ok(manifest)
     }
+    /// Converts `deadline_at_ms` into a bounded monotonic [`Instant`] within one hour of now.
     pub fn deadline(&self) -> io::Result<Instant> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

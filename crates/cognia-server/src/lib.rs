@@ -1,4 +1,4 @@
-//! The headless Host's own modules (ADR-0196 P9).
+//! The headless Host's own modules (ADR-0196).
 //!
 //! Everything else `cognia-server` runs lives in the companion crates; these
 //! exist only for this binary: [`brain`] supervises the Node brain
@@ -6,7 +6,7 @@
 //! entry, and [`tenant_lease`] keeps one server per tenant-owned data volume.
 
 pub mod brain;
-/// A production deployment starts only on digest-pinned images (F05).
+/// A production deployment starts only on digest-pinned images.
 pub mod deployment_images;
 /// `cognia-server recovery` and the server's recovery socket (ADR-0260 §7).
 pub mod recovery_admin;

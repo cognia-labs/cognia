@@ -6,12 +6,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+/// Maximum number of source files permitted in a single [`SourceTreeProof`].
 pub const MAX_SOURCE_FILES: usize = 100_000;
+/// Maximum cumulative raw file content size in bytes (2 GiB).
 pub const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum byte length of a single raw Unix relative path entry.
 pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
+/// Maximum aggregate metadata memory budget while building a source-tree proof (32 MiB).
 pub const MAX_SOURCE_METADATA_BYTES: usize = 32 * 1024 * 1024;
 const DOMAIN: &[u8] = b"cognia-source-tree-v1\0";
 
+/// Validation and limit errors produced while building a canonical source-tree proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceTreeError {
     InvalidPath,
@@ -57,6 +62,7 @@ pub fn git_executable(mode: &[u8], object_type: &[u8]) -> Result<bool, SourceTre
     }
 }
 
+/// Raw file metadata and SHA-256 content digest for a single entry in a source tree.
 #[derive(Clone, Debug)]
 pub struct SourceTreeEntry {
     pub path: Vec<u8>,
@@ -65,6 +71,7 @@ pub struct SourceTreeEntry {
     pub content_sha256: [u8; 32],
 }
 
+/// Canonical SHA-256 digest and size totals proving the exact initial checkout contents.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceTreeProof {
@@ -73,6 +80,7 @@ pub struct SourceTreeProof {
     pub source_bytes: u64,
 }
 
+/// Deterministic accumulator that validates source entries and hashes them into a `SourceTreeProof`.
 #[derive(Default)]
 pub struct SourceTreeBuilder {
     entries: BTreeMap<Vec<u8>, SourceTreeEntry>,
@@ -81,10 +89,12 @@ pub struct SourceTreeBuilder {
 }
 
 impl SourceTreeBuilder {
+    /// Creates an empty `SourceTreeBuilder`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Validates and inserts a file entry while enforcing file count, byte, and metadata caps.
     pub fn push(&mut self, entry: SourceTreeEntry) -> Result<(), SourceTreeError> {
         validate_path(&entry.path)?;
         if self.entries.contains_key(&entry.path) {
@@ -111,6 +121,7 @@ impl SourceTreeBuilder {
         Ok(())
     }
 
+    /// Verifies there are no file/directory path conflicts and computes the final `SourceTreeProof`.
     pub fn finish(self) -> Result<SourceTreeProof, SourceTreeError> {
         let count = self.entries.len() as u64;
         let mut digest = Sha256::new();

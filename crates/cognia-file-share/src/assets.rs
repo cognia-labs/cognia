@@ -1,6 +1,6 @@
 //! Reading Dexie-backed mounts (`/uploads`, `/artifacts`).
 //!
-//! Their bytes live in the WebView's or headless brain's IndexedDB, which this
+//! Their bytes live in the WebView's or headless Node backend's IndexedDB, which this
 //! crate cannot reach. The host injects an [`AssetReader`] that asks the
 //! renderer or brain over the companion bridge (the
 //! `companion://filespace-asset-request` event, answered on the session-media

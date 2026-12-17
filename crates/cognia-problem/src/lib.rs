@@ -316,10 +316,10 @@ pub fn status_for_code(code: &str) -> Option<u16> {
     })
 }
 
-/// Page tokens and the page envelope (ADR-0175 B3).
+/// Page tokens and the page envelope (ADR-0175).
 pub mod paging;
 
-/// Schema conventions for the types the RPC face answers with (ADR-0175 B4).
+/// Schema conventions for the types the RPC face answers with (ADR-0175).
 pub mod wire_schema;
 
 #[cfg(feature = "axum")]

@@ -47,7 +47,7 @@ pub enum RecoveryRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BrainParkReason {
-    /// The server refused this Brain build (ADR-0224 A10).
+    /// The server refused this Brain build (ADR-0224).
     Refused,
     /// The Brain was unhealthy in safe boot too (ADR-0260 §5).
     SafeBootFailed,

@@ -1,5 +1,5 @@
 //! A host's install home: versioned installs and the switch between them
-//! (ADR-0224 A10).
+//! (ADR-0224).
 //!
 //! A native host runs from `<data dir>/install/current`, a symlink to one of
 //! `<data dir>/install/versions/<version>`. The service definition names only

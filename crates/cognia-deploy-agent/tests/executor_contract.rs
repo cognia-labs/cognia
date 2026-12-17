@@ -259,7 +259,7 @@ fn signed_restore(signing_key: &SigningKey, operation_id: &str, now: i64) -> Sig
     operation
 }
 
-/// F28: a restore recreates the server on the release the agent verified,
+/// A restore recreates the server on the release the agent verified,
 /// which the driver receives, rather than on what the platform files say.
 #[tokio::test]
 async fn a_restore_runs_on_the_verified_release() {
@@ -291,7 +291,7 @@ async fn a_restore_runs_on_the_verified_release() {
     assert_eq!(driver.calls.lock().as_slice(), ["restore:revision-2"]);
 }
 
-/// F31: A→B verified, then C fails and B comes back. B's own rollback point
+/// A→B verified, then C fails and B comes back. B's own rollback point
 /// (A) survives, so a manual rollback still reaches A.
 #[tokio::test]
 async fn a_failed_release_keeps_the_rollback_point_behind_the_restored_one() {

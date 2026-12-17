@@ -1,4 +1,4 @@
-//! Local code-adoption tracking (Phase 1).
+//! Local code-adoption tracking.
 //!
 //! Quantifies how much code the in-app coding agent writes into the user's git
 //! workspace per turn, entirely on-device. Reverse-infers the per-turn delta

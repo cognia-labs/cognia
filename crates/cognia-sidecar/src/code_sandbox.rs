@@ -1,4 +1,4 @@
-//! Launcher argv for the Code tool presentation's sandbox (ADR-0117 Phase 4).
+//! Launcher argv for the Code tool presentation's sandbox (ADR-0117).
 //!
 //! The sidecar runs one untrusted program per `run_code` call in a child
 //! process. That child must be OS-confined, and the sidecar cannot confine it

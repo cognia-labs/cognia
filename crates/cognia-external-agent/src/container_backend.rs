@@ -814,7 +814,7 @@ pub struct UsageSample {
 pub const PERSISTENT_RUNTIME_LABEL: &str = "cognia.persistent-runtime";
 
 /// Marks a persistent runtime that runs a Host task's tool commands
-/// (ADR-0224 A8). It holds no agent state the next process could resume, so
+/// (ADR-0224). It holds no agent state the next process could resume, so
 /// unlike an agent's runtime the orphan sweep removes one another process
 /// left behind.
 pub const TASK_SHELL_RUNTIME_LABEL: &str = "cognia.task-shell-runtime";

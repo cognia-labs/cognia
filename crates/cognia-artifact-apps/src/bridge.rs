@@ -1,5 +1,6 @@
-//! One lease's storage bridge (ADR-0261 §5, plan §3 "外壳 → 数据" and §4
-//! "存储协议"): shell → Rust → the main window's data handler → back.
+//! Storage bridge for one artifact-app lease, routing requests from the
+//! sandboxed shell through Rust to the main window's data handler and back
+//! (ADR-0261).
 //!
 //! - **Deadline.** A request waits at most [`BRIDGE_DEADLINE`] for the main
 //!   window, then the shell is answered `timeout`. The record stays: a late

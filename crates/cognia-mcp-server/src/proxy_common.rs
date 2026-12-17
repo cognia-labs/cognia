@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex as ParkingMutex;
 use subtle::ConstantTimeEq;
 
-/// ADR-0020 W3 — token-bucket parameters per peer IP. Defaults match the
+/// ADR-0020 — token-bucket parameters per peer IP. Defaults match the
 /// plan's "10 req/s burst, 100/min sustained" guidance. The proxy sockets are
 /// 127.0.0.1-bound so in practice this caps the whole proxy (every client comes
 /// from loopback), but keying by IP keeps the math intact if a future build

@@ -2,7 +2,7 @@
 //!
 //! The desktop's `#[tauri::command]` shells ([`crate::commands`]) and the
 //! companion RPC family both call [`dispatch`], so a paired device, the
-//! headless brain and the desktop WebView reach the same arms with the same
+//! headless Node backend and the desktop WebView reach the same arms with the same
 //! argument shapes. Who may call which command is decided before this point:
 //! the companion RPC checks the command manifest (capability, step-up lease,
 //! service scope), the desktop shells are reachable only from the app's own

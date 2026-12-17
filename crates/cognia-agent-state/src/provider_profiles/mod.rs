@@ -1,4 +1,4 @@
-//! Provider Profile Store — headless same-port store (ADR-0090 Phase 1).
+//! Provider Profile Store — headless same-port store (ADR-0090).
 //!
 //! Rust counterpart of the renderer's Dexie v121 tables
 //! (`lib/db/provider-profiles.ts`): the same secret-free JSON documents
@@ -900,7 +900,7 @@ fn catalog_status_from_conn(conn: &Connection) -> Result<CatalogStatus, ProfileS
     })
 }
 
-// ---- Gateway snapshot projection (ADR-0090 Phase 2) -------------------------
+// ---- Gateway snapshot projection (ADR-0090) -------------------------
 
 /// Well-known default endpoints for `builtin:<id>` sentinel deployments.
 fn builtin_default_endpoint(protocol: &str) -> Option<&'static str> {

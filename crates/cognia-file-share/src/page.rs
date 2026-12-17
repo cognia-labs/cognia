@@ -1,5 +1,5 @@
 //! Keyset cursors for the two list commands, on the shared paging envelope
-//! (`cognia_problem::paging`, ADR-0175 B3): a request carries `pageSize` and
+//! (`cognia_problem::paging`, ADR-0175): a request carries `pageSize` and
 //! an opaque `pageToken`, an answer `{ items, nextPageToken }`.
 //!
 //! The cursor is the last row's sort key, so a page never skips or repeats a

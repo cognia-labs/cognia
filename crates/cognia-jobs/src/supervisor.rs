@@ -430,7 +430,7 @@ impl JobSupervisor {
 
     /// Background jobs running on this host now. An unreadable store counts
     /// as busy: a host updates itself only when it knows nothing is running
-    /// (ADR-0224 A10).
+    /// (ADR-0224).
     pub fn running_count(&self) -> usize {
         self.list(None)
             .map(|jobs| jobs.iter().filter(|job| self.job_is_live(job)).count())

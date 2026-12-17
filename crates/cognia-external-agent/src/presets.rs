@@ -1,5 +1,5 @@
 //! `SpawnPolicy` — the preset allowlist gating the RCE-grade headless
-//! external-agent RPC arms (ADR-0059 D6 / R11).
+//! external-agent RPC arms (ADR-0059 / R11).
 //!
 //! `spawn_external_agent` over the companion RPC surface is remote code
 //! execution by construction: headless it is reachable with the brain's
@@ -151,7 +151,7 @@ pub struct ValidatedSpawn {
 }
 
 /// `cognia_task_workspace::EXECUTION_ROOT_ENV`, which this crate does not
-/// depend on; a test pins the two together (ADR-0224 A8).
+/// depend on; a test pins the two together (ADR-0224).
 pub const TASK_WORKSPACE_EXECUTION_ROOT_ENV: &str = "COGNIA_TASK_WORKSPACE_EXECUTION_ROOT";
 
 /// The spawn policy for one server process.
@@ -475,7 +475,7 @@ impl SpawnPolicy {
     }
 
     /// A task workspace directory a Host task shell may mount and start in
-    /// (ADR-0224 A8): the rule a spawn's cwd follows, and its canonical form.
+    /// (ADR-0224): the rule a spawn's cwd follows, and its canonical form.
     /// A relative path or one that does not exist is refused.
     pub fn validate_workspace_path(&self, path: &str) -> Result<String, PolicyViolation> {
         if !Path::new(path).is_absolute() {
@@ -2221,7 +2221,7 @@ mod tests {
     }
 
     /// An always-on Host moves working copies onto the workspaces volume
-    /// (ADR-0224 A8); the policy must admit them where they now are and no
+    /// (ADR-0224); the policy must admit them where they now are and no
     /// longer under the data directory.
     #[test]
     fn from_env_follows_a_moved_task_workspace_execution_root() {

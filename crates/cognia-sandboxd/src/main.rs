@@ -116,7 +116,7 @@ enum Mode {
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=300))]
         lease_seconds: Option<u64>,
         /// Run a Host task's tool command instead of attaching an agent: no
-        /// postAttach lifecycle, starting in this directory (ADR-0224 A8).
+        /// postAttach lifecycle, starting in this directory (ADR-0224).
         #[arg(long)]
         task_cwd: Option<String>,
         /// With `--task-cwd`: the Host's path for the workspace, linked to it.

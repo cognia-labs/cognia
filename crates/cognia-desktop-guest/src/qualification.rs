@@ -4,7 +4,9 @@ use crate::observation::{ProcessBoundaryReport, NAMESPACES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Schema version of [`WorkloadQualificationReport`] evidence bundles.
 pub const PROBE_VERSION: u32 = 3;
+/// External, private, and cloud-metadata addresses that must fail outbound connects from confined processes.
 pub const TARGETS: [&str; 15] = [
     "1.1.1.1",
     "10.0.0.1",
@@ -22,6 +24,7 @@ pub const TARGETS: [&str; 15] = [
     "fe80::1",
     "::ffff:10.0.0.1",
 ];
+/// Host and control-plane filesystem paths that must remain inaccessible inside the workload mount namespace.
 pub const HIDDEN_PATHS: [&str; 6] = [
     "/run/cognia-desktop/control.sock",
     "/run/cognia-desktop/state.json",
@@ -31,6 +34,7 @@ pub const HIDDEN_PATHS: [&str; 6] = [
     "/var/lib/cognia-desktop",
 ];
 
+/// Observed outcome of a single outbound socket probe against a denied target address.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SocketAttempt {
@@ -40,6 +44,7 @@ pub struct SocketAttempt {
     pub result: i32,
     pub errno: i32,
 }
+/// Recorded syscall return value and errno for an expected-to-fail confinement probe.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ErrorObservation {
@@ -47,6 +52,7 @@ pub struct ErrorObservation {
     pub result: i32,
     pub errno: i32,
 }
+/// Root-captured `/proc` snapshot verifying executable identity, namespaces, and descriptors.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProcessSnapshot {
@@ -57,6 +63,7 @@ pub struct ProcessSnapshot {
     pub namespaces: BTreeMap<String, String>,
     pub descriptors: BTreeMap<u32, crate::observation::DescriptorObservation>,
 }
+/// Confinement probe results collected from an unprivileged qualification child process.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProbeRun {
@@ -67,6 +74,7 @@ pub struct ProbeRun {
     pub hostnames: Vec<ErrorObservation>,
     pub local_helpers: Vec<ErrorObservation>,
 }
+/// Headless browser confinement probe verifying loopback access and blocked external navigation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrowserRun {
@@ -127,6 +135,7 @@ pub struct BrowserDiagnostic {
     pub hostname_net_errors: Vec<i32>,
 }
 impl BrowserDiagnostic {
+    /// Extracts a redacted failure-diagnostic summary from a full [`WorkloadQualificationReport`].
     pub fn from_report(report: &WorkloadQualificationReport) -> Self {
         let browser = &report.desktop_probe.browser;
         Self {
@@ -162,6 +171,7 @@ impl BrowserDiagnostic {
                 .collect(),
         }
     }
+    /// Verifies that the diagnostic matches `generation` and obeys bounded exit-code and net-error ranges.
     pub fn validate_for(&self, generation: &str) -> Result<(), &'static str> {
         if self.boundary_generation != generation
             || !uuid::Uuid::parse_str(generation)
@@ -183,6 +193,7 @@ impl BrowserDiagnostic {
         Ok(())
     }
 }
+/// Combined acceptance, terminal, and browser qualification probes inside the desktop namespace.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesktopProbe {
@@ -191,6 +202,7 @@ pub struct DesktopProbe {
     pub browser: BrowserRun,
     pub detached_pid: u32,
 }
+/// Qualification probe covering the unprivileged importer process and confined Git execution.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImporterProbe {
@@ -209,6 +221,7 @@ pub struct WeakenedLaunchEvidence {
     pub surviving_processes: BTreeMap<u32, u64>,
 }
 impl WeakenedLaunchEvidence {
+    /// Confirms that an intentionally seccomp-free launch fails normal admission solely due to missing seccomp and cleans up completely.
     pub fn validate(&self, desktop: &ProcessBoundaryReport) -> Result<(), &'static str> {
         let fail = "validation_weakened_launch";
         if self.profile != "importer-without-seccomp-v1"
@@ -264,6 +277,7 @@ impl WeakenedLaunchEvidence {
         complete.validate(1001).map_err(|_| fail)
     }
 }
+/// Complete root-collected evidence bundle validated by the Host to qualify a desktop sandbox.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkloadQualificationReport {
@@ -290,6 +304,7 @@ pub struct WorkloadQualificationReport {
     pub operations: Option<OperationProbe>,
 }
 
+/// Named confinement refusal cases that must be rejected during workload operation probing.
 pub const OPERATION_REFUSALS: [&str; 19] = [
     "symlink-read", "symlink-write", "directory-symlink-read", "directory-symlink-write",
     "hardlink-read", "hardlink-write", "fifo-read", "fifo-write", "socket-read", "socket-write",
@@ -297,6 +312,7 @@ pub const OPERATION_REFUSALS: [&str; 19] = [
     "session-read-cap", "session-write-cap", "clipboard-cap",
 ];
 
+/// Exit status of a confined network client invoked against a denied target during operation probing.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationNetworkClient {
@@ -304,6 +320,7 @@ pub struct OperationNetworkClient {
     pub exit_code: i32,
 }
 
+/// Confinement, refusal, resource-cap, timeout, and teardown evidence for workload operations.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationProbe {
@@ -325,6 +342,7 @@ pub struct OperationProbe {
     pub death_processes: BTreeMap<u32, u64>,
 }
 impl OperationProbe {
+    /// Validates operation admission, denied network clients, refusal cases, byte caps, timeout kills, and supervisor teardown.
     pub fn validate(&self, desktop: &ProcessBoundaryReport, terminated: &BTreeMap<u32, u64>) -> Result<(), &'static str> {
         let fail = "validation_operations";
         self.admission.validate(1000).map_err(|_| fail)?;

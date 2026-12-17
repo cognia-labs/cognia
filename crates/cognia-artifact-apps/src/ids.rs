@@ -13,7 +13,7 @@ use crate::limits::{PUBLICATION_ID_MAX_LEN, SESSION_GENERATION_MAX_LEN};
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
 /// Every app window's label starts with this; the rest is 32 random
-/// lowercase hex digits (`artifact-app-<opaque>`, plan §3).
+/// lowercase hex digits (`artifact-app-<opaque>`).
 pub const APP_WINDOW_LABEL_PREFIX: &str = "artifact-app-";
 
 fn is_lower_hex(value: &str, len: usize) -> bool {

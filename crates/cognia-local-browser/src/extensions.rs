@@ -29,6 +29,8 @@
 //! (`_metadata`, `__MACOSX`) Chromium refuses to load unpacked, except
 //! `_locales`.
 
+pub mod pending;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};

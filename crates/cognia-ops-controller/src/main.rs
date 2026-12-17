@@ -1,3 +1,9 @@
+//! Binary entrypoint for the `cognia-ops-controller` HTTP/WebSocket service.
+//!
+//! Parses CLI/environment configuration, initializes PostgreSQL storage, OIDC
+//! verification, Ed25519 operation signing, and client certificate issuance,
+//! then serves the Axum router.
+
 use clap::Parser;
 use cognia_ops_controller::{
     router, AppState, OidcAuthenticator, OidcConfig, OperationSigner, PgStore,

@@ -128,7 +128,7 @@ const MIGRATIONS: &[&str] = &[
       created_at INTEGER NOT NULL
     );
     "#,
-    // 2 — ADR-0222 P3: a conversation's state outlives its mount table. A
+    // 2 — ADR-0222: a conversation's state outlives its mount table. A
     // deleted conversation is pushed with no mounts, so the state the
     // lifecycle cascade acts on cannot live on the mount rows alone.
     r#"
@@ -140,7 +140,7 @@ const MIGRATIONS: &[&str] = &[
     INSERT OR IGNORE INTO file_space_sessions (session_id, state, updated_at)
       SELECT session_id, session_state, MAX(updated_at) FROM file_space_mounts GROUP BY session_id;
     "#,
-    // 3 — ADR-0222 P3: collaboration members. A conversation's registration
+    // 3 — ADR-0222: collaboration members. A conversation's registration
     // as the file host of its shared counterpart (the token lives in the
     // secret store), and per grant a revision every state change bumps and
     // the revision last mirrored to the collaboration server, so a mirror
@@ -167,9 +167,9 @@ const MIGRATIONS: &[&str] = &[
     "#,
 ];
 
-/// A grant for credential holders (P2).
+/// A grant for credential holders.
 const AUDIENCE_CREDENTIAL: &str = "credential";
-/// A grant for a shared conversation's members (P3).
+/// A grant for a shared conversation's members.
 const AUDIENCE_COLLAB: &str = "collab";
 
 /// A conversation registered as the file host of its shared counterpart.

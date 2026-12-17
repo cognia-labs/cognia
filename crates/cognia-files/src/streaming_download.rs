@@ -1,4 +1,4 @@
-//! Streaming, integrity-verified downloads to disk (F03).
+//! Streaming, integrity-verified downloads to disk.
 //!
 //! Large files (such as Team Files beyond the browser Blob ceiling) stream
 //! chunk-by-chunk directly into a private `.part` file beside the target path,

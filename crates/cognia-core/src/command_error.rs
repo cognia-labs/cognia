@@ -79,7 +79,7 @@ impl From<CommandError> for cognia_problem::Problem {
     }
 }
 
-// ADR-0067 Phase 6 — `impl From<scheduler::SchedulerError> for CommandError`
+// ADR-0067 — `impl From<scheduler::SchedulerError> for CommandError`
 // lives in `cognia-scheduling` (which owns SchedulerError) to keep this
 // foundation crate free of any upward edge into the scheduler.
 

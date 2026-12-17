@@ -1,12 +1,12 @@
 //! Live file grants for a conversation's FileSpace (ADR-0222 §4–§5, P2).
 //!
-//! A snapshot share (P1) is a blind, encrypted copy; a **live grant** is an
+//! A snapshot share is a blind, encrypted copy; a **live grant** is an
 //! authorization, held on the machine that has the files, for continuous
 //! access to some paths of one conversation. This crate owns everything that
 //! makes such a grant safe to serve:
 //!
 //! - [`store`] — `file-share.sqlite` per local account: the mount table the
-//!   WebView or headless brain pushes, grants and their paths, credentials,
+//!   WebView or headless Node backend pushes, grants and their paths, credentials,
 //!   persisted auth backoff, the policy snapshot, provider settings and a
 //!   durable audit log.
 //! - [`mounts`] — validating a pushed mount table and fingerprinting each

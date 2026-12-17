@@ -7,18 +7,18 @@
 
 use std::time::Duration;
 
-/// App windows open at once on this device (D7).
+/// App windows open at once on this device.
 pub const MAX_APP_WINDOWS: usize = 4;
 
-/// Active installs one account may have on this device (D7). Counted from
+/// Active installs one account may have on this device. Counted from
 /// the entry receipts, so it holds across restarts.
 pub const MAX_INSTALLS_PER_ACCOUNT: usize = 20;
 
 /// Distinct installs the launch queue holds while it waits for an unlocked
-/// account and the main window's answer (D7).
+/// account and the main window's answer.
 pub const LAUNCH_QUEUE_CAPACITY: usize = 16;
 
-/// How long a queued launch waits before it expires (D7). The person opens
+/// How long a queued launch waits before it expires. The person opens
 /// the entry again after that.
 pub const LAUNCH_QUEUE_TTL: Duration = Duration::from_secs(120);
 

@@ -1,4 +1,4 @@
-//! Page tokens and page envelopes (ADR-0175 B3, after AIP-158).
+//! Page tokens and page envelopes (ADR-0175, after AIP-158).
 //!
 //! A paging command takes `pageSize` and `pageToken` and answers
 //! `{items, nextPageToken}`. The token is opaque to the caller and encodes

@@ -126,7 +126,7 @@ pub enum Readiness {
         brain_connected: bool,
     },
     /// Its brain was refused: a server and brain from different builds,
-    /// which waiting will not fix (ADR-0224 A10a).
+    /// which waiting will not fix (ADR-0224).
     Refused(String),
     /// A valid response says the server is not ready yet.
     NotReady(String),
@@ -957,7 +957,7 @@ mod tests {
                 "{name}"
             );
         }
-        // F17: a host whose brain is gone records no baseline; only its
+        // A host whose brain is gone records no baseline; only its
         // owner's own request goes ahead, and then the trial exempts nothing.
         let mut no_brain = required_failure();
         no_brain["checks"]["brain"] = json!(false);

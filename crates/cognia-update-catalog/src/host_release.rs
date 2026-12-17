@@ -589,7 +589,7 @@ mod tests {
             compare_versions("1.2.0-beta.2", "1.2.0-beta.1"),
             Ordering::Greater
         );
-        // SemVer 2.0.0 §11: numeric prerelease identifiers compare numerically, not lexically (A06).
+        // SemVer 2.0.0 §11: numeric prerelease identifiers compare numerically, not lexically.
         assert_eq!(
             compare_versions("1.2.0-beta.10", "1.2.0-beta.2"),
             Ordering::Greater

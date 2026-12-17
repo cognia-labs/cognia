@@ -1,5 +1,5 @@
 //! `cognia-docker-proxy`: the always-on host's only door to the Docker daemon
-//! (ADR-0224 A8), for the sandbox pool and, in a second instance, for the
+//! (ADR-0224), for the sandbox pool and, in a second instance, for the
 //! host-updates agent (ADR-0265). Configuration is in
 //! [`cognia_docker_proxy::config`].
 

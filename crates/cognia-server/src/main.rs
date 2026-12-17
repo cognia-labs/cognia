@@ -12,7 +12,7 @@
 //! - Exposes two subcommands:
 //!   - `cognia-server pair --device-name <name>` asks the running server for a
 //!     one-time Owner invitation and prints its `cgnp4|<base64>` relay payload
-//!     with a terminal QR code (ADR-0224 A2); `--direct` accepts a relay-less
+//!     with a terminal QR code (ADR-0224); `--direct` accepts a relay-less
 //!     `cgnp3|<base64>` instead.
 //!   - `cognia-server serve --port <port>` boots the axum HTTPS server, the
 //!     `SecurityStore`, the `EventBus`, all four bridges and the signaling hub,
@@ -22,7 +22,7 @@
 //!
 //! `cognia_companion::server::spawn_server` used to require a `SharedState`
 //! carrying a `tauri::AppHandle`, and every mutating RPC round-tripped through
-//! the WebView. That is no longer true, and since ADR-0196 P9 this binary does
+//! the WebView. That is no longer true, and since ADR-0196 this binary does
 //! not link Tauri at all: it is its own package, over the companion crates.
 //!
 //! `cognia_companion_rpc::rpc_host::RpcHost` is the seam: every arm asks the
@@ -79,7 +79,7 @@ use clap::{Parser, Subcommand};
 /// local account *namespace*, not a tenant — the tenant now comes from the host
 /// binding this id is bound to at startup.
 const HEADLESS_LOCAL_ACCOUNT_ID: &str = "local_acct_a";
-/// ADR-0233 A2: the server image ships the trusted managed desktop release
+/// ADR-0233: the server image ships the trusted managed desktop release
 /// manifest here (`deploy/docker/Dockerfile.cognia-server`). A manifest in the
 /// data directory takes precedence; neither present leaves provisioning dormant.
 const MANAGED_DESKTOP_RELEASE_DIR: &str = "/usr/share/cognia/managed-desktop";
@@ -297,14 +297,14 @@ enum CliCommand {
     /// still treat it as a secret. Used by the tier-2 smoke to drive the
     /// service-only external-agent arms from inside the container.
     IssueServiceToken,
-    /// Provider Profile Store administration (ADR-0090 Phase 1). The store
+    /// Provider Profile Store administration (ADR-0090). The store
     /// is secret-free by construction: exports carry credential REFERENCES
     /// only, and imports refuse inline secret material.
     Profiles {
         #[command(subcommand)]
         command: ProfilesCommand,
     },
-    /// Headless LLM Gateway administration (ADR-0090 Phase 2). `serve`
+    /// Headless LLM Gateway administration (ADR-0090). `serve`
     /// starts the gateway when its persisted config is enabled (or
     /// COGNIA_GATEWAY=1); these subcommands manage the gateway API keys a
     /// client needs, without a renderer.
@@ -327,7 +327,7 @@ enum CliCommand {
     },
     /// Create this host's master key file (`<data dir>/master.key`, 0600)
     /// unless one exists. `serve` reads it when no other key source is set
-    /// (ADR-0224 A1). An existing key is never replaced.
+    /// (ADR-0224). An existing key is never replaced.
     Init {
         /// Store a new key in the platform credential store instead
         /// (`COGNIA_MASTER_KEY_SOURCE=keychain`). Not for a LaunchDaemon,
@@ -350,7 +350,7 @@ enum CliCommand {
         command: cognia_server::recovery_admin::RecoveryCommand,
     },
     /// Run this host as an always-on OS service: a LaunchDaemon or LaunchAgent
-    /// on macOS, a systemd unit on Linux (ADR-0224 A1).
+    /// on macOS, a systemd unit on Linux (ADR-0224).
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
@@ -1591,7 +1591,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Secrets a device sealed here do not outlive its revocation, including
     // one made by this binary's `devices revoke-device` while the server was
-    // down or beside it (ADR-0224 A6).
+    // down or beside it (ADR-0224).
     if matches!(&cli.command, CliCommand::Serve { .. }) {
         let swept = cognia_companion::device_lifecycle::sweep_revoked_host_device_secrets();
         if swept > 0 {
@@ -1944,7 +1944,7 @@ async fn run_devices_admin(command: DevicesCommand) -> Result<(), Box<dyn std::e
                     cognia_companion::signaling::envelope::clear_signaling_key(&key_ref)?;
                 }
             }
-            // The secrets it sealed here go with it (ADR-0224 A6). A server
+            // The secrets it sealed here go with it (ADR-0224). A server
             // running beside this command still holds them in its cache; it
             // drops them at its next sweep (before it lists or loads secrets,
             // and at boot), because the device is revoked in the database.
@@ -2370,7 +2370,7 @@ async fn run_pair(
 
     // ADR-0170: a running `serve` can open a relay pairing room that this
     // process cannot (the room's signaling client must live where the server
-    // does). Ask it first over the loopback service plane. ADR-0224 A2: an
+    // does). Ask it first over the loopback service plane. ADR-0224: an
     // invitation without a relay room is refused, with the reason, unless the
     // operator asked for a direct one; the standalone cgnp3 below is only
     // issued under `--direct` when nothing is listening.
@@ -2626,7 +2626,7 @@ fn running_pair_from_issue(issue: &serde_json::Value, advertised_base_url: &str)
                 issue
                     .get("relayUnavailable")
                     .and_then(serde_json::Value::as_str)
-                    // A server older than ADR-0224 A2 does not say why.
+                    // A server older than ADR-0224 does not say why.
                     .unwrap_or("the running server did not open a relay room")
                     .to_string(),
             )
@@ -2733,7 +2733,7 @@ fn agent_session_store_path(data_dir: &Path) -> PathBuf {
     data_dir.join("cognia").join("agent-sessions.sqlite")
 }
 
-/// How this host is installed, for its updater (ADR-0224 A10).
+/// How this host is installed, for its updater (ADR-0224).
 fn detect_host_install() -> cognia_companion::host_update::HostInstall {
     use cognia_companion::host_update;
     let exe = std::env::current_exe().ok();
@@ -2905,9 +2905,9 @@ async fn run_serve(
     // ADR-0253 §7: fix this process's boot time before any person brain is
     // told it, so every one of them compares against the same instant.
     cognia_companion::person_partition::host_booted_at_ms();
-    // F05: a production stack runs only digest-pinned images.
+    // A production stack runs only digest-pinned images.
     cognia_server::deployment_images::check_environment()?;
-    // ADR-0224 A10: before anything starts, settle a pending update.
+    // ADR-0224: before anything starts, settle a pending update.
     cognia_external_agent::person_workspace::person_workspace_max_bytes()?; // P6d boot validation, even without a brain.
     let execution_setting = match std::env::var("COGNIA_EXECUTION") {
         Ok(value) => Some(value),
@@ -3236,7 +3236,7 @@ async fn run_serve(
     // append-only JSONL beside the SQLite store.
     cognia_companion::audit::install(&data_dir);
     cognia_remote_desktop::audit::install(&data_dir);
-    // The external-target Host (ADR-0234 Phase 3): a headless Host bridges
+    // The external-target Host (ADR-0234): a headless Host bridges
     // its own LAN to its paired devices, with credentials in its secrets.
     cognia_remote_desktop::commands::install(
         cognia_remote_desktop::commands::RemoteDesktopState::open(&data_dir),
@@ -3247,14 +3247,14 @@ async fn run_serve(
         log::warn!("managed desktop frames unavailable: {}", error.code);
     }
 
-    // ADR-0090 Phase 2 — headless LLM Gateway. The SAME crate/state the
+    // ADR-0090 — headless LLM Gateway. The SAME crate/state the
     // desktop manages; snapshots are the Provider Profile Store projection
     // (authority: profile-store) refreshed on every profileVersion bump, so
     // the gateway serves the last valid profile set with no renderer.
     if let Some(services) = headless_services() {
         let gateway = Arc::clone(&services.gateway);
         gateway.hydrate_from_disk(data_dir.join(".cognia").join("gateway-config.json"));
-        // P6b: member ids and usage are sealed, never in gateway JSON files.
+        // Member ids and usage are sealed, never in gateway JSON files.
         // Only the server keeps a member ledger; the desktop gateway never
         // attaches one.
         if let Err(error) = gateway
@@ -3264,7 +3264,7 @@ async fn run_serve(
             log::error!("member usage store unavailable: {error}");
         }
         cognia_companion::org_policy::org_usage_install(Arc::clone(&gateway.tickets));
-        // ADR-0188 D9/D36: the Run API, the `cognia/*` models and the
+        // ADR-0188: the Run API, the `cognia/*` models and the
         // passthrough ledger reach the connected brain over its
         // `/internal/bridge` socket, and the brain publishes the account's
         // gateway switches back. Every projection below is committed through
@@ -3331,7 +3331,7 @@ async fn run_serve(
         }
     }
 
-    // /metrics uptime baseline (D9) — anchor before the server starts.
+    // /metrics uptime baseline — anchor before the server starts.
     cognia_companion::metrics::init();
 
     // Production/headless deployments remain LAN-bound by default. Local
@@ -3349,7 +3349,7 @@ async fn run_serve(
     // path used by CompanionServerState::start in mod.rs).
     set_advertised_port(handle.bound_port);
     cognia_companion::set_bind_loopback_only(bind_loopback);
-    // F24: record which process serves this data dir, so `service status`
+    // Record which process serves this data dir, so `service status`
     // counts only this process's answer on the port as this Host's readiness.
     let serve_marker = cognia_host_service::server::ServeMarker {
         boot_id: cognia_companion::healthz::boot_id().to_owned(),
@@ -3376,7 +3376,7 @@ async fn run_serve(
     log::info!("advertised base URL: {public_url}");
     log::info!("fingerprint: {}", tls_material.fingerprint_sha256);
 
-    // F5: inform systemd (`Type=notify`) that the outer server listener and
+    // Inform systemd (`Type=notify`) that the outer server listener and
     // serve marker are up, and spawn a lightweight watchdog keepalive loop
     // whenever `WatchdogSec=` (`WATCHDOG_USEC`) is configured. This supervises
     // the outer server process/runtime without tying restarts to Brain safe-mode.
@@ -3565,7 +3565,7 @@ async fn run_serve(
     log::info!("press Ctrl-C (or send SIGTERM) to stop.");
 
     // Block until SIGINT / SIGTERM (Ctrl-C on Windows), or until the updater
-    // swapped in a new version (ADR-0224 A10), then trigger graceful
+    // swapped in a new version (ADR-0224), then trigger graceful
     // shutdown: brain + sidecar first (children), then the HTTP listener.
     // `SIGTERM` matters more than Ctrl-C here — it is what systemd, Docker and
     // `kill <pid>` send, and with no handler the kernel default hard-kills the
@@ -3612,7 +3612,7 @@ async fn run_serve(
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        // ADR-0233 A7: stop the managed desktop worker between transactions.
+        // ADR-0233: stop the managed desktop worker between transactions.
         cognia_companion_rpc::managed_desktops::shutdown();
         if let Some(fleet) = person_fleet {
             cognia_companion::standing::install_enforcer(None);
@@ -4205,7 +4205,7 @@ mod tests {
             super::RunningPair::Issued { has_relay: false, relay_unavailable: Some(reason), .. }
                 if reason.contains("did not accept")
         ));
-        // A server from before ADR-0224 A2 sends no reason; there still is one.
+        // A server from before ADR-0224 sends no reason; there still is one.
         let old =
             super::running_pair_from_issue(&issue(serde_json::Value::Null, None), "https://h");
         assert!(matches!(
@@ -4329,7 +4329,7 @@ mod tests {
             default
         );
         assert_eq!(super::resolve_pair_port(None, None, None), default);
-        // F19/F24: a service installed on another port is found by the port
+        // A service installed on another port is found by the port
         // its server recorded.
         assert_eq!(super::resolve_pair_port(None, None, Some(28890)), 28890);
         let cli = Cli::try_parse_from([
@@ -4576,7 +4576,7 @@ mod tests {
         };
         assert!(json);
         assert_eq!(data_dir, Some(std::path::PathBuf::from("/srv/cognia")));
-        // F24: no port means the one the data dir's server recorded.
+        // No port means the one the data dir's server recorded.
         assert_eq!(port, None);
     }
 
@@ -4601,7 +4601,7 @@ mod tests {
         );
         assert!(held.answered && !held.ready);
         assert_eq!(held.failing, vec!["brain".to_string()]);
-        // F24: a healthy answer from another process reads as not ready, why.
+        // A healthy answer from another process reads as not ready, why.
         let mut foreign = super::readiness_from(true, &serde_json::json!({ "checks": {} }));
         let marker = cognia_host_service::server::ServeMarker {
             boot_id: "ours".into(),

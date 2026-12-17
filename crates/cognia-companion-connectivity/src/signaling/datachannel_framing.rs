@@ -54,7 +54,15 @@ pub enum ReassemblyResult {
         bytes: Vec<u8>,
         message_id: Option<String>,
     },
-    Ack,
+    Ack {
+        message_id: String,
+    },
+    /// Peer-originated `chunk/cancel` frame (distinct from local `Cancel` so
+    /// the receiver never echoes a cancel back in a loop).
+    PeerCancel {
+        message_id: String,
+        reason: String,
+    },
     Cancel {
         message_id: String,
         reason: &'static str,
@@ -104,16 +112,22 @@ impl ChunkReassembler {
             };
         };
         match frame {
-            ChunkFrame::Ack { .. } => ReassemblyResult::Ack,
-            ChunkFrame::Cancel { message_id, .. } => {
+            ChunkFrame::Ack { message_id } => ReassemblyResult::Ack { message_id },
+            ChunkFrame::Cancel { message_id, reason } => {
                 self.remove(&message_id);
-                ReassemblyResult::Ack
+                ReassemblyResult::PeerCancel { message_id, reason }
             }
             ChunkFrame::Start {
                 message_id,
                 total_bytes,
                 total_chunks,
             } => {
+                if self.pending.contains_key(&message_id) {
+                    return ReassemblyResult::Cancel {
+                        message_id,
+                        reason: "duplicate_start",
+                    };
+                }
                 let max_chunks = MAX_MESSAGE_BYTES.div_ceil(CHUNK_DATA_BYTES) + 16;
                 if message_id.is_empty()
                     || total_bytes == 0
@@ -121,7 +135,6 @@ impl ChunkReassembler {
                     || total_chunks == 0
                     || total_chunks > max_chunks
                     || total_chunks > total_bytes
-                    || self.pending.contains_key(&message_id)
                 {
                     return ReassemblyResult::Cancel {
                         message_id,
@@ -373,6 +386,43 @@ mod tests {
                 reason: "reassembly_overflow",
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn ack_peer_cancel_and_duplicate_start_match_ts_wire_contract() {
+        let mut reassembler = ChunkReassembler::default();
+        let start = serde_json::to_vec(&ChunkFrame::Start {
+            message_id: "m-dup".into(),
+            total_bytes: 16,
+            total_chunks: 1,
+        })
+        .unwrap();
+        assert!(matches!(
+            reassembler.accept(&start, 0),
+            ReassemblyResult::Partial
+        ));
+        assert!(matches!(
+            reassembler.accept(&start, 0),
+            ReassemblyResult::Cancel {
+                ref message_id,
+                reason: "duplicate_start",
+            } if message_id == "m-dup"
+        ));
+
+        let ack_frame = ack("m-ack");
+        assert!(matches!(
+            reassembler.accept(&ack_frame, 0),
+            ReassemblyResult::Ack { ref message_id } if message_id == "m-ack"
+        ));
+
+        let cancel_frame = cancel("m-dup", "sender_aborted");
+        assert!(matches!(
+            reassembler.accept(&cancel_frame, 0),
+            ReassemblyResult::PeerCancel {
+                ref message_id,
+                ref reason,
+            } if message_id == "m-dup" && reason == "sender_aborted"
         ));
     }
 }

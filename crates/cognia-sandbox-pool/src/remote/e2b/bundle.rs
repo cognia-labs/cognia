@@ -1,5 +1,5 @@
 //! The agent bundle's root filesystem, as one archive E2B's template build
-//! can `COPY` (ADR-0221 D4).
+//! can `COPY` (ADR-0221).
 //!
 //! E2B builds a template from the user's image; it cannot mount the bundle
 //! image beside it as Docker and Kubernetes do. So the Host fetches the

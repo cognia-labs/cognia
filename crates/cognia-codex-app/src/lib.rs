@@ -1,13 +1,13 @@
-//! Codex App dispatch (ADR-0196 P6b): hand a Cognia conversation to the Codex
-//! desktop app. Import through its app-server control socket when available,
-//! or the installed App's bundled stdio runtime, then open the native task.
+//! Codex App dispatch: hand a Cognia conversation to the Codex desktop app.
 //!
-//! What the dispatcher needs from the process it runs in is behind
+//! Imports transcripts through the app-server control socket when available,
+//! or the installed app's bundled stdio runtime, then opens the native task.
+//!
+//! What the dispatcher needs from the host process is abstracted behind
 //! [`CodexAppHost`]: where app data lives, where the sidecar's
 //! `codex-app-control` script is, and how to open a `codex://` URL. The
-//! desktop implements it over its `AppHandle` in
-//! `src-tauri/src/codex_app_dispatch.rs`, next to the Tauri command shells, so
-//! this crate links no Tauri.
+//! desktop shell implements it over its `AppHandle` in
+//! `src-tauri/src/codex_app_dispatch.rs`, keeping this crate free of Tauri.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,7 @@ const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 128 << 20;
 const MAX_CONTROL_OUTPUT_BYTES: usize = 128 << 20;
 const CDP_CONTROL_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Conversation payload handed off from Cognia to the Codex desktop app.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAppDispatchRequest {
@@ -79,6 +80,7 @@ struct DispatchAttachment {
     filename: String,
 }
 
+/// Result of dispatching a conversation, containing the created thread ID and `codex://` deep link.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAppDispatchResult {
@@ -86,6 +88,7 @@ pub struct CodexAppDispatchResult {
     deep_link: String,
 }
 
+/// Filter and pagination options for listing tasks from the Codex desktop app.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAppTaskListRequest {
@@ -96,6 +99,7 @@ pub struct CodexAppTaskListRequest {
     pub archived: Option<bool>,
 }
 
+/// Request payload for creating a new task in the Codex desktop app.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexAppTaskCreateRequest {
@@ -104,6 +108,7 @@ pub struct CodexAppTaskCreateRequest {
     pub browser_url: Option<String>,
 }
 
+/// Single turn input item (text, remote image URL, or local image path) sent to Codex App.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CodexAppTurnInput {

@@ -1,4 +1,4 @@
-//! Standalone host mode: update one always-on Compose host (ADR-0224 A10).
+//! Standalone host mode: update one always-on Compose host (ADR-0224).
 //!
 //! A personal always-on host run with Docker Compose cannot replace its own
 //! image, and it has no Ops Controller to send signed deployment operations.

@@ -1,4 +1,4 @@
-//! Credential persistence seam (ADR-0067 Phase 4).
+//! Credential persistence seam (ADR-0067).
 //!
 //! `cognia-vector` must not depend on the desktop app's `secret_store` /
 //! `keyring_secrets` (that would re-introduce an upward edge). Instead the app

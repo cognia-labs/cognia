@@ -38,7 +38,7 @@ pub struct BroadcastConfig {
     pub local_ip: IpAddr,
     /// App version (cognia x.y.z). Surfaced in TXT records.
     pub app_version: String,
-    /// SHA-256 SubjectPublicKeyInfo fingerprint (Wave 1.4) — surfaced so the
+    /// SHA-256 SubjectPublicKeyInfo fingerprint — surfaced so the
     /// mobile picker can show "fingerprint matches". Lower-case hex.
     pub tls_fingerprint: String,
 }

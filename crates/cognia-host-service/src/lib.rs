@@ -1,4 +1,4 @@
-//! Install a Cognia host as an OS service (ADR-0224 A1).
+//! Install a Cognia host as an OS service (ADR-0224).
 //!
 //! One writer renders every service definition Cognia installs: the always-on
 //! server host's LaunchDaemon or systemd unit, and the desktop's durable
@@ -108,10 +108,10 @@ pub struct ServiceSpec {
     pub credentials: Vec<(String, PathBuf)>,
     pub restart: RestartPolicy,
     /// When true on systemd, emit `Type=notify` so systemd waits for `READY=1`
-    /// from the daemon before marking the unit active (F5).
+    /// from the daemon before marking the unit active.
     pub systemd_notify: bool,
     /// Optional systemd `WatchdogSec=<secs>` supervising the outer server
-    /// process via periodic `WATCHDOG=1` pings (F5).
+    /// process via periodic `WATCHDOG=1` pings.
     pub watchdog_secs: Option<u64>,
     /// Optional systemd `TimeoutStopSec=<secs>` so graceful drain outlives
     /// systemd's default 90s SIGKILL window (R-05 / F5).
@@ -1470,7 +1470,7 @@ mod tests {
         assert!(user.contains("Type=simple\n"));
         assert!(!user.contains("WatchdogSec="));
 
-        // F5 + R-05: specs opting into systemd notify + watchdog + stop timeout
+        // Specs opting into systemd notify + watchdog + stop timeout
         // emit all three directives.
         let mut supervised = spec();
         supervised.systemd_notify = true;

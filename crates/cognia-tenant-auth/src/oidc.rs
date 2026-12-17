@@ -135,7 +135,7 @@ pub struct OidcConfig {
 }
 
 // ---------------------------------------------------------------------------
-// The one JWKS cache and JWT verifier (ADR-0253 D01)
+// The one JWKS cache and JWT verifier (ADR-0253)
 // ---------------------------------------------------------------------------
 //
 // Every OIDC resource server in the workspace verifies through these two:

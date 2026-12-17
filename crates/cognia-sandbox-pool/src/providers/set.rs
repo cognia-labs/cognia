@@ -55,21 +55,26 @@ pub struct ProviderView {
     pub driver: String,
     pub capabilities: crate::runtime::SnapshotCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(default, with = "String")]
     pub label: Option<String>,
     pub remote: bool,
     pub is_default: bool,
     pub reachable: bool,
     pub available_tiers: Vec<IsolationTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(default, with = "String")]
     pub unavailable_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(default, with = "ProviderLimitsView")]
     pub limits: Option<ProviderLimitsView>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(default, with = "RemoteUsage")]
     pub usage: Option<RemoteUsage>,
     /// The member's capacity ledger (ADR-0269 C7), which `auto` placement
     /// reads to prefer a member that has room now. Absent when the member
     /// keeps none or its budget could not be read.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(default, with = "crate::capacity::LedgerView")]
     pub capacity: Option<crate::capacity::LedgerView>,
 }
 
@@ -823,6 +828,36 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap as StdHashMap;
     use std::time::Duration;
+
+    #[test]
+    fn absent_provider_metadata_is_omitted_and_present_values_are_non_null() {
+        let provider = ProviderView {
+            id: "local".into(),
+            driver: "local".into(),
+            capabilities: Default::default(),
+            label: None,
+            remote: false,
+            is_default: true,
+            reachable: true,
+            available_tiers: Vec::new(),
+            unavailable_code: None,
+            limits: None,
+            usage: None,
+            capacity: None,
+        };
+        let value = serde_json::to_value(&provider).unwrap();
+        let schema = serde_json::to_value(schemars::schema_for!(ProviderView)).unwrap();
+        for field in ["label", "unavailableCode", "limits", "usage", "capacity"] {
+            assert!(value.get(field).is_none());
+            assert!(!schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field)));
+            let property = &schema["properties"][field];
+            assert!(property["type"] == "string" || property["$ref"].is_string());
+            assert!(property.get("anyOf").is_none());
+        }
+    }
 
     #[tokio::test]
     async fn preflight_uses_default_remote_vm_beside_weak_local_and_refuses_when_remote_is_down() {

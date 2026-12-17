@@ -547,12 +547,24 @@ fn slot() -> &'static RwLock<ProxySlot> {
     })
 }
 
+fn read_slot() -> std::sync::RwLockReadGuard<'static, ProxySlot> {
+    slot()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn write_slot() -> std::sync::RwLockWriteGuard<'static, ProxySlot> {
+    slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Replace the published state. The revision advances only when the state
 /// actually changes — re-applying an identical policy (the renderer pushes on
 /// every settings save) must not make every process owner look stale. A
 /// credential change is a state change, so it does advance the revision.
 fn publish(state: ProxyRuntimeState) {
-    let mut slot = slot().write().expect("proxy config lock poisoned");
+    let mut slot = write_slot();
     if slot.state != state {
         slot.state = state;
         slot.revision += 1;
@@ -569,7 +581,7 @@ pub fn current() -> Result<ProxyConfig, ProxyError> {
 /// records this revision so it can later tell that it is running on an older
 /// policy ([`application`]).
 pub fn current_with_revision() -> (Result<ProxyConfig, ProxyError>, u64) {
-    let slot = slot().read().expect("proxy config lock poisoned");
+    let slot = read_slot();
     let config = match &slot.state {
         ProxyRuntimeState::Ready(config) => Ok(config.clone()),
         ProxyRuntimeState::Uninitialized => Err(ProxyError::new(
@@ -583,15 +595,12 @@ pub fn current_with_revision() -> (Result<ProxyConfig, ProxyError>, u64) {
 
 /// The revision of the published policy.
 pub fn policy_revision() -> u64 {
-    slot().read().expect("proxy config lock poisoned").revision
+    read_slot().revision
 }
 
 /// Whether the published policy is a usable one (not Uninitialized/Blocked).
 pub fn policy_ready() -> bool {
-    matches!(
-        slot().read().expect("proxy config lock poisoned").state,
-        ProxyRuntimeState::Ready(_)
-    )
+    matches!(read_slot().state, ProxyRuntimeState::Ready(_))
 }
 
 /// The wire form of a revision: `<host epoch>-<revision>`.
@@ -762,7 +771,7 @@ pub fn block_current(error: ProxyError) {
 
 pub fn runtime_status() -> ProxyRuntimeStatus {
     let (state, revision) = {
-        let slot = slot().read().expect("proxy config lock poisoned");
+        let slot = read_slot();
         (slot.state.clone(), policy_revision_label(slot.revision))
     };
     match state {

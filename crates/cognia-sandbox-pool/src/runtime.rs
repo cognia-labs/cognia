@@ -116,6 +116,7 @@ pub struct RuntimePort {
     pub project_id: String,
     pub port: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(default, with = "String")]
     pub label: Option<String>,
     pub path: String,
 }
@@ -442,6 +443,27 @@ pub trait SandboxRuntimeControl: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlabeled_runtime_port_omits_the_key_and_only_emits_string_labels() {
+        let mut port = RuntimePort {
+            container_id: "c".into(),
+            project_id: "p".into(),
+            port: 3000,
+            label: None,
+            path: "/".into(),
+        };
+        assert!(serde_json::to_value(&port).unwrap().get("label").is_none());
+        port.label = Some("preview".into());
+        assert_eq!(serde_json::to_value(&port).unwrap()["label"], "preview");
+        let schema = serde_json::to_value(schemars::schema_for!(RuntimePort)).unwrap();
+        assert_eq!(schema["properties"]["label"]["type"], "string");
+        assert!(!schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key == "label"));
+    }
 
     #[test]
     fn bridge_identity_rejects_arbitrary_targets_and_deserialized_authority() {

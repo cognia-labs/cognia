@@ -104,7 +104,7 @@ pub const RENDERER_OPS: &[&str] = &[
     "browser.storage.set",
     "browser.storage.clear",
     "browser.tabs.finalize",
-    // The outbound policy's submission guard (ADR-0239 phase 2b): the host's
+    // The outbound policy's submission guard (ADR-0239): the host's
     // gate sets the mode from the browser category's setting, drains what an
     // agent action submitted and answers each hold. No value leaves the host
     // beyond a mode, a hold id and an allow/refuse decision.

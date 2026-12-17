@@ -1,4 +1,4 @@
-//! Schema conventions for the types the RPC face answers with (ADR-0175 B4).
+//! Schema conventions for the types the RPC face answers with (ADR-0175).
 //!
 //! `schemars` describes a Rust type the way `serde` would *accept* it. The
 //! companion output contract describes what the host *writes*, and on the

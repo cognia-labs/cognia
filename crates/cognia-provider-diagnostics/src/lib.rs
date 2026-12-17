@@ -20,6 +20,7 @@ const MAX_REQUESTS: usize = 3;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 
+/// Explicit network access grant allowing a balance script to reach an extra domain.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BalanceScriptGrant {
@@ -30,6 +31,7 @@ pub struct BalanceScriptGrant {
     pub allow_private: bool,
 }
 
+/// Input payload for executing a sandboxed provider balance-check script.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BalanceScriptRunRequest {
@@ -65,6 +67,7 @@ struct ScriptResponseData {
     body: String,
 }
 
+/// Single balance or quota measurement reported by a balance script.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BalanceScriptAmount {
@@ -88,6 +91,7 @@ struct BalanceScriptAmountInput {
     used: Option<f64>,
 }
 
+/// Aggregated result returned after evaluating a balance script and its HTTP requests.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BalanceScriptRunResult {

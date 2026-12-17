@@ -1,13 +1,14 @@
 //! Local files for the desktop browser (ADR-0201).
 //!
-//! Two concerns share this module because both are "a path on this machine the
-//! browser touches":
+//! Paths touched by the browser on this machine:
 //!
 //! - [`LocalFiles`]: loopback static file servers bound to `127.0.0.1:0`. Each
 //!   served root gets **its own listener**, so two roots are two origins and a
 //!   page from one cannot read the other. A root is served under a random
 //!   128-bit hex path prefix so relative assets resolve and the page gets the
 //!   trusted `localhost` tier instead of `file://`.
+//! - Upload staging: [`stage_uploads`] makes separate copies under the session
+//!   upload root and prunes expired copies.
 //! - Download naming: [`sanitize_filename`], [`filename_from_url`] and
 //!   [`unique_destination`] (collision-safe `name (1).ext`), plus
 //!   [`path_is_within`] for the "may this path be opened / revealed" check.
@@ -28,6 +29,8 @@
 //! the resolved path is canonicalized, must still sit under the root, and is
 //! checked again for hidden components after symlinks are resolved, so a
 //! symlink can neither escape the root nor reach a hidden file inside it.
+
+pub mod downloads;
 
 use std::collections::HashMap;
 use std::io::SeekFrom;
@@ -842,10 +845,169 @@ pub fn path_is_within(path: &Path, dir: &Path) -> bool {
     path.starts_with(&dir) && path != dir
 }
 
+/// The session's upload roots: only the staging directory. Files elsewhere
+/// reach a page only after the user picked them (`browser_local_stage_upload`).
+pub fn upload_roots(uploads: &Path) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(uploads)
+        .map_err(|error| format!("uploads_dir_unavailable: {}: {error}", uploads.display()))?;
+    Ok(vec![uploads.to_string_lossy().into_owned()])
+}
+
+/// The runtime's upload limits (`resolveLocalUploads`).
+const MAX_UPLOAD_FILES: usize = 10;
+const MAX_UPLOAD_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// Staged copies older than this are removed on the next staging.
+const STAGED_UPLOAD_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Copy the user-picked `sources` into `uploads`, each into its own fresh
+/// subdirectory so the page sees the original file name and two picks never
+/// collide. Returns the staged paths. Stale staging directories are pruned
+/// first.
+pub fn stage_uploads(uploads: &Path, sources: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    if sources.len() > MAX_UPLOAD_FILES {
+        return Err(format!(
+            "browser_upload_invalid: at most {MAX_UPLOAD_FILES} files can be uploaded at once"
+        ));
+    }
+    std::fs::create_dir_all(uploads)
+        .map_err(|error| format!("uploads_dir_unavailable: {}: {error}", uploads.display()))?;
+    prune_staged_uploads(uploads, STAGED_UPLOAD_TTL);
+    for source in sources {
+        let metadata = std::fs::metadata(source)
+            .map_err(|error| format!("browser_upload_invalid: {}: {error}", source.display()))?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "browser_upload_invalid: {} is not a file",
+                source.display()
+            ));
+        }
+        if metadata.len() > MAX_UPLOAD_FILE_BYTES {
+            return Err(format!(
+                "browser_upload_invalid: {} is larger than 100 MB",
+                source.display()
+            ));
+        }
+    }
+    let mut staged = Vec::with_capacity(sources.len());
+    for source in sources {
+        let name = source
+            .file_name()
+            .map(|name| sanitize_filename(&name.to_string_lossy()))
+            .unwrap_or_else(|| "upload".to_string());
+        let dir = uploads.join(uuid::Uuid::new_v4().simple().to_string());
+        std::fs::create_dir(&dir)
+            .map_err(|error| format!("uploads_dir_unavailable: {}: {error}", dir.display()))?;
+        let target = dir.join(name);
+        std::fs::copy(source, &target)
+            .map_err(|error| format!("browser_upload_invalid: {}: {error}", source.display()))?;
+        staged.push(target);
+    }
+    Ok(staged)
+}
+
+/// Remove staging subdirectories last modified more than `ttl` ago.
+fn prune_staged_uploads(uploads: &Path, ttl: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(uploads) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > ttl);
+        if !stale {
+            continue;
+        }
+        let path = entry.path();
+        let _ = if metadata.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn upload_roots_are_only_the_staging_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let uploads = root.path().join("browser").join("uploads");
+        assert_eq!(
+            upload_roots(&uploads).unwrap(),
+            vec![uploads.to_string_lossy().into_owned()]
+        );
+        assert!(uploads.is_dir());
+    }
+
+    #[test]
+    fn staging_copies_picked_files_under_uploads() {
+        let root = tempfile::tempdir().unwrap();
+        let uploads = root.path().join("uploads");
+        let picked = root.path().join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+        let a = picked.join("report.pdf");
+        let b = picked.join("report.pdf.copy");
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let staged = stage_uploads(&uploads, &[a.clone(), a.clone(), b]).unwrap();
+        assert_eq!(staged.len(), 3);
+        for path in &staged {
+            assert!(path.starts_with(&uploads), "{}", path.display());
+        }
+        assert_eq!(staged[0].file_name().unwrap(), "report.pdf");
+        assert_ne!(staged[0], staged[1], "each pick lands in its own directory");
+        assert_eq!(std::fs::read(&staged[1]).unwrap(), b"a");
+        assert!(a.exists(), "the original stays in place");
+
+        assert!(stage_uploads(&uploads, &[picked.clone()])
+            .unwrap_err()
+            .contains("not a file"));
+        assert!(stage_uploads(&uploads, &[picked.join("missing")]).is_err());
+        let too_many = vec![a; MAX_UPLOAD_FILES + 1];
+        assert!(stage_uploads(&uploads, &too_many)
+            .unwrap_err()
+            .starts_with("browser_upload_invalid"));
+    }
+
+    #[test]
+    fn stale_staging_dirs_are_pruned() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("f"), b"x").unwrap();
+        prune_staged_uploads(root.path(), std::time::Duration::from_secs(3600));
+        assert!(old.exists(), "fresh entries stay");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        prune_staged_uploads(root.path(), std::time::Duration::from_millis(1));
+        assert!(!old.exists(), "stale entries go");
+    }
+
+    #[test]
+    fn oversized_upload_rejects_the_whole_batch_before_copying() {
+        let root = tempfile::tempdir().unwrap();
+        let uploads = root.path().join("uploads");
+        let small = root.path().join("small.txt");
+        let large = root.path().join("large.bin");
+        std::fs::write(&small, b"small").unwrap();
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_UPLOAD_FILE_BYTES + 1)
+            .unwrap();
+
+        let error = stage_uploads(&uploads, &[small, large]).unwrap_err();
+        assert!(error.starts_with("browser_upload_invalid:"));
+        assert!(error.contains("larger than 100 MB"));
+        assert_eq!(std::fs::read_dir(uploads).unwrap().count(), 0);
+    }
 
     #[test]
     fn host_must_name_the_bound_loopback_port() {

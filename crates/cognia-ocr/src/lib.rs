@@ -3,7 +3,7 @@
 //! The core types, the `NativeOcrRegistry` managed state, the model
 //! download/status logic and the `ocr_*` commands live in [`native`]; the
 //! platform backends in [`backend`]; the Windows MSIX identity probe in
-//! [`msix`]. Extracted from `app_lib` per ADR-0067 Phase 3.
+//! [`msix`]. Extracted from `app_lib` per ADR-0067
 //!
 //! The command functions are kept in the `native` submodule (not this crate
 //! root) because a `#[tauri::command]` at a library crate root collides in the

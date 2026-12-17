@@ -23,7 +23,7 @@ pub const METADATA_SERVICE: &str = "cognia.browser.passwords.meta";
 pub const NEVER_SAVE_SERVICE: &str = "cognia.browser.passwords.never";
 pub const BATCH_SERVICE: &str = "cognia.browser.passwords.batches";
 
-/// One atomic mutation inside [`VaultBackend::apply_batch`] (F20).
+/// One atomic mutation inside [`VaultBackend::apply_batch`].
 #[derive(Clone, Copy, Debug)]
 pub enum VaultMutation<'a> {
     Set {
@@ -45,7 +45,7 @@ pub trait VaultBackend: Send + Sync {
     fn list_accounts(&self, service: &str) -> Result<Vec<String>, ImportError>;
 
     /// Apply multiple password/metadata writes or deletes atomically so a
-    /// metadata failure can never leave a half-committed credential (F20).
+    /// metadata failure can never leave a half-committed credential.
     fn apply_batch(&self, mutations: &[VaultMutation<'_>]) -> Result<(), ImportError> {
         for mutation in mutations {
             match *mutation {
@@ -187,7 +187,7 @@ impl SaveOutcome {
 }
 
 /// How password import handles an entry whose `(origin, realm, username)`
-/// already exists with a different password or note (F6).
+/// already exists with a different password or note.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportConflictPolicy {
@@ -198,7 +198,7 @@ pub enum ImportConflictPolicy {
     Overwrite,
 }
 
-/// Classification of one candidate entry during a dry-run import preview (F6).
+/// Classification of one candidate entry during a dry-run import preview.
 /// Never carries passwords.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -220,7 +220,7 @@ pub struct ImportPreviewEntry {
 }
 
 /// Value-free metadata recorded for an import batch so newly added entries can
-/// be undone safely without storing overwritten passwords (F6).
+/// be undone safely without storing overwritten passwords.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportBatchRecord {
@@ -244,7 +244,7 @@ pub struct ImportTally {
     pub imported: usize,
     pub updated: usize,
     pub skipped: usize,
-    /// Existing entries preserved because of `ImportConflictPolicy::KeepExisting` (F6).
+    /// Existing entries preserved because of `ImportConflictPolicy::KeepExisting`.
     pub conflicts_skipped: usize,
     /// Entries rejected because of invalid origin/format.
     pub invalid: usize,
@@ -388,13 +388,13 @@ impl<B: VaultBackend> Vault<B> {
 
     /// Save a credential, updating the one with the same origin, realm and
     /// username if it exists. Password and metadata are written in one atomic
-    /// batch (F20).
+    /// batch.
     pub fn save(&self, credential: NewCredential, now: i64) -> Result<SaveOutcome, ImportError> {
         self.save_with_policy(credential, now, ImportConflictPolicy::Overwrite)
     }
 
-    /// Save a credential using an explicit conflict policy (F6) and atomic
-    /// password+metadata commit (F20).
+    /// Save a credential using an explicit conflict policy and atomic
+    /// password+metadata commit.
     pub fn save_with_policy(
         &self,
         credential: NewCredential,
@@ -571,7 +571,7 @@ impl<B: VaultBackend> Vault<B> {
 
     /// Save every imported credential with explicit conflict handling and
     /// distinct tallies for unchanged, conflicts skipped, invalid rows, and
-    /// secret-store write failures (F6).
+    /// secret-store write failures.
     pub fn import_with_policy(
         &self,
         credentials: Vec<ImportedCredential>,
@@ -603,7 +603,7 @@ impl<B: VaultBackend> Vault<B> {
 
     /// Classify incoming imported credentials against the vault (including
     /// intra-batch duplicate keys) without writing anything or returning
-    /// passwords (F6).
+    /// passwords.
     pub fn preview_import(
         &self,
         credentials: &[ImportedCredential],
@@ -685,7 +685,7 @@ impl<B: VaultBackend> Vault<B> {
 
     /// Save imported credentials with a default conflict policy plus optional
     /// per-index overrides, holding the vault lock across the full batch and
-    /// recording value-free batch metadata for undo (F6).
+    /// recording value-free batch metadata for undo.
     pub fn import_with_overrides(
         &self,
         credentials: Vec<ImportedCredential>,
@@ -756,7 +756,7 @@ impl<B: VaultBackend> Vault<B> {
         ImportBatchOutcome { batch_id, tally }
     }
 
-    /// List recorded value-free import batches, most recent first (F6).
+    /// List recorded value-free import batches, most recent first.
     #[cfg(test)]
     pub fn list_import_batches(&self) -> Result<Vec<ImportBatchRecord>, ImportError> {
         let _guard = self.lock();
@@ -773,7 +773,7 @@ impl<B: VaultBackend> Vault<B> {
         Ok(batches)
     }
 
-    /// Undo the newly created entries of one import batch atomically (F6).
+    /// Undo the newly created entries of one import batch atomically.
     /// Returns how many credentials were removed.
     pub fn undo_import_batch(&self, batch_id: &str) -> Result<usize, ImportError> {
         if !valid_id(batch_id) {
@@ -824,7 +824,7 @@ impl<B: VaultBackend> Vault<B> {
     }
 
     /// Atomically remove every stored password, metadata record, never-save
-    /// entry, and import batch record from the vault (F5).
+    /// entry, and import batch record from the vault.
     pub fn clear_all(&self) -> Result<usize, ImportError> {
         let _guard = self.lock();
         let password_ids = self.backend.list_accounts(PASSWORD_SERVICE)?;

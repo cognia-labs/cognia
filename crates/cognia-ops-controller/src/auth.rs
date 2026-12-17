@@ -14,6 +14,7 @@
 // `lib.rs` never listed it, so it was unreachable from outside this crate
 // before the move too. Callers that need it take it from
 // `cognia_tenant_auth::oidc` directly.
+/// Re-exported OIDC verifier types and test authenticators shared with `cognia-tenant-auth`.
 pub use cognia_tenant_auth::oidc::{
     Authenticator, Claims, OidcAuthenticator, OidcConfig, TestAuthenticator,
 };

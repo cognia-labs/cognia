@@ -1,4 +1,4 @@
-//! Minimal, zero-dependency systemd `sd_notify` and watchdog support (F5).
+//! Minimal, zero-dependency systemd `sd_notify` and watchdog support.
 //!
 //! Sends `READY=1`, `WATCHDOG=1`, and `STOPPING=1` datagrams to `$NOTIFY_SOCKET`
 //! when running under systemd (`Type=notify`, `WatchdogSec=...`). Silently no-ops

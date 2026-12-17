@@ -322,15 +322,21 @@ fn marker_exists(directory: &File, key: &str) -> io::Result<bool> {
         == Some(&expected))
 }
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn record_marker(directory: &File, key: &str) -> io::Result<()> {
     let temporary = format!(
         ".{}-{}",
         std::process::id(),
         NEXT_FILE.fetch_add(1, Ordering::Relaxed)
     );
-    let temp = std::ffi::CString::new(temporary).unwrap();
-    let contents =
-        serde_json::to_vec(&serde_json::json!({"version": 1, "runtimeKey": key})).unwrap();
+    let temp = std::ffi::CString::new(temporary).map_err(|_| invalid("invalid temp marker"))?;
+    let contents = serde_json::to_vec(&serde_json::json!({"version": 1, "runtimeKey": key}))
+        .map_err(io::Error::other)?;
     let key = std::ffi::CString::new(format!("{key}.json"))
         .map_err(|_| invalid("invalid runtime key"))?;
     let fd = unsafe {
@@ -544,7 +550,7 @@ type Sessions = Arc<Mutex<BTreeMap<String, Session>>>;
 /// Only authenticated root control requests renew this server-owned deadline.
 fn expire_leases(sessions: &Sessions) {
     let now = Instant::now();
-    for session in sessions.lock().unwrap().values_mut() {
+    for session in lock_unpoisoned(sessions).values_mut() {
         let Some(lease) = &mut session.lease else {
             continue;
         };
@@ -576,8 +582,8 @@ struct ActiveSession {
 }
 impl Drop for ActiveSession {
     fn drop(&mut self) {
-        self.sessions.lock().unwrap().remove(&self.id);
-        *self.idle.lock().unwrap() = Instant::now();
+        lock_unpoisoned(&self.sessions).remove(&self.id);
+        *lock_unpoisoned(&self.idle) = Instant::now();
     }
 }
 
@@ -593,7 +599,7 @@ fn output_pump(
             match source.read(&mut bytes) {
                 Ok(0) => break,
                 Ok(size) => {
-                    if write_frame(&mut *output.lock().unwrap(), kind, &bytes[..size]).is_err() {
+                    if write_frame(&mut *lock_unpoisoned(&output), kind, &bytes[..size]).is_err() {
                         unsafe {
                             libc::kill(pid, SIGTERM);
                         }
@@ -721,17 +727,16 @@ fn handle_connection(
     match request {
         Request::Health => {
             crate::egress::require_live(options.runtime.egress.as_ref())?;
-            let active = sessions.lock().unwrap();
+            let active = lock_unpoisoned(&sessions);
             let value = serde_json::json!({"ready":true,"runtimeKey":options.runtime_key,"activeSessions":active.keys().filter(|id| !id.starts_with("@port:")).count(),"activeConnections":active.len()});
-            write_frame(&mut stream, REPLY, &serde_json::to_vec(&value).unwrap())
+            let payload = serde_json::to_vec(&value).map_err(io::Error::other)?;
+            write_frame(&mut stream, REPLY, &payload)
         }
         Request::Signal { session, signal } => {
             if !matches!(signal, libc::SIGTERM | libc::SIGINT | libc::SIGKILL) {
                 return Err(invalid("unsupported session signal"));
             }
-            let pid = sessions
-                .lock()
-                .unwrap()
+            let pid = lock_unpoisoned(&sessions)
                 .get(&session)
                 .map(|session| session.pid);
             let Some(pid) = pid.filter(|pid| *pid > 0) else {
@@ -747,7 +752,7 @@ fn handle_connection(
             write_frame(&mut stream, REPLY, br#"{"existed":true}"#)
         }
         Request::Renew { session } => {
-            let mut active = sessions.lock().unwrap();
+            let mut active = lock_unpoisoned(&sessions);
             let lease = active
                 .get_mut(&session)
                 .and_then(|session| session.lease.as_mut())
@@ -769,7 +774,7 @@ fn handle_connection(
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
             let mut tcp = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
             let id = format!("@port:{}", NEXT_FILE.fetch_add(1, Ordering::Relaxed));
-            let mut active = sessions.lock().unwrap();
+            let mut active = lock_unpoisoned(&sessions);
             if active.len() >= MAX_SESSIONS {
                 return Err(io::Error::other("connection capacity reached"));
             }
@@ -887,7 +892,7 @@ fn handle_connection(
             } else {
                 vec![LifecyclePhase::PostAttach]
             };
-            let mut active = sessions.lock().unwrap();
+            let mut active = lock_unpoisoned(&sessions);
             if active.len() >= MAX_SESSIONS || active.contains_key(&session) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -911,18 +916,16 @@ fn handle_connection(
             };
             let result = (|| {
                 let writer = Arc::new(Mutex::new(stream.try_clone()?));
-                let out = output_pump(
-                    child.stdout.take().unwrap(),
-                    Arc::clone(&writer),
-                    STDOUT,
-                    pid,
-                );
-                let err = output_pump(
-                    child.stderr.take().unwrap(),
-                    Arc::clone(&writer),
-                    STDERR,
-                    pid,
-                );
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| io::Error::other("sandbox child stdout pipe missing"))?;
+                let stderr = child
+                    .stderr
+                    .take()
+                    .ok_or_else(|| io::Error::other("sandbox child stderr pipe missing"))?;
+                let out = output_pump(stdout, Arc::clone(&writer), STDOUT, pid);
+                let err = output_pump(stderr, Arc::clone(&writer), STDERR, pid);
                 let finished = Arc::new(AtomicBool::new(false));
                 let disconnect =
                     watch_disconnect(stream.try_clone()?, Arc::clone(&finished), move || unsafe {
@@ -967,7 +970,7 @@ fn handle_connection(
                 let code = status
                     .code()
                     .unwrap_or_else(|| 128 + status.signal().unwrap_or(1));
-                let result = write_frame(&mut *writer.lock().unwrap(), EXIT, &code.to_be_bytes());
+                let result = write_frame(&mut *lock_unpoisoned(&writer), EXIT, &code.to_be_bytes());
                 result
             })();
             if result.is_err() {
@@ -1145,7 +1148,7 @@ pub fn serve(mut options: ServeOptions) -> io::Result<()> {
                 // PID 1 adopts services started by completed lifecycle hooks.
                 // Reap only children that are not owned by an active worker's
                 // Child::wait; the same lock guards worker spawn/registration.
-                let active = sessions.lock().unwrap();
+                let active = lock_unpoisoned(&sessions);
                 if let Ok(pids) = process_ids() {
                     for pid in pids {
                         if !active.values().any(|worker| worker.pid == pid) {
@@ -1158,15 +1161,13 @@ pub fn serve(mut options: ServeOptions) -> io::Result<()> {
                 last_reap = Instant::now();
             }
             if connections.is_empty()
-                && sessions.lock().unwrap().is_empty()
-                && idle.lock().unwrap().elapsed() >= Duration::from_secs(options.idle_timeout_secs)
+                && lock_unpoisoned(&sessions).is_empty()
+                && lock_unpoisoned(&idle).elapsed() >= Duration::from_secs(options.idle_timeout_secs)
             {
                 break;
             }
         }
-        for pid in sessions
-            .lock()
-            .unwrap()
+        for pid in lock_unpoisoned(&sessions)
             .values()
             .map(|session| session.pid)
             .filter(|pid| *pid > 0)
@@ -1349,7 +1350,10 @@ fn pump_stdio(mut stream: UnixStream) -> io::Result<i32> {
                 io::stderr().flush()?;
             }
             Some((EXIT, bytes)) if bytes.len() == 4 => {
-                return Ok(i32::from_be_bytes(bytes.try_into().unwrap()))
+                let raw: [u8; 4] = bytes
+                    .try_into()
+                    .map_err(|_| invalid("malformed supervisor exit frame"))?;
+                return Ok(i32::from_be_bytes(raw));
             }
             Some((ERROR, _)) => return Err(invalid("supervisor refused the session")),
             _ => return Err(invalid("supervisor disconnected before session exit")),

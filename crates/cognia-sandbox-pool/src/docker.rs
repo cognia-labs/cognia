@@ -1255,7 +1255,7 @@ fn credentials_mode(config: &ExternalAgentSpawnConfig, spec: &EnvironmentSpec, m
     if !multi_tenant {
         return json!(if config.env.contains_key("COGNIA_GATEWAY_TASK_CONFIG") || config.env.contains_key("COGNIA_GATEWAY_TOKEN") { "gateway-lease" } else { "none" });
     }
-    // P6d: Host-generated runtime aliases/config reference the task lease.
+    // Host-generated runtime aliases/config reference the task lease.
     // They are brokered uses, not disclosure of an upstream org credential.
     if config.sandbox.as_ref().and_then(SandboxPlacement::binding)
         .is_some_and(|binding| binding.workspace_id.starts_with("person:pb_"))
@@ -1416,7 +1416,7 @@ struct LocalPrepared {
 impl DockerSandboxBackend {
     /// Admit `placement` for a workspace at `cwd` on this Host's local driver
     /// and probe the image with the core bundle staged. Shared by agent spawns
-    /// and task shells (ADR-0224 A8), which differ only in what they run.
+    /// and task shells (ADR-0224), which differ only in what they run.
     /// `charge` names the agent an ephemeral start reports its capacity wait
     /// to: such a start takes its lease here, once admitted and before any
     /// bundle is staged or the image probed (ADR-0269). A persistent runtime
@@ -1459,7 +1459,7 @@ impl DockerSandboxBackend {
             && admitted.admission.actual_tier < IsolationTier::Gvisor {
             return Err(SandboxSpawnError::refused("execution_isolation_unavailable", "person runs require gVisor or stronger isolation"));
         }
-        // P6d: lifecycle/env from the caller's environment declaration may
+        // Lifecycle/env from the caller's environment declaration may
         // not inject credentials alongside the Host's brokered launch.
         if decision.as_ref().is_some_and(|decision| decision.binding.workspace_id.starts_with("person:pb_"))
             && cognia_external_agent::spawn_authority::CredentialDelivery::for_inputs(

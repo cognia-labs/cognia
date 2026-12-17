@@ -1,5 +1,5 @@
 //! Display name → file name. The display name is user text the user agreed to
-//! show on this desktop (plan §5); the file name has to be safe in the
+//! show on this desktop; the file name has to be safe in the
 //! managed root and stable enough that a rebuild with the same name lands on
 //! the same path.
 //!

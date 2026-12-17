@@ -81,7 +81,7 @@ pub const MASTER_KEY_ENV: &str = "COGNIA_MASTER_KEY";
 pub const MASTER_KEY_FILE_ENV: &str = "COGNIA_MASTER_KEY_FILE";
 /// systemd credential name (`LoadCredential=cognia-master-key:<path>`) read
 /// from `$CREDENTIALS_DIRECTORY`, so a root-only key file can feed a service
-/// that runs as an unprivileged account (ADR-0224 A1).
+/// that runs as an unprivileged account (ADR-0224).
 pub const MASTER_KEY_CREDENTIAL: &str = "cognia-master-key";
 /// Env var selecting an explicit master key source. Only `keychain` is
 /// defined: read the always-on host's key from the macOS Keychain (or the

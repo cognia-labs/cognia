@@ -1,3 +1,9 @@
+//! HTTP and Server-Sent Events API router for the operations controller.
+//!
+//! Exposes OIDC-authenticated endpoints for registering deployment targets,
+//! triggering signed lifecycle operations, streaming operation progress,
+//! managing admin leases, and enrolling deploy agents.
+
 use crate::auth::{Authenticator, Claims};
 use crate::enrollment::CertificateIssuer;
 use crate::model::*;
@@ -20,6 +26,7 @@ use std::time::Duration as StdDuration;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+/// Shared runtime state injected into all ops controller HTTP and WebSocket handlers.
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn Store>,
@@ -30,6 +37,7 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Creates an [`AppState`] with required storage and OIDC authenticator backends.
     pub fn new(store: Arc<dyn Store>, auth: Arc<dyn Authenticator>) -> Self {
         Self {
             store,
@@ -40,22 +48,26 @@ impl AppState {
         }
     }
 
+    /// Configures the CA certificate issuer used by the `/v1/agents/enroll` endpoint.
     pub fn with_certificate_issuer(mut self, issuer: Arc<dyn CertificateIssuer>) -> Self {
         self.certificate_issuer = Some(issuer);
         self
     }
 
+    /// Configures the Ed25519 signer used to sign queued operations dispatched to deploy agents.
     pub fn with_operation_signer(mut self, signer: Arc<OperationSigner>) -> Self {
         self.operation_signer = Some(signer);
         self
     }
 
+    /// Configures the shared secret authenticating headers from the trusted mTLS agent proxy.
     pub fn with_agent_proxy_token(mut self, token: Vec<u8>) -> Self {
         self.agent_proxy_token = Some(token.into());
         self
     }
 }
 
+/// Builds the complete Axum HTTP, SSE, and agent WebSocket router for the operations controller.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/livez", get(livez))

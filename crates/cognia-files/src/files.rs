@@ -1538,7 +1538,7 @@ enum SliceStep {
 }
 
 /// Read `want` bytes at `offset` from an open file, and the metadata they were
-/// read under (ADR-0262 S2, audit F02). The file's version token is taken on
+/// read under (ADR-0262, audit F02). The file's version token is taken on
 /// the same handle before and after the read; a slice read while they differ,
 /// or cut short because the file shrank, is read again. A file that keeps
 /// changing is refused with [`WORKSPACE_FILE_CHANGED`] rather than returned
@@ -5975,7 +5975,7 @@ mod tests {
         let root = make_sandbox("chunk-version-and-preview");
         let root_str = root.to_string_lossy().to_string();
 
-        // F02: equal-size atomic replacement changes `version`.
+        // Equal-size atomic replacement changes `version`.
         std::fs::write(root.join("same.bin"), b"AAAA").unwrap();
         let first =
             fs_read_workspace_file_chunk(root_str.clone(), "same.bin".into(), 0, 2).unwrap();
@@ -5989,7 +5989,7 @@ mod tests {
             "atomic equal-size replacement must change chunk version"
         );
 
-        // F09: multi-chunk (> 64 KiB) UTF-8 file with 4-byte codepoints across boundaries.
+        // Multi-chunk (> 64 KiB) UTF-8 file with 4-byte codepoints across boundaries.
         let body = "😀".repeat(20_000); // 80,000 bytes (> 64 KiB chunk buffer)
         std::fs::write(root.join("big.txt"), body.as_bytes()).unwrap();
         let expected_sha = workspace_file_sha256(body.as_bytes());

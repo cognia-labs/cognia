@@ -419,7 +419,7 @@ fn normalize_fingerprint(value: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// A sandbox preview grant shared with this paired device (ADR-0231 phase 2):
+/// A sandbox preview grant shared with this paired device (ADR-0231):
 /// `/api/sandbox/previews/<32 lowercase hex>/`. The Host admits the device and
 /// re-checks the grant; the relay only refuses any other shape.
 fn preview_relay_path(path: &str) -> bool {
@@ -558,7 +558,7 @@ fn pinned_fetch_timeout(timeout_ms: Option<u64>) -> Duration {
     Duration::from_millis(timeout_ms.unwrap_or(30_000).clamp(1_000, 3_900_000))
 }
 
-/// Execute one SPKI-pinned HTTPS request from the desktop Tauri shell (G5).
+/// Execute one SPKI-pinned HTTPS request from the desktop Tauri shell.
 ///
 /// The desktop WebView's built-in `fetch()` uses the OS trust store and cannot
 /// pin a paired Host's self-signed SPKI fingerprint. This helper enforces the

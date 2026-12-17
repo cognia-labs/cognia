@@ -1,4 +1,4 @@
-//! The signed update catalog (ADR-0224 A10).
+//! The signed update catalog (ADR-0224).
 //!
 //! Cognia's update catalog is a TUF-style bundle: a `root` that names one key
 //! set per role, a short-lived `timestamp`, a `snapshot` that pins the

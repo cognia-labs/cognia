@@ -1,4 +1,4 @@
-//! Page tokens and the page envelope (ADR-0175 B3). The types live in the
+//! Page tokens and the page envelope (ADR-0175). The types live in the
 //! shared wire crate so the leaf crates that implement desktop commands can
 //! answer the same shape. This module is the companion server's name for them.
 

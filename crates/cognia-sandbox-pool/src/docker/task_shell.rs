@@ -1,4 +1,4 @@
-//! Host task shells (ADR-0224 A8). On an always-on Host nothing a task runs
+//! Host task shells (ADR-0224). On an always-on Host nothing a task runs
 //! may run on the Host itself, so a built-in turn's `sandbox_bash`, `edit`
 //! and `write` commands each run in a retained runtime of the task's
 //! environment: as the environment's user, under its isolation tier, in the

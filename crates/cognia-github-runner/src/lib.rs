@@ -74,6 +74,7 @@ fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Parameters for provisioning a short-lived GitHub Actions runner host.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateRequest {
@@ -86,12 +87,14 @@ pub struct CreateRequest {
     pub lifetime_minutes: u32,
     pub label: String,
 }
+/// Repository and git ref to validate before dispatching a runner workflow.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreflightRequest {
     pub repository: String,
     pub workflow_ref: String,
 }
+/// Outcome of a single preflight validation step.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -99,6 +102,7 @@ pub enum CheckStatus {
     Failed,
     Skipped,
 }
+/// Detailed result of one preflight check step, including an optional offending file path.
 #[derive(Debug, Serialize)]
 pub struct PreflightCheck {
     pub step: &'static str,
@@ -107,6 +111,7 @@ pub struct PreflightCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<&'static str>,
 }
+/// Aggregated preflight verification report for a target repository and workflow ref.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preflight {

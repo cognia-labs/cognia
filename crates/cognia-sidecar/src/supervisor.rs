@@ -1,3 +1,10 @@
+//! Node.js chat sidecar process supervisor.
+//!
+//! Spawns and monitors the bundled sidecar process, validates the Node.js
+//! runtime version, manages JSON-line stdin/stdout framing and crash backoff,
+//! tracks active runs, and forwards sidecar, A2UI, and canonical agent events
+//! to the host.
+
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,7 +31,7 @@ pub const SIDECAR_EVENT: &str = "claude://message";
 /// every sidecar message.
 pub const A2UI_EVENT: &str = "a2ui://dispatch";
 
-/// Canonical agent-event channel (ADR-0090 Phase 3). Sessions with a frozen
+/// Canonical agent-event channel (ADR-0090). Sessions with a frozen
 /// execution spec dual-emit `agent_event` envelopes here; the raw legacy
 /// stream on `SIDECAR_EVENT` is unchanged.
 pub const AGENT_EVENT: &str = "agent://message";
@@ -373,7 +380,7 @@ pub struct SidecarState {
     /// it — otherwise a stale watchdog could adopt (and kill) a *healthy*
     /// successor child after the original crashed and respawned.
     spawn_epoch: Arc<std::sync::atomic::AtomicU64>,
-    /// ADR-0028 Phase 14 — incremented every time `spawn` succeeds after
+    /// ADR-0028 — incremented every time `spawn` succeeds after
     /// boot. Surfaced through `sidecar_restart_count` for the Diagnostics
     /// → Sidecar card so users can see how often the sidecar has
     /// recovered without restarting the app. `AtomicU64` keeps the
@@ -1190,7 +1197,7 @@ async fn spawn_with_runtime(
         apply_managed_proxy_env(&mut cmd, &proxy_cfg)?;
         proxy_revision = revision;
 
-        // Code tool presentation (ADR-0117 Phase 4). The sidecar itself runs
+        // Code tool presentation (ADR-0117). The sidecar itself runs
         // unconfined — it needs egress to reach the model — so it cannot confine
         // the `run_code` children it forks. We hand it the OS confinement wrapper
         // to exec through instead. When this host has no backend the variable stays
@@ -1321,7 +1328,7 @@ async fn spawn_with_runtime(
         log::warn!("sidecar telemetry config could not be sent: {error}");
     }
 
-    // ADR-0028 Phase 14 — surface the spawn so Diagnostics can show
+    // ADR-0028 — surface the spawn so Diagnostics can show
     // "Sidecar restarted N times this session".
     state.bump_restart_count();
 
@@ -1681,7 +1688,7 @@ pub enum TelemetryPush {
     NotRunning,
 }
 
-/// Send the host's current telemetry config to the running sidecar (F12).
+/// Send the host's current telemetry config to the running sidecar.
 ///
 /// Replaces restarting the sidecar on a telemetry change, which failed every
 /// turn in flight: the sidecar swaps its exporters in place, discards what the

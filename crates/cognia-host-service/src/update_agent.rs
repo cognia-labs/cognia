@@ -1,4 +1,4 @@
-//! How a Compose host asks its deploy agent to update it (ADR-0224 A10).
+//! How a Compose host asks its deploy agent to update it (ADR-0224).
 //!
 //! A container cannot replace its own image, so on a Compose host the swap is
 //! done next to it by `cognia-deploy-agent host-updates`, which holds the

@@ -287,6 +287,7 @@ pub enum AnimationSheetFormat {
     Webp,
 }
 
+/// Parameters for extracting a tiled sprite sheet from an animated video source.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoAnimationSheetOptions {
@@ -429,6 +430,7 @@ async fn extract_animation_sheet(
     Ok(bytes)
 }
 
+/// Error variants returned by local media probing, frame extraction, and rendering operations.
 #[derive(Debug, Error, Serialize)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum VideoError {
@@ -449,6 +451,7 @@ pub enum VideoError {
     InvalidMetadata { message: String },
 }
 
+/// Metadata probed from a local video file together with its authorization token.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeVideoInfo {
@@ -462,6 +465,7 @@ pub struct NativeVideoInfo {
     pub source_token: String,
 }
 
+/// Thread-safe registry mapping opaque source tokens to canonicalized local media file paths.
 #[derive(Default)]
 pub struct MediaSourceRegistry {
     sources: RwLock<HashMap<String, PathBuf>>,
@@ -505,6 +509,7 @@ impl MediaSourceRegistry {
     }
 }
 
+/// Frame sampling strategy used during video analysis.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VideoAnalysisMode {
@@ -513,6 +518,7 @@ pub enum VideoAnalysisMode {
     Scene,
 }
 
+/// Input parameters controlling video frame extraction and deduplication.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoAnalysisOptions {
@@ -526,6 +532,7 @@ pub struct VideoAnalysisOptions {
     pub duplicate_threshold: Option<f64>,
 }
 
+/// Reason a frame was selected during video analysis.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VideoAnalysisFrameReason {
@@ -534,6 +541,7 @@ pub enum VideoAnalysisFrameReason {
     UniformFallback,
 }
 
+/// Single extracted frame entry recorded in a [`VideoAnalysisManifest`].
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoAnalysisFrame {
@@ -542,6 +550,7 @@ pub struct VideoAnalysisFrame {
     pub reason: VideoAnalysisFrameReason,
 }
 
+/// Inclusive start and exclusive end timestamps (in seconds) analyzed in a video.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoAnalysisRange {
@@ -549,6 +558,7 @@ pub struct VideoAnalysisRange {
     pub end_time: f64,
 }
 
+/// Summary and extracted frame list produced by a video analysis run.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoAnalysisManifest {
@@ -563,6 +573,7 @@ pub struct VideoAnalysisManifest {
     pub warnings: Vec<String>,
 }
 
+/// Raw or encoded video frame bytes along with its pixel dimensions.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeVideoFrame {
@@ -571,6 +582,7 @@ pub struct NativeVideoFrame {
     pub height: u32,
 }
 
+/// Parameters for trimming a registered video source to a sub-range.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoTrimOptions {
@@ -580,12 +592,14 @@ pub struct VideoTrimOptions {
     pub format: String,
 }
 
+/// Result of a video trim operation pointing to the generated temporary file.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoTrimResult {
     pub output_path: String,
 }
 
+/// Authorized clip segment with timing, audio, effects, and outgoing transition settings.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthorizedVideoClipInput {
@@ -599,6 +613,7 @@ pub struct AuthorizedVideoClipInput {
     pub transition_out: Option<editing::VideoTransitionSpec>,
 }
 
+/// Encoding parameters for exporting a multi-clip video timeline.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoExportCommandOptions {
@@ -611,6 +626,7 @@ pub struct VideoExportCommandOptions {
     pub video_bitrate: Option<u32>,
 }
 
+/// Result of a video editing operation pointing to the rendered output file.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoEditResult {
@@ -1474,6 +1490,7 @@ pub mod service {
     };
     use crate::editing::{self, VideoEffectSpec, VideoTransitionSpec};
 
+    /// Probes a local video file with FFprobe and registers it in `state`, returning metadata and a source token.
     pub async fn video_get_info(
         state: &MediaSourceRegistry,
         file_path: String,
@@ -1484,6 +1501,7 @@ pub mod service {
         Ok(metadata)
     }
 
+    /// Extracts a single video frame at `time` seconds and packs it into the binary frame response format.
     pub async fn plugin_media_get_video_frame(
         state: &MediaSourceRegistry,
         source_token: String,
@@ -1495,6 +1513,7 @@ pub mod service {
         Ok(pack_frame_response(frame))
     }
 
+    /// Extracts an alpha-preserving sprite sheet from a registered VP8/VP9 video source.
     pub async fn video_animation_sheet(
         state: &MediaSourceRegistry,
         source_token: String,
@@ -1518,6 +1537,7 @@ pub mod service {
             .data)
     }
 
+    /// Concatenates one or more authorized clips into a single temporary MP4 file.
     pub async fn plugin_media_concatenate_videos(
         state: &MediaSourceRegistry,
         clips: Vec<AuthorizedVideoClipInput>,
@@ -1554,6 +1574,7 @@ pub mod service {
         })
     }
 
+    /// Validates that a visual effect specification is supported for the given registered source.
     pub async fn plugin_media_apply_video_effect(
         state: &MediaSourceRegistry,
         source_token: String,
@@ -1563,6 +1584,7 @@ pub mod service {
         editing::validate_effect(&effect)
     }
 
+    /// Validates that a transition specification fits the durations of two adjacent clips.
     pub async fn plugin_media_add_transition(
         state: &MediaSourceRegistry,
         from_clip: AuthorizedVideoClipInput,
@@ -1577,6 +1599,7 @@ pub mod service {
         editing::validate_transition(&transition, from_duration, to_duration)
     }
 
+    /// Renders a multi-clip timeline to the requested output format and returns the encoded bytes.
     pub async fn plugin_media_export_video(
         state: &MediaSourceRegistry,
         clips: Vec<AuthorizedVideoClipInput>,

@@ -1,4 +1,4 @@
-//! How a paired device reaches the desktop companion (ADR-0196 P4).
+//! How a paired device reaches the desktop companion (ADR-0196).
 //!
 //! These are the transport leaves: nothing here reads companion state, so
 //! the companion core, the desktop app and the headless server all build on
