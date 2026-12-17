@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use tokio::sync::watch;
 
+/// HTTP client for bounded OpenAI-compatible Chat Completions with PII and secret redaction guards.
 pub struct ModelClient {
     client: reqwest::Client,
     endpoint: url::Url,
@@ -16,11 +17,13 @@ pub struct ModelClient {
     tools: ToolConfig,
     headers: reqwest::header::HeaderMap,
 }
+/// Validated assistant completion containing the sanitized protocol message, tool calls, and text.
 pub struct Reply {
     pub message: Value,
     pub calls: Vec<Call>,
     pub text: String,
 }
+/// Validated function tool invocation parsed from an assistant message.
 pub struct Call {
     pub id: String,
     pub name: String,
@@ -32,6 +35,7 @@ pub enum ModelEvent {
     Thinking(String),
 }
 
+/// Rejects `text` if it contains `key` or fails the outbound PII redaction check.
 pub fn guard(text: &str, key: &str) -> Result<(), &'static str> {
     if (!key.is_empty()
         && (text.contains(key)
@@ -66,6 +70,7 @@ fn tool_schema(config: &ToolConfig) -> Value {
 }
 
 impl ModelClient {
+    /// Builds a [`ModelClient`] by reading configured credential environment variables.
     pub fn from_config(config: &Config) -> Result<Self, &'static str> {
         let key = if config.model.auth == Auth::None {
             String::new()
@@ -74,6 +79,7 @@ impl ModelClient {
         };
         Self::new(config, key)
     }
+    /// Builds a [`ModelClient`] using an explicit API key and validates all headers and network routing.
     pub fn new(config: &Config, key: String) -> Result<Self, &'static str> {
         config.validate()?;
         if config.model.auth != Auth::None
@@ -184,6 +190,7 @@ impl ModelClient {
         }
         Ok(())
     }
+    /// Recursively checks a message slice against outbound PII rules and known secrets.
     pub fn guard_messages(&self, messages: &[Value]) -> Result<(), &'static str> {
         self.guard_json(&json!(messages), 0)
     }
@@ -217,6 +224,7 @@ impl ModelClient {
         }
         body
     }
+    /// Sends a tool-enabled completion request with retry and cancellation support.
     pub async fn complete(
         &self,
         messages: &[Value],
@@ -224,6 +232,7 @@ impl ModelClient {
     ) -> Result<Reply, &'static str> {
         self.request(messages, None, cancel).await
     }
+    /// Sends a completion request and forwards validated thinking/text output to `observer`.
     pub async fn complete_with_observer(
         &self,
         messages: &[Value],
@@ -245,6 +254,7 @@ impl ModelClient {
         }
         Ok(reply)
     }
+    /// Sends a tool-free summarization request capped at `max_tokens` for context compaction.
     pub async fn summarize(
         &self,
         messages: &[Value],
@@ -530,6 +540,7 @@ fn append_fragment(target: &mut Value, fragment: &Value) -> Result<(), &'static 
     Ok(())
 }
 
+/// Resolves once `cancel` becomes `true` or the sender is dropped.
 pub async fn cancellation(cancel: &mut watch::Receiver<bool>) {
     while !*cancel.borrow() {
         if cancel.changed().await.is_err() {
@@ -556,6 +567,7 @@ fn initialize_network() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Parses and strictly validates a Chat Completions JSON payload into a [`Reply`].
 pub fn parse_reply(bytes: &[u8]) -> Result<Reply, &'static str> {
     let response: Value = serde_json::from_slice(bytes).map_err(|_| "invalid-model-response")?;
     let choices = response

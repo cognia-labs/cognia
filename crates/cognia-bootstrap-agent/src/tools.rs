@@ -18,6 +18,7 @@ const MAX_COMMAND_BYTES: usize = 64 * 1024;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONFIGURED_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Bounded execution result returned by shell, editor, setup, or readiness check invocations.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResult {
@@ -219,6 +220,7 @@ fn positive_line(value: &Value, key: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{key} must be a positive line number"))
 }
 
+/// Workspace-scoped tool runtime owning a persistent process-group shell and symlink-safe editor.
 pub struct Tools {
     root: PathBuf,
     command_timeout: Duration,
@@ -247,6 +249,7 @@ impl Tools {
         )
     }
 
+    /// Creates a [`Tools`] instance confined to `root` with the supplied timeout, limits, and shell config.
     pub fn with_config(
         root: &Path,
         command_timeout: Duration,
@@ -286,6 +289,7 @@ impl Tools {
         })
     }
 
+    /// Validates and executes a single shell or editor tool call under cancellation and timeout bounds.
     pub async fn execute(
         &mut self,
         name: &str,
@@ -419,6 +423,7 @@ impl Tools {
         result
     }
 
+    /// Terminates the persistent shell worker and reaps its entire process group.
     pub async fn close(&mut self) {
         if let Some(sender) = self.shell.take() {
             let (reply, receive) = oneshot::channel();
@@ -428,6 +433,7 @@ impl Tools {
         }
     }
 
+    /// Resets the persistent shell session by closing the active worker process group.
     pub async fn reset(&mut self) {
         self.close().await;
     }

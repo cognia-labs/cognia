@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
 
+/// Terminal outcome status of a bootstrap runner invocation.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Status {
@@ -20,6 +21,7 @@ pub enum Status {
     Cancelled,
     BudgetExhausted,
 }
+/// Machine-readable summary record emitted at the end of a bootstrap run.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultRecord {
@@ -32,6 +34,7 @@ pub struct ResultRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
 }
+/// Outcome of running a single configured readiness check command.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckResult {
@@ -40,6 +43,7 @@ pub struct CheckResult {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
 }
+/// Mode and reuse-state options controlling [`run`].
 pub struct Options {
     pub init: bool,
     pub force: bool,
@@ -47,6 +51,7 @@ pub struct Options {
 }
 
 impl ResultRecord {
+    /// Constructs a failure, cancellation, or budget-exhausted [`ResultRecord`] from an error code.
     pub fn error(code: &str) -> Self {
         let status = match code {
             "cancelled" => Status::Cancelled,
@@ -65,6 +70,7 @@ impl ResultRecord {
             error_code: Some(code.into()),
         }
     }
+    /// Maps the terminal [`Status`] to its CLI process exit code.
     pub fn exit_code(&self) -> i32 {
         match self.status {
             Status::Ready | Status::Completed => 0,
@@ -80,6 +86,7 @@ struct Progress {
     checks: Vec<CheckResult>,
     reused: bool,
 }
+/// Executes a single-shot bootstrap task or workspace initialization run under deadline and step budgets.
 pub async fn run(
     config: &Config,
     root: &Path,

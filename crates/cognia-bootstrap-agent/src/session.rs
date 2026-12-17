@@ -8,6 +8,7 @@ use tokio::sync::watch;
 const MAX_SESSION_BYTES: u64 = 64 * 1024 * 1024;
 const METADATA: &str = "_cogniaSession";
 
+/// Exclusively locked file handle for reading and atomically replacing a chat transcript.
 pub struct Session {
     path: PathBuf,
     _lock: File,
@@ -41,6 +42,7 @@ fn regular(path: &Path, create: bool) -> Result<File, &'static str> {
 }
 
 impl Session {
+    /// Acquires an exclusive advisory lock alongside `path`, waiting until unlocked or cancelled.
     pub async fn acquire(
         path: &Path,
         cancel: &mut watch::Receiver<bool>,
@@ -118,7 +120,7 @@ impl Session {
         Ok(values)
     }
 
-    /// Metadata stays in the role<TAB>JSON file and never enters provider messages.
+    /// Metadata stays in the `role<TAB>JSON` file and never enters provider messages.
     pub fn save_completed(
         &self,
         persona: &Value,
@@ -154,6 +156,7 @@ impl Session {
         self.save(&messages)
     }
 
+    /// Validates that `messages` forms complete turns and atomically writes it to disk with `0600` mode.
     pub fn save(&self, messages: &[Value]) -> Result<(), &'static str> {
         if !messages.is_empty() && complete_prefix(messages) != messages.len() {
             return Err("incomplete-session-turn");

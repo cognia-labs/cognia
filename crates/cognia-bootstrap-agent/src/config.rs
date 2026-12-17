@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path};
 
+/// Top-level versioned configuration for a standalone bootstrap run or chat session.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -27,6 +28,7 @@ pub struct Config {
     pub secret_env: Vec<String>,
 }
 
+/// Model endpoint, authentication mode, sampling options, and custom headers.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Model {
@@ -57,6 +59,7 @@ pub struct Model {
     pub api_key_header: Option<String>,
     pub endpoint_path: Option<String>,
 }
+/// Authentication scheme used when calling the configured model endpoint.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Auth {
@@ -66,6 +69,7 @@ pub enum Auth {
     Header,
 }
 
+/// Tool schema dialect exposed to the model (`Native` or `Dsh` compatibility mode).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolProfile {
@@ -74,6 +78,7 @@ pub enum ToolProfile {
     Dsh,
 }
 
+/// Shell executable, editor toggle, environment overrides, and file size limits for tools.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct ToolConfig {
@@ -99,6 +104,7 @@ impl Default for ToolConfig {
     }
 }
 
+/// Context window budget, auto-compaction thresholds, and tool-output pruning settings.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Context {
@@ -132,10 +138,12 @@ impl Default for Context {
     }
 }
 impl Context {
+    /// Returns the token threshold at which automatic context compaction triggers.
     pub fn threshold_tokens(&self) -> usize {
         self.compact_threshold_tokens
             .unwrap_or(self.context_window_tokens * 80 / 100)
     }
+    /// Returns the token budget of recent history retained verbatim during compaction.
     pub fn retain_tokens(&self) -> usize {
         self.compact_retain_tokens
             .unwrap_or(self.context_window_tokens * 16 / 100)
@@ -149,6 +157,7 @@ fn request_timeout() -> u64 {
     60
 }
 
+/// Named shell command executed in a fresh shell to verify workspace readiness.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Check {
@@ -156,6 +165,7 @@ pub struct Check {
     pub command: String,
 }
 
+/// Hard step, timeout, output, context, and HTTP response size bounds for a run.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct Limits {
@@ -179,6 +189,7 @@ impl Default for Limits {
     }
 }
 
+/// Workspace-relative input and output paths tracked for idempotent init reuse.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reuse {
@@ -188,6 +199,7 @@ pub struct Reuse {
     pub outputs: Vec<String>,
 }
 
+/// Returns `true` if `value` is a non-empty relative path made solely of normal path components.
 pub fn relative_path(value: &str) -> bool {
     !value.is_empty()
         && Path::new(value)
@@ -196,6 +208,7 @@ pub fn relative_path(value: &str) -> bool {
 }
 
 impl Config {
+    /// Parses a bounded JSON configuration document and validates all constraints.
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         if text.len() > 1024 * 1024 {
             return Err("config-too-large");
@@ -204,6 +217,7 @@ impl Config {
         value.validate()?;
         Ok(value)
     }
+    /// Validates version, endpoint URL, headers, model options, context budgets, tools, and checks.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.version != 1
             || self.task.trim().is_empty()
@@ -439,6 +453,7 @@ impl Config {
         }
         Ok(())
     }
+    /// Returns the sorted, deduplicated environment variable names holding model credentials.
     pub fn credential_env_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.model.headers_env.values().cloned().collect();
         if self.model.auth != Auth::None {
@@ -448,6 +463,7 @@ impl Config {
         names.dedup();
         names
     }
+    /// Resolves and validates the full HTTPS (or loopback HTTP) chat completions endpoint URL.
     pub fn endpoint(&self) -> Result<url::Url, &'static str> {
         let mut url = url::Url::parse(&self.model.base_url).map_err(|_| "invalid-model-url")?;
         let local = url.host_str().is_some_and(|h| {

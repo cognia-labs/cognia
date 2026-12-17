@@ -1,3 +1,8 @@
+//! CLI entrypoint for `cognia-bootstrap`, a standalone task and environment initialization agent.
+//!
+//! Supports `run` (single-shot task execution), `init` (workspace initialization),
+//! `chat` (interactive session), and `configure` (config file generation).
+
 use clap::{Args, Parser, Subcommand};
 use cognia_bootstrap_agent::{
     config::Config,

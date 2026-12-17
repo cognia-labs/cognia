@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
+/// Exclusive advisory file lock guarding atomic reads and writes of a reuse fingerprint record.
 pub struct StateLock {
     path: PathBuf,
     _lock: File,
@@ -33,6 +34,7 @@ fn confined(root: &Path, relative: &str) -> Result<PathBuf, &'static str> {
     Ok(path)
 }
 
+/// Computes a SHA-256 fingerprint over the workspace root, serialized config, and configured reuse inputs.
 pub fn fingerprint(root: &Path, config: &Config) -> Result<String, &'static str> {
     let mut hash = Sha256::new();
     hash.update(root.to_string_lossy().as_bytes());
@@ -47,6 +49,7 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String, &'static str>
     Ok(hex::encode(hash.finalize()))
 }
 
+/// Returns `true` if every configured reuse output path exists inside `root` without crossing symlinks.
 pub fn outputs_exist(root: &Path, config: &Config) -> bool {
     config
         .reuse
@@ -56,6 +59,7 @@ pub fn outputs_exist(root: &Path, config: &Config) -> bool {
 }
 
 impl StateLock {
+    /// Acquires an exclusive non-symlink `.lock` file adjacent to `path` for coordinating init runs.
     pub async fn acquire(
         path: &Path,
         cancel: &mut watch::Receiver<bool>,
@@ -108,9 +112,11 @@ impl StateLock {
             }
         }
     }
+    /// Returns `true` if the state record file already exists on disk.
     pub fn has_record(&self) -> bool {
         self.path.try_exists().unwrap_or(true)
     }
+    /// Returns `true` if the persisted version-1 state record matches `fingerprint`.
     pub fn matches(&self, fingerprint: &str) -> bool {
         #[cfg(unix)]
         let opened = {
@@ -133,6 +139,7 @@ impl StateLock {
         serde_json::from_slice::<Record>(&bytes)
             .is_ok_and(|r| r.version == 1 && r.fingerprint == fingerprint)
     }
+    /// Atomically writes and fsyncs a version-1 reuse record containing `fingerprint`.
     pub fn save(&self, fingerprint: String) -> Result<(), &'static str> {
         let parent = self.path.parent().ok_or("invalid-state-path")?;
         let mut temporary =
