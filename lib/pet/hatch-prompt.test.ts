@@ -1,3 +1,4 @@
+import { inferBuiltInSkillIntents } from "@/lib/skills/intent-resolver"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -57,6 +58,16 @@ describe("buildHatchPetPrompt", () => {
     )
     expect(await buildHatchPetPrompt(" ", promptCopy)).toContain("a friendly custom pet")
   })
+
+  it.each(["en", "zh-CN"] as const)(
+    "routes a %s settings draft even without an attached skill or a project",
+    async (locale) => {
+      const text = await buildHatchPetPrompt("", localeCopy(locale))
+      expect(inferBuiltInSkillIntents(text)).toContain("create-pet")
+      expect(text).toContain("1536×2288")
+      expect(text).toContain("spriteVersionNumber")
+    }
+  )
 
   // The editor shows `defaultBody`; English users get exactly that text.
   it("ships a default identical to the English task", async () => {

@@ -2,7 +2,7 @@
 // a gentle Notification Center entry. Lives in React (not the controller) so it
 // has the i18n context; the controller stays i18n-free. Fires at most once per
 // episode (the signal's `at` changes per transition; recovery resets it).
-// While the pet is focusing (ADR-0058 D18) the notice waits for focus to end,
+// While the pet is focusing (ADR-0058) the notice waits for focus to end,
 // and is dropped then if the pet has already recovered.
 
 "use client"

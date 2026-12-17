@@ -35,6 +35,16 @@ describe("PetMouth", () => {
 })
 
 describe("eye catchlights", () => {
+  it("keeps the left iris and one catchlight visible during a wink", () => {
+    const { container } = render(
+      <svg>
+        <PetEyesGroup kind="wink" />
+      </svg>
+    )
+    expect(container.querySelectorAll('[data-pet-part="catchlight"]')).toHaveLength(1)
+    expect(container.querySelector('[data-pet-part="iris"]')).toHaveAttribute("cx", "38")
+  })
+
   it("lights the open eyes and leaves the closed ones dark", () => {
     const lit = (kind: PetEyes) => {
       const { container, unmount } = render(

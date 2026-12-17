@@ -5,6 +5,29 @@ describe("species traits", () => {
     expect(ALL_PET_SPECIES).toHaveLength(18)
   })
 
+  it("preserves the seeded species order when artwork changes", () => {
+    expect(ALL_PET_SPECIES).toEqual([
+      "duck",
+      "cat",
+      "rabbit",
+      "owl",
+      "penguin",
+      "turtle",
+      "fox",
+      "dragon",
+      "axolotl",
+      "blob",
+      "cactus",
+      "mushroom",
+      "capybara",
+      "robot",
+      "ghost",
+      "octopus",
+      "snail",
+      "chonk",
+    ])
+  })
+
   it("returns a complete, well-formed trait set for every species", () => {
     for (const species of ALL_PET_SPECIES) {
       const t = getSpeciesTraits(species)

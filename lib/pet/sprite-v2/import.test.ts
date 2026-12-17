@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs"
+import nia from "@/public/pets/nia/pet.json"
 import {
+  isNiaAtlas,
   bareSpritesheetManifest,
   MAX_SPRITE_V2_ATLAS_BYTES,
   SPRITE_V1_ATLAS_HEIGHT,
@@ -23,6 +26,18 @@ const readValidDimensions = jest.fn(async () => ({
   width: SPRITE_V2_ATLAS_WIDTH,
   height: SPRITE_V2_ATLAS_HEIGHT,
 }))
+
+it("recognizes the shipped artwork but not a lookalike id or a different atlas", async () => {
+  const pack = {
+    id: nia.id,
+    spriteVersionNumber: 2 as const,
+    spritesheet: new Blob([readFileSync("public/pets/nia/spritesheet.webp")]),
+  }
+  await expect(isNiaAtlas(pack)).resolves.toBe(true)
+  await expect(isNiaAtlas({ ...pack, spritesheet: webp() })).resolves.toBe(false)
+  await expect(isNiaAtlas({ ...pack, id: "other" })).resolves.toBe(false)
+  await expect(isNiaAtlas(undefined)).resolves.toBe(false)
+})
 
 describe("validateSpriteV2Import", () => {
   beforeEach(() => {

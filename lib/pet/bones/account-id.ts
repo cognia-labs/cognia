@@ -32,19 +32,24 @@ export function petAccountIdFrom(settings: AppSettings | null | undefined): stri
   return providerDefault ?? settings.installUuid ?? null
 }
 
-/**
- * Resolve the seed id, generating + persisting an install UUID if neither a
- * provider account nor a prior install UUID exists.
- *
- * @param save persists an `AppSettings` patch (the settings-store `save` action).
- */
+// React can replay the mount effect before the store publishes its saved row.
+// Scope in-flight writes to that snapshot so different accounts never share a seed.
+const pendingSeeds = new WeakMap<AppSettings, Promise<string>>()
+
 export async function ensurePetAccountId(
   settings: AppSettings | null | undefined,
-  save: (patch: Partial<AppSettings>) => Promise<unknown> | unknown
+  save: (patch: { installUuid: string }) => Promise<unknown> | unknown
 ): Promise<string> {
   const existing = petAccountIdFrom(settings)
   if (existing) return existing
+  const pending = settings && pendingSeeds.get(settings)
+  if (pending) return pending
   const installUuid = crypto.randomUUID()
-  await save({ installUuid })
-  return installUuid
+  const write = Promise.resolve(save({ installUuid })).then(() => installUuid)
+  if (settings) pendingSeeds.set(settings, write)
+  try {
+    return await write
+  } finally {
+    if (settings) pendingSeeds.delete(settings)
+  }
 }

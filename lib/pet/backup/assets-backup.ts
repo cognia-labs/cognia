@@ -1,4 +1,4 @@
-// The desktop pet's appearance files in a stream backup (ADR-0058 D20): the
+// The desktop pet's appearance files in a stream backup (ADR-0058): the
 // implementation behind the `pet-assets-backup` port
 // (`types/modules/ports/pet-assets-backup.ts`).
 //

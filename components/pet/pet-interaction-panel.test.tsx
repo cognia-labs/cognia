@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 
 // Stub the renderer so the stat-card preview's resolved skin is observable
 // without mounting the live2d skin (stores + canvas) in this unit test.
@@ -8,14 +8,16 @@ jest.mock("./pet-renderer", () => ({
   ),
 }))
 
-// The cooldown gate's reactive read: nothing cooling.
-jest.mock("@/hooks/pet/use-action-cooldown", () => ({
-  useActionCooldown: () => ({ remaining: () => 0 }),
+jest.mock("@/lib/platform/window-role", () => ({
+  ...jest.requireActual("@/lib/platform/window-role"),
+  getWindowRole: () => "popup",
 }))
 
 import { PetInteractionPanel } from "./pet-interaction-panel"
 import { createDefaultProfile } from "@/lib/pet/defaults"
+import { INTERACTION_COOLDOWN_MS } from "@/lib/pet/interaction/gate"
 import { computePetView } from "@/lib/pet/runtime/pet-view"
+import { projectPetProfileForSync } from "@/lib/pet/sync/pet-sync"
 import { usePetStore } from "@/stores/pet/pet-store"
 import type { PetProfile } from "@/types/pet"
 
@@ -32,7 +34,7 @@ function makeProfile(): PetProfile {
 function setup(props: { skinId?: string } = {}) {
   const profile = makeProfile()
   const view = computePetView(profile, null, 0)
-  const handlers = { onCare: jest.fn(), onTalk: jest.fn() }
+  const handlers = { onCare: jest.fn(), onTalk: jest.fn(), onOpenHatch: jest.fn() }
   const utils = render(
     <PetInteractionPanel profile={profile} view={view} {...handlers} {...props} />
   )
@@ -43,6 +45,55 @@ describe("PetInteractionPanel", () => {
   beforeEach(() => {
     window.localStorage.clear()
     usePetStore.setState({ interactionRefusal: null })
+  })
+
+  it("offers a route to hatch instead of rejected care actions and updates when hatched", () => {
+    const egg = createDefaultProfile("acct-1", 0)
+    const actions = { onCare: jest.fn(), onTalk: jest.fn(), onOpenHatch: jest.fn() }
+    const panel = (profile: PetProfile) => (
+      <PetInteractionPanel profile={profile} view={computePetView(profile, null, 0)} {...actions} />
+    )
+    const { rerender } = render(panel(egg))
+    expect(screen.queryByTestId("pet-care-suggestion")).toBeNull()
+    expect(screen.queryByTestId("pet-action-grid")).toBeNull()
+    expect(screen.getByText("Hatch your pet first.")).toBeVisible()
+    expect(screen.getByRole("textbox")).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: "Open hatch screen" }))
+    expect(actions.onOpenHatch).toHaveBeenCalledTimes(1)
+    expect(actions.onCare).not.toHaveBeenCalled()
+    rerender(panel(makeProfile()))
+    expect(screen.queryByRole("button", { name: "Open hatch screen" })).toBeNull()
+    expect(screen.getByTestId("pet-action-grid")).toBeVisible()
+  })
+
+  it("honors care in another window while closed and re-enables Feed on expiry", () => {
+    jest.useFakeTimers()
+    try {
+      setup().unmount()
+      const profile = projectPetProfileForSync(makeProfile())
+      usePetStore.getState().setProfileSnapshot({
+        profile: { ...profile, interactionGate: { lastAtByKind: { fed: Date.now() } } },
+        binding: null,
+      })
+      const { onCare, unmount } = setup()
+      const grid = within(screen.getByTestId("pet-action-grid"))
+      const feed = grid.getByRole("button", { name: "Feed" })
+      expect(feed).toBeDisabled()
+      expect(grid.getByRole("button", { name: "Play" })).toBeEnabled()
+      fireEvent.click(feed)
+      expect(onCare).not.toHaveBeenCalled()
+      act(() => {
+        jest.advanceTimersByTime(INTERACTION_COOLDOWN_MS.fed)
+      })
+      expect(feed).toBeEnabled()
+      fireEvent.click(feed)
+      expect(onCare).toHaveBeenCalledTimes(1)
+      expect(onCare).toHaveBeenCalledWith("fed")
+      unmount()
+    } finally {
+      jest.useRealTimers()
+      usePetStore.setState({ profileSnapshot: null })
+    }
   })
 
   it("reads like a mini Home: who, what it needs most, care, talk", () => {
@@ -70,7 +121,7 @@ describe("PetInteractionPanel", () => {
   })
 
   it("forwards skinId to the stat-card preview (defaults to SVG)", () => {
-    const { rerender, profile, view, onCare, onTalk } = setup()
+    const { rerender, profile, view, onCare, onTalk, onOpenHatch } = setup()
     expect(screen.getByTestId("pet-preview").dataset.skin).toBe("default")
     rerender(
       <PetInteractionPanel
@@ -78,6 +129,7 @@ describe("PetInteractionPanel", () => {
         view={view}
         onCare={onCare}
         onTalk={onTalk}
+        onOpenHatch={onOpenHatch}
         skinId="live2d"
       />
     )

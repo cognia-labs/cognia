@@ -1,4 +1,4 @@
-// Care pause (ADR-0058 D17): before a break, the person pauses care so needs
+// Care pause (ADR-0058): before a break, the person pauses care so needs
 // hold, the pet never falls unwell and the daily streak survives; care
 // resumes on its own when the pause ends, or at once from here. Desktop-only
 // like the rest of this workspace (`care.pause` in the console capability

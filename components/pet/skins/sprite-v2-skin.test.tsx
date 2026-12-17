@@ -47,6 +47,21 @@ describe("spriteV2Skin", () => {
     resetPetSkinRuntimeForTests()
   })
 
+  it("lets Nia rest between blinks and sleep hugging her star, without changing imported pets", () => {
+    const nia = { ...props, selection: { skinId: "sprite-v2", packId: "cognia-nia" } } as const
+    expect(resolveSpriteAnimation({ ...nia, state: "sleeping" }).fixedFrame).toBeUndefined()
+    expect(resolveSpriteAnimation(nia, 11, true).durations[0]).toBeGreaterThan(1500)
+    expect(resolveSpriteAnimation({ ...nia, state: "sleeping" }, 11, true)).toMatchObject({
+      row: 0,
+      fixedFrame: 6,
+    })
+    expect(
+      resolveSpriteAnimation({ ...nia, state: "sleeping", oneShot: "wave" }, 11, true).row
+    ).toBe(3)
+    expect(resolveSpriteAnimation({ ...props, state: "sleeping" }).fixedFrame).toBeUndefined()
+    expect(resolveSpriteAnimation({ ...nia, state: "sleeping" }, 9).fixedFrame).toBeUndefined()
+  })
+
   it("maps Cognia states and locomotion to the standard v2 rows", () => {
     for (const [state, row] of [
       ["idle", 0],
@@ -99,6 +114,36 @@ describe("spriteV2Skin", () => {
 
     act(() => jest.advanceTimersByTime(280))
     expect(sprite.style.backgroundPosition).toContain("-96px")
+  })
+
+  it("returns from a blink to an open frame when motion is switched off", async () => {
+    const { rerender } = render(<>{spriteV2Skin.render(props)}</>)
+    await act(async () => Promise.resolve())
+    act(() => jest.advanceTimersByTime(280))
+    rerender(<>{spriteV2Skin.render({ ...props, reducedMotion: true })}</>)
+    expect(screen.getByTestId("pet-sprite-v2").style.backgroundPosition).toBe("0px 0px")
+  })
+
+  it("prioritizes the wave and walk over a live pointer target", async () => {
+    const lookTarget = { x: 1, y: 0, updatedAt: Date.now(), source: "window" as const }
+    const { rerender } = render(
+      <>{spriteV2Skin.render({ ...props, lookTarget, oneShot: "wave" })}</>
+    )
+    await act(async () => Promise.resolve())
+    const position = () => screen.getByTestId("pet-sprite-v2").style.backgroundPosition
+    expect(position()).toBe("0px -312px")
+    rerender(
+      <>
+        {spriteV2Skin.render({
+          ...props,
+          lookTarget,
+          locomotion: { mode: "walking", facing: "left" },
+        })}
+      </>
+    )
+    expect(position()).toBe("0px -208px")
+    rerender(<>{spriteV2Skin.render({ ...props, lookTarget })}</>)
+    expect(position()).toBe("-384px -936px")
   })
 
   it("honors reduced motion and keeps the runtime-cached object URL on unmount", async () => {

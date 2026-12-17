@@ -6,6 +6,14 @@ import { getDb } from "@/lib/db/schema"
 import { upsertPetProfile } from "@/lib/db/pet"
 import { createDefaultProfile } from "@/lib/pet/defaults"
 import { INTERACTION_COOLDOWN_MS } from "@/lib/pet/interaction/gate"
+import { projectPetProfileForSync } from "@/lib/pet/sync/pet-sync"
+import { getWindowRole } from "@/lib/platform/window-role"
+import { usePetStore } from "@/stores/pet/pet-store"
+
+jest.mock("@/lib/platform/window-role", () => ({
+  ...jest.requireActual("@/lib/platform/window-role"),
+  getWindowRole: jest.fn(() => "main"),
+}))
 
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
@@ -21,6 +29,61 @@ async function seedGate(lastAtByKind: Record<string, number>) {
 }
 
 describe("useActionCooldown", () => {
+  it.each(["popup", "overlay"] as const)(
+    "uses the live main profile in %s, stops ticking and forgets the old account",
+    async (role) => {
+      jest.mocked(getWindowRole).mockReturnValue(role)
+      const get = jest.spyOn(getDb().petProfile, "get")
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] })
+      try {
+        const profile = projectPetProfileForSync(createDefaultProfile("acct-1", 0))
+        const publish = (at: number) =>
+          act(() =>
+            usePetStore.getState().setProfileSnapshot({
+              profile: { ...profile, interactionGate: { lastAtByKind: { fed: at } } },
+              binding: null,
+            })
+          )
+        let renders = 0
+        const { result, unmount } = renderHook(() => {
+          renders++
+          return useActionCooldown().remaining("fed")
+        })
+        expect(result.current).toBe(0)
+        act(() => {
+          jest.advanceTimersByTime(30000)
+        })
+        publish(Date.now() - 5000)
+        expect(result.current).toBe(0)
+        publish(Date.now())
+        expect(result.current).toBe(INTERACTION_COOLDOWN_MS.fed)
+        act(() => {
+          jest.advanceTimersByTime(250)
+        })
+        expect(result.current).toBe(INTERACTION_COOLDOWN_MS.fed - 250)
+        act(() => {
+          jest.advanceTimersByTime(INTERACTION_COOLDOWN_MS.fed - 250)
+        })
+        expect(result.current).toBe(0)
+        const settled = renders
+        act(() => {
+          jest.advanceTimersByTime(5000)
+        })
+        expect(renders).toBe(settled)
+        publish(Date.now())
+        act(() => usePetStore.getState().setProfileSnapshot(null))
+        expect(result.current).toBe(0)
+        expect(get).not.toHaveBeenCalled()
+        unmount()
+      } finally {
+        get.mockRestore()
+        jest.useRealTimers()
+        jest.mocked(getWindowRole).mockReturnValue("main")
+        usePetStore.setState({ profileSnapshot: null })
+      }
+    }
+  )
+
   it("reports zero remaining when nothing has been used", async () => {
     await seedGate({})
     const { result } = renderHook(() => useActionCooldown())

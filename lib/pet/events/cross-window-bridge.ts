@@ -75,9 +75,9 @@ export interface MainPetBridgeDeps {
   emit?: typeof emitPetEvent
   /** Popup/overlay asked to open the pet console at a tab (main window routes). */
   onOpenConsole?: (tab: PetConsoleTab) => void
-  /** Overlay bubble asked to open a specific pending attention item (F6). */
+  /** Overlay bubble asked to open a specific pending attention item. */
   onOpenAttention?: (target: PetOpenAttentionTarget) => void
-  /** Popup/overlay asked to start or end pet focus (ADR-0058 D18). */
+  /** Popup/overlay asked to start or end pet focus (ADR-0058). */
   onFocus?: (request: PetFocusRequest) => void
   /** The quick menu's task list asked to open a row's place (pet audit F35). */
   onOpenTask?: (target: PetTaskTarget) => void
@@ -247,7 +247,7 @@ export interface OverlayPetBridgeDeps {
    */
   onActivity?: (at: number) => void
   /**
-   * Main-window keyboard reposition/reset notification (F56) so the overlay
+   * Main-window keyboard reposition/reset notification so the overlay
    * settles its locomotion anchor at the new desktop coordinates.
    */
   onReposition?: (x: number, y: number) => void
@@ -255,7 +255,7 @@ export interface OverlayPetBridgeDeps {
 
 /**
  * Broadcast an imperative window reposition from the main window (keyboard move
- * or reset) so the overlay's locomotion engine adopts the new resting spot (F56).
+ * or reset) so the overlay's locomotion engine adopts the new resting spot.
  */
 export function broadcastPetReposition(
   x: number,
@@ -278,9 +278,9 @@ export interface OverlayPetBridge {
   sendInteraction: (kind: PetBridgeInteractionKind, text?: string) => void
   /** Ask the main window to open the pet console at `tab`. */
   sendOpenConsole: (tab: PetConsoleTab) => void
-  /** Ask the main window to jump directly to a pending attention target (F6). */
+  /** Ask the main window to jump directly to a pending attention target. */
   sendOpenAttention: (target: PetOpenAttentionTarget) => void
-  /** Ask the main window to start or end pet focus (ADR-0058 D18). */
+  /** Ask the main window to start or end pet focus (ADR-0058). */
   sendFocus: (request: PetFocusRequest) => void
   /** Ask the main window to open a task row's place (pet audit F35). */
   sendOpenTask: (target: PetTaskTarget) => void

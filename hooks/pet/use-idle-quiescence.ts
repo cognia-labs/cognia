@@ -6,27 +6,28 @@
 
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import type { PetOneShot, PetVisualState } from "@/types/pet"
 import { quiescenceDelay } from "@/lib/pet/animation/idle-quiescence"
 
 export function useIdleQuiescence(
   state: PetVisualState,
   oneShot: PetOneShot | null,
-  lowPower: boolean
+  lowPower: boolean,
+  active = false
 ): boolean {
-  // Keyed by the inputs: each change re-mounts the effect, which starts a fresh
-  // timer. The state defaults false on every key change via the functional
-  // updater inside the timer only, so motion is live until the timer fires.
-  const [quiescentKey, setQuiescentKey] = useState<string | null>(null)
-
-  const key = `${state}|${oneShot ?? "none"}|${lowPower}`
-
+  // A new idle stretch needs its own identity, even when it follows the
+  // same idle state. A string key reuses the last timeout after a gesture.
+  const stretch = useMemo(
+    () => ({ state, oneShot, lowPower, active }),
+    [state, oneShot, lowPower, active]
+  )
+  const [rested, setRested] = useState<typeof stretch | null>(null)
   useEffect(() => {
-    if (state !== "idle" || oneShot !== null) return
-    const id = setTimeout(() => setQuiescentKey(key), quiescenceDelay(lowPower))
+    if (stretch.state !== "idle" || stretch.oneShot !== null || stretch.active) return
+    const id = setTimeout(() => setRested(stretch), quiescenceDelay(stretch.lowPower))
     return () => clearTimeout(id)
-  }, [state, oneShot, lowPower, key])
+  }, [stretch])
 
-  return quiescentKey === key && state === "idle" && oneShot === null
+  return rested === stretch
 }

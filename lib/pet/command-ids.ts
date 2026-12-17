@@ -10,8 +10,8 @@
 export const PET_WINDOW_COMMAND_ID = "pet.toggle-window"
 
 /**
- * Keyboard-accessible desktop pet control command ids (F11, F56), plus the
- * focus toggle (ADR-0058 D18).
+ * Keyboard-accessible desktop pet control command ids, plus the
+ * focus toggle (ADR-0058).
  */
 export const PET_WINDOW_ACTION_COMMAND_IDS = [
   "pet.open-popup",

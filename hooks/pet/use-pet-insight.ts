@@ -75,7 +75,7 @@ export function usePetInsight(enabled: boolean): void {
         const timer = setTimeout(() => {
           fallbackTimers.delete(timer)
           // Only clear our own bubble version/reference; a newer one (even with
-          // identical text) must not be cut short (F29).
+          // identical text) must not be cut short.
           usePetStore.getState().clearBubbleIfOwner(version, bubble)
         }, INSIGHT_BUBBLE_MS)
         fallbackTimers.add(timer)

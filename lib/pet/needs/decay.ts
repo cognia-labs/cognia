@@ -1,7 +1,7 @@
 // Pure needs math. Decay is applied lazily on read: given the last settled value
 // and the elapsed wall-clock time, compute the current value. Interactions first
 // settle decay to "now", then add their restore. Everything clamps to [0, 100].
-// Time a care pause covers does not count (ADR-0058 D17).
+// Time a care pause covers does not count (ADR-0058).
 
 import type { NeedDecayConfig, PetNeedKind, PetNeeds } from "@/types/pet"
 import type { PetCarePauseWindow } from "@/types/pet/host-profile"

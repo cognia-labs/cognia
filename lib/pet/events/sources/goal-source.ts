@@ -102,7 +102,7 @@ export function wireGoalSource(
     // `liveQuery` returns newest-first; reverse first so equal-timestamp rows
     // keep chronological order, then emit every unseen row at/after the
     // watermark so batched turn_completed + exit_triggered or multi-goal
-    // completions are never dropped and deletions never re-emit older rows (F23).
+    // completions are never dropped and deletions never re-emit older rows.
     const candidates = [...rows]
       .reverse()
       .filter((row) => row.ts >= watermarkTs && !seenTsById.has(row.id))

@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { petSettingsView, usePetSettingsView } from "@/lib/pet/settings"
+import { saveInstallUuid } from "@/stores/settings/view"
 import { DEFAULT_PET_DESKTOP_OVERLAY, DEFAULT_PET_SETTINGS } from "@/types/pet"
 import { usePetEventBus } from "@/hooks/pet/use-pet-event-bus"
 import { useActiveCharacterId } from "@/hooks/pet/use-active-character-id"
@@ -55,7 +56,6 @@ export function __resetPetMountAccountCutoverForTesting(): void {
 export function PetMount() {
   const t = useTranslations("pet")
   const settings = usePetSettingsView((s) => s)
-  const save = petSettingsView.update
   const pet = settings?.petSettings ?? DEFAULT_PET_SETTINGS
   const enabled = pet.enabled
   const activeCharacterId = useActiveCharacterId()
@@ -97,12 +97,16 @@ export function PetMount() {
   usePetInteractionRefusal(petEnabled)
 
   useEffect(() => {
-    if (!petEnabled) return
+    if (!petEnabled || !settings) return
     let cancelled = false
     const seedEgg = async () => {
-      const accountId = await ensurePetAccountId(settings, save)
-      if (cancelled) return
-      await ensurePetProfile(accountId)
+      try {
+        const accountId = await ensurePetAccountId(settings, saveInstallUuid)
+        if (cancelled) return
+        await ensurePetProfile(accountId)
+      } catch (error) {
+        if (!cancelled) console.warn("Pet profile initialization failed", error)
+      }
     }
     void seedEgg()
     // Re-seed a fresh egg after a normal reset even when settings stay stable
@@ -114,7 +118,7 @@ export function PetMount() {
       cancelled = true
       offReset()
     }
-  }, [petEnabled, settings, save])
+  }, [petEnabled, settings])
 
   // Main window owns the cross-window bridge: it broadcasts the controller's
   // visual-state/bubble/one-shots and replays overlay interactions (including

@@ -1,6 +1,6 @@
 "use client"
 
-// The pet's offer under a hatch conversation (ADR-0058 D21): the pet module's
+// The pet's offer under a hatch conversation (ADR-0058): the pet module's
 // contribution to `chat.footer`. When the agent that "Create with an agent"
 // started has finished and its last reply names the `pet.json` and sprite
 // sheet it produced, this offers to import them as the pet's look in one click,
@@ -58,7 +58,7 @@ function lastAssistantMessage(messages: readonly UIMessage[] | undefined): UIMes
 
 export default function PetHatchImportOffer({ context }: ModuleSlotProps) {
   const sessionId = typeof context?.sessionId === "string" ? context.sessionId : null
-  // The pet and its hatch launcher are desktop-only (ADR-0058 D9).
+  // The pet and its hatch launcher are desktop-only (ADR-0058).
   if (!sessionId || !isTauri()) return null
   return <HatchSessionGate key={sessionId} sessionId={sessionId} />
 }

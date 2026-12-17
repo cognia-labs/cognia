@@ -1,0 +1,148 @@
+.companion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem 1rem;
+  padding: 1rem;
+  border-radius: calc(var(--radius) * 1.4);
+  background: radial-gradient(ellipse at 25% 35%, #172c59, transparent 68%), #0a142c;
+  color: #fff;
+}
+.copy {
+  flex: 1 1 12.5rem;
+}
+.art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%, 18.75rem);
+  flex: 1 1 16rem;
+  max-width: 20rem;
+  cursor: pointer;
+  border-radius: var(--radius);
+  aspect-ratio: 5 / 3;
+  background: url("/pets/nia/star-map.svg") center / contain no-repeat;
+  overflow: hidden;
+}
+.art::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 34% 48% at 50% 53%, var(--glow, #82ebff66), transparent);
+}
+.art[data-scene="run"] {
+  --glow: #6786ff9c;
+}
+.art[data-scene="work"] {
+  --glow: #76ffda66;
+}
+.art[data-scene="read"] {
+  --glow: #ffba8366;
+}
+.art[data-scene="sleep"] {
+  --glow: #d884fe66;
+}
+.trail {
+  pointer-events: none;
+  position: absolute;
+  width: 17%;
+  height: 1.5px;
+  right: 17%;
+  top: 12%;
+  background: linear-gradient(to right, #e4fdff, #89cfff88 33%, transparent);
+  opacity: 0;
+  transform-origin: left;
+}
+.trail::after {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: -1px;
+  width: 4px;
+  height: 4px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 7px 1px #72dfff;
+}
+.art[data-scene="sleep"] .trail {
+  display: none;
+}
+@keyframes comet {
+  0% {
+    opacity: 0;
+    transform: rotate(-32deg) translateX(20%) scaleX(0.2);
+  }
+  24% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.95;
+    transform: rotate(-32deg) translateX(-86%) scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(-32deg) translateX(-150%) scaleX(0.1);
+  }
+}
+
+.art:focus-visible {
+  outline: 2px solid #95efff;
+  outline-offset: 3px;
+}
+.art[data-motion="full"] .trail {
+  animation: comet 1.15s ease-out;
+}
+.sprite {
+  display: block;
+  position: relative;
+  width: 38%;
+  aspect-ratio: 192 / 208;
+  overflow: hidden;
+  --row: 30%;
+  --cycle: 704ms;
+  --frames: 4;
+  --travel: -50%;
+}
+.sprite::before {
+  content: "";
+  display: block;
+  width: 800%;
+  height: 100%;
+  background: url("/pets/nia/spritesheet.webp") 0 var(--row) / 100% 1100% no-repeat;
+}
+.sprite[data-pose="run"] {
+  --row: 10%;
+  --cycle: 960ms;
+  --frames: 8;
+  --travel: -100%;
+}
+.sprite:is([data-pose="work"], [data-pose="read"]) {
+  --frames: 6;
+  --travel: -75%;
+  --cycle: 1.15s;
+  --row: 70%;
+}
+.sprite[data-pose="read"] {
+  --row: 80%;
+}
+.sprite[data-pose="sleep"]::before {
+  background-position: 0 0;
+  transform: translateX(-75%);
+}
+.sprite[data-motion="full"]:not([data-pose="sleep"])::before {
+  animation: play var(--cycle) steps(var(--frames), end) 2;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .art[data-motion="auto"] .trail {
+    animation: comet 1.15s ease-out;
+  }
+  .sprite[data-motion="auto"]:not([data-pose="sleep"])::before {
+    animation: play var(--cycle) steps(var(--frames), end) 2;
+  }
+}
+@keyframes play {
+  to {
+    transform: translateX(var(--travel));
+  }
+}

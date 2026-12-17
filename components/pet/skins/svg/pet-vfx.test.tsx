@@ -109,4 +109,57 @@ describe("PetVfx", () => {
     const { container } = renderVfx({ rarity: "legendary", lowPower: true })
     expect(container.querySelectorAll('[data-pet-vfx="mote"]').length).toBe(2)
   })
+
+  it("keeps low-power identity still even during a reaction", () => {
+    const { container } = renderVfx({
+      state: "error",
+      oneShot: "love",
+      shiny: true,
+      rarity: "legendary",
+      lowPower: true,
+      flavorAuraColor: "#fde68a",
+    })
+    expect(container.querySelector('[data-vfx-static="true"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-pet-vfx="aura"][data-static="true"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-pet-vfx="shiny"]')).toHaveLength(1)
+    expect(container.querySelector('[data-pet-vfx="heart"], [data-pet-vfx="sweat"]')).toBeNull()
+  })
+
+  it("omits the empty overlay when no effect is active", () => {
+    const { container } = renderVfx({})
+    expect(container.querySelector('[data-pet-part="vfx"]')).toBeNull()
+  })
+
+  it("draws sleep and surprise symbols with vector outlines independent of system fonts", () => {
+    const { container } = renderVfx({ state: "sleeping", oneShot: "surprised" })
+    expect(container.querySelector("text")).toBeNull()
+    expect(container.querySelector('[data-pet-vfx="exclaim"] path')).not.toBeNull()
+    expect(container.querySelector('[data-pet-vfx="zzz"] path')).not.toBeNull()
+  })
+
+  it("places the level-up waves beneath the paws, leaving the face unobstructed", () => {
+    const { container } = renderVfx({ oneShot: "levelUp" })
+    const waves = container.querySelectorAll('[data-pet-vfx="levelup-ring"] ellipse')
+    expect(waves).toHaveLength(2)
+    for (const wave of waves) {
+      expect(Number(wave.getAttribute("cy")) - Number(wave.getAttribute("ry"))).toBeGreaterThan(70)
+    }
+  })
+
+  it.each(["hatch", "evolving", "levelUp", "land"] as const)(
+    "clears the orbit for %s and restores it on return to idle",
+    (oneShot) => {
+      const { container, rerender } = renderVfx({ oneShot, shiny: true, rarity: "legendary" })
+      const identity = '[data-pet-vfx="mote"], [data-pet-vfx="aura"], [data-pet-vfx="shiny"]'
+      expect(container.querySelector(identity)).toBeNull()
+      expect(container.querySelector("[data-pet-vfx]")).not.toBeNull()
+      rerender(
+        <svg>
+          <PetVfx state="idle" oneShot={null} shiny rarity="legendary" reducedMotion={false} />
+        </svg>
+      )
+      expect(container.querySelectorAll('[data-pet-vfx="mote"]')).toHaveLength(5)
+      expect(container.querySelectorAll('[data-pet-vfx="shiny"]')).toHaveLength(3)
+    }
+  )
 })

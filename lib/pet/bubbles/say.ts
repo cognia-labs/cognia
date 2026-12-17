@@ -91,7 +91,7 @@ export function sayAsPet(text: string, opts: SayOptions = {}, deps: SayDeps = {}
   schedule(() => {
     // Only clear if the store still holds our exact published bubble token, so
     // an older timer never cuts short a newer bubble — even one with identical
-    // text (F29).
+    // text.
     if (ownsStoreBubble) {
       const current = usePetStore.getState()
       if (current.bubbleVersion === ownerVersion && current.bubble === bubble) {

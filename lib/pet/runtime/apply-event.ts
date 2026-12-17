@@ -119,7 +119,7 @@ export function applyPetEvent(
     typeof event.meta?.itemId === "string" ? getPetItem(event.meta.itemId) : undefined
   const item = namedItem?.interactionKind === event.kind ? namedItem : undefined
   // Time a care pause covers never decays needs or counts toward unwell, and
-  // never breaks the streak (ADR-0058 D17).
+  // never breaks the streak (ADR-0058).
   const pauses = carePausesOf(profile)
   const needs = INTERACTION_KINDS.has(event.kind)
     ? item?.needsEffect

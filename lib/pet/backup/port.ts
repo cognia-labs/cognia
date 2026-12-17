@@ -1,4 +1,4 @@
-// The `pet-assets-backup` port (ADR-0058 D20): the pet's appearance files in
+// The `pet-assets-backup` port (ADR-0058): the pet's appearance files in
 // a stream backup, for the kernel's backup writer and restorer.
 
 import type { PetAssetsBackupPort } from "@/types/modules/ports/pet-assets-backup"

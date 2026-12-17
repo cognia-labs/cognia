@@ -1,8 +1,7 @@
-// The console Home's note while care is paused (ADR-0058 D17): needs, the
-// unwell timer and the streak stand still until the pause ends. On the desktop
-// it can be ended here; a paired device reads the pause from its mirror and
-// says where to end it, because no `pet_*` RPC carries pause writes
-// (`care.pause` is desktop-only in `lib/pet/console/action-capabilities.ts`).
+// Banner displayed on the pet console Home tab while pet care is paused
+// (ADR-0058): needs, unwell timer, and streaks remain frozen until resumed.
+// Desktop can resume care inline; paired devices show where to resume because
+// `care.pause` writes are desktop-only (`lib/pet/console/action-capabilities.ts`).
 
 "use client"
 

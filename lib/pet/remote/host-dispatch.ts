@@ -12,7 +12,7 @@
 // it asked for.
 //
 // Two hosts install the desktop-write source, and the bridge prefers a
-// connected headless brain. The brain has no pet, so every write here answers
+// connected headless Node backend. The brain has no pet, so every write here answers
 // `headless-host` there instead of pretending to run.
 
 import type { AppSettings } from "@cognia/agent-config-types"
@@ -298,7 +298,7 @@ async function act(
 
   // Default production path: commit atomically inside the controller's own
   // serialized queue so concurrent care requests cannot both succeed under a
-  // frozen clock and unrelated rewards cannot pollute `grantedCoins` (F16, F27).
+  // frozen clock and unrelated rewards cannot pollute `grantedCoins`.
   if (d.useDirectCommit) {
     const result = await d.requestInteraction({ kind: "user" }, action, itemId ? { itemId } : {}, {
       ...d.accessDeps,
@@ -432,7 +432,7 @@ async function rename(
   // `renamePet` is a read-modify-write of the profile outside the event path,
   // which `enqueuePetWork` exists to serialize against the controller's own.
   // Re-verify the admission scope inside the serialized turn so an account
-  // switch or reset while queued never renames another account's pet (F41).
+  // switch or reset while queued never renames another account's pet.
   const outcome = await d.serialize(async () => {
     assertPetScopeCurrent(originScope)
     const current = await d.getProfile()

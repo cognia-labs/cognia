@@ -106,7 +106,7 @@ export async function buildPetRemoteSnapshot(
   const now = (deps.now ?? Date.now)()
   const platform = deps.platform ?? detectPlatform()
   if (platform === "headless") {
-    // A headless brain installs the same desktop-write source, and the
+    // A headless Node backend installs the same desktop-write source, and the
     // companion bridge prefers it when connected. It has no pet, no pet
     // settings and no controller, so it answers this and nothing more.
     return {

@@ -50,7 +50,7 @@ export interface SfxGateCtx {
   nowHour: number
   /** True when the play originates from a direct user gesture (autoplay safety). */
   isUserGesture: boolean
-  /** True while the pet is focusing (ADR-0058 D18): every cue stays silent. */
+  /** True while the pet is focusing (ADR-0058): every cue stays silent. */
   focusing: boolean
   event: PetSfxEvent
 }

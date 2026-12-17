@@ -1,4 +1,4 @@
-// Which conversations this device opened to hatch a sprite pet (ADR-0058 D21).
+// Which conversations this device opened to hatch a sprite pet (ADR-0058).
 //
 // "Create with an agent" seeds a new chat with the `$hatch-pet` task; when the
 // agent's reply names the files it produced, that chat offers to import them.
@@ -6,7 +6,7 @@
 // reply mentions is never read.
 //
 // The record is a per-device convenience in `localStorage`: the hatch launcher
-// and the pet itself exist only on the desktop (ADR-0058 D9), and without the
+// and the pet itself exist only on the desktop (ADR-0058), and without the
 // record the files are still imported by hand from Pet appearance. Session
 // ids are unique across accounts, so one list serves every account. Every
 // read and write tolerates an unavailable or corrupt store.

@@ -1,5 +1,5 @@
 // The transparent desktop-pet overlay window's root view. Rendered by
-// `app/(app)/pet-overlay/page.tsx` inside the frameless always-on-top "pet" Tauri
+// `app/(window)/pet-overlay/page.tsx` inside the frameless always-on-top "pet" Tauri
 // window (window role "overlay"). It owns NO controller: a read-only pet
 // profile projection and the ephemeral visual state / one-shots / bubble
 // arrive over the cross-window bridge. User
@@ -108,7 +108,7 @@ export function PetOverlayView() {
   const reduced = pet.motion === "reduced" || (pet.motion === "auto" && Boolean(osReduced))
 
   const { profile, view } = usePet(undefined)
-  // Focus (ADR-0058 D18): no wandering, gaze, idle motion or sound. What the
+  // Focus (ADR-0058): no wandering, gaze, idle motion or sound. What the
   // person does to the pet (a drag, a tap's flourish) still shows.
   const { focusing } = usePetFocus(profile)
   const { state, oneShot } = usePetAnimationState(
@@ -157,7 +157,7 @@ export function PetOverlayView() {
   const nativeSuspendedRef = useRef(false)
   const suspendEpochRef = useRef(0)
   // Track whether `pet://suspend` arrived before a resumed reveal finished so
-  // re-opening a hide-before-first-paint window can still finish reveal/resize (F53).
+  // re-opening a hide-before-first-paint window can still finish reveal/resize.
   const needsRevealOnResumeRef = useRef(false)
   const resumeRevealCancelRef = useRef<(() => void) | null>(null)
   const dragSeqRef = useRef(0)
@@ -273,7 +273,7 @@ export function PetOverlayView() {
         lastInteractionRef.current = performance.now()
       },
       // Main-window keyboard move / reset updates the locomotion anchor so
-      // autonomous wandering continues from the new resting position (F56).
+      // autonomous wandering continues from the new resting position.
       onReposition: (x, y) => {
         settleAtRef.current(x, y)
       },
@@ -300,7 +300,7 @@ export function PetOverlayView() {
       const [pos, workArea] = await Promise.all([getPetWindowPosition(), getPetWorkArea()])
       // Guard against hiding, suspending, or unmounting the overlay while the
       // async geometry IPC was in flight so a stale right-click cannot pop an
-      // orphaned menu after the pet was put away (F51).
+      // orphaned menu after the pet was put away.
       if (
         !pos ||
         !mountedRef.current ||
@@ -334,7 +334,7 @@ export function PetOverlayView() {
     openAnchoredPopup()
   }
 
-  // Keyboard fallback when focus reaches the overlay (F11, F56): Enter/Space
+  // Keyboard fallback when focus reaches the overlay: Enter/Space
   // opens the quick menu; Arrow keys nudge the pet position, clamp to the work
   // area, settle locomotion, and persist the new spot.
   const handlePetKeyDown = (e: React.KeyboardEvent) => {
@@ -439,7 +439,7 @@ export function PetOverlayView() {
       } else {
         // A placement: apply the final drop coordinates to the OS window too
         // (pointer-up cancels any un-flushed rAF move), then adopt and persist
-        // the resting spot (F50).
+        // the resting spot.
         void setPetWindowPosition(x, y)
         settleAt(x, y)
         void persistRef.current(x, y)
@@ -467,7 +467,7 @@ export function PetOverlayView() {
       if (!o || o.cancelled) return
       if (o.winX == null || o.winY == null) {
         // Origin IPC is still in flight: remember the latest delta so it
-        // replays as soon as the starting window position resolves (F50).
+        // replays as soon as the starting window position resolves.
         o.pendingMove = { dx, dy }
         return
       }
@@ -485,7 +485,7 @@ export function PetOverlayView() {
           } else {
             // Fast drag finished before the initial geometry promise resolved:
             // stash the release so the async continuation replays it once the
-            // starting window origin arrives (F50).
+            // starting window origin arrives.
             o.pendingRelease = { dx, dy, vx, vy }
           }
         }

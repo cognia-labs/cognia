@@ -1,9 +1,8 @@
-// The default SVG skin: composes the parametric body + face + VFX into one
-// animated <svg>, driven by the pure motion spec. The body group plays the
-// state/one-shot keyframes; a separate group blinks the eyes on a deterministic
-// loop; locomotion (walk/fall/climb) and the held/dragging pose overlay the
-// emotion spec. Everything collapses to a still frame under reduced motion.
+// The SVG skin combines species artwork, expression and VFX. The body owns
+// travel while the illustration animates its joints on the same cadence.
+// Pause and reduced motion suppress both layers.
 
+import { useMemo, useState } from "react"
 import { motion } from "motion/react"
 import type { PetBones, PetSkin, PetSkinRenderProps } from "@/types/pet"
 import { PET_SKIN_CAPABILITIES } from "@/lib/pet/skin-governance"
@@ -17,7 +16,7 @@ import { resolveBlink } from "@/lib/pet/animation/blink-spec"
 import { useIdleQuiescence } from "@/hooks/pet/use-idle-quiescence"
 import { stageScale, isEggStage } from "@/lib/pet/skins/stage-visual"
 import { resolveFlavorVfx } from "@/lib/pet/skins/flavor-vfx"
-import { PET_OUTLINE, PetBody, PetShadeDefs, usePetShadeIds } from "./svg/pet-body"
+import { PetBody, PetEgg } from "./svg/pet-body"
 import { PetEyesGroup, PetMouth } from "./svg/pet-face"
 import { PetVfx } from "./svg/pet-vfx"
 
@@ -55,20 +54,21 @@ function PetSvgContent({
 }: PetSkinRenderProps) {
   // After a stretch of plain idle the breathing loop has nothing to express;
   // quiescing collapses it to a still frame (zero rAF) until something changes.
-  const quiescent = useIdleQuiescence(state, oneShot, lowPower)
-  const eggShade = usePetShadeIds()
+  const mode = locomotion?.mode ?? "resting"
+  const active = mode !== "resting" || Boolean(held || speaking)
+  const quiescent = useIdleQuiescence(state, oneShot, lowPower, active)
   // `paused` renders the same still frame as reduced motion (the face still
   // expresses the emotion) — used while the window is hidden / minimized.
-  const still = reducedMotion || Boolean(paused) || quiescent
+  const suspended = reducedMotion || Boolean(paused)
+  const still = suspended || quiescent
   const baseSpec = resolvePetMotion(state, oneShot, still, bones.eyes, { lowPower, mood, held })
   // Locomotion overlays replace the resting body motion; one-shots keep
   // priority, and the held pose (already resolved above) beats walking.
-  const mode = locomotion?.mode ?? "resting"
   const spec =
     oneShot !== null || still || held
       ? baseSpec
       : mode === "walking"
-        ? resolveWalkMotion(baseSpec, still, locomotion?.speedPxPerSec)
+        ? resolveWalkMotion(baseSpec, still, locomotion?.speedPxPerSec, bones.species)
         : mode === "falling"
           ? resolveFallMotion(baseSpec, still)
           : mode === "climbing"
@@ -85,16 +85,27 @@ function PetSvgContent({
   // inside (replaces the generic breathing bob, which read as a floating egg).
   const eggWobble = egg && !still
 
+  // Motion resolves the leading null to the pose at interruption. Repeating
+  // that captured value would bring the old pose back on every stride. Play
+  // the blend once, then cycle between the authored resting endpoints.
+  const cycle = useMemo(
+    () => ({ state, oneShot, mode, held, still, stage, duration: spec.durationSec }),
+    [state, oneShot, mode, held, still, stage, spec.durationSec]
+  )
+  const [settled, setSettled] = useState<typeof cycle | null>(null)
+  const entering = spec.loop && !egg && !still && settled !== cycle
   const bodyAnimate = still
-    ? { scale: spec.body.scale[0] * scale }
+    ? { scale: spec.body.scale[0] * scale, x: 0, y: 0, rotate: 0 }
     : eggWobble
-      ? { scale, rotate: [-3, 3, -3] }
-      : {
-          scale: blendFrom(spec.body.scale, (s) => s * scale),
-          y: blendFrom(spec.body.y),
-          x: blendFrom(spec.body.x),
-          rotate: blendFrom(spec.body.rotate),
-        }
+      ? { scale, x: 0, y: 0, rotate: [-3, 3, -3] }
+      : spec.loop && !entering
+        ? { ...spec.body, scale: spec.body.scale.map((s) => s * scale) }
+        : {
+            scale: blendFrom(spec.body.scale, (s) => s * scale),
+            y: blendFrom(spec.body.y),
+            x: blendFrom(spec.body.x),
+            rotate: blendFrom(spec.body.rotate),
+          }
 
   const bodyTransition = still
     ? { duration: 0 }
@@ -102,20 +113,22 @@ function PetSvgContent({
       ? { duration: 3.4, repeat: Infinity, ease: "easeInOut" as const }
       : {
           duration: spec.durationSec,
-          repeat: spec.loop ? Infinity : 0,
+          repeat: spec.loop && !entering ? Infinity : 0,
           ease: "easeInOut" as const,
         }
 
   // Lip flap while a bubble is showing (SVG parity with Live2D's lip sync).
   // One-shots own the mouth for their moment.
   const lipFlap = Boolean(speaking) && !still && oneShot === null
+  // Native gaze samples arrive even for a stationary pointer. Keep eyes
+  // responsive without keeping every idle animation awake.
   const gazeActive =
     Boolean(lookTarget) &&
     state === "idle" &&
     oneShot === null &&
     mode === "resting" &&
     !held &&
-    !still
+    !suspended
   const gazeX = gazeActive ? Math.max(-1, Math.min(1, lookTarget?.x ?? 0)) * 2.2 : 0
   const gazeY = gazeActive ? Math.max(-1, Math.min(1, lookTarget?.y ?? 0)) * 1.4 : 0
 
@@ -150,7 +163,16 @@ function PetSvgContent({
             ? { duration: 0 }
             : mode === "falling" || held
               ? { duration: 0.25 }
-              : { duration: spec.durationSec, repeat: spec.loop ? Infinity : 0, ease: "easeInOut" }
+              : {
+                  // Only the width breathes. A repeating opacity restore after
+                  // a fall otherwise survives the return to a still frame.
+                  opacity: { duration: 0.2 },
+                  scaleX: {
+                    duration: spec.durationSec,
+                    repeat: spec.loop ? Infinity : 0,
+                    ease: "easeInOut",
+                  },
+                }
         }
         style={{ transformOrigin: "50px 92px" }}
       />
@@ -158,43 +180,36 @@ function PetSvgContent({
       <motion.g
         animate={bodyAnimate}
         transition={bodyTransition}
+        onAnimationComplete={entering ? () => setSettled(cycle) : undefined}
         data-pet-flavor={flavorVfx ? (flavor ?? "normal") : "normal"}
         style={{
-          transformOrigin: eggWobble ? "50px 90px" : "50px 58px",
+          // Motion scales SVG around its fill box. Keep the shell on the
+          // ground when rocking, paused or rendered as a still thumbnail.
+          originY: egg ? 1 : 0.5,
           ...(flavorVfx && flavorVfx.saturate !== 1
             ? { filter: `saturate(${flavorVfx.saturate})` }
             : {}),
         }}
       >
         {egg ? (
-          <g data-pet-part="egg">
-            {/* Shaded like the hatched body, so the egg is the same object. */}
-            <PetShadeDefs ids={eggShade} />
-            <ellipse cx={50} cy={60} rx={24} ry={30} fill={bones.palette.primary} />
-            <g fill={bones.palette.secondary} opacity={0.9}>
-              <ellipse cx={41} cy={44} rx={3.2} ry={2.4} />
-              <ellipse cx={60} cy={50} rx={2.4} ry={1.8} />
-              <ellipse cx={44} cy={74} rx={2.8} ry={2} />
-              <ellipse cx={61} cy={72} rx={3.4} ry={2.4} />
-            </g>
-            <path
-              d="M 30 58 l 8 -6 l 6 6 l 6 -6 l 6 6 l 6 -6 l 8 6"
-              stroke={bones.palette.secondary}
-              strokeWidth={2.5}
-              strokeLinejoin="round"
-              fill="none"
-            />
-            <ellipse cx={50} cy={60} rx={24} ry={30} fill={`url(#${eggShade.shade})`} />
-            <ellipse cx={50} cy={60} rx={24} ry={30} fill={`url(#${eggShade.shine})`} />
-            <ellipse cx={50} cy={60} rx={24} ry={30} fill="none" {...PET_OUTLINE} />
-          </g>
+          <PetEgg palette={bones.palette} />
         ) : (
-          <>
-            <PetBody bones={bones} />
+          <PetBody
+            bones={bones}
+            motion={
+              still
+                ? undefined
+                : {
+                    pose: oneShot ?? (held ? "held" : mode === "resting" ? state : mode),
+                    durationSec: spec.durationSec,
+                    loop: spec.loop,
+                  }
+            }
+          >
             <motion.g
               data-pet-part="gaze"
               animate={{ x: gazeX, y: gazeY }}
-              transition={still ? { duration: 0 } : { duration: 0.12, ease: "easeOut" }}
+              transition={suspended ? { duration: 0 } : { duration: 0.12, ease: "easeOut" }}
             >
               {blink ? (
                 <motion.g
@@ -213,20 +228,22 @@ function PetSvgContent({
               ) : (
                 <PetEyesGroup kind={spec.eyes} />
               )}
-              {lipFlap ? (
-                <motion.g
-                  data-pet-part="lip-flap"
-                  animate={{ scaleY: [1, 0.5, 1] }}
-                  transition={{ duration: 0.35, repeat: Infinity, ease: "easeInOut" }}
-                  style={{ transformOrigin: "50px 66px" }}
-                >
-                  <PetMouth shape={spec.mouth === "frown" ? spec.mouth : "o"} />
-                </motion.g>
-              ) : (
-                <PetMouth shape={spec.mouth} />
-              )}
+              <g transform="translate(50 59) scale(.65) translate(-50 -66)">
+                {lipFlap ? (
+                  <motion.g
+                    data-pet-part="lip-flap"
+                    animate={{ scaleY: [1, 0.5, 1] }}
+                    transition={{ duration: 0.35, repeat: Infinity, ease: "easeInOut" }}
+                    style={{ transformOrigin: "50px 66px" }}
+                  >
+                    <PetMouth shape={spec.mouth === "frown" ? spec.mouth : "o"} />
+                  </motion.g>
+                ) : (
+                  <PetMouth shape={spec.mouth} />
+                )}
+              </g>
             </motion.g>
-          </>
+          </PetBody>
         )}
       </motion.g>
 
@@ -269,7 +286,11 @@ export const svgSkin: PetSkin = {
         <motion.g
           data-pet-facing-group
           animate={{ scaleX: facing === "left" ? -1 : 1 }}
-          transition={props.reducedMotion ? { duration: 0 } : { duration: 0.15, ease: "easeInOut" }}
+          transition={
+            props.reducedMotion || props.paused
+              ? { duration: 0 }
+              : { duration: 0.15, ease: "easeInOut" }
+          }
           style={{ transformOrigin: "50px 50px" }}
         >
           <PetSvgContent {...props} />

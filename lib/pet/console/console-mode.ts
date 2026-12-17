@@ -1,6 +1,6 @@
 // Which pet console this device can show (ADR-0219).
 //
-// ADR-0058 D9 keeps the pet RUNTIME on the desktop: the controller, the
+// ADR-0058 keeps the pet RUNTIME on the desktop: the controller, the
 // overlay, the tray and the agent's pet tools never run anywhere else. The
 // CONSOLE is different since ADR-0219: a paired phone or browser can operate
 // the desktop's pet remotely, reading a mirror of its tables and sending every
@@ -40,7 +40,7 @@ export type PetConsoleModeResolution =
 /**
  * Whether the paired host advertises remote pet care. Only a compatible host
  * whose manifest lists the snapshot read counts: an older desktop answers the
- * `pet_*` arms `unknown command`, and a headless brain answers `headless-host`
+ * `pet_*` arms `unknown command`, and a headless Node backend answers `headless-host`
  * (it never advertises the feature at all).
  */
 export function hostAdvertisesPetRemoteCare(snapshot: RuntimeSnapshot): boolean {

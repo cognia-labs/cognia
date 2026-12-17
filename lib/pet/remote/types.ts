@@ -8,9 +8,9 @@
 //
 // The request parsers run on the host even though the companion server
 // validates against the published schema first: the desktop-writes bridge is
-// also reachable from a headless brain and from tests, and an arm that trusts
-// its payload is how an unvalidated `itemId` became a free item upgrade once
-// already (see `spendItem` in `lib/pet/access/gate.ts`).
+// also reachable from a headless Node backend and from tests, and a companion
+// RPC handler that trusts its payload is how an unvalidated `itemId` became a
+// free item upgrade once already (see `spendItem` in `lib/pet/access/gate.ts`).
 
 import type { PetRefusal } from "@/lib/pet/access/gate"
 import type { PetUnavailableReason } from "@/lib/pet/access/availability"
@@ -21,7 +21,7 @@ import type { PetCondition, PetMood, PetNeeds, PetOneShot, PetStage } from "@/ty
 /** Why the host pet cannot be cared for from this device right now. */
 export type PetRemoteUnavailableReason =
   | PetUnavailableReason
-  /** The host is a headless brain. It has no pet; only a desktop does. */
+  /** The host is a headless Node backend. It has no pet; only a desktop does. */
   | "headless-host"
   /** The desktop has not mounted its pet controller yet (it is booting). */
   | "host-starting"
@@ -87,7 +87,7 @@ export interface PetRemoteSnapshot {
   availability: { available: true } | { available: false; reason: PetRemoteUnavailableReason }
   /** Null until the host has a pet profile. */
   summary: PetRemoteSummary | null
-  /** Null on a headless brain, which has no pet settings to present. */
+  /** Null on a headless Node backend, which has no pet settings to present. */
   presentation: PetRemotePresentation | null
   /** The host clock when the snapshot was taken, so cooldowns can be aged. */
   hostTime: number

@@ -1,4 +1,4 @@
-// Pet focus (ADR-0058 D18): one timed switch that quiets the desktop pet —
+// Pet focus (ADR-0058): one timed switch that quiets the desktop pet —
 // no ambient bubbles, voice, sound effects, wandering or idle motion — while
 // what a run is waiting on still shows. It lifts on its own when the session
 // ends, or at once from here. The same toggle is in the pet's quick menu and

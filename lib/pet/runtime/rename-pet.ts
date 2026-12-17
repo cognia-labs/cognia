@@ -35,7 +35,7 @@ export function isValidPetName(raw: string): boolean {
 /**
  * Persist a new display name for the pet. Serialized through `enqueuePetWork`
  * so concurrent controller writes (XP, coins, cooldowns) are never overwritten
- * by a stale read-modify-write snapshot (F26). Returns the updated profile, or
+ * by a stale read-modify-write snapshot. Returns the updated profile, or
  * undefined when there is nothing to rename (no profile / no soul) or the name
  * is not valid ({@link isValidPetName}).
  */

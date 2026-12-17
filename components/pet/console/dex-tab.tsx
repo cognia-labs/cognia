@@ -1,10 +1,8 @@
-// 图鉴 / Dex tab: the pet gallery. Two sections — the user's imported Live2D
-// models (a real picker: tap one to make it the active pet, which switches the
-// skin for you) and the built-in species showcase, themed with the palette and
-// highlighting the owned one. The Live2D section is why an imported model now
-// actually shows up in the "pet list"; before, this tab only knew about SVG
-// species. The model list distinguishes "still loading" from "none imported",
-// so the empty state no longer flashes before the models appear.
+// Dex (pet gallery) tab showing two sections:
+// 1. User-imported Live2D models (tapping a model switches the active pet skin).
+// 2. Species portraits show each design, with saved cosmetics on the owned pet.
+// The Live2D query distinguishes loading (`undefined`) from empty (`[]`) to avoid
+// flashing the empty state before Dexie finishes loading.
 
 "use client"
 
@@ -15,14 +13,81 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription } from "@/components/ui/empty"
 import { Item, ItemContent, ItemMedia, ItemTitle } from "@/components/ui/item"
+import { paletteFromHue } from "@/lib/pet/bones/generate"
 import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { listPetModels } from "@/lib/db/pet-models"
 import { usePetSettingsView } from "@/lib/pet/settings"
 import { useActiveLive2dModel } from "@/hooks/pet/use-active-live2d-model"
-import { DEFAULT_PET_SETTINGS, type PetBones } from "@/types/pet"
+import { DEFAULT_PET_SETTINGS, type PetBones, type PetSpecies } from "@/types/pet"
 import { updatePetSettings } from "@/lib/pet/settings-sync"
 import { PetRenderer } from "../pet-renderer"
 import { PetTabSkeleton } from "./pet-console-skeleton"
+
+// These colors are only used for the field guide. Never roll or save new bones.
+const ILLUSTRATIONS: Record<PetSpecies, [hue: number, habitat: "coast" | "grove" | "sky"]> = {
+  duck: [78, "coast"],
+  cat: [35, "grove"],
+  rabbit: [356, "grove"],
+  owl: [275, "sky"],
+  penguin: [230, "coast"],
+  turtle: [150, "coast"],
+  fox: [50, "grove"],
+  dragon: [180, "sky"],
+  axolotl: [6, "coast"],
+  blob: [219, "sky"],
+  cactus: [139, "grove"],
+  mushroom: [31, "grove"],
+  capybara: [61, "coast"],
+  robot: [245, "sky"],
+  ghost: [292, "sky"],
+  octopus: [8, "coast"],
+  snail: [186, "grove"],
+  chonk: [80, "grove"],
+}
+
+function Habitat({ terrain }: { terrain: (typeof ILLUSTRATIONS)[PetSpecies][1] }) {
+  return (
+    <svg aria-hidden="true" className="absolute inset-0 size-full" viewBox="0 0 112 112">
+      <circle cx="56" cy="56" r="52" fill="currentColor" opacity=".15" />
+      {terrain === "coast" ? (
+        <>
+          <path
+            fill="currentColor"
+            opacity=".22"
+            d="M6 68Q14 61 24 68T42 68T60 68T78 68T96 68L106 68A52 52 0 0 1 6 68"
+          />
+          <g stroke="currentColor" strokeWidth="1.8" opacity=".65" fill="none">
+            <circle cx="16" cy="35" r="4" />
+            <circle cx="94" cy="25" r="2.5" />
+            <path d="M18 81q4-3 8 0t8 0M82 88q3-3 6-1" strokeLinecap="round" />
+          </g>
+        </>
+      ) : terrain === "grove" ? (
+        <g fill="currentColor">
+          <path opacity=".24" d="M8 76Q19 54 54 73Q88 50 105 73A52 52 0 0 1 8 76" />
+          <path
+            opacity=".7"
+            d="M16 76Q4 74 2 62Q14 63 16 76Q14 64 22 60Q23 70 16 76M97 64Q96 53 108 50Q107 60 97 64M19 29Q8 33 6 23Q16 21 19 29"
+          />
+        </g>
+      ) : (
+        <>
+          <path d="M21 14Q14 30 30 32A11 11 0 1 1 21 14" fill="#ffbd54" />
+          <path
+            d="M6 68Q7 60 14 62C14 48 34 51 34 64H76Q82 49 94 59Q100 56 107 66A52 52 0 0 1 6 68"
+            fill="currentColor"
+            opacity=".2"
+          />
+          <path d="M90 28l2 5 5 2-5 2-2 5-2-5-5-2 5-2Z" fill="currentColor" />
+        </>
+      )}
+      <path
+        fill="#fff"
+        d="M28 8Q31 17 37 17Q30 18 28 25Q27 18 20 17Q27 16 28 8M99 67l1.7 4 4.3 2-4.3 1.6L99 79l-1.8-4.4L93 73l4.2-2Z"
+      />
+    </svg>
+  )
+}
 
 export function DexTab({ bones }: { bones: PetBones }) {
   const t = useTranslations("pet")
@@ -93,7 +158,7 @@ export function DexTab({ bones }: { bones: PetBones }) {
                       size={56}
                       skinId="live2d"
                       selection={{ skinId: "live2d", modelId: m.id }}
-                      renderPriority="thumbnail"
+                      renderPriority="console"
                     />
                   ) : (
                     <span className="flex size-14 items-center justify-center rounded-md bg-muted text-muted-foreground">
@@ -115,7 +180,21 @@ export function DexTab({ bones }: { bones: PetBones }) {
         <div className="grid grid-cols-3 gap-3 @sm/pet-pane:grid-cols-4 @lg/pet-pane:grid-cols-6">
           {ALL_PET_SPECIES.map((species) => {
             const owned = species === bones.species
-            const inUse = owned && !live2dActive
+            const inUse = owned && (pet.skinId ?? "svg") === "svg"
+            const [hue, terrain] = ILLUSTRATIONS[species]
+            const portrait: PetBones = owned
+              ? bones
+              : {
+                  ...bones,
+                  species,
+                  palette: paletteFromHue(hue),
+                  bodyType: "round",
+                  eyes: "dot",
+                  hat: "none",
+                  rarity: "common",
+                  stars: 1,
+                  shiny: false,
+                }
             return (
               <Item
                 key={species}
@@ -123,21 +202,31 @@ export function DexTab({ bones }: { bones: PetBones }) {
                 data-owned={owned}
                 data-in-use={inUse}
                 className={cn(
-                  "min-w-0 flex-col gap-1 p-2 text-center",
-                  inUse ? "bg-primary/10" : owned ? "bg-muted/50" : "opacity-80"
+                  "min-w-0 flex-col flex-nowrap gap-1.5 px-0 py-1 text-center",
+                  inUse && "bg-primary/5 ring-1 ring-primary/25"
                 )}
               >
-                <ItemMedia>
-                  <PetRenderer
-                    bones={{ ...bones, species, hat: owned ? bones.hat : "none" }}
-                    stage="adult"
-                    state="idle"
-                    reducedMotion
-                    size={56}
-                  />
+                <ItemMedia
+                  className="relative aspect-square w-full max-w-24"
+                  style={{ color: portrait.palette.accent }}
+                >
+                  <Habitat terrain={terrain} />
+                  <div className="relative w-5/6 [&>svg]:size-full">
+                    <PetRenderer
+                      bones={portrait}
+                      stage="adult"
+                      state="idle"
+                      reducedMotion
+                      size={80}
+                      renderPriority="thumbnail"
+                    />
+                  </div>
                 </ItemMedia>
-                <ItemContent className="items-center">
-                  <ItemTitle className="text-[10px] text-muted-foreground">
+                <ItemContent className="w-full items-center">
+                  <ItemTitle className="max-w-full gap-1 text-xs [overflow-wrap:anywhere]">
+                    {owned && (
+                      <SparklesIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden />
+                    )}
                     {t(`species.${species}`)}
                   </ItemTitle>
                 </ItemContent>

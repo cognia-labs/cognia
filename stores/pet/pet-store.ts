@@ -63,7 +63,7 @@ interface PetStoreState {
   oneShotQueue: PetOneShot[]
   /** Currently displayed speech bubble, or null. */
   bubble: PetBubble | null
-  /** Monotonic token bumped on every bubble write so stale timers never clear newer bubbles (F29). */
+  /** Monotonic token bumped on every bubble write so stale timers never clear newer bubbles. */
   bubbleVersion: number
   /** Stat keys that grew on the most recent event (drives the "grew" pulse). */
   lastGrewStats: PetStatKey[]
@@ -92,7 +92,7 @@ interface PetStoreState {
   dequeueOneShot: () => PetOneShot | null
   clearOneShots: () => void
   setBubble: (bubble: PetBubble | null) => void
-  /** Clear `bubble` only when the store still holds the exact published version/reference (F29). */
+  /** Clear `bubble` only when the store still holds the exact published version/reference. */
   clearBubbleIfOwner: (version: number, expected?: PetBubble) => void
   setLastGrewStats: (keys: PetStatKey[]) => void
   setCareAlert: (alert: PetCareAlert | null) => void

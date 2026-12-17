@@ -1,7 +1,7 @@
 // Terminal activity → pet events. Tracks per-session status so already-running
-// commands project immediately on mount (F33), non-zero exit codes emit `error`
+// commands project immediately on mount, non-zero exit codes emit `error`
 // with 0 XP instead of celebrating success, and interrupted/killed shells release
-// active work state as `idle` with 0 XP (F47).
+// active work state as `idle` with 0 XP.
 
 import { useTerminalStore, type TerminalTabStatus } from "@/stores/terminal/terminal-store"
 import type { PetEmit } from "../pet-event-bus"

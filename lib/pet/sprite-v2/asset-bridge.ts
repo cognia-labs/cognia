@@ -1,6 +1,6 @@
 // Secondary pet windows (overlay / popup) have no unlocked account database.
 // Project only the currently selected v2 sprite pack over a local, in-memory
-// BroadcastChannel; never share account keys or writable database handles (F28).
+// BroadcastChannel; never share account keys or writable database handles.
 
 import { getPetSpritePack, type PetSpritePackRow } from "@/lib/db/pet-sprite-packs"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"

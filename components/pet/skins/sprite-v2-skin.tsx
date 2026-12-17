@@ -9,7 +9,7 @@ import {
 } from "react"
 import type { PetSkin, PetSkinRenderProps } from "@/types/pet"
 import { PET_SKIN_CAPABILITIES, quantizeSpriteLookDirection } from "@/lib/pet/skin-governance"
-import { spriteAtlasRowsFor, type SpriteAtlasRows } from "@/lib/pet/sprite-v2/import"
+import { isNiaAtlas, spriteAtlasRowsFor, type SpriteAtlasRows } from "@/lib/pet/sprite-v2/import"
 import { loadSpriteSkinAsset } from "@/lib/pet/skin-assets"
 import { getPetSkinRuntime } from "@/lib/pet/skin-runtime"
 import { svgSkin } from "./svg-skin"
@@ -32,10 +32,15 @@ const ROWS: readonly SpriteAnimation[] = [
   { row: 8, durations: [150, 150, 150, 150, 150, 280] },
 ]
 
+// Nia has an extra sleeping pose just past the six standard idle frames.
+const NIA_IDLE: SpriteAnimation = { row: 0, durations: [2250, 65, 95, 65, 580, 580] }
+const NIA_SLEEP: SpriteAnimation = { row: 0, durations: [1], fixedFrame: 6 }
+
 /** Map Cognia's richer semantic state model onto the 9-row (v1) or 11-row (v2) atlas contract. */
 export function resolveSpriteAnimation(
   props: PetSkinRenderProps,
-  atlasRows: SpriteAtlasRows = 11
+  atlasRows: SpriteAtlasRows = 11,
+  nia = false
 ): SpriteAnimation {
   if (props.held) return ROWS[0]
   if (props.oneShot) {
@@ -55,7 +60,7 @@ export function resolveSpriteAnimation(
   if (props.locomotion?.mode === "falling") return ROWS[4]
 
   // Gaze rows 9–10 exist only on 11-row (1536×2288) atlases; 9-row (1536×1872)
-  // v1 atlases stay on row 0 idle instead of indexing past the image (F36).
+  // v1 atlases stay on row 0 idle instead of indexing past the image.
   if (
     atlasRows === 11 &&
     props.state === "idle" &&
@@ -65,6 +70,11 @@ export function resolveSpriteAnimation(
   ) {
     const look = quantizeSpriteLookDirection(props.lookTarget)
     if (look) return { row: look.row, durations: [1], fixedFrame: look.frame }
+  }
+
+  if (atlasRows === 11 && nia) {
+    if (props.state === "sleeping") return NIA_SLEEP
+    if (props.state === "idle") return NIA_IDLE
   }
 
   switch (props.state) {
@@ -120,6 +130,7 @@ function AnimatedAtlas({
     }
   }, [animation, frame, props.paused, props.reducedMotion])
 
+  const visibleFrame = props.reducedMotion ? (animation.fixedFrame ?? 0) : frame
   const height = props.size
   const width = (height * 192) / 208
   const filter = [
@@ -139,7 +150,7 @@ function AnimatedAtlas({
     backgroundImage: `url(${assetUrl})`,
     backgroundRepeat: "no-repeat",
     backgroundSize: `${width * 8}px ${height * atlasRows}px`,
-    backgroundPosition: `${-frame * width}px ${-animation.row * height}px`,
+    backgroundPosition: `${-visibleFrame * width}px ${-animation.row * height}px`,
     filter: filter || undefined,
     transform: props.held ? "rotate(7deg) translateY(3%)" : undefined,
   }
@@ -169,12 +180,16 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
     packId: string
     retryGeneration: number
     url: string
+    nia: boolean
     atlasRows: SpriteAtlasRows
   } | null>(null)
   const atlasRows: SpriteAtlasRows = asset?.atlasRows ?? 11
   const gazeActive =
     atlasRows === 11 &&
     props.state === "idle" &&
+    !props.held &&
+    !props.oneShot &&
+    (!props.locomotion || props.locomotion.mode === "resting") &&
     Boolean(props.lookTarget) &&
     !props.reducedMotion &&
     !props.paused
@@ -197,13 +212,16 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
     let active = true
     if (!packId || !assetKey) return
     void loadSpriteSkinAsset(packId)
-      .then((pack) => {
+      .then(async (pack) => {
         if (!active) return
         if (!pack) {
           runtime.recordAssetFailure(assetKey, "modelMissing")
           return
         }
+        const nia = await isNiaAtlas(pack)
+        if (!active) return
         setAsset({
+          nia,
           packId,
           retryGeneration,
           url: runtime.objectUrl(assetKey, pack.spritesheet),
@@ -251,7 +269,7 @@ function SpriteV2Boundary(props: PetSkinRenderProps) {
 
   if (!packId || asset?.packId !== packId || asset.retryGeneration !== retryGeneration)
     return <>{fallback(props)}</>
-  let animation = resolveSpriteAnimation({ ...props, lookTarget: null }, asset.atlasRows)
+  let animation = resolveSpriteAnimation({ ...props, lookTarget: null }, asset.atlasRows, asset.nia)
   const look =
     asset.atlasRows === 11 && lookState.sample === lookSample ? lookState.cell : undefined
   if (look) animation = { row: look.row, durations: [1], fixedFrame: look.frame }

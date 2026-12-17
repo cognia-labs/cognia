@@ -92,7 +92,7 @@ describe("PetSpritePackManager", () => {
     expect(createImageBitmap).toHaveBeenCalledWith(atlas)
   })
 
-  it("opens a real chat draft for the installed Codex hatch skill", async () => {
+  it("opens a real chat draft for the hatch-pet skill", async () => {
     render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
     fireEvent.change(screen.getByLabelText("conceptLabel"), {
       target: { value: "a paperclip dragon" },
@@ -107,7 +107,7 @@ describe("PetSpritePackManager", () => {
     expect(push).toHaveBeenCalledWith("/")
   })
 
-  it("rejects an incomplete package before validation", () => {
+  it("rejects an incomplete package before validation", async () => {
     const manifest = {
       name: "pet.json",
       type: "application/json",
@@ -130,6 +130,7 @@ describe("PetSpritePackManager", () => {
       },
     })
     expect(screen.getByRole("alert")).toHaveTextContent("error.incomplete")
+    await screen.findByRole("status")
     expect(validateSpriteV2Import).not.toHaveBeenCalled()
   })
 
@@ -235,12 +236,13 @@ describe("PetSpritePackManager", () => {
     expect(patch).toHaveBeenCalledWith({ activeSpritePackId: undefined })
   })
 
-  it("activates an installed inactive pack", () => {
+  it("activates an installed inactive pack", async () => {
     const patch = jest.fn()
     listPetSpritePacks.mockReturnValue([
       { id: "momo", displayName: "Momo", description: "Clay fox" },
     ])
     render(<PetSpritePackManager settings={{} as never} onPatch={patch} />)
+    await screen.findByRole("status")
     fireEvent.click(screen.getByRole("button", { name: "activate" }))
     expect(patch).toHaveBeenCalledWith({ skinId: "sprite-v2", activeSpritePackId: "momo" })
   })
@@ -266,6 +268,23 @@ describe("PetSpritePackManager", () => {
     expect(screen.getByLabelText("import")).toBeInTheDocument()
   })
 
+  it("recognizes a legacy hatch skill with no status", async () => {
+    listSkills.mockResolvedValueOnce([{ name: "Hatch-Pet" }])
+    render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
+    expect(await screen.findByRole("status")).toHaveTextContent("hatchSkillReady")
+  })
+
+  it.each(["disabled", "error", "loading"])(
+    "does not advertise a %s hatch skill as ready",
+    async (status) => {
+      listSkills.mockResolvedValueOnce([
+        { id: "skill_builtin_hatch_pet", slug: "hatch-pet", status },
+      ])
+      render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
+      expect(await screen.findByRole("status")).toHaveTextContent("hatchSkillMissing")
+    }
+  )
+
   it("reports whether the local hatch-pet skill is installed before launching chat (F12)", async () => {
     listSkills.mockResolvedValueOnce([])
     const { unmount } = render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
@@ -275,7 +294,7 @@ describe("PetSpritePackManager", () => {
     unmount()
 
     listSkills.mockResolvedValueOnce([
-      { id: "s1", slug: "hatch-pet", name: "hatch-pet", status: "active" },
+      { id: "s1", slug: "hatch-pet", name: "hatch-pet", status: "enabled" },
     ])
     render(<PetSpritePackManager settings={{} as never} onPatch={jest.fn()} />)
     expect(await screen.findByTestId("pet-hatch-skill-status")).toHaveTextContent("hatchSkillReady")

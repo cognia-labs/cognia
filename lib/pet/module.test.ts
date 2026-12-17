@@ -13,8 +13,8 @@ describe("pet module manifest", () => {
 
   it("claims the window routes, the settings section and its own data accessor", () => {
     expect(petModule.owns).toEqual([
-      "app/(app)/pet-overlay/",
-      "app/(app)/pet-popup/",
+      "app/(window)/pet-overlay/",
+      "app/(window)/pet-popup/",
       "components/settings/pet/",
       "lib/db/pet-conversation.ts",
       "lib/db/pet-media-packs.ts",

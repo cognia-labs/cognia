@@ -4,7 +4,7 @@ import { defineUiModule } from "@/lib/modules/define"
 export default defineUiModule({
   id: "pet",
   // Under a conversation "Create with an agent" opened, the offer to import
-  // the pet the agent hatched (ADR-0058 D21); `chat.footer` passes the
+  // the pet the agent hatched (ADR-0058); `chat.footer` passes the
   // conversation as `context.sessionId`.
   slots: {
     "chat.footer": () => import("./hatch-import-offer"),
@@ -17,10 +17,10 @@ export default defineUiModule({
       label: "pet.settingsSection.label",
       description: "pet.settingsSection.description",
       after: "discover",
-      // The section is the pet's whole console (ADR-0058 D16): there is no
+      // The section is the pet's whole console (ADR-0058): there is no
       // `/pet` page. It owns its scroll, a header band over a scrolling pane.
       layout: "fill",
-      // The pet runs only in the desktop shell (ADR-0058 D9). A paired phone
+      // The pet runs only in the desktop shell (ADR-0058). A paired phone
       // or browser cares for the desktop's pet from this same section
       // (ADR-0219), so off the desktop it is offered only while the paired
       // host advertises `pet_get`; the desktop-only parts (appearance,

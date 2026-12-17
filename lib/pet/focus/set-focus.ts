@@ -1,4 +1,4 @@
-// Start or end pet focus (ADR-0058 D18): one serialized, scope-fenced write of
+// Start or end pet focus (ADR-0058): one serialized, scope-fenced write of
 // the profile's `focusUntil`, stamped monotonically like every profile write
 // so a paired mirror's cursor never skips it.
 

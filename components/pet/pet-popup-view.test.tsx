@@ -29,11 +29,13 @@ jest.mock("./pet-interaction-panel", () => ({
   PetInteractionPanel: ({
     onCare,
     onTalk,
+    onOpenHatch,
     skinId,
     selection,
   }: {
     onCare: (kind: string) => void
     onTalk: (text?: string) => void
+    onOpenHatch: () => void
     skinId?: string
     selection?: { skinId: string; modelId?: string; packId?: string }
   }) => (
@@ -55,6 +57,7 @@ jest.mock("./pet-interaction-panel", () => ({
       <button onClick={() => onCare("slept")}>sleep</button>
       <button onClick={() => onCare("cleaned")}>clean</button>
       <button onClick={() => onCare("treated")}>treat</button>
+      <button onClick={onOpenHatch}>open-hatch</button>
     </div>
   ),
 }))
@@ -359,6 +362,16 @@ describe("PetPopupView", () => {
     expect(hideDesktopPetWindow).toHaveBeenCalledTimes(1)
     // A bare window close came back on the next launch.
     expect(closePetWindow).not.toHaveBeenCalled()
+  })
+
+  it("routes an egg to the main hatch screen without dispatching a care action", () => {
+    mockUsePet.mockReturnValue({ profile: { stage: "egg" }, view: VIEW, loading: false })
+    render(<PetPopupView />)
+    fireEvent.click(screen.getByRole("button", { name: "open-hatch" }))
+    expect(showMainWindow).toHaveBeenCalledTimes(1)
+    expect(bridgeSendOpenConsole).toHaveBeenCalledWith("home")
+    expect(closePetPopup).toHaveBeenCalledTimes(1)
+    expect(bridgeSendInteraction).not.toHaveBeenCalled()
   })
 
   it("opens the pet page in the main window and closes the popup", () => {

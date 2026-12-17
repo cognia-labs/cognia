@@ -1,6 +1,6 @@
 "use client"
 
-// Settings → Pet: the pet's whole console (ADR-0058 D16). Home, chat, shop,
+// Settings → Pet: the pet's whole console (ADR-0058). Home, chat, shop,
 // collection, activity, extensions and the Appearance & settings sub-page all
 // live here; there is no `/pet` page to send anyone to. The place to open
 // rides in the section's own params (`petTab`, `petView`, written by

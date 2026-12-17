@@ -38,7 +38,7 @@ export async function deletePetMediaPack(id: string): Promise<void> {
           },
         })
       // One monotonic stamp for every rewritten binding, so a paired phone
-      // learns of the cleared skin even after a host clock rollback (F43).
+      // learns of the cleared skin even after a host clock rollback.
       let updatedAt: string | undefined
       for (const binding of await db.petCharacterBindings.toArray()) {
         if (binding.skin?.skinId !== "media" || binding.skin.packId !== id) continue

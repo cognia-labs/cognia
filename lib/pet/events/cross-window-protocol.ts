@@ -127,7 +127,7 @@ const profileSnapshotSchema: z.ZodType<PetBridgeProfileSnapshot> = z.object({
     interactionGate: z.object({ lastAtByKind: z.record(z.string(), z.number()) }).optional(),
     lastBirthdayAwardDay: z.string().optional(),
     // Host-side fields (`types/pet/host-profile.ts`): the overlay derives the
-    // same needs (care pauses, ADR-0058 D17) and presence (focus, D18).
+    // same needs (care pauses, ADR-0058) and presence (focus, D18).
     carePauses: z
       .array(z.object({ from: z.string(), until: z.string() }))
       .max(64)
@@ -185,7 +185,7 @@ const taskListSchema: z.ZodType<PetTaskList> = z
   .strict()
   .refine((list) => list.total >= list.rows.length)
 
-/** A secondary window's focus request (ADR-0058 D18). */
+/** A secondary window's focus request (ADR-0058). */
 export type PetBridgeFocusRequest =
   { v: 1; t: "focus"; action: "start"; durationMs: number } | { v: 1; t: "focus"; action: "end" }
 
@@ -197,7 +197,7 @@ export type PetBridgeMessage =
   | { v: 1; t: "interaction"; kind: PetBridgeInteractionKind; text?: string }
   | { v: 1; t: "request-state" }
   // Popup/overlay → main: open the pet console at a tab, or jump straight to a
-  // pending attention item (F6). The main window owns the router.
+  // pending attention item. The main window owns the router.
   | { v: 1; t: "open-console"; tab: PetConsoleTab }
   | {
       v: 1
@@ -213,7 +213,7 @@ export type PetBridgeMessage =
   // for ordering only — receivers stamp their OWN clock (the overlay's wander
   // gate runs on performance.now(), a different clock domain).
   | { v: 1; t: "activity"; at: number }
-  // Popup/overlay → main: start or end pet focus (ADR-0058 D18). Only the main
+  // Popup/overlay → main: start or end pet focus (ADR-0058). Only the main
   // window can write the profile, so a secondary window asks.
   | PetBridgeFocusRequest
   // Main → popup: the task list (pet audit F35). Null when the main window
@@ -223,7 +223,7 @@ export type PetBridgeMessage =
   // some other pending item.
   | { v: 1; t: "open-task"; target: PetTaskTarget }
   // Main → overlay: a keyboard command moved or reset the OS window so the
-  // locomotion engine must adopt the new resting spot instead of snapping back (F56).
+  // locomotion engine must adopt the new resting spot instead of snapping back.
   | { v: 1; t: "reposition"; x: number; y: number }
   | { v: 1; t: "appearance"; selection: PetSkinSelection }
   | { v: 1; t: "look-target"; target: PetLookTarget | null }

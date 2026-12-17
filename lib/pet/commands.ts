@@ -90,7 +90,7 @@ export async function hideDesktopPetWindow(): Promise<void> {
   // Route through `updateDesktopPetSettings` (not `updatePetSettings`) so
   // secondary windows (`pet-popup` / `pet`) delegate the patch to the main
   // window instead of throwing "Pet preferences must be saved by the main
-  // window" (F52). Persist before closing so popup hide/teardown cannot
+  // window". Persist before closing so popup hide/teardown cannot
   // interrupt the request; still close if the settings channel is unavailable.
   try {
     await updateDesktopPetSettings(() => ({ enabled: false }), DEFAULT_PET_DESKTOP_OVERLAY)
@@ -112,7 +112,7 @@ export async function hideDesktopPetWindow(): Promise<void> {
  * leave it visible. Off Tauri, or when the window fails to open, it is a safe
  * no-op that returns `false`.
  *
- * A summon switches the pet on (ADR-0058 D9). The overlay owns no controller:
+ * A summon switches the pet on (ADR-0058). The overlay owns no controller:
  * with `PetSettings.enabled` off, `PetMount` never starts the event bus, the
  * main-window bridge or the profile, so the summoned window ignored every
  * click, and on a never-hatched install it rendered nothing at all, an
@@ -262,7 +262,7 @@ export function registerPetInteractionCommands(
 
 /**
  * Keyboard equivalent for right-clicking the pet: opens the desktop pet popup
- * anchored to the overlay's current screen rect (F11). Summons the overlay if
+ * anchored to the overlay's current screen rect. Summons the overlay if
  * it is currently hidden so the popup always has an anchor.
  */
 export async function openDesktopPetPopup(): Promise<boolean> {
@@ -293,7 +293,7 @@ export async function openDesktopPetPopup(): Promise<boolean> {
 }
 
 /**
- * Keyboard equivalent for toggling overlay click-through (F11): updates the
+ * Keyboard equivalent for toggling overlay click-through: updates the
  * persisted preference and reconciles the live overlay window when open.
  */
 export async function toggleDesktopPetClickThrough(): Promise<boolean> {
@@ -314,7 +314,7 @@ export async function toggleDesktopPetClickThrough(): Promise<boolean> {
 }
 
 /**
- * Keyboard equivalent for moving the pet back home (F11): clears any saved
+ * Keyboard equivalent for moving the pet back home: clears any saved
  * custom coordinate and parks an open overlay on the monitor's default
  * bottom-right ground spot.
  */
@@ -344,7 +344,7 @@ export async function resetDesktopPetPosition(): Promise<boolean> {
 }
 
 /**
- * Start a default-length focus session, or end the running one (ADR-0058 D18).
+ * Start a default-length focus session, or end the running one (ADR-0058).
  * Returns whether the pet is focusing afterwards; a switched-off pet is
  * already quiet, so this does nothing then.
  */
@@ -354,13 +354,13 @@ export async function toggleDesktopPetFocus(): Promise<boolean> {
   return result.ok && result.focusUntil !== null
 }
 
-/** Default CSS-pixel nudge step for global keyboard move commands (F56). */
+/** Default CSS-pixel nudge step for global keyboard move commands. */
 export const PET_KEYBOARD_MOVE_STEP_CSS = 32
 
 /**
  * Keyboard-accessible directional nudge for the non-activating desktop pet
- * overlay (F56). Works via global shortcuts or command palette even when the
- * overlay intentionally refuses OS focus (ADR-0058 D12), clamps inside the
+ * overlay. Works via global shortcuts or command palette even when the
+ * overlay intentionally refuses OS focus (ADR-0058), clamps inside the
  * current work area, persists the resting position, and syncs the overlay's
  * locomotion engine so its next wander tick starts from the moved spot.
  */

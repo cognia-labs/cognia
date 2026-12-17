@@ -52,8 +52,13 @@ jest.mock("@/lib/pet/access/notify-unavailable", () => ({
 jest.mock("@/hooks/pet/use-active-character-id", () => ({
   useActiveCharacterId: () => useActiveCharacterId(),
 }))
-jest.mock("@/lib/pet/bones/account-id", () => ({ ensurePetAccountId: () => ensurePetAccountId() }))
-jest.mock("@/lib/pet/runtime/init-pet", () => ({ ensurePetProfile: () => ensurePetProfile() }))
+jest.mock("@/lib/pet/bones/account-id", () => ({
+  ensurePetAccountId: (...args: unknown[]) => ensurePetAccountId(...args),
+}))
+jest.mock("@/stores/settings/view", () => ({ saveInstallUuid: jest.fn() }))
+jest.mock("@/lib/pet/runtime/init-pet", () => ({
+  ensurePetProfile: (accountId: string) => ensurePetProfile(accountId),
+}))
 jest.mock("@/lib/platform/window-role", () => ({
   getWindowRole: () => getWindowRole(),
   isSecondaryOverlayRole: (role: string) =>
@@ -100,6 +105,7 @@ jest.mock("@/lib/pet/settings", () => ({
 
 import DefaultPetMount, { __resetPetMountAccountCutoverForTesting, PetMount } from "./pet-mount"
 import { isTauri as isTauriDetect } from "@/lib/platform/detect"
+import { saveInstallUuid } from "@/stores/settings/view"
 import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 
 const isTauri = isTauriDetect as jest.Mock<boolean, []>
@@ -161,6 +167,32 @@ const ENABLED_SETTINGS = {
 }
 
 describe("PetMount", () => {
+  it("waits for settings and seeds a fresh profile through the installation identity writer", async () => {
+    settingsValue = null
+    const { rerender } = render(<PetMount />)
+    expect(ensurePetAccountId).not.toHaveBeenCalled()
+    settingsValue = ENABLED_SETTINGS
+    rerender(<PetMount />)
+    expect(ensurePetAccountId).toHaveBeenCalledWith(ENABLED_SETTINGS, saveInstallUuid)
+    await waitFor(() => expect(ensurePetProfile).toHaveBeenCalledWith("acct-1"))
+  })
+
+  it("reports a failed seed write without initializing a transient profile", async () => {
+    const error = new Error("write failed")
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      ensurePetAccountId.mockRejectedValueOnce(error)
+      settingsValue = ENABLED_SETTINGS
+      render(<PetMount />)
+      await waitFor(() =>
+        expect(warn).toHaveBeenCalledWith("Pet profile initialization failed", error)
+      )
+      expect(ensurePetProfile).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it("is the default export too, which the pet's effect entry loads", () => {
     // `components/pet/module.ui.ts` mounts it through `ModuleEffectsHost`.
     expect(DefaultPetMount).toBe(PetMount)

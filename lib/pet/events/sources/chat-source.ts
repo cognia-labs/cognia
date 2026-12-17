@@ -1,8 +1,8 @@
 // Chat lifecycle → pet events. Watches per-session status in `useChatStore`
 // rather than the focused-session projection so switching focus from a
 // streaming session to an idle one never fabricates a completed-turn `review`
-// (F2), projects already-running turns on mount with 0 XP (F33), and honors
-// `chatTurnOutcome` so Stop/interrupted turns never award `review` XP (F32).
+//, projects already-running turns on mount with 0 XP, and honors
+// `chatTurnOutcome` so Stop/interrupted turns never award `review` XP.
 
 import { chatTurnOutcomeOf, type ChatTurnOutcomeState } from "@/lib/chat/continuation"
 import { useChatStore } from "@/stores/chat/chat-store"
@@ -146,7 +146,7 @@ export function wireChatSource(emit: PetEmit): () => void {
   for (const [id, entry] of initial) {
     prevStates.set(id, entry.tracked)
     // Project already-running or approval-waiting turns immediately when the
-    // pet runtime starts mid-turn, without paying any historical reward (F33).
+    // pet runtime starts mid-turn, without paying any historical reward.
     if (entry.tracked.status === "streaming" || entry.tracked.status === "awaiting_approval") {
       const sessionId = id === FALLBACK_SESSION_KEY ? undefined : id
       chatStatusToEmit(entry.tracked.status, "idle", emit, sessionId)

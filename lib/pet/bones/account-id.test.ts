@@ -49,6 +49,19 @@ describe("petAccountIdFrom", () => {
 })
 
 describe("ensurePetAccountId", () => {
+  it("shares a pending seed for the same settings snapshot and retries failed writes", async () => {
+    const row = settings({})
+    const save = jest.fn().mockRejectedValueOnce(new Error("write failed"))
+    await expect(ensurePetAccountId(row, save)).rejects.toThrow("write failed")
+    const [first, second] = await Promise.all([
+      ensurePetAccountId(row, save),
+      ensurePetAccountId(row, save),
+    ])
+    expect(first).toBe(second)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith({ installUuid: first })
+  })
+
   it("returns the existing id without saving", async () => {
     const save = jest.fn()
     expect(

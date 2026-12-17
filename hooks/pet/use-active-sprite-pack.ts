@@ -18,7 +18,7 @@ export interface ActiveSpritePack {
 
 /**
  * Reactively resolve the installed v2 sprite pack selected in settings, or its
- * read-only overlay projection in secondary pet windows (F28).
+ * read-only overlay projection in secondary pet windows.
  */
 export function useActiveSpritePack(
   settings: Pick<PetSettings, "activeSpritePackId">,

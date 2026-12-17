@@ -1,4 +1,4 @@
-// The files a `$hatch-pet` agent reports (ADR-0058 D21). The hatch task asks
+// The files a `$hatch-pet` agent reports (ADR-0058). The hatch task asks
 // the agent to keep `pet.json` and `spritesheet.webp` and report their
 // absolute paths (`lib/pet/hatch-prompt.ts`); this finds the pair in its
 // reply. A pair counts only when both files sit in one directory, and the

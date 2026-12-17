@@ -1,7 +1,7 @@
 // "Open full chat" escape hatch from the pet chat panel: create a fresh main
 // chat session, seed its composer draft with a reviewable handoff carrying the
 // recent pet exchanges (both user + pet replies) and optional character context
-// (F7), and make it active. The caller then routes to `/` (the composer reads
+//, and make it active. The caller then routes to `/` (the composer reads
 // the draft back on mount — see `components/chat/composer.tsx`).
 //
 // Collaborators are injectable so this is unit-tested without the store/Dexie.
@@ -40,7 +40,7 @@ export interface PetHandoffSeedInput {
 /**
  * Format recent pet conversation turns (user + pet replies) plus any pending
  * prompt into an editable composer draft so continuing in main chat preserves
- * conversation context instead of dropping pet replies (F7).
+ * conversation context instead of dropping pet replies.
  */
 export function formatPetHandoffSeed({
   pending,

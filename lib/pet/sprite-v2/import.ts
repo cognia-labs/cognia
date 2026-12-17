@@ -1,10 +1,13 @@
+import { sha256Hex } from "@/lib/perf/digest"
+import nia from "@/public/pets/nia/pet.json"
+
 // Codex pet atlases are 8 columns of 192×208 cells. A v1 pet (OpenAI's
 // `hatch-pet` contract, whose `pet.json` omits `spriteVersionNumber`) has the
 // nine state rows idle, running-right, running-left, waving, jumping, failed,
 // waiting, running and review: 1536×1872, the size ChatGPT web also takes. A v2
 // pet keeps those nine rows and adds two rows of sixteen look directions, and
 // says so with `spriteVersionNumber: 2`: 1536×2288. The version decides the row
-// count, so a manifest and an image that disagree are refused (F36).
+// count, so a manifest and an image that disagree are refused.
 export const SPRITE_V2_ATLAS_WIDTH = 1536
 export const SPRITE_V2_ATLAS_HEIGHT = 2288
 export const SPRITE_V1_ATLAS_HEIGHT = 1872
@@ -64,6 +67,18 @@ export interface SpriteV2InstallPayload {
   description: string
   spriteVersionNumber: SpriteVersionNumber
   spritesheet: Blob
+}
+
+/** An imported pack can use any valid slug. Only this artwork has Nia's
+ * extra sleep frame and blink timings. Check once at load, never per frame. */
+export async function isNiaAtlas(
+  pack: Pick<SpriteV2InstallPayload, "id" | "spriteVersionNumber" | "spritesheet"> | undefined
+): Promise<boolean> {
+  if (pack?.id !== nia.id || pack.spriteVersionNumber !== nia.spriteVersionNumber) return false
+  const bytes = new Uint8Array(await pack.spritesheet.arrayBuffer())
+  return (
+    (await sha256Hex(bytes)) === "a4438cd1c7c6efe3b2691549d6ed2b8b01eb3f5537427067191df1dfc4027fea"
+  )
 }
 
 export type ImageDimensionReader = (image: Blob) => Promise<{ width: number; height: number }>

@@ -3,7 +3,7 @@
 // a phone retries it. The ledger itself is the companion's
 // (`lib/companion/idempotency-ledger.ts`); this file keeps the pet's one
 // process-wide instance plus the private, clearable intent store for
-// `pet_chat_send` (F25/F5/F4/F15).
+// `pet_chat_send`.
 
 import {
   createIdempotencyLedger,

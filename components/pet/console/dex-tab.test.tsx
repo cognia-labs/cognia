@@ -37,7 +37,16 @@ jest.mock("@/hooks/pet/use-active-live2d-model", () => ({
 // Stub the renderer — this tab's job is the gallery layout + picker wiring, not
 // pixel output (and it keeps the in-use card from pulling the live2d lazy chunk).
 jest.mock("../pet-renderer", () => ({
-  PetRenderer: () => <div data-testid="pet-renderer-stub" />,
+  PetRenderer: ({ bones, renderPriority }: import("../pet-renderer").PetRendererProps) => (
+    <div
+      data-testid="pet-renderer-stub"
+      data-priority={renderPriority}
+      data-coat={bones.palette.primary}
+      data-eyes={bones.eyes}
+      data-hat={bones.hat}
+      data-rarity={bones.rarity}
+    />
+  ),
 }))
 
 const bones: PetBones = {
@@ -75,6 +84,34 @@ describe("DexTab", () => {
     )
   })
 
+  it("preserves the pet's own look and gives the other species independent gallery coats", () => {
+    const custom = { ...bones, eyes: "spiral" as const, shiny: true }
+    render(<DexTab bones={custom} />)
+    const owned = document.querySelector('[data-owned="true"] [data-coat]')
+    expect(owned).toHaveAttribute("data-priority", "thumbnail")
+    expect(owned).toHaveAttribute("data-coat", custom.palette.primary)
+    expect(owned).toHaveAttribute("data-eyes", custom.eyes)
+    expect(owned).toHaveAttribute("data-hat", custom.hat)
+    const previews = Array.from(document.querySelectorAll('[data-owned="false"] [data-coat]'))
+    expect(previews).toHaveLength(ALL_PET_SPECIES.length - 1)
+    expect(new Set(previews.map((el) => el.getAttribute("data-coat"))).size).toBe(previews.length)
+    for (const preview of previews) {
+      expect(preview).toHaveAttribute("data-priority", "thumbnail")
+      expect(preview).toHaveAttribute("data-hat", "none")
+      expect(preview).toHaveAttribute("data-rarity", "common")
+      expect(preview).not.toHaveAttribute("data-eyes", custom.eyes)
+    }
+  })
+
+  it.each(["media", "sprite-v2", "live2d"])(
+    "does not mark the owned vector as in use under %s",
+    (skinId) => {
+      settingsValue = { petSettings: { skinId } }
+      render(<DexTab bones={bones} />)
+      expect(document.querySelector('[data-owned="true"]')).toHaveAttribute("data-in-use", "false")
+    }
+  )
+
   it("shows an empty state when no Live2D models are imported", () => {
     render(<DexTab bones={bones} />)
     expect(screen.getByTestId("pet-dex-live2d")).toHaveTextContent(/no live2d models yet/i)
@@ -99,6 +136,10 @@ describe("DexTab", () => {
     useActiveLive2dModel.mockReturnValue({ modelId: "m1", row: undefined, coreReady: true })
     render(<DexTab bones={bones} />)
     expect(document.querySelector('[data-model="m1"]')).toHaveAttribute("data-in-use", "true")
+    expect(document.querySelector('[data-model="m1"] [data-coat]')).toHaveAttribute(
+      "data-priority",
+      "console"
+    )
     fireEvent.click(screen.getByRole("button", { name: /use built-in mascot/i }))
     expect(save).toHaveBeenCalledWith({
       petSettings: expect.objectContaining({ skinId: "svg" }),

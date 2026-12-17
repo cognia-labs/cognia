@@ -87,7 +87,7 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
         if (cancelled) return
         const found = skills.some(
           (skill) =>
-            skill.status !== "disabled" &&
+            (skill.status === "enabled" || skill.status === undefined) &&
             (skill.slug?.toLowerCase() === "hatch-pet" || skill.name?.toLowerCase() === "hatch-pet")
         )
         setHatchSkillDetected(found)
@@ -161,7 +161,7 @@ export function PetSpritePackManager({ settings, onPatch }: PetSpritePackManager
           scope: t("agentPrompt.scope"),
         })
       )
-      // The chat offers to import what the agent hatches (ADR-0058 D21).
+      // The chat offers to import what the agent hatches (ADR-0058).
       rememberHatchSession(sessionId)
       router.push("/")
     } finally {

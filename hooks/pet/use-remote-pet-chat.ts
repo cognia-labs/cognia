@@ -103,7 +103,7 @@ export function useRemotePetChat(
   const mounted = useRef(true)
   // Monotonic host/clear scope fence: any change in `hostId` or `clear()`
   // increments this so delayed responses from a prior host or pre-clear fetch
-  // can never overwrite the current transcript (F4, F22).
+  // can never overwrite the current transcript.
   const scopeSeq = useRef(0)
   const refreshSeq = useRef(0)
   const persistedRef = useRef<PetConversationRow[] | undefined>(undefined)
@@ -126,7 +126,7 @@ export function useRemotePetChat(
     }
   }, [])
 
-  // Reset host-scoped state whenever the active remote host changes (F22).
+  // Reset host-scoped state whenever the active remote host changes.
   const prevHostId = useRef<string | null | undefined>(hostId)
   useEffect(() => {
     if (prevHostId.current === hostId) return
@@ -150,8 +150,8 @@ export function useRemotePetChat(
     setPersistedTurns(rows)
     // Keep ephemeral successful turns until a newly persisted row (not in
     // `beforeIds`) with the exact same prompt AND reply supersedes them, so
-    // memory-off replies survive refresh (F1) and another device's identical
-    // prompt with a different reply never hides our own turn (F45).
+    // memory-off replies survive refresh and another device's identical
+    // prompt with a different reply never hides our own turn.
     // Pending turns settle ONLY through exact `idempotencyKey` correlation
     // (`pollPendingTurn`), never by matching another device's text in `rows`.
     setEphemeralTurns((prev) =>
@@ -209,10 +209,10 @@ export function useRemotePetChat(
       // The host keeps this intent for `IDEMPOTENCY_TTL_MS` from its arrival,
       // which is never earlier than `sentAt`. Past that the host no longer
       // knows the key and would start a SECOND model turn for the same text,
-      // so an expired wait ends here without asking (F46).
+      // so an expired wait ends here without asking.
       if (now() - waiting.sentAt >= IDEMPOTENCY_TTL_MS) return expire()
       try {
-        // Re-query the host with the exact same `idempotencyKey` (F5, F45, F46):
+        // Re-query the host with the exact same `idempotencyKey`:
         // the host's intent store returns the exact settled reply/degrade for
         // THIS request even when pet memory is off, clocks are skewed, or
         // another device sent identical text.
@@ -262,7 +262,7 @@ export function useRemotePetChat(
           return "settled"
         }
         // Still pending: if the host's intent TTL elapsed while this poll was in
-        // flight, surface an actionable terminal error instead of stranding the UI (F46).
+        // flight, surface an actionable terminal error instead of stranding the UI.
         if (now() - waiting.sentAt >= IDEMPOTENCY_TTL_MS) return expire()
         return "pending"
       } catch {
@@ -278,7 +278,7 @@ export function useRemotePetChat(
     const scope = scopeSeq.current
     // Resume any pending turn with its exact idempotencyKey before reading the
     // transcript so slow memory-off replies arriving after the polling schedule
-    // still resolve on refresh/retry (F46).
+    // still resolve on refresh/retry.
     const waiting = awaiting.current
     if (waiting) {
       const pollStatus = await pollPendingTurn(scope, waiting.idempotencyKey, {
@@ -316,7 +316,7 @@ export function useRemotePetChat(
         }
         if (result.status === "replied") {
           // Kept as an ephemeral turn until `refresh()` confirms a persisted row
-          // replaces it; if pet memory is off, it remains visible (F1).
+          // replaces it; if pet memory is off, it remains visible.
           setEphemeralTurns((prev) => [
             ...prev,
             {

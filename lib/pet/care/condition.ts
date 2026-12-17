@@ -32,7 +32,7 @@ export interface DeriveCareInput {
   prev?: PetCareState
   now: number
   /**
-   * Care pauses (ADR-0058 D17): paused time never counts toward the unwell
+   * Care pauses (ADR-0058): paused time never counts toward the unwell
    * sustain, and the pet never turns unwell while a pause covers `now`.
    */
   pauses?: readonly PetCarePauseWindow[]

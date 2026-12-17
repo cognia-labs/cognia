@@ -1,4 +1,4 @@
-// Start, change or end a care pause (ADR-0058 D17). One serialized write per
+// Start, change or end a care pause (ADR-0058). One serialized write per
 // call, fenced to the account and pet it was asked for: it first settles needs
 // and the care condition to `now` under the windows already recorded (so no
 // span is ever charged twice or forgotten), then records the new window set,

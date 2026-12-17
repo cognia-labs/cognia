@@ -37,7 +37,7 @@ export function canAfford(coins: number, item: PetShopItem, qty = 1): boolean {
   return normalizeCoins(coins) >= item.price * qty
 }
 
-/** Buy `qty` of an item: deduct coins, add inventory. Atomic + serialized + scope-fenced (F41). */
+/** Buy `qty` of an item: deduct coins, add inventory. Atomic + serialized + scope-fenced. */
 export async function purchaseItem(
   itemId: string,
   qty = 1,

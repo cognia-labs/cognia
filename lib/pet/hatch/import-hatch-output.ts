@@ -1,4 +1,4 @@
-// Import the sprite pet a `$hatch-pet` agent produced (ADR-0058 D21): read
+// Import the sprite pet a `$hatch-pet` agent produced (ADR-0058): read
 // its two files from the directory the agent reported, install them through
 // the same importer the appearance settings use, and make the pack the pet's
 // look.

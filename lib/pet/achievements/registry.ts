@@ -1,6 +1,6 @@
 // Static achievement catalog. Each entry's `isUnlocked` is a pure predicate over
 // a snapshot of the profile, recomputed bones, and ledger counters. New entries
-// here automatically flow into the 图鉴/achievements UI and the check pass.
+// here automatically flow into the gallery/achievements UI and the check pass.
 
 import type { PetAchievement } from "@/types/pet"
 

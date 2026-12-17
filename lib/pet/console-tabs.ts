@@ -4,7 +4,7 @@
 // glance), and the cross-window bridge's "open-console" message validation.
 // Pure and dependency-free so the wire protocol can import it.
 //
-// The console is Settings → Pet (ADR-0058 D16): there is no `/pet` page, so
+// The console is Settings → Pet (ADR-0058): there is no `/pet` page, so
 // every link is a settings URL (on a phone, the `/me/pet` sub-page that embeds
 // the same section) whose `petTab` / `petView` params name the place, the two
 // params the Pet section reads.

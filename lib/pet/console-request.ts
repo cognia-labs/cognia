@@ -43,7 +43,7 @@ const petResetCompletedListeners = new Set<PetResetListener>()
 
 /**
  * Notify mounted pet runtimes (`PetMount`) that `resetPet()` finished wiping
- * storage so they can immediately seed a fresh egg without remounting (F21).
+ * storage so they can immediately seed a fresh egg without remounting.
  * Kept in this zero-import leaf module so UI components don't pull Dexie/Tauri
  * into their import graph.
  */

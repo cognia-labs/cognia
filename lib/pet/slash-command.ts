@@ -207,7 +207,7 @@ export async function dispatchPetSubcommand(
 }
 
 /**
- * The `/pet` handler. Desktop-app only, like the pet itself (ADR-0058 D9): it
+ * The `/pet` handler. Desktop-app only, like the pet itself (ADR-0058): it
  * stays listed on every host, following `/record-skill`, and answers honestly
  * where the pet cannot run instead of confirming care nothing received.
  */

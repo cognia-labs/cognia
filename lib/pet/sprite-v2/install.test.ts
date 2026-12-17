@@ -1,12 +1,15 @@
+import { readFileSync } from "node:fs"
 const addPetSpritePack = jest.fn()
 const listPetSpritePacks = jest.fn()
+const getPetSpritePack = jest.fn()
 
 jest.mock("@/lib/db/pet-sprite-packs", () => ({
   addPetSpritePack: (...args: unknown[]) => addPetSpritePack(...args),
   listPetSpritePacks: () => listPetSpritePacks(),
+  getPetSpritePack: (id: string) => getPetSpritePack(id),
 }))
 
-import { installSpritePack, readImageDimensions } from "./install"
+import { installNia, installSpritePack, readImageDimensions } from "./install"
 import { SpriteV2ImportError } from "./import"
 
 const sheetLabels = { fallbackName: "Imported pet", description: "From a sheet." }
@@ -18,6 +21,7 @@ beforeEach(() => {
     ...payload,
     createdAt: 1,
   }))
+  getPetSpritePack.mockReset().mockResolvedValue(undefined)
   listPetSpritePacks.mockReset().mockResolvedValue([])
   close.mockReset()
   bitmapSize = { width: 1536, height: 2288 }
@@ -90,6 +94,55 @@ describe("installSpritePack", () => {
     await expect(
       installSpritePack({ manifestText: manifest(), spritesheet: atlas(), sheetLabels })
     ).rejects.toMatchObject({ code: "bad-dimensions" })
+  })
+})
+
+describe("installNia", () => {
+  const savedFetch = globalThis.fetch
+  const file = new Blob([readFileSync("public/pets/nia/spritesheet.webp")], { type: "image/webp" })
+  beforeEach(() => {
+    globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, blob: async () => file })
+  })
+  afterEach(() => {
+    globalThis.fetch = savedFetch
+  })
+
+  it("validates the bundled atlas before storing a localized pack", async () => {
+    const pack = await installNia("Stargazer")
+    expect(getPetSpritePack).toHaveBeenCalledWith("cognia-nia")
+    expect(listPetSpritePacks).not.toHaveBeenCalled()
+    expect(globalThis.fetch).toHaveBeenCalledWith("/pets/nia/spritesheet.webp")
+    expect(pack).toMatchObject({
+      id: "cognia-nia",
+      displayName: "Nia",
+      description: "Stargazer",
+      spriteVersionNumber: 2,
+    })
+    expect(close).toHaveBeenCalledTimes(1)
+    bitmapSize.height = 1872
+    await expect(installNia("Stargazer")).rejects.toMatchObject({ code: "bad-dimensions" })
+    expect(addPetSpritePack).toHaveBeenCalledTimes(1)
+  })
+
+  it("reuses an identical pack and refuses to replace a different one with the same id", async () => {
+    const existing = { id: "cognia-nia", spriteVersionNumber: 2, spritesheet: file }
+    getPetSpritePack.mockResolvedValue(existing)
+    await expect(installNia("Stargazer")).resolves.toBe(existing)
+    getPetSpritePack.mockResolvedValue({ ...existing, spritesheet: new Blob(["other"]) })
+    await expect(installNia("Stargazer")).rejects.toMatchObject({ code: "already-installed" })
+    expect(addPetSpritePack).not.toHaveBeenCalled()
+  })
+
+  it("refuses an unexpected atlas even with the right dimensions", async () => {
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(new Response("wrong file"))
+    await expect(installNia("Stargazer")).rejects.toMatchObject({ code: "bad-format" })
+    expect(addPetSpritePack).not.toHaveBeenCalled()
+  })
+
+  it("does not write on a failed request", async () => {
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce({ ok: false, status: 404 } as Response)
+    await expect(installNia("Stargazer")).rejects.toMatchObject({ code: "bad-format" })
+    expect(addPetSpritePack).not.toHaveBeenCalled()
   })
 })
 

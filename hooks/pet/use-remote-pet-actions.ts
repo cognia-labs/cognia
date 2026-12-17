@@ -84,7 +84,7 @@ export function useRemotePetActions(deps: UseRemotePetActionsDeps = {}): PetCons
     { enabled: true, locale: toPetChatLocale(locale), hostId },
     deps
   )
-  // Unresolved intent keys retained across ambiguous transport failures (F44):
+  // Unresolved intent keys retained across ambiguous transport failures:
   // when a purchase or care reply is lost in transit, retrying reuses the same
   // idempotency key so the host replays its original outcome instead of double-
   // charging; any definitive response clears the slot so a later click starts a

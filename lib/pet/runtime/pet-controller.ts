@@ -69,7 +69,7 @@ let lastEventKind: PetEventKind | null = null
 
 /**
  * Unresolved work channels whose active state must survive passive heartbeats
- * and unrelated sources returning to `idle` (F3). Priority: waiting > thinking.
+ * and unrelated sources returning to `idle`. Priority: waiting > thinking.
  */
 const activeWorkStates = new Map<string, "waiting" | "thinking">()
 
@@ -212,7 +212,7 @@ export type PetCommitOutcome =
 export interface CommitPetEventOptions {
   /**
    * Decrement this owned consumable item inside the exact same Dexie
-   * transaction as the profile and activity ledger update (F16/F18).
+   * transaction as the profile and activity ledger update.
    */
   consumeItemId?: string
   /**
@@ -370,7 +370,7 @@ async function runCommittedEvent(
         }
 
         // Evaluate and persist achievements in the same atomic transaction so
-        // profile progression, activity counters, and unlocks never diverge (F18).
+        // profile progression, activity counters, and unlocks never diverge.
         const bones = generateBones(persistProfile.accountFingerprint)
         const allRows = await db.petActivityLog.toArray()
         const counters: Record<string, number> = {}
@@ -491,7 +491,7 @@ async function runCommittedEvent(
   updateActiveWorkState(event)
 
   // Drive the renderer. Passive/idle events preserve unresolved waiting or
-  // active work states first (F3), then honor a persistent unwell condition;
+  // active work states first, then honor a persistent unwell condition;
   // expressive interactions and milestones keep their own states.
   const store = usePetStore.getState()
   const visual = PASSIVE_KINDS.has(event.kind)
@@ -499,7 +499,7 @@ async function runCommittedEvent(
       restingWithCare(persistProfile.needs, persistProfile.care.condition))
     : reducePetVisualState(event, persistProfile.needs)
   store.setVisualState(visual)
-  // While the pet is focusing (ADR-0058 D18) only what the person does to it
+  // While the pet is focusing (ADR-0058) only what the person does to it
   // plays a flourish; a run finishing or a milestone elsewhere stays still.
   const expressive = event.source === "user" || !isPetFocusing(persistProfile, now)
   if (expressive) for (const shot of oneShots) store.enqueueOneShot(shot)
@@ -564,7 +564,7 @@ async function runCommittedEvent(
 /**
  * Commit one event atomically (profile + optional item spend + activity log +
  * achievements) inside the serialized controller queue, returning the exact
- * committed outcome (F16, F17, F18, F27).
+ * committed outcome.
  */
 export function commitPetEvent(
   event: PetEvent,

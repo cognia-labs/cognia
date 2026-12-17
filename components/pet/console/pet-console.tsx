@@ -1,4 +1,4 @@
-// The pet's console: Settings → Pet (ADR-0058 D16), and on a phone its Me
+// The pet's console: Settings → Pet (ADR-0058), and on a phone its Me
 // sub-page `/me/pet`. There is no `/pet` page. The section owns its scroll
 // (`layout: "fill"`) and has the shape of every list-and-detail settings
 // section (AI Connections, Terminal, Memory): `SettingsMasterDetail` with the
@@ -127,7 +127,7 @@ export function PetConsole({ initialTarget }: PetConsoleProps = {}) {
 
   return (
     // Keyed by mode and active remote host: switching hosts gets a fresh
-    // remote provider tree instead of retaining the previous host's transcript (F22).
+    // remote provider tree instead of retaining the previous host's transcript.
     <PetConsoleActionsProvider
       key={providerKey}
       mode={resolution.mode}

@@ -59,7 +59,7 @@ export function usePetChat(
   const persistedTurns = useLiveQuery(() => listRecentPetTurns(CHAT_TRANSCRIPT_LIMIT), [], [])
 
   // Ephemeral turns keep successful replies visible when conversation memory is
-  // off or a best-effort history append fails (F1). Cleared on transcript clear,
+  // off or a best-effort history append fails. Cleared on transcript clear,
   // pet reset, account switch/lock, or page reload.
   const [ephemeralTurns, setEphemeralTurns] = useState<PetConversationRow[]>([])
   const [pending, setPending] = useState<string | null>(null)

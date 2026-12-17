@@ -1,4 +1,4 @@
-// Care pause math (ADR-0058 D17), pure. While a pause window covers a span of
+// Care pause math (ADR-0058), pure. While a pause window covers a span of
 // time, the pet's care stands still: needs do not decay, the unwell timer does
 // not run, and the calendar days the window touches never break the daily
 // streak. Every reader subtracts the paused part of the span it settles, so

@@ -128,7 +128,7 @@ export function usePetProactive({ profile, view, enabled }: UsePetProactiveArgs)
 
       // Gate chain: counters/DND → in-flight → PII → client → global limiter.
       // Check PII and client BEFORE spending a shared speak-limiter slot, and
-      // reserve `inFlight` BEFORE the first await (F30) so slow memory recall
+      // reserve `inFlight` BEFORE the first await so slow memory recall
       // never admits overlapping generations.
       const prefs = resolvePreferences(current.appSettings?.notificationPreferences)
       const tz = resolveUserTimeZone(current.appSettings?.profile)
@@ -216,7 +216,7 @@ export function usePetProactive({ profile, view, enabled }: UsePetProactiveArgs)
         show(parsed.cleanText, "llm", LLM_BUBBLE_MS)
         if (parsed.emotion) enqueueOneShot(EMOTION_TO_ONESHOT[parsed.emotion])
         // Persist the advanced counters inside the controller's serialization
-        // queue against the freshest stored proactiveState (F26/F30); skip-memory
+        // queue against the freshest stored proactiveState; skip-memory
         // — recordTurn is never called.
         await enqueuePetWork(async () => {
           if (!isPetScopeCurrent(originScope)) return

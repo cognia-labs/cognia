@@ -2,7 +2,7 @@
 // have a template, shows a localized bubble for a few seconds. Separate from the
 // controller because it needs the React i18n context and only affects transient
 // UI. Honors the muted preference via `enabled`; while the pet is focusing
-// (ADR-0058 D18) `essentialOnly` keeps only what a run is waiting on.
+// (ADR-0058) `essentialOnly` keeps only what a run is waiting on.
 
 "use client"
 
@@ -109,7 +109,7 @@ export function usePetBubbles(enabled: boolean, snark = 0, essentialOnly = false
         timer.current = null
       }
       // Muting / disabling cancels the timer above; also clear our owned bubble
-      // without disturbing a newer owner's bubble (F48).
+      // without disturbing a newer owner's bubble.
       const owned = ownedBubble.current
       ownedBubble.current = null
       if (owned) {

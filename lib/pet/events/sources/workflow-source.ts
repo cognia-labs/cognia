@@ -52,7 +52,7 @@ export function wireWorkflowSource(
       // Baseline on the FIRST callback, even an empty one. Returning before
       // marking it would make the very first run's `running` row the
       // baseline, so that run would lose its "working on it" cue. Project any
-      // already-running workflow immediately with 0 XP (F33) without replaying
+      // already-running workflow immediately with 0 XP without replaying
       // historical completions/failures.
       started = true
       for (const row of rows) {
@@ -68,7 +68,7 @@ export function wireWorkflowSource(
 
     // Process recent runs chronologically so concurrent runs that started
     // earlier still report their terminal status after a newer run starts, and
-    // historical rows sliding into the window after deletion never replay (F23).
+    // historical rows sliding into the window after deletion never replay.
     const ordered = [...rows].reverse().sort((a, b) => a.startedAt - b.startedAt)
     const preWatermark = watermarkStartedAt
 
@@ -82,7 +82,7 @@ export function wireWorkflowSource(
           emit({ source: "workflow", kind: mapped.kind, xp: mapped.xp, meta: { runId: row.id } })
         } else if (prevStatus === "running") {
           // Cancelled / paused / waiting run releases its active thinking slot
-          // without awarding completion XP (F47).
+          // without awarding completion XP.
           emit({ source: "workflow", kind: "idle", xp: 0, meta: { runId: row.id } })
         }
         continue

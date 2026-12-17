@@ -37,6 +37,34 @@ describe("useIdleQuiescence", () => {
     expect(result.current).toBe(false)
   })
 
+  it("starts a fresh idle interval after an interaction wakes a resting pet", () => {
+    const { result, rerender } = renderHook(
+      ({ s }: { s: PetVisualState }) => useIdleQuiescence(s, null, false),
+      { initialProps: { s: "idle" as PetVisualState } }
+    )
+    act(() => jest.advanceTimersByTime(QUIESCE_MS))
+    expect(result.current).toBe(true)
+    rerender({ s: "interacting" })
+    rerender({ s: "idle" })
+    expect(result.current).toBe(false)
+    act(() => jest.advanceTimersByTime(QUIESCE_MS))
+    expect(result.current).toBe(true)
+  })
+
+  it("does not freeze a long walk or a held pet even when the face is idle", () => {
+    const { result, rerender } = renderHook(
+      (active: boolean) => useIdleQuiescence("idle", null, true, active),
+      { initialProps: true }
+    )
+    act(() => jest.advanceTimersByTime(QUIESCE_MS_LOW_POWER * 3))
+    expect(result.current).toBe(false)
+    rerender(false)
+    act(() => jest.advanceTimersByTime(QUIESCE_MS_LOW_POWER))
+    expect(result.current).toBe(true)
+    rerender(true)
+    expect(result.current).toBe(false)
+  })
+
   it("uses the shorter low-power delay", () => {
     const { result } = renderHook(() => useIdleQuiescence("idle", null, true))
     act(() => jest.advanceTimersByTime(QUIESCE_MS_LOW_POWER + 10))

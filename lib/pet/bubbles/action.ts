@@ -13,7 +13,7 @@ import type { PetEventKind } from "@/types/pet"
  * What clicking a bubble's action does:
  *  - `open-console`: open the pet console at a tab (e.g. radar Insights).
  *  - `open-attention`: jump directly to a pending attention item (chat
- *    approval, team HITL gate, durable run interrupt, or fleet session) (F6).
+ *    approval, team HITL gate, durable run interrupt, or fleet session).
  */
 export type PetBubbleAttentionSource = "chat" | "team" | "run" | "fleet"
 

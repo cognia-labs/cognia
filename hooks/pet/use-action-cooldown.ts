@@ -7,16 +7,17 @@
 // not gated at all.
 //
 // The deadline now lives on the persisted profile row and the controller
-// enforces it, so this hook is a projection: it reads the same state the
-// controller writes, and every surface agrees because they are all reading one
-// row. `useLiveQuery` re-renders each of them when the controller writes.
+// enforces it. Only the main window can open the account database. As in
+// usePet, the secondary windows follow its projected profile over the bridge.
 
 "use client"
 
 import { useLiveQuery } from "dexie-react-hooks"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useReducer } from "react"
 import { getDb } from "@/lib/db/schema"
 import { normalizeInteractionGate, remainingCooldownMs } from "@/lib/pet/interaction/gate"
+import { getWindowRole } from "@/lib/platform/window-role"
+import { usePetStore } from "@/stores/pet/pet-store"
 
 export interface ActionCooldown {
   /** Remaining cooldown for `kind` in ms (0 = ready). */
@@ -24,23 +25,32 @@ export interface ActionCooldown {
 }
 
 export function useActionCooldown(): ActionCooldown {
-  const profile = useLiveQuery(() => getDb().petProfile.get("global"), [])
-  const gate = useMemo(
-    () => normalizeInteractionGate(profile?.interactionGate),
-    [profile?.interactionGate]
+  const role = getWindowRole()
+  const secondary = role === "popup" || role === "overlay"
+  const snapshotGate = usePetStore((s) =>
+    secondary ? s.profileSnapshot?.profile.interactionGate : undefined
   )
-  const [now, setNow] = useState(() => Date.now())
+  const profile = useLiveQuery(
+    () => (secondary ? undefined : getDb().petProfile.get("global")),
+    [secondary]
+  )
+  const source = secondary ? snapshotGate : profile?.interactionGate
+  const gate = useMemo(() => normalizeInteractionGate(source), [source])
+  const [, tick] = useReducer((value: number) => value + 1, 0)
 
   useEffect(() => {
-    const active = Object.keys(gate.lastAtByKind).some(
-      (kind) => remainingCooldownMs(gate, kind, Date.now()) > 0
-    )
-    if (!active) return
-    const id = setInterval(() => setNow(Date.now()), 250)
+    const kinds = Object.keys(gate.lastAtByKind)
+    const active = () => kinds.some((kind) => remainingCooldownMs(gate, kind, Date.now()) > 0)
+    if (!active()) return
+    const id = setInterval(() => {
+      tick()
+      if (!active()) clearInterval(id)
+    }, 250)
     return () => clearInterval(id)
   }, [gate])
 
   return {
-    remaining: (kind) => remainingCooldownMs(gate, kind, now),
+    // A snapshot can arrive long after the previous countdown stopped.
+    remaining: (kind) => remainingCooldownMs(gate, kind, Date.now()),
   }
 }

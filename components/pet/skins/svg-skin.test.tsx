@@ -1,4 +1,5 @@
 import { render } from "@testing-library/react"
+import { ALL_PET_SPECIES } from "@/lib/pet/skins/species-traits"
 import { svgSkin } from "./svg-skin"
 import type { PetBones, PetSkinRenderProps } from "@/types/pet"
 
@@ -30,6 +31,41 @@ function props(overrides: Partial<PetSkinRenderProps> = {}): PetSkinRenderProps 
 }
 
 describe("svgSkin", () => {
+  it.each(ALL_PET_SPECIES)(
+    "moves the face with the head of %s and articulates at least two other parts",
+    (species) => {
+      const { container } = render(
+        <>{svgSkin.render(props({ bones: makeBones({ species, hat: "none" }) }))}</>
+      )
+      const head = container.querySelector('[data-joint="head"]')
+      expect(head?.querySelector('[data-pet-part="gaze"]')).toBeInTheDocument()
+      expect(
+        container.querySelectorAll('[data-joint]:not([data-joint="balance"])').length
+      ).toBeGreaterThanOrEqual(3)
+    }
+  )
+
+  it("interrupts walking for a gesture, then stops all tracks while paused or reduced", () => {
+    const walk = { mode: "walking", facing: "right" } as const
+    const show = (settings: Partial<PetSkinRenderProps>) => (
+      <>{svgSkin.render(props({ locomotion: walk, ...settings }))}</>
+    )
+    const { container, rerender } = render(show({}))
+    const pose = () =>
+      container.querySelector('[data-pet-part="body"]')?.getAttribute("data-pet-pose")
+    expect(pose()).toBe("walking")
+    rerender(show({ oneShot: "wave" }))
+    expect(pose()).toBe("wave")
+    rerender(show({ held: true }))
+    expect(pose()).toBe("held")
+    rerender(show({ paused: true }))
+    expect(pose()).toBeNull()
+    rerender(show({ reducedMotion: true }))
+    expect(pose()).toBeNull()
+    rerender(show({}))
+    expect(pose()).toBe("walking")
+  })
+
   it("halves the looping cadence under explicit low power", () => {
     const baseline = render(<>{svgSkin.render(props())}</>)
     const normalSec = Number(
@@ -60,6 +96,25 @@ describe("svgSkin", () => {
     const { container } = render(<>{svgSkin.render(props({ stage: "egg" }))}</>)
     expect(container.querySelector('[data-pet-part="egg"]')).not.toBeNull()
     expect(container.querySelector('[data-pet-part="body"]')).toBeNull()
+  })
+
+  it("retains the shell and clasp colors when paused, then replaces the egg at hatch", () => {
+    const bones = makeBones()
+    const show = (extra: Partial<PetSkinRenderProps>) => (
+      <>{svgSkin.render(props({ stage: "egg", bones, ...extra }))}</>
+    )
+    const { container, rerender } = render(show({}))
+    for (const options of [{}, { paused: true }, { reducedMotion: true }]) {
+      rerender(show(options))
+      const egg = container.querySelector('[data-pet-part="egg"]')!
+      for (const color of Object.values(bones.palette)) {
+        expect(egg.querySelector(`[fill="${color}"]`)).toBeInTheDocument()
+      }
+      expect(container.querySelector('[data-pet-part="gaze"]')).toBeNull()
+    }
+    rerender(show({ stage: "baby" }))
+    expect(container.querySelector('[data-pet-part="egg"]')).toBeNull()
+    expect(container.querySelector('[data-pet-part="body"]')).toBeInTheDocument()
   })
 
   it("shades the egg with its own gradients, like the hatched body", () => {

@@ -22,6 +22,7 @@ const meta = {
     view: makePetView(),
     onCare: fn(),
     onTalk: fn(),
+    onOpenHatch: fn(),
   },
   decorators: [
     (Story) => (
@@ -36,6 +37,10 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Healthy: Story = {}
+
+export const Egg: Story = {
+  args: { profile: makePetProfile({ soul: null, stage: "egg" }) },
+}
 
 export const LowNeeds: Story = {
   args: {

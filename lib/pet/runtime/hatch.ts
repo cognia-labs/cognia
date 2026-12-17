@@ -105,7 +105,7 @@ async function runHatch(
  * Generate the pet's soul once per account & pet generation, then announce
  * `hatched` on the bus. Concurrent callers within the same generation receive
  * the same promise; a reset or account switch starts a fresh generation so a
- * replacement egg never joins or receives an older egg's soul (F20).
+ * replacement egg never joins or receives an older egg's soul.
  */
 export function hatchPetOnce(
   appSettings: AppSettings | null | undefined,

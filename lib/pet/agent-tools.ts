@@ -17,7 +17,7 @@
  * mean a modal to feed a pet, and its registry refuses to register a write
  * skill that ships no A2UI confirm card. And `BuiltInSkill.platforms` is an IM
  * platform axis, while the pet's real constraints are the host (the desktop
- * app only, ADR-0058 D9) and the window role.
+ * app only, ADR-0058) and the window role.
  *
  * The relay already expresses exactly those: a module's tool family decides
  * per host what a run is offered. The pet's state also lives in the renderer
@@ -497,7 +497,7 @@ export async function runPetBuiltinTool(
         const availability = deps.availability()
         if (!availability.available) {
           // Raising the overlay is a summon, and a summon switches the pet on
-          // (ADR-0058 D9): it is exactly what the user's own hotkey and tray
+          // (ADR-0058): it is exactly what the user's own hotkey and tray
           // toggle do, and the `ask` consent tier sits in front of this call.
           // The console has no such meaning, and a web or mobile host or a
           // secondary window cannot host the pet at all.
@@ -542,7 +542,7 @@ export async function runPetBuiltinTool(
 /**
  * The pet module's tool family (ADR-0250 §14 amendment). Offered only when
  * the user turned the pet tools on (`selfInvokeTools.pet`) and only in the
- * desktop app, where the pet runs (ADR-0058 D9): anywhere else every call
+ * desktop app, where the pet runs (ADR-0058): anywhere else every call
  * could only refuse. The runner re-checks availability at call time, because
  * a setting can change between the manifest being built and a tool being run.
  */

@@ -49,7 +49,7 @@ export interface UsePetRemoteSnapshotDeps {
   getClient?: () => PetRemoteClient
   subscribe?: PetTransportSubscribe
   now?: () => number
-  /** Active remote host identity; changing it drops stale snapshot state and re-fetches (F22). */
+  /** Active remote host identity; changing it drops stale snapshot state and re-fetches. */
   hostId?: string | null
 }
 

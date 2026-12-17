@@ -16,53 +16,62 @@ function Catchlight({ cx, cy, r }: { cx: number; cy: number; r: number }) {
   return <circle data-pet-part="catchlight" cx={cx} cy={cy} r={r} fill="#ffffff" />
 }
 
-function Eye({ cx, kind, wink }: { cx: number; kind: PetEyes; wink?: boolean }) {
-  // A winking pet closes its right eye into an arc.
-  if (wink) {
-    return (
-      <path
-        d={`M ${cx - 5} ${EYE_Y} q 5 5 10 0`}
-        stroke={INK}
-        strokeWidth={2.5}
-        fill="none"
-        strokeLinecap="round"
-      />
-    )
-  }
+function Eye({ cx, kind }: { cx: number; kind: PetEyes }) {
   switch (kind) {
     case "dot":
+    case "wide": {
+      const wide = kind === "wide"
       return (
         <g>
-          <ellipse cx={cx} cy={EYE_Y} rx={4.2} ry={4.6} fill={INK} />
-          <Catchlight cx={cx + 1.5} cy={EYE_Y - 1.7} r={1.4} />
+          {wide && (
+            <ellipse
+              cx={cx}
+              cy={EYE_Y}
+              rx={6.6}
+              ry={7.3}
+              fill="white"
+              stroke={INK}
+              strokeWidth={1.2}
+            />
+          )}
+          <ellipse
+            data-pet-part="iris"
+            cx={cx}
+            cy={EYE_Y}
+            rx={wide ? 5.1 : 4.8}
+            ry={wide ? 6.2 : 5.7}
+            fill={INK}
+          />
+          <path
+            d={`M ${cx - 3.6} 51 Q ${cx} 54 ${cx + 3.6} 51 Q ${cx} 58.6 ${cx - 3.6} 51`}
+            fill="#8ecfff"
+          />
+          <path
+            d={`M ${cx - 5.6} ${wide ? 46 : 47} Q ${cx} ${wide ? 40 : 42} ${cx + 5.6} ${wide ? 46 : 47}`}
+            stroke={INK}
+            strokeWidth={1.45}
+            strokeLinecap="round"
+            fill="none"
+          />
+          <Catchlight cx={cx - 1.25} cy={EYE_Y - 2} r={1.75} />
+          <circle cx={cx + 2.1} cy={EYE_Y + 1} r={0.82} fill="white" />
         </g>
       )
-    case "wide":
-      return (
-        <g>
-          <circle cx={cx} cy={EYE_Y} r={6.5} fill="#fff" stroke={INK} strokeWidth={1.5} />
-          <circle cx={cx} cy={EYE_Y + 1} r={3.4} fill={INK} />
-          <Catchlight cx={cx + 1.3} cy={EYE_Y - 0.4} r={1.2} />
-        </g>
-      )
+    }
+    case "wink":
     case "sleepy":
       return (
         <path
-          d={`M ${cx - 5} ${EYE_Y} q 5 4 10 0`}
+          d={
+            kind === "wink"
+              ? `M ${cx + 5} 46.5 L ${cx - 4} 50 L ${cx + 5} 52.8`
+              : `M ${cx - 5} 50 q 5 5 10 0`
+          }
           stroke={INK}
-          strokeWidth={2.5}
+          strokeWidth={2.35}
           fill="none"
           strokeLinecap="round"
-        />
-      )
-    case "wink":
-      return (
-        <path
-          d={`M ${cx - 5} ${EYE_Y} q 5 5 10 0`}
-          stroke={INK}
-          strokeWidth={2.5}
-          fill="none"
-          strokeLinecap="round"
+          strokeLinejoin="round"
         />
       )
     case "star":
@@ -87,8 +96,8 @@ function Eye({ cx, kind, wink }: { cx: number; kind: PetEyes; wink?: boolean }) 
 export function PetEyesGroup({ kind }: { kind: PetEyes }) {
   return (
     <g data-pet-part="eyes" data-eyes={kind}>
-      <Eye cx={LEFT_EYE_X} kind={kind} />
-      <Eye cx={RIGHT_EYE_X} kind={kind} wink={kind === "wink"} />
+      <Eye cx={LEFT_EYE_X} kind={kind === "wink" ? "dot" : kind} />
+      <Eye cx={RIGHT_EYE_X} kind={kind} />
     </g>
   )
 }
@@ -114,15 +123,26 @@ export function PetMouth({ shape }: { shape: PetMouthShape }) {
       case "smile":
         return (
           <path
-            d={`M 43 ${MOUTH_Y} q 7 6 14 0`}
+            d="M 44 65 Q 47 69 50 65.5 Q 53 69 56 65"
             stroke={INK}
-            strokeWidth={2.4}
+            strokeWidth={1.9}
             fill="none"
             strokeLinecap="round"
           />
         )
       case "grin":
-        return <path d={`M 41 ${MOUTH_Y - 1} q 9 9 18 0 q -9 4 -18 0 z`} fill={INK} />
+        return (
+          <g>
+            <path
+              d="M43 64 Q50 66 57 64 C56 75 44 75 43 64Z"
+              fill="#612e4b"
+              stroke={INK}
+              strokeWidth={1.25}
+              strokeLinejoin="round"
+            />
+            <path d="M46 69 Q50 66 54 69 Q50 74 46 69" fill="#ff99ad" />
+          </g>
+        )
       case "frown":
         return (
           <path

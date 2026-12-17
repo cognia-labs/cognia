@@ -1,6 +1,6 @@
 // Agent-team runs → pet events. Tracks each team so active runs project
-// immediately on mount (F33), completed runs celebrate with 8 XP, failed runs
-// emit `error` (0 XP), and cancelled/paused runs release as `idle` (0 XP) (F47).
+// immediately on mount, completed runs celebrate with 8 XP, failed runs
+// emit `error` (0 XP), and cancelled/paused runs release as `idle` (0 XP).
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { PetEmit } from "../pet-event-bus"

@@ -15,6 +15,8 @@
 
 "use client"
 
+import { useTranslations } from "next-intl"
+import { Button } from "@/components/ui/button"
 import type { PetProfile, PetSkinSelection } from "@/types/pet"
 import type { PetView } from "@/lib/pet/runtime/pet-view"
 import type { PetInteractionKind } from "@/lib/pet/needs/decay"
@@ -33,6 +35,8 @@ export interface PetInteractionPanelProps {
   onCare: (kind: Exclude<PetInteractionKind, "talked">) => void
   /** Talk action. Submitted composer text rides along; empty submit omits it. */
   onTalk: (text?: string) => void
+  /** The main window owns hatching and any associated model request. */
+  onOpenHatch: () => void
   /** Effective skin for the stat-card preview (so it matches the live pet). */
   skinId?: string
   selection?: PetSkinSelection
@@ -44,10 +48,12 @@ export function PetInteractionPanel({
   view,
   onCare,
   onTalk,
+  onOpenHatch,
   skinId,
   selection,
   className,
 }: PetInteractionPanelProps) {
+  const t = useTranslations("pet")
   const grewStats = usePetStore((s) => s.lastGrewStats)
 
   return (
@@ -76,21 +82,31 @@ export function PetInteractionPanel({
         condition={view.condition}
       />
 
-      <PetCareSuggestion
-        size="compact"
-        needs={view.needs}
-        petName={profile.soul?.name}
-        onCare={(kind) => (kind === "talked" ? onTalk() : onCare(kind))}
-      />
-
-      <PetActionGrid
-        onFeed={() => onCare("fed")}
-        onPlay={() => onCare("played")}
-        onPet={() => onCare("petted")}
-        onSleep={() => onCare("slept")}
-        onClean={() => onCare("cleaned")}
-        onTreat={() => onCare("treated")}
-      />
+      {profile.soul ? (
+        <>
+          <PetCareSuggestion
+            size="compact"
+            needs={view.needs}
+            petName={profile.soul.name}
+            onCare={(kind) => (kind === "talked" ? onTalk() : onCare(kind))}
+          />
+          <PetActionGrid
+            onFeed={() => onCare("fed")}
+            onPlay={() => onCare("played")}
+            onPet={() => onCare("petted")}
+            onSleep={() => onCare("slept")}
+            onClean={() => onCare("cleaned")}
+            onTreat={() => onCare("treated")}
+          />
+        </>
+      ) : (
+        <div className="flex flex-col gap-2 rounded-lg bg-muted/50 p-3 text-center">
+          <p className="text-sm text-muted-foreground">{t("outcomes.refusal.notHatched")}</p>
+          <Button size="sm" onClick={onOpenHatch}>
+            {t("quickMenu.openHatch")}
+          </Button>
+        </div>
+      )}
 
       <PetTalkComposer onTalk={onTalk} autoFocus={false} />
     </div>

@@ -56,7 +56,7 @@ export type HatchPetDetail =
 /**
  * Hatch the egg and report whether THIS call installed the generated Soul,
  * another path already hatched it, or a reset/account-switch invalidated the
- * originating egg while the model was answering (F20).
+ * originating egg while the model was answering.
  */
 export async function hatchPetDetailed(
   client: LlmClient | null,
@@ -100,7 +100,7 @@ export async function hatchPetDetailed(
 /**
  * Hatch the egg: generate the Soul (LLM, with deterministic fallback) and move to
  * the level-appropriate stage. No-op if already hatched, no profile exists, or
- * the originating egg was replaced/switched during generation (F20).
+ * the originating egg was replaced/switched during generation.
  */
 export async function hatchPet(
   client: LlmClient | null,

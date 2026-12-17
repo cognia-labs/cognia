@@ -4,7 +4,8 @@
 // keeps expressing the emotion while the legs do the walking (falling and
 // climbing override the face too: mid-air composure would look wrong).
 
-import type { PetMotionSpec } from "./motion-spec"
+import type { PetSpecies } from "@/types/pet"
+import type { PetBodyKeyframes, PetMotionSpec } from "./motion-spec"
 
 /** Default walk-bob cycle when no speed is known (px/s → two bobs per step). */
 const DEFAULT_WALK_BOB_SEC = 0.5
@@ -13,6 +14,29 @@ const PX_PER_BOB_CYCLE = 24
 /** Cadence clamp so extreme tunings stay readable. */
 const MIN_BOB_SEC = 0.35
 const MAX_BOB_SEC = 0.8
+
+// Keep one bob per step so the distance travelled always matches the
+// joint timing. The differences are in lift, lean and take-off, not speed.
+function gait(species?: PetSpecies): PetBodyKeyframes {
+  switch (species) {
+    case "rabbit":
+    case "blob":
+      return { scale: [1, 0.96, 1.03, 1.01, 1], y: [0, 1, -8, -5, 0], x: [0], rotate: [0, 3, 0] }
+    case "snail":
+    case "turtle":
+      return { scale: [1, 1.01, 1], y: [0, -0.5, 0], x: [0, 1, 0], rotate: [0, 1, 0] }
+    case "ghost":
+    case "octopus":
+      return { scale: [1, 1.025, 1], y: [0, -4, 0], x: [0], rotate: [0, -2, 0] }
+    case "duck":
+    case "penguin":
+      return { scale: [1, 1.02, 1], y: [0, -2, 0], x: [0], rotate: [0, 4, 0] }
+    case "robot":
+      return { scale: [1], y: [0, -2, -2, 0], x: [0], rotate: [0, 1.5, 0] }
+    default:
+      return { scale: [1, 1.02, 1], y: [0, -2.8, 0], x: [0], rotate: [0, 1, 0] }
+  }
+}
 
 /**
  * Replace the body keyframes of a resolved spec with a walk bob whose cadence
@@ -24,7 +48,8 @@ const MAX_BOB_SEC = 0.8
 export function resolveWalkMotion(
   base: PetMotionSpec,
   reducedMotion: boolean,
-  speedPxPerSec?: number
+  speedPxPerSec?: number,
+  species?: PetSpecies
 ): PetMotionSpec {
   if (reducedMotion) return base
   const durationSec =
@@ -33,12 +58,7 @@ export function resolveWalkMotion(
       : DEFAULT_WALK_BOB_SEC
   return {
     ...base,
-    body: {
-      scale: [1, 1.03, 1],
-      y: [0, -4, 0],
-      x: [0],
-      rotate: [-3, 3, -3],
-    },
+    body: gait(species),
     durationSec,
     loop: true,
   }

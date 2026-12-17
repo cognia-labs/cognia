@@ -87,7 +87,7 @@ async function speakPetReply(
   }
   // Through the `speech` port (ADR-0250 §14): where no module provides it,
   // the pet stays silent. Re-check lifecycle/scope after the async port lookup
-  // so unmounting or muting while awaiting never dispatches stale speech (F49).
+  // so unmounting or muting while awaiting never dispatches stale speech.
   const speech = await loadPort("speech")
   if (!isStillLive()) return
   await speech?.readAloud.speakPet(text, voice ?? undefined)
@@ -100,7 +100,7 @@ export interface UsePetSpeakArgs {
   enabled: boolean
   /**
    * Whether a reply may be read aloud (default true). Off while the pet is
-   * focusing (ADR-0058 D18): the reply to what the person said still shows,
+   * focusing (ADR-0058): the reply to what the person said still shows,
    * silently. Read at the moment of speaking, so a reply already in flight
    * when focus starts stays silent too.
    */

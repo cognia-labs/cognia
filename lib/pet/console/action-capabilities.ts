@@ -18,7 +18,7 @@
 //   - Character binding edits, the customization reset, the "on the desktop"
 //     toggle and the skin retry/configure actions: each one writes desktop
 //     settings or desktop-only assets that no `pet_*` arm carries.
-//   - Starting, changing or ending a care pause (ADR-0058 D17): no `pet_*`
+//   - Starting, changing or ending a care pause (ADR-0058): no `pet_*`
 //     arm carries it. The pause rides the mirrored profile, so a paired
 //     device still shows it and says to end it on the desktop.
 //
@@ -79,7 +79,7 @@ export const PET_CONSOLE_CAPABILITY_IDS = [
   "desktop.toggle",
   "skin.retry",
   "skin.configure",
-  /** Starting, changing or ending a care pause (ADR-0058 D17). */
+  /** Starting, changing or ending a care pause (ADR-0058). */
   "care.pause",
 ] as const
 

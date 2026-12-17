@@ -61,7 +61,7 @@ export function PetDesktopControls({ pet }: PetControlsProps) {
 
   const handleDesktopEnabled = (enabled: boolean) => {
     if (enabled) {
-      // The one summon path (ADR-0058 D3/D9): it opens at the saved geometry,
+      // The one summon path (ADR-0058): it opens at the saved geometry,
       // switches the pet itself on (an overlay without a running controller
       // ignores every click), and persists both flags in a race-safe order.
       void openDesktopPetWindow()

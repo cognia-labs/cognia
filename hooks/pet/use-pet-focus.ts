@@ -1,6 +1,6 @@
 "use client"
 
-// Whether the pet is focusing (ADR-0058 D18), read from whichever profile copy
+// Whether the pet is focusing (ADR-0058), read from whichever profile copy
 // this window holds: the main window's live row, or the bridged projection in
 // the overlay and popup. Re-renders once when the session ends on its own, so
 // nothing has to write the profile for focus to lift.

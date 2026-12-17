@@ -42,11 +42,11 @@ export const HATCH_PET_SPRITE_PROMPT = definePrompt({
     "Seeded as the draft of a new chat for the user to review and send; the agent's pet.json and spritesheet are then imported by the v2 sprite importer. {{concept}} is the user's brief, or a default pet when it is blank. Shipped in the UI language; an override applies in every language.",
   consumers: ["lib/pet/hatch-prompt.ts"],
   defaultBody: [
-    "Use the $hatch-pet skill to create a Codex-compatible v2 animated pet.",
+    "Use $hatch-pet to create an original, full-body animated desktop pet for Cognia.",
     "Pet concept: {{concept}}",
-    "Complete every required animation row and QA gate.",
-    "Keep the final pet.json and spritesheet.webp files and report their absolute paths.",
-    "This is for Cognia's v2 sprite importer; do not modify Cognia source code.",
+    "Draw a distinct silhouette and animate the limbs or accessories. Preview all 9 motion rows and 16 gaze directions at 96 px. Check foot contact, clipping and loop seams.",
+    "Deliver pet.json with spriteVersionNumber 2 and a transparent 1536×2288 spritesheet.webp or spritesheet.png. After validation, report both absolute paths in the same folder on separate lines.",
+    "Work in a new output folder. Leave Cognia source and existing pets unchanged.",
   ].join("\n"),
 })
 

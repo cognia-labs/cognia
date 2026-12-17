@@ -1,6 +1,6 @@
-// Per-species visual traits. Instead of 18 bespoke SVGs, one parametric skeleton
-// reads these traits (+ the bones palette) to produce distinct silhouettes. This
-// keeps the renderer single-file and lets bones drive appearance directly.
+// Shared anatomy metadata for the collection and the illustrated SVG skin.
+// Keep insertion order stable. The seeded generator picks by index, and each
+// species maps to its own artwork in components/pet/skins/svg/pet-body.tsx.
 
 import type { PetSpecies } from "@/types/pet"
 
@@ -8,7 +8,7 @@ export type PetEarType =
   "none" | "cat" | "rabbit" | "round" | "tuft" | "fin" | "antenna" | "gills" | "horns"
 export type PetTailType = "none" | "curl" | "puff" | "point" | "fan" | "bushy"
 export type PetFaceType = "round" | "beak" | "snout" | "blob"
-/** The outline the body is cut from. */
+/** A broad silhouette family shared by several distinct drawings. */
 export type PetSilhouette = "mochi" | "box" | "ghost" | "tentacles"
 /** What the pet stands on. */
 export type PetFeetType = "paws" | "webbed" | "none"

@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react"
-import { PetBody, bodyDims, headTop } from "./pet-body"
+import { PetBody, PetEgg, bodyDims, headTop } from "./pet-body"
 import { ALL_PET_SPECIES, getSpeciesTraits } from "@/lib/pet/skins/species-traits"
 import type { PetBones, PetBodyType, PetHat } from "@/types/pet"
 
@@ -18,6 +18,26 @@ function makeBones(overrides: Partial<PetBones> = {}): PetBones {
   }
 }
 
+it("keeps each egg's shell lighting local when the adult preview shares a page", () => {
+  const bones = makeBones()
+  const { container } = render(
+    <svg>
+      <PetEgg palette={bones.palette} />
+      <PetEgg palette={bones.palette} />
+      <PetBody bones={bones} />
+    </svg>
+  )
+  const ids = new Set<string>()
+  for (const art of container.querySelectorAll("svg > g")) {
+    for (const gradient of art.querySelectorAll("defs > [id]")) {
+      expect(ids.has(gradient.id)).toBe(false)
+      expect(art.querySelector(`[fill="url(#${gradient.id})"]`)).toBeInTheDocument()
+      ids.add(gradient.id)
+    }
+  }
+  expect(ids.size).toBe(6)
+})
+
 describe("PetBody", () => {
   it("renders a body with species + body-type markers for every species", () => {
     for (const species of ALL_PET_SPECIES) {
@@ -29,6 +49,18 @@ describe("PetBody", () => {
       expect(container.querySelector(`[data-species="${species}"]`)).not.toBeNull()
       unmount()
     }
+  })
+
+  it("gives all 18 species a unique torso outline, even at identical proportions and colors", () => {
+    const paths = new Set()
+    for (const species of ALL_PET_SPECIES) {
+      const { container, unmount } = renderBody({ species })
+      const d = container.querySelector('[data-pet-part="torso"]')?.getAttribute("d")
+      expect(d).toBeTruthy()
+      paths.add(d)
+      unmount()
+    }
+    expect(paths.size).toBe(ALL_PET_SPECIES.length)
   })
 
   it("renders every hat variant", () => {
@@ -55,6 +87,14 @@ describe("PetBody", () => {
       }
       unmount()
     }
+  })
+
+  it("anchors the propeller on the head with an independent hinge above the hat", () => {
+    const { container } = renderBody({ hat: "propeller" })
+    const rotor = container.querySelector(
+      '[data-joint="head"] [data-hat="propeller"] [data-joint="rotor"]'
+    )
+    expect(rotor?.querySelectorAll("path")).toHaveLength(2)
   })
 
   it("renders all three body types", () => {

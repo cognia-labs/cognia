@@ -7,7 +7,7 @@
 import type { PetProfile } from "./profile"
 
 /**
- * One span during which the pet's care stands still (ADR-0058 D17): needs do
+ * One span during which the pet's care stands still (ADR-0058): needs do
  * not decay, the unwell timer does not run, and the calendar days it touches
  * never break the daily-care streak. ISO timestamps, `from` < `until`.
  */
@@ -17,7 +17,7 @@ export interface PetCarePauseWindow {
 }
 
 /**
- * A timed presentation pause (ADR-0058 D18): until `focusUntil` the pet shows
+ * A timed presentation pause (ADR-0058): until `focusUntil` the pet shows
  * no ambient bubbles, says nothing aloud, plays no sounds and keeps still,
  * while attention prompts still appear. ISO timestamp; absent, null or in the
  * past = not focusing.

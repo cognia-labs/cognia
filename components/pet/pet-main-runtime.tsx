@@ -73,7 +73,7 @@ export function PetMainRuntime({ settings, activeCharacterId }: PetMainRuntimePr
     }
   }, [settings.mutedBubbles])
 
-  // Focus (ADR-0058 D18): only what a run is waiting on still bubbles, a
+  // Focus (ADR-0058): only what a run is waiting on still bubbles, a
   // reply to the person shows without a voice, and the pet starts nothing on
   // its own. Starting focus also takes down whatever ambient bubble is up.
   const { focusing } = usePetFocus(profile)

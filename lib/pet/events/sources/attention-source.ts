@@ -5,7 +5,7 @@
 //
 // Emits on zero/non-zero edges AND whenever the primary (front) actionable item
 // changes (e.g., resolving A while B remains), so the bubble target never stays
-// pinned to a resolved request (F34). Adding items behind the same primary item
+// pinned to a resolved request. Adding items behind the same primary item
 // stays silent, avoiding duplicate reactions during bursts. Stale journal
 // entries are excluded because their underlying waiter is gone.
 
@@ -80,7 +80,7 @@ export function createAttentionSource(
       if (nextActive === active) {
         // Still waiting, but the front actionable target changed (e.g. A was
         // resolved while B remains): republish `waiting` with the fresh target
-        // so the bubble never navigates to a stale resolved request (F34).
+        // so the bubble never navigates to a stale resolved request.
         if (nextActive && nextPrimaryKey !== primaryKey) {
           primaryKey = nextPrimaryKey
           emit({

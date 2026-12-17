@@ -149,7 +149,7 @@ export interface PetAccessDeps {
    * return the exact committed XP/coin deltas (even for bare `user` calls).
    */
   commitDirectly?: boolean
-  /** Account/lifecycle scope captured at caller admission (F41). */
+  /** Account/lifecycle scope captured at caller admission. */
   scope?: PetScopeToken
 }
 
@@ -323,7 +323,7 @@ export async function requestPetInteraction(
   // Production / real-storage path: run precheck, optional item decrement,
   // progression commit, and budget debit atomically inside one serialized
   // controller turn so concurrent automated/remote calls never over-debit
-  // allowance, drop spent items, or misattribute coins (F16, F17, F27).
+  // allowance, drop spent items, or misattribute coins.
   const usesInjectedHarness = Boolean(deps.emit || deps.getProfile || deps.decrementInventory)
   if (deps.commitDirectly || (!usesInjectedHarness && (subject.kind !== "user" || opts.itemId))) {
     const originScope = deps.scope ?? capturePetScope()

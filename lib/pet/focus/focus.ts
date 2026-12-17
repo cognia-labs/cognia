@@ -1,4 +1,4 @@
-// Pet focus (ADR-0058 D18), pure. Until `focusUntil` the desktop pet keeps to
+// Pet focus (ADR-0058), pure. Until `focusUntil` the desktop pet keeps to
 // itself: no ambient bubbles, no voice, no sound effects, no wandering or idle
 // motion. Attention prompts (an approval or input a run is waiting on) still
 // appear, and a reply to something the person said still shows; scheduled
