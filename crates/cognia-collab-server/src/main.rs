@@ -447,7 +447,7 @@ async fn main() -> anyhow::Result<()> {
         .with_internal_service_credential_scopes(service_scopes)
         .with_internal_service_credential(service_hashes);
 
-    // F06: seats past their end go, as a removal would take them.
+    // Seats past their end go, as a removal would take them.
     state.directories = Arc::new(cognia_collab_server::scim::configure(args.scim_directories.as_deref())?);
     state.reminder_relay = args
         .seat_push_url
@@ -456,7 +456,7 @@ async fn main() -> anyhow::Result<()> {
         .transpose()?;
     let _reminders = cognia_collab_server::seat_reminders::spawn(state.clone());
     let _seat_expiry = cognia_collab_server::seat_expiry::spawn_seat_expiry_sweeper(state.clone());
-    // F01: retired shared workspaces are purged once their grace passes.
+    // Retired shared workspaces are purged once their grace passes.
     let _workspace_purge = cognia_collab_server::workspace_purge::spawn_workspace_purge_sweeper(state.clone());
     // ADR-0253 §2: rows past retention go; a Host behind them resyncs.
     let _retention = cognia_collab_server::standing::spawn_retention(state.clone());

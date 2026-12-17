@@ -804,7 +804,7 @@ async fn authorize_export(
 #[serde(rename_all = "camelCase")]
 struct PatchSessionBody {
     tool_detail: Option<crate::chat::ToolDetail>,
-    /// A room-settings change travels on its own (ADR-0177 batch 5): it
+    /// A room-settings change travels on its own (ADR-0177): it
     /// bumps `room_settings_revision`, not `policy_revision`.
     reply_mode: Option<crate::chat::RoomReplyMode>,
     room_instructions: Option<String>,
@@ -1648,7 +1648,7 @@ async fn list_session_audit(
         (None, None) => None,
         _ => return Err(ChatFailure::BadRequest("beforeCreatedAt and beforeId go together".into())),
     };
-    // A14: the session is a filter of the read, not of its result. Cutting
+    // The session is a filter of the read, not of its result. Cutting
     // the org's newest events first let every other conversation's traffic
     // push this one's history out of the page.
     let events = state
@@ -1785,7 +1785,7 @@ async fn create_break_glass(
     }
     let now = (state.now)();
     let grant_id = format!("bg_{}", Uuid::new_v4().simple());
-    // A09: the grant and the record of it commit together. A grant whose
+    // The grant and the record of it commit together. A grant whose
     // audit could not be written never exists, so a failed request leaves
     // nothing behind and its retry (same operation id) starts clean.
     let audit = AuthorizationAuditEvent {
@@ -1834,7 +1834,7 @@ async fn create_break_glass(
 }
 
 /// The session's emergency grants, newest first, so an admin who reopens the
-/// panel can still see an open one and end it (A09).
+/// panel can still see an open one and end it.
 async fn list_break_glass(
     State(state): State<AppState>,
     Path((org_id, session_id)): Path<(String, String)>,
@@ -1857,7 +1857,7 @@ struct RevokeBreakGlassBody {
     reason: Option<String>,
 }
 
-/// End an emergency read before it expires (A09). Any org owner or admin who
+/// End an emergency read before it expires. Any org owner or admin who
 /// may open break-glass on the session may close it, the holder included;
 /// the next raw read is refused at once. Idempotent and audited once.
 async fn revoke_break_glass(
@@ -1909,7 +1909,7 @@ async fn revoke_break_glass(
 }
 
 /// Tell the conversation's members that its content was read under an
-/// emergency grant: once per grant, on its first raw read (A09). The read is
+/// emergency grant: once per grant, on its first raw read. The read is
 /// audited before content leaves; this is the person-facing half.
 async fn deliver_break_glass_read(
     state: &AppState,

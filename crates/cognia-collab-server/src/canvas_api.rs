@@ -1226,7 +1226,7 @@ async fn handle_presence(
 async fn send_write_error(state: &AppState, connection: &Connection, outbound: &tokio::sync::mpsc::Sender<CanvasFrame>, error: StoreError) -> bool {
     let data = match error {
         StoreError::FeatureUnavailable(decision) => serde_json::json!({"error":"feature_unavailable", "feature":decision.key, "state":decision.state, "reason":decision.reason}),
-        // F01: the workspace was archived or retired under an open editor.
+        // The workspace was archived or retired under an open editor.
         StoreError::Refused(reason) => serde_json::json!({"error":reason, "reason":reason}),
         _ => return false,
     };
@@ -1282,7 +1282,7 @@ async fn handle_operation(state: &AppState, connection: &Connection, outbound: &
             );
             // Acknowledge persistence back to the originating client so it can
             // retire its unacknowledged operation buffer and advance its sequence
-            // watermark (A03).
+            // watermark.
             let _ = outbound
                 .send(CanvasFrame {
                     kind: "ack".into(),

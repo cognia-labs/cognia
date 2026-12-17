@@ -203,7 +203,7 @@ pub struct IssueEvent {
     pub operation_id: String,
 }
 
-// ── Plans and Runs (Batch 7c) ────────────────────────────────────────────────
+// ── Plans and Runs ────────────────────────────────────────────────
 //
 // The plane's view of ADR-0045's execution hub. Deliberately narrower than the
 // local model: see the header of `migrations/0003_plans_runs.sql` for the list
@@ -600,7 +600,7 @@ mod tests {
         assert!(json.contains("\"createdBy\""), "{json}");
     }
 
-    // ── Plans and Runs (Batch 7c) ────────────────────────────────────────────
+    // ── Plans and Runs ────────────────────────────────────────────
 
     fn client_source(relative: &str) -> String {
         std::fs::read_to_string(

@@ -164,7 +164,7 @@ pub trait LogtoManagement: Send + Sync {
     /// none. Logto keeps an address there only once it was verified: by a
     /// code at sign-up or sign-in, or synced verified from a social or SSO
     /// identity; it is the address Logto reports as `email` with
-    /// `email_verified`. A targeted invitation (F06) is redeemed only by the
+    /// `email_verified`. A targeted invitation is redeemed only by the
     /// person whose primary email this is.
     async fn get_user_primary_email(&self, logto_user_id: &str) -> Result<Option<String>, LogtoManagementError>;
 

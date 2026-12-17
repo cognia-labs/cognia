@@ -85,7 +85,7 @@ pub struct AppState {
     pub session_files_store: Arc<dyn crate::session_files::SessionFileStore>,
     /// Wakes a host's waiting claim when a request becomes claimable.
     pub session_files_hub: Arc<crate::session_files::SessionFilesHub>,
-    /// Team files (ADR-0262 S3): entries, versions, pins, settings, tokens.
+    /// Team files (ADR-0262): entries, versions, pins, settings, tokens.
     pub team_file_store: Arc<dyn crate::team_files_store::TeamFileStore>,
     /// `COLLAB_TEAM_FILES_*`: the rollout gate, size cap and quotas.
     pub team_files: crate::team_files_api::TeamFilesConfig,
@@ -996,7 +996,7 @@ pub struct AppendEventBody {
     pub payload: serde_json::Value,
 }
 
-// ── Plans and Runs (Batch 7c) ────────────────────────────────────────────────
+// ── Plans and Runs ────────────────────────────────────────────────
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1153,16 +1153,16 @@ pub struct CreateInvitationBody {
     #[serde(default = "default_invitation_days")]
     pub expires_in_days: u32,
     pub reason: String,
-    /// F06: only the person whose verified email this is may redeem it.
+    /// Only the person whose verified email this is may redeem it.
     #[serde(default)]
     pub recipient_email: Option<String>,
-    /// F06: the seat a workspace invitation gives ends this many days after
+    /// The seat a workspace invitation gives ends this many days after
     /// it is issued; longer than the link lasts.
     #[serde(default)]
     pub seat_expires_in_days: Option<u32>,
 }
 
-/// The longest a seat may be given or renewed for at once (F06).
+/// The longest a seat may be given or renewed for at once.
 pub(crate) const MAX_SEAT_TERM_DAYS: u32 = 366;
 const DAY_MS: i64 = 86_400_000;
 
@@ -1182,7 +1182,7 @@ pub(crate) fn normalized_recipient_email(raw: &str) -> Option<String> {
     well_formed.then_some(email)
 }
 
-/// F06: a targeted invitation is redeemed only by the person whose verified
+/// A targeted invitation is redeemed only by the person whose verified
 /// email at the identity provider is its recipient. Checked before the token
 /// is spent, so the wrong person leaves it redeemable for the right one.
 async fn check_invitation_recipient(
@@ -1240,7 +1240,7 @@ pub struct AuditEventsParams {
     #[serde(default = "default_audit_limit")]
     pub limit: usize,
     /// Optional workspace scope; allows workspace Maintainers to inspect their
-    /// own workspace's Team Files activity audit trail (F11a).
+    /// own workspace's Team Files activity audit trail.
     #[serde(default)]
     pub workspace_id: Option<String>,
     /// Optional action prefix filter (e.g. `team_files.`).
@@ -1552,7 +1552,7 @@ struct ListInvitationsParams {
 /// they minted themselves: a maintainer who handed out a workspace token
 /// must be able to find it again and pull it back, and nothing else. The
 /// narrowing and the filters run in the query, before the page is cut, so an
-/// older outstanding invitation is still found (F37). A workspace-scoped
+/// older outstanding invitation is still found. A workspace-scoped
 /// grant sees its own workspace's.
 async fn list_invitations(
     State(state): State<AppState>,
@@ -1570,7 +1570,7 @@ async fn list_invitations(
     if scoped.is_some() && params.workspace_id.is_some() && params.workspace_id != scoped {
         return Err(Failure::Auth(AuthError::Forbidden));
     }
-    // F22/F37: require live standing in the org (and scoped workspace) before
+    // Require live standing in the org (and scoped workspace) before
     // listing invitations; an offboarded or removed user must not keep reading
     // invitations they previously minted while an older grant is unexpired.
     let scope = readable_scope(state.store.as_ref(), &claims).await?;
@@ -2102,7 +2102,7 @@ fn logto_role_name(state: &AppState, org_role: Option<OrgRole>) -> &str {
 /// org-scoped `…/invitations/accept` stays for callers that already hold an
 /// organization token.
 ///
-/// # Seat first, identity provider second (F20)
+/// # Seat first, identity provider second
 ///
 /// The seat is decided in the store's own transaction, where a concurrent
 /// revocation, a suspension, an expiry or a second redemption is settled by
@@ -2158,7 +2158,7 @@ async fn accept_invitation_by_token(
             return Err(Failure::Store(StoreError::InvitationUnavailable));
         }
     }
-    // F21: the org is known only now, after the suspension middleware ran on
+    // The org is known only now, after the suspension middleware ran on
     // a path that names none. Refuse before anything is written anywhere.
     if state.store.org_suspended(&invitation.org_id).await? {
         return Err(Failure::Store(StoreError::OrgSuspended));
@@ -2199,7 +2199,7 @@ async fn accept_invitation_by_token(
     if invitation.redeemed_at.is_none() && (invitation.revoked_at.is_some() || invitation.expires_at < now) {
         return Err(Failure::Store(StoreError::InvitationUnavailable));
     }
-    // F06: a resumed redemption was checked when it began.
+    // A resumed redemption was checked when it began.
     if invitation.redeemed_at.is_none() {
         check_invitation_recipient(&state, &invitation, &subject.subject).await?;
     }
@@ -2387,7 +2387,7 @@ pub(crate) async fn seats_of(state: &AppState, org_id: &str, user_id: &str) -> V
 /// stops being a guest there, an offboarded member's seats are gone. The
 /// org-level frame reaches the subject and the org's managers; one frame per
 /// seat reaches that workspace's other readers, who would otherwise wait for
-/// a poll the live feed has switched off (F16).
+/// a poll the live feed has switched off.
 pub(crate) fn publish_standing_change(state: &AppState, org_id: &str, user_id: &str, seats: &[String]) {
     crate::feed::publish(state, org_id, crate::feed::FeedFrame::membership(user_id, None));
     let seats: std::collections::BTreeSet<&str> = seats.iter().map(String::as_str).collect();
@@ -2432,7 +2432,7 @@ struct OrgRosterParams {
     paused_only: bool,
 }
 
-/// F04: the org's people in one place, for its owners and admins only: each
+/// The org's people in one place, for its owners and admins only: each
 /// person's org role (absent for a guest), every workspace seat, and the
 /// shared conversations they own, plus the conversations already waiting for
 /// a new owner. Read only; the role, offboarding and transfer routes stay the
@@ -2626,7 +2626,7 @@ struct SeatExpiryBody {
     reason: String,
 }
 
-/// F06: give a seat an end, renew it, or make it last. Judged like any change
+/// Give a seat an end, renew it, or make it last. Judged like any change
 /// to that seat (`workspace.members.manage`; a maintainer's seat is the org
 /// managers'). The sweeper removes a seat once its end has passed.
 async fn set_workspace_seat_expiry(
@@ -2657,9 +2657,9 @@ async fn set_workspace_seat_expiry(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// F01: the longest name a shared workspace takes, in characters.
+/// The longest name a shared workspace takes, in characters.
 pub const MAX_WORKSPACE_NAME_CHARS: usize = 120;
-/// F01: the longest workspace id a caller may choose.
+/// The longest workspace id a caller may choose.
 pub const MAX_WORKSPACE_ID_CHARS: usize = 128;
 
 #[derive(Debug, Deserialize)]
@@ -2710,7 +2710,7 @@ fn shared_workspace_id(raw: Option<&str>) -> Result<String, Failure> {
     }
 }
 
-/// F01: create a shared workspace. The org's owners and admins only (the
+/// Create a shared workspace. The org's owners and admins only (the
 /// store decides again under the membership lock); nobody is seated by it,
 /// since its creator already reaches it through their org role.
 async fn create_shared_workspace(
@@ -2742,7 +2742,7 @@ async fn create_shared_workspace(
     Ok((StatusCode::CREATED, Json(workspace)))
 }
 
-/// F01: rename, archive, restore or retire a shared workspace. The org's
+/// Rename, archive, restore or retire a shared workspace. The org's
 /// owners and admins only. Archived and retired workspaces stay readable
 /// and refuse every write; a retired one is purged once its grace passes.
 async fn change_shared_workspace(
@@ -2776,11 +2776,11 @@ async fn change_shared_workspace(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LeaveWorkspaceParams {
     /// The seated org member who takes the maintainer role when the caller
-    /// holds the last one (F29).
+    /// holds the last one.
     successor_user_id: Option<String>,
 }
 
-/// F29: give up one's own seat. Any seat may be left without a management
+/// Give up one's own seat. Any seat may be left without a management
 /// right; the store refuses the last maintainer seat unless a successor is
 /// named, and recovery afterwards is a fresh invitation. The leaver's grant
 /// must reach this workspace, like every other caller-standing read.
@@ -2827,11 +2827,11 @@ fn trimmed(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned)
 }
 
-/// Who may read which audit, and the read their filters describe (F05).
+/// Who may read which audit, and the read their filters describe.
 ///
 /// Org owners and admins read the whole org's audit with every filter.
 /// A workspace maintainer who is not one reads that workspace's Team Files
-/// activity only, whatever prefix they ask for (F11a).
+/// activity only, whatever prefix they ask for.
 async fn audit_read(
     state: &AppState,
     org_id: &str,
@@ -2898,7 +2898,7 @@ async fn list_audit_events(
 /// The most rows one export carries. A larger result is narrowed by filter.
 const AUDIT_EXPORT_MAX_ROWS: usize = 20_000;
 
-/// Download the events a filter selects, as JSON or CSV (F05).
+/// Download the events a filter selects, as JSON or CSV.
 ///
 /// The export is itself audited (`audit.exported`, with its filters and row
 /// count), and the record is written before any row leaves: an export the
@@ -3042,7 +3042,7 @@ fn audit_csv(rows: &[AuthorizationAuditEvent]) -> String {
 struct ListWorkspacesParams {
     /// Optional comma-separated projections. `teamFiles` adds `workspaceRole`
     /// and `teamFilesFeatureState` per workspace using one policy read, avoiding
-    /// N+1 `/capabilities` round-trips during space discovery (F05).
+    /// N+1 `/capabilities` round-trips during space discovery.
     include: Option<String>,
 }
 
@@ -3534,7 +3534,7 @@ async fn append_event(
     Ok((StatusCode::CREATED, Json(event)))
 }
 
-// ── Plans and Runs (Batch 7c) ────────────────────────────────────────────────
+// ── Plans and Runs ────────────────────────────────────────────────
 
 /// Which workspaces a listing may draw from, given an optional target.
 ///
@@ -4830,7 +4830,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_org_standing_change_also_reaches_every_roster_the_person_sits_on() {
-        // F16: Bob holds seats in two workspaces. Offboarding him changes both
+        // Bob holds seats in two workspaces. Offboarding him changes both
         // rosters, so each workspace's readers get a frame, not only admins.
         let store = seeded();
         store.add_org_member(ORG, ada().as_str(), OrgRole::Owner);
@@ -5586,7 +5586,7 @@ mod tests {
             "/v1/orgs/{ORG}/workspaces/proj-1/members/{}",
             bob().as_str()
         );
-        // F23: a guest holding the maintainer seat manages nobody, matching
+        // A guest holding the maintainer seat manages nobody, matching
         // `workspace.members.manage`'s `guestAllowed: false`.
         let (status, _) = call(
             app(store.clone()),
@@ -5632,7 +5632,7 @@ mod tests {
         assert_eq!(membership.workspace_role, Some(WorkspaceRole::Viewer));
     }
 
-    // ── Plans and Runs (Batch 7c) ────────────────────────────────────────────
+    // ── Plans and Runs ────────────────────────────────────────────
 
     fn patch_request(path: &str, token: &str, mut body: serde_json::Value) -> Request<Body> {
         if let Some(object) = body.as_object_mut() {
@@ -6712,7 +6712,7 @@ mod tests {
         let logto = FakeLogtoManagement::new();
         let token = mint_member_invitation(&store, &logto).await;
 
-        // F20: Logto fails after the store decided. The seat is there, the
+        // Logto fails after the store decided. The seat is there, the
         // operation records it, and Logto has nothing yet.
         logto.fail_next_add_user();
         let (status, _) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
@@ -6792,7 +6792,7 @@ mod tests {
         let logto = FakeLogtoManagement::new();
         let token = mint_member_invitation(&store, &logto).await;
         suspend(&store, true, "op-suspend");
-        // F21: the path names no org, so only the resolved invitation does.
+        // The path names no org, so only the resolved invitation does.
         let (status, body) = call(account_app(store.clone(), logto.clone()), redeem(&token, "inv-1")).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["code"], "org_suspended");
@@ -6986,7 +6986,7 @@ mod tests {
             let (status, body) = call(app(store), get(&format!("/v1/orgs/{ORG}/capabilities"), &token_for(&ada()))).await;
             assert_eq!(status, StatusCode::OK);
             assert!(body["workspaceId"].is_null());
-            // F24: an org-scoped answer names org actions only. Traversal is
+            // An org-scoped answer names org actions only. Traversal is
             // a workspace fact, reported when a workspace is asked about.
             assert!(body["standing"]["workspaceRole"].is_null());
             assert!(body["standing"]["via"].is_null());
@@ -7069,7 +7069,7 @@ mod tests {
         }
         let (status, _) = call(make_app(everywhere()), get(&org_path, "Bearer second")).await;
         assert_eq!(status, StatusCode::OK);
-        // A13: a credential with no stated scope reaches nothing, not everything.
+        // A credential with no stated scope reaches nothing, not everything.
         let (status, body) = call(make_app(None), get(&org_path, "Bearer second")).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], "credential_scope");
@@ -7140,7 +7140,7 @@ mod tests {
             Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
         );
         state.now = Arc::new(|| 1_000);
-        // A13: a configured credential always carries its scope; this one is
+        // A configured credential always carries its scope; this one is
         // the explicit deployment-wide grant.
         router(
             state

@@ -205,7 +205,7 @@ impl ToolDetail {
     }
 }
 
-/// When a shared room's assistant answers (ADR-0177 batch 5, ADR-0252 §6).
+/// When a shared room's assistant answers (ADR-0177, ADR-0252 §6).
 ///
 /// `auto`: every human turn gets a reply. `mention_only`: only a turn somebody
 /// asks it to answer ("Request AI"), which is what a room did before it had a

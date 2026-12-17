@@ -1,4 +1,4 @@
-//! Storage for team files (ADR-0262 S3): entries, versions, pins, upload
+//! Storage for team files (ADR-0262): entries, versions, pins, upload
 //! intents, workspace settings and access tokens.
 //!
 //! # One transaction per decision
@@ -87,7 +87,7 @@ pub struct UploadIntent {
     pub created_by_user_id: String,
     pub committed_version_id: Option<String>,
     /// Final committed path when a conflict override redirected `commit_upload`
-    /// away from the original reservation path (A07).
+    /// away from the original reservation path.
     pub committed_path: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -113,7 +113,7 @@ impl UploadIntent {
 }
 
 /// Request context for writing an authorization audit row inside the same
-/// transaction as a state mutation (A19).
+/// transaction as a state mutation.
 #[derive(Debug, Clone)]
 pub struct AuditContext {
     pub actor_user_id: String,
@@ -148,7 +148,7 @@ pub(crate) fn make_audit_event(
 }
 
 /// Re-verified authorization & policy parameters checked inside `commit_upload`
-/// after object assembly finishes (A03).
+/// after object assembly finishes.
 #[derive(Debug, Clone)]
 pub struct CommitAuth {
     pub actor_user_id: String,
@@ -173,7 +173,7 @@ pub struct CommitUpload {
     pub now: i64,
     /// When set (all HTTP API commits), membership/role, token validity, org
     /// file-sharing policy, and workspace quota are re-checked atomically
-    /// inside the commit transaction (A03).
+    /// inside the commit transaction.
     pub auth: Option<CommitAuth>,
 }
 
@@ -218,7 +218,7 @@ pub struct MoveFolder {
     pub from: TeamPath,
     pub to: TeamPath,
     /// When set, refuse with `folder_changed` if any live entry under `from`
-    /// was created or modified after `base_seq` (F09).
+    /// was created or modified after `base_seq`.
     pub base_seq: Option<i64>,
     pub actor_user_id: String,
     pub now: i64,
@@ -249,15 +249,15 @@ pub struct ListQuery {
     pub workspace_id: String,
     pub prefix: Option<TeamPath>,
     pub recursive: bool,
-    /// When true (non-recursive), return only subfolders (A15).
+    /// When true (non-recursive), return only subfolders.
     pub folders_only: bool,
     pub view: TeamFileView,
     pub user_id: String,
-    /// When set, applies restricted-folder & direct-grant ACL filtering (F11b).
+    /// When set, applies restricted-folder & direct-grant ACL filtering.
     pub actor: Option<TeamFileActorContext>,
     pub cursor: Option<ListCursor>,
     /// When set on page 1 and equal to the workspace's current `change_seq`,
-    /// return an empty `unchanged: true` page without scanning (F04/A13).
+    /// return an empty `unchanged: true` page without scanning.
     pub since_seq: Option<i64>,
     pub limit: usize,
 }
@@ -379,7 +379,7 @@ pub trait TeamFileStore: Send + Sync {
         cursor: Option<(i64, String)>,
         limit: usize,
     ) -> Result<TrashPage, StoreError>;
-    /// Check rollout admission for `team-files` in this workspace (A18).
+    /// Check rollout admission for `team-files` in this workspace.
     async fn check_admission(
         &self,
         org_id: &str,
@@ -419,7 +419,7 @@ pub trait TeamFileStore: Send + Sync {
         now: i64,
     ) -> Result<TeamFileEntry, StoreError>;
     /// Trash every live path under a folder; refuses with `folder_changed` when
-    /// `base_seq` is set and an entry under `folder` changed after `base_seq` (F09).
+    /// `base_seq` is set and an entry under `folder` changed after `base_seq`.
     async fn trash_folder(
         &self,
         org_id: &str,
@@ -709,7 +709,7 @@ fn rebase_all(
 
 /// Canonicalize nested folder spellings of `rebased` against `staying` (and
 /// consistently within the moved batch) and check exact-path and folder clashes
-/// in O((N + M) * depth) time (A16, A20).
+/// in O((N + M) * depth) time.
 fn canonicalize_and_check_merge<'a>(
     rebased: &mut [(String, TeamPath)],
     staying: &'a [(String, String, String)],
@@ -819,9 +819,9 @@ pub(crate) struct MemoryTeamFiles {
     uploads: HashMap<String, UploadIntent>,
     settings: HashMap<(String, String), TeamFileSettingsRow>,
     tokens: HashMap<String, TeamFileToken>,
-    /// `(org_id, workspace_id, issued_by_user_id, idempotency_key) -> token_id` (A19).
+    /// `(org_id, workspace_id, issued_by_user_id, idempotency_key) -> token_id`.
     token_idempotency: HashMap<(String, String, String, String), String>,
-    /// `(org_id, workspace_id) -> monotonic change sequence` (A14/F04/F09).
+    /// `(org_id, workspace_id) -> monotonic change sequence`.
     change_seq: HashMap<(String, String), i64>,
 }
 
@@ -975,7 +975,7 @@ fn delete_version(tables: &mut Tables, version_id: &str, now: i64) {
     }
 }
 
-/// F01: what the cascade from a purged workspace does to its team files.
+/// What the cascade from a purged workspace does to its team files.
 pub(crate) fn purge_workspace(tables: &mut Tables, org_id: &str, workspace_id: &str, now: i64) {
     let in_workspace = |org: &str, workspace: &str| org == org_id && workspace == workspace_id;
     let entries: Vec<String> = tables
@@ -1073,7 +1073,7 @@ fn list_page(files: &MemoryTeamFiles, query: &ListQuery) -> Result<TeamFileListP
     let mut items: BTreeMap<String, (TeamFileListItem, i64)> = BTreeMap::new();
 
     // Include persistent folders (even empty ones) when browsing non-recursively
-    // under the All view (F09/F11b).
+    // under the All view.
     if !query.recursive && query.view == TeamFileView::All {
         let target_parent_id = match &query.prefix {
             Some(prefix) => files
@@ -1601,12 +1601,12 @@ impl TeamFileStore for InMemoryTeamFileStore {
             });
         }
         // Keep `intent.path` and `intent.precondition` as the original
-        // reservation declaration (A07); apply any override only to this commit.
+        // reservation declaration; apply any override only to this commit.
         let target_path = commit.path.as_ref().unwrap_or(&intent.path);
         let effective_precondition = commit.precondition.as_ref().unwrap_or(&intent.precondition);
         let live = tables.team_files.live_at(org, ws, &target_path.key).cloned();
         // Re-check membership/role, restricted-folder/direct-grant ACL, token
-        // validity, and fresh workspace quota atomically at commit time (A03/F11b).
+        // validity, and fresh workspace quota atomically at commit time.
         let quota_bytes = match &commit.auth {
             Some(auth) => verify_commit_auth_memory(
                 tables,
@@ -3390,7 +3390,7 @@ impl PgStore {
 
     /// Atomically re-check caller standing, restricted-folder/direct-grant ACL,
     /// token validity/revocation, org file-sharing policy, and fresh workspace
-    /// quota inside `commit_upload` (A03/F11b).
+    /// quota inside `commit_upload`.
     async fn team_verify_commit_auth(
         &self,
         tx: &Tx<'_>,
@@ -3551,7 +3551,7 @@ impl TeamFileStore for PgStore {
             .as_ref()
             .map_or_else(String::new, |prefix| format!("{}/", prefix.key));
 
-        // Load persistent direct child folders for enrichment and empty-folder visibility (F09/F11b).
+        // Load persistent direct child folders for enrichment and empty-folder visibility.
         let folder_map: HashMap<String, TeamFileFolder> = if !query.recursive
             && query.view == TeamFileView::All
         {
@@ -4292,7 +4292,7 @@ impl TeamFileStore for PgStore {
             .team_live_at(&tx, org, ws, &target_path.key, true)
             .await?;
         // Re-check caller standing, restricted-folder/direct-grant ACL, token
-        // revocation/expiry, org policy, and fresh workspace quota inside commit (A03/F11b).
+        // revocation/expiry, org policy, and fresh workspace quota inside commit.
         let quota_bytes = match &commit.auth {
             Some(auth) => {
                 self.team_verify_commit_auth(
@@ -4432,7 +4432,7 @@ impl TeamFileStore for PgStore {
             .map_err(db)?;
         }
         self.team_insert_version(&tx, &version).await?;
-        // Keep original reservation path & precondition immutable (A07).
+        // Keep original reservation path & precondition immutable.
         tx.execute(
             "UPDATE team_file_uploads SET committed_version_id = $3, committed_path = $4, updated_at = $5 \
              WHERE org_id = $1 AND upload_id = $2",
@@ -4665,7 +4665,7 @@ impl TeamFileStore for PgStore {
             .await?;
         let mut rebased = rebase_all(&moved, &input.from, &to)?;
         // Load lightweight `(id, path, path_key)` for staying entries — no
-        // version join unless an actual conflict occurs (A16, A20).
+        // version join unless an actual conflict occurs.
         let staying: Vec<(String, String, String)> = tx
             .query(
                 "SELECT id, path, path_key FROM team_file_entries \
@@ -4710,7 +4710,7 @@ impl TeamFileStore for PgStore {
             .await
             .map_err(db)?;
         }
-        // Keep persistent folder rows synced with the folder move/merge (F09).
+        // Keep persistent folder rows synced with the folder move/merge.
         let moving_folders: Vec<TeamFileFolder> = tx
             .query(
                 &format!(
@@ -5552,7 +5552,7 @@ impl TeamFileStore for PgStore {
             )
             .await
             .map_err(db)?;
-        // A05: lock candidate rows with FOR UPDATE SKIP LOCKED and repeat the
+        // Lock candidate rows with FOR UPDATE SKIP LOCKED and repeat the
         // trashed/cutoff/unpinned predicate on the outer DELETE so PostgreSQL
         // READ COMMITTED EvalPlanQual can never delete a concurrently restored
         // or pinned entry.
@@ -6338,7 +6338,7 @@ mod tests {
             TeamFileSweep::default()
         );
 
-        // Purging a live entry is refused (A04); once trashed, a pinned entry
+        // Purging a live entry is refused; once trashed, a pinned entry
         // is refused with `pinned`; old trash goes only when nothing in it is pinned.
         assert_eq!(
             reason(
@@ -6457,7 +6457,7 @@ mod tests {
             .unwrap();
         assert_eq!(moved.moved, 2);
         assert_eq!(moved.path, "Archive");
-        // Both nested paths inherit "Archive/Sub" spelling (A20).
+        // Both nested paths inherit "Archive/Sub" spelling.
         assert_eq!(
             f.paths().await,
             ["Archive/Sub/a.md", "Archive/Sub/b.md", "Archive/Sub/deep/c.md"]

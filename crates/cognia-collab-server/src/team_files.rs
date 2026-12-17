@@ -74,7 +74,7 @@ pub const MAX_LIST_LIMIT: usize = 1000;
 /// The longest source id (Host, session, run) an upload may carry.
 pub const MAX_SOURCE_ID_CHARS: usize = 200;
 /// A pin lasts this long unless its maker asks for another lease. The Host
-/// running the run renews it well before then (ADR-0262 S6).
+/// running the run renews it well before then (ADR-0262).
 pub const DEFAULT_PIN_TTL_MS: i64 = DAY_MS;
 /// No single lease is longer than a week; a longer run renews.
 pub const MAX_PIN_TTL_MS: i64 = 7 * DAY_MS;
@@ -432,7 +432,7 @@ impl TeamFileListItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListCursor {
-    /// Workspace change sequence when the listing started (A14).
+    /// Workspace change sequence when the listing started.
     pub snapshot_seq: i64,
     /// Lowercase normalized `path_key` of the last returned item on the previous page.
     pub key: String,
@@ -474,13 +474,13 @@ pub struct TeamFileListPage {
     /// Pass back as `cursor` for the next page; absent on the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
-    /// Workspace monotonic change sequence observed for this listing (A14/F04/F09).
+    /// Workspace monotonic change sequence observed for this listing.
     pub snapshot_seq: i64,
     /// Items at or before the previous cursor whose `change_seq > cursor.snapshot_seq`
     /// (e.g. files renamed or created earlier in sort order while paging, A14).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_before_cursor: Vec<TeamFileListItem>,
-    /// True when `sinceSeq` matched `snapshotSeq` and items were omitted (F04/A13).
+    /// True when `sinceSeq` matched `snapshotSeq` and items were omitted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
 }
@@ -566,15 +566,15 @@ pub mod conflict {
     pub const UPLOAD_MISMATCH: &str = "upload_mismatch";
     /// Permanent delete targeted an entry that is live (not in the Trash, A04).
     pub const NOT_TRASHED: &str = "not_trashed";
-    /// A folder operation's confirmation snapshot was overtaken by a new or modified file (F09).
+    /// A folder operation's confirmation snapshot was overtaken by a new or modified file.
     pub const FOLDER_CHANGED: &str = "folder_changed";
-    /// A token issuance idempotency key already minted a token (A19).
+    /// A token issuance idempotency key already minted a token.
     pub const TOKEN_ALREADY_ISSUED: &str = "token_already_issued";
-    /// A pending access request for this resource by the caller already exists (F11b).
+    /// A pending access request for this resource by the caller already exists.
     pub const ACCESS_REQUEST_EXISTS: &str = "access_request_exists";
 }
 
-// ── Grants, Access Requests, Search & Shared-with-me (F10/F11b) ─────────────
+// ── Grants, Access Requests, Search & Shared-with-me ─────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -624,7 +624,7 @@ impl TeamFileGrantPermission {
     }
 }
 
-/// An explicit recipient grant on a single file or persistent folder (F11b/F10b).
+/// An explicit recipient grant on a single file or persistent folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamFileGrant {
@@ -679,7 +679,7 @@ impl AccessRequestStatus {
     }
 }
 
-/// An organization member's request for access to a restricted folder or resource (F11b).
+/// An organization member's request for access to a restricted folder or resource.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamFileAccessRequest {
@@ -707,7 +707,7 @@ pub struct TeamFileAccessRequest {
     pub updated_at: i64,
 }
 
-/// A cross-folder or cross-workspace search hit (F10a).
+/// A cross-folder or cross-workspace search hit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamFileSearchHit {
@@ -730,7 +730,7 @@ pub struct TeamFileSearchPage {
     pub next_cursor: Option<String>,
 }
 
-/// One item in the grant-backed "Shared with me" inbox (F10b).
+/// One item in the grant-backed "Shared with me" inbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamFileSharedItem {

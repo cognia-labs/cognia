@@ -339,7 +339,7 @@ enum Delivery {
 
 /// What a due scope re-read means for the stream. Storage trouble does not
 /// keep the last scope: past its TTL that scope is a guess, and guessing on
-/// the permissive side is how a revoked reader keeps learning ids (A08).
+/// the permissive side is how a revoked reader keeps learning ids.
 fn settle_scope_read(
     cached: &mut ReaderScope,
     now: i64,

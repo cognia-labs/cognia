@@ -1,4 +1,4 @@
-//! Team-files routes (ADR-0262 S3), all under
+//! Team-files routes (ADR-0262), all under
 //! `/v1/orgs/{org}/workspaces/{workspace}/team-files`.
 //!
 //! # Who is calling
@@ -537,7 +537,7 @@ impl ResolvedActor {
 }
 
 /// Authenticate a caller for a workspace resource, allowing BOTH workspace
-/// members and org members who may hold an explicit resource grant (F11b).
+/// members and org members who may hold an explicit resource grant.
 async fn resolve_actor(
     state: &AppState,
     headers: &HeaderMap,
@@ -862,7 +862,7 @@ fn request_id(headers: &HeaderMap) -> String {
 }
 
 /// Request context passed into transactional store mutations so the
-/// authorization audit row commits atomically with the state change (A19).
+/// authorization audit row commits atomically with the state change.
 fn audit_context(state: &AppState, headers: &HeaderMap, actor: &Principal) -> AuditContext {
     AuditContext {
         actor_user_id: actor.user_id.clone(),
@@ -1352,7 +1352,7 @@ async fn reserve(
     let method = caller.upload_method(agent);
     let now = (state.now)();
 
-    // A07: check idempotency replay BEFORE path/version `check_upload`, so
+    // Check idempotency replay BEFORE path/version `check_upload`, so
     // replaying an already-reserved or already-committed reservation returns
     // the original upload (and `committedVersionId`) rather than `409 exists`.
     if let Some(existing) = state
@@ -1522,7 +1522,7 @@ async fn put_part(
     )
     .await?;
     require_enabled(&state, &org_id).await?;
-    // A18: an emergency rollout stop blocks new parts on already-reserved
+    // An emergency rollout stop blocks new parts on already-reserved
     // uploads while keeping reads and aborts available.
     state
         .team_file_store
@@ -1593,7 +1593,7 @@ async fn complete_upload(
     };
     let now = (state.now)();
     if intent.committed_version_id.is_none() {
-        // A18: reject rollout-killed or paused new-file uploads BEFORE
+        // Reject rollout-killed or paused new-file uploads BEFORE
         // assembling and hashing up to 2 GiB of object bytes.
         let new_entry = match state
             .team_file_store
@@ -1611,7 +1611,7 @@ async fn complete_upload(
     }
     let object = state.objects.complete(&org_id, &upload_id, now).await?;
     if intent.committed_version_id.is_none() {
-        // A03: re-check org file-sharing policy & size cap AFTER assembly so a
+        // Re-check org file-sharing policy & size cap AFTER assembly so a
         // policy change during the long assembly window still blocks publish.
         let fresh_policy = require_enabled(&state, &org_id).await?;
         let cap = max_file_bytes(&state, &fresh_policy);
@@ -2204,7 +2204,7 @@ struct IssueTokenBody {
     /// Epoch milliseconds; at most a year away. Default: 90 days.
     expires_at: Option<i64>,
     /// Optional idempotency key so a retried issue request never mints a
-    /// duplicate active token (A19).
+    /// duplicate active token.
     idempotency_key: Option<String>,
 }
 
@@ -2442,7 +2442,7 @@ fn holder_id_ok(holder_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Pin a version for a run, or renew the caller's own pin (ADR-0262 S6).
+/// Pin a version for a run, or renew the caller's own pin (ADR-0262).
 ///
 /// Reading is enough: a pin changes no bytes, and a Viewer may start a run on
 /// a team file. The lease bounds how long one pin can hold back retention or
@@ -2509,7 +2509,7 @@ async fn unpin(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ── Persistent Folders (F09) ─────────────────────────────────────────────────
+// ── Persistent Folders ─────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -2760,7 +2760,7 @@ async fn purge_folder(
     Ok(Json(purged))
 }
 
-// ── Grants & Direct Recipient Sharing (F11b) ─────────────────────────────────
+// ── Grants & Direct Recipient Sharing ─────────────────────────────────
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2981,7 +2981,7 @@ async fn revoke_grant(
     Ok(Json(revoked))
 }
 
-// ── Access Requests (F11b) ───────────────────────────────────────────────────
+// ── Access Requests ───────────────────────────────────────────────────
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3116,7 +3116,7 @@ async fn review_access_request(
     Ok(Json(reviewed))
 }
 
-// ── Cross-Folder & Org-Wide Search (F10a) + Shared-with-me (F10b) ───────────
+// ── Cross-Folder & Org-Wide Search + Shared-with-me ───────────
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -4565,7 +4565,7 @@ mod tests {
                 .0,
             StatusCode::FORBIDDEN
         );
-        // Live entries cannot be purged directly (A04).
+        // Live entries cannot be purged directly.
         let (status, live_err) = f
             .call(
                 "DELETE",
@@ -5801,7 +5801,7 @@ mod tests {
             .contains("DEFAULT_QUOTA"));
     }
 
-    // ── Audit hardening regression tests (A03, A04, A07, A14, A15, A17, A18, A19, F05, F09) ──
+    // ── Audit hardening regression tests ──
 
     #[tokio::test]
     async fn a04_purge_refuses_restored_live_entry_and_stale_revision() {
@@ -6114,7 +6114,7 @@ mod tests {
         let b_id = b["entry"]["id"].as_str().unwrap().to_owned();
         let c_id = c["entry"]["id"].as_str().unwrap().to_owned();
 
-        // A15: foldersOnly returns only folder rows.
+        // FoldersOnly returns only folder rows.
         let (status, folders_page) = f
             .call("GET", "?foldersOnly=true", &member, Value::Null)
             .await;
@@ -6130,7 +6130,7 @@ mod tests {
         assert_eq!(unchanged["unchanged"], true);
         assert!(unchanged["items"].as_array().unwrap().is_empty());
 
-        // A14: paginate with limit=2 (gets folder:alpha, file:bravo.txt).
+        // Paginate with limit=2 (gets folder:alpha, file:bravo.txt).
         let (status, page1) = f.call("GET", "?limit=2", &member, Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(paths(&page1), vec!["folder:alpha", "file:bravo.txt"]);
@@ -6710,7 +6710,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{ok_entry}");
         assert_eq!(ok_entry["path"], "Finance/payroll.csv");
 
-        // Workspace Maintainer (non-org-admin) can inspect workspace-scoped Team Files audit events (F11a).
+        // Workspace Maintainer (non-org-admin) can inspect workspace-scoped Team Files audit events.
         let resp = crate::router(f.state.clone())
             .oneshot(
                 Request::builder()
@@ -6839,7 +6839,7 @@ mod tests {
         let (status, _) = f.call("GET", "", &outsider, Value::Null).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        // Org search (F10a):
+        // Org search:
         // - OUTSIDER sees ONLY q1-public.md
         // - MEMBER sees q1-public.md & q1-sibling.md, NOT Secret/q1-hidden.md
         // - OWNER sees all 3

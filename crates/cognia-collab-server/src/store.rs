@@ -107,7 +107,7 @@ pub struct Workspace {
     pub name: String,
     pub created_at: i64,
     pub updated_at: i64,
-    /// F01: `active`, `archived` (read-only) or `retired` (read-only until
+    /// `active`, `archived` (read-only) or `retired` (read-only until
     /// `purge_after`, then purged).
     pub state: WorkspaceState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,7 +118,7 @@ pub struct Workspace {
     pub purge_after: Option<i64>,
 }
 
-/// Where a shared workspace stands (F01). Anything but `active` refuses
+/// Where a shared workspace stands. Anything but `active` refuses
 /// writes to its content; its seats can still be removed or left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -159,14 +159,14 @@ impl WorkspaceState {
 /// How long a retired workspace stays readable before its content is purged.
 pub const RETIRE_GRACE_MS: i64 = 30 * 86_400_000;
 
-/// A rename and/or a state change asked of a workspace (F01).
+/// A rename and/or a state change asked of a workspace.
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceChange {
     pub name: Option<String>,
     pub state: Option<WorkspaceState>,
 }
 
-/// F01: apply a change, returning the workspace as it would be and the
+/// Apply a change, returning the workspace as it would be and the
 /// audit actions it is. Archive from active; retire from active or archived
 /// (`purge_after` = now + [`RETIRE_GRACE_MS`]); restore from either before
 /// the purge. A rename needs the workspace to end up active: an archived or
@@ -250,7 +250,7 @@ fn workspace_audit_event(
     }
 }
 
-/// The org owners and admins administer shared workspaces (F01), decided
+/// The org owners and admins administer shared workspaces, decided
 /// again on the locked standing.
 fn authorize_workspace_lifecycle(actor_org_role: Option<OrgRole>) -> Result<(), StoreError> {
     if actor_org_role.is_some_and(OrgRole::can_traverse_workspaces) {
@@ -260,7 +260,7 @@ fn authorize_workspace_lifecycle(actor_org_role: Option<OrgRole>) -> Result<(), 
     }
 }
 
-/// F01: refuse a write to a workspace that is not active. A workspace the
+/// Refuse a write to a workspace that is not active. A workspace the
 /// table does not hold is left to the caller's own lookup.
 fn workspace_refusal(
     workspaces: &HashMap<(String, String), Workspace>,
@@ -276,7 +276,7 @@ fn workspace_refusal(
     }
 }
 
-/// F01: [`workspace_refusal`] for the in-memory tables (the admission
+/// [`workspace_refusal`] for the in-memory tables (the admission
 /// chokepoint of shared chat, canvases and team files uses it).
 pub(crate) fn memory_workspace_writable(
     tables: &Tables,
@@ -286,7 +286,7 @@ pub(crate) fn memory_workspace_writable(
     workspace_refusal(&tables.workspaces, org_id, workspace_id)
 }
 
-/// F01: the same in Postgres, under a share lock on the workspace row: a
+/// The same in Postgres, under a share lock on the workspace row: a
 /// lifecycle change takes the row for update, so it waits for the writes in
 /// flight, and a write that starts after it commits sees the new state.
 pub(crate) async fn pg_workspace_writable(
@@ -322,7 +322,7 @@ fn workspace_purge_context(now: i64, workspace_id: &str) -> AuthorizationContext
     }
 }
 
-/// F01: what the Postgres cascade from a purged workspace does, for the
+/// What the Postgres cascade from a purged workspace does, for the
 /// in-memory tables. Returns the users whose seat went.
 fn memory_purge_workspace(tables: &mut Tables, org_id: &str, workspace_id: &str, now: i64) -> Vec<String> {
     let in_workspace = |org: &str, workspace: &str| org == org_id && workspace == workspace_id;
@@ -403,12 +403,12 @@ pub struct WorkspaceMember {
     pub org_member: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub org_role: Option<OrgRole>,
-    /// When the seat ends (F06); absent for a seat without an end.
+    /// When the seat ends; absent for a seat without an end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
 }
 
-/// One person in an org's roster (F04): their org standing and every seat
+/// One person in an org's roster: their org standing and every seat
 /// they hold there. A guest has seats and no org role.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -436,7 +436,7 @@ pub struct OrgRosterSeat {
     pub expires_at: Option<i64>,
 }
 
-/// A seat whose end has passed, as the seat-expiry sweeper finds it (F06).
+/// A seat whose end has passed, as the seat-expiry sweeper finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LapsedSeat {
     pub org_id: String,
@@ -458,7 +458,7 @@ pub struct OrgMemberName {
 pub struct WorkspaceMembershipRow {
     pub workspace_id: String,
     pub role: WorkspaceRole,
-    /// When the seat ends (F06), so its holder sees it coming.
+    /// When the seat ends, so its holder sees it coming.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
 }
@@ -504,10 +504,10 @@ pub struct Invitation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<i64>,
     pub created_at: i64,
-    /// F06: only the person whose verified email this is may redeem it.
+    /// Only the person whose verified email this is may redeem it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient_email: Option<String>,
-    /// F06: when the seat a workspace invitation gives ends. Always after the
+    /// When the seat a workspace invitation gives ends. Always after the
     /// link's own `expires_at`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seat_expires_at: Option<i64>,
@@ -518,7 +518,7 @@ pub struct NewInvitation {
     pub invitation: Invitation,
     pub token_hash: String,
     /// Who issues it and why. The store re-checks the issuer's standing under
-    /// its locks (F39) and records this reason, request and grant (F36).
+    /// its locks and records this reason, request and grant.
     pub context: AuthorizationContext,
 }
 
@@ -533,7 +533,7 @@ pub enum InvitationState {
     Expired,
 }
 
-/// One page of an org's invitations, filtered before it is cut (F37).
+/// One page of an org's invitations, filtered before it is cut.
 #[derive(Debug, Clone)]
 pub struct InvitationQuery {
     /// Only the ones this person issued (always set for a non-manager).
@@ -579,7 +579,7 @@ pub fn invitation_state(invitation: &Invitation, now: i64) -> InvitationState {
 
 /// Whether `actor` (holding `actor_org` in the org and `actor_workspace` in the
 /// invitation's workspace) may issue or withdraw `invitation`: the same rules
-/// as changing the seat it hands out (F39, F23).
+/// as changing the seat it hands out.
 pub(crate) fn authorize_invitation_issue(
     invitation: &Invitation,
     actor_org: Option<OrgRole>,
@@ -680,7 +680,7 @@ impl ProvisioningKind {
 /// the seat is decided first, in the store's own transaction, where a
 /// revocation, suspension or second redemption is settled by one lock, and
 /// only then is the identity provider changed, by idempotent calls a retry
-/// can repeat (F20).
+/// can repeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProvisioningState {
     Pending,
@@ -764,8 +764,8 @@ pub struct AuthorizationContext {
 
 /// What an audit read narrows to. Every filter is applied before the page is
 /// cut, so a busy org's other events never push the rows asked for out of
-/// the page (A14), and an operator can find one person's, one object's or
-/// one period's events however old (F05).
+/// the page, and an operator can find one person's, one object's or
+/// one period's events however old.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditQuery {
     pub workspace_id: Option<String>,
@@ -1083,7 +1083,7 @@ pub struct IssueQuery {
     pub limit: Option<i64>,
 }
 
-// ── Plans and Runs (Batch 7c) ────────────────────────────────────────────────
+// ── Plans and Runs ────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct NewPlanStep {
@@ -1379,7 +1379,7 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     ) -> Result<Vec<OrgMemberName>, StoreError>;
 
     /// Everyone who holds standing in the org (members and guests), each
-    /// with every seat, ordered by user id; at most `limit` people (F04).
+    /// with every seat, ordered by user id; at most `limit` people.
     async fn org_roster(&self, org_id: &str, after: &str, query: &str, paused_only: bool, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError>;
 
     /// Human assignees must be real users recruited into the target workspace.
@@ -1401,7 +1401,7 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     /// The org's invitations matching `query`, newest first, one page. The
     /// filter runs before the page is cut, so an older outstanding
     /// invitation is never pushed out by newer ones the caller cannot see
-    /// (F37).
+    ///.
     async fn list_invitations(&self, org_id: &str, query: &InvitationQuery) -> Result<Vec<Invitation>, StoreError>;
 
     async fn revoke_invitation(
@@ -1528,7 +1528,7 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
         context: AuthorizationContext,
     ) -> Result<Vec<String>, StoreError>;
 
-    /// F01: create a shared workspace. The org's owners and admins only;
+    /// Create a shared workspace. The org's owners and admins only;
     /// `Conflict` when the id is taken.
     async fn create_workspace(
         &self,
@@ -1538,7 +1538,7 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
         context: AuthorizationContext,
     ) -> Result<Workspace, StoreError>;
 
-    /// F01: rename, archive, restore or retire ([`apply_workspace_change`]).
+    /// Rename, archive, restore or retire ([`apply_workspace_change`]).
     /// The org's owners and admins only.
     async fn change_workspace(
         &self,
@@ -1548,20 +1548,20 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
         context: AuthorizationContext,
     ) -> Result<Workspace, StoreError>;
 
-    /// F01: the workspace's state, `None` when it does not exist.
+    /// The workspace's state, `None` when it does not exist.
     async fn workspace_state(&self, org_id: &str, workspace_id: &str) -> Result<Option<WorkspaceState>, StoreError>;
 
-    /// F01: retired workspaces whose grace has passed, across orgs.
+    /// Retired workspaces whose grace has passed, across orgs.
     async fn purgeable_workspaces(&self, now: i64, limit: usize) -> Result<Vec<(String, String)>, StoreError>;
 
-    /// F01: purge a retired workspace whose grace has passed: its shared
+    /// Purge a retired workspace whose grace has passed: its shared
     /// conversations, canvases, team files (bytes queued for reclaim),
     /// issues, plans, runs, invitations and seats, with a standing change
     /// per seat and a `workspace.purged` audit row. Returns the users whose
     /// seat went; `None` when it was restored meanwhile or is not due.
     async fn purge_workspace(&self, org_id: &str, workspace_id: &str, now: i64) -> Result<Option<Vec<String>>, StoreError>;
 
-    /// F06: give a seat an end, move it, or clear it (`None`). Judged like
+    /// Give a seat an end, move it, or clear it (`None`). Judged like
     /// any change to that seat: `workspace.members.manage`, and only org
     /// managers touch a maintainer's seat.
     async fn set_workspace_seat_expiry(
@@ -1583,7 +1583,7 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     /// removed meanwhile; otherwise the sessions whose standing changed.
     async fn expire_workspace_seat(&self, seat: &LapsedSeat, now: i64) -> Result<Option<Vec<String>>, StoreError>;
 
-    /// The caller gives up their own seat (F29). Needs no management right.
+    /// The caller gives up their own seat. Needs no management right.
     /// The last maintainer seat an org member holds is not given up empty
     /// handed: the leaver names a successor, a seated org member who takes the
     /// maintainer role in the same transaction ([`plan_workspace_leave`]).
@@ -1609,7 +1609,7 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
     ) -> Result<Vec<AuthorizationAuditEvent>, StoreError>;
 
     /// One page of the org's audit matching every filter in `query`, newest
-    /// first. Filters run before the page is cut (A14, F05).
+    /// first. Filters run before the page is cut.
     async fn query_authorization_audit(
         &self,
         org_id: &str,
@@ -1769,7 +1769,7 @@ pub(crate) struct Tables {
     /// `user_id -> display name`, so a roster can be assembled without a
     /// second table the test double does not have.
     users: HashMap<String, String>,
-    /// F06: the end of each seat that has one, keyed like
+    /// The end of each seat that has one, keyed like
     /// `workspace_memberships`. A seat created anew clears its entry, so an
     /// entry left by a removed seat never reaches a later one.
     pub(crate) reminder_days: HashMap<(String,String), i32>,
@@ -1941,7 +1941,7 @@ impl InMemoryStore {
         tables.workspace_memberships.insert(key, role);
     }
 
-    /// A seat that ends at `expires_at` (F06).
+    /// A seat that ends at `expires_at`.
     pub fn add_workspace_member_until(
         &self,
         org_id: &str,
@@ -2077,7 +2077,7 @@ async fn pg_authorize_workspace_mutation(
 }
 
 /// The context the seat-expiry sweeper writes its rows under: nobody acted,
-/// the seat's end came (F06).
+/// the seat's end came.
 pub(crate) fn seat_expiry_context(now: i64, seat: &LapsedSeat) -> AuthorizationContext {
     AuthorizationContext {
         actor_user_id: "system".into(),
@@ -2123,7 +2123,7 @@ fn seat_expiry_audit_event(
 /// workspace role (None = no seat).
 pub(crate) type SeatStanding = (Option<OrgRole>, Option<WorkspaceRole>);
 
-/// F29: may a person holding `seat` leave, and is the named successor fit?
+/// May a person holding `seat` leave, and is the named successor fit?
 ///
 /// A successor is honoured only from a maintainer, and only one already
 /// seated here who is an org member: a guest maintainer could not manage the
@@ -2230,7 +2230,7 @@ fn invitation_audit_event(
 }
 
 /// The redemption's request metadata plus whether the person already held
-/// the seat, in which case the audit's roles are the kept ones (F40).
+/// the seat, in which case the audit's roles are the kept ones.
 fn redemption_source(mut source: serde_json::Value, seat_existed: bool) -> serde_json::Value {
     if let Some(object) = source.as_object_mut() {
         object.insert("seatExisted".into(), serde_json::json!(seat_existed));
@@ -2424,7 +2424,7 @@ impl Store for InMemoryStore {
         if tables.standing.suspended(org_id) { return Err(StoreError::OrgSuspended); }
         Ok(Membership {
             org_role: tables.active_org_role(org_id, user_id),
-            // F06: an expired seat loses standing immediately on read, without
+            // An expired seat loses standing immediately on read, without
             // waiting for the background sweeper's next pass.
             workspace_role: workspace_id
                 .and_then(|workspace| tables.active_workspace_role(org_id, workspace, user_id, now)),
@@ -2719,7 +2719,7 @@ impl Store for InMemoryStore {
             .filter(|invitation| invitation.org_id == org_id)
             .cloned()
             .ok_or(StoreError::NotFound)?;
-        // F39: the withdrawer's standing is judged under the write's lock.
+        // The withdrawer's standing is judged under the write's lock.
         memory_authorize_invitation(&tables, &current, &context.actor_user_id, context.now)?;
         let invitation = tables
             .invitations
@@ -2752,7 +2752,7 @@ impl Store for InMemoryStore {
         input: AcceptInvitation,
     ) -> Result<AcceptedInvitation, StoreError> {
         let mut tables = self.tables.write();
-        // F21: a suspended organization admits nobody, whichever door the
+        // A suspended organization admits nobody, whichever door the
         // redemption came through.
         if tables.standing.suspended(&input.org_id) {
             return Err(StoreError::OrgSuspended);
@@ -2776,7 +2776,7 @@ impl Store for InMemoryStore {
         {
             return Err(StoreError::InvitationUnavailable);
         }
-        // F01: an archived or retired workspace admits nobody new.
+        // An archived or retired workspace admits nobody new.
         if let Some(workspace_id) = &invitation.workspace_id {
             workspace_refusal(&tables.workspaces, &input.org_id, workspace_id)?;
         }
@@ -2802,7 +2802,7 @@ impl Store for InMemoryStore {
         tables
             .external_identities
             .insert(identity_key, user_id.clone());
-        // F40: an invitation admits; it never changes a seat already held.
+        // An invitation admits; it never changes a seat already held.
         // Raising or lowering one is a role change with its own rules and
         // audit, so a re-invited member keeps the role they have, as the
         // Postgres store does (`ON CONFLICT DO NOTHING`).
@@ -2821,7 +2821,7 @@ impl Store for InMemoryStore {
                 return Err(StoreError::NotFound);
             }
             let key = (input.org_id.clone(), workspace_id.clone(), user_id.clone());
-            // F06/F40: an expired-but-unswept seat is not an active seat. Only an
+            // An expired-but-unswept seat is not an active seat. Only an
             // active seat is preserved; an expired row is overwritten with the new
             // invitation's role and expiry so the redeemed token actually takes effect.
             let previous = tables.active_workspace_role(&input.org_id, workspace_id, &user_id, input.now);
@@ -3234,7 +3234,7 @@ impl Store for InMemoryStore {
                 return Err(StoreError::Refused("seat_already_exists"));
             }
         }
-        // F01: seats are granted and changed only in an active workspace;
+        // Seats are granted and changed only in an active workspace;
         // removing one (or leaving) stays possible in any state.
         workspace_refusal(&tables.workspaces, org_id, workspace_id)?;
         let key = (
@@ -3242,7 +3242,7 @@ impl Store for InMemoryStore {
             workspace_id.to_owned(),
             user_id.to_owned(),
         );
-        // F06: if the target row has already lapsed (waiting for the sweeper),
+        // If the target row has already lapsed (waiting for the sweeper),
         // re-granting it clears the stale expiry instead of leaving the seat
         // immediately rejected and slated for deletion.
         tables.workspace_memberships.insert(key.clone(), role);
@@ -4581,7 +4581,7 @@ impl PgStore {
 
     /// Open a `REPEATABLE READ READ ONLY` transaction with `app.tenant_id` bound
     /// so multi-query reads (version history, paginated listings) see one
-    /// consistent snapshot (A14, A17).
+    /// consistent snapshot.
     pub(crate) async fn scoped_snapshot<'a>(
         &self,
         client: &'a mut deadpool_postgres::Client,
@@ -5600,7 +5600,7 @@ impl Store for PgStore {
         let transaction = self.scoped(&mut client, &input.invitation.org_id).await?;
         let invitation = input.invitation;
         let context = input.context;
-        // F39: the issuer's standing, judged under the locks a role change
+        // The issuer's standing, judged under the locks a role change
         // takes, so a concurrent demotion either lands first and refuses this
         // or lands after it and sees the invitation it may then revoke.
         pg_authorize_invitation(&transaction, &invitation, &context.actor_user_id, context.now).await?;
@@ -5730,7 +5730,7 @@ impl Store for PgStore {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?
             .ok_or(StoreError::NotFound)?;
-        // F39: judged under the same locks as issuing it.
+        // Judged under the same locks as issuing it.
         pg_authorize_invitation(&transaction, &invitation_from_row(&current)?, &context.actor_user_id, context.now).await?;
         let row = transaction
             .query_opt(
@@ -5780,7 +5780,7 @@ impl Store for PgStore {
         let mut client = self.client().await?;
         let transaction = self.scoped(&mut client, &input.org_id).await?;
         crate::chat_store::pg_lock_invite_standing(&transaction, &input.org_id, false).await?;
-        // F21: the final word on suspension is in the redeeming transaction.
+        // The final word on suspension is in the redeeming transaction.
         let suspended: bool = transaction
             .query_one("SELECT EXISTS (SELECT 1 FROM org_suspensions WHERE org_id = $1)", &[&input.org_id])
             .await
@@ -5803,7 +5803,7 @@ impl Store for PgStore {
             .map_err(|error| StoreError::Database(error.to_string()))?
             .ok_or(StoreError::InvitationUnavailable)?;
         let invitation = invitation_from_row(&row)?;
-        // F01: an archived or retired workspace admits nobody new.
+        // An archived or retired workspace admits nobody new.
         if let Some(workspace_id) = &invitation.workspace_id {
             pg_workspace_writable(&transaction, &input.org_id, workspace_id).await?;
         }
@@ -5835,7 +5835,7 @@ impl Store for PgStore {
             )
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
-        // F40: an existing seat is kept. The prior role is read first so the
+        // An existing seat is kept. The prior role is read first so the
         // audit says what the person held before and after, not what the
         // invitation offered.
         let (previous_role, seat_role): (Option<String>, Option<String>) = if let Some(role) = invitation.org_role {
@@ -5870,7 +5870,7 @@ impl Store for PgStore {
                 .map_err(|error| StoreError::Database(error.to_string()))?
                 .filter(|row| row.get::<_, Option<i64>>("expires_at").is_none_or(|at| at > input.now))
                 .map(|row| row.get("role"));
-            // F06/F40: keep an active seat untouched, but replace an expired-but-unswept
+            // Keep an active seat untouched, but replace an expired-but-unswept
             // seat with the new invitation's role and expiry.
             transaction
                 .execute(
@@ -6472,7 +6472,7 @@ impl Store for PgStore {
         let old = pg_authorize_workspace_mutation(&transaction, org_id, workspace_id, &context.actor_user_id, user_id, Some(role), context.now).await?
             .filter(|seat| seat.active)
             .map(|seat| seat.role.as_str().to_owned());
-        // F01: seats are granted and changed only in an active workspace.
+        // Seats are granted and changed only in an active workspace.
         pg_workspace_writable(&transaction, org_id, workspace_id).await?;
         // The membership locks above keep the org seat stable until commit.
         let create_only = context.source["createOnly"] == true;
@@ -6482,7 +6482,7 @@ impl Store for PgStore {
         ).await.map_err(|error| StoreError::Database(error.to_string()))?.is_none() {
             return Err(StoreError::NotFound);
         }
-        // F06: re-granting an expired-but-unswept seat clears the stale expiry.
+        // Re-granting an expired-but-unswept seat clears the stale expiry.
         let changed = transaction
             .execute(
                 "INSERT INTO workspace_memberships \
@@ -8294,7 +8294,7 @@ mod tests {
         assert_eq!(mine[0].id, "iss_ada");
     }
 
-    // ── Plans and Runs (Batch 7c) ────────────────────────────────────────────
+    // ── Plans and Runs ────────────────────────────────────────────
 
     fn new_plan(id: &str, org: &str) -> NewPlan {
         NewPlan {
@@ -8930,7 +8930,7 @@ mod tests {
         ));
     }
 
-    // ── Permission audit fixes (F21, F37, F39, F40, A14, F05) ───────────
+    // ── Permission audit fixes ───────────
 
     fn invite_context(actor: &str, reason: &str) -> AuthorizationContext {
         AuthorizationContext {
@@ -8985,7 +8985,7 @@ mod tests {
     #[tokio::test]
     async fn issuing_and_withdrawing_an_invitation_is_judged_on_the_issuers_standing_at_write_time() {
         let store = governance_store();
-        // F39/F23: the store applies the governance rule itself, so a request
+        // The store applies the governance rule itself, so a request
         // authorized a moment ago by a since-demoted issuer cannot land.
         assert!(create(&store, invitation("inv_a", "bob", None, Some(("ws_1", WorkspaceRole::Viewer)), 1), "bob", "review").await.is_ok());
         assert!(matches!(
@@ -9030,7 +9030,7 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 1);
         let event = &events[0];
-        // F36: what the issuer wrote, not a fixed placeholder.
+        // What the issuer wrote, not a fixed placeholder.
         assert_eq!(event.reason, "new hire for platform");
         assert_eq!(event.request_id, "req-new hire for platform");
         assert_eq!(event.grant_id.as_deref(), Some("grant-alice"));
@@ -9067,7 +9067,7 @@ mod tests {
             org_id: "org_acme".into(), suspend: true, reason: "billing".into(), operation_id: "op-s".into(),
             principal: "operator".into(), now: 15,
         }, true).unwrap();
-        // F21: the redeeming transaction has the final word.
+        // The redeeming transaction has the final word.
         let input = AcceptInvitation { org_id: "org_acme".into(), ..accept("hash-inv_a", "newbie") };
         assert!(matches!(store.accept_invitation(input).await, Err(StoreError::OrgSuspended)));
         let tables = store.tables.read();
@@ -9083,7 +9083,7 @@ mod tests {
         store.link_external_identity("org_1", "logto", Some("lorg"), "logto-bob", "bob");
         let accepted = store.accept_invitation(accept("hash-inv_ws", "logto-bob")).await.unwrap();
         assert_eq!(accepted.user_id, "bob");
-        // F40: the in-memory store now keeps the seat, as Postgres does.
+        // The in-memory store now keeps the seat, as Postgres does.
         assert_eq!(
             store.membership("org_1", "bob", Some("ws_1")).await.unwrap().workspace_role,
             Some(WorkspaceRole::Maintainer)
@@ -9135,7 +9135,7 @@ mod tests {
             before,
             limit,
         };
-        // F37: bob's old invitation is found, however many newer ones exist.
+        // Bob's old invitation is found, however many newer ones exist.
         let mine = store.list_invitations("org_1", &query(Some("bob"), None, None, 50)).await.unwrap();
         assert_eq!(mine.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["inv_old"]);
         let by_workspace = store
@@ -9204,7 +9204,7 @@ mod tests {
     #[tokio::test]
     async fn audit_reads_filter_before_they_page() {
         let store = governance_store();
-        // A14: the session's two events are old; a busy org buries them.
+        // The session's two events are old; a busy org buries them.
         store.append_authorization_audit(audit_event("e_target_1", 1, "chat.session.read", "bob", None, Some("ses_target"))).await.unwrap();
         store.append_authorization_audit(audit_event("e_target_2", 2, "chat.session.export", "alice", None, Some("ses_target"))).await.unwrap();
         for n in 0..(AuditQuery::MAX_LIMIT + 10) {
@@ -9219,7 +9219,7 @@ mod tests {
             .unwrap();
         assert_eq!(page.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["e_target_2", "e_target_1"]);
 
-        // F05: every filter narrows the read itself.
+        // Every filter narrows the read itself.
         let by = |query: AuditQuery| {
             let store = store.clone();
             async move { store.query_authorization_audit("org_1", &query).await.unwrap() }

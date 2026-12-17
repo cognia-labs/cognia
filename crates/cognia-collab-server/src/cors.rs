@@ -119,7 +119,7 @@ pub fn cors_layer(origins: &[HeaderValue]) -> Option<CorsLayer> {
                 header::HeaderName::from_static("x-cognia-sha256"),
                 header::HeaderName::from_static("x-cognia-byte-length"),
                 header::HeaderName::from_static("x-cognia-version-id"),
-                // An audit export (F05): its file name, and whether the
+                // An audit export: its file name, and whether the
                 // filter selected more rows than one export carries.
                 header::CONTENT_DISPOSITION,
                 header::HeaderName::from_static("x-cognia-audit-truncated"),
@@ -172,7 +172,7 @@ mod tests {
 
     /// A browser's Files page uploads team file parts with their digest and
     /// resumes downloads by range, then reads where the range starts and what
-    /// the bytes must match (ADR-0262 S5).
+    /// the bytes must match (ADR-0262).
     #[tokio::test]
     async fn team_file_transfers_pass_the_preflight_and_expose_their_headers() {
         use axum::{body::Body, http::Request, routing::get, Router};

@@ -1,3 +1,10 @@
+//! Shared-session chat storage layer for the collaboration server.
+//!
+//! Defines request/record types and the storage trait implemented by both the
+//! PostgreSQL store and the in-memory store for shared sessions, events, run
+//! leases, invites, approval requests, break-glass grants, and authorization
+//! audit logs.
+
 use crate::admission::{self, Requirement};
 use crate::rollout::FeatureKey;
 use std::collections::HashMap;
@@ -13,6 +20,7 @@ use crate::chat::{
 };
 use crate::store::{AuthorizationAuditEvent, AuthorizationContext, PgStore, StoreError};
 
+/// Input record for creating a new shared collaboration chat session.
 #[derive(Debug, Clone)]
 pub struct NewSharedSession {
     pub id: String,
@@ -25,6 +33,7 @@ pub struct NewSharedSession {
     pub operation_id: String,
 }
 
+/// Input record for appending an event to a shared chat session timeline.
 #[derive(Debug, Clone)]
 pub struct NewSessionEvent {
     pub tool_detail_revision: Option<u64>,
@@ -41,6 +50,8 @@ pub struct NewSessionEvent {
     pub operation_id: String,
 }
 
+/// Active lease granting one user/device exclusive execution rights for a
+/// shared chat run.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRunLease {
@@ -59,6 +70,7 @@ pub struct ChatRunLease {
     pub updated_at: i64,
 }
 
+/// Input record for acquiring a new [`ChatRunLease`].
 #[derive(Debug, Clone)]
 pub struct NewChatRunLease {
     pub id: String,
@@ -75,8 +87,8 @@ pub struct NewChatRunLease {
     pub operation_id: String,
 }
 
-/// A session no current member owns, as an org owner or admin sees it
-/// (plan §7, F4): metadata only, never its title or content.
+/// Summary of a session that currently has no owner, visible to organization
+/// owners or admins with metadata only (never its title or content).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerlessSession {
@@ -412,7 +424,7 @@ pub trait ChatStore: Send + Sync {
         base_revision: i64,
         now: i64,
     ) -> Result<SharedSession, StoreError>;
-    /// Change a shared room's reply mode and instructions (ADR-0177 batch 5).
+    /// Change a shared room's reply mode and instructions (ADR-0177).
     /// Owners and maintainers only; bumps `revision` and
     /// `room_settings_revision`, never `policy_revision`: who may do what
     /// is unchanged.
@@ -612,7 +624,7 @@ pub trait ChatStore: Send + Sync {
         elevated: bool,
     ) -> Result<ChatRunQueueItem, StoreError>;
     /// Open an emergency read and record it in the authorization audit in
-    /// the same commit (A09): a grant whose audit row failed never exists. A
+    /// the same commit: a grant whose audit row failed never exists. A
     /// replay of the same `operation_id` returns the stored grant and writes
     /// nothing.
     async fn create_break_glass_grant(
@@ -5487,7 +5499,7 @@ mod tests {
         chat.put_member("org_1", "ses_1", "ws_1", "senior", SessionRole::Member, false, false, "creator", 3).await.unwrap();
         chat.put_member("org_1", "ses_1", "ws_1", "guest", SessionRole::Member, false, true, "creator", 3).await.unwrap();
 
-        // F04: the roster counts what offboarding would hand on.
+        // The roster counts what offboarding would hand on.
         assert_eq!(chat.owned_session_counts("org_1").await.unwrap(), HashMap::from([("creator".to_owned(), 2)]));
         assert!(chat.owned_session_counts("org_other").await.unwrap().is_empty());
 
@@ -6971,7 +6983,7 @@ mod tests {
         let first = store.create_break_glass_grant(input.clone(), audit("aud_1", "session.breakGlassRead")).await.unwrap();
         let retry = store.create_break_glass_grant(input, audit("aud_2", "session.breakGlassRead")).await.unwrap();
         assert_eq!(first, retry);
-        // A09: the grant and its audit row land together; a replay adds neither.
+        // The grant and its audit row land together; a replay adds neither.
         assert_eq!(audit_rows(&store), 1);
         assert!(store
             .valid_break_glass_grant("org_1", "ses_1", "grant_1", "admin", 99)

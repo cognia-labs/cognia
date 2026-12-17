@@ -54,7 +54,7 @@ fn evaluate(policies: &[FeaturePolicy], key: FeatureKey, org: &str, workspace: &
     visiting.push(key);
     let c = context();
     // Governance is client presentation only. Environment binding has no
-    // collab-server route; its enforcement belongs to the Host (P1).
+    // collab-server route; its enforcement belongs to the Host.
     let master = match key {
         FeatureKey::SharedChat | FeatureKey::SharedChatExecution => c.chat,
         FeatureKey::CanvasCollaboration => c.canvas,
@@ -84,7 +84,7 @@ fn check(policies: Result<&[FeaturePolicy], StoreError>, key: FeatureKey, org: &
 pub(crate) fn memory(tables: &Tables, key: FeatureKey, org: &str, workspace: &str, contract: i32, requirement: Requirement) -> Result<(), StoreError> {
     let policies: Vec<_> = tables.feature_policies.values().cloned().collect();
     check(Ok(&policies), key, org, workspace, contract, requirement)?;
-    // F01: an archived or retired workspace takes no new content and no
+    // An archived or retired workspace takes no new content and no
     // edits. Recovery (`ContractOnly`) still runs.
     if matches!(requirement, Requirement::ContractOnly) { Ok(()) } else { crate::store::memory_workspace_writable(tables, org, workspace) }
 }
@@ -109,7 +109,7 @@ impl PgStore {
             Ok(policies) => check(Ok(&policies), key, org, workspace, contract, requirement)?,
             Err(error) => check(Err(error), key, org, workspace, contract, requirement)?,
         }
-        // F01: a share lock on the workspace row, so an archive waits for
+        // A share lock on the workspace row, so an archive waits for
         // this write and a write after it sees the new state.
         crate::store::pg_workspace_writable(tx, org, workspace).await
     }

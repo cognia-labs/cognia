@@ -1,4 +1,4 @@
-//! F06: a workspace seat may carry an end (`expires_at`). This sweeper removes
+//! A workspace seat may carry an end (`expires_at`). This sweeper removes
 //! seats whose end has passed, through the same store path a removal takes:
 //! a standing change (ADR-0253), the holder's shared-conversation standing
 //! recomputed, a `workspace.member.expired` audit row, their tickets revoked
@@ -101,7 +101,7 @@ mod tests {
         store.add_workspace_member_until(ORG, "proj-1", "usr_later", WorkspaceRole::Viewer, 5_000);
 
         store.set_now(2_000);
-        // F06: admission reads refuse the expired seat immediately, before the sweeper runs.
+        // Admission reads refuse the expired seat immediately, before the sweeper runs.
         assert_eq!(store.membership(ORG, "usr_guest", Some("proj-1")).await.unwrap().workspace_role, None);
         assert!(store.list_workspace_memberships(ORG, "usr_guest").await.unwrap().is_empty());
         assert_eq!(store.membership(ORG, "usr_later", Some("proj-1")).await.unwrap().workspace_role, Some(WorkspaceRole::Viewer));
@@ -189,7 +189,7 @@ mod tests {
         assert!(matches!(leave_err, crate::store::StoreError::Refused(_)));
 
         // An expired Maintainer cannot leave with a successor to promote another user,
-        // nor mutate or extend another member's workspace seat (F06).
+        // nor mutate or extend another member's workspace seat.
         store.add_user("usr_ally", "Ally");
         store.add_org_member(ORG, "usr_ally", OrgRole::Member);
         store.add_workspace_member(ORG, "proj-1", "usr_ally", WorkspaceRole::Viewer);

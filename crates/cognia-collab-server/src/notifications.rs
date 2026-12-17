@@ -73,7 +73,7 @@ pub enum NotificationKind {
     #[serde(rename = "chat.invited")]
     ChatInvited,
     /// A conversation the recipient is in was read under an emergency
-    /// (break-glass) grant. One per grant, on its first raw read (A09).
+    /// (break-glass) grant. One per grant, on its first raw read.
     #[serde(rename = "chat.break_glass_read")]
     ChatBreakGlassRead,
 }

@@ -212,7 +212,7 @@ pub struct ObjectUpload {
     pub status: UploadStatus,
     pub object_id: Option<String>,
     /// Monotonic fencing token incremented on each completion attempt, stale
-    /// takeover, or terminal transition (A11).
+    /// takeover, or terminal transition.
     #[serde(skip_serializing)]
     pub completion_attempt: i64,
     pub expires_at: i64,
@@ -2277,8 +2277,8 @@ impl ObjectLayer {
             Err(StoreError::Conflict(detail)) => {
                 // If an abort or expiry won while we were assembling, make sure
                 // the freshly assembled object bytes at `storage_key` are
-                // reclaimed (A10). Never touch `storage_key` if another attempt
-                // completed or still owns the upload (A11).
+                // reclaimed. Never touch `storage_key` if another attempt
+                // completed or still owns the upload.
                 if let Ok(Some(current)) = self.records.upload(org_id, upload_id).await {
                     if current.status == UploadStatus::Completed {
                         if let Some(id) = current.object_id.as_deref() {
@@ -2298,7 +2298,7 @@ impl ObjectLayer {
     }
 
     /// Give up an open (or completing) upload. Both its parts and any
-    /// assembled bytes at its storage key go (A10).
+    /// assembled bytes at its storage key go.
     pub async fn abort(&self, org_id: &str, upload_id: &str, now: i64) -> Result<ObjectUpload, ObjectError> {
         let upload = self
             .records

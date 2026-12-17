@@ -62,7 +62,7 @@ async fn public_capabilities(
     let membership = crate::auth::caller_membership(state.store.as_ref(), &claims, workspace).await?;
     // An org-scoped question has no workspace target, so admin traversal
     // grants no workspace action and no workspace standing here: those are
-    // answered per workspace (F24). Same projection the Host route uses.
+    // answered per workspace. Same projection the Host route uses.
     let access = workspace.and_then(|_| resolve_workspace_access(membership.org_role, membership.workspace_role));
     let client_contract = headers.get("x-cognia-collab-protocol").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
     Ok(Json(CapabilitiesResponse {

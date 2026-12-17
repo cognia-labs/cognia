@@ -1,4 +1,4 @@
-//! Host credential configuration (A16, A13).
+//! Host credential configuration.
 //!
 //! `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256` accepts one digest or a comma-separated
 //! list. `COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES` is a JSON object mapping each
@@ -8,7 +8,7 @@
 //! configured digest needs a non-empty entry, or the server refuses to start
 //! and names the digest. `["*"]` is the explicit deployment-wide grant (every
 //! org, and `/internal/shared-chat-metrics`); it stands alone in its list.
-//! There is no implicit deployment-wide authority any more (A13).
+//! There is no implicit deployment-wide authority any more.
 
 use std::collections::HashMap;
 
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn a_configured_credential_without_an_explicit_scope_refuses_to_start() {
-        // A13: the old reading of blank scopes was "every credential is
+        // The old reading of blank scopes was "every credential is
         // deployment-wide". Now startup fails and names the credential.
         let a = "ab".repeat(32);
         let b = "cd".repeat(32);
