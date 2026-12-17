@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Host updates (ADR-0224 A10): the chapter of a remote host's device page
+ * Host updates (ADR-0224): the chapter of a remote host's device page
  * that shows how the host updates itself, and lets its owner steer it.
  *
  *  * **The host decides.** It checks the signed catalog, waits until nothing

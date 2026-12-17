@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The body of the Host installer sheet (ADR-0235 P5): one bootstrap session
+ * The body of the Host installer sheet (ADR-0235): one bootstrap session
  * against a saved SSH profile, from "connect" to a paired Host.
  *
  * Mounted only while the sheet is open, so closing the sheet unmounts
@@ -381,7 +381,7 @@ function PlanChooser({
     version: inspection.repairVersion ?? "",
   }
   // A repair reinstalls the installed version; only when nothing names it
-  // does it take the newest on the channel (F23).
+  // does it take the newest on the channel.
   const stepsKey = plan === "repair" && inspection.repairVersion === null ? "repairNewest" : plan
 
   return (

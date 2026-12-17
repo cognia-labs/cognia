@@ -4,25 +4,22 @@
  * The device's masthead: who it is, what can be done to it, and where in its
  * dashboard the reader is.
  *
- * It sits outside the pane's scroller, so the three answers stay on screen
- * however far down the reader goes:
+ * Mounted outside the pane's scroller so these three controls stay pinned
+ * regardless of scroll position:
  *
- *  * **Identity.** Name, kind, reachability, last contact, and the one detail
- *    that differs per kind: an address for a host, a version for anything that
- *    runs the app. A remote host also states its handshake, because "online"
- *    and "half-connected" are different facts.
- *  * **The verbs.** Connect a host, pause or revoke a phone. These used to be
- *    cards in the grid (the second card down for a host, the bottom of Access
- *    for a phone), which put the action a visit is usually *for* a scroll away
- *    from the name it acts on. Renaming a host now happens in the title it
- *    renames.
- *  * **Orientation.** The jump strip, passed in as children by the dashboard,
- *    which owns the scroll it navigates.
+ *  * **Identity.** Name (with inline host rename), kind, reachability, last
+ *    contact, and the kind-specific detail (address for a host, app version
+ *    for app devices). Remote hosts also report handshake state to distinguish
+ *    online from half-connected.
+ *  * **Actions.** Connect a host or pause/revoke a phone right beside the
+ *    device identity rather than buried down in the scrollable grid.
+ *  * **Orientation.** The jump strip, passed in as children by the dashboard
+ *    that owns the scroll container.
  *
- * The four-number summary strip ({@link DeviceStatSummary}) used to be here as
- * well. It moved to the top of the scroll: it is a reading of the device, not
- * part of its name, and on a phone drawer every fixed pixel above the scroller
- * is a pixel of dashboard the reader cannot see.
+ * The four-number summary strip ({@link DeviceStatSummary}) stays at the top
+ * of the scroll container instead of here: it is a telemetry reading rather
+ * than identity chrome, and keeping it scrollable preserves vertical room in
+ * narrow mobile drawers.
  */
 
 import { useState, type ReactNode } from "react"

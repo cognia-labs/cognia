@@ -379,7 +379,7 @@ export function SshHostControls({
       <SshProbeResult state={probeState} />
 
       {/*
-        Installing a Cognia Host here (ADR-0235 P5). Only for a profile this
+        Installing a Cognia Host here (ADR-0235). Only for a profile this
         card can describe: the installer dials it by id with the saved set.
       */}
       {profile ? (

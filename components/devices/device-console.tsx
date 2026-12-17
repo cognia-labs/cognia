@@ -97,7 +97,7 @@ export function DeviceConsole() {
     setAttentionOnly(true)
   }, [setAttentionOnly, setKindFilter])
 
-  // ADR-0215 phase 2: a new device waits for a sync approval (only in builds with account sync).
+  // ADR-0215: a new device waits for a sync approval (only in builds with account sync).
   const syncApprovalWaiting =
     useAccountSyncStore((state) => state.incoming.length > 0) && accountSyncEnabled()
   // ADR-0245: a restricted paired device can only browse the workspaces it

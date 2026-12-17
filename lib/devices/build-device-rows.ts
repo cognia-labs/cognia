@@ -326,7 +326,7 @@ function buildPairedDeviceRow(row: PairedDeviceRow, input: BuildDeviceRowsInput)
 }
 
 /**
- * The role of a host row (ADR-0224 A4). Always-on wins: it is the user's
+ * The role of a host row (ADR-0224). Always-on wins: it is the user's
  * statement about what the machine is for, and a headless server or a desktop
  * can both be one. Otherwise the platform the host runs says it.
  */
@@ -354,7 +354,7 @@ function buildRemoteHostRow(host: RemoteHostInput, input: BuildDeviceRowsInput):
    */
   /*
    * A host the desktop is not routing to has no socket to vouch for it. Its
-   * evidence is the liveness probe over the management channel (ADR-0224 A4):
+   * evidence is the liveness probe over the management channel (ADR-0224):
    * a version-matched manifest, trusted for the same TTL as any manifest, so a
    * host that stops answering ages out on its own. Before the first probe of
    * a session (or after a miss) the persisted timestamp still says how long

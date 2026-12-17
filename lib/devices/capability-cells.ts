@@ -61,7 +61,7 @@ export function baselinePlatformFor(platform: DevicePlatform | undefined): Platf
       return "mobile"
     case "web":
       return "web"
-    // A desktop app paired into this host as a client (ADR-0224 A4).
+    // A desktop app paired into this host as a client (ADR-0224).
     case "desktop":
       return "tauri"
     // The browser extension is not a platform in this vocabulary: it runs no

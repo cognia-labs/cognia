@@ -97,7 +97,7 @@ export interface HostControlsProps {
   row: DeviceRow
   /**
    * Pairs a revoked host again in place: the add-host sheet, or the installer
-   * on its machine for a Host this desktop installed (ADR-0235 P5).
+   * on its machine for a Host this desktop installed (ADR-0235).
    */
   onRepair?: () => void
   /** Turns the masthead title into the rename field. */

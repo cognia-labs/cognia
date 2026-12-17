@@ -223,7 +223,7 @@ export function DeviceDetail({
 
   /**
    * A Host this desktop installed is repaired where it was installed: the
-   * masthead's repair opens the installer for its machine (ADR-0235 P5),
+   * masthead's repair opens the installer for its machine (ADR-0235),
    * which inspects it and offers re-pair or repair. Without the installer
    * here, it is the add-host sheet like any other Host.
    */

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Always-on work on a paired host (ADR-0224 A5): the chapter of a remote
+ * Always-on work on a paired host (ADR-0224): the chapter of a remote
  * host's device page that says what it runs for this device, and moves more.
  *
  *  * **Runs here for you.** Each item this device moved to the host is a

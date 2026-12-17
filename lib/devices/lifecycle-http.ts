@@ -14,7 +14,7 @@
  *
  * A browser or a phone that is the Host's owner device can therefore change a
  * device's lifecycle from a distance, which is what makes the Pause / Resume /
- * Revoke buttons on `/devices` live off the desktop (ADR-0170 batch 4).
+ * Revoke buttons on `/devices` live off the desktop (ADR-0170).
  */
 
 import { companionAuthorizationHeaders, type AuthFetcher } from "@/lib/tauri/companion-auth"

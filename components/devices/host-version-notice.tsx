@@ -2,7 +2,7 @@
 
 /**
  * "Update the host" / "Update this app", under a remote host's masthead
- * (ADR-0175, ADR-0224 A10).
+ * (ADR-0175, ADR-0224).
  *
  * Versions stay exact, so a host and this app that disagree on the command
  * contract cannot talk, and the masthead's "Upgrade required" alone left the

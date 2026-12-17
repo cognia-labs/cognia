@@ -1,30 +1,20 @@
 /**
- * Which chapters the device record shows, and in what order.
+ * Computes which chapters a device record displays and in what order.
  *
- * The dashboard used to be one fixed sequence for every kind of machine:
- * identity, presence, capabilities, access, runtime, activity. That order is
- * right for nobody. Owning a phone is mostly about its grants, and those sat
- * below a twenty-row capability matrix. Driving a remote host is about its
- * workspaces and routing, and those sat below an Access card whose whole
- * content was a sentence saying a host is not granted anything. So the order is
- * now per kind and task-first: what the owner comes to the device to *do*
- * leads, the records describing it follow, and the diagnostic matrices close.
+ * Ordering is per device kind and task-first: primary owner actions lead
+ * (e.g. grants for a phone, workspaces and routing for a remote host),
+ * descriptive records follow, and diagnostic capability matrices close.
  *
- * Cards that have nothing to say for this kind are not rendered as cards at
- * all. Each one used to be a frame around a single sentence (the
- * "list of excuses" `ShellOnlySection` was written to stop for SSH hosts), and
- * the same thing was true of a phone's sandbox and workspaces or a host's
- * Access. They are gathered into one record, {@link DeviceSectionPlan.notApplicable},
- * stated once at the end in the same words the cards would have used.
+ * Chapters that do not apply to a given device kind (such as sandbox or
+ * workspaces on a phone, or Access on a host) are omitted as standalone cards
+ * and consolidated into {@link DeviceSectionPlan.notApplicable} at the end.
  *
- * Pure, so the plan the record lays out and the plan the jump navigation lists
- * are the same value: a nav entry can never point at a card that did not render.
+ * Kept pure so the rendered chapters and jump navigation consume the exact
+ * same plan and a nav entry can never point at an unrendered card.
  *
- * There is no width any more. The record is one column of chapters, as the
- * scheduler's task detail is: in two columns a short chapter beside a tall one
- * (routing beside the shell tiers) left a blank as tall as the difference, and
- * pulling the next half-width chapter forward to fill it bent the task-first
- * order the list exists to keep.
+ * Layout is intentionally single-column (like scheduler task detail) to
+ * preserve strict task-first ordering without vertical gaps or reordered
+ * half-width tiles.
  */
 
 import { manifestIsPersonPartition } from "@/lib/platform/host-feature-manifest"
@@ -199,7 +189,7 @@ const ORDER: Record<DeviceKind, readonly DeviceSectionId[]> = {
  * stripped because the store cannot address it.
  */
 /**
- * The ref a host's management channel is opened with (ADR-0224 A6, A10): its
+ * The ref a host's management channel is opened with (ADR-0224): its
  * remote-host store id, or, for the `/pair` Host this app is connected to, its
  * `companion:<hostId>` row ref (`lib/remote-host/target-transport.ts`). A
  * `/pair` Host the app is not routed to cannot be reached, so it has none.
@@ -270,7 +260,7 @@ function isApplicable(row: DeviceRow, id: DeviceSectionId): boolean {
     // A6, A10), which reaches a store host and the connected `/pair` Host.
     case "host-secrets":
     case "host-updates":
-    // So do its brain's runtimes (ADR-0059 W2); a desktop host says why it
+    // So do its brain's runtimes (ADR-0059); a desktop host says why it
     // has none to show.
     case "host-runtimes":
     // The Host's own system details travel the same channel.
@@ -284,7 +274,7 @@ function isApplicable(row: DeviceRow, id: DeviceSectionId): boolean {
     // serves this device's manifest.
     case "org-models":
       return Boolean(managementRefOf(row)) && servesPersonPartition(row)
-    // The machine a Host was installed on by this desktop (ADR-0235 P5).
+    // The machine a Host was installed on by this desktop (ADR-0235).
     case "host-install":
       return row.kind === "remote-host" && Boolean(row.installBinding)
     case "ssh":
@@ -319,7 +309,7 @@ function isApplicable(row: DeviceRow, id: DeviceSectionId): boolean {
 }
 
 /**
- * The Host whose remote desktops a row lists (ADR-0234 Phase 3): the
+ * The Host whose remote desktops a row lists (ADR-0234): the
  * desktop's own, or a Host reached over its management channel. Targets,
  * their credentials and the bridge live on that Host; a phone or a browser
  * has none of its own.

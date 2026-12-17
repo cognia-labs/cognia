@@ -7,7 +7,7 @@
  * security types), then store passwords. A password is write-only: an edit
  * shows whether one is stored and offers keep, replace or remove.
  *
- * The provider picks the fields (ADR-0234 Phase 5): a bridged provider asks
+ * The provider picks the fields (ADR-0234): a bridged provider asks
  * for host and port, a web console for the page link (whose host is checked
  * and confirmed the same way), and RustDesk for an ID with an optional
  * self-hosted server and key. Web consoles and RustDesk store no password:

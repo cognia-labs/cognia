@@ -77,7 +77,7 @@ export function grantForCapability(capability: string): DeviceGrantId | undefine
 /**
  * The capability a paired device needs to start, read, resume or stop a Router
  * + Fusion run, or to answer a call reservation, over the companion RPC
- * (ADR-0188 D25: `execution_run_*`, `claude_call_reserve_respond`).
+ * (ADR-0188: `execution_run_*`, `claude_call_reserve_respond`).
  *
  * It is the Control grant's `agent.run`, on purpose. A fusion run is agent work
  * this host executes and bills, which is what `agent.run` already authorizes

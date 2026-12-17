@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * "This machine" on the page of a Host this desktop installed (ADR-0235 P5):
+ * "This machine" on the page of a Host this desktop installed (ADR-0235):
  * which saved SSH profile it was installed over, when, and the way back into
  * the installer for repair, re-pair and uninstall.
  *

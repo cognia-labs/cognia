@@ -263,7 +263,7 @@ export function useDeviceRows(): UseDeviceRowsResult {
   const personPartition = isMemberOnPartition(snapshot)
   const lacksHostObserve = hostGrantGate(snapshot, "host.observe") === "lacks"
 
-  // ADR-0224 A3/A4: this desktop's own role in the console.
+  // ADR-0224: this desktop's own role in the console.
   const hostMode = useHostingState().hostMode.enabled
   const { hosts, activeHostId } = useRemoteHostStore(
     useShallow((state) => ({ hosts: state.hosts, activeHostId: state.activeHostId }))

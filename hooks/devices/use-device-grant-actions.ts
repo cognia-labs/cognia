@@ -79,7 +79,7 @@ async function hostCall(command: string, args: Record<string, unknown>): Promise
 
 /**
  * The lifecycle changes are the ones a shell that is NOT the Host can still
- * make: every Host mounts owner routes for them (ADR-0170 batch 4, see
+ * make: every Host mounts owner routes for them (ADR-0170, see
  * `lib/devices/lifecycle-http.ts`). On the desktop they stay on Tauri IPC. Off
  * it, a paired companion sends the owner-authenticated request and a
  * standalone browser is told there is no Host, which is the same refusal the

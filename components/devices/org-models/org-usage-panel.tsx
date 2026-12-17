@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Org model spend and monthly caps, for an owner or admin (P6g, plan §9b.6).
+ * Org model spend and monthly caps, for an owner or admin.
  *
  * The Host meters every member turn through the org key against that
  * member's monthly token cap: the org default, or the person's own cap. A turn

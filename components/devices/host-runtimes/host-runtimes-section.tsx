@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Host runtimes (ADR-0059 W2): the chapter of an always-on host's device page
+ * Host runtimes (ADR-0059): the chapter of an always-on host's device page
  * that lists the brain's headless runtimes (connectors, sync sources,
  * schedulers, plugins…) and restarts one without restarting the host.
  *

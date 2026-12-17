@@ -17,7 +17,7 @@
  *    opened with full control.
  *  * **Honest about governance.** Only sessions opened here share one
  *    controller and are audited; the note says a direct VNC client bypasses it.
- *    Web consoles and RustDesk (Phase 5) are labelled as managed by their
+ *    Web consoles and RustDesk are labelled as managed by their
  *    provider: Cognia opens them and audits the open, nothing more.
  */
 

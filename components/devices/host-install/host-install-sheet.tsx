@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The Host installer sheet (ADR-0235 P5) for one saved SSH profile, and the
+ * The Host installer sheet (ADR-0235) for one saved SSH profile, and the
  * two ways into it that need no parent state.
  *
  *  * {@link HostInstallSheet} is controlled: the device page opens it from a

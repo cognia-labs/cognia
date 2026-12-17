@@ -171,7 +171,7 @@ export function AdminStateBadge({ state }: { state: DeviceAdminState }) {
 }
 
 /**
- * Marks the account's always-on host (ADR-0224 A4) wherever the machine is
+ * Marks the account's always-on host (ADR-0224) wherever the machine is
  * named. Only that role gets a badge: it is the one the user chose, and it
  * changes what the machine is trusted to do while they are away. `headless`
  * and `desktop` are facts the overview states in words.

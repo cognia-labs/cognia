@@ -51,7 +51,7 @@ export interface PairedDeviceLifecycleProps {
 export function PairedDeviceLifecycle({ row, actions }: PairedDeviceLifecycleProps) {
   const t = useTranslations("devices")
   /**
-   * Every Host mounts owner routes for these three (ADR-0170 batch 4), so a
+   * Every Host mounts owner routes for these three (ADR-0170), so a
    * paired companion that is the owner device reaches them over HTTP
    * (`lib/devices/lifecycle-http.ts`). Only a shell with no Host, or one that
    * is not the owner, has nowhere to send the change.

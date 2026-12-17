@@ -9,7 +9,7 @@
  * other way would have printed one machine's directories under another
  * machine's name.
  *
- * It reads through the host's management channel (ADR-0224 A4,
+ * It reads through the host's management channel (ADR-0224,
  * `lib/remote-host/management-channel.ts`): an isolated connection to that one
  * host, shared with the liveness probe and the other host panels, leaving
  * `RoutingTransport` untouched. So the console can answer "what is on that

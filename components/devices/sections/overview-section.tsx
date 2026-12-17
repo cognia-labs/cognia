@@ -180,7 +180,7 @@ export function PresenceSection({ row }: { row: DeviceRow }) {
 }
 
 /**
- * The last liveness probe over the host's management channel (ADR-0224 A4),
+ * The last liveness probe over the host's management channel (ADR-0224),
  * and a way to ask now rather than wait for the next one. The failure text is
  * shown verbatim: "did not answer" and "refused this device" need different
  * fixes.

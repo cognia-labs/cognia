@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Secrets on this host (ADR-0224 A6): the chapter of a remote host's device
+ * Secrets on this host (ADR-0224): the chapter of a remote host's device
  * page that lists what the host keeps for work nobody is watching, and seals
  * more.
  *
@@ -146,7 +146,7 @@ export function HostSecretsSection({
 
   useEffect(() => {
     activeHostIdRef.current = hostId
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- clear draft, confirmations and pending lease on host switch (F13)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clear draft, confirmations and pending lease on host switch
     setKind("provider")
     setName("")
     setValue("")

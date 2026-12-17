@@ -5,7 +5,7 @@
  * "add a host" path makes once an invitation has been redeemed.
  *
  * Two callers share it: the add-host form (a scanned or pasted invitation)
- * and the Host installer (ADR-0235 P5), which redeems the invitation the
+ * and the Host installer (ADR-0235), which redeems the invitation the
  * machine it just installed printed. A label, the always-on role (ADR-0224)
  * and, for an installed Host, the machine it runs on are recorded with the
  * config. Driving the Host straight away is a host switch, so it goes

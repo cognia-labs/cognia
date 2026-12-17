@@ -125,7 +125,7 @@ export function WorkspaceGrantsSection({
 
   useEffect(() => {
     // Auto-load whenever the Host is reachable (desktop Tauri or paired Owner
-    // mobile/web client) or when an explicit loader seam is injected (F15).
+    // mobile/web client) or when an explicit loader seam is injected.
     const shouldAutoLoad = Boolean(deviceId) && reach.available
     if (!shouldAutoLoad) return
     let cancelled = false

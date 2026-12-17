@@ -235,7 +235,7 @@ export interface DevicePresenceSummary {
 }
 
 /**
- * What kind of host a machine is, for a row that is a host (ADR-0224 A4).
+ * What kind of host a machine is, for a row that is a host (ADR-0224).
  *
  *  - `always-on`: the machine the user keeps on for the account's bots,
  *    schedules and connectors: a remote host paired as always-on, or this
@@ -299,7 +299,7 @@ export interface DeviceRow {
   hostRole?: HostRole
   /**
    * Remote-host rows only: the machine this desktop installed the Host on
-   * (ADR-0235 P5), so the page can offer repair, re-pair and uninstall there.
+   * (ADR-0235), so the page can offer repair, re-pair and uninstall there.
    */
   installBinding?: DeviceInstallBinding
   /**
@@ -348,7 +348,7 @@ export interface DeviceRow {
    * "refused this device" need different fixes.
    */
   lastProbe?: RemoteHostProbeInput
-  /** Remote hosts: which side to update, from the last handshake (ADR-0224 A10). */
+  /** Remote hosts: which side to update, from the last handshake (ADR-0224). */
   hostVersion?: HostVersionState
 
   capabilities: readonly DeviceCapabilityCell[]
@@ -398,11 +398,11 @@ export interface RemoteHostInput {
   label: string
   /** Paired as the user's always-on host (ADR-0224). */
   alwaysOn?: boolean
-  /** Installed by this desktop over SSH (ADR-0235 P5). */
+  /** Installed by this desktop over SSH (ADR-0235). */
   installBinding?: DeviceInstallBinding
   /** The last liveness probe this session, if any. */
   lastProbe?: RemoteHostProbeInput
-  /** Which side to update, from the last handshake (ADR-0224 A10). */
+  /** Which side to update, from the last handshake (ADR-0224). */
   version?: HostVersionState
   connectionState: RemoteHostConnectionState
   connectionError?: string
@@ -510,12 +510,12 @@ export interface LocalDeviceInput {
   microvmAvailable: boolean
   /**
    * The `container` tier's adapter is present: this process is an always-on
-   * Host's brain with a sandbox pool (ADR-0224 A8). Absent: it is not.
+   * Host's brain with a sandbox pool (ADR-0224). Absent: it is not.
    */
   containerAvailable?: boolean
   /** `sandbox_health_probe` said the OS sandbox backend is installed. */
   osSandboxAvailable: boolean
-  /** This desktop is in always-on host mode (ADR-0224 A3). */
+  /** This desktop is in always-on host mode (ADR-0224). */
   hostMode?: boolean
   /**
    * This process is the desktop shell, which brokers external remote desktops

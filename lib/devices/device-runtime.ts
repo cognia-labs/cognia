@@ -70,7 +70,7 @@ export function buildLocalShellTiers(
     {
       // Listed even where it cannot run, like `cua-desktop`: a session the
       // always-on Host created keeps the tier, and this row is what explains
-      // why it refuses here (ADR-0224 A8).
+      // why it refuses here (ADR-0224).
       tier: "container",
       available: local.containerAvailable === true,
       reasonKey: local.containerAvailable ? undefined : "containerAlwaysOnHostOnly",
