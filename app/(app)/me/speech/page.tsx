@@ -165,9 +165,10 @@ export default function MobileSpeechPage() {
         <MeSection
           title={t("ttsTitle")}
           description={t("ttsDescription")}
+          withSeparators
           testid="me-section-speech-tts"
         >
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("ttsEnabled")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("ttsEnabledHelp")}</ItemDescription>
@@ -182,7 +183,7 @@ export default function MobileSpeechPage() {
             </ItemActions>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("provider")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("providerHelp")}</ItemDescription>
@@ -218,7 +219,7 @@ export default function MobileSpeechPage() {
           </Item>
 
           {voiceCfg.voices !== null || ttsProvider === "system" ? (
-            <Item size="sm" className="px-0">
+            <Item size="sm">
               <ItemContent>
                 <ItemTitle className="text-xs">{t("voice")}</ItemTitle>
                 <ItemDescription className="text-[11px]">{t("voiceHelp")}</ItemDescription>
@@ -237,7 +238,7 @@ export default function MobileSpeechPage() {
               </ItemContent>
             </Item>
           ) : (
-            <Item size="sm" className="px-0">
+            <Item size="sm">
               <ItemContent>
                 <ItemTitle className="text-xs">{t("voice")}</ItemTitle>
                 <ItemDescription className="text-[11px]">{t("voiceHelp")}</ItemDescription>
@@ -262,7 +263,7 @@ export default function MobileSpeechPage() {
           )}
 
           {ttsProvider === "local-openai-compatible" && (
-            <Item size="sm" className="px-0">
+            <Item size="sm">
               <ItemContent>
                 <ItemTitle className="text-xs">{t("localEndpoint")}</ItemTitle>
                 <ItemDescription className="text-[11px]">{t("localEndpointHelp")}</ItemDescription>
@@ -287,7 +288,7 @@ export default function MobileSpeechPage() {
               voice, so a cloud provider above only describes the desktop:
               offer the device voice the phone actually uses. */}
           {nativeShell && ttsProvider !== "system" && (
-            <Item size="sm" className="px-0">
+            <Item size="sm">
               <ItemContent>
                 <ItemTitle className="text-xs">{t("deviceVoice")}</ItemTitle>
                 <ItemDescription className="text-[11px]">{t("deviceVoiceHelp")}</ItemDescription>
@@ -310,7 +311,7 @@ export default function MobileSpeechPage() {
               keeps them whatever provider is saved. */}
           {(ttsProvider === "system" || nativeShell) && (
             <>
-              <Item size="sm" className="px-0">
+              <Item size="sm">
                 <ItemContent>
                   <ItemTitle className="text-xs">
                     {t("rate")} · {rate.value.toFixed(1)}×
@@ -330,7 +331,7 @@ export default function MobileSpeechPage() {
                 </ItemContent>
               </Item>
 
-              <Item size="sm" className="px-0">
+              <Item size="sm">
                 <ItemContent>
                   <ItemTitle className="text-xs">
                     {t("pitch")} · {pitch.value.toFixed(1)}
@@ -352,7 +353,7 @@ export default function MobileSpeechPage() {
             </>
           )}
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">
                 {t("volume")} · {Math.round(volume.value * 100)}%
@@ -372,7 +373,7 @@ export default function MobileSpeechPage() {
             </ItemContent>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("autoPlay")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("autoPlayHelp")}</ItemDescription>
@@ -390,7 +391,7 @@ export default function MobileSpeechPage() {
         </MeSection>
 
         <MeSection title={t("sttTitle")} testid="me-section-speech-stt">
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("sttLanguage")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("sttLanguageHelp")}</ItemDescription>

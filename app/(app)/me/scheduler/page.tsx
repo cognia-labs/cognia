@@ -617,7 +617,7 @@ function MobileSchedulerBody() {
 
         {/* What needs you stays above the tabs: a failure must not hide
             behind whichever tab was last open. A run parked on your approval
-            needs you most (ADR-0224 A7). */}
+            needs you most (ADR-0224). */}
         <RunApprovalsCard />
         <AttentionBlock
           signals={signals}

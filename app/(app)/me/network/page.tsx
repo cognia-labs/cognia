@@ -59,9 +59,10 @@ function NetworkBody() {
       <MeSection
         title={t("connectivity.title")}
         description={t("connectivity.description")}
+        withSeparators
         testid="me-section-network-connectivity"
       >
-        <Item size="sm" className="px-0" data-testid="network-status">
+        <Item size="sm" data-testid="network-status">
           <ItemContent>
             <ItemTitle className="text-xs">{t("connectivity.statusLabel")}</ItemTitle>
           </ItemContent>
@@ -69,7 +70,7 @@ function NetworkBody() {
             {connected ? t("connectivity.online") : t("connectivity.offline")}
           </Badge>
         </Item>
-        <Item size="sm" className="px-0" data-testid="network-type">
+        <Item size="sm" data-testid="network-type">
           <ItemContent>
             <ItemTitle className="text-xs">{t("connectivity.typeLabel")}</ItemTitle>
           </ItemContent>
@@ -80,7 +81,7 @@ function NetworkBody() {
       <RendezvousCard />
 
       <MeSection title={t("proxy.title")} testid="me-section-network-proxy">
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemContent>
             <ItemDescription>{t("proxy.description")}</ItemDescription>
           </ItemContent>

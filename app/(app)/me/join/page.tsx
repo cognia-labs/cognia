@@ -2,7 +2,7 @@
 
 /**
  * `/me/join`: join an organization or workspace by pasting its invitation
- * (F41). The paste lands on `/invite`, the page a tapped invitation link opens.
+ *. The paste lands on `/invite`, the page a tapped invitation link opens.
  */
 
 import { useTranslations } from "next-intl"

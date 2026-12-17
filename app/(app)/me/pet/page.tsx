@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * `/me/pet` — Settings → Pet on the phone (ADR-0058 D16, ADR-0219).
+ * `/me/pet` — Settings → Pet on the phone (ADR-0058, ADR-0219).
  *
  * The phone's home for the Pet settings section, which is the pet's whole
  * console: a phone cares for its paired desktop's pet from here. It renders

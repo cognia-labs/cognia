@@ -49,10 +49,11 @@ function SlashCommandsBody() {
       <MeSection
         title={t("builtin.title")}
         description={t("builtin.description")}
+        withSeparators
         testid="me-section-slash-commands-builtin"
       >
         {builtin.map((c) => (
-          <Item key={c.name} size="sm" className="px-0" data-testid={`slash-command-row-${c.name}`}>
+          <Item key={c.name} size="sm" data-testid={`slash-command-row-${c.name}`}>
             <ItemContent>
               <ItemTitle className="text-sm">
                 <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">/{c.name}</code>
@@ -68,17 +69,18 @@ function SlashCommandsBody() {
       <MeSection
         title={t("plugin.title")}
         description={t("plugin.description")}
+        withSeparators
         testid="me-section-slash-commands-plugin"
       >
         {plugins.length === 0 ? (
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemDescription>{t("plugin.empty")}</ItemDescription>
             </ItemContent>
           </Item>
         ) : (
           plugins.map((c) => (
-            <Item key={c.id} size="sm" className="px-0" data-testid={`slash-plugin-row-${c.id}`}>
+            <Item key={c.id} size="sm" data-testid={`slash-plugin-row-${c.id}`}>
               <ItemContent>
                 <ItemTitle className="text-sm">
                   <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">/{c.name}</code>

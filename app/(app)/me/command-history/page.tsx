@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Mobile command-history page (ADR-0039 phase 2). Read-only browse/search over
+ * Mobile command-history page (ADR-0039). Read-only browse/search over
  * the durable terminal command history mirrored from the paired desktop by the
  * `terminalHistory` sync handler. The phone never writes history back — the
  * only affordance is tap-to-copy (see `MobileCommandHistory`).

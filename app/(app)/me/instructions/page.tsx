@@ -92,7 +92,12 @@ function InstructionsBody() {
 
   return (
     <div className="flex flex-col gap-4">
-      <MeSection title={t("title")} description={t("description")} testid="me-section-instructions">
+      <MeSection
+        title={t("title")}
+        description={t("description")}
+        withSeparators
+        testid="me-section-instructions"
+      >
         <BiometricRow
           label={t("enabled")}
           help={t("enabledHint")}
@@ -100,7 +105,7 @@ function InstructionsBody() {
           onChange={setEnabled}
           testid="instructions-enabled"
         />
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemContent>
             <ItemTitle className="text-xs">{t("mode.label")}</ItemTitle>
             <Select value={mode} onValueChange={(v) => setMode(v as InstructionMode)}>
@@ -130,7 +135,7 @@ function InstructionsBody() {
           testid="instructions-include-global"
         />
         {includeGlobal ? (
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <Label htmlFor="instructions-global-path" className="text-xs">
                 {t("globalPath")}
@@ -154,7 +159,7 @@ function InstructionsBody() {
           onChange={setLoadProjectAgents}
           testid="instructions-load-agents"
         />
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemContent>
             <Label htmlFor="instructions-extra" className="text-xs">
               {t("extraPaths")}

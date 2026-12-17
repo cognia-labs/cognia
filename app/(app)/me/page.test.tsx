@@ -170,15 +170,23 @@ describe("MePage width gate", () => {
     expect(header?.className).toMatch(/shadow-sm/)
   })
 
-  it("renders all six MeSection groups", () => {
+  it("renders all eight MeSection groups and quick jump pills", () => {
     compactValue = true
     render(<MePage />)
-    expect(screen.getByTestId("me-section-account")).toBeInTheDocument()
-    expect(screen.getByTestId("me-section-appearance")).toBeInTheDocument()
-    expect(screen.getByTestId("me-section-connection")).toBeInTheDocument()
-    expect(screen.getByTestId("me-section-automation")).toBeInTheDocument()
-    expect(screen.getByTestId("me-section-data")).toBeInTheDocument()
-    expect(screen.getByTestId("me-section-about")).toBeInTheDocument()
+    for (const id of [
+      "account",
+      "appearance",
+      "ai",
+      "extensions",
+      "connection",
+      "automation",
+      "data",
+      "about",
+    ]) {
+      expect(screen.getByTestId(`me-section-${id}`)).toBeInTheDocument()
+      expect(screen.getByTestId(`me-jump-${id}`)).toBeInTheDocument()
+    }
+    expect(screen.getByTestId("me-section-jump")).toBeInTheDocument()
   })
 
   it("reflows the section grid responsively (2-col tablet, 3-col landscape)", () => {
@@ -232,11 +240,11 @@ describe("MePage width gate", () => {
     expect(screen.getByTestId("me-row-devices")).toHaveTextContent("ABCDEFGH")
   })
 
-  it("shows the last-synced stamp on the sync row when sync state exists", () => {
+  it("shows the localized last-synced stamp on the sync row when sync state exists", () => {
     compactValue = true
     syncStates.current = { sessions: { lastSyncAt: Date.now() - 120_000 } }
     render(<MePage />)
-    expect(screen.getByTestId("me-row-sync")).toHaveTextContent(/ago/)
+    expect(screen.getByTestId("me-row-sync")).toHaveTextContent("sync.minutesAgo")
   })
 
   it("renders null and redirects to the account overview on a wide viewport", () => {
@@ -266,12 +274,17 @@ describe("MePage search", () => {
     expect(screen.queryByTestId("me-section-account")).toBeNull()
   })
 
-  it("shows an empty state when nothing matches", () => {
+  it("shows an empty state with a clear CTA when nothing matches", () => {
     compactValue = true
     render(<MePage />)
-    fireEvent.change(screen.getByTestId("me-search-input"), { target: { value: "zzzzzzz" } })
+    const input = screen.getByTestId("me-search-input") as HTMLInputElement
+    fireEvent.change(input, { target: { value: "zzzzzzz" } })
     expect(screen.getByTestId("me-search-empty")).toBeInTheDocument()
     expect(screen.queryByTestId("me-search-results")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("me-search-empty-clear"))
+    expect(input.value).toBe("")
+    expect(screen.getByTestId("me-section-account")).toBeInTheDocument()
   })
 })
 

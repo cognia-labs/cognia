@@ -184,7 +184,7 @@ export default function MobileConversationPage() {
             onChange={(v) => void setSidebar({ showPreview: v })}
             testid="conversation-sidebar-preview"
           />
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("sidebarGroupBy")}</ItemTitle>
               <ItemDescription className="text-xs">{t("sidebarGroupByHelp")}</ItemDescription>

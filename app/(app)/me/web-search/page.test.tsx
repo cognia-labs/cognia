@@ -184,9 +184,9 @@ describe("MobileWebSearchPage", () => {
     }
   })
 
-  it("disables the result-count picker until search is enabled", () => {
+  it("keeps the result-count picker editable even when pre-search is off", () => {
     render(<Page />)
-    expect(screen.getByTestId("web-search-max-results")).toBeDisabled()
+    expect(screen.getByTestId("web-search-max-results")).not.toBeDisabled()
   })
 
   it("toggling search persists and enqueues a server-bound update", async () => {
@@ -233,17 +233,17 @@ describe("MobileWebSearchPage", () => {
     expect(saveMock).toHaveBeenCalledWith({ searchFallbackEnabled: false })
   })
 
-  it("disables the provider + fallback until search is enabled", () => {
+  it("keeps provider + fallback editable even when pre-search is off", () => {
     render(<Page />)
-    expect(screen.getByTestId("web-search-provider")).toBeDisabled()
-    expect(screen.getByTestId("web-search-fallback")).toBeDisabled()
+    expect(screen.getByTestId("web-search-provider")).not.toBeDisabled()
+    expect(screen.getByTestId("web-search-fallback")).not.toBeDisabled()
   })
 
-  it("falls back to disabled + default count when settings are absent", () => {
+  it("falls back to unchecked pre-search + default count when settings are absent", () => {
     settingsRef.current = undefined
     render(<Page />)
     expect(screen.getByTestId("web-search-enabled")).not.toBeChecked()
-    expect(screen.getByTestId("web-search-max-results")).toBeDisabled()
+    expect(screen.getByTestId("web-search-max-results")).toHaveValue("5")
   })
 
   it("hides the provider-key section in paired mode", () => {
@@ -273,5 +273,14 @@ describe("MobileWebSearchPage", () => {
     render(<Page />)
     fireEvent.change(screen.getByTestId("web-search-provider"), { target: { value: "bing" } })
     expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps provider, maxResults, and fallback editable when searchEnabled is off and supports synced desktop maxResults", () => {
+    settingsRef.current = { searchEnabled: false, searchMaxResults: 7 }
+    render(<Page />)
+    expect(screen.getByTestId("web-search-provider")).not.toBeDisabled()
+    expect(screen.getByTestId("web-search-max-results")).not.toBeDisabled()
+    expect(screen.getByTestId("web-search-fallback")).not.toBeDisabled()
+    expect(screen.getByTestId("web-search-max-results")).toHaveValue("7")
   })
 })

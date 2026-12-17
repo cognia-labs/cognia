@@ -5,7 +5,7 @@
  *
  * The desktop `eval` settings section is pure `AppSettings.evalSettings`
  * persistence (judge model, default k / scorers, gate thresholds, cost guard)
- * with no Tauri dependency, so it embeds directly per ADR-0056 D3 rather than
+ * with no Tauri dependency, so it embeds directly per ADR-0056 rather than
  * getting a mobile rewrite. It was the only non-`desktopOnly` settings section
  * left without a `/me` entry.
  */

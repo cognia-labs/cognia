@@ -60,7 +60,7 @@ export default function MobileWorkflowsSettingsPage() {
         description={t("sectionDescription")}
         testid="me-section-workflows-settings"
       >
-        <Item size="sm" className="px-0">
+        <Item size="sm">
           <ItemContent>
             <ItemTitle className="text-xs">{t("tierLabel")}</ItemTitle>
             <Select

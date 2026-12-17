@@ -38,10 +38,11 @@ function HooksBody() {
       <MeSection
         title={t("builtin.title")}
         description={t("builtin.description")}
+        withSeparators
         testid="me-section-hooks-builtin"
       >
         {BUILTIN_HOOKS.map((def) => (
-          <Item key={def.id} size="sm" className="px-0" data-testid={`hook-row-${def.id}`}>
+          <Item key={def.id} size="sm" data-testid={`hook-row-${def.id}`}>
             <ItemContent>
               <ItemTitle className="flex items-center gap-2 text-sm">
                 <span className="truncate">{tb(`items.${def.id}.label`)}</span>

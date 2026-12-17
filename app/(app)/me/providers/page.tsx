@@ -104,9 +104,10 @@ export default function MobileProvidersPage() {
         <MeSection
           title={t("sectionTitle")}
           description={t("sectionDescription")}
+          withSeparators
           testid="me-section-providers"
         >
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("provider")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("providerHelp")}</ItemDescription>
@@ -130,7 +131,7 @@ export default function MobileProvidersPage() {
             </ItemContent>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <Label htmlFor="byok-api-key" className="text-xs">
                 {t("apiKey")}
@@ -152,7 +153,7 @@ export default function MobileProvidersPage() {
             </ItemContent>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <Label htmlFor="byok-base-url" className="text-xs">
                 {t("baseUrl")}
@@ -177,14 +178,16 @@ export default function MobileProvidersPage() {
             </ItemContent>
           </Item>
 
-          <Button
-            onClick={() => void onSave()}
-            disabled={!apiKey.trim() && !baseURL.trim()}
-            data-testid="byok-save"
-            className="mt-1"
-          >
-            {saved ? t("savedCta") : t("saveCta")}
-          </Button>
+          <div className="px-4 py-3">
+            <Button
+              onClick={() => void onSave()}
+              disabled={!apiKey.trim() && !baseURL.trim()}
+              data-testid="byok-save"
+              className="w-full"
+            >
+              {saved ? t("savedCta") : t("saveCta")}
+            </Button>
+          </div>
         </MeSection>
       </div>
     </SubPageShell>

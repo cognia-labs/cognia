@@ -52,10 +52,15 @@ export default function MobileWebSearchPage() {
   const update = useSettingsPatch()
 
   const searchEnabled = settings?.searchEnabled ?? false
-  const searchMaxResults = settings?.searchMaxResults ?? 10
+  const searchMaxResults = settings?.searchMaxResults ?? 5
   const defaultSearchProvider = settings?.defaultSearchProvider ?? "tavily"
   const searchFallbackEnabled = settings?.searchFallbackEnabled ?? true
   const standalone = isStandaloneChatMode()
+  const maxResultOptions = MAX_RESULT_PRESETS.includes(
+    searchMaxResults as (typeof MAX_RESULT_PRESETS)[number]
+  )
+    ? [...MAX_RESULT_PRESETS]
+    : [...MAX_RESULT_PRESETS, searchMaxResults].sort((a, b) => a - b)
 
   return (
     <SubPageShell title={t("title")} backAria={t("backAria")} testid="mobile-web-search-page">
@@ -63,9 +68,10 @@ export default function MobileWebSearchPage() {
         <MeSection
           title={t("sectionTitle")}
           description={t("sectionDescription")}
+          withSeparators
           testid="me-section-web-search"
         >
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("enabled")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("enabledHelp")}</ItemDescription>
@@ -80,7 +86,7 @@ export default function MobileWebSearchPage() {
             </ItemActions>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("provider")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("providerHelp")}</ItemDescription>
@@ -92,7 +98,6 @@ export default function MobileWebSearchPage() {
                     void update({ defaultSearchProvider: id })
                   }
                 }}
-                disabled={!searchEnabled}
               >
                 <SelectTrigger
                   data-testid="web-search-provider"
@@ -121,14 +126,13 @@ export default function MobileWebSearchPage() {
             </ItemContent>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("maxResults")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("maxResultsHelp")}</ItemDescription>
               <Select
                 value={String(searchMaxResults)}
                 onValueChange={(v) => void update({ searchMaxResults: Number(v) })}
-                disabled={!searchEnabled}
               >
                 <SelectTrigger
                   data-testid="web-search-max-results"
@@ -138,7 +142,7 @@ export default function MobileWebSearchPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {MAX_RESULT_PRESETS.map((n) => (
+                  {maxResultOptions.map((n) => (
                     <SelectItem key={n} value={String(n)}>
                       {t("resultsCount", { count: n })}
                     </SelectItem>
@@ -148,7 +152,7 @@ export default function MobileWebSearchPage() {
             </ItemContent>
           </Item>
 
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{t("fallback")}</ItemTitle>
               <ItemDescription className="text-[11px]">{t("fallbackHelp")}</ItemDescription>
@@ -157,7 +161,6 @@ export default function MobileWebSearchPage() {
               <Switch
                 checked={searchFallbackEnabled}
                 onCheckedChange={(v) => void update({ searchFallbackEnabled: v })}
-                disabled={!searchEnabled}
                 data-testid="web-search-fallback"
                 aria-label={t("fallback")}
               />

@@ -1,16 +1,15 @@
 "use client"
 
 /**
- * Mobile Agent defaults page (ADR-0056, Wave 1). Exposes the agent-default
- * preferences that already sync desktop→phone but were not editable from the
- * phone: permission mode, default system prompt, thinking budget, and the
- * bare/brief/debug behavior toggles.
+ * Mobile Agent defaults page (ADR-0056).
  *
- * These only have a real backend when paired (the standalone BYOK engine runs
- * no agent loop / permission modes — decision D2), so the body is wrapped in
- * `<PairedOnly>`. Raising the permission mode toward a more autonomous setting
- * is biometric-gated (decision D4) via `useBiometricGuard` +
- * `escalatesPermissionMode` (the permission lattice, ADR-0268 §8).
+ * Edits synced agent-default preferences from a paired phone: permission mode,
+ * default system prompt, thinking budget, and bare/brief/debug behavior toggles.
+ *
+ * Wrapped in `<PairedOnly>` because the standalone BYOK mobile engine has no
+ * agent loop or permission modes. Raising the permission mode to a more
+ * autonomous level requires biometric confirmation (`useBiometricGuard` +
+ * `escalatesPermissionMode`, ADR-0268).
  */
 
 import { useTranslations } from "next-intl"

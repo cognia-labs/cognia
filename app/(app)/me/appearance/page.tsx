@@ -43,7 +43,7 @@ export default function MobileAppearancePage() {
       testid="mobile-appearance-page"
       headerAccessory={<SectionResetButton sectionId="appearance" />}
     >
-      <AppearanceSection />
+      <AppearanceSection embeddedInMobileSubPage />
     </SubPageShell>
   )
 }

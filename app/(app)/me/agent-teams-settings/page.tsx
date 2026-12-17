@@ -5,7 +5,7 @@
  *
  * This page predates ADR-0140 and rested on a premise that ADR-0140 removed.
  * It was a `<PairedOnly>` READ-ONLY list of Squad templates, on the reasoning
- * (ADR-0056 D6) that "agent teams are a desktop-collaboration runtime" and the
+ * (ADR-0056) that "agent teams are a desktop-collaboration runtime" and the
  * standalone in-webview engine "runs no agent loop", so a phone could only look
  * at what a paired desktop would launch.
  *

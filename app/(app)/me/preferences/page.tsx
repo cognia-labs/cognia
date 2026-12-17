@@ -125,8 +125,12 @@ export default function MobilePreferencesPage() {
 
         {/* Titled for both rows: "Font scale" headed a section whose second
             row is the default model. */}
-        <MeSection title={tPanel("displayAndModelTitle")} testid="me-section-pref-display">
-          <Item size="sm" className="px-0">
+        <MeSection
+          title={tPanel("displayAndModelTitle")}
+          withSeparators
+          testid="me-section-pref-display"
+        >
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{tPanel("fontScale")}</ItemTitle>
               <Select
@@ -148,7 +152,7 @@ export default function MobilePreferencesPage() {
               </Select>
             </ItemContent>
           </Item>
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{tPanel("defaultModel")}</ItemTitle>
               <Input

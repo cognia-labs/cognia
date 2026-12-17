@@ -1,19 +1,19 @@
 "use client"
 
 /**
- * "Me" tab (Wave 2.4 → /me iOS-style refactor → search + favorites + adaptive
- * layout).
+ * "Me" tab — iOS Settings-style layout with search, favorites, and adaptive
+ * columns.
  *
  * iOS Settings layout:
  *   ┌─ Header (sticky)                                  ─┐
- *   │  我的                              [ConnectionBadge]│
+ *   │  Me                                [ConnectionBadge]│
  *   ├─ Search (filters the grouped rows)                 ┤
  *   ├─ AccountCard  (live identity + 5h/7d usage)        ┤
- *   ├─ TodayStatsCard  (sessions · drafts · backup · 存储)┤
+ *   ├─ TodayStatsCard  (sessions · drafts · backup · storage)┤
  *   ├─ QuickActionGrid (theme · lang · CU · scan)        ┤
  *   ├─ TransportTierIndicator (how we reach the desktop) ┤
  *   ├─ NotificationPermissionCta (auto-hides when granted)┤
- *   ├─ MeSection: 常用 (pinned rows, when any)           ┤
+ *   ├─ MeSection: Pinned (pinned rows, when any)         ┤
  *   ├─ MeSection × 6 (account / appearance / connection / ┤
  *   │                 automation / data / about)          │
  *   └─ SignOutButton (biometric-gated, clears both)      ┘
@@ -62,13 +62,15 @@ import { useCompanionConfig } from "@/hooks/companion/use-companion-config"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { Button } from "@/components/ui/button"
+import { formatCompanionRelativeTime } from "@/lib/companion/format-relative-time"
 import { snapshotSyncStates } from "@/lib/sync/companion-sync"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { bucketTelemetryCount } from "@/lib/telemetry/settings-metrics"
-import { formatRelative } from "@cognia/time"
 
 export default function MePage() {
   const t = useTranslations("mobile.me")
+  const tConn = useTranslations("mobile.connectionState")
   // `/me` is the phone-shaped settings hub. It used to be gated on the
   // Capacitor runtime, which meant a 375px browser was redirected away from
   // the only settings surface that fits it, into the desktop shell it cannot
@@ -105,8 +107,8 @@ export default function MePage() {
     const states = snapshotSyncStates()
     const max = Object.values(states).reduce((acc, s) => Math.max(acc, s.lastSyncAt ?? 0), 0)
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLastSyncedLabel(max > 0 ? formatRelative(max) : undefined)
-  }, [compact, mounted])
+    setLastSyncedLabel(max > 0 ? formatCompanionRelativeTime(max, tConn) : undefined)
+  }, [compact, mounted, tConn])
 
   // Rows a paired host must advertise (the pet console) come and go with its
   // manifest. Filtered once here so search and a stale pin cannot resurface a
@@ -214,6 +216,14 @@ export default function MePage() {
     )
   }
 
+  const jumpToSection = (section: string) => {
+    const target = document.getElementById(`me-section-${section}`)
+    target?.scrollIntoView?.({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "start",
+    })
+  }
+
   return (
     <main
       className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background safe-area-pt"
@@ -227,7 +237,7 @@ export default function MePage() {
     >
       <header
         className={cn(
-          "sticky top-0 z-10 border-b bg-background/95 px-4 py-3 backdrop-blur transition-shadow supports-[backdrop-filter]:bg-background/75",
+          "sticky top-0 z-10 border-b bg-background/95 px-4 py-3 backdrop-blur-md transition-shadow",
           scrolled && "shadow-sm"
         )}
         data-scrolled={scrolled}
@@ -251,19 +261,50 @@ export default function MePage() {
 
         {query.trim() ? (
           filtered.length > 0 ? (
-            <MeSection title={t("searchResults")} testid="me-search-results">
+            <MeSection
+              title={t("searchResultsCount", { count: filtered.length })}
+              withSeparators
+              testid="me-search-results"
+            >
               {filtered.map((entry) => renderEntry(entry))}
             </MeSection>
           ) : (
-            <p
-              className="px-1 py-10 text-center text-sm text-muted-foreground"
+            <div
+              className="flex flex-col items-center gap-3 px-1 py-10 text-center"
               data-testid="me-search-empty"
             >
-              {t("searchEmpty")}
-            </p>
+              <p className="text-sm text-muted-foreground">{t("searchEmpty")}</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setQuery("")}
+                data-testid="me-search-empty-clear"
+              >
+                {t("searchClear")}
+              </Button>
+            </div>
           )
         ) : (
           <>
+            <nav
+              aria-label={t("sectionJumpAria")}
+              data-testid="me-section-jump"
+              className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {ME_SECTION_ORDER.map((section) => (
+                <button
+                  key={section}
+                  type="button"
+                  onClick={() => jumpToSection(section)}
+                  data-testid={`me-jump-${section}`}
+                  className="shrink-0 rounded-pill border border-border/70 bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors active:bg-muted/70 hover:text-foreground"
+                >
+                  {t(ME_SECTION_TITLE_KEY[section])}
+                </button>
+              ))}
+            </nav>
+
             <motion.section
               className="flex flex-col gap-3"
               initial={reduceMotion ? false : "initial"}
@@ -291,7 +332,7 @@ export default function MePage() {
             </motion.section>
 
             {pinnedEntries.length > 0 ? (
-              <MeSection title={t("sectionFavorites")} testid="me-section-favorites">
+              <MeSection title={t("sectionFavorites")} withSeparators testid="me-section-favorites">
                 {pinnedEntries.map((entry) => renderEntry(entry, { favorite: true }))}
               </MeSection>
             ) : null}
@@ -300,7 +341,9 @@ export default function MePage() {
               {ME_SECTION_ORDER.map((section) => (
                 <MeSection
                   key={section}
+                  id={`me-section-${section}`}
                   title={t(ME_SECTION_TITLE_KEY[section])}
+                  withSeparators
                   testid={`me-section-${section}`}
                 >
                   {section === "about" ? <VersionRow /> : null}

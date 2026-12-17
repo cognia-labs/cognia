@@ -100,7 +100,7 @@ function McpBody() {
       </p>
 
       {servers && servers.length > 0 ? (
-        <MeSection title={t("sectionTitle")} testid="me-section-mcp">
+        <MeSection title={t("sectionTitle")} withSeparators testid="me-section-mcp">
           {servers.map((server: McpServerSummary) => (
             <McpServerRow
               key={server.id}
@@ -112,7 +112,7 @@ function McpBody() {
         </MeSection>
       ) : (
         <MeSection title={t("sectionTitle")} testid="me-section-mcp">
-          <Item size="sm" className="px-0">
+          <Item size="sm">
             <ItemContent>
               <ItemDescription className="text-xs" data-testid="mcp-empty">
                 {t("empty")}
@@ -153,8 +153,8 @@ function McpServerRow({
   const deniedCount = tools.filter((tool) => isToolDenied(tool, server)).length
 
   return (
-    <div className="py-1" data-testid={`mcp-row-${server.id}`}>
-      <Item size="sm" className="px-0">
+    <div data-testid={`mcp-row-${server.id}`}>
+      <Item size="sm">
         <ItemMedia>
           <ServerIcon className="size-4 text-muted-foreground" aria-hidden />
         </ItemMedia>
