@@ -15,13 +15,13 @@ use serde::{Deserialize, Serialize};
 // Constants
 // ---------------------------------------------------------------------------
 
-/// 24 hours in seconds — the headless brain's service token (ADR-0059 W4).
+/// 24 hours in seconds — the headless Node backend's service token (ADR-0059).
 /// Short-lived and re-minted on every brain spawn + on a 12h refresh timer,
 /// so a leaked token expires fast; the loopback-peer check in the middleware
 /// is the primary defense.
 const SERVICE_TTL_SECS: i64 = 24 * 3600;
 
-/// `device_id` stamped on the headless brain's service token. The brain is a
+/// `device_id` stamped on the headless Node backend's service token. The brain is a
 /// singleton localhost client, not a paired device.
 pub const SERVICE_DEVICE_ID: &str = "brain-local";
 
@@ -93,7 +93,7 @@ pub fn issue_scoped_jwt_for_test(
     Ok(token)
 }
 
-/// Issue the headless brain's service JWT signed with `secret` (ADR-0059 W4).
+/// Issue the headless Node backend's service JWT signed with `secret` (ADR-0059).
 ///
 /// Carries `scope = "service"` and a fixed `device_id` ([`SERVICE_DEVICE_ID`]).
 /// The middleware additionally requires the request to originate from loopback
@@ -264,7 +264,7 @@ mod tests {
             // The second site refuses the service plane as an acceptance admin.
             ("crates/cognia-companion-rpc/src/managed_desktops.rs", include_str!("../../cognia-companion-rpc/src/managed_desktops.rs"), 2),
             ("crates/cognia-companion-rpc/src/remote_desktops.rs", include_str!("../../cognia-companion-rpc/src/remote_desktops.rs"), 1),
-            // P6c: the eighth site keeps the operator outside person session authority.
+            // The eighth site keeps the operator outside person session authority.
             ("crates/cognia-companion-rpc/src/rpc.rs", include_str!("../../cognia-companion-rpc/src/rpc.rs"), 8),
             ("crates/cognia-companion-rpc/src/rpc/service_plane.rs", include_str!("../../cognia-companion-rpc/src/rpc/service_plane.rs"), 8),
             ("crates/cognia-companion-rpc/src/rpc/source_control.rs", include_str!("../../cognia-companion-rpc/src/rpc/source_control.rs"), 2),

@@ -1,4 +1,4 @@
-//! Who may call the companion and what they may do (ADR-0196 P4).
+//! Who may call the companion and what they may do (ADR-0196).
 //!
 //! The SQLite security ledger and the identity resolved against it, the deny
 //! list and elevated grants, service tokens and OIDC validation, step-up

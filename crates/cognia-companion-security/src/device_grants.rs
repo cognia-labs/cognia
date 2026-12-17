@@ -161,7 +161,7 @@ pub const WORKSPACE_WRITE_COMMANDS: &[&str] = &[
 ///   what this device holds. The Host injects the caller's grants
 ///   (`callerDeviceGrants`), which for a restricted device is an empty list, so
 ///   its client degrades every surface it cannot use instead of waiting on a
-///   manifest it was refused (ADR-0253 D05).
+///   manifest it was refused (ADR-0253).
 ///
 /// The event stream is not here: it carries the Host's session and state
 /// events, and its socket ticket still requires `host.observe`.

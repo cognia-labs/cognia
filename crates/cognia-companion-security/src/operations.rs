@@ -1,4 +1,4 @@
-//! The one long-running operation document (ADR-0175 B3, after AIP-151).
+//! The one long-running operation document (ADR-0175, after AIP-151).
 //!
 //! A command the durable ledger is still running answers 202 with an
 //! `Operation` whose `done` is false. `GET /api/operations/{id}` and

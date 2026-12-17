@@ -1,4 +1,4 @@
-//! Append-only audit trail for RCE-grade companion RPCs (ADR-0059 D6 / R11).
+//! Append-only audit trail for RCE-grade companion RPCs (ADR-0059 / R11).
 //!
 //! Every `spawn/send/kill/status_external_agent` decision — allow AND deny —
 //! appends one JSON line to `<data_dir>/audit.log`. The log is the forensic

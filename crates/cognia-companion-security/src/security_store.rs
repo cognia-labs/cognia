@@ -1235,7 +1235,7 @@ impl SecurityStore {
     }
 
     /// Register a device whose client data plane is its person's OWN
-    /// partition (multi-tenant Host, plan §9a). A member device then also
+    /// partition (multi-tenant Host). A member device then also
     /// gets `client.write`: on a single-user Host that write would reach the
     /// owner's data, here it can only reach the caller's own partition.
     #[allow(clippy::too_many_arguments)]
@@ -9824,7 +9824,7 @@ CREATE TABLE devices (
     }
 
     /// A16: the committed class, not the registration route's default.
-    /// A04 (D1): the class change is the one write that makes a restricted
+    /// A04: the class change is the one write that makes a restricted
     /// device a Host-level device. It takes the Owner class and grant set,
     /// ends the workspace grants, records both classes in its own audit row
     /// and advances the authorization revision; the restricted refusal stays

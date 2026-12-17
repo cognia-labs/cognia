@@ -4,7 +4,7 @@
 //! to that existing brokered launch contract; all accept an org provider through
 //! gateway translation. Runtimes without a brokered launch remain unavailable.
 //! Availability
-//! is credential coverage only, never permission to execute (P6d/P6e).
+//! is credential coverage only, never permission to execute.
 use cognia_secrets::secret_store;
 use serde::{Deserialize, Serialize};
 use crate::org_credentials::{validate_org, OrgCredentials};
@@ -29,7 +29,7 @@ const AGENT_PROVIDERS: &[(&str, Option<&str>)] = &[
     ("cline", None),
 ];
 
-/// P6d: reuse the runtime catalog's launch identity and the single bundled
+/// Reuse the runtime catalog's launch identity and the single bundled
 /// allowlist table above. Absolute/legacy npx commands cannot select a bundle.
 pub fn person_runtime_matches(runtime: &str, command: &str, args: &[String]) -> bool {
     let catalog: serde_json::Value = match serde_json::from_str(include_str!("../../../protocol/external-agent-runtimes.json")) {

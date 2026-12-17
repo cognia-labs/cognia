@@ -1,7 +1,7 @@
 //! OIDC resource-server validation for the companion API inbound gateway
-//! (ADR-0059 cloud/headless brain — Logto integration).
+//! (ADR-0059 cloud/headless Node backend — Logto integration).
 //!
-//! In a multi-tenant **cloud/headless brain**, cgnp3 registration carries a
+//! In a multi-tenant **cloud/headless Node backend**, cgnp3 registration carries a
 //! Logto-issued **OIDC access token** (OAuth 2.1 resource-server model). This
 //! module validates that registration credential. Steady-state public device
 //! requests use separately minted, short-lived P-256 DPoP-bound access tokens.
@@ -18,7 +18,7 @@
 //! 4. confirm the token's `scope` claim carries every scope the route requires.
 //!
 //! Steps 1–3 are the workspace's one JWT verifier and JWKS cache, in
-//! `cognia_tenant_auth::oidc` (ADR-0253 D01); this module adds what a device
+//! `cognia_tenant_auth::oidc` (ADR-0253); this module adds what a device
 //! registration needs on top: the route's required scopes (step 4), the
 //! Logto group mapping, and the Host's egress policy for the JWKS fetch.
 //! [`verify_access_token`] runs against an already-fetched

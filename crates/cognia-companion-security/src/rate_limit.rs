@@ -1,4 +1,4 @@
-//! Per-device rate limiting (Wave 3.3) — in-house token bucket.
+//! Per-device rate limiting — in-house token bucket.
 //!
 //! `tower_governor` would be the ideal off-the-shelf choice, but we
 //! avoid the new crate dep and roll a focused implementation: per-
