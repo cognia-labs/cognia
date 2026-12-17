@@ -102,7 +102,7 @@ pub struct FleetCapabilities {
 pub struct AgentRuntimeCapabilities {
     pub agent: FleetAgent,
     /// The process that announced them (OpenCode: the server its plugin runs
-    /// in). Two OpenCode servers can differ, so each keeps its own (F35).
+    /// in). Two OpenCode servers can differ, so each keeps its own.
     pub instance: u32,
     pub send_message: bool,
     pub interrupt: bool,
@@ -117,7 +117,7 @@ pub struct AgentRuntimeCapabilities {
     pub last_contact_at: u64,
     /// Contact within [`RUNTIME_CONTACT_TTL_MS`]. An announcement alone,
     /// however recent once, does not prove the channel still answers, so a
-    /// silent instance's controls switch off (F35).
+    /// silent instance's controls switch off.
     pub live: bool,
 }
 
@@ -585,7 +585,7 @@ impl FleetRegistry {
     }
 
     /// An instance reached its command channel (a command poll). Returns
-    /// whether its controls came back on (F35).
+    /// whether its controls came back on.
     pub fn touch_runtime_contact(&mut self, agent: FleetAgent, instance: u32, now_ms: u64) -> bool {
         let Some(probe) = self.runtime_capabilities.get_mut(&(agent, instance)) else {
             return false;
@@ -933,7 +933,7 @@ impl FleetRegistry {
                         if mid_turn && !parked_on_user && entry.pending_permission.is_none() =>
                     {
                         // Only a display hint — the real approval flow arrives
-                        // via the PermissionRequest long-poll (P3).
+                        // via the PermissionRequest long-poll.
                         entry.status = FleetStatus::WaitingPermission;
                     }
                     _ => {}
@@ -2460,7 +2460,7 @@ mod tests {
     }
 
     /// Two OpenCode servers announce their own controls; a session takes the
-    /// ones of the server it runs in (F35).
+    /// ones of the server it runs in.
     #[test]
     fn each_opencode_server_keeps_its_own_controls() {
         let mut reg = FleetRegistry::new();
@@ -2501,7 +2501,7 @@ mod tests {
 
     /// An announcement once is not proof the channel still answers: a server
     /// silent past the TTL loses its controls, and its next poll brings them
-    /// back (F35).
+    /// back.
     #[test]
     fn a_silent_command_channel_loses_its_controls() {
         let mut reg = FleetRegistry::new();

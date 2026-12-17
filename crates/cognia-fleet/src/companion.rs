@@ -1,4 +1,4 @@
-//! What a Fleet snapshot reads from the companion core (ADR-0196 P6d).
+//! What a Fleet snapshot reads from the companion core (ADR-0196).
 //!
 //! A snapshot is projected for a tenant only when that tenant's brain is the
 //! one connected (or, with no brain, on a single-user host), and it lists the

@@ -12,7 +12,7 @@
 //! the axum handlers — which only get `SharedState` — and the Tauri commands
 //! share it without threading an `AppHandle` through the router.
 //!
-//! ADR-0196 P6d: moved out of `app_lib`. The island windows and the monitor
+//! ADR-0196: moved out of `app_lib`. The island windows and the monitor
 //! commands that start the companion listener stay in the desktop, which
 //! re-exports this crate as `fleet`, installs a [`FleetUpdateSink`] for the
 //! island webview and a [`companion::FleetCompanion`] for tenant projection.
@@ -758,7 +758,7 @@ impl FleetRuntime {
             return Ok(Vec::new());
         }
         // The poll is the channel the island's controls ride on: it keeps
-        // the instance's controls live (F35).
+        // the instance's controls live.
         if let Some(instance) = instance {
             let revived = self.registry.lock().touch_runtime_contact(
                 registry::FleetAgent::Opencode,

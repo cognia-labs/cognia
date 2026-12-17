@@ -59,7 +59,7 @@ struct CommandPollBody {
     #[serde(default)]
     session_ids: Vec<String>,
     /// The OpenCode server the plugin runs in; its poll keeps that instance's
-    /// controls live (F35).
+    /// controls live.
     #[serde(default)]
     pid: Option<u32>,
 }
@@ -104,7 +104,7 @@ struct CommandAckBody {
 #[serde(rename_all = "camelCase")]
 struct CommandNackBody {
     id: String,
-    /// The lease this NACK ends; one from an older lease is ignored (F31).
+    /// The lease this NACK ends; one from an older lease is ignored.
     generation: u64,
     kind: super::outbox::NackKind,
     error: String,

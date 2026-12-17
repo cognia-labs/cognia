@@ -3,7 +3,7 @@
 //! Hook scripts forward a whitelist of environment variables inherited from
 //! the agent process (`TERM_PROGRAM`, `ITERM_SESSION_ID`, `VSCODE_PID`…).
 //! Those identify the terminal emulator / editor the user launched the agent
-//! from. Pure functions — the sysinfo parent-chain fallback (P2) plugs in on
+//! from. Pure functions — the sysinfo parent-chain fallback plugs in on
 //! top when env vars are inconclusive.
 
 use serde::Serialize;

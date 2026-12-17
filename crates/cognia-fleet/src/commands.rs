@@ -96,7 +96,7 @@ pub async fn fleet_opencode_outbox_repair() -> Result<outbox::OutboxStatus, Stri
 }
 
 /// Resend or discard a prompt the outbox could not confirm as delivered
-/// (F31). Settings → Fleet lists those prompts; nothing redelivers them
+///. Settings → Fleet lists those prompts; nothing redelivers them
 /// without this.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn fleet_opencode_outbox_resolve(

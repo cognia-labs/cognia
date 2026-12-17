@@ -1,4 +1,4 @@
-//! Control actions on fleet sessions: focus the dispatching terminal (P2).
+//! Control actions on fleet sessions: focus the dispatching terminal.
 //! (Session control for OpenCode rides the plugin command queue in
 //! `fleet/opencode.rs` — there is no HTTP control surface in this module.)
 //!

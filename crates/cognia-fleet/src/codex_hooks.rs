@@ -616,7 +616,7 @@ fn status_at_for_events(
     // Entries alone are not an install: they run the forwarder, which must
     // still be there, runnable, and the one this build writes. A deleted or
     // edited script leaves Codex calling nothing, or calling something else
-    // (F35), so it reads as Stale and the switch offers a reinstall.
+    //, so it reads as Stale and the switch offers a reinstall.
     if written == CodexHooksStatus::Installed && !forwarder_is_current(script) {
         return CodexHooksStatus::Stale;
     }
@@ -1185,7 +1185,7 @@ printf '%s' '{"definitions":{"HookEventName":{"enum":["SessionStart","SessionEnd
         assert_eq!(std::fs::read_to_string(&hooks).unwrap(), "{ not json");
     }
 
-    /// Entries without the forwarder they run are not an install (F35): a
+    /// Entries without the forwarder they run are not an install: a
     /// deleted, edited or non-executable script reads as Stale.
     #[test]
     fn entries_without_the_current_forwarder_are_stale() {
@@ -1229,7 +1229,7 @@ printf '%s' '{"definitions":{"HookEventName":{"enum":["SessionStart","SessionEnd
     }
 
     /// The shared table is the ceiling, and every event in it reaches the
-    /// registry as something it folds (F08).
+    /// registry as something it folds.
     #[test]
     fn the_ceiling_is_the_shared_table_and_every_event_folds() {
         let table: Value = serde_json::from_str(CODEX_HOOK_EVENTS_TABLE).unwrap();
