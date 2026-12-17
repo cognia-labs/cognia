@@ -190,14 +190,14 @@ impl FilteringProxy {
         &self.endpoint
     }
 
-    /// Legacy TCP-only accessor. Unix callers must use `endpoint()`.
-    /// Panics for a Unix listener rather than returning a misleading TCP port.
-    pub fn port(&self) -> u16 {
+    /// Returns the bound TCP port when running over loopback TCP, or `None`
+    /// for Unix-socket and in-memory stream proxies.
+    pub fn port(&self) -> Option<u16> {
         match self.endpoint {
-            ProxyEndpoint::Tcp(port) => port,
-            ProxyEndpoint::Streams => panic!("stream proxy has no TCP port; use endpoint()"),
+            ProxyEndpoint::Tcp(port) => Some(port),
+            ProxyEndpoint::Streams => None,
             #[cfg(unix)]
-            ProxyEndpoint::Unix(_) => panic!("Unix proxy has no TCP port; use endpoint()"),
+            ProxyEndpoint::Unix(_) => None,
         }
     }
 
@@ -2177,8 +2177,9 @@ mod tests {
     #[tokio::test]
     async fn tcp_listener_uses_shared_handler() {
         let mut proxy = FilteringProxy::start(Vec::new()).await.unwrap();
-        assert_eq!(proxy.endpoint(), &ProxyEndpoint::Tcp(proxy.port()));
-        let mut client = TcpStream::connect(("127.0.0.1", proxy.port()))
+        let port = proxy.port().expect("TCP proxy reports a bound port");
+        assert_eq!(proxy.endpoint(), &ProxyEndpoint::Tcp(port));
+        let mut client = TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
         client
@@ -2201,6 +2202,7 @@ mod tests {
         let path = dir.path().join("proxy.sock");
         let mut proxy = FilteringProxy::start_unix(&path, Vec::new()).await.unwrap();
         assert_eq!(proxy.endpoint(), &ProxyEndpoint::Unix(path.clone()));
+        assert_eq!(proxy.port(), None);
         assert!(FilteringProxy::start_unix(&path, Vec::new()).await.is_err());
         let mut client = tokio::net::UnixStream::connect(&path).await.unwrap();
         client

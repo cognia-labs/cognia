@@ -55,27 +55,33 @@ impl MockSandboxBackend {
         }
     }
 
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Force the backend to report unavailable. Used to exercise the
     /// strict-mode deny path (`sandbox unavailable → tool call refused`).
     pub fn set_unavailable(&self) {
-        self.inner.lock().expect("mock lock").available = false;
+        self.lock_inner().available = false;
     }
 
     /// Push a pre-canned result onto the stack. The next call to `run()`
     /// pops the back, so the call order matches LIFO of pushes. Tests
     /// typically only push one.
     pub fn set_next_result(&self, result: Result<SandboxResult, SandboxError>) {
-        self.inner.lock().expect("mock lock").next.push(result);
+        self.lock_inner().next.push(result);
     }
 
     /// Snapshot every recorded call so far.
     pub fn calls(&self) -> Vec<RecordedCall> {
-        self.inner.lock().expect("mock lock").calls.clone()
+        self.lock_inner().calls.clone()
     }
 
     /// Number of times `first_time_setup` was invoked.
     pub fn setup_call_count(&self) -> u32 {
-        self.inner.lock().expect("mock lock").setup_calls
+        self.lock_inner().setup_calls
     }
 }
 
@@ -86,7 +92,7 @@ impl SandboxedExec for MockSandboxBackend {
         command: SandboxCommand,
         policy: SandboxPolicy,
     ) -> Result<SandboxResult, SandboxError> {
-        let mut g = self.inner.lock().expect("mock lock");
+        let mut g = self.lock_inner();
         g.calls.push(RecordedCall { command, policy });
         if let Some(next) = g.next.pop() {
             return next;
@@ -104,18 +110,18 @@ impl SandboxedExec for MockSandboxBackend {
     }
 
     fn is_available(&self) -> bool {
-        self.inner.lock().expect("mock lock").available
+        self.lock_inner().available
     }
 
     async fn first_time_setup(&self) -> Result<(), SandboxError> {
-        let mut g = self.inner.lock().expect("mock lock");
+        let mut g = self.lock_inner();
         g.setup_calls += 1;
         g.available = true;
         Ok(())
     }
 
     fn health(&self) -> SandboxHealth {
-        let g = self.inner.lock().expect("mock lock");
+        let g = self.lock_inner();
         SandboxHealth {
             windows_capabilities: None,
             available: g.available,

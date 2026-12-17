@@ -20,6 +20,10 @@ publish.workspace = true
 name = "cognia_exec_sandbox"
 path = "src/lib.rs"
 
+[features]
+# Expose `mock::MockSandboxBackend` for downstream integration test crates.
+test-support = []
+
 [dependencies]
 # The egress proxy's allow/deny checks and the upstream proxy dialer.
 cognia-net = { path = "../cognia-net" }

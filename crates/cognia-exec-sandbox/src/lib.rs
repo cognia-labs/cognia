@@ -32,6 +32,7 @@ pub mod limits;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(test, feature = "test-support"))]
 pub mod mock;
 #[cfg(unix)]
 pub mod net_bridge;
@@ -366,7 +367,12 @@ async fn maybe_start_proxy(
     }
     match crate::net_proxy::FilteringProxy::start(hosts.clone()).await {
         Ok(proxy) => {
-            let url = format!("http://127.0.0.1:{}", proxy.port());
+            let Some(port) = proxy.port() else {
+                return Err(SandboxError::BackendFailed {
+                    reason: "sandbox network proxy did not bind a TCP port".into(),
+                });
+            };
+            let url = format!("http://127.0.0.1:{port}");
             for key in [
                 "HTTP_PROXY",
                 "HTTPS_PROXY",
@@ -380,10 +386,9 @@ async fn maybe_start_proxy(
             command.env.insert("NO_PROXY".to_string(), String::new());
             command.env.insert("no_proxy".to_string(), String::new());
             // macOS reads this to pin the SBPL egress rule to the proxy port.
-            command.env.insert(
-                "COGNIA_SANDBOX_PROXY_PORT".to_string(),
-                proxy.port().to_string(),
-            );
+            command
+                .env
+                .insert("COGNIA_SANDBOX_PROXY_PORT".to_string(), port.to_string());
             Ok(Some(proxy))
         }
         Err(e) => Err(SandboxError::BackendFailed {

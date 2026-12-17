@@ -1,4 +1,4 @@
-// ADR-0028 Phase 3 (P4.1 foundation) — reusable sandbox launch-prefix renderer.
+// ADR-0028 (P4.1 foundation) — reusable sandbox launch-prefix renderer.
 //
 // `SandboxedExec::run` captures stdout/stderr for one-shot model tool calls.
 // Interactive surfaces — the integrated terminal's PTY — instead need to spawn
@@ -213,7 +213,7 @@ const MACOS_RO_SYSTEM: &[&str] = &[
 /// Render the Linux `bwrap` launch prefix. `bwrap` is the resolved binary
 /// path (bundled or `which bwrap`). `empty_dir` is an empty read-only directory
 /// the caller created (shared `temp/cognia-sandbox-empty`) that is bound over
-/// SECRET stores so they can't be read or created — see [`push_protected_binds`].
+/// SECRET stores so they can't be read or created — see `push_protected_binds`.
 /// Returns argv up to and including `--`.
 pub fn bwrap_prefix(bwrap: &str, scope: &LaunchScope, empty_dir: &Path) -> Vec<String> {
     let mut args: Vec<String> = vec![bwrap.to_string()];

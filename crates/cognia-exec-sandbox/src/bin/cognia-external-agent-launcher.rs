@@ -360,7 +360,9 @@ impl AgentSupervisor {
         let proxy = cognia_exec_sandbox::net_proxy::FilteringProxy::start_with_policy(policy)
             .await
             .map_err(|error| format!("filtering proxy setup failed: {error}"))?;
-        let port = proxy.port();
+        let port = proxy
+            .port()
+            .ok_or_else(|| "filtering proxy did not bind a TCP port".to_string())?;
         self.proxy = Some(proxy);
         let launch = render_macos_launch(&self.args, Some(port))?;
         let mut command = self.command(&launch)?;

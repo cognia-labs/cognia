@@ -3,7 +3,7 @@
 //! On Unix a spawned child is placed in its own process group at spawn
 //! (`process_group(0)` → pgid == child pid) and the whole group is signalled on
 //! termination (`killpg`). On Windows:
-//! - [`windows_job::WindowsJobChild`] launches commands suspended inside a
+//! - `windows_job::WindowsJobChild` (Windows-only) launches commands suspended inside a
 //!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object before resuming the leader,
 //!   so grandchildren cannot escape tree termination or hold inherited pipe
 //!   handles open past timeout/exit/cancellation.
@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 /// Configure `cmd` so the spawned child leads its own process group. No-op on
-/// non-Unix platforms (use [`windows_job::WindowsJobChild`] when strict
+/// non-Unix platforms (use `windows_job::WindowsJobChild` on Windows when strict
 /// tree-level lifecycle control is required on Windows).
 pub fn apply_process_group(cmd: &mut Command) {
     #[cfg(unix)]
@@ -36,7 +36,7 @@ pub fn apply_process_group(cmd: &mut Command) {
 ///   an already-reaped group (`ESRCH`) is ignored.
 /// - On Windows: runs a bounded `taskkill /PID <pid> /T /F` without opening a
 ///   console window. Callers that need death confirmation even after the leader
-///   exits should spawn inside [`windows_job::WindowsJobChild`] instead.
+///   exits should spawn inside `windows_job::WindowsJobChild` instead.
 pub fn kill_process_group(pid: Option<u32>) {
     #[cfg(unix)]
     {

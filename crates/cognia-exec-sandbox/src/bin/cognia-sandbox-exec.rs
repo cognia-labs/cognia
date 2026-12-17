@@ -2,7 +2,7 @@
 //!
 //! The desktop reaches the T1 OS sandbox through the `sandbox_exec` Tauri
 //! command. Every other host, the standalone `cognia-agent` CLI, the supervised
-//! headless brain, a deploy agent, has no Tauri IPC and therefore had no way in
+//! headless Node backend, a deploy agent, has no Tauri IPC and therefore had no way in
 //! at all: `transport.call("sandbox_exec")` throws `unsupported command` on the
 //! CLI's stdio transport. The consequence was not a degraded sandbox but an
 //! absent one, while `sandbox/status` still answered "enabled" from a persisted

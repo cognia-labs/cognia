@@ -1,20 +1,16 @@
-// ADR-0028 Phase 4.4 — Linux `bwrap` (bubblewrap) backend.
-//
-// `bwrap` is the de-facto Linux sandbox primitive (used by Flatpak, the
-// Anthropic sandbox-runtime, srt, etc.). It's a single binary, no daemon,
-// no kernel module — just a setuid (or unprivileged-userns) wrapper around
-// Linux namespaces (`CLONE_NEWUSER`/`PID`/`NET`/`MNT`/`IPC`/`UTS`) plus
-// optional seccomp.
-//
-// Resolution order for the binary:
-//   1. Bundled at `<resource_dir>/bwrap/bwrap` (Tauri ships a static build
-//      for distros that don't have one — `bubblewrap` is in every major
-//      package manager, but bundling sidesteps user-FOR-distro variance).
-//   2. System `bwrap` on PATH (`which bwrap` fallback).
-//
-// The backend is `cfg(target_os = "linux")` only — built modules on Windows
-// / macOS use `UninstalledSandboxBackend` via the `current_backend()`
-// dispatch in `mod.rs`.
+//! Linux `bwrap` (bubblewrap) execution sandbox backend (ADR-0028).
+//!
+//! `bwrap` isolates processes using Linux namespaces
+//! (`CLONE_NEWUSER`/`PID`/`NET`/`MNT`/`IPC`/`UTS`) and optional seccomp filters
+//! without requiring a daemon or kernel module.
+//!
+//! Binary resolution order:
+//!   1. Bundled at `<resource_dir>/bwrap/bwrap` (static build shipped by Tauri
+//!      to avoid per-distro variance).
+//!   2. System `bwrap` on `PATH`.
+//!
+//! Compiled only on `cfg(target_os = "linux")`; other targets dispatch through
+//! `current_backend()` in `lib.rs`.
 
 #![allow(dead_code)]
 

@@ -1,4 +1,4 @@
-// ADR-0028 Phase 4.3 — macOS `sandbox-exec` backend.
+// ADR-0028 — macOS `sandbox-exec` backend.
 //
 // `sandbox-exec` ships in macOS at `/usr/bin/sandbox-exec`. Apple deprecated
 // the public API in 10.7 but the binary remains functional through macOS 26
