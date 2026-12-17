@@ -33,7 +33,7 @@ export default defineHostModule({
     "lib/codeserver/resolve-root.ts",
     "lib/codeserver/web-embed.ts",
   ],
-  // The agent's editor tools (ADR-0088 phase 3). Reading the active editor
+  // The agent's editor tools (ADR-0088). Reading the active editor
   // has no tier: the run's own approval decides, as it always has. Offered on
   // nearly every desktop turn with a workspace, it adds no rule to those
   // turns' rulesets. Four write tools only move the user's

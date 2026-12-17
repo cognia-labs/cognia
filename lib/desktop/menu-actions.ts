@@ -1,10 +1,5 @@
 "use client"
 
-import { DOCS_URL } from "@/lib/constants/external-urls"
-import { settingsHref } from "@/lib/settings/deep-link"
-import { newAgentHref } from "@/lib/agents/routes"
-import { invoke } from "@tauri-apps/api/core"
-
 /**
  * Pure action helpers for the desktop top-menu surface.
  *
@@ -20,6 +15,10 @@ import { invoke } from "@tauri-apps/api/core"
  * defined without component-local state.
  */
 
+import { DOCS_URL } from "@/lib/constants/external-urls"
+import { settingsHref } from "@/lib/settings/deep-link"
+import { newAgentHref } from "@/lib/agents/routes"
+import { invoke } from "@tauri-apps/api/core"
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime"
 
 import { transport } from "@/lib/tauri"

@@ -1,7 +1,4 @@
 "use client"
-import { sessionPersonalSinkContext } from "@/lib/execution/personal-sink"
-
-import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-interception"
 
 // Renderer-side routing fallback retry — when a turn fails with a transient
 // error and the original send carried `aliasResolution.fallbackEntries`,
@@ -13,6 +10,9 @@ import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-in
 // This is the implementation of the P4 follow-up TODO that previously
 // lived in `hooks/chat/use-agent-chat.ts`.
 
+import { sessionPersonalSinkContext } from "@/lib/execution/personal-sink"
+
+import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-interception"
 import { closeSession, sendPrompt } from "@/lib/ai/agent/execution/sidecar-client"
 import { createDiagnostic } from "@cognia/diagnostics"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
@@ -320,7 +320,7 @@ async function issueRetry(
     )
   )
 
-  // Router + Fusion (ADR-0188 D5): a ledgered turn's retry is a visible reroute
+  // Router + Fusion (ADR-0188): a ledgered turn's retry is a visible reroute
   // — the next candidate is routed through the hard filters and gets a run of
   // its own before anything is sent, or the retry does not happen.
   let dispatchOptions = retryOptions
@@ -487,7 +487,7 @@ export async function attemptRoutingFallback(
     return false
   // Never replay after the first visible assistant frame or tool dispatch.
   if (cached.routingCommitted) return false
-  // A ledgered turn reroutes at most MAX_LEDGERED_REROUTES times (ADR-0188 D5).
+  // A ledgered turn reroutes at most MAX_LEDGERED_REROUTES times (ADR-0188).
   const ledgered = Boolean(cached.options.routerFusion)
   if (ledgered && (cached.routerFusionReroutes ?? 0) >= MAX_LEDGERED_REROUTES) return false
 
@@ -527,7 +527,7 @@ export async function attemptRoutingFallback(
         ? ("contentPolicy" as const)
         : undefined
   if (specialKey) {
-    // A refusal is never answered by asking another model (D5): a ledgered
+    // A refusal is never answered by asking another model: a ledgered
     // turn surfaces a content-policy failure as it is.
     if (ledgered && specialKey === "contentPolicy") {
       useChatStore.getState().clearLastSend(sessionId)

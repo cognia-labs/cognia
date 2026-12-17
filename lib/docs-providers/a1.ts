@@ -1,5 +1,5 @@
 /**
- * A1-notation helpers for the Feishu sheets v2 values endpoint, which takes a
+ * Notation helpers for the Feishu sheets v2 values endpoint, which takes a
  * `<sheetId>!A1:<col><row>` range string rather than numeric bounds.
  */
 

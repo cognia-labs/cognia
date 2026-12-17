@@ -1,6 +1,6 @@
 /**
  * Authoritative session-message loader for exports, PNG renders, shares, and
- * plugin export hooks (F1 / F25).
+ * plugin export hooks.
  *
  * On paired companion devices (`mobile-companion` / `cloud-companion`), local
  * Dexie only holds a bounded recent sync window (at most 500 messages globally)

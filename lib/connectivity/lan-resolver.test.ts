@@ -165,4 +165,73 @@ describe("resolveLanBaseUrl", () => {
     expect(scan.calls).toHaveLength(1)
     expect(scan.calls[0].paired).toEqual([{ ip: "192.168.1.5", port: 7891, fingerprint: FP }])
   })
+
+  it("skips scanning when canUsePinnedLanImpl reports pinned LAN is unavailable", async () => {
+    const scan = fakeScan([
+      server({ baseUrl: "https://192.168.1.5:27890", source: "mdns", fingerprint: FP }),
+    ])
+    const result = await resolveLanBaseUrl({
+      config: { baseUrl: "https://192.168.1.5:27890", serverFingerprint: FP },
+      signal: new AbortController().signal,
+      scanLanImpl: scan.impl,
+      canUsePinnedLanImpl: async () => false,
+    })
+    expect(result.lanBaseUrl).toBeNull()
+    expect(scan.calls).toHaveLength(0)
+  })
+
+  it("skips scanning on Capacitor native when stock CapacitorHttp lacks SPKI attestation", async () => {
+    const scope = globalThis as unknown as { Capacitor?: unknown }
+    const previous = scope.Capacitor
+    scope.Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: {
+        CapacitorHttp: {
+          request: jest.fn(),
+        },
+      },
+    }
+    try {
+      const scan = fakeScan([
+        server({ baseUrl: "https://192.168.1.5:27890", source: "mdns", fingerprint: FP }),
+      ])
+      const result = await resolveLanBaseUrl({
+        config: { baseUrl: "https://192.168.1.5:27890", serverFingerprint: FP },
+        signal: new AbortController().signal,
+        scanLanImpl: scan.impl,
+      })
+      expect(result.lanBaseUrl).toBeNull()
+      expect(scan.calls).toHaveLength(0)
+    } finally {
+      scope.Capacitor = previous
+    }
+  })
+
+  it("scans normally on Capacitor native when the HTTP plugin attests SPKI pinning", async () => {
+    const scope = globalThis as unknown as { Capacitor?: unknown }
+    const previous = scope.Capacitor
+    scope.Capacitor = {
+      isNativePlatform: () => true,
+      Plugins: {
+        CapacitorHttp: {
+          request: jest.fn(),
+          getSecurityCapabilities: async () => ({ spkiPinning: true }),
+        },
+      },
+    }
+    try {
+      const scan = fakeScan([
+        server({ baseUrl: "https://192.168.1.5:27890", source: "mdns", fingerprint: FP }),
+      ])
+      const result = await resolveLanBaseUrl({
+        config: { baseUrl: "https://abc.trycloudflare.com", serverFingerprint: FP },
+        signal: new AbortController().signal,
+        scanLanImpl: scan.impl,
+      })
+      expect(result.lanBaseUrl).toBe("https://192.168.1.5:27890")
+      expect(scan.calls).toHaveLength(1)
+    } finally {
+      scope.Capacitor = previous
+    }
+  })
 })

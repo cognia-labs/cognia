@@ -135,7 +135,7 @@ export interface WorkspaceDirPageResult {
 /**
  * Bounded/paginated sibling of {@link listWorkspaceDir} (default/max `5_000`
  * entries per page), used by `ProjectFileTree` so large directories do not
- * serialize or mount unbounded DOM rows at once (G09).
+ * serialize or mount unbounded DOM rows at once.
  */
 export async function listWorkspaceDirPage(
   root: string,

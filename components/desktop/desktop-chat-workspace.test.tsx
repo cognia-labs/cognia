@@ -89,6 +89,7 @@ const bulkAssignToFolder = jest.fn().mockResolvedValue(undefined)
 const reorderSessions = jest.fn().mockResolvedValue(undefined)
 // Every `crossWorkspace` the workspace asked `useSessions` for, in order.
 const useSessionsCrossWorkspace: boolean[] = []
+let mockRetrySessionList: (() => void) | undefined
 const mockListOnlyOptions: boolean[] = []
 let mockPaneSessions: ChatSession[] | undefined
 let activeSessionId: string | null = null
@@ -117,6 +118,7 @@ jest.mock("@/hooks/chat", () => ({
         : listedActiveSession
     return {
       sessions: sessionsRef.current,
+      retrySessionList: mockRetrySessionList,
       paneSessions: mockPaneSessions ?? sessionsRef.current,
       activeSessionId,
       activeSession,
@@ -427,6 +429,7 @@ beforeEach(() => {
   requestChatHome.mockClear()
   bulkAssignToFolder.mockClear()
   useSessionsCrossWorkspace.length = 0
+  mockRetrySessionList = undefined
   mockListOnlyOptions.length = 0
   mockPaneSessions = undefined
   mockConversationSidebar = undefined
@@ -1588,6 +1591,14 @@ test("marks the chat <main> region as a scope-target for chat backgrounds", () =
   const { container } = render(<DesktopChatWorkspace />)
   const main = container.querySelector("main[data-bg-target='chat']")
   expect(main).not.toBeNull()
+})
+
+test("forwards the session query retry action to the sidebar", async () => {
+  mockRetrySessionList = jest.fn()
+  await act(async () => {
+    render(<DesktopChatWorkspace />)
+  })
+  expect(channelListPropsLog.at(-1)?.onRetryLoad).toBe(mockRetrySessionList)
 })
 
 test("ChannelList callback props stay referentially stable across re-renders", () => {

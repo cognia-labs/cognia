@@ -1,4 +1,4 @@
-/** Shared sidecar tool round-trip for desktop, CLI and the headless brain. */
+/** Shared sidecar tool round-trip for desktop, CLI and the headless Node backend. */
 import { loggers } from "@cognia/logging"
 import type {
   sendPluginToolResponse,

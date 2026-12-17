@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Memoized desktop conversation sidebar row (`SessionRow`).
+ *
+ * Renders conversation title and inline rename, agent/platform avatar
+ * identity, unread/attention indicators, metadata badges, and context/overflow
+ * action menus.
+ */
+
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { HoverScrollText } from "@/components/chat/ui/hover-scroll-text"

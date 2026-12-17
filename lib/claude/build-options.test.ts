@@ -6877,6 +6877,130 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
     expect(names).toContain("computer_use")
   })
 
+  it("isolates a selected window to direct local chat and withholds foreground tools even if the probe fails", async () => {
+    const platform = jest.mocked(detectPlatform).mockReturnValue("tauri")
+    const { backgroundWindow } = await import("@/lib/automation/background-window")
+    const first = { windowRef: "private", appName: "hidden" }
+    const third = { windowRef: "other-private", appName: "other-hidden" }
+    const selected = jest
+      .spyOn(backgroundWindow, "selected")
+      .mockImplementation(({ slot = 1 }) => (slot === 1 ? first : slot === 3 ? third : undefined))
+    const reserved = jest.spyOn(backgroundWindow, "reserved").mockReturnValue(true)
+    const supported = jest.spyOn(backgroundWindow, "supported").mockResolvedValue(true)
+    const context = {
+      session: makeSession({ id: "window-chat" }),
+      character: makeChar({ enableComputerUse: true }),
+      turnId: "turn",
+      executionIdentity: { sessionId: "window-chat", turnId: "turn", runId: "window-run" },
+      interactiveChat: true,
+    }
+    try {
+      const tools = (await resolveSendOptions(context)).pluginTools ?? []
+      expect(tools.find((t) => t.name === "desktop_window_act")).toMatchObject({
+        pluginId: "cognia-automation-builtin",
+        jsonSchema: {
+          properties: { slot: { type: "integer", enum: [1, 3] } },
+          required: expect.arrayContaining(["slot"]),
+        },
+        requiresApproval: true,
+      })
+      expect(tools.map((t) => t.name)).toEqual(
+        expect.arrayContaining(["desktop_window_read", "desktop_window_wait"])
+      )
+      expect(tools.some((t) => t.pluginId === "cognia-computer-use")).toBe(false)
+      for (const overrides of [
+        { interactiveChat: false },
+        { character: makeChar({ enableComputerUse: false }) },
+        {
+          session: makeSession({
+            id: "window-chat",
+            computerUseTarget: { connectionId: "remote" },
+          }),
+        },
+        { workspaceRestricted: true },
+        { executionIdentity: undefined },
+        { turnId: "wrong" },
+      ]) {
+        const opts = await resolveSendOptions({ ...context, ...overrides })
+        expect(opts.pluginTools?.some((t) => t.name.startsWith("desktop_window_"))).toBe(false)
+      }
+      const register = jest.fn()
+      mockEgressTaint.mockResolvedValue({ verified: false, marks: [] })
+      const deferred = await resolveSendOptions({
+        ...context,
+        deferredExecutionRun: {},
+        onLocalRunAdmission: register,
+      })
+      expect(deferred.personalEgressFenced).toBe(true)
+      expect(register).toHaveBeenCalledTimes(1)
+      mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+      const admitted: typeof deferred = await register.mock.calls[0][0](Object.freeze(deferred))
+      expect(deferred.personalEgressFenced).toBe(true)
+      expect(admitted.personalEgressFenced).toBe(false)
+      expect(admitted.pluginTools?.some((t) => t.name === "desktop_window_read")).toBe(true)
+      const marked = await resolveSendOptions({
+        ...context,
+        deferredExecutionRun: {},
+        onLocalRunAdmission: register,
+      })
+      mockEgressTaint.mockResolvedValue({ verified: true, marks: [{}] })
+      const fenced: typeof marked = await register.mock.calls[1][0](Object.freeze(marked))
+      expect(marked.pluginTools?.some((t) => t.name === "desktop_window_read")).toBe(true)
+      expect(fenced.personalEgressFenced).toBe(true)
+      expect(fenced.pluginTools?.some((t) => t.name.startsWith("desktop_window_"))).toBe(false)
+      mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+      const restricted = await resolveSendOptions({
+        ...context,
+        deferredExecutionRun: {},
+        onLocalRunAdmission: register,
+      })
+      const narrowed: typeof restricted = await register.mock.calls[2][0](
+        Object.freeze({ ...restricted, disallowedTools: ["desktop_window_wait"] })
+      )
+      expect(narrowed.pluginTools?.some((t) => t.name === "desktop_window_read")).toBe(true)
+      expect(narrowed.pluginTools?.some((t) => t.name === "desktop_window_act")).toBe(false)
+      expect(narrowed.pluginTools?.some((t) => t.name === "desktop_window_wait")).toBe(false)
+      selected.mockImplementation(({ slot }) => (slot === 3 ? third : undefined))
+      const remaining = (await resolveSendOptions(context)).pluginTools ?? []
+      expect(remaining.find((t) => t.name === "desktop_window_read")?.jsonSchema).toMatchObject({
+        properties: { slot: { enum: [3] } },
+        required: ["slot"],
+      })
+      expect(remaining.some((t) => t.pluginId === "cognia-computer-use")).toBe(false)
+      const pending = await resolveSendOptions({
+        ...context,
+        deferredExecutionRun: {},
+        onLocalRunAdmission: register,
+      })
+      selected.mockReturnValue(undefined)
+      const expired: typeof pending = await register.mock.calls[3][0](Object.freeze(pending))
+      for (const opts of [expired, await resolveSendOptions(context)]) {
+        expect(
+          opts.pluginTools?.some(
+            (t) =>
+              t.pluginId === "cognia-computer-use" ||
+              t.pluginId === "cognia-screenshot" ||
+              t.name.startsWith("desktop_window_")
+          )
+        ).toBe(false)
+      }
+      selected.mockImplementation(({ slot }) => (slot === 3 ? third : undefined))
+      supported.mockResolvedValue(false)
+      const unavailable = await resolveSendOptions(context)
+      expect(
+        unavailable.pluginTools?.some(
+          (t) => t.pluginId === "cognia-computer-use" || t.name.startsWith("desktop_window_")
+        )
+      ).toBe(false)
+    } finally {
+      platform.mockImplementation(jest.requireActual("@/lib/platform/detect").detectPlatform)
+      mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+      selected.mockRestore()
+      reserved.mockRestore()
+      supported.mockRestore()
+    }
+  })
+
   it("omits unsupported local app operations and keeps the bound target available", async () => {
     const tauri = jest.mocked((await import("@/lib/tauri")).isTauri)
     const { desktop } = await import("@/lib/automation/client")
@@ -10462,6 +10586,26 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
         appSettings: acmeSettings("openai"),
       })
     ).rejects.toThrow("gateway unavailable")
+  })
+
+  it("runs an inherited claude-agent-sdk thread on the Cognia loop without hitting the gateway in standalone webview mode", async () => {
+    mockPrepareSdkGatewayRoute.mockRejectedValueOnce(
+      new Error("tauri-only command from web mode: gateway_get_status")
+    )
+    jest.mocked(standaloneMode.isStandaloneChatMode).mockReturnValue(true)
+    try {
+      const opts = await resolveSendOptions({
+        engine: "claude-agent-sdk",
+        character: makeChar({ id: "c1", providerId: "acme", model: "custom-model" }),
+        appSettings: acmeSettings("openai"),
+      })
+      expect(opts.execution?.runtimeAdapter).toBe("ai-sdk")
+      expect(opts.execution?.route.kind).toBe("direct")
+      expect(mockPrepareSdkGatewayRoute).not.toHaveBeenCalled()
+    } finally {
+      jest.mocked(standaloneMode.isStandaloneChatMode).mockReturnValue(false)
+      mockPrepareSdkGatewayRoute.mockReset()
+    }
   })
 
   it("keeps a thread on the Cognia loop when it picks an Anthropic model", async () => {

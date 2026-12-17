@@ -97,7 +97,7 @@ export async function twinContextGet(
     )
       return { ok: true, ...EMPTY, degraded: true, degradedReason: "personal_history_withheld" }
 
-    // The shared vector leg when one is configured; keyword search otherwise.
+    // The shared vector search path when one is configured; keyword search otherwise.
     const { tryBuildRetrievalVectorDeps } = await import("@/lib/retrieval/runtime")
     const deps = await tryBuildRetrievalVectorDeps()
 

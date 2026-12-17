@@ -103,7 +103,67 @@ const COMMAND_CODE_TO_DIAGNOSTIC: Readonly<Record<string, DiagnosticCode>> = {
   // "extension not loaded" — the VS Code host has no such extension running.
   not_loaded: "pluginToolMissing",
 
+  // Canonical RFC 9457 companion Problem codes (`crates/cognia-problem/src/lib.rs`)
+  malformed_request: "invalidRequest",
+  invalid_request: "invalidRequest",
+  invalid_json_request: "invalidRequest",
+  validation_failed: "invalidRequest",
+  invalid_arguments: "invalidRequest",
+  unsupported_media_type: "invalidRequest",
+  contract_violation: "invalidRequest",
+  output_contract_violation: "invalidRequest",
+  conflict: "invalidRequest",
+  idempotency_conflict: "invalidRequest",
+  idempotency_indeterminate: "invalidRequest",
+  missing_authorization: "unauthorized",
+  invalid_token: "unauthorized",
+  expired_token: "unauthorized",
+  wrong_scope: "unauthorized",
+  device_revoked: "unauthorized",
+  service_token_remote: "unauthorized",
+  oidc_authentication_failed: "unauthorized",
+  invalid_device_proof: "unauthorized",
+  session_required: "unauthorized",
+  session_invalid: "unauthorized",
+  missing_device_context: "unauthorized",
+  forbidden: "forbidden",
+  remote_control_forbidden: "forbidden",
+  capability_missing: "forbidden",
+  command_transport_forbidden: "forbidden",
+  policy_constraints_mismatch: "forbidden",
+  service_scope_required: "forbidden",
+  operator_identity_required: "forbidden",
+  browser_submissions_disabled: "forbidden",
+  paired_reader_not_owner: "forbidden",
+  capability_outside_device_class: "forbidden",
+  unknown_command: "notFound",
+  not_found: "notFound",
+  operation_not_found: "notFound",
+  media_not_found: "notFound",
+  command_renamed: "notFound",
+  payload_too_large: "payloadTooLarge",
+  upgrade_required: "hostUpdateRequired",
+  interactive_approval_required: "permissionDenied",
+  signed_policy_required: "permissionDenied",
+  rate_limited: "rateLimited",
+  internal_error: "serverError",
+  operation_failed: "serverError",
+  operation_interrupted: "interrupted",
+  service_unavailable: "serviceUnavailable",
+  security_store_unavailable: "serviceUnavailable",
+  headless_unsupported: "serviceUnavailable",
+  headless_host_required: "serviceUnavailable",
+  server_draining: "serviceUnavailable",
+
   ...HOST_REFUSAL_TO_DIAGNOSTIC,
+}
+
+/**
+ * True when `code` is explicitly mapped by the Rust CommandError / Problem
+ * adapter (excluding inherited Object prototype keys).
+ */
+export function isKnownCommandErrorCode(code: string): boolean {
+  return Object.prototype.hasOwnProperty.call(COMMAND_CODE_TO_DIAGNOSTIC, code)
 }
 
 /**
@@ -123,7 +183,7 @@ export interface CommandErrorDiagnosis {
 }
 
 export function diagnoseCommandError(parsed: ParsedCommandError): CommandErrorDiagnosis {
-  const mapped = Object.prototype.hasOwnProperty.call(COMMAND_CODE_TO_DIAGNOSTIC, parsed.code)
+  const mapped = isKnownCommandErrorCode(parsed.code)
     ? COMMAND_CODE_TO_DIAGNOSTIC[parsed.code]
     : "unknown"
   return { code: mapped, message: parsed.message, retryable: parsed.retryable }

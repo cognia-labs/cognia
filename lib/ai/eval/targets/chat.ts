@@ -526,7 +526,7 @@ export function defaultChatTargetDeps(scope?: EvalPersistenceScope): ChatTargetD
           session: sessionRow,
           character,
           appSettings: appSettings ?? null,
-          // A twin is searched through the shared vector leg when one is
+          // A twin is searched through the shared vector search path when one is
           // configured, by keyword otherwise.
           ...(character.twinId
             ? { ...(twinDeps ? { twinDeps } : {}), twinUserMessage: promptText }

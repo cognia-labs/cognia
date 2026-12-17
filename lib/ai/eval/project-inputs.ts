@@ -12,7 +12,7 @@ import {
   resolveFeatureProvider,
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import { getDataset, listCases } from "@/lib/db/eval-datasets"
 import { snapshotVersion } from "@/lib/db/eval-dataset-versions"
 import { resolveModelMeta } from "@/lib/ai/model-options"

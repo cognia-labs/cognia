@@ -53,7 +53,7 @@ declare global {
   interface Window {
     /** Bundled native IPC client; exposed only by the build-time E2E gate. */
     __cogniaE2EAutomation?: typeof import("@/lib/automation/client").desktop
-    /** Region picker E2E helper: IPC capabilities/preferences + synthetic result delivery (A6). */
+    /** Region picker E2E helper: IPC capabilities/preferences + synthetic result delivery. */
     __cogniaE2ERegionPicker?: {
       capabilities: () => Promise<RegionPickerCapabilities>
       setPreferences: (preferences: RegionPickerPreferences) => Promise<RegionPickerCapabilities>

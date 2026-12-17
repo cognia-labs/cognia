@@ -24,17 +24,18 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { useCompanionRoute, type CompanionRoute } from "@/hooks/companion/use-companion-route"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard, type GuardOutcome } from "@/hooks/use-biometric-guard"
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useSettingsStore } from "@/stores/settings"
 import { DEFAULT_BIOMETRIC_GUARD } from "@cognia/agent-config-types"
 import { usePlatform } from "@/hooks/use-platform"
 import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { companionCredentialBook } from "@/lib/companion/credential-book"
 import { removeCompanionHost } from "@/lib/companion/host-removal"
+import { formatCompanionRelativeTime } from "@/lib/companion/format-relative-time"
 import { transportTierLabelKey, transportTierTone } from "@/lib/companion/transport-tier-visuals"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { transport } from "@/lib/tauri"
 import { NATIVE_SPKI_PINNING_UNAVAILABLE } from "@/lib/tauri/pinned-fetch"
-import { formatRelative } from "@cognia/time"
 import { cn } from "@/lib/utils"
 
 const SMOKE_RPC = "claude_sidecar_status"
@@ -90,10 +91,23 @@ export function PairedStep({
     useSettingsStore((s) => s.settings?.biometricRequiredFor?.signOut) ??
     DEFAULT_BIOMETRIC_GUARD.signOut
   const platform = usePlatform()
+  const runtime = useRuntimeSnapshot()
 
   const [lastHeartbeatMs, setLastHeartbeatMs] = useState<number>(() => Date.now())
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
-  const [healthState, setHealthState] = useState<HealthState>("live")
+  // `null` until the person explicitly probes via Refresh or Diagnostics: while
+  // unset, mirror the live companion runtime snapshot so `/pair` never claims
+  // "Connected" directly under an "Offline / Reconnecting" recovery notice.
+  const [probedHealth, setProbedHealth] = useState<HealthState | null>(null)
+  const runtimeDerivedHealth: HealthState =
+    runtime.target?.kind === "companion"
+      ? runtime.connectionState === "offline"
+        ? "offline"
+        : runtime.connectionState === "connecting"
+          ? "checking"
+          : "live"
+      : "live"
+  const healthState: HealthState = probedHealth ?? runtimeDerivedHealth
   const [healthError, setHealthError] = useState<string | null>(null)
   // The transport's own refusal is shown as the recovery block, not as its
   // English message.
@@ -106,7 +120,7 @@ export function PairedStep({
   const recordFailure = useCallback((err: unknown): string => {
     const message = err instanceof Error ? err.message : String(err)
     const refused = isPinningRefusal(err)
-    setHealthState("offline")
+    setProbedHealth("offline")
     setPinningRefused(refused)
     setHealthError(refused ? null : message)
     return message
@@ -115,14 +129,14 @@ export function PairedStep({
   const recordSuccess = useCallback((startedAt: number) => {
     setLastHeartbeatMs(Date.now())
     setLatencyMs(Date.now() - startedAt)
-    setHealthState("live")
+    setProbedHealth("live")
     setHealthError(null)
     setPinningRefused(false)
   }, [])
 
   const refreshRoute = route.refresh
   const onRefresh = useCallback(async () => {
-    setHealthState("checking")
+    setProbedHealth("checking")
     setHealthError(null)
     refreshRoute()
     const startedAt = Date.now()
@@ -354,6 +368,7 @@ function ConnectionHealth({
   t,
 }: ConnectionHealthProps) {
   const tTier = useTranslations("mobile.transportTier")
+  const tConn = useTranslations("mobile.connectionState")
   const [continuing, setContinuing] = useState(false)
   const [continueError, setContinueError] = useState<string | null>(null)
   const continueToChat = async () => {
@@ -379,7 +394,12 @@ function ConnectionHealth({
       : healthState === "checking"
         ? "checkingTitle"
         : "offlineTitle"
-  const subtitleKey = healthState === "offline" ? "offlineSubtitle" : "connectedSubtitle"
+  const subtitleKey =
+    healthState === "offline"
+      ? "offlineSubtitle"
+      : healthState === "checking"
+        ? "checkingSubtitle"
+        : "connectedSubtitle"
   return (
     <div className="flex flex-col gap-4" data-testid="pair-health-card" data-health={healthState}>
       <div className="flex items-start gap-3">
@@ -429,7 +449,7 @@ function ConnectionHealth({
             // dot in the header — no second spinner here.
             <span className="text-muted-foreground">{t("health.checking")}</span>
           ) : (
-            formatRelative(lastHeartbeatMs)
+            formatCompanionRelativeTime(lastHeartbeatMs, tConn)
           )}
         </StatusRow>
         <StatusRow label={t("health.latency")}>

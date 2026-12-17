@@ -1,15 +1,11 @@
 "use client"
 
 /**
- * Settings → Agent 评估 — project-level eval defaults that previously had no
- * home (they could only be set per-run). Four blocks:
+ * Settings -> Agent Evaluation: project-level eval defaults. Four blocks:
  *   1. Judge      — which model runs the LLM scorers + a deterministic-only kill switch.
  *   2. Run        — default k (pass^k), default scorer selection (grouped
  *                  picker), and how much of each answer to keep on the result
- *                  row (`maxStoredOutputChars`: the one EvalSettings field the
- *                  page used to omit, so `resolveEvalSettings` always clamped
- *                  it back to the default and error analysis was stuck with
- *                  whatever that was).
+ *                  row (`maxStoredOutputChars`).
  *   3. Gate       — thresholds stamped onto brand-new datasets (collapsible).
  *   4. Cost guard — warn before an expensive run (collapsible).
  * Everything persists to `AppSettings.evalSettings` (one Dexie write); the

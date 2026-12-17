@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Tunnel resolver (Wave 1.6) — desktop-side launcher controls + URL
+ * Tunnel resolver — desktop-side launcher controls + URL
  * resolution helpers. Talks to the Rust `companion_tunnel_*` Tauri
  * commands.
  */

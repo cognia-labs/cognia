@@ -1,5 +1,11 @@
 "use client"
 
+/**
+ * Evaluation Lab workspace component (`EvalLabWorkspace`).
+ *
+ * Renders live Dexie-backed evaluation suites, benchmark runs, case results,
+ * and comparison views for measuring and reviewing agent outputs.
+ */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useRouter } from "next/navigation"
 import { liveQuery } from "dexie"

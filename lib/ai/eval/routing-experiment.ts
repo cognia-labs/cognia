@@ -1,5 +1,5 @@
 /**
- * The `routing` evaluation mode's host seam (ADR-0188 D12/D28, B6).
+ * The `routing` evaluation mode's host seam (ADR-0188).
  *
  * The eval lab, the settings panel and `cognia eval routing` all reach the
  * routing experiment through this module and nothing else. It exists to keep
@@ -135,7 +135,7 @@ export async function parseRoutingSamples(
 /**
  * The database-backed half: collecting samples from real runs, shadowing,
  * promoting and rolling back. Opens the fusion database, so it runs inside the
- * app (or the headless brain), never in the plain CLI.
+ * app (or the headless Node backend), never in the plain CLI.
  */
 export interface RoutingEvalWorkspace {
   collect(options?: {

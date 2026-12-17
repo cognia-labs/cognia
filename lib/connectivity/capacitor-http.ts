@@ -177,7 +177,28 @@ export function combineAbortSignals(parent: AbortSignal, local: AbortSignal): Ab
   if (typeof ctor.any === "function") {
     return ctor.any([parent, local])
   }
-  return local
+  // Fallback for iOS 16–17.3 WKWebView where AbortSignal.any is unavailable:
+  // wire both signals onto a fresh controller so parent cancellation is never dropped.
+  const combined = new AbortController()
+  if (parent.aborted) {
+    combined.abort(parent.reason)
+    return combined.signal
+  }
+  if (local.aborted) {
+    combined.abort(local.reason)
+    return combined.signal
+  }
+  const onParent = () => {
+    local.removeEventListener("abort", onLocal)
+    combined.abort(parent.reason)
+  }
+  const onLocal = () => {
+    parent.removeEventListener("abort", onParent)
+    combined.abort(local.reason)
+  }
+  parent.addEventListener("abort", onParent, { once: true })
+  local.addEventListener("abort", onLocal, { once: true })
+  return combined.signal
 }
 
 /** Serialize a Fetch body once, including multipart boundaries and typed-array slices. */

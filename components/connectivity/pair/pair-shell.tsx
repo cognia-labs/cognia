@@ -3,43 +3,33 @@
 /**
  * The window `/pair` renders into — the shared guide shell (ADR-0193).
  *
- * # Why this exists
+ * # Opaque viewport surface
  *
  * `/pair` is a shell-bypass route (`lib/shell/bypass-routes.ts`), so nothing
- * paints behind it. The page used to be a bare `<main>` with no background of
- * its own, which meant `body[data-bg-enabled="true"]::before` — the fixed,
- * full-window wallpaper layer in `globals.css` — showed straight through under
- * the body text. `GuideShell` owns the viewport with an opaque background, so
- * the next route-level change cannot lose it again.
+ * paints behind it. `GuideShell` owns the viewport with an opaque background
+ * so `body[data-bg-enabled="true"]::before` (the fixed full-window wallpaper
+ * layer in `globals.css`) does not bleed through under the body text.
  *
- * # One design with `/onboarding`
+ * # Shared layout with `/onboarding`
  *
- * `/pair` and `/onboarding` are the same kind of screen — a full-window
- * first-contact flow — and this file used to be a hand-made copy of the
- * onboarding shell that had drifted from it: its own padding, a narrower body,
- * no entrance, a brand mark inside the panel instead of the window bar, and
- * the page title in the panel where onboarding narrates. Both now render the
- * same `components/guide/` parts: the same window bar, the same narrative
- * panel (a headline that narrates the scene, one line under it, the stepper),
- * and a step body that opens with the step's own `GuideHeading`.
+ * `/pair` and `/onboarding` share the `components/guide/` primitives: the
+ * window bar (including the brand mark), the narrative panel (scene headline,
+ * one-line subtitle, and stepper), and a step body opening with
+ * `GuideHeading`.
  *
- * # The panel only narrates — phone and browser alike
+ * # Narrative-only panel across phone and browser
  *
- * The browser flow used to put how-to-mint-an-invitation material in the panel
- * and switch the panel to a page-scrolling layout to fit it. Below `md` that
- * stacked a scene, a command block and a storage notice above the form, so a
- * phone-width browser opened on a screen of help with the field it came for
- * below the fold — and kept showing that help after the pairing succeeded.
- * Both clients now get the same height-capped band the phone's scan flow uses;
- * step material lives in the step body, where the coordinator mounts it only
- * on the step it belongs to.
+ * Both mobile and web clients use the same height-capped narrative band so
+ * narrow viewports keep the active form above the fold. Step-specific helper
+ * content (such as invitation instructions) belongs in the step body, where
+ * the coordinator mounts it only on the relevant step.
  *
- * # It must own a definite height
+ * # Definite viewport height
  *
- * `h-[100dvh]` is only correct because `MobileShellWrapper` gives `/pair` the
- * same `flex h-[100dvh] flex-col overflow-hidden` treatment it gives
- * `/onboarding`; `GuideShell`'s `flex-1 min-h-0` is what makes one class list
- * serve that column and the bare desktop/web mount alike.
+ * `h-[100dvh]` relies on `MobileShellWrapper` giving `/pair` the same
+ * `flex h-[100dvh] flex-col overflow-hidden` container as `/onboarding`;
+ * `GuideShell`'s `flex-1 min-h-0` lets one class list serve both that column
+ * and bare desktop/web mounts.
  */
 
 import type { ReactNode } from "react"

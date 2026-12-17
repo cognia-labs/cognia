@@ -32,9 +32,9 @@ function branchMeta(m: StoredMessage): BranchMeta {
 }
 
 export interface JsonlExportOptions {
-  /** Active branch selections from `session.activeBranchByGroup` (F3). */
+  /** Active branch selections from `session.activeBranchByGroup`. */
   activeBranchByGroup?: Record<string, string>
-  /** When false, omit `createdAt` from per-message JSONL rows (F11). Default true. */
+  /** When false, omit `createdAt` from per-message JSONL rows. Default true. */
   includeTimestamps?: boolean
   /** Public/anonymous audience mode: strip sender identity and provider metadata. */
   anonymous?: boolean
@@ -116,14 +116,14 @@ export const MAX_JSONL_BRANCH_PATHS = 200
 
 export interface EnumeratedBranchPaths {
   paths: StoredMessage[][]
-  /** True when the conversation contains more reachable paths than `maxPaths` (F3). */
+  /** True when the conversation contains more reachable paths than `maxPaths`. */
   truncated: boolean
   maxPaths: number
 }
 
 /**
  * Collapse a flat message list (which may interleave edit and regeneration
- * branches) into reachable linear root→leaf paths (F3).
+ * branches) into reachable linear root→leaf paths.
  *
  * When `allBranches` is false, returns the single UI-visible path resolved via
  * `visibleThread(messages, activeBranchByGroup ?? {})` so hidden edit follow-ups

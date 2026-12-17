@@ -631,6 +631,7 @@ interface Props {
    * first read lands. Defaults to false.
    */
   loading?: boolean
+  onRetryLoad?: () => void
   activeSessionId: string | null
   onSelect: (id: string) => void
   onNewDirect: () => void
@@ -1027,6 +1028,7 @@ function ChannelListBodyImpl({
   surface = "rail",
   sessions,
   loading,
+  onRetryLoad,
   activeSessionId,
   onSelect,
   onSelectInPlace,
@@ -2942,7 +2944,14 @@ function ChannelListBodyImpl({
           onMouseEnter={holdOrder}
           onMouseLeave={releaseOrder}
         >
-          {loading && total === 0 ? (
+          {onRetryLoad ? (
+            <div role="alert" className="flex flex-col items-center gap-2 px-4 py-6 text-center">
+              <p className="text-xs text-muted-foreground">{t("loadFailed")}</p>
+              <Button size="sm" variant="outline" onClick={onRetryLoad}>
+                {t("retryLoad")}
+              </Button>
+            </div>
+          ) : loading && total === 0 ? (
             <SessionListLoading />
           ) : viewEmpty && view === "archived" ? (
             <ConversationListEmptyState

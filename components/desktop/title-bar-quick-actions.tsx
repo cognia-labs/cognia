@@ -14,7 +14,7 @@
  * widget read; that widget was never mounted, so the button changed nothing.
  *
  * The pet and capture controls are desktop-shell only, like the pet itself
- * (ADR-0058 D9): the title bar also renders in the web shell, where the pet
+ * (ADR-0058): the title bar also renders in the web shell, where the pet
  * console only explains that. The pet toggle further needs the pet switched
  * on: switching it on is the master switch's job in Appearance & settings.
  */

@@ -48,7 +48,7 @@ export interface DiagnosticActionsProps {
  * buttons at all, because `rateLimited` offers exactly `retry` plus a fallback
  * provider and the substitution removes the only kind anyone registered.
  */
-function resolveHandler(
+export function resolveDiagnosticActionHandler(
   handlers: DiagnosticActionHandlers,
   kind: DiagnosticActionKind
 ): ((action: DiagnosticAction) => void) | undefined {
@@ -93,7 +93,7 @@ export function DiagnosticActions({
 }: DiagnosticActionsProps) {
   const t = useTranslations("diagnostics.action")
 
-  const runnable = actions.filter((action) => resolveHandler(handlers, action.kind))
+  const runnable = actions.filter((action) => resolveDiagnosticActionHandler(handlers, action.kind))
   const shown = max === undefined ? runnable : runnable.slice(0, max)
   if (shown.length === 0) return null
 
@@ -108,7 +108,7 @@ export function DiagnosticActions({
           variant={index === 0 ? "outline" : "ghost"}
           size={size}
           className="h-7 gap-1.5"
-          onClick={() => resolveHandler(handlers, action.kind)?.(action)}
+          onClick={() => resolveDiagnosticActionHandler(handlers, action.kind)?.(action)}
           data-testid={`diagnostic-action-${action.kind}`}
         >
           {action.kind === "wait-and-retry" ? (

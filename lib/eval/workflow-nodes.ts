@@ -21,7 +21,6 @@ import { registerNodeExecutor } from "@/lib/workflow/nodes/registry"
 import type { StepExecutionContext } from "@/types/workflow/visual"
 import type { TargetSpec } from "@/types/eval/run-config"
 import type { GateThresholds } from "@/types/eval/gate"
-import { runEvalService } from "@/lib/ai/eval/service"
 import { resolveEvalSettings } from "@/lib/ai/eval/settings"
 import { evaluateGate } from "@cognia/eval-core"
 
@@ -71,7 +70,11 @@ registerNodeExecutor({
     const split = str(ctx.params, "split")
     const capabilities = strList(ctx.params, "capabilities")
     const kRaw = ctx.params.k
-    const appSettings = await loadAppSettings()
+    const target = buildTargetSpec(ctx.params)
+    const [appSettings, { runEvalService }] = await Promise.all([
+      loadAppSettings(),
+      import("@/lib/ai/eval/service"),
+    ])
     const defaults = resolveEvalSettings(appSettings)
     const judgeModel = str(ctx.params, "judgeModel")
     const result = await runEvalService({
@@ -79,7 +82,7 @@ registerNodeExecutor({
       ...(judgeModel ? { judgeModel } : {}),
       datasetId,
       config: {
-        targets: [buildTargetSpec(ctx.params)],
+        targets: [target],
         scorerIds: strList(ctx.params, "scorerIds") ?? defaults.defaultScorerIds,
         k: typeof kRaw === "number" && kRaw >= 1 ? Math.floor(kRaw) : defaults.defaultK,
         ...(split || capabilities

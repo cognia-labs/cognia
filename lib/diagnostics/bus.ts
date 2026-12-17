@@ -1,4 +1,3 @@
-import type { PersonalSinkContext } from "@cognia/plugin-contract/types/execution/personal-sink"
 /**
  * Emit point for diagnostics raised outside React.
  *
@@ -14,6 +13,7 @@ import type { PersonalSinkContext } from "@cognia/plugin-contract/types/executio
  * unconditional so a failure is recorded even when no UI is listening.
  */
 
+import type { PersonalSinkContext } from "@cognia/plugin-contract/types/execution/personal-sink"
 import { loggers } from "@cognia/logging"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
 

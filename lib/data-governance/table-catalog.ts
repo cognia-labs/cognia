@@ -1,22 +1,39 @@
+/**
+ * Governance catalog for every IndexedDB (Dexie) table in Cognia.
+ *
+ * Declares each table's owning module, data role, sensitivity, backup and sync
+ * policies, retention rules, delete cascades, and query budgets, alongside the
+ * explicit `CORE_TABLE_NAMES` registry checked by CI.
+ */
 import { MODULE_TABLE_OWNERS } from "@/lib/modules/generated/table-owners"
 import type { StorageCategory } from "@/lib/storage/types"
 
+/** Storage role describing whether a table holds primary records, derived views, caches, logs, or work queues. */
 export type DataTableRole = "authoritative" | "projection" | "cache" | "audit" | "queue"
+/** Classification of data confidentiality used for redaction, export, and protection policies. */
 export type DataSensitivity = "public" | "internal" | "confidential" | "secret"
+/** Ownership boundary that scopes records and governs delete cascades. */
 export type DataAccountScope = "global" | "account" | "runtime-target" | "plugin"
+/** Export and backup eligibility for a table's rows. */
 export type DataBackupMode = "portable" | "device-local" | "derived" | "ephemeral"
+/** Companion device replication mode for a table. */
 export type DataSyncMode = "none" | "companion-readonly"
 /**
- * Account sync (ADR-0215 phase 3): `account-e2e` tables replicate between the
+ * Account sync (ADR-0215): `account-e2e` tables replicate between the
  * person's enrolled devices through the end-to-end encrypted op log, as one
  * coarse class. Independent of {@link DataSyncMode}: a table can be both a
  * companion mirror and account-synced.
  */
 export type DataAccountSyncMode = "none" | "account-e2e"
+/** Coarse replication bucket separating user content from settings during account sync. */
 export type DataAccountSyncClass = "content" | "settings"
+/** Storage cleanup tier controlling when user-triggered cleanup may clear a table. */
 export type DataCleanupPolicy = "protected" | "quick" | "deep"
+/** Expected row-count tier used to size pagination and maintenance budgets. */
 export type DataExpectedScale = "small" | "medium" | "large" | "very-large"
+/** Mechanism responsible for enforcing a table's retention policy. */
 export type DataRetentionEnforcement = "central" | "domain" | "explicit-delete"
+/** At-rest protection strategy applied to sensitive payloads stored in the table. */
 export type DataContentProtection = "encrypted-content" | "metadata-only" | "secret-externalized"
 
 export interface DataRetentionPolicy {
@@ -587,7 +604,7 @@ export const PORTABLE_BACKUP_BINDINGS = {
   // atlases and Media Packs (`petModelFiles`, `petSpritePacks`,
   // `petMediaPacks`) are Blobs, which JSON.stringify turns into `{}`, so they
   // are not payload tables: the stream backup carries them as the pet module's
-  // `petAssets` descriptors and `petAssetChunks` bytes (ADR-0058 D20), the way
+  // `petAssets` descriptors and `petAssetChunks` bytes (ADR-0058), the way
   // it carries message media, and a v3 package leaves them behind.
   petProfile: "petProfile",
   petAchievements: "petAchievements",
@@ -1098,7 +1115,7 @@ const CACHE_TABLES = new Set<CoreTableName>([
 
 const PROJECTION_TABLES = new Set<CoreTableName>([
   "sessionList",
-  // Account sync's per-field clocks (ADR-0215 phase 3): bookkeeping about the
+  // Account sync's per-field clocks (ADR-0215): bookkeeping about the
   // rows they describe, which stay the record. Not rebuildable, but meaningless
   // without them and never backed up.
   "syncFieldClocks",
@@ -1129,7 +1146,7 @@ const PROJECTION_TABLES = new Set<CoreTableName>([
   // ADR-0190. A run's result summary is derived, deterministically and without
   // a model, from the run journal it cites; every revision can be re-derived.
   "runResultSummaries",
-  // ADR-0165 Phase 0. Per-source scan state for the external usage index:
+  // ADR-0165 Per-source scan state for the external usage index:
   // fully rebuildable by re-running the scan, and never a source of truth.
   "usageSourceStates",
   "users",
@@ -1250,7 +1267,7 @@ QUEUE_TABLES.add("notificationDeliveryIntents")
 QUEUE_TABLES.add("notificationProjectionWork")
 QUEUE_TABLES.add("notificationTimers")
 QUEUE_TABLES.add("notificationAggregateMembers")
-// Account sync (ADR-0215 phase 3): changes waiting to be pushed, pulled ops
+// Account sync (ADR-0215): changes waiting to be pushed, pulled ops
 // waiting to be applied, and the capture/cursor state both are replayed from.
 QUEUE_TABLES.add("managedDesktopDeletionOutbox")
 QUEUE_TABLES.add("accountSyncOutbox")

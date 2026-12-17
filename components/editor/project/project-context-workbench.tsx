@@ -412,7 +412,7 @@ function ProjectContextWorkbenchHost({
   // facts instead, every keystroke and every selection change handed the
   // workbench a new component type per panel, and React remounted it: an
   // unsent comment vanished when the user selected another range of the same
-  // file, and the AI panel restarted on each edit (A03).
+  // file, and the AI panel restarted on each edit.
   const fileInputs = usePanelInputs<ProjectFilePanelInputs>({
     file,
     selection,

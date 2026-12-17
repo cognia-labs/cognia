@@ -23,8 +23,8 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import type { ErrorCategory } from "@/lib/error/classify-error"
-import { buildSupportReport } from "@/lib/support-report/build"
-import { deliverSupportReport, type SupportReportChannelDeps } from "@/lib/support-report/channels"
+import type { buildSupportReport } from "@/lib/support-report/build"
+import type { SupportReportChannelDeps } from "@/lib/support-report/channels"
 import type { SupportReportContext } from "@/lib/support-report/types"
 
 export interface ErrorReportContext {
@@ -61,7 +61,7 @@ export function ErrorReportActions({
   toastsEnabled,
   issueReportUrl = process.env.NEXT_PUBLIC_ISSUE_REPORT_URL,
   channelDeps,
-  build = buildSupportReport,
+  build,
 }: ErrorReportActionsProps) {
   const [copying, setCopying] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -100,12 +100,25 @@ export function ErrorReportActions({
     [channelDeps, issueReportUrl]
   )
 
+  const sendReport = useCallback(
+    async (channel: "copy" | "issue") => {
+      if (typeof window !== "undefined") {
+        const [{ deliverSupportReport }, builder] = await Promise.all([
+          import("@/lib/support-report/channels"),
+          build ?? import("@/lib/support-report/build").then((mod) => mod.buildSupportReport),
+        ])
+        const report = await builder({ context: reportContext })
+        await deliverSupportReport(channel, report, deps)
+      }
+    },
+    [build, deps, reportContext]
+  )
+
   const handleCopy = useCallback(async () => {
     if (copying) return
     setCopying(true)
     try {
-      const report = await build({ context: reportContext })
-      await deliverSupportReport("copy", report, deps)
+      await sendReport("copy")
       setCopied(true)
       if (copiedTimer.current) clearTimeout(copiedTimer.current)
       copiedTimer.current = setTimeout(() => setCopied(false), 1600)
@@ -115,24 +128,15 @@ export function ErrorReportActions({
     } finally {
       setCopying(false)
     }
-  }, [
-    build,
-    copy.copyReportFailed,
-    copy.copyReportSuccess,
-    copying,
-    deps,
-    reportContext,
-    toastsEnabled,
-  ])
+  }, [copy.copyReportFailed, copy.copyReportSuccess, copying, sendReport, toastsEnabled])
 
   const handleReportIssue = useCallback(async () => {
     try {
-      const report = await build({ context: reportContext })
-      await deliverSupportReport("issue", report, deps)
+      await sendReport("issue")
     } catch {
       if (toastsEnabled) toast.error(copy.reportIssueFailed)
     }
-  }, [build, copy.reportIssueFailed, deps, reportContext, toastsEnabled])
+  }, [copy.reportIssueFailed, sendReport, toastsEnabled])
 
   return (
     <>

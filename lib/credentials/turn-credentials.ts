@@ -53,7 +53,7 @@ interface TurnCredentialStore {
 // ---------------------------------------------------------------------------
 
 class TauriKeyringStore implements TurnCredentialStore {
-  // F31: keep TURN credentials on this machine rather than routing them through
+  // Keep TURN credentials on this machine rather than routing them through
   // a paired remote Host transport when desktop drives another Host.
   private get local(): Pick<typeof transport, "call"> {
     return localTransport ?? transport
@@ -274,12 +274,12 @@ export function keyIdOfSentinel(credential: string | undefined | null): string |
  *  entry has its credential resolved to the real value. Used by the
  *  desktop / mobile controllers right before they hand the patch to
  *  the Rust side or assign to `RTCConfiguration`. */
-/** TURN server entry optionally carrying an ephemeral expiry timestamp (F26). */
+/** TURN server entry optionally carrying an ephemeral expiry timestamp. */
 export type TurnServerWithExpiry = RTCIceServer & { expiresAt?: number }
 
 /**
  * Seal incoming synced TURN credentials into this device's secure storage
- * before persisting `settings.turnServers` into Dexie (F31).
+ * before persisting `settings.turnServers` into Dexie.
  *
  * Plaintext `username` + `credential` pairs are written to the local secure
  * backend (Keychain/Keystore on Capacitor, OS keyring on Tauri, account-bound
@@ -351,7 +351,7 @@ export async function sealSyncedTurnServers(
 
 /** Take an array of `RTCIceServer` entries (possibly with keyring
  *  sentinels in `credential` and optional `expiresAt`) and return a fresh
- *  array where expired ephemeral entries are dropped (F26) and every sentinel
+ *  array where expired ephemeral entries are dropped and every sentinel
  *  is resolved to the real credential. */
 export async function resolveTurnServerCredentials(
   servers: TurnServerWithExpiry[],
@@ -359,7 +359,7 @@ export async function resolveTurnServerCredentials(
 ): Promise<RTCIceServer[]> {
   const out: RTCIceServer[] = []
   for (const server of servers) {
-    // F26: never hand an expired ephemeral TURN credential to WebRTC.
+    // Never hand an expired ephemeral TURN credential to WebRTC.
     if (typeof server.expiresAt === "number" && now >= server.expiresAt) {
       continue
     }

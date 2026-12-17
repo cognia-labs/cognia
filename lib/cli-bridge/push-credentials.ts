@@ -34,8 +34,12 @@ import {
 export const CREDENTIALS_FILE_NAME = "credentials.json"
 export const MANAGED_PROVIDERS_FILE_NAME = "desktop-managed-providers.json"
 
-export type DesktopManagedSlot = "apiKey" | "authToken"
+export type DesktopManagedSlot = "apiKey" | "authToken" | "apiKeys" | "cx"
 export type DesktopManagedManifest = Record<string, DesktopManagedSlot[]>
+
+const SEARCH_MANAGED_PREFIX = "search:"
+const VALID_LLM_SLOTS = new Set<DesktopManagedSlot>(["apiKey", "authToken"])
+const VALID_SEARCH_SLOTS = new Set<DesktopManagedSlot>(["apiKey", "apiKeys", "cx"])
 
 export interface CliProviderSecret {
   apiKey?: string
@@ -43,9 +47,15 @@ export interface CliProviderSecret {
   accounts?: Record<string, { apiKey?: string; authToken?: string }>
 }
 
+export interface CliSearchProviderSecret {
+  apiKey?: string
+  apiKeys?: string[]
+  cx?: string
+}
+
 export interface CliCredentialsFile {
   providers?: Record<string, CliProviderSecret>
-  searchProviders?: Record<string, { apiKey: string; cx?: string }>
+  searchProviders?: Record<string, CliSearchProviderSecret>
 }
 
 /**
@@ -79,8 +89,10 @@ function parseManagedManifest(raw: string | null): DesktopManagedManifest {
     const out: DesktopManagedManifest = {}
     for (const [id, slots] of Object.entries(parsed)) {
       if (!Array.isArray(slots)) continue
+      const allowed = id.startsWith(SEARCH_MANAGED_PREFIX) ? VALID_SEARCH_SLOTS : VALID_LLM_SLOTS
       const valid = slots.filter(
-        (slot): slot is DesktopManagedSlot => slot === "apiKey" || slot === "authToken"
+        (slot): slot is DesktopManagedSlot =>
+          typeof slot === "string" && allowed.has(slot as DesktopManagedSlot)
       )
       if (valid.length > 0) out[id] = [...new Set(valid)]
     }
@@ -126,12 +138,20 @@ function parseExistingCredentials(raw: string | null): CliCredentialsFile {
     out.providers = providers
   }
   if (isPlainRecord(parsed.searchProviders)) {
-    const searchProviders: Record<string, { apiKey: string; cx?: string }> = {}
+    const searchProviders: Record<string, CliSearchProviderSecret> = {}
     for (const [id, entry] of Object.entries(parsed.searchProviders)) {
-      if (!isPlainRecord(entry) || typeof entry.apiKey !== "string") continue
+      if (!isPlainRecord(entry)) continue
+      const apiKey =
+        typeof entry.apiKey === "string" && entry.apiKey.trim() ? entry.apiKey : undefined
+      const apiKeys = Array.isArray(entry.apiKeys)
+        ? entry.apiKeys.filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+        : []
+      const cx = typeof entry.cx === "string" && entry.cx.trim() ? entry.cx : undefined
+      if (!apiKey && apiKeys.length === 0 && !cx) continue
       searchProviders[id] = {
-        apiKey: entry.apiKey,
-        ...(typeof entry.cx === "string" ? { cx: entry.cx } : {}),
+        ...(apiKey ? { apiKey } : {}),
+        ...(apiKeys.length > 0 ? { apiKeys } : {}),
+        ...(cx ? { cx } : {}),
       }
     }
     if (Object.keys(searchProviders).length > 0) out.searchProviders = searchProviders
@@ -148,7 +168,8 @@ function parseExistingCredentials(raw: string | null): CliCredentialsFile {
 export function mergeCredentialsFile(
   existing: CliCredentialsFile,
   incoming: Record<string, CliProviderSecret>,
-  previouslyManaged: DesktopManagedManifest
+  previouslyManaged: DesktopManagedManifest,
+  incomingSearch: Record<string, CliSearchProviderSecret> = {}
 ): {
   file: CliCredentialsFile
   nextManaged: DesktopManagedManifest
@@ -167,10 +188,12 @@ export function mergeCredentialsFile(
 
   let removedAnyManaged = false
   for (const [id, prevSlots] of Object.entries(previouslyManaged)) {
+    if (id.startsWith(SEARCH_MANAGED_PREFIX)) continue
     const incomingEntry = normalized[id]
     const current = providers[id]
     if (!current) continue
     for (const slot of prevSlots) {
+      if (slot !== "apiKey" && slot !== "authToken") continue
       if (!incomingEntry?.[slot] && current[slot] !== undefined) {
         delete current[slot]
         removedAnyManaged = true
@@ -197,17 +220,109 @@ export function mergeCredentialsFile(
     if (slots.length > 0) nextManaged[id] = slots
   }
 
-  const file: CliCredentialsFile = {}
-  if (Object.keys(providers).length > 0) file.providers = providers
-  if (existing.searchProviders && Object.keys(existing.searchProviders).length > 0) {
-    file.searchProviders = existing.searchProviders
+  const normalizedSearch: Record<string, CliSearchProviderSecret> = {}
+  for (const [id, entry] of Object.entries(incomingSearch)) {
+    const apiKey = entry.apiKey?.trim() || undefined
+    const apiKeys = (entry.apiKeys ?? []).map((k) => k.trim()).filter(Boolean)
+    const cx = entry.cx?.trim() || undefined
+    if (!apiKey && apiKeys.length === 0 && !cx) continue
+    normalizedSearch[id] = {
+      ...(apiKey ? { apiKey } : {}),
+      ...(apiKeys.length > 0 ? { apiKeys } : {}),
+      ...(cx ? { cx } : {}),
+    }
   }
 
-  const pushedCount = Object.keys(normalized).length
+  const mergedSearchProviders: Record<string, CliSearchProviderSecret> = {}
+  for (const [id, entry] of Object.entries(existing.searchProviders ?? {})) {
+    mergedSearchProviders[id] = {
+      ...(entry.apiKey ? { apiKey: entry.apiKey } : {}),
+      ...(entry.apiKeys?.length ? { apiKeys: [...entry.apiKeys] } : {}),
+      ...(entry.cx ? { cx: entry.cx } : {}),
+    }
+  }
+
+  for (const [manifestKey, prevSlots] of Object.entries(previouslyManaged)) {
+    if (!manifestKey.startsWith(SEARCH_MANAGED_PREFIX)) continue
+    const id = manifestKey.slice(SEARCH_MANAGED_PREFIX.length)
+    const incomingEntry = normalizedSearch[id]
+    const current = mergedSearchProviders[id]
+    if (!current) continue
+    for (const slot of prevSlots) {
+      if (slot === "apiKey" && !incomingEntry?.apiKey && current.apiKey !== undefined) {
+        delete current.apiKey
+        removedAnyManaged = true
+      } else if (
+        slot === "apiKeys" &&
+        !incomingEntry?.apiKeys?.length &&
+        current.apiKeys !== undefined
+      ) {
+        delete current.apiKeys
+        removedAnyManaged = true
+      } else if (slot === "cx" && !incomingEntry?.cx && current.cx !== undefined) {
+        delete current.cx
+        removedAnyManaged = true
+      }
+    }
+    if (!current.apiKey && !current.apiKeys?.length && !current.cx) {
+      delete mergedSearchProviders[id]
+    }
+  }
+
+  let pushedSearchCount = 0
+  for (const [id, entry] of Object.entries(normalizedSearch)) {
+    const slots: DesktopManagedSlot[] = []
+    const current = mergedSearchProviders[id] ?? {}
+    if (entry.apiKey) {
+      current.apiKey = entry.apiKey
+      slots.push("apiKey")
+    }
+    if (entry.apiKeys?.length) {
+      current.apiKeys = [...entry.apiKeys]
+      slots.push("apiKeys")
+    }
+    if (entry.cx) {
+      current.cx = entry.cx
+      slots.push("cx")
+    }
+    mergedSearchProviders[id] = current
+    if (slots.length > 0) {
+      nextManaged[`${SEARCH_MANAGED_PREFIX}${id}`] = slots
+      pushedSearchCount += 1
+    }
+  }
+
+  const file: CliCredentialsFile = {}
+  if (Object.keys(providers).length > 0) file.providers = providers
+  if (Object.keys(mergedSearchProviders).length > 0) {
+    file.searchProviders = mergedSearchProviders
+  }
+
+  const pushedCount = Object.keys(normalized).length + pushedSearchCount
   const hadPreviousManaged = Object.keys(previouslyManaged).length > 0
   const shouldWrite = pushedCount > 0 || removedAnyManaged || hadPreviousManaged
 
   return { file, nextManaged, pushedCount, shouldWrite }
+}
+
+/** Gather desktop search-provider secrets (`apiKey`, `apiKeys`, `cx`) for active providers. */
+export function gatherSearchCredentials(
+  settings: Pick<AppSettings, "searchProviders">
+): Record<string, CliSearchProviderSecret> {
+  const out: Record<string, CliSearchProviderSecret> = {}
+  for (const [id, row] of Object.entries(settings.searchProviders ?? {})) {
+    if (!row || id === "bing") continue
+    const apiKey = row.apiKey?.trim() || undefined
+    const apiKeys = (row.apiKeys ?? []).map((k) => k.trim()).filter(Boolean)
+    const cx = row.cx?.trim() || undefined
+    if (!apiKey && apiKeys.length === 0 && !cx) continue
+    out[id] = {
+      ...(apiKey ? { apiKey } : {}),
+      ...(apiKeys.length > 0 ? { apiKeys } : {}),
+      ...(cx ? { cx } : {}),
+    }
+  }
+  return out
 }
 
 export interface GatherCredentialsDeps {
@@ -322,10 +437,11 @@ export interface PushCredentialsDeps extends GatherCredentialsDeps {
  * replaced: the push fails with the read error.
  */
 export async function pushCredentialsToCli(
-  settings: Pick<AppSettings, "providerSettings">,
+  settings: Pick<AppSettings, "providerSettings" | "searchProviders">,
   deps: PushCredentialsDeps = {}
 ): Promise<number> {
   const secrets = await gatherCredentials(settings, deps)
+  const searchSecrets = gatherSearchCredentials(settings)
   const home = await (deps.resolveHome ?? resolveCliHome)()
   const join = deps.join ?? defaultJoin
   const read = deps.read ?? (home ? readTextFile : undefined)
@@ -342,7 +458,8 @@ export async function pushCredentialsToCli(
     const { file, nextManaged, pushedCount, shouldWrite } = mergeCredentialsFile(
       existing,
       secrets,
-      previouslyManaged
+      previouslyManaged,
+      searchSecrets
     )
     if (!shouldWrite) return 0
 

@@ -24,7 +24,7 @@ import { ChevronDown, Wifi, WifiOff } from "lucide-react"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { useNetworkStatus } from "@/hooks/use-network-status"
-import { getLocalRuntimeDiagnostics } from "@/lib/native/local-runtime"
+import type { getLocalRuntimeDiagnostics } from "@/lib/native/local-runtime"
 import type { LocalRuntimeDiagnostics } from "@/lib/native/local-runtime"
 import { cn } from "@/lib/utils"
 
@@ -66,24 +66,31 @@ export function ErrorDiagnosticsCard({
   categoryLabel,
   locale,
   pathname,
-  getDiagnostics = getLocalRuntimeDiagnostics,
+  getDiagnostics,
   className,
 }: ErrorDiagnosticsCardProps) {
   const { status } = useNetworkStatus()
   const [diagnostics, setDiagnostics] = useState<LocalRuntimeDiagnostics | null>(null)
 
   useEffect(() => {
-    if (typeof window === "undefined") return
-    let cancelled = false
-    void getDiagnostics()
-      .then((result) => {
-        if (!cancelled) setDiagnostics(result)
-      })
-      .catch(() => {
-        /* diagnostics are best-effort — leave fields as "—" */
-      })
-    return () => {
-      cancelled = true
+    if (typeof window !== "undefined") {
+      let cancelled = false
+      const read =
+        getDiagnostics ??
+        (async () => {
+          const { getLocalRuntimeDiagnostics } = await import("@/lib/native/local-runtime")
+          return getLocalRuntimeDiagnostics()
+        })
+      void read()
+        .then((result) => {
+          if (!cancelled) setDiagnostics(result)
+        })
+        .catch(() => {
+          /* diagnostics are best-effort — leave fields as "—" */
+        })
+      return () => {
+        cancelled = true
+      }
     }
   }, [getDiagnostics])
 

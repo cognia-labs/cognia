@@ -98,7 +98,7 @@ export interface EvalWrappedDataKey extends EvalEncryptedEnvelope {
 /**
  * Which secure boundary holds this host's key material.
  *
- * The headless brain is not Tauri, but it *does* have a real secret store
+ * The headless Node backend is not Tauri, but it *does* have a real secret store
  * (`createKeyringStore` routes it to the same backend). Treating it as "web"
  * sends it to the Browser Vault, which does not exist there — so key
  * provisioning threw instead of using the store that was available all along.

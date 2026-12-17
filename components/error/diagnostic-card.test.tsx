@@ -107,6 +107,20 @@ describe("DiagnosticCard", () => {
     expect(screen.getByTestId("diagnostic-action-wait-and-retry")).toHaveTextContent("30 seconds")
   })
 
+  it("renders the wait-and-retry action row when the caller only registered retry and there is no technical detail", () => {
+    const onRetry = jest.fn()
+    render(
+      <DiagnosticCard
+        diagnostic={diag("rateLimited", { meta: { retryAfterMs: 15_000 } })}
+        handlers={{ retry: onRetry }}
+      />
+    )
+    const button = screen.getByTestId("diagnostic-action-wait-and-retry")
+    expect(button).toHaveTextContent("15 seconds")
+    fireEvent.click(button)
+    expect(onRetry).toHaveBeenCalledWith({ kind: "wait-and-retry", retryAfterMs: 15_000 })
+  })
+
   it("renders external-agent recovery hints from their key ids", () => {
     render(
       <DiagnosticCard

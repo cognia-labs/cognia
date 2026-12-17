@@ -1,6 +1,6 @@
 /**
  * Project the user's work into what the Pro IDE's Cognia panel shows
- * (ADR-0088 Phase 3).
+ * (ADR-0088).
  *
  * Every decision lives here, on the app side: which items are worth showing,
  * how they are ordered, which codicon each gets, what the status bar says, and

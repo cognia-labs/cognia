@@ -296,7 +296,21 @@ export async function scanLan(opts: ScanLanOptions): Promise<DiscoveredServer[]>
     }
   })()
 
-  const mdnsWindow = new Promise<void>((resolve) => setTimeout(resolve, mdnsWindowMs))
+  const mdnsWindow = new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve()
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(tid)
+      resolve()
+    }
+    const tid = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    }, mdnsWindowMs)
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
   const abortPromise = new Promise<void>((resolve) => {
     if (signal.aborted) {
       resolve()

@@ -5,6 +5,10 @@ import { ErrorDiagnosticsCard, type ErrorDiagnosticsCopy } from "./error-diagnos
 import type { LocalRuntimeDiagnostics } from "@/lib/native/local-runtime"
 
 const mockStatus = { connected: true, connectionType: "wifi" as const }
+const mockReadDiagnostics = jest.fn()
+jest.mock("@/lib/native/local-runtime", () => ({
+  getLocalRuntimeDiagnostics: mockReadDiagnostics,
+}))
 jest.mock("@/hooks/use-network-status", () => ({
   useNetworkStatus: () => ({ loading: false, status: mockStatus }),
 }))
@@ -45,6 +49,13 @@ beforeEach(() => {
 })
 
 describe("ErrorDiagnosticsCard", () => {
+  it("loads the runtime diagnostics when no reader is injected", async () => {
+    mockReadDiagnostics.mockResolvedValue({ isTauri: false, appVersion: "9.8.7" })
+    renderCard(null, { getDiagnostics: undefined })
+    await userEvent.click(screen.getByTestId("error-diagnostics-toggle"))
+    expect(await screen.findByText("9.8.7")).toBeInTheDocument()
+  })
+
   it("renders the title and is collapsed by default", () => {
     renderCard({ isTauri: false, appVersion: "1.2.3" })
     expect(screen.getByText("System diagnostics")).toBeInTheDocument()

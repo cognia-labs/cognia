@@ -66,21 +66,27 @@ export function DiagnosticNotifier() {
       })
 
       // A `modal` decision belongs to the component that owns that dialog (the
-      // blocked-upgrade dialog subscribes to its own signal). The durable record
-      // is still worth writing so the condition survives that dialog unmounting.
+      // blocked-upgrade dialog subscribes to its own signal), and a `badge`
+      // decision represents a persistent steady-state condition that must not
+      // fire an ephemeral toast / OS notification on every retry tick. Both
+      // still write a durable center record with toast/OS fan-out suppressed.
       const tr = tRef.current
       const labelKey = `code.${diagnostic.code}.label`
+      const hintKey = `code.${diagnostic.code}.hint`
+      const suppressEphemeral = decision.surface === "badge" || decision.surface === "modal"
 
       void notify(
         toNotificationInput(diagnostic, {
           ...(origin ? { origin } : {}),
           resolveTitle: () => (tr.has(labelKey) ? tr(labelKey) : diagnostic.code),
+          resolveHint: () => (tr.has(hintKey) ? tr(hintKey) : undefined),
           resolveActionLabel: (kind: DiagnosticActionKind) => {
             const key = `action.${actionI18nKey(kind)}`
             return tr.has(key) ? tr(key) : kind
           },
           isActionExecutable: (kind: DiagnosticActionKind) =>
             hasNotificationCommand(diagnosticActionCommand(kind)),
+          ...(suppressEphemeral ? { disallowChannels: ["toast", "os"] as const } : {}),
           ...(decision.collapsed
             ? { collapsed: true, collapsedTitle: tr("surface.cascade", { count: recent.length }) }
             : {}),

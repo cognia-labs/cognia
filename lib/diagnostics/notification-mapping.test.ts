@@ -96,6 +96,33 @@ describe("toNotificationInput", () => {
     )
   })
 
+  it("prefers localized hint over raw technical message while preserving rawMessage in meta", () => {
+    const input = toNotificationInput(diag("rateLimited", { message: "HTTPError 429 raw stack" }), {
+      ...opts,
+      resolveHint: (code) => `hint:${code}`,
+    })
+    expect(input.body).toBe("hint:rateLimited")
+    expect(input.meta).toEqual({
+      diagnosticCode: "rateLimited",
+      diagnosticId: "d1",
+      rawMessage: "HTTPError 429 raw stack",
+    })
+    // Unknown codes still surface the raw message because their hint is generic.
+    const unknownInput = toNotificationInput(diag("unknown", { message: "raw unknown" }), {
+      ...opts,
+      resolveHint: () => "Generic unknown hint",
+    })
+    expect(unknownInput.body).toBe("raw unknown")
+  })
+
+  it("propagates disallowChannels when surface routing suppresses ephemeral fan-out", () => {
+    const input = toNotificationInput(diag("sidecarUnreachable"), {
+      ...opts,
+      disallowChannels: ["toast", "os"],
+    })
+    expect(input.disallowChannels).toEqual(["toast", "os"])
+  })
+
   it("keeps the code and id in meta for correlation", () => {
     expect(toNotificationInput(diag("timeout"), opts).meta).toEqual({
       diagnosticCode: "timeout",

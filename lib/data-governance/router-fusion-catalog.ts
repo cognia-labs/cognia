@@ -1,5 +1,5 @@
 /**
- * Governance for the Router + Fusion database (ADR-0188 D39).
+ * Governance for the Router + Fusion database (ADR-0188).
  *
  * Router + Fusion keeps its ledger in its own IndexedDB beside each main
  * database (`<main database>-router-fusion-v1`), so its tables are not part of
@@ -44,7 +44,7 @@ export const ROUTER_FUSION_EVENT_HISTORY_DAYS = 7
 export const ROUTER_FUSION_IDEMPOTENCY_DAYS = 7
 /**
  * Days a routing sample and the shadow decisions annotating it are kept
- * (ADR-0188 B6). Deliberately longer than the run trail: a sample is the
+ * (ADR-0188). Deliberately longer than the run trail: a sample is the
  * derived, text-free record a learned router is trained from, and a window as
  * short as the trail's would leave the router with a month of history and no
  * way to see a seasonal effect. It is numbers only — feature vector, action,

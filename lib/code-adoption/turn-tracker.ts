@@ -354,7 +354,7 @@ async function settleTurn(sessionId: string, runId: number, status: ChatStatus):
       executionRoot: run.executionRoot,
       ...(run.origin ? { origin: run.origin } : {}),
     }))
-  // A15: wait for the interrupt stop proof before settling a cancelled local
+  // Wait for the interrupt stop proof before settling a cancelled local
   // chat turn so file capture does not race ahead of the interrupt dispatch.
   let executorStopUnproven: boolean | undefined
   if (cancelled && stopProof) {

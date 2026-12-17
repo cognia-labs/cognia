@@ -28,13 +28,13 @@ export const RELEASES_URL = `${GITHUB_URL}/releases`
 /** Full public changelog on the product website (with localized routes). */
 export const CHANGELOG_URL = `${WEBSITE_URL}/changelog`
 
-/** Locale-aware public changelog URL on the product website (A02). */
+/** Locale-aware public changelog URL on the product website. */
 export function websiteChangelogUrl(locale?: string): string {
   const isZh = typeof locale === "string" && locale.toLowerCase().startsWith("zh")
   return isZh ? `${WEBSITE_URL}/zh/changelog` : CHANGELOG_URL
 }
 
-/** Deep link to one release's curated notes on the product website (A02, A07). */
+/** Deep link to one release's curated notes on the product website. */
 export function releaseChangelogUrl(version: string, locale?: string): string {
   const clean = version.trim()
   const tag = clean.startsWith("v") ? clean : `v${clean}`

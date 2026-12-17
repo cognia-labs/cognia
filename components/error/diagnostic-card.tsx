@@ -21,7 +21,11 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { ErrorParsedView } from "@/components/error/error-parsed-view"
-import { DiagnosticActions, type DiagnosticActionHandlers } from "./diagnostic-actions"
+import {
+  DiagnosticActions,
+  resolveDiagnosticActionHandler,
+  type DiagnosticActionHandlers,
+} from "./diagnostic-actions"
 import { specForCode } from "@cognia/diagnostics"
 import { resolvePreset } from "@cognia/error-parsers"
 import type { ParsedError } from "@cognia/error-parsers/types"
@@ -125,7 +129,9 @@ export function DiagnosticCard({
   // text is the only thing that says what went wrong — start it open.
   const [showDetail, setShowDetail] = useState(() => !hint || diagnostic.code === "unknown")
 
-  const runnable = diagnostic.actions.filter((action) => handlers[action.kind])
+  const runnable = diagnostic.actions.filter((action) =>
+    resolveDiagnosticActionHandler(handlers, action.kind)
+  )
   const hasActionRow = hasTechnical || runnable.length > 0
   const tone = destructive ? "text-destructive" : "text-warning"
 

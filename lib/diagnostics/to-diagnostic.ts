@@ -22,8 +22,13 @@ import { diagnoseProviderError } from "@cognia/diagnostics/adapters/from-provide
 import { normalizeErrorText, resolvePreset } from "@cognia/error-parsers"
 import { classifyProviderErrorInfo } from "@cognia/provider-routing/error-classifier"
 import { CommandInvokeError, isCommandErrorEnvelope } from "@/lib/tauri/command-error"
+import { companionErrorInitFromProblem, isProblem } from "@/lib/tauri/companion-problem"
 
-import { diagnoseCommandError, isHostRefusalCode } from "./adapters/from-command-error"
+import {
+  diagnoseCommandError,
+  isHostRefusalCode,
+  isKnownCommandErrorCode,
+} from "./adapters/from-command-error"
 import { diagnoseDispatchEnvelope } from "./adapters/from-dispatch-envelope"
 import { diagnoseExecutionError } from "./adapters/from-execution-error"
 
@@ -197,15 +202,73 @@ export function toDiagnostic(err: unknown, ctx: ToDiagnosticContext): CogniaDiag
     })
   }
 
-  // 4 — raw structured envelopes. Dispatch is checked first: its shape is a
-  // superset of the command envelope's, so the looser test would swallow it.
-  if (isDispatchEnvelope(err)) {
-    const decoded = diagnoseDispatchEnvelope(err)
+  // 3c — a raw RFC 9457 companion `Problem` document (`detail`, `status`,
+  // `code`, `retryable`). Preserve HTTP status and `Retry-After` so rate-limit
+  // problems render a real countdown instead of degrading through prose.
+  if (isProblem(err)) {
+    const init = companionErrorInitFromProblem(err)
+    const decoded = diagnoseCommandError({
+      code: init.code,
+      message: init.message,
+      retryable: init.retryable,
+      structured: true,
+    })
     return createDiagnostic(decoded.code, {
       source,
       message: decoded.message,
       retryable: decoded.retryable,
-      meta: mergeMeta(decoded.meta),
+      meta: mergeMeta({
+        httpStatus: err.status,
+        ...(init.retryAfterMs !== undefined ? { retryAfterMs: init.retryAfterMs } : {}),
+      }),
+      detail: stackOf(err),
+      now,
+      id,
+    })
+  }
+
+  // 4 — raw structured envelopes. Dispatch is checked first: its shape is a
+  // superset of the command envelope's, so the looser test would swallow it.
+  // However, a `CompanionError` or command envelope carrying a known backend
+  // Problem/Command code (`rate_limited`, `upgrade_required`, …) also satisfies
+  // the dispatch duck test — let known command codes resolve there instead of
+  // falling out of `diagnoseDispatchEnvelope` as `unknown`.
+  if (isDispatchEnvelope(err)) {
+    const decoded = diagnoseDispatchEnvelope(err)
+    if (decoded.code !== "unknown" || !isKnownCommandErrorCode(err.code)) {
+      return createDiagnostic(decoded.code, {
+        source,
+        message: decoded.message,
+        retryable: decoded.retryable,
+        meta: mergeMeta(decoded.meta),
+        now,
+        id,
+      })
+    }
+    const cmdDecoded = diagnoseCommandError({
+      code: err.code,
+      message: err.message,
+      retryable: err.retryable,
+      structured: true,
+    })
+    const errRecord = err as { retryAfterMs?: unknown; httpStatus?: unknown; status?: unknown }
+    const retryAfterMs =
+      typeof errRecord.retryAfterMs === "number" ? errRecord.retryAfterMs : undefined
+    const httpStatus =
+      typeof errRecord.httpStatus === "number"
+        ? errRecord.httpStatus
+        : typeof errRecord.status === "number"
+          ? errRecord.status
+          : undefined
+    return createDiagnostic(cmdDecoded.code, {
+      source,
+      message: cmdDecoded.message,
+      retryable: cmdDecoded.retryable,
+      meta: mergeMeta({
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      }),
+      detail: stackOf(err),
       now,
       id,
     })
@@ -288,4 +351,33 @@ export function diagnosticFromCode(
     now: ctx.now,
     id: ctx.id,
   })
+}
+
+const MODULE_DIAGNOSTIC_SOURCE: Readonly<Record<string, DiagnosticSource>> = {
+  chat: "chat",
+  plugin: "plugin",
+  plugins: "plugin",
+  workflow: "workflow",
+  workflows: "workflow",
+  scheduler: "scheduler",
+  connector: "connector",
+  connectors: "connector",
+  native: "tauri",
+  tauri: "tauri",
+  store: "storage",
+  db: "storage",
+  storage: "storage",
+  settings: "settings",
+  ai: "provider",
+  provider: "provider",
+  execution: "execution",
+}
+
+/**
+ * Derive a `DiagnosticSource` from a structured logger module identifier
+ * (e.g. `"connectors:lark"`, `"db.migrations"`, `"ai-routing"`).
+ */
+export function diagnosticSourceForModule(moduleName: string): DiagnosticSource {
+  const head = moduleName.split(/[:.-]/)[0]?.toLowerCase() ?? ""
+  return MODULE_DIAGNOSTIC_SOURCE[head] ?? "unknown"
 }

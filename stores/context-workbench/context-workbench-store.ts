@@ -1,3 +1,11 @@
+/**
+ * Persisted Zustand store (`useContextWorkbenchStore`) for per-scope Context
+ * Workbench layouts.
+ *
+ * Manages panel activation, pinning, widths, vertical split state, displaced
+ * layout intent recovery, layout pruning, and saved named layouts.
+ */
+
 import { createStore } from "zustand/vanilla"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"

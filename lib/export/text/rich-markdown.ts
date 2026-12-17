@@ -223,7 +223,7 @@ function sanitizeJsonMessage(
   return base
 }
 
-/** A pretty-printed JSON snapshot honoring metadata, timestamp, and token options (F11). */
+/** A pretty-printed JSON snapshot honoring metadata, timestamp, and token options. */
 export function exportToRichJSON(data: RichJsonExportData): string {
   const {
     session: fullSession,
@@ -305,7 +305,7 @@ export function exportToRichJSON(data: RichJsonExportData): string {
   return JSON.stringify(payload, null, 2)
 }
 
-/** Plain-text export: every part's plain representation, honoring timestamp option (F11). */
+/** Plain-text export: every part's plain representation, honoring timestamp option. */
 export function exportToPlainText(data: RichExportData): string {
   const { session, messages, labels, includeTimestamps = true } = data
   const ctx: PartRenderContext = { labels: labels.parts }

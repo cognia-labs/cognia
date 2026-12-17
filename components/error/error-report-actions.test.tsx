@@ -12,6 +12,8 @@ jest.mock("sonner", () => ({
 import { toast } from "sonner"
 const toastSuccess = (toast as unknown as { success: jest.Mock }).success
 const toastError = (toast as unknown as { error: jest.Mock }).error
+const mockBuildReport = jest.fn()
+jest.mock("@/lib/support-report/build", () => ({ buildSupportReport: mockBuildReport }))
 
 const copy = {
   copyReport: "Copy report",
@@ -55,6 +57,15 @@ beforeEach(() => {
 })
 
 describe("ErrorReportActions component", () => {
+  it("uses the default report builder only when a report is requested", async () => {
+    mockBuildReport.mockResolvedValue(report)
+    const { writeClipboard } = setup({ build: undefined })
+    expect(mockBuildReport).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: copy.copyReport }))
+    await waitFor(() => expect(writeClipboard).toHaveBeenCalledWith(report.markdown))
+    expect(mockBuildReport).toHaveBeenCalledTimes(1)
+  })
+
   it("builds the report from the error-page context and copies it", async () => {
     const { writeClipboard, build } = setup()
     await userEvent.click(screen.getByTestId("error-page-copy-report"))

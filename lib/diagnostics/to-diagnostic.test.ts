@@ -3,7 +3,7 @@ import { CommandInvokeError } from "@/lib/tauri/command-error"
 import { CompanionError } from "@/lib/tauri/transport-companion"
 import { AgentHostUnavailableError } from "@/lib/ai/agent/execution/agent-execution-service"
 
-import { diagnosticFromCode, toDiagnostic } from "./to-diagnostic"
+import { diagnosticFromCode, diagnosticSourceForModule, toDiagnostic } from "./to-diagnostic"
 
 const now = () => 1_700_000_000_000
 const ctx = { source: "chat" as const, now, id: "d1" }
@@ -248,5 +248,50 @@ describe("toDiagnostic — multi-tenant Host refusals", () => {
 
     const budget = toDiagnostic(new Error("cost_budget_exceeded"), { source: "chat", now })
     expect(budget.code).toBe("budgetExhausted")
+  })
+
+  it("classifies raw RFC 9457 Problem documents directly and preserves httpStatus + retryAfterMs", () => {
+    const problem = {
+      type: "https://cognia.dev/problems/rate_limited",
+      title: "Too Many Requests",
+      status: 429,
+      detail: "Too many RPC requests",
+      code: "rate_limited",
+      requestId: "req-1",
+      retryable: true,
+      details: { retryAfterSeconds: 12 },
+    }
+    const out = toDiagnostic(problem, ctx)
+    expect(out.code).toBe("rateLimited")
+    expect(out.retryable).toBe(true)
+    expect(out.message).toBe("Too many RPC requests")
+    expect(out.meta?.httpStatus).toBe(429)
+    expect(out.meta?.retryAfterMs).toBe(12_000)
+    expect(out.actions[0]).toEqual({ kind: "wait-and-retry", retryAfterMs: 12_000 })
+  })
+
+  it("classifies CompanionError with canonical Problem codes instead of falling through dispatch as unknown", () => {
+    const err = new CompanionError({
+      code: "upgrade_required",
+      message: "Host update needed",
+      retryable: false,
+    })
+    const out = toDiagnostic(err, ctx)
+    expect(out.code).toBe("hostUpdateRequired")
+    expect(out.retryable).toBe(false)
+    expect(out.message).toBe("Host update needed")
+  })
+
+  it("maps structured logger module prefixes to canonical DiagnosticSource values", () => {
+    expect(diagnosticSourceForModule("chat:stream")).toBe("chat")
+    expect(diagnosticSourceForModule("plugins.runtime")).toBe("plugin")
+    expect(diagnosticSourceForModule("workflows-engine")).toBe("workflow")
+    expect(diagnosticSourceForModule("connectors:lark")).toBe("connector")
+    expect(diagnosticSourceForModule("native.ipc")).toBe("tauri")
+    expect(diagnosticSourceForModule("db:dexie")).toBe("storage")
+    expect(diagnosticSourceForModule("ai.provider")).toBe("provider")
+    expect(diagnosticSourceForModule("execution:turn")).toBe("execution")
+    expect(diagnosticSourceForModule("unrecognized:mod")).toBe("unknown")
+    expect(diagnosticSourceForModule("")).toBe("unknown")
   })
 })

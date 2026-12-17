@@ -20,14 +20,19 @@ import { useTranslations } from "next-intl"
 import { SquareTerminalIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DECISION_DIALOG_CONTENT_CLASS,
+  DecisionCallout,
+  DecisionDialogBody,
+  DecisionDialogFooter,
+  DecisionDialogHeader,
+  DecisionKeyValueList,
+  DecisionKeyValueRow,
+  DecisionPill,
+  DecisionSurfaceBox,
+} from "@/components/shared/decision-dialog-shell"
+import { cn } from "@/lib/utils"
 import {
   CODESERVER_EVENTS,
   codeServerClient,
@@ -118,45 +123,58 @@ export function CodeServerRelayGrantPrompt() {
     <Dialog open onOpenChange={() => undefined}>
       <DialogContent
         showCloseButton={false}
-        className="sm:max-w-md"
+        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
         data-testid="code-server-relay-grant-prompt"
       >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <SquareTerminalIcon className="size-4 text-amber-600 dark:text-amber-500" aria-hidden />
-            {t("title")}
-          </DialogTitle>
-          <DialogDescription>
+        <DecisionDialogHeader
+          tone="warning"
+          icon={<SquareTerminalIcon />}
+          badge={
+            requests.length > 1 ? (
+              <DecisionPill tone="warning">
+                {t("more", { count: requests.length - 1 })}
+              </DecisionPill>
+            ) : null
+          }
+        >
+          <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+          <DialogDescription className="text-[12.5px] leading-relaxed">
             {t("description", { device, project: projectName(current.root) })}
           </DialogDescription>
-        </DialogHeader>
+        </DecisionDialogHeader>
 
-        <div className="space-y-3 text-sm">
-          <p className="text-xs text-muted-foreground">{t("risk")}</p>
-          <p className="text-xs text-muted-foreground">
-            {t("folderLabel")} <code className="font-mono break-all">{current.root}</code>
-          </p>
-          <p className="text-xs text-muted-foreground">{t("lasting")}</p>
-          {requests.length > 1 && (
-            <p className="text-xs text-muted-foreground">
-              {t("more", { count: requests.length - 1 })}
-            </p>
-          )}
+        <DecisionDialogBody>
+          <DecisionSurfaceBox>
+            <DecisionKeyValueList>
+              <DecisionKeyValueRow label={t("folderLabel")} value={current.root} />
+            </DecisionKeyValueList>
+          </DecisionSurfaceBox>
+          <DecisionCallout tone="warning">
+            <div className="space-y-1">
+              <p>{t("risk")}</p>
+              <p className="opacity-85">{t("lasting")}</p>
+            </div>
+          </DecisionCallout>
           {failed && (
-            <p role="alert" className="text-xs text-destructive">
+            <DecisionCallout tone="danger" role="alert">
               {t("failed")}
-            </p>
+            </DecisionCallout>
           )}
-        </div>
+        </DecisionDialogBody>
 
-        <DialogFooter className="gap-2 sm:justify-between">
-          <Button variant="outline" onClick={() => void answer(false)} disabled={busy}>
+        <DecisionDialogFooter>
+          <Button
+            variant="outline"
+            className="text-destructive hover:text-destructive"
+            onClick={() => void answer(false)}
+            disabled={busy}
+          >
             {t("deny")}
           </Button>
           <Button onClick={() => void answer(true)} disabled={busy}>
             {t("approve")}
           </Button>
-        </DialogFooter>
+        </DecisionDialogFooter>
       </DialogContent>
     </Dialog>
   )

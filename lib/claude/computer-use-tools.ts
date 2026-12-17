@@ -28,7 +28,7 @@ import {
 import type { Character, SendOptions } from "@cognia/agent-config-types"
 
 /**
- * ADR-0020 W3 — plugin tool names that the chat-side `canUseTool` modal
+ * ADR-0020 — plugin tool names that the chat-side `canUseTool` modal
  * can suppress when a session grant is present (or the operator chose
  * `chatConsentMode: "auto"`), and the set the IM ceiling denies wholesale.
  *
@@ -65,7 +65,7 @@ export interface ApplyComputerUseInput {
   character: Character | null | undefined
   opts: SendOptions
   /**
-   * G6 — set to true when the current session is bound to an IM
+   * Set to true when the current session is bound to an IM
    * connector (`session.platformBinding` exists). The default policy
    * for IM sessions is to short-circuit before attaching Computer Use
    * tools so an inbound Telegram / Slack / Discord / Lark message can't
@@ -88,7 +88,7 @@ export interface ApplyComputerUseInput {
    */
   mobileHostBlocked?: boolean
   /**
-   * ADR-0020 W3 — chat session id, used to look up per-session grants
+   * ADR-0020 — chat session id, used to look up per-session grants
    * when `Character.computerUseSettings.chatConsentMode === "session-grant"`.
    * Optional because non-chat callers (workflow nodes, MCP) never
    * accumulate session grants. When unset the grant lookup short-circuits
@@ -96,7 +96,7 @@ export interface ApplyComputerUseInput {
    */
   sessionId?: string
   /**
-   * ADR-0020 W3 — live Rust gate tier for the `computerUse` surface
+   * ADR-0020 — live Rust gate tier for the `computerUse` surface
    * (`"off"` / `"whitelist"` / `"perCall"`). Required for
    * `chatConsentMode: "auto"` to make a decision: when the Rust gate
    * is at `perCall`, the chat-side modal is suppressed so only the
@@ -147,7 +147,7 @@ export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComput
   const consentMode = settings?.chatConsentMode ?? "always-ask"
   opts.computerUseConsentMode = consentMode
 
-  // ADR-0020 W3 — chat-modal suppression.
+  // ADR-0020 — chat-modal suppression.
   //
   // Two consent modes can suppress the redundant chat-side prompt:
   //

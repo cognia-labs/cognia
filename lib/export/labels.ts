@@ -1,5 +1,5 @@
 /**
- * Every word an exported conversation is written with (D11): who spoke, the
+ * Every word an exported conversation is written with: who spoke, the
  * metadata table, the footer and the part labels. The exporters take this
  * resolved object and stay pure and synchronous; callers resolve it once per
  * export in the locale the user reads, from `export.document`.

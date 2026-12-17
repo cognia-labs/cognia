@@ -20,7 +20,7 @@
  * at this boundary: when the gate trips, the text-bearing fields are withheld and
  * only the non-sensitive shape (selection range, open-editor count) survives.
  *
- * ## The write side (ADR-0088 Phase 3)
+ * ## The write side (ADR-0088)
  *
  * `read_active_editor` was for a long time the agent's ONLY editor reach, which
  * left it able to see the editor but not act on it — while a *plugin* could do

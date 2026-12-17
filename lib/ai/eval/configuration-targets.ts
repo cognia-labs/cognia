@@ -109,7 +109,7 @@ export function createEvalConfigurationApplicationDeps(
       if (target.targetType === "routing-policy") {
         return { ...((await dependencies.getSettings()).routingConfig ?? {}) }
       }
-      // The learned router's active manifest (ADR-0188 B6). Loaded lazily and
+      // The learned router's active manifest (ADR-0188). Loaded lazily and
       // only when a recommendation names this target, so Router + Fusion stays
       // off the path of every other apply.
       if (target.targetType === "routing-predictor") {

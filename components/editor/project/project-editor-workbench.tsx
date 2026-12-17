@@ -1,5 +1,13 @@
 "use client"
 
+/**
+ * Project file editor workbench hook and split/mobile UI shell.
+ *
+ * Coordinates editor tab groups, Monaco/CodeMirror integration, file explorer
+ * and search sidebars, status bar actions, keyboard shortcuts, and chat
+ * context handoff for a project workspace.
+ */
+
 import {
   useCallback,
   useEffect,
@@ -127,6 +135,7 @@ import {
   getContextSidebarSizing,
 } from "./context-sidebar-sizing"
 
+/** Active workbench layout mode: desktop split panes or mobile single-pane flow. */
 export type ProjectEditorWorkbenchLayout = "split" | "mobile"
 
 /**
@@ -184,6 +193,10 @@ interface MutableMonacoModel {
   getEOL?(): string
 }
 
+/**
+ * Manage editor tabs, groups, sidebar state, quick-open, and keyboard commands
+ * for a project editor workbench instance.
+ */
 export function useProjectEditorWorkbench({
   scopeKey,
   workingDir,
@@ -1196,6 +1209,7 @@ export function useProjectEditorWorkbench({
   }
 }
 
+/** Controller object returned by {@link useProjectEditorWorkbench}. */
 export type ProjectEditorWorkbenchController = ReturnType<typeof useProjectEditorWorkbench>
 
 interface ProjectEditorFileWorkbenchProps {

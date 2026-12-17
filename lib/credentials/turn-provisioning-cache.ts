@@ -9,7 +9,7 @@
  * expired relay credential. On a provider error the last-good credentials
  * are retained ONLY until their `expiresAt`; once expired they are evicted and
  * `onRefresh([], { expiresAt: null, expired: true })` fires so neither the
- * Host nor paired clients keep distributing expired TURN credentials (F26).
+ * Host nor paired clients keep distributing expired TURN credentials.
  */
 
 import { provisionIceServers, type ProvisionResult } from "./turn-provisioning"
@@ -115,7 +115,7 @@ export function startTurnProvisioner(opts: StartProvisionerOptions): Provisioner
     } catch {
       if (stopped) return
       // Keep last-good `cached` only while unexpired; evict immediately once
-      // `expiresAt` passes, or arm an expiry timer if backoff outlasts TTL (F26).
+      // `expiresAt` passes, or arm an expiry timer if backoff outlasts TTL.
       if (!evictIfExpired(true) && cachedExpiresAt !== null) {
         scheduleExpiry(cachedExpiresAt)
       }

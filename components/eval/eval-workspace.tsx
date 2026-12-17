@@ -51,7 +51,7 @@ export function EvalWorkspace({ initialDatasetId }: { initialDatasetId?: string 
   const [view, setView] = useState<EvalView>("datasets")
   const activeRun = useEvalRunStore((s) => s.active)
   const cancelRun = useEvalRunStore((s) => s.cancel)
-  // The routing experiment (ADR-0188 B6) only has something to work with while
+  // The routing experiment (ADR-0188) only has something to work with while
   // Router + Fusion routes at least one surface, so the tab appears with it.
   const routingAvailable = useEvalSettingsView((s) => routingExperimentAvailable(s))
 

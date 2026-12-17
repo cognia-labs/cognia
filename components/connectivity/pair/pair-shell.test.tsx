@@ -95,8 +95,9 @@ it("enters like the first-run flow and keeps the panel a capped band below md", 
   renderShell()
   expect(screen.getByTestId("pair-shell")).toHaveClass("animate-in", "fade-in")
   expect(screen.getByTestId("pair-narrative-panel")).toHaveClass(
-    "h-[30vh]",
-    "max-h-[15rem]",
+    "pt-[calc(env(safe-area-inset-top,0px)+2.5rem)]",
+    "h-[calc(30vh+2.5rem+env(safe-area-inset-top,0px))]",
+    "max-h-[calc(15rem+2.5rem+env(safe-area-inset-top,0px))]",
     "overflow-hidden"
   )
 })

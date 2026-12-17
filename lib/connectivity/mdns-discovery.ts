@@ -1,11 +1,11 @@
 "use client"
 
 /**
- * mDNS / Bonjour discovery (Wave 1.5 / M2.9).
+ * mDNS / Bonjour discovery.
  *
  * Two roles:
  *   - **Mobile**: scans for `_cognia._tcp` services on the LAN and surfaces
- *     them to the pair page's "附近设备" list, via `capacitor-zeroconf`
+ *     them to the pair page's "Nearby devices" list, via `capacitor-zeroconf`
  *     (registered at mobile boot from `PluginHeaders`, see
  *     `lib/capacitor/register-plugins.ts`). When the plugin is absent
  *     `subscribe()` degrades to a no-op and `lan-scanner` falls back to the
@@ -279,7 +279,7 @@ export async function subscribe(
 
 /**
  * Tauri-side broadcaster control. Calls into the Rust `mdns_broadcaster_*`
- * commands (Wave 1.5). Returns `false` on web (no-op).
+ * commands. Returns `false` on web (no-op).
  */
 export interface BroadcastOptions {
   port: number

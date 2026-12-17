@@ -8,9 +8,6 @@
  * (`runDecision`) has already redacted and PII-gated the request.
  */
 
-import { InvalidArgumentError as SdkInvalidArgumentError } from "ai"
-import { APICallError, InvalidArgumentError } from "@ai-sdk/provider"
-import { decideWithSdk } from "./decision-sdk"
 import {
   createPlatformFetch,
   reachesNonCorsHosts,
@@ -145,12 +142,19 @@ export function createDecisionsHttpProvider(
           throw error
         }
       }
+      let sdkErrors: typeof import("@ai-sdk/provider") | undefined
       let outcome: DeadlineOutcome<DecisionProviderResponse>
       try {
         // Bound the whole operation, including SDK loading and response parsing.
         outcome = await withDeadline(
           async (signal) => {
             if (DECISION_HTTP_PRESETS[endpoint.preset].adapter !== "legacy") {
+              const [{ decideWithSdk }, errors] = await Promise.all([
+                import("./decision-sdk"),
+                import("@ai-sdk/provider"),
+              ])
+              sdkErrors = errors
+              signal.throwIfAborted()
               return decideWithSdk(request, endpoint, key, fetch, signal)
             }
             // Preserve permissive legacy/custom responses and their full POST URL.
@@ -209,6 +213,9 @@ export function createDecisionsHttpProvider(
                 "the browser shell cannot reach this decisions endpoint; use the desktop or mobile app"
               )
         }
+        if (!sdkErrors)
+          return fail("provider_error", "the decision adapter could not read the provider reply")
+        const { APICallError, InvalidArgumentError } = sdkErrors
         // Gateway wraps APICallError; retain the originating HTTP status.
         let apiError: unknown = error
         for (let depth = 0; depth < 4 && !APICallError.isInstance(apiError); depth++) {
@@ -230,7 +237,8 @@ export function createDecisionsHttpProvider(
             apiError.statusCode
           )
         }
-        if (InvalidArgumentError.isInstance(error) || SdkInvalidArgumentError.isInstance(error)) {
+        // The provider's marker also recognizes InvalidArgumentError from the AI SDK.
+        if (InvalidArgumentError.isInstance(error)) {
           return fail(
             "invalid_request",
             "the decision adapter rejected the question or state format"

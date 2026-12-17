@@ -228,7 +228,7 @@ import { finalizeToolSurface } from "@/lib/ai/agent/execution/tool-surface-final
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
-} from "@/lib/ai/provider-consumption"
+} from "@/lib/ai/provider-resolution"
 import { isLocalProvider } from "@cognia/provider-core/providers/local-providers"
 import { modelSupportsEffort } from "@/lib/ai/reasoning-capability"
 import { isUltracodeLevel, resolveThinkingLevel } from "@/lib/ai/thinking-level"
@@ -448,9 +448,9 @@ async function resolveSummaryProviderForCompaction(args: {
   const snapshot = createProviderSettingsSnapshot({
     defaultProvider: args.appSettings.defaultProvider,
     providerSettings: args.appSettings.providerSettings as
-      Record<string, import("@/lib/ai/provider-consumption").ProviderSettingsEntry> | undefined,
+      Record<string, import("@/lib/ai/provider-resolution").ProviderSettingsEntry> | undefined,
     customProviders: args.appSettings.customProviders as
-      import("@/lib/ai/provider-consumption").RichCustomProviderEntry[] | undefined,
+      import("@/lib/ai/provider-resolution").RichCustomProviderEntry[] | undefined,
   })
   const r = resolveFeatureProvider(
     {
@@ -535,6 +535,8 @@ async function resolveSummaryProviderForCompaction(args: {
   return null
 }
 
+export type ResolveLocalRunAdmission = (options: Readonly<SendOptions>) => Promise<SendOptions>
+
 export interface BuildOptionsContext {
   /** Local dispatch preparation only. Never sent over the Host wire. */
   signal?: AbortSignal
@@ -565,6 +567,8 @@ export interface BuildOptionsContext {
    * own schedule.
    */
   interactiveChat?: boolean
+  /** Live controller callback. Never serialize an admission grant into a replay. */
+  onLocalRunAdmission?: (finalize: ResolveLocalRunAdmission) => void
   /** Host-owned OS launcher for built-in coding processes (CLI). */
   builtinProcessSandbox?: SendOptions["builtinProcessSandbox"]
   /**
@@ -2598,11 +2602,19 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
+  const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
+  const standaloneMode = isStandaloneChatMode()
+  const standaloneWebview = standaloneMode && !isHeadlessHost() && !isCliHost()
   // The engine is the thread's choice; the model's provider never moves a turn
-  // between Claude Code and the Cognia loop (ADR-0268 §9).
+  // between Claude Code and the Cognia loop (ADR-0268 §9). A standalone
+  // webview (plain browser or standalone phone) has no sidecar or desktop
+  // gateway, so any built-in turn there runs on the Cognia loop regardless of
+  // an inherited, synced, or project-remembered `claude-agent-sdk` choice.
   const turnEngine: BuiltinEngine | undefined = ctx.externalRuntimeId
     ? undefined
-    : (ctx.engine ?? defaultEngineForProvider(providerId))
+    : standaloneWebview
+      ? "ai-sdk"
+      : (ctx.engine ?? defaultEngineForProvider(providerId))
   const turnRuntime: AgentRuntimeAdapterId = turnEngine ?? "external"
   // Claude Code on a provider other than Anthropic authenticates with that
   // provider's key, never an Anthropic account. It calls an endpoint that
@@ -2623,13 +2635,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     otherSurface: engineModeOtherSurface,
   })
 
-  const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
-  const standaloneMode = isStandaloneChatMode()
   const aiSdkMode = aiSdkEngineMode({
     runtime: turnRuntime,
     session,
     settings: appSettings,
-    otherSurface: auxiliarySurface || (standaloneMode && !isHeadlessHost() && !isCliHost()),
+    otherSurface: auxiliarySurface || standaloneWebview,
   })
   const minimal = aiSdkMode === "minimal"
 
@@ -3375,13 +3385,51 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // derived from their declarations here, so neither appears without the other.
   const { collectContributedTools, toolSurfaceHost, toolOwnerBeforePlugin, mergeContributedTools } =
     await import("@/lib/ai/agent/execution/contributions/tool-contributions")
+  const ladderBinding = resolveSandboxSessionBinding({
+    session: {
+      sandboxTier: session?.sandboxTier,
+      computerUseTarget: session?.computerUseTarget,
+    },
+    character: {
+      sandboxTier: character?.sandboxTier,
+      computerUseTarget: character?.computerUseTarget,
+    },
+    appSettings: { sandboxTier: appSettings?.sandboxTier },
+  })
+  const toolHost = toolSurfaceHost()
+  // Snapshot the selection once. Even a failed capability probe must keep
+  // foreground Computer Use off for a window-bound conversation.
+  const finalizeWindowTurn =
+    toolHost === "desktop" && session?.id
+      ? (await import("@/lib/automation/agent-tools")).captureWindowTurn(
+          session.id,
+          ctx.turnId,
+          turnRunId
+        )
+      : undefined
+  const localInteractiveTurn =
+    !!finalizeWindowTurn &&
+    ctx.interactiveChat === true &&
+    !!ctx.turnId &&
+    !!turnRunId &&
+    ctx.executionIdentity?.turnId === ctx.turnId &&
+    ctx.executionIdentity.sessionId === session?.id &&
+    ladderBinding.computerTarget === "local" &&
+    turnRuntime !== "external" &&
+    !standaloneMode &&
+    !engineModeOtherSurface &&
+    !imCapabilitySession &&
+    !ctx.workspaceRestricted &&
+    !ctx.activeLoop &&
+    !ctx.backgroundDeliveryId
   const contributedTools = await collectContributedTools({
     session: session ?? null,
     agent: character,
     settings: appSettings ?? null,
     activeGoal: ctx.activeGoal ?? null,
     prompts: { snapshot: promptSnapshot, context: promptContext },
-    host: toolSurfaceHost(),
+    host: toolHost,
+    interactiveWindowTurn: localInteractiveTurn,
     activeProject: ctx.activeProject ?? null,
     skills: skills.map(({ id, kind }) => ({ id, kind })),
     a2ui: a2uiEnabled,
@@ -3963,18 +4011,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // manifest below and the native-anthropic path via `applyComputerUseTools`.
   const mobileHostBlocked =
     detectHostProfile() === "mobile-companion" && appSettings?.mobileComputerUseEnabled !== true
-  const ladderBinding = resolveSandboxSessionBinding({
-    session: {
-      sandboxTier: session?.sandboxTier,
-      computerUseTarget: session?.computerUseTarget,
-    },
-    character: {
-      sandboxTier: character?.sandboxTier,
-      computerUseTarget: character?.computerUseTarget,
-    },
-    appSettings: { sandboxTier: appSettings?.sandboxTier },
-  })
   const computerUseAllowedForChat =
+    !finalizeWindowTurn &&
     character?.enableComputerUse === true &&
     !mobileHostBlocked &&
     (!imCapabilitySession || allowImComputerUse)
@@ -4041,7 +4079,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       }
       if (!computerUseAllowedForChat) {
         manifest = manifest.filter((entry) => entry.pluginId !== "cognia-computer-use")
-        if (imCapabilitySession) manifest = restrictOcrScreenTools(manifest)
+        if (imCapabilitySession || finalizeWindowTurn) manifest = restrictOcrScreenTools(manifest)
       } else if (
         ladderBinding.computerTarget === "local" &&
         manifest.some((entry) => entry.pluginId === "cognia-computer-use") &&
@@ -4264,7 +4302,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       if (webAccess.fetch === "cognia" && appSettings) {
         try {
           const [
-            { readerPolicyFromSettings },
+            { readerPolicyFromSettings, resolveVendorReaderCredential },
             { usableReaders },
             { buildUtilityLlmClient },
             { isTauri, isCapacitor },
@@ -4275,13 +4313,25 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             import("@/lib/platform/detect"),
           ])
           const policy = readerPolicyFromSettings(appSettings)
-          const nativeTransport = isCliHost() || isHeadlessHost() || isTauri() || isCapacitor()
-          const hostReachable = nativeTransport
-            ? {}
-            : ({ jina: false, fxtwitter: false, platform: false } as const)
+          // Match `resolveWebToolDeps()` reachability exactly so tool
+          // disclosure never promises readers that fail closed on mobile when
+          // CapacitorHttp lacks native streaming byte-limit attestation.
+          let hostReachable: Partial<
+            Record<import("@cognia/agent-config-types").WebReaderId, boolean>
+          >
+          if (isCapacitor()) {
+            const { nativeResponseByteLimitAttested } = await import("@/lib/tauri/pinned-fetch")
+            hostReachable = (await nativeResponseByteLimitAttested())
+              ? {}
+              : { direct: false, jina: false, fxtwitter: false, platform: false }
+          } else if (isCliHost() || isHeadlessHost() || isTauri()) {
+            hostReachable = {}
+          } else {
+            hostReachable = { jina: false, fxtwitter: false, platform: false }
+          }
           const credentialFor = (
             id: import("@cognia/agent-config-types").CredentialedWebReaderId
-          ) => appSettings.searchProviders?.[id]?.apiKey?.trim() || undefined
+          ) => resolveVendorReaderCredential(appSettings, id)
           disclosure = {
             summarizer: Boolean(
               buildUtilityLlmClient({
@@ -4511,7 +4561,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       }
     }
     const applied = applyComputerUseTools({
-      character,
+      character: finalizeWindowTurn ? null : character,
       opts,
       imSession: imCapabilitySession,
       allowImComputerUse,
@@ -6804,6 +6854,37 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       readOnly: Boolean(ctx.workspaceRestricted || (imCapabilitySession && !allowImComputerUse)),
       sandboxed: sandboxEnabled,
     })
+  }
+  if (
+    ctx.onLocalRunAdmission &&
+    ctx.deferredExecutionRun &&
+    ctx.interactiveChat &&
+    toolHost === "desktop" &&
+    historySessionId &&
+    historyRunId &&
+    ctx.executionIdentity?.sessionId === historySessionId &&
+    ctx.turnId &&
+    ctx.executionIdentity.turnId === ctx.turnId &&
+    !opts.routerFusionRun
+  ) {
+    finalizeWindowTurn?.(opts, true)
+    ctx.onLocalRunAdmission(async (preflight) => {
+      // Resolve a fresh dispatch snapshot from the Host's narrowed authority.
+      // The preflight may already be retained by other consumers.
+      const admitted = {
+        ...preflight,
+        personalEgressFenced:
+          preflight.turnId !== ctx.turnId ||
+          (await personalEgressFenced({
+            sessionId: historySessionId,
+            executionRunId: historyRunId,
+          })),
+      }
+      finalizeWindowTurn?.(admitted)
+      return admitted
+    })
+  } else {
+    finalizeWindowTurn?.(opts)
   }
   return opts
 }

@@ -10,7 +10,7 @@ import type {
  * The evaluation modes the durable orchestrator drives.
  *
  * `model` and `agent` are `@cognia/eval-core`'s `EvalMode`: a project with
- * variants, a dataset and a judge. `routing` (ADR-0188 D12/D28, B6) is a third
+ * variants, a dataset and a judge. `routing` (ADR-0188) is a third
  * kind of experiment and is declared here rather than in the package, because
  * it has no variants, no dataset and no judge — widening `EvalMode` would put a
  * mode into every project form and portable manifest that can never be built

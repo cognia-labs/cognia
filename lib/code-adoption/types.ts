@@ -1,5 +1,5 @@
 /**
- * Row types for the local code-adoption tracker (Phase 1).
+ * Row types for the local code-adoption tracker.
  *
  * Legacy fields mirror the Rust `CodeAdoptionTurn` / `FileAttribution` DTOs
  * (`crates/cognia-git/src/code_adoption/mod.rs`); optional capture provenance

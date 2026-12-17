@@ -9,7 +9,7 @@
  *
  * Defaults (k, scorer selection, judge model, deterministic-only) come from
  * the eval configuration hook, so the run dialog
- * inherits whatever the user configured under Settings → Agent 评估. A cost
+ * inherits whatever the user configured under Settings → Agent Eval. A cost
  * estimate (extrapolated from the dataset's most recent run) warns before an
  * expensive matrix when the settings cost guard is set.
  */

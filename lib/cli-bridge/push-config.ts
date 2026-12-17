@@ -58,6 +58,7 @@ export interface CliConfigSubset {
   webReader?: WebReaderSettingsV1
   preferCogniaSearch?: boolean
   preferCogniaFetch?: boolean
+  allowPrivateHosts?: boolean
   skillTool?: boolean
   slashCommandTool?: boolean
   outputStyle?: (typeof OUTPUT_STYLES)[number]
@@ -118,6 +119,9 @@ export function projectAppConfigToCli(settings: ConfigSettingsSlice): CliConfigS
     }
     if (settings.webTools.preferCogniaFetch !== undefined) {
       out.preferCogniaFetch = settings.webTools.preferCogniaFetch
+    }
+    if (settings.webTools.allowPrivateHosts !== undefined) {
+      out.allowPrivateHosts = settings.webTools.allowPrivateHosts
     }
   }
   // A record from a newer app version is preserved (inactive) on the desktop;

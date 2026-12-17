@@ -90,6 +90,35 @@ describe("diagnoseCommandError", () => {
       retryable: false,
     })
   })
+
+  it("maps canonical RFC 9457 companion Problem codes to actionable diagnostics", () => {
+    const cases: Array<[string, string]> = [
+      ["rate_limited", "rateLimited"],
+      ["payload_too_large", "payloadTooLarge"],
+      ["upgrade_required", "hostUpdateRequired"],
+      ["server_draining", "serviceUnavailable"],
+      ["operation_interrupted", "interrupted"],
+      ["command_renamed", "notFound"],
+      ["media_not_found", "notFound"],
+      ["conflict", "invalidRequest"],
+      ["invalid_arguments", "invalidRequest"],
+      ["unsupported_media_type", "invalidRequest"],
+      ["output_contract_violation", "invalidRequest"],
+      ["missing_device_context", "unauthorized"],
+      ["capability_outside_device_class", "forbidden"],
+      ["signed_policy_required", "permissionDenied"],
+    ]
+    for (const [problemCode, expected] of cases) {
+      const out = diagnoseCommandError({
+        code: problemCode,
+        message: "detail",
+        retryable: false,
+        structured: true,
+      })
+      expect([problemCode, out.code]).toEqual([problemCode, expected])
+      expect(DIAGNOSTIC_CODES[out.code]).toBeDefined()
+    }
+  })
 })
 
 describe("multi-tenant Host refusals", () => {

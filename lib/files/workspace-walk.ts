@@ -6,7 +6,7 @@
  * `src-tauri/src/lib.rs` and nowhere else, absent from the companion RPC
  * allowlist, from the generated command index, and from the `workspace.files`
  * operation list in the host feature manifest. Calling it from a paired
- * client, the headless brain or a desktop routed to a remote Host hands the
+ * client, the headless Node backend or a desktop routed to a remote Host hands the
  * caller a raw `unknown_command`. So off the local desktop this degrades to a
  * bounded breadth-first walk built out of `fs_list_workspace_dir`, which
  * every Host answers and which applies the ignore rules per directory.

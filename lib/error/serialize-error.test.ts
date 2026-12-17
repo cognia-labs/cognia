@@ -1,4 +1,11 @@
-import { isErrorLike, serializeError, toJsonSafe } from "./serialize-error"
+import {
+  formatErrorValue,
+  isErrorLike,
+  serializeError,
+  toError,
+  toJsonSafe,
+  truncateInline,
+} from "./serialize-error"
 
 describe("serializeError", () => {
   it("keeps name, message, stack and the cause chain", () => {
@@ -81,5 +88,41 @@ describe("isErrorLike", () => {
     expect(isErrorLike({ name: "Error", message: "cloned" })).toBe(true)
     expect(isErrorLike({ message: "no name or stack" })).toBe(false)
     expect(isErrorLike("Error: text")).toBe(false)
+  })
+})
+
+describe("formatErrorValue", () => {
+  it("extracts Error & cross-realm error-like messages and handles circular objects / BigInts without throwing", () => {
+    expect(formatErrorValue(new Error("boom"))).toBe("boom")
+    expect(formatErrorValue({ name: "RangeError", message: "cross-realm", stack: "s" })).toBe(
+      "cross-realm"
+    )
+    expect(formatErrorValue("plain")).toBe("plain")
+    expect(formatErrorValue(null, "fallback")).toBe("fallback")
+    expect(formatErrorValue(undefined, "fallback")).toBe("fallback")
+    const circular: Record<string, unknown> = { code: 500 }
+    circular.self = circular
+    expect(formatErrorValue(circular)).toContain('"[circular]"')
+    expect(formatErrorValue({ count: BigInt(42) })).toContain('"42n"')
+  })
+})
+
+describe("toError", () => {
+  it("returns Error instances as-is and wraps non-Errors preserving cause", () => {
+    const err = new Error("original")
+    expect(toError(err)).toBe(err)
+    const wrapped = toError({ code: "E_FAIL" })
+    expect(wrapped).toBeInstanceOf(Error)
+    expect(wrapped.message).toContain("E_FAIL")
+    expect((wrapped as { cause?: unknown }).cause).toEqual({ code: "E_FAIL" })
+  })
+})
+
+describe("truncateInline", () => {
+  it("collapses multiline whitespace and stays within maxChars including ellipsis", () => {
+    expect(truncateInline("  hello\n\tworld  ", 20)).toBe("hello world")
+    const out = truncateInline("a".repeat(30), 10)
+    expect(out.length).toBeLessThanOrEqual(10)
+    expect(out.endsWith("…")).toBe(true)
   })
 })

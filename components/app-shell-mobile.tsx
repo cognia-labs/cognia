@@ -652,6 +652,18 @@ export function AppShellMobile() {
     ],
     [tChat]
   )
+  const welcomeExtras = useMemo(
+    () => ({
+      // The bar's ✎ and the composer right above it (the first send creates
+      // the conversation) already start one; a button that also threw away
+      // whatever had been typed was one too many.
+      hideNewChatAction: true,
+      // The home screen's glance: the modules pinned to it, in one container
+      // (ADR-0225 §9). The pane draws it on the rich welcome only (ADR-0270 §12).
+      quickActions: <MobileGlanceHome />,
+    }),
+    []
+  )
   // A group chat's "+" in the drawer: its welcome (ADR-0270 §5).
   const handleNewTeamConversation = useCallback(
     (teamId: string) => {
@@ -1303,16 +1315,7 @@ export function AppShellMobile() {
                     />
                   ) : undefined
                 }
-                welcomeExtras={{
-                  // The bar's ✎ and the composer right above it (the first send
-                  // creates the conversation) already start one; a button that
-                  // also threw away whatever had been typed was one too many.
-                  hideNewChatAction: true,
-                  // The home screen's glance: the modules pinned to it, in one
-                  // container (ADR-0225 §9). The pane draws it on the rich
-                  // welcome only (ADR-0270 §12).
-                  quickActions: <MobileGlanceHome />,
-                }}
+                welcomeExtras={welcomeExtras}
               />
             </ArtifactWorkspaceDock>
           )}

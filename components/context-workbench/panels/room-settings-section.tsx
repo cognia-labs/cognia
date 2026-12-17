@@ -10,7 +10,7 @@
  *   mode and the mute list are what the room runner routes on, the hand-off
  *   mode is what `room_handoff_to_squad` reads, the instructions reach every
  *   member's prompt, and the memory switch is what the memory plane reads.
- * - **IM rooms** (ADR-0177 batch 4) take their reply mode from the
+ * - **IM rooms** (ADR-0177) take their reply mode from the
  *   conversation's activation policy (`useImRoomReplyMode`), the same field
  *   the Inbox's conversation settings edit, and keep their instructions,
  *   memory switch and mute list on the session, where the connector runtime
@@ -20,7 +20,7 @@
  *   batch 5), which `room_handoff_to_squad` reads when a member offers a
  *   Squad the work: whether the group gets a card to confirm, or the run
  *   starts at once.
- * - **Shared rooms** (ADR-0177 batch 5) keep their reply mode and
+ * - **Shared rooms** (ADR-0177) keep their reply mode and
  *   instructions on the collaboration server, where every member reads the
  *   same ones (`useSharedRoomSettings`). Only an owner or a maintainer
  *   changes them; anyone else sees them, inert, with that reason. The memory

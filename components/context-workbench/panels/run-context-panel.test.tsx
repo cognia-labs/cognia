@@ -8,7 +8,13 @@ import userEvent from "@testing-library/user-event"
 import { getDb } from "@/lib/db/schema"
 import { createSession } from "@/lib/db/sessions"
 import { createExecutionRun } from "@/lib/db/execution-runs"
+import {
+  __resetConversationFocusForTesting,
+  inspectConversationFocus,
+  registerConversationFocusHandler,
+} from "@/lib/chat/conversation-focus"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
+import { makeSessionSlice, useChatStore } from "@/stores/chat"
 import { RunContextPanel } from "./run-context-panel"
 
 describe("RunContextPanel", () => {
@@ -16,6 +22,7 @@ describe("RunContextPanel", () => {
   beforeEach(async () => {
     await restoreDb()
     useArtifactStore.setState({ artifacts: {} })
+    __resetConversationFocusForTesting()
   })
 
   it("lets the user mutate the same CAS-backed working set used by the agent tool", async () => {
@@ -75,5 +82,47 @@ describe("RunContextPanel", () => {
     await waitFor(() => expect(reviewTab).toHaveTextContent("1"))
     await user.click(reviewTab)
     expect(await screen.findByText("Review the retry boundary")).toBeInTheDocument()
+  }, 15_000)
+
+  it("opens the Trace tab on ConversationFocus handoff and highlights the focused live tool call", async () => {
+    const session = await createSession({ title: "Trace test" })
+    useChatStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [session.id]: {
+          ...makeSessionSlice(),
+          status: "streaming",
+          runId: 1,
+          messages: [
+            {
+              id: "m1",
+              role: "assistant",
+              parts: [
+                {
+                  type: "tool-Read",
+                  toolCallId: "tc-focus",
+                  state: "input-available",
+                  input: { file_path: "/src/app.ts" },
+                },
+              ],
+            } as never,
+          ],
+        },
+      },
+    }))
+    const release = registerConversationFocusHandler(jest.fn())
+    try {
+      inspectConversationFocus(session.id, { kind: "tool-call", callId: "tc-focus" })
+      const { rerender } = render(<RunContextPanel sessionId={session.id} />)
+      const tracePanel = await screen.findByTestId("run-context-trace-panel")
+      expect(tracePanel.querySelector('[data-focused-tool="true"]')).not.toBeNull()
+
+      // Switching to another conversation must reset the tab and never leak focusedSpanId.
+      const other = await createSession({ title: "Other chat" })
+      rerender(<RunContextPanel sessionId={other.id} />)
+      expect(screen.queryByTestId("run-context-trace-panel")).not.toBeInTheDocument()
+    } finally {
+      release()
+    }
   }, 15_000)
 })

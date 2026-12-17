@@ -173,9 +173,19 @@ it("pushes independent Reader and per-operation preferences through the strict C
   const webReader = { ...freshInstallWebReader(), distillation: "required" as const }
   const out = projectAppConfigToCli({
     webReader,
-    webTools: { enabled: true, preferCogniaSearch: false, preferCogniaFetch: true },
+    webTools: {
+      enabled: true,
+      preferCogniaSearch: false,
+      preferCogniaFetch: true,
+      allowPrivateHosts: true,
+    },
   })
-  expect(out).toMatchObject({ webReader, preferCogniaSearch: false, preferCogniaFetch: true })
+  expect(out).toMatchObject({
+    webReader,
+    preferCogniaSearch: false,
+    preferCogniaFetch: true,
+    allowPrivateHosts: true,
+  })
   expect(cliConfigFileSchema.parse(out)).toEqual(out)
   expect(JSON.stringify(out)).not.toMatch(/apiKey|searchProviders/)
 })

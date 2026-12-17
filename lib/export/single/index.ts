@@ -56,7 +56,7 @@ export interface SingleExportResult {
   content: string
   filename: string
   mimeType: string
-  /** Set when `jsonl-chat` all-branches hit the path enumeration cap (F3). */
+  /** Set when `jsonl-chat` all-branches hit the path enumeration cap. */
   truncatedPaths?: { emitted: number; limit: number }
 }
 
@@ -64,7 +64,7 @@ export function renderSingleExport(opts: SingleExportOptions): SingleExportResul
   const exportedAt = opts.exportedAt ?? new Date()
   const slug = exportFilenameStem(opts.session.title, "conversation")
   const activeBranchByGroup = opts.session.activeBranchByGroup
-  // Readable formats always reflect the branch the user selected in the UI (F3).
+  // Readable formats always reflect the branch the user selected in the UI.
   const activeMessages = visibleThread(opts.messages, activeBranchByGroup ?? {})
   const finalize = (result: SingleExportResult): SingleExportResult => ({
     ...result,

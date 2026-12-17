@@ -24,11 +24,11 @@ export interface BatchExportOptions {
   includeMetadata?: boolean
   includeTimestamps?: boolean
   includeTokens?: boolean
-  /** Pinned Dexie database instance for the runtime target (F25). */
+  /** Pinned Dexie database instance for the runtime target. */
   database?: CogniaDB
   /** Override transport for Host reads (used in tests). */
   transport?: Transport
-  /** Checked between sessions and before ZIP assembly to support cancellation / target switching (F10 / F25). */
+  /** Checked between sessions and before ZIP assembly to support cancellation / target switching. */
   shouldContinue?: () => boolean
   /** Reports progress per-session for the UI's progress bar. */
   onProgress?: (info: { completed: number; total: number; currentTitle: string }) => void
@@ -47,9 +47,9 @@ export interface BatchExportResult {
   filename: string
   /** Number of sessions actually written (skipped sessions with 0 messages). */
   exportedCount: number
-  /** Sessions skipped because they had no messages or failed to load from Host (F1). */
+  /** Sessions skipped because they had no messages or failed to load from Host. */
   skippedSessions: BatchExportSkippedSession[]
-  /** True if cancelled mid-flight via `shouldContinue` (F10 / F25). */
+  /** True if cancelled mid-flight via `shouldContinue`. */
   cancelled?: boolean
 }
 

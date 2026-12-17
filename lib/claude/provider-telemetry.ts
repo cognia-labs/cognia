@@ -1,5 +1,5 @@
 /**
- * Provider reliability telemetry sink (ADR-0043 Phase 4).
+ * Provider reliability telemetry sink (ADR-0043).
  *
  * Each completed chat turn feeds one outcome here; it fans out to the health
  * metrics collector (latency / success / cost rollups), the circuit breaker
@@ -33,7 +33,7 @@ export interface ProviderOutcome {
   providerId: string
   ok: boolean
   /** True when the client cancelled/aborted the request (e.g. closed SSE stream or download);
-   * still charges RPM/TPM rate-limit windows without penalizing provider health or circuit breaker (F10, F12). */
+   * still charges RPM/TPM rate-limit windows without penalizing provider health or circuit breaker. */
   cancelled?: boolean
   latencyMs?: number
   /** Observation boundary; absent means the time this sink received the outcome. */

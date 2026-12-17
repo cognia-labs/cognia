@@ -15,7 +15,7 @@
  *   - **Tauri desktop** — `secret_store_*` commands → encrypted store whose master key uses the OS keyring.
  *   - **Capacitor mobile** — `SecureStoragePlugin` → iOS Keychain /
  *     Android Keystore.
- *   - **Headless brain** — service-scoped companion RPC → encrypted server store.
+ *   - **Headless Node backend** — service-scoped companion RPC → encrypted server store.
  *   - **Web / SSR / dev** — in-memory fallback (per-instance).
  */
 
@@ -141,9 +141,9 @@ type SessionFallbackEntry = { op: "set"; value: string } | { op: "delete" }
  * Shared in-process fallback entries for Web mode while the active account's
  * Browser Vault is locked, partitioned by `(namespace, accountId)` so:
  *   1. Independent instances of the same namespace within one account session
- *      see each other's writes instead of failing readback (F12).
+ *      see each other's writes instead of failing readback.
  *   2. Values written while locked are bound to the active account and can
- *      never be read by or promoted into another account's Vault (F11).
+ *      never be read by or promoted into another account's Vault.
  *   3. Locked-state updates and deletions override stale Vault entries when
  *      the same account unlocks its Vault (F1 sibling).
  */

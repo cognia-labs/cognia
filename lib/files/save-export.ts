@@ -227,7 +227,7 @@ async function existingMobileNames(subdir: string, directory: Directory): Promis
 
 // Per-directory in-flight filename reservation + serialization so two
 // concurrent mobile saves with the same requested filename never pick the same
-// free slot and overwrite each other before the first write lands on disk (F28).
+// free slot and overwrite each other before the first write lands on disk.
 const mobileDirLocks = new Map<string, Promise<void>>()
 const mobileReservedNames = new Map<string, Set<string>>()
 

@@ -121,6 +121,7 @@ export function DesktopChatWorkspace() {
     paneSessions,
     paneSessionsPending,
     isLoadingSessions,
+    retrySessionList,
     activeSessionId,
     activeSession,
     activeSessionState,
@@ -731,6 +732,7 @@ export function DesktopChatWorkspace() {
     <ChannelList
       sessions={sessions}
       loading={isLoadingSessions}
+      onRetryLoad={retrySessionList}
       activeSessionId={activeSessionId}
       onSelect={handleSwitchToSession}
       onNewDirect={handleChannelNewDirect}

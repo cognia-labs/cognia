@@ -462,3 +462,53 @@ describe("default Anthropic bearer reader (no injected reader)", () => {
     expect(secrets.anthropic).toBeUndefined()
   })
 })
+
+describe("searchProviders desktop → CLI credential push", () => {
+  it("merges desktop search provider secrets while preserving CLI-only search credentials", async () => {
+    const { gatherSearchCredentials, mergeCredentialsFile } = await import("./push-credentials")
+    const incomingSearch = gatherSearchCredentials({
+      searchProviders: {
+        tavily: {
+          providerId: "tavily",
+          apiKey: "tvly-desktop",
+          apiKeys: ["tvly-backup"],
+          enabled: true,
+          priority: 1,
+        },
+        bing: {
+          providerId: "bing",
+          apiKey: "retired-bing-key",
+          enabled: false,
+          priority: 7,
+        },
+      } as never,
+    })
+    expect(incomingSearch.bing).toBeUndefined()
+    expect(incomingSearch.tavily).toEqual({
+      apiKey: "tvly-desktop",
+      apiKeys: ["tvly-backup"],
+    })
+
+    const merged = mergeCredentialsFile(
+      { searchProviders: { brave: { apiKey: "cli-only-brave" } } },
+      {},
+      {},
+      incomingSearch
+    )
+    expect(merged.shouldWrite).toBe(true)
+    expect(merged.file.searchProviders).toEqual({
+      brave: { apiKey: "cli-only-brave" },
+      tavily: { apiKey: "tvly-desktop", apiKeys: ["tvly-backup"] },
+    })
+    expect(merged.nextManaged["search:tavily"]).toEqual(["apiKey", "apiKeys"])
+
+    // Removing the desktop search key later clears ONLY the desktop-managed
+    // slots while keeping CLI-only brave intact.
+    const cleared = mergeCredentialsFile(merged.file, {}, merged.nextManaged, {})
+    expect(cleared.shouldWrite).toBe(true)
+    expect(cleared.file.searchProviders).toEqual({
+      brave: { apiKey: "cli-only-brave" },
+    })
+    expect(cleared.nextManaged["search:tavily"]).toBeUndefined()
+  })
+})

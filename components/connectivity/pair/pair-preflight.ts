@@ -1,7 +1,7 @@
 /**
  * The checks a pairing runs while its one-shot invitation is still
  * redeemable, shared by every caller that redeems one: `PairStep` (scanned,
- * pasted or linked invitations) and the Host installer (ADR-0235 P5), whose
+ * pasted or linked invitations) and the Host installer (ADR-0235), whose
  * invitation comes from `cognia-server pair --json` on the machine it just
  * installed.
  *

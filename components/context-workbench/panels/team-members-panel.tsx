@@ -295,7 +295,7 @@ function MemberRow({
   character: Character
   supervisor: boolean
   status: MemberStatus
-  /** The tool the member is on right now, or null (ADR-0177 batch 2). */
+  /** The tool the member is on right now, or null (ADR-0177). */
   activity: string | null
   muted: boolean
   onToggleMute: () => void

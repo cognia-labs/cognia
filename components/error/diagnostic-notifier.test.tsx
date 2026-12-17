@@ -35,8 +35,26 @@ describe("DiagnosticNotifier", () => {
       source: "system",
       level: "warning",
       title: "Built-in content missing",
-      body: "seed threw",
+      body: expect.stringMatching(/built-in skills|default/i),
       dedupeKey: "seedFailed:global",
+      meta: expect.objectContaining({
+        diagnosticCode: "seedFailed",
+        rawMessage: "seed threw",
+      }),
+    })
+  })
+
+  it("suppresses toast and OS fan-out for persistent badge and boot modal diagnostics", () => {
+    render(<DiagnosticNotifier />)
+    act(() => {
+      dispatchDiagnostic(diag("sidecarUnreachable"))
+      dispatchDiagnostic(diag("dbUpgradeBlocked"))
+    })
+    expect(notifyMock.mock.calls[0][0]).toMatchObject({
+      disallowChannels: ["toast", "os"],
+    })
+    expect(notifyMock.mock.calls[1][0]).toMatchObject({
+      disallowChannels: ["toast", "os"],
     })
   })
 
@@ -74,17 +92,19 @@ describe("DiagnosticNotifier", () => {
     ])
   })
 
-  it("drops global actions that have no registered executor, and unregisters its own on unmount", () => {
+  it("projects all registered global actions and unregisters them on unmount", () => {
     const { unmount } = render(<DiagnosticNotifier />)
     act(() => {
       dispatchDiagnostic(diag("unauthorized", { source: "provider" }))
     })
     const input = notifyMock.mock.calls[0][0] as { actions?: { id: string }[] }
-    // `open-settings` has an executor; `reauth` does not yet — no dead button.
-    expect(input.actions?.map((a) => a.id)).toEqual(["open-settings"])
+    // Both `open-settings` and `reauth` now have registered global executors.
+    expect(input.actions?.map((a) => a.id)).toEqual(["open-settings", "reauth"])
     expect(hasNotificationCommand("diagnostic.open-settings")).toBe(true)
+    expect(hasNotificationCommand("diagnostic.reauth")).toBe(true)
     unmount()
     expect(hasNotificationCommand("diagnostic.open-settings")).toBe(false)
+    expect(hasNotificationCommand("diagnostic.reauth")).toBe(false)
   })
 
   it("escalates a fatal to critical so DND cannot swallow it", () => {

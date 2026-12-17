@@ -1,3 +1,8 @@
+/**
+ * Browser-side evaluation experiment runner backed by Dexie persistence.
+ * Executes eval tasks across chat, model, prompt-slot, team, and workflow
+ * targets, runs deterministic and LLM judges, and encrypts stored artifacts.
+ */
 import type { AppSettings } from "@cognia/agent-config-types"
 import type {
   EvalExperimentManifest,

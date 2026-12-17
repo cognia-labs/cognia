@@ -49,6 +49,7 @@ import type { NotificationRecord } from "@/types/notifications"
 import { DIAGNOSTIC_ACTION_SPECS, diagnosticActionCommand } from "./actions"
 import {
   EXECUTABLE_DIAGNOSTIC_ACTION_KINDS,
+  deliverDiagnosticReport,
   installDiagnosticNotificationCommands,
   type DiagnosticCommandOptions,
 } from "./notification-commands"
@@ -82,6 +83,14 @@ const dispatch = (kind: DiagnosticActionKind, args?: Record<string, unknown>, id
 
 beforeEach(() => __resetNotificationCommandsForTesting())
 
+it("preserves the inline diagnostic surface when delivering a support report", async () => {
+  const deps = fakeDeps()
+  const diagnostic = { code: "sidecarCrashed", source: "system", message: "The sidecar exited" }
+  await deliverDiagnosticReport(deps, "copy", { surface: "diagnostic", ...diagnostic })
+  expect(deps.buildReport).toHaveBeenCalledWith({ context: { surface: "diagnostic", diagnostic } })
+  expect(deps.deliverReport).toHaveBeenCalledWith("copy", report)
+})
+
 describe("installDiagnosticNotificationCommands", () => {
   it("registers exactly the executable kinds, all of them global, and disposes them together", () => {
     const off = installDiagnosticNotificationCommands(fakeDeps())
@@ -90,7 +99,10 @@ describe("installDiagnosticNotificationCommands", () => {
       expect(DIAGNOSTIC_ACTION_SPECS[kind].availability).toBe("global")
     }
     expect(hasNotificationCommand(diagnosticActionCommand("retry"))).toBe(false)
-    expect(hasNotificationCommand(diagnosticActionCommand("reauth"))).toBe(false)
+    expect(hasNotificationCommand(diagnosticActionCommand("reauth"))).toBe(true)
+    expect(hasNotificationCommand(diagnosticActionCommand("reconnect-adapter"))).toBe(true)
+    expect(hasNotificationCommand(diagnosticActionCommand("reconnect-external-agent"))).toBe(true)
+    expect(hasNotificationCommand(diagnosticActionCommand("locate-binary"))).toBe(true)
     off()
     for (const kind of EXECUTABLE_DIAGNOSTIC_ACTION_KINDS) {
       expect(hasNotificationCommand(diagnosticActionCommand(kind))).toBe(false)
@@ -103,8 +115,16 @@ describe("installDiagnosticNotificationCommands", () => {
 
     await dispatch("open-settings", { section: "providers" })
     await dispatch("open-settings", {})
+    await dispatch("reauth")
+    await dispatch("reconnect-adapter")
+    await dispatch("reconnect-external-agent")
+    await dispatch("locate-binary")
     expect(deps.openSettings).toHaveBeenNthCalledWith(1, "providers")
     expect(deps.openSettings).toHaveBeenNthCalledWith(2, "general")
+    expect(deps.openSettings).toHaveBeenNthCalledWith(3, "ai-connections")
+    expect(deps.openSettings).toHaveBeenNthCalledWith(4, "connections")
+    expect(deps.openSettings).toHaveBeenNthCalledWith(5, "external-bridge")
+    expect(deps.openSettings).toHaveBeenNthCalledWith(6, "external-bridge")
 
     await dispatch("view-logs")
     expect(deps.navigate).toHaveBeenCalledWith("/logs")
@@ -161,6 +181,25 @@ describe("installDiagnosticNotificationCommands", () => {
 
     await dispatch("report-issue")
     expect(deps.deliverReport).toHaveBeenLastCalledWith("issue", report)
+
+    // Prefers preserved `meta.rawMessage` over localized `body` when building reports.
+    ;(deps.getNotification as jest.Mock).mockResolvedValueOnce({
+      id: "n-raw",
+      source: "system",
+      body: "Localized hint shown to the user",
+      meta: { diagnosticCode: "sidecarCrashed", rawMessage: "exit code 137" },
+    } as unknown as NotificationRecord)
+    await dispatch("copy-report", undefined, "n-raw")
+    expect(deps.buildReport).toHaveBeenLastCalledWith({
+      context: {
+        surface: "notification",
+        diagnostic: {
+          code: "sidecarCrashed",
+          source: "system",
+          message: "exit code 137",
+        },
+      },
+    })
   })
 
   it("still files a report when the record is gone or carries no code", async () => {

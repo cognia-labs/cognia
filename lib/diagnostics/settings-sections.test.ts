@@ -15,6 +15,7 @@
 
 import { DIAGNOSTIC_CODES, DIAGNOSTIC_CODE_IDS } from "@cognia/diagnostics"
 import { SETTINGS_NAV, type SettingsSectionId } from "@/components/settings/settings-nav-config"
+import { GLOBAL_DIAGNOSTIC_SETTINGS_SECTIONS } from "./notification-commands"
 
 /** Sections a diagnostic is allowed to deep-link to, straight from the nav. */
 const NAV_SECTIONS = new Set<string>(SETTINGS_NAV.map((item) => item.id))
@@ -47,6 +48,12 @@ describe("diagnostic open-settings targets", () => {
     ]
     for (const section of sampled) {
       expect(NAV_SECTIONS.has(section)).toBe(true)
+    }
+  })
+
+  it("pins every global diagnostic action's fixed settings section to SETTINGS_NAV", () => {
+    for (const [kind, section] of Object.entries(GLOBAL_DIAGNOSTIC_SETTINGS_SECTIONS)) {
+      expect([kind, NAV_SECTIONS.has(section)]).toEqual([kind, true])
     }
   })
 })

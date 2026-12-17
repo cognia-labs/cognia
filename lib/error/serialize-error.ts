@@ -107,6 +107,42 @@ export function toJsonSafe(value: unknown, limits: SerializeLimits = {}): JsonSa
   return toJsonSafeAt(value, { ...DEFAULT_LIMITS, ...limits }, 0, new WeakSet())
 }
 
+/**
+ * Format an arbitrary thrown/event error value into a concise, non-empty string.
+ * Unlike bare `JSON.stringify(err)`, this preserves `Error.message` (including
+ * cross-realm error-like clones), handles circular objects / BigInts safely via
+ * {@link toJsonSafe}, and never throws.
+ */
+export function formatErrorValue(value: unknown, fallback = "Unknown error"): string {
+  if (isErrorLike(value)) return value.message || value.name || fallback
+  if (typeof value === "string") return value || fallback
+  if (value === null || value === undefined) return fallback
+  const safe = toJsonSafe(value)
+  if (typeof safe === "string") return safe || fallback
+  return JSON.stringify(safe) || fallback
+}
+
+/**
+ * Coerce an arbitrary caught value to a real `Error` instance while preserving
+ * the original value as `cause` when wrapping non-Errors.
+ */
+export function toError(value: unknown, fallback = "Unknown error"): Error {
+  if (value instanceof Error) return value
+  return new Error(formatErrorValue(value, fallback), { cause: value })
+}
+
+/**
+ * Collapse whitespace/newlines to a single line and clamp to at most `maxChars`
+ * characters (including the trailing ellipsis when truncated). Useful for
+ * ephemeral toast descriptions and OS notification bodies.
+ */
+export function truncateInline(text: string, maxChars: number): string {
+  const oneLine = text.replace(/\s+/g, " ").trim()
+  if (oneLine.length <= maxChars) return oneLine
+  if (maxChars <= 1) return oneLine.slice(0, Math.max(0, maxChars))
+  return `${oneLine.slice(0, maxChars - 1).trimEnd()}…`
+}
+
 function toJsonSafeAt(
   value: unknown,
   limits: Required<SerializeLimits>,

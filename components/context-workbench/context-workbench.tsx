@@ -264,9 +264,8 @@ class PanelErrorBoundary extends Component<PanelErrorBoundaryProps, { failed: bo
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    loggers.ui.error("context-workbench.panel.crashed", {
-      error: error.message,
-      componentStack: info.componentStack,
+    loggers.ui.error("context-workbench.panel.crashed", error, {
+      componentStack: info.componentStack ?? undefined,
     })
   }
 

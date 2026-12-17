@@ -68,10 +68,9 @@ export function CodeServerPane({
 }: Props) {
   const t = useTranslations("projectEditor")
   const ref = useRef<HTMLDivElement>(null)
-  // A1: the single native pane is shared with the Agent Team editor tab; claiming
-  // it there (or an explicit Pro IDE stop) revokes this one, and the host falls
-  // back to Monaco. That used to be silent — surface it so losing the VS Code view
-  // isn't a mystery.
+  // The single native pane is shared with the Agent Team editor tab; claiming
+  // it there (or an explicit Pro IDE stop) revokes this pane and falls back to
+  // Monaco. Surface a toast so the switch out of VS Code is never silent.
   const handleRevoked = useCallback(() => {
     toast.info(t("proIde.revokedToMonaco"))
     onRevoked()
@@ -131,9 +130,9 @@ export function CodeServerPane({
   useCodeServerWorkspaceSync(phase === "ready", root)
   // …and the way back: a plan, run or issue clicked in that side bar opens here.
   useCodeServerWorkspaceNavigation(phase === "ready", root)
-  // Broker problems used to be a log line. A replayed credential is a warning
-  // the user can act on (something in this workbench read it); the others say
-  // why agent drive is off while the workbench itself keeps running.
+  // Surface broker issues to the user: a replayed credential is an actionable
+  // warning (something in this workbench read it), while other issues explain
+  // why agent drive is unavailable while the workbench keeps running.
   const handleBrokerIssue = useCallback(
     ({ issue }: CodeServerBrokerIssueEvent) => {
       const message = t(`proIde.brokerIssue.${issue}`)
@@ -197,10 +196,10 @@ export function CodeServerPane({
                   data-testid="code-server-progress"
                 />
               ) : null}
-              {/* …and a wait that long with no way out is a trap: a mis-click
-                  on the engine toggle used to commit the user to the whole
-                  transfer. Offered for the whole pre-ready window, not just
-                  `downloading`, since "starting" can also sit a while. */}
+              {/* Let the user back out of a long download or startup without
+                  committing to the full transfer. Offered for the entire
+                  pre-ready window, not just `downloading`, since "starting"
+                  can also stall. */}
               {onCancelled ? (
                 <Button
                   size="sm"

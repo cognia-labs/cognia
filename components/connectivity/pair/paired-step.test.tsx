@@ -5,6 +5,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
+import { setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { PairedStep } from "./paired-step"
 
 const removeHost = jest.fn().mockResolvedValue(undefined)
@@ -80,6 +81,11 @@ jest.mock("next-intl", () => ({
       offlineTitle: "Offline",
       offlineSubtitle: "Couldn't reach the desktop.",
       checkingTitle: "Checking…",
+      checkingSubtitle: "Confirming link…",
+      "sync.justNow": "just now",
+      "sync.minutesAgo": `${vars?.n ?? 0}m ago`,
+      "sync.hoursAgo": `${vars?.n ?? 0}h ago`,
+      "sync.daysAgo": `${vars?.n ?? 0}d ago`,
       "health.device": "Device",
       "health.server": "Server",
       "health.lastHeartbeat": "Last heartbeat",
@@ -396,6 +402,34 @@ describe("<PairedStep /> — replacement Host on sign-out", () => {
     expect(removeHost).not.toHaveBeenCalled()
     expect(onAfterSignOut).not.toHaveBeenCalled()
     expect(screen.queryByTestId("pair-signout-error")).not.toBeInTheDocument()
+  })
+
+  it("reflects the companion runtime snapshot before any manual probe runs", () => {
+    setRuntimeSnapshot({
+      target: { id: "host-a", kind: "companion", platform: "mobile", hostKind: "desktop" },
+      vaultState: "unlocked",
+      connectionState: "connecting",
+    })
+    const { unmount } = render(<PairedStep {...baseProps} onAfterSignOut={jest.fn()} />)
+    try {
+      expect(screen.getByTestId("pair-health-card")).toHaveAttribute("data-health", "checking")
+      expect(screen.getByText("Checking…")).toBeInTheDocument()
+      expect(screen.getByText("Confirming link…")).toBeInTheDocument()
+      expect(screen.queryByText("Live link.")).not.toBeInTheDocument()
+
+      act(() => {
+        setRuntimeSnapshot({
+          target: { id: "host-a", kind: "companion", platform: "mobile", hostKind: "desktop" },
+          vaultState: "unlocked",
+          connectionState: "offline",
+        })
+      })
+      expect(screen.getByTestId("pair-health-card")).toHaveAttribute("data-health", "offline")
+      expect(screen.getByText("Offline")).toBeInTheDocument()
+    } finally {
+      unmount()
+      setRuntimeSnapshot({ target: null, vaultState: "unavailable", connectionState: "offline" })
+    }
   })
 
   it("shows a failed removal inside the guard instead of dropping it", async () => {

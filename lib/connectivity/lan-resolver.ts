@@ -19,9 +19,11 @@
  * can never hijack the connection.
  */
 
+import { getCapacitorHttp } from "./capacitor-http"
 import { classifyWsHost } from "./lan-classify"
 import { scanLan, type DiscoveredServer } from "./lan-scanner"
 import type { CompanionConfig } from "@/lib/tauri/companion-storage"
+import { nativeSpkiPinningAttested } from "@/lib/tauri/pinned-fetch"
 
 /** Default companion port — mirrors `lan-scanner`'s `DEFAULT_PORT`. */
 const DEFAULT_PORT = 27890
@@ -34,6 +36,11 @@ export interface ResolveLanOptions {
   signal: AbortSignal
   /** Test seam — defaults to the real `scanLan`. */
   scanLanImpl?: typeof scanLan
+  /**
+   * Test seam — checks whether the runtime can send SPKI-pinned LAN requests.
+   * Defaults to `nativeSpkiPinningAttested` when running under CapacitorHttp.
+   */
+  canUsePinnedLanImpl?: () => Promise<boolean>
   /** mDNS listen window (ms). Kept short so each trigger is cheap. */
   mdnsWindowMs?: number
   /** Per-probe fetch timeout (ms). */
@@ -55,6 +62,17 @@ export async function resolveLanBaseUrl(opts: ResolveLanOptions): Promise<Resolv
   // Without a fingerprint pin we cannot safely trust any LAN hit — a probe
   // signature alone doesn't authenticate the desktop.
   if (!fingerprint) return { lanBaseUrl: null }
+
+  // On Capacitor native, stock CapacitorHttp only trusts system CAs (self-signed
+  // RFC-1918 LAN probes cannot succeed) and `pinnedFetch` refuses pinned LAN
+  // requests unless the native stack explicitly attests SPKI pinning. Avoid
+  // running a /24 sweep whose hits could never be used.
+  if (opts.canUsePinnedLanImpl) {
+    if (!(await opts.canUsePinnedLanImpl())) return { lanBaseUrl: null }
+  } else if (getCapacitorHttp() && !(await nativeSpkiPinningAttested())) {
+    return { lanBaseUrl: null }
+  }
+  if (opts.signal.aborted) return { lanBaseUrl: null }
 
   let host: string
   let port: number

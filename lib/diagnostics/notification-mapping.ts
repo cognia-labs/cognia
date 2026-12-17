@@ -19,6 +19,7 @@ import {
   type DiagnosticSource,
 } from "@cognia/diagnostics"
 import type {
+  NotificationChannel,
   NotificationInput,
   NotificationLevel,
   NotificationSource,
@@ -61,10 +62,19 @@ export interface DiagnosticNotificationOptions {
   origin?: DiagnosticOrigin
   /** Resolves `diagnostics.code.<code>.label`. */
   resolveTitle: (code: string) => string
+  /**
+   * Resolves `diagnostics.code.<code>.hint`. When provided and non-empty for a
+   * classified diagnostic, used as the user-facing notification `body` instead
+   * of dumping raw technical `diag.message` directly into toasts / OS alerts
+   * (raw `diag.message` is still preserved in `meta.rawMessage` for reports).
+   */
+  resolveHint?: (code: string) => string | undefined
   /** Resolves `diagnostics.action.<kind>`. */
   resolveActionLabel: (kind: DiagnosticActionKind) => string
   /** Whether a `diagnostic.<kind>` command has an executor; defaults to "yes". */
   isActionExecutable?: (kind: DiagnosticActionKind) => boolean
+  /** Channels forbidden by surface routing (e.g. `["toast", "os"]` for steady-state `badge` diagnostics). */
+  disallowChannels?: readonly NotificationChannel[]
   /** Fold a burst into one row instead of announcing each failure. */
   collapsed?: boolean
   /** Aggregate title for the collapsed case (e.g. "3 problems"). */
@@ -88,18 +98,28 @@ export function toNotificationInput(
     opts.resolveActionLabel,
     opts.isActionExecutable
   )
+  const resolvedHint =
+    diag.code !== "unknown" && opts.resolveHint ? opts.resolveHint(diag.code)?.trim() : undefined
+  const body = resolvedHint || diag.message || undefined
   return {
     source: SOURCE[diag.source],
     level: LEVEL[diag.severity],
     title:
       opts.collapsed && opts.collapsedTitle ? opts.collapsedTitle : opts.resolveTitle(diag.code),
-    ...(diag.message ? { body: diag.message } : {}),
+    ...(body ? { body } : {}),
     dedupeKey: diagnosticDedupeKey(diag, opts.origin),
     // Only failures the user must act on earn the red count; the rest are a dot.
     directed: diag.severity === "fatal" || (diag.severity === "error" && actions.length > 0),
     // The center row persists at most three.
     ...(actions.length > 0 ? { actions: actions.slice(0, 3) } : {}),
-    meta: { diagnosticCode: diag.code, diagnosticId: diag.id },
+    ...(opts.disallowChannels && opts.disallowChannels.length > 0
+      ? { disallowChannels: opts.disallowChannels }
+      : {}),
+    meta: {
+      diagnosticCode: diag.code,
+      diagnosticId: diag.id,
+      ...(diag.message ? { rawMessage: diag.message } : {}),
+    },
   }
 }
 

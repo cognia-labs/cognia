@@ -1746,6 +1746,27 @@ test("Empty DM bucket says one line and offers no second New button", () => {
   expect(screen.getAllByRole("button", { name: "newChat" })).toHaveLength(1)
 })
 
+test("offers retry instead of showing a failed history read as an empty list", () => {
+  callQueue.push(characters, [], undefined)
+  const onRetryLoad = jest.fn()
+  render(
+    <ChannelList
+      sessions={[]}
+      onRetryLoad={onRetryLoad}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+    />
+  )
+  expect(screen.getByRole("alert")).toHaveTextContent("loadFailed")
+  expect(screen.queryByTestId("channel-list-empty-state")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "retryLoad" }))
+  expect(onRetryLoad).toHaveBeenCalledTimes(1)
+})
+
 test("shows the session-list skeleton while the first Dexie read is loading", () => {
   callQueue.push(characters, [], undefined)
   const { container } = render(

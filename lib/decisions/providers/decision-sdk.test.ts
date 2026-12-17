@@ -7,8 +7,8 @@ import { decideWithSdk } from "./decision-sdk"
 import { DECISION_HTTP_PRESETS, resolveDecisionEndpoint } from "../presets"
 
 const nativePresets = ["typesafe", "openrouter", "bocha", "vercel", "zen"] as const
-const languagePresets = ["openai", "anthropic", "google"] as const
-const sdkPresets = [...nativePresets, ...languagePresets, "gateway"] as const
+const languagePresets = ["anthropic", "google"] as const
+const sdkPresets = [...nativePresets, "openai", ...languagePresets, "gateway"] as const
 const request: DecisionRequest = {
   state: { post: "Good morning!" },
   questions: {
@@ -61,23 +61,41 @@ function nativeResponse() {
   }
 }
 
-function languageResponse(preset: (typeof languagePresets)[number], text: string) {
+// The installed OpenAI adapter uses /decisions with named questions and
+// probability arrays. Anthropic and Google still use encoded JSON answers.
+function openAiDecision() {
+  return {
+    model: "resolved-openai",
+    answers: [
+      { type: "predicate", name: "greeting", probability: 0.8 },
+      {
+        type: "choice",
+        name: "tone",
+        choice: "friendly",
+        probabilities: [
+          { value: "friendly", probability: 0.7 },
+          { value: "formal", probability: 0.3 },
+        ],
+      },
+      {
+        type: "score",
+        name: "warmth",
+        score: 1.5,
+        probabilities: [
+          { value: 0, probability: 0 },
+          { value: 1, probability: 0.5 },
+          { value: 2, probability: 0.5 },
+        ],
+      },
+    ],
+    usage: { input_tokens: 24, output_tokens: 6 },
+  }
+}
+
+function languageResponse(preset: (typeof languagePresets)[number] | "openai", text: string) {
   switch (preset) {
     case "openai":
-      return {
-        id: "resp_decision",
-        model: "resolved-openai",
-        status: "completed",
-        output: [
-          {
-            type: "message",
-            role: "assistant",
-            id: "msg_decision",
-            content: [{ type: "output_text", text, annotations: [] }],
-          },
-        ],
-        usage: { input_tokens: 24, output_tokens: 6 },
-      }
+      return openAiDecision()
     case "anthropic":
       return {
         type: "message",
@@ -168,46 +186,96 @@ describe("native TypeSafe SDK adapters", () => {
   })
 })
 
-describe("language-model SDK adapters", () => {
-  it.each(languagePresets)("uses an overridden %s API base URL and model", async (preset) => {
-    const values = { q0: 0.8, q1: "c0", q2: 1 }
-    const response = languageResponse(preset, JSON.stringify(values))
-    // Anthropic models without native structured output use its JSON response tool.
-    const fetch = transport(
-      preset === "anthropic"
-        ? {
-            ...response,
-            content: [{ type: "tool_use", id: "tool_json", name: "json", input: values }],
-            stop_reason: "tool_use",
-          }
-        : response
-    )
-    await decideWithSdk(
-      request,
-      endpoint(preset, { url: "https://proxy.example.test/api", model: "custom-model" }),
-      "proxy-key",
-      fetch,
-      new AbortController().signal
-    )
+describe("OpenAI Decisions adapter", () => {
+  it("maps named answers and distributions without inventing confidence", async () => {
+    const fetch = transport(openAiDecision())
+    const result = await call("openai", fetch)
+    expect(result).toMatchObject({
+      ok: true,
+      answers: {
+        greeting: { type: "noul", noul: 0.8 },
+        tone: { type: "choice", choice: "friendly", probabilities: { friendly: 0.7, formal: 0.3 } },
+        warmth: { type: "score", score: 1.5, probabilities: { "0": 0, "1": 0.5, "2": 0.5 } },
+      },
+      routing: { model: "resolved-openai" },
+      usage: { inputTokens: 24, outputTokens: 6, totalTokens: 30 },
+      probabilityKind: "estimated",
+    })
+    if (!result.ok) throw new Error("Expected a decision")
+    expect(result.answers.tone).not.toHaveProperty("confidence")
+    expect(result.answers.warmth).not.toHaveProperty("confidence")
+    expect(fetch).toHaveBeenCalledTimes(1)
     const [url, init] = fetch.mock.calls[0]
-    const path =
-      preset === "openai"
-        ? "responses"
-        : preset === "anthropic"
-          ? "messages"
-          : "models/custom-model:generateContent"
-    expect(url).toBe(`https://proxy.example.test/api/${path}`)
-    const header =
-      preset === "openai"
-        ? "authorization"
-        : preset === "anthropic"
-          ? "x-api-key"
-          : "x-goog-api-key"
-    expect(new Headers(init?.headers).get(header)).toBe(
-      preset === "openai" ? "Bearer proxy-key" : "proxy-key"
-    )
-    if (preset !== "google") expect(JSON.parse(init?.body as string).model).toBe("custom-model")
+    expect(url).toBe("https://api.openai.com/v1/decisions")
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-key")
+    expect(JSON.parse(init?.body as string)).toMatchObject({
+      input: [{ role: "user", content: [{ type: "input_json", data: request.state }] }],
+      questions: [
+        { name: "greeting", type: "predicate", instructions: "Is this a greeting?" },
+        { name: "tone", type: "choice", choices: [{ value: "friendly" }, { value: "formal" }] },
+        { name: "warmth", type: "score", levels: [{ label: "0" }, { label: "1" }, { label: "2" }] },
+      ],
+    })
   })
+
+  const [greeting, tone, warmth] = openAiDecision().answers
+  it.each([
+    ["malformed payload", "not-json"],
+    ["out of range probability", [{ ...greeting, probability: 1.1 }, tone, warmth]],
+    ["unknown choice", [greeting, { ...tone, choice: "unknown" }, warmth]],
+    ["out of range score", [greeting, tone, { ...warmth, score: 3 }]],
+    ["incomplete answers", [greeting, tone]],
+    ["duplicate answers", [greeting, tone, tone]],
+  ] as const)("rejects %s", async (_label, answers) => {
+    const fetch = transport({ ...openAiDecision(), answers })
+    await expect(call("openai", fetch)).rejects.toThrow()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("language-model SDK adapters", () => {
+  it.each(["openai", ...languagePresets] as const)(
+    "uses an overridden %s API base URL and model",
+    async (preset) => {
+      const values = { q0: 0.8, q1: "c0", q2: 1 }
+      const response = languageResponse(preset, JSON.stringify(values))
+      // Anthropic models without native structured output use its JSON response tool.
+      const fetch = transport(
+        preset === "anthropic"
+          ? {
+              ...response,
+              content: [{ type: "tool_use", id: "tool_json", name: "json", input: values }],
+              stop_reason: "tool_use",
+            }
+          : response
+      )
+      await decideWithSdk(
+        request,
+        endpoint(preset, { url: "https://proxy.example.test/api", model: "custom-model" }),
+        "proxy-key",
+        fetch,
+        new AbortController().signal
+      )
+      const [url, init] = fetch.mock.calls[0]
+      const path =
+        preset === "openai"
+          ? "decisions"
+          : preset === "anthropic"
+            ? "messages"
+            : "models/custom-model:generateContent"
+      expect(url).toBe(`https://proxy.example.test/api/${path}`)
+      const header =
+        preset === "openai"
+          ? "authorization"
+          : preset === "anthropic"
+            ? "x-api-key"
+            : "x-goog-api-key"
+      expect(new Headers(init?.headers).get(header)).toBe(
+        preset === "openai" ? "Bearer proxy-key" : "proxy-key"
+      )
+      if (preset !== "google") expect(JSON.parse(init?.body as string).model).toBe("custom-model")
+    }
+  )
 
   it.each(languagePresets)(
     "uses %s structured output without inventing confidence or distributions",
@@ -234,11 +302,7 @@ describe("language-model SDK adapters", () => {
       expect(fetch).toHaveBeenCalledTimes(1)
       const [url, init] = fetch.mock.calls[0]
       const headers = new Headers(init?.headers)
-      if (preset === "openai") {
-        expect(url).toBe("https://api.openai.com/v1/responses")
-        expect(headers.get("authorization")).toBe("Bearer test-key")
-        expect(result.routing).toEqual({ model: "resolved-openai" })
-      } else if (preset === "anthropic") {
+      if (preset === "anthropic") {
         expect(url).toBe("https://api.anthropic.com/v1/messages")
         expect(headers.get("x-api-key")).toBe("test-key")
         expect(result.routing).toEqual({ model: "resolved-anthropic" })
@@ -301,7 +365,7 @@ describe("AI Gateway SDK adapter", () => {
     expect(headers.get("ai-model-id")).toBe(DECISION_HTTP_PRESETS.gateway.defaultModel)
     expect(headers.get("ai-decision-model-specification-version")).toBe("4")
     expect(JSON.parse(init?.body as string)).toMatchObject({
-      state: request.state,
+      stateParts: [{ type: "json", value: request.state }],
       questions: { greeting: { type: "boolean", instructions: "Is this a greeting?" } },
     })
   })

@@ -1,5 +1,5 @@
 /**
- * Value-free cross-credential inventory (F8).
+ * Value-free cross-credential inventory.
  *
  * Aggregates metadata from every credential storage domain without ever
  * returning secret values: local provider/search/skills keys, MCP secret
@@ -261,7 +261,7 @@ export interface LoadCredentialInventoryOptions {
   listBrowserPasswords?: () => Promise<readonly unknown[]>
 }
 
-/** Collect live value-free metadata across all reachable credential domains (F8). */
+/** Collect live value-free metadata across all reachable credential domains. */
 export async function loadCredentialInventory(
   options: LoadCredentialInventoryOptions = {}
 ): Promise<CredentialInventoryItem[]> {

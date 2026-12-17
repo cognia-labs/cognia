@@ -1,3 +1,5 @@
+import { InvalidArgumentError } from "@ai-sdk/provider"
+import { InvalidArgumentError as SdkInvalidArgumentError } from "ai"
 import type { DecisionRequest, DecisionSettings } from "@/types/decisions"
 import { BUILTIN_HTTP_PROVIDER_ID, createDecisionsHttpProvider } from "./decisions-http"
 
@@ -33,6 +35,16 @@ function setup(
 }
 
 describe("createDecisionsHttpProvider", () => {
+  it("recognizes the SDK's invalid argument errors through the provider marker", () => {
+    const error = new SdkInvalidArgumentError({
+      parameter: "questions",
+      value: {},
+      message: "invalid",
+    })
+    expect(InvalidArgumentError.isInstance(error)).toBe(true)
+    expect(InvalidArgumentError.isInstance(new Error(error.message))).toBe(false)
+  })
+
   it("maps native SDK decisions and preserves usage, rounding and the resolved model", async () => {
     const { provider, fetch } = setup({
       settings: { http: { preset: "typesafe" } },
