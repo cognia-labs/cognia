@@ -1,15 +1,19 @@
-import type { ResolvedCoordinatorConfig } from "./config"
-
 /**
- * Pure admission rules for project threads (ADR-0204). Hard limits (paused,
- * daily cap) refuse everyone; soft limits (propose-first, concurrency) only
- * stage what the coordinator starts on its own — a person clicking Start has
- * already made the call the soft limits exist to ask for.
+ * Admission rules for creating and starting project coordinator threads.
+ *
+ * Enforces hard limits (disabled, paused, daily cap) for all callers and soft
+ * limits (propose-first, concurrency cap) for coordinator-initiated starts
+ * while letting explicit user starts proceed immediately.
  */
 
+import type { ResolvedCoordinatorConfig } from "./config"
+
+/** Reason a thread creation or start request was hard-refused. */
 export type ThreadRefusal = "disabled" | "paused" | "daily-cap"
+/** Reason a coordinator-initiated thread start was staged for user approval. */
 export type ThreadStaging = "propose-first" | "over-concurrency"
 
+/** Decision returned by {@link admitThreadStart}. */
 export type ThreadAdmission =
   | { kind: "start" }
   | { kind: "stage"; reason: ThreadStaging }

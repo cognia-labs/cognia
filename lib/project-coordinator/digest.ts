@@ -1,3 +1,10 @@
+/**
+ * Builds the coordinator's per-turn project status digest for system prompts.
+ *
+ * Summarizes active coordinator preferences, workspace roots, thread counts
+ * by board state, and recent unresolved threads from live session rows.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@/types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
@@ -7,13 +14,7 @@ import { primaryRootOf } from "@/lib/workspace/roots"
 import { resolveCoordinatorConfig } from "./config"
 import { deriveThreadState, type ThreadBoardState } from "./thread-state"
 
-/**
- * The coordinator's per-turn view of its project: preferences and the recent
- * threads with their state. Rebuilt every turn from the live rows, so the
- * coordinator never works from a stale memory of what its threads are doing —
- * and never needs its whole history in context to know.
- */
-
+/** Maximum number of recent unresolved threads included in a coordinator digest. */
 export const DIGEST_MAX_THREADS = 12
 export const DIGEST_SUMMARY_MAX_CHARS = 400
 export const DIGEST_MAX_CHARS = 6_000
@@ -47,6 +48,7 @@ function rootLines(project: Partial<Pick<Project, "roots">>): string[] {
   ]
 }
 
+/** Live thread record and runtime state passed into {@link buildCoordinatorContextSection}. */
 export interface DigestThreadInput {
   thread: ChatSession
   status: ChatStatus
@@ -54,6 +56,7 @@ export interface DigestThreadInput {
   pr?: PrDerivedStatus
 }
 
+/** Render the per-turn coordinator status digest containing preferences and recent threads. */
 export function buildCoordinatorContextSection(
   project: Pick<Project, "coordinator"> & Partial<Pick<Project, "roots">>,
   threads: readonly DigestThreadInput[],

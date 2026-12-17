@@ -118,7 +118,7 @@ export function ProjectCoordinatorHost() {
       .catch((error) => console.warn("project thread PR watch sync failed", error))
   }, [threadsByCoordinator, pausedCoordinators])
   // Conversations outside a project whose pull request was open before a
-  // restart are watched again (ADR-0268 P2); they leave on merge or close.
+  // restart are watched again (ADR-0268); they leave on merge or close.
   useEffect(() => {
     void getThreadPrWatch()
       .restore()

@@ -2,7 +2,7 @@
 
 /**
  * A conversation's pull-request state and the actions it allows (ADR-0204,
- * ADR-0268 P2): an instruction to the agent (fix CI, address comments,
+ * ADR-0268): an instruction to the agent (fix CI, address comments,
  * resolve conflicts), opening the PR, merging it after a confirm, or
  * publishing a project thread's branch. A project thread takes an
  * instruction through the coordinator's runtime; any other conversation as

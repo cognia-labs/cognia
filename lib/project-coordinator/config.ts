@@ -1,3 +1,10 @@
+/**
+ * Default values, bounds, and normalized readers for `Project.coordinator` configuration.
+ *
+ * Provides canonical preference clamping, coordinator config resolution, and
+ * execution location helpers so missing or partial project fields behave consistently.
+ */
+
 import type {
   Project,
   ProjectCoordinatorConfig,
@@ -8,11 +15,6 @@ import type { WorkspaceRoot } from "@/types/workspace"
 import type { SessionExecutionLocation } from "@/types/execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
-/**
- * Defaults and read helpers for `Project.coordinator` (ADR-0204). Every reader
- * goes through here so an absent or partially-written config means one thing.
- */
-
 /** Hard cap on threads created per local day when the user set none. */
 export const DEFAULT_DAILY_THREAD_CAP = 20
 /** Upper bound the settings UI and `set_project_preference` accept. */
@@ -21,6 +23,7 @@ export const MAX_CONCURRENT_THREADS_LIMIT = 16
 /** Same budget as workspace instructions — the goal is one line, not a brief. */
 export const PROJECT_GOAL_MAX_CHARS = 500
 
+/** Normalized coordinator preference limits with defaults and bounds applied. */
 export interface ResolvedCoordinatorPreferences {
   maxConcurrentThreads?: number
   proposeBeforeStart: boolean
@@ -28,6 +31,7 @@ export interface ResolvedCoordinatorPreferences {
   autoFixPr: boolean
 }
 
+/** Fully defaulted coordinator configuration resolved from a project record. */
 export interface ResolvedCoordinatorConfig {
   enabled: boolean
   sessionId?: string
@@ -45,6 +49,7 @@ function clampInt(value: unknown, min: number, max: number): number | undefined 
   return Math.min(max, Math.max(min, Math.trunc(value)))
 }
 
+/** Normalize optional raw coordinator preferences with defaults and integer bounds. */
 export function resolveCoordinatorPreferences(
   prefs: ProjectCoordinatorPreferences | undefined
 ): ResolvedCoordinatorPreferences {
@@ -62,6 +67,7 @@ export function resolveCoordinatorPreferences(
   }
 }
 
+/** Resolve a project's coordinator configuration into canonical defaults. */
 export function resolveCoordinatorConfig(
   project: Pick<Project, "coordinator"> | null | undefined
 ): ResolvedCoordinatorConfig {

@@ -1,20 +1,18 @@
+/**
+ * First-turn setup recommendations injected into a newly coordinated project.
+ *
+ * Inspects workspace roots and active schedules to prompt the coordinator to
+ * suggest initial exploration threads via `propose_threads` once per project.
+ */
+
 import type { Project } from "@/types"
 import type { ScheduledTask } from "@/types/scheduler"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
-/**
- * The one-off setup offer on a new project's first coordinator turn
- * (ADR-0204). Built from what the workspace already has — its roots and its
- * schedules — and asked for as `propose_threads`, so it arrives as a card the
- * person starts from rather than work that simply begins.
- *
- * Offered once: the caller records `coordinator.setupOfferedAt` when it
- * includes the section. A send that then fails loses the offer, which is the
- * right side to err on for a suggestion.
- */
-
+/** Maximum number of active workspace schedules listed in the first-turn setup section. */
 export const SETUP_MAX_SCHEDULES = 8
 
+/** Workspace roots and schedule summaries passed to {@link buildSetupRecommendationsSection}. */
 export interface SetupFacts {
   project: Partial<Pick<Project, "roots">>
   schedules: ReadonlyArray<Pick<ScheduledTask, "name" | "status">>
@@ -28,6 +26,7 @@ export function shouldOfferSetup(input: {
   return input.setupOfferedAt === undefined && input.threadCount === 0
 }
 
+/** Render the one-time setup recommendations prompt section from workspace facts. */
 export function buildSetupRecommendationsSection(facts: SetupFacts): string {
   const roots = facts.project.roots ?? []
   const primary = primaryRootOf(facts.project)

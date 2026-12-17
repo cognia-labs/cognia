@@ -1,3 +1,11 @@
+/**
+ * Coalesced thread-to-coordinator report delivery over session peer messaging.
+ *
+ * Batches worker-thread completion reports within a short window, enforces an
+ * hourly triggered-turn cap, and downgrades excess or paused-project reports
+ * to non-triggering transcript notes.
+ */
+
 import type { ChatSession, ProjectThreadDeclaredState } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
 import { getSession, updateSession } from "@/lib/db/sessions"
@@ -7,30 +15,17 @@ import {
   type SendSessionPeerMessageInput,
 } from "@/lib/chat/session-peer-messaging"
 
-/**
- * Thread → coordinator reports (ADR-0204). Reports travel as session peer
- * messages, so they get the peer channel's PII gate, dedupe, inbox capacity,
- * the `<session_peer_message>` untrusted-data framing on the model side and a
- * visible row in the coordinator's transcript. The thread↔coordinator
- * lifecycle link lets them past the coordinator's hold (see
- * `resolveInboundPolicy`).
- *
- * Two bounds keep a busy project from turning into a report storm:
- * - reports that land within {@link REPORT_COALESCE_MS} of each other go out
- *   as ONE message, so N threads finishing together cost one coordinator turn;
- * - past {@link MAX_TRIGGERED_REPORTS_PER_HOUR} a report is delivered as a
- *   note (visible, no turn) until the window rolls.
- * A paused project's coordinator gets every report as a note.
- */
-
+/** Coalescing window in milliseconds for batching nearby thread reports into one message. */
 export const REPORT_COALESCE_MS = 5_000
 export const MAX_TRIGGERED_REPORTS_PER_HOUR = 6
 export const REPORT_TTL_MS = 24 * 60 * 60 * 1000
 export const REPORT_SUMMARY_MAX_CHARS = 1_500
 const HOUR_MS = 60 * 60 * 1000
 
+/** Terminal outcome reported when a worker thread turn finishes. */
 export type ThreadOutcome = "completed" | "error" | "interrupted"
 
+/** Structured report payload delivered from a worker thread to its coordinator. */
 export interface ThreadReport {
   threadId: string
   coordinatorSessionId: string
@@ -40,6 +35,7 @@ export interface ThreadReport {
   declaredState?: ProjectThreadDeclaredState
 }
 
+/** Injectable peer-messaging, session, and timer dependencies for report delivery. */
 export interface ReportDeps {
   send: (input: SendSessionPeerMessageInput) => Promise<unknown>
   getSession: (id: string) => Promise<ChatSession | undefined>

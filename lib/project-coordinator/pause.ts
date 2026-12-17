@@ -1,3 +1,11 @@
+/**
+ * Project coordination pause and resume lifecycle handlers.
+ *
+ * Stops active and queued turns across the coordinator and worker threads,
+ * suspends pull-request watching while paused, and resumes held thread briefs
+ * when coordination is unpaused.
+ */
+
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import { resolveCoordinatorConfig } from "./config"
 import { projectAccess, type ProjectAccess } from "./project-access"
@@ -9,22 +17,7 @@ import {
 } from "./thread-runtime"
 import { getThreadPrWatch } from "./pr-watch"
 
-/**
- * Pausing a project (ADR-0204) stops everything its coordination runs and
- * keeps it stopped until the person resumes it:
- * - every thread's turn is stopped (or its queued turn withdrawn) and the
- *   thread marked interrupted, which also drops its background hold;
- * - the coordinator's own turn is stopped the same way;
- * - pull-request watching stops, so no nudge lands in a paused thread.
- *
- * What keeps it stopped lives where each kind of turn starts: the chat
- * controller refuses any send into a coordinator or thread of a paused project
- * (`projectPaused`), thread admission refuses starts, `sendToThread` and the
- * reload reconciliation skip paused projects, and reports reach a paused
- * coordinator as notes rather than turns. Resuming delivers the briefs that
- * were started but held back.
- */
-
+/** Injectable project, runtime, and PR-watch dependencies for pause/resume operations. */
 export interface PauseDeps extends ProjectAccess {
   runtime: ThreadRuntimeDeps
   stopThread: (threadId: string) => Promise<void>

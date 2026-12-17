@@ -1,14 +1,17 @@
+/**
+ * Model-facing protocol prompts and project-goal formatting for project coordination.
+ *
+ * Defines the session-stable coordinator and worker-thread protocol prompts
+ * registered in the Prompt Center and formats the PII-checked project goal section.
+ */
+
 import type { Project } from "@/types"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
 import { definePrompt } from "@/lib/prompts/types"
 import { resolveCoordinatorConfig } from "./config"
 
-/**
- * Model-facing text for project coordination (ADR-0204). The protocols are
- * session-stable (cached prompt prefix); the goal is stable until edited.
- */
-
+/** System prompt instructions governing how a project coordinator delegates and reviews work. */
 export const PROJECT_COORDINATOR_PROTOCOL = `## Project coordinator
 
 You coordinate this workspace's project. The user sends work here; you decide where it goes.

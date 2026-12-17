@@ -1,3 +1,11 @@
+/**
+ * Pull-request status observer and feedback router for project threads and conversations.
+ *
+ * Tracks branches and open pull requests, persists PR observations, auto-sends
+ * follow-up nudges to project threads when `autoFixPr` is enabled, and holds
+ * pending PR feedback for manual review on other conversations.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { OctokitLike } from "@/lib/github/pr-observe/types"
 import { GITHUB_DOT_COM, type GithubHost } from "@/lib/github/host"
@@ -27,18 +35,7 @@ import { resolveCoordinatorConfig } from "./config"
 import { getProject } from "./project-access"
 import { sendToThread } from "./thread-runtime"
 
-/**
- * PR watch for conversations (ADR-0204, ADR-0268 P2) — the same observer,
- * reaction engine and fetcher the Agent Team PR loop uses, keyed by
- * conversation instead of teammate. A project thread is tracked once it pushed
- * a branch, and the PR it opens is found by that branch; any other
- * conversation once it opened a pull request (`ChatSession.pullRequest`). On CI
- * failure, requested changes or a conflict, a project thread whose project has
- * `autoFixPr` on gets the nudge as its next message; every other conversation
- * holds it as pending feedback, which the conversation shows until the person
- * hands it to the agent or dismisses it.
- */
-
+/** Binding associating a watched pull request with a conversation and project. */
 export interface ThreadPrBinding extends PrWatchTarget {
   sessionId: string
   projectId: string
@@ -53,6 +50,7 @@ function clientKey(binding: { repo: string; host?: Pick<GithubHost, "id"> }): st
   return `${(binding.host ?? GITHUB_DOT_COM).id}:${binding.repo}`
 }
 
+/** Injectable dependencies for polling, persisting, and delivering PR feedback. */
 export interface PrWatchDeps {
   /** The conversations to watch again after a restart: their PRs are still open. */
   restorable: () => Promise<ChatSession[]>

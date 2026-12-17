@@ -1,13 +1,14 @@
+/**
+ * Eligibility check for promoting a conversation via "Continue as project".
+ *
+ * Pure, dependency-free predicate used by conversation list rows to decide
+ * whether to offer the promotion action before loading the promotion workflow.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 
-/**
- * Whether a conversation can "Continue as project" (ADR-0204). Pure and
- * dependency-free: every conversation row asks it to decide whether to offer
- * the action, and the action itself (`continue-as-project.ts`) is only loaded
- * when someone picks it.
- */
-
+/** Reason a conversation cannot be promoted into a coordinated project thread. */
 export type ContinueAsProjectRefusal =
   "missing" | "no-workspace" | "already-project" | "linked" | "busy"
 

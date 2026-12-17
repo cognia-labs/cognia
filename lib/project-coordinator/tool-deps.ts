@@ -1,3 +1,10 @@
+/**
+ * Production dependency wiring for project-coordinator built-in agent tools.
+ *
+ * Connects the pure tool definitions in `./agent-tools.ts` to session storage,
+ * thread lifecycle operations, workspace memory writes, and PII gating.
+ */
+
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import type { ProjectCoordinatorToolDeps } from "./agent-tools"
 import { getSession, updateSession } from "@/lib/db/sessions"

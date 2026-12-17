@@ -1,3 +1,10 @@
+/**
+ * System prompt context contributions for coordinated project conversations.
+ *
+ * Injects the session-stable project goal for coordinators and worker threads,
+ * plus the per-turn dynamic coordinator status digest and one-time setup offer.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ContextContribution } from "@/lib/modules/manifest-types"
 import type { Project } from "@/types"
@@ -14,20 +21,7 @@ import type { ScheduledTask } from "@/types/scheduler"
 import { listSessionPrObservationsByProject } from "@/lib/db/session-pr-observations"
 import type { PrDerivedStatus } from "@/lib/github/pr-observe/types"
 
-/**
- * What project coordination adds to a coordinated conversation's system
- * prompt (ADR-0204), as the module's context contributions (ADR-0250 §14
- * `context` amendment):
- *
- * - the project goal, for the coordinator and its threads: stable within a
- *   session, in the `project-goal` slot after the workspace instructions;
- * - the coordinator's live project status (the thread digest and, once, the
- *   setup offer): it changes every turn, so it goes to the dynamic tail.
- *
- * The tools and the session-stable protocols are the module's tool
- * contribution (`./agent-tools.ts`).
- */
-
+/** Injectable runtime dependencies for {@link resolveCoordinatorTurnSection}. */
 export interface CoordinatorStatusDeps {
   listThreads: (coordinatorSessionId: string) => Promise<ChatSession[]>
   prStatuses: (projectId: string) => Promise<ReadonlyMap<string, PrDerivedStatus>>
@@ -59,6 +53,7 @@ function defaultDeps(): CoordinatorStatusDeps {
   }
 }
 
+/** Build the dynamic per-turn status and optional setup-offer section for a coordinator session. */
 export async function resolveCoordinatorTurnSection(
   session: Pick<ChatSession, "id" | "projectRole" | "projectId">,
   project: Pick<Project, "coordinator"> & Partial<Pick<Project, "roots">>,

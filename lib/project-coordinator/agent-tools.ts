@@ -1,3 +1,11 @@
+/**
+ * Agent tool definitions, JSON schemas, and execution handlers for project coordination.
+ *
+ * Exposes coordinator tools (spawn, propose, start, message, list, read, stop,
+ * resolve threads, notes, and preferences) and the thread-side
+ * `report_to_coordinator` tool with role verification on every call.
+ */
+
 import type { UIMessage } from "ai"
 import type { ChatSession, ProjectThreadDeclaredState } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
@@ -21,23 +29,7 @@ import { PROJECT_PREFERENCE_KEYS } from "./preferences"
 import { PROJECT_COORDINATOR_PROTOCOL_PROMPT, PROJECT_THREAD_PROTOCOL_PROMPT } from "./protocol"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 
-/**
- * The project coordination agent tools (ADR-0204), contributed through the
- * module manifest (ADR-0250 §14): a name map, manifest entries with
- * hand-written JSON Schema, and a runner that never throws. The manifest
- * declares each tool's consent and effect; {@link toolFamily} decides what a
- * run is offered and runs a call. Every host effect goes through
- * {@link ProjectCoordinatorToolDeps}, wired in `./tool-deps.ts`.
- *
- * A coordinator of an enabled project is offered the coordinator tools and
- * {@link PROJECT_COORDINATOR_PROTOCOL_PROMPT}; a thread is offered
- * `report_to_coordinator` and {@link PROJECT_THREAD_PROTOCOL_PROMPT}. The project
- * goal and the per-turn project status are the context contribution
- * (`./context.ts`). The
- * runner re-checks the caller's role, so a tool reaching the wrong session is
- * refused rather than trusted.
- */
-
+/** Tool names exposed to an enabled project's coordinator session. */
 export const PROJECT_COORDINATOR_TOOL_NAMES = {
   spawnThread: "spawn_thread",
   proposeThreads: "propose_threads",
@@ -51,6 +43,7 @@ export const PROJECT_COORDINATOR_TOOL_NAMES = {
   setProjectPreference: "set_project_preference",
 } as const
 
+/** Tool names exposed to worker threads belonging to a coordinated project. */
 export const PROJECT_THREAD_TOOL_NAMES = {
   reportToCoordinator: "report_to_coordinator",
 } as const

@@ -1,13 +1,15 @@
+/**
+ * Idle-thread auto-resolution sweep and coordinator background-hold predicate.
+ *
+ * Automatically resolves inactive project threads after the idle threshold
+ * and reports whether a coordinator must stay background-held for active work.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import { shouldAutoResolve } from "./thread-state"
 
-/**
- * The idle sweep (ADR-0204): a thread with nothing in flight and a week
- * without activity is resolved automatically, so the board stays about
- * current work. Resolution is reversible (reopen, or send it a message).
- */
-
+/** Dependencies injected into {@link sweepIdleThreads}. */
 export interface AutoResolveDeps {
   statusOf: (sessionId: string) => ChatStatus
   pendingApprovals: (sessionId: string) => number

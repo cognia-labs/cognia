@@ -1,14 +1,15 @@
+/**
+ * Validation and update helpers for user-approved project coordinator preferences.
+ *
+ * Parses and range-checks preference keys exposed to `set_project_preference`
+ * and persists validated patches through the workspace project store.
+ */
+
 import type { ProjectCoordinatorPreferences } from "@/types"
 import { MAX_CONCURRENT_THREADS_LIMIT, MAX_DAILY_THREAD_CAP } from "./config"
 import type { ProjectAccess } from "./project-access"
 
-/**
- * Preferences the coordinator may change on the user's say-so
- * (`set_project_preference`). The workspace row is the one source of truth —
- * the coordinator's context shows them from there every turn, and the settings
- * dialog edits the same fields.
- */
-
+/** Preference keys modifiable via the `set_project_preference` coordinator tool. */
 export const PROJECT_PREFERENCE_KEYS = [
   "max_concurrent_threads",
   "propose_before_start",
@@ -63,6 +64,7 @@ export function parseProjectPreference(key: unknown, value: unknown): ParsedPref
   }
 }
 
+/** Validate a preference key/value pair and persist it onto the project coordinator config. */
 export function setProjectPreference(
   projectId: string,
   key: unknown,

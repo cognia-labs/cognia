@@ -1,3 +1,11 @@
+/**
+ * Background execution lifecycle manager for project coordinator worker threads.
+ *
+ * Acquires chat-store background holds so headless threads stream events and
+ * surface approvals, submits staged briefs through standard chat send gates,
+ * and handles thread start, stop, resume, and resolution transitions.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import { useChatStore } from "@/stores/chat"
@@ -21,29 +29,10 @@ import {
 import { resolveCoordinatorConfig } from "./config"
 import { projectAccess, type ProjectAccess } from "./project-access"
 
-/**
- * Runs project threads in the background (ADR-0204). A thread is an ordinary
- * conversation; what this module adds is keeping it live with no surface
- * mounted (a chat-store background hold, so its approvals wait for a person
- * and its events stream into its slice) and submitting its staged brief
- * through the same `send` a person's message takes — worktree, leases,
- * budget and every send-time gate included.
- *
- * Lifecycle, as recorded on `attachedChild.status`:
- *   staged  → created, waiting for admission or for the user to press Start
- *             (a Start whose send the chat refused leaves it here, brief kept)
- *   running → started; while `spawnedTask.pendingPrompt` is still present the
- *             brief has not reached the transcript yet (redelivered on resume)
- *   completed / interrupted → a turn ended; a new message makes it running
- *
- * The brief is retired only once the send admitted it — the moment it reached
- * the transcript, after which the turn owns it — never before: the send can
- * still refuse it (the project paused in between, a busy session), and a brief
- * retired first would be lost with nothing left to redeliver.
- */
-
+/** Background-hold owner identifier registered in the chat store for project threads. */
 export const THREAD_HOLDER_ID = "project-thread"
 
+/** Injectable session, messaging, and chat-store dependencies for thread runtime operations. */
 export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
   getSession: (id: string) => Promise<ChatSession | undefined>
   updateSession: (id: string, patch: Partial<ChatSession>) => Promise<unknown>

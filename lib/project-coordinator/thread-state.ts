@@ -1,13 +1,15 @@
+/**
+ * Derived board-state calculation and auto-resolution predicate for project threads.
+ *
+ * Computes a thread's display state at read time from its session row, live
+ * chat status, pending approvals, and observed pull-request status.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import type { PrDerivedStatus } from "@/lib/github/pr-observe/types"
 
-/**
- * One state per thread for the project board and the coordinator's digest
- * (ADR-0204), derived at read time from the row, the live slice and the
- * observed pull request — never stored, so it cannot drift from the facts.
- */
-
+/** Derived board column state for a project worker thread. */
 export type ThreadBoardState =
   | "waiting" // needs the user: an approval, a failed/interrupted turn, a blocker
   | "working" // a turn is in flight (or its brief is on the way)
@@ -31,6 +33,7 @@ export const THREAD_BOARD_ORDER: readonly ThreadBoardState[] = [
 /** A week with no activity resolves a thread that is not doing anything. */
 export const THREAD_AUTO_RESOLVE_MS = 7 * 24 * 60 * 60 * 1000
 
+/** Live session, chat-status, and PR inputs used to derive a thread's board state. */
 export interface ThreadStateInput {
   thread: ChatSession
   status: ChatStatus
@@ -50,6 +53,7 @@ const REVIEW_PR: ReadonlySet<PrDerivedStatus> = new Set([
 ])
 const LANDING_PR: ReadonlySet<PrDerivedStatus> = new Set(["approved", "mergeable"])
 
+/** Derive a thread's current {@link ThreadBoardState} from live runtime and PR signals. */
 export function deriveThreadState(input: ThreadStateInput): ThreadBoardState {
   const { thread, status, pendingApprovals, pr } = input
   // An open question outranks the resolved marker: a resolved thread that is

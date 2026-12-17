@@ -1,3 +1,10 @@
+/**
+ * Pull-request actions available for project coordinator worker threads.
+ *
+ * Determines applicable PR actions from observed PR status and executes
+ * GitHub merge and PR-creation operations with human write-receipt recording.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { OctokitLike, PrDerivedStatus } from "@/lib/github/pr-observe/types"
 import { createGithubStackAdapter } from "@/lib/stack/forge/github"
@@ -8,15 +15,9 @@ import { createResolveTeamRepo } from "@/lib/github/repository-access"
 import { recordHumanGithubWrite } from "@/lib/policy/action-review/human-github-write"
 import { repositoryOnHost, repositoryTarget } from "@/lib/policy/action-review/outbound-targets"
 
-/**
- * The pull-request actions a person takes on a thread (ADR-0204). "Fix CI",
- * "Address comments" and "Resolve conflicts" are instructions to the thread —
- * the UI sends them through `sendToThread` as the user's own message, so the
- * thread does the work in its own worktree with its own permissions. "Merge" and "Create PR" act on GitHub
- * directly through the same clients the stack engine and team publisher use.
- */
-
+/** Instruction action routed back to a thread as a follow-up user message. */
 export type ThreadPrInstruction = "fix-ci" | "address-comments" | "resolve-conflicts"
+/** All pull-request actions that can be offered for a project thread. */
 export type ThreadPrAction = ThreadPrInstruction | "merge" | "review" | "create"
 
 /** Which actions apply to a thread in a given PR state. */
@@ -58,7 +59,7 @@ function requireOctokit(
 
 /**
  * Squash-merge the thread's pull request. A person's confirmed button, so it
- * records a human receipt for the repository first (ADR-0239 phase 2).
+ * records a human receipt for the repository first (ADR-0239).
  */
 export async function mergeThreadPr(
   thread: Pick<ChatSession, "pullRequest"> & { id?: string },
@@ -81,7 +82,7 @@ export async function mergeThreadPr(
 
 /**
  * Push the thread's branch and open a pull request for it (idempotent). A
- * person's button, so it records a human receipt first (ADR-0239 phase 2).
+ * person's button, so it records a human receipt first (ADR-0239).
  */
 export async function createThreadPr(
   thread: Pick<ChatSession, "id" | "title" | "executionContext">,

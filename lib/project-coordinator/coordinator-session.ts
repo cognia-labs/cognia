@@ -1,3 +1,10 @@
+/**
+ * Idempotent resolution and creation of a workspace's coordinator conversation.
+ *
+ * Locates the single active coordinator session per workspace via its stored
+ * pointer or role fallback, deduplicating concurrent creation requests.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import { getSession, listWorkspaceSessions, updateSession } from "@/lib/db/sessions"
 import { startNewSession, type NewSessionInput } from "@/lib/chat/start-session"
@@ -5,12 +12,7 @@ import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { resolveCoordinatorConfig } from "./config"
 import { projectAccess, type ProjectAccess } from "./project-access"
 
-/**
- * The workspace's coordinator conversation (ADR-0204): one per workspace,
- * created on first use, found again through the pointer on the workspace row
- * and — should that pointer be lost — by its role.
- */
-
+/** Injectable project and session store dependencies for {@link ensureCoordinatorSession}. */
 export interface CoordinatorSessionDeps extends ProjectAccess {
   getSession: (id: string) => Promise<ChatSession | undefined>
   listWorkspaceSessions: (projectId: string) => Promise<ChatSession[]>
@@ -37,6 +39,7 @@ function isLiveCoordinator(session: ChatSession, projectId: string): boolean {
   )
 }
 
+/** Parameters for resolving or creating a workspace coordinator session. */
 export interface EnsureCoordinatorInput {
   projectId: string
   /** Shown in the conversation list; the caller localises it. */

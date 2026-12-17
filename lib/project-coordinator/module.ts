@@ -1,3 +1,10 @@
+/**
+ * Host module manifest for the `project-coordinator` subsystem.
+ *
+ * Declares module dependencies, public API surface, coordinator and worker
+ * thread agent tools, system prompt context contributions, and protocol prompts.
+ */
+
 import { defineHostModule } from "@/lib/modules/define"
 
 // Project coordination (ADR-0204): a workspace's coordinator conversation,

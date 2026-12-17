@@ -1,3 +1,10 @@
+/**
+ * User-triggered project coordination actions invoked from workspace UI controls.
+ *
+ * Encapsulates enabling or disabling project coordination and starting
+ * coordinator-proposed worker threads with uniform admission checks.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { SpawnedTaskBrief } from "@/lib/tasks/spawn-task-core"
 import type { ThreadRefusal } from "./admission"
@@ -5,11 +12,6 @@ import { ensureCoordinatorSession } from "./coordinator-session"
 import { updateCoordinator } from "./project-access"
 import { createThreadSession } from "./thread-session"
 import { checkThreadCreation, startThread, type StartThreadResult } from "./thread-runtime"
-
-/**
- * The actions a person takes from the project UI (ADR-0204), so components
- * stay presentational and every entry point runs the same sequence.
- */
 
 /** Turn coordination on and make sure the coordinator conversation exists. */
 export async function enableProjectCoordination(
@@ -32,6 +34,7 @@ export function disableProjectCoordination(
   update(projectId, { enabled: false })
 }
 
+/** Outcome returned by {@link startProposedThread}. */
 export type StartProposalResult =
   | { kind: "refused"; reason: ThreadRefusal }
   | { kind: "created"; thread: ChatSession; start: StartThreadResult }

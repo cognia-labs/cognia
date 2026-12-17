@@ -1,3 +1,11 @@
+/**
+ * Promotes a standalone workspace conversation into a coordinated project.
+ *
+ * Re-parents the existing conversation as the first completed project thread
+ * without copying its transcript, enables coordination, and seeds the
+ * coordinator session with a PII-checked handoff summary.
+ */
+
 import type { UIMessage } from "ai"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -15,27 +23,16 @@ import { extractAssistantText } from "@/hooks/chat/agent-chat-turn-tasks"
 import { enableProjectCoordination } from "./user-actions"
 import { continueAsProjectRefusal, type ContinueAsProjectRefusal } from "./continue-eligibility"
 
-/**
- * "Continue as project" (ADR-0204): a conversation that grew into more than
- * one task becomes the first thread of its workspace's project, and the
- * coordinator picks up from it.
- *
- * The conversation is not copied. It is re-parented under the coordinator as
- * a completed thread — its transcript, branch and worktree stay where they
- * are, `read_thread_report` reaches it, and a message to it continues it. The
- * coordinator's first turn carries the conversation's handoff projection (the
- * same one a runtime switch uses: whole messages, honest markers for what was
- * omitted or not transferred) and is asked to plan what remains.
- */
-
 /** The coordinator is told where things stand, not handed the whole history. */
 export const CONTINUE_CONTEXT_MAX_CHARS = 12_000
 export const CONTINUE_RESULT_MAX_CHARS = 1_500
 
+/** Outcome returned when attempting to promote a conversation into a coordinated project. */
 export type ContinueAsProjectResult =
   | { kind: "continued"; coordinator: ChatSession; thread: ChatSession; seeded: boolean }
   | { kind: "refused"; reason: ContinueAsProjectRefusal }
 
+/** Injectable session, messaging, and PII-gate dependencies for continuing as a project. */
 export interface ContinueAsProjectDeps {
   getSession: (id: string) => Promise<ChatSession | undefined>
   updateSession: (id: string, patch: Partial<ChatSession>) => Promise<unknown>

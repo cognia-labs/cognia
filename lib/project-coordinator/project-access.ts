@@ -1,19 +1,22 @@
+/**
+ * Store accessor helpers for reading and updating a workspace's coordinator configuration.
+ *
+ * Centralizes project coordinator reads, patched writes, and pause-state checks
+ * through the project store so updates persist and notify all UI subscribers.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project, ProjectCoordinatorConfig } from "@/types"
 import { useProjectStore } from "@/stores/project/project-store"
 import { isProjectPausedConfig, patchCoordinatorConfig } from "./config"
 
-/**
- * The one place project-coordinator code reads and writes a workspace row.
- * Goes through the project store so every write persists, announces the
- * update to plugins, and re-renders every surface showing the workspace.
- */
-
+/** Read/write interface for accessing a workspace's project coordinator config. */
 export interface ProjectAccess {
   getProject: (projectId: string) => Project | undefined
   updateCoordinator: (projectId: string, patch: Partial<ProjectCoordinatorConfig>) => Project
 }
 
+/** Look up a workspace project record by ID from the project store. */
 export function getProject(projectId: string): Project | undefined {
   return useProjectStore.getState().projects.find((project) => project.id === projectId)
 }

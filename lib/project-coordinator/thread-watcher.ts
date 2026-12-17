@@ -1,3 +1,10 @@
+/**
+ * Chat-store observer that detects settled worker thread turns and reports results.
+ *
+ * Watches live session slices for in-flight-to-settled transitions, forwards
+ * completion or error summaries to the coordinator, and releases background holds.
+ */
+
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { UIMessage } from "ai"
 import type { ChatStatus, SessionChatSlice } from "@/stores/chat/chat-store"
@@ -6,16 +13,7 @@ import { extractAssistantText } from "@/hooks/chat/agent-chat-turn-tasks"
 import { reportThreadToCoordinator, type ThreadOutcome, type ThreadReport } from "./report"
 import { isThreadStopping, releaseThreadHold } from "./thread-runtime"
 
-/**
- * Watches every known project thread's live slice and settles each turn that
- * ends: the result is reported to the coordinator and the background hold is
- * released. One observer for every way a turn ends — a sealed result, an
- * error, a dead sidecar — instead of a hook in each of those paths.
- *
- * A turn a person drives by opening the thread and typing reports too: the
- * coordinator tracks the thread's state, whoever moved it.
- */
-
+/** Event emitted when a monitored project thread finishes an in-flight turn. */
 export interface ThreadTurnSettled {
   thread: ChatSession
   outcome: ThreadOutcome
@@ -53,6 +51,7 @@ export function settledThreadTurns(
   return settled
 }
 
+/** Convert a settled thread turn event into a coordinator {@link ThreadReport}, if linked. */
 export function toThreadReport(event: ThreadTurnSettled): ThreadReport | undefined {
   const coordinatorSessionId = event.thread.projectThread?.coordinatorSessionId
   if (!coordinatorSessionId) return undefined
@@ -68,6 +67,7 @@ export function toThreadReport(event: ThreadTurnSettled): ThreadReport | undefin
   }
 }
 
+/** Injectable report and hold-release callbacks for the project thread watcher. */
 export interface ThreadWatcherDeps {
   report: (report: ThreadReport) => void
   release: (threadId: string) => void

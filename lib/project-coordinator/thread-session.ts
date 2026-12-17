@@ -1,3 +1,11 @@
+/**
+ * Session creation and git worktree naming for project coordinator worker threads.
+ *
+ * Creates first-class direct conversations attached to a coordinator session,
+ * validates briefs against the PII gate, and resolves isolated git worktree
+ * execution locations when applicable.
+ */
+
 import type { ChatSession, ProjectThreadState } from "@cognia/agent-config-types"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
@@ -16,14 +24,7 @@ import {
 } from "./config"
 import { projectAccess, type ProjectAccess } from "./project-access"
 
-/**
- * A project thread (ADR-0204) is an attached child of the coordinator that is
- * also a first-class conversation: `kind: "direct"`, listed and searchable,
- * steerable by opening it, and — in a git workspace — isolated in its own
- * managed worktree on its own branch. The brief is the `spawn_task` brief, so
- * a thread and a sidechat task are written the same way.
- */
-
+/** Input parameters required to create a new project worker thread session. */
 export interface CreateThreadInput {
   /** Supplied by Host tool context, never parsed from the model brief. */
   parentExecutionRunId?: string
@@ -34,6 +35,7 @@ export interface CreateThreadInput {
   proposedBy: ProjectThreadState["proposedBy"]
 }
 
+/** Injectable session, git, and PII-gate dependencies for {@link createThreadSession}. */
 export interface ThreadSessionDeps extends Pick<ProjectAccess, "getProject"> {
   attached: AttachedSessionDeps
   startNewSession: (input: NewSessionInput) => Promise<ChatSession>
@@ -71,6 +73,7 @@ export function threadWorktreeName(title: string, uniqueSuffix: string): string 
   return `thread/${slug || "task"}-${suffix || "0"}`
 }
 
+/** Error thrown when a project thread session cannot be created due to missing context or PII. */
 export class ThreadCreationError extends Error {
   constructor(
     readonly reason: "workspace-missing" | "coordinator-missing" | "pii",
