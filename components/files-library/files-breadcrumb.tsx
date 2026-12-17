@@ -6,7 +6,7 @@
  * The header uses `useFilesPlaceTitle` for its title; the breadcrumb renders
  * only inside a folder.
  *
- * A team files place (ADR-0262 S5) reads as its workspace and the path below
+ * A team files place (ADR-0262) reads as its workspace and the path below
  * it; the team backend lists the workspace root as a folder named after the
  * workspace, and every folder on the way down.
  */

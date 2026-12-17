@@ -294,7 +294,7 @@ export function createFilesRemoteClient(
         at += part.byteLength
       }
       // A host that served the read from one snapshot named its digest: what
-      // arrived must be exactly that (ADR-0262 S2, audit F01/F02). An older
+      // arrived must be exactly that (ADR-0262, audit F01/F02). An older
       // host's token is only compared between slices, above.
       if (
         version?.startsWith(FILES_REMOTE_DIGEST_VERSION_PREFIX) &&
@@ -523,7 +523,7 @@ export function createFilesRemoteClient(
         return committed.key
       } catch (error) {
         // Preserve staged chunks on transient transport/busy failures so Retry
-        // resumes from `init.resumeOffset` instead of byte 0 (G03); abort on
+        // resumes from `init.resumeOffset` instead of byte 0; abort on
         // explicit user cancellation or deterministic host step refusals.
         const deterministicRefusal =
           error instanceof FilesRemoteError &&

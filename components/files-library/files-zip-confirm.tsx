@@ -2,7 +2,7 @@
 
 /**
  * The question a zip export asks when some of the selection cannot be
- * included (ADR-0262 S2, audit F01): which items, and why, before anything is
+ * included (ADR-0262, audit F01): which items, and why, before anything is
  * downloaded. A no downloads nothing.
  *
  *   const { confirmPartial, dialog } = useFilesZipConfirm()

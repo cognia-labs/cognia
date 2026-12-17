@@ -13,7 +13,7 @@
  * above the cap fails before reading anything rather than exhausting memory
  * halfway.
  *
- * Export runs in two steps (ADR-0262 S2, audit F01). `collectFilesZip` reads
+ * Export runs in two steps (ADR-0262, audit F01). `collectFilesZip` reads
  * every entry it can and names the ones it cannot (too large to move here,
  * content gone, or a read that failed) without stopping; `packFilesZip` writes
  * the archive. The page asks the person to confirm a narrower export between

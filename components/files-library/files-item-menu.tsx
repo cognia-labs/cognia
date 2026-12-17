@@ -14,9 +14,9 @@
  * What the library holds back here (a paired device: sharing, and saving a
  * template; a team files place: favorites, tags, duplicate, sharing and use
  * in chat, and every change on a phone or for a Viewer) stays listed,
- * disabled, with where to do it instead or why (ADR-0223 §9, ADR-0262 S5).
+ * disabled, with where to do it instead or why (ADR-0223 §9, ADR-0262).
  *
- * "Save to team files" (ADR-0262 S5) is offered on this library's items when
+ * "Save to team files" (ADR-0262) is offered on this library's items when
  * the team files module is active; it opens the module's dialog through its
  * port, from the page's dialog host.
  */

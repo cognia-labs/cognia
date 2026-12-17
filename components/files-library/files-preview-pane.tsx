@@ -132,7 +132,7 @@ export function FilesPreviewPane({
             className="mx-4 mb-4 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground"
             data-testid="files-preview-read-only"
           >
-            {/* A team file changes by a new version, never in place (ADR-0262 S5). */}
+            {/* A team file changes by a new version, never in place (ADR-0262). */}
             {entry.team ? t("team.readOnlyPreview") : t("remote.readOnly")}
           </p>
         ) : null}
@@ -700,7 +700,7 @@ function DocumentVersionSection({ entry, readOnly }: { entry: FilesEntry; readOn
   )
 }
 
-/** Who sees a team file: its workspace, by membership (ADR-0262 S5). */
+/** Who sees a team file: its workspace, by membership (ADR-0262). */
 function TeamAccessSection() {
   const t = useTranslations("files")
   return (

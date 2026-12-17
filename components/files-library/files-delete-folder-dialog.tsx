@@ -28,7 +28,7 @@ import { useFilesLibraryStore } from "@/stores/files-library"
  * removes its subfolders and takes their items out of Folders. Never deletes
  * an item.
  *
- * A team files folder (ADR-0262 S5) is a path prefix, so there is no level to
+ * A team files folder (ADR-0262) is a path prefix, so there is no level to
  * move its files up to: the folder and every file under it go to the
  * workspace's Trash, which the dialog says instead of offering the checkbox.
  */

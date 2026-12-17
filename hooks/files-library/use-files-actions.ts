@@ -151,7 +151,7 @@ export interface FilesActions {
 
 /**
  * Asks whether to export the `written` entries that were read, without the
- * `skipped` ones (ADR-0262 S2, audit F01). Resolves true to go ahead.
+ * `skipped` ones (ADR-0262, audit F01). Resolves true to go ahead.
  */
 export type FilesZipConfirm = (
   skipped: readonly FilesZipSkipped[],
@@ -368,7 +368,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         )
       } catch (error) {
         if (error instanceof FilesBatchError && error.succeeded.length > 0) {
-          // F02: deselect what succeeded, explain the split, and offer Undo for
+          // Deselect what succeeded, explain the split, and offer Undo for
           // the items that were actually moved into Trash.
           deselect(error.succeeded)
           const trashedEntries = error.succeeded
@@ -494,7 +494,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
 
   /**
    * A team file comes over the network, maybe large: it runs as a
-   * cancellable, retryable task in the transfer center (ADR-0262 S5).
+   * cancellable, retryable task in the transfer center (ADR-0262).
    */
   const trackedTeamDownload = useCallback(
     async (entry: FilesEntry, options: { saveAs?: boolean } = {}) => {
@@ -733,7 +733,7 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
         onConflict?: (conflict: FilesUploadConflict) => Promise<FilesUploadConflictResolution>
       }
     ): Promise<boolean> => {
-      // A06 / F06: keep upload identity (path, base precondition, sha256, uploadId)
+      // Keep upload identity (path, base precondition, sha256, uploadId)
       // stable across retries of this task so a retry never adopts a teammate's newer version.
       const attemptState: Record<string, unknown> = {}
       async function attempt(existingTaskId?: string): Promise<boolean> {

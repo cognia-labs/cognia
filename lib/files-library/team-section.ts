@@ -1,8 +1,8 @@
 /**
- * The team files location inside the Files page (ADR-0262 S5): its place,
+ * The team files location inside the Files page (ADR-0262): its place,
  * its folder ids and what each lens means there.
  *
- * Team files have no folder rows: a folder is a path prefix (S3). The page's
+ * Team files have no folder rows: a folder is a path prefix. The page's
  * folder machinery (tiles, the breadcrumb, the move dialog, drops) still works
  * on `LibraryFolder` ids, so a team folder's id encodes its workspace and path
  * and every place that turns a folder into a section asks `folderSection`.
@@ -84,7 +84,7 @@ export function teamEntryKey(workspaceId: string, entryId: string): string {
 
 /**
  * Lenses the team location holds back in its first version (CLAUDE.md rule
- * 7, ADR-0262 S5): there are no favorites on team files yet. The lens row
+ * 7, ADR-0262): there are no favorites on team files yet. The lens row
  * shows Favorites inert with this reason, and a test pins it.
  */
 export const TEAM_FILES_FAVORITES_HELD_BACK: FilesHeldBack = {

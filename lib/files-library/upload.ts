@@ -11,7 +11,7 @@
  *     bytes only and extracted when a conversation first uses it.
  */
 
-import { extractAttachment } from "@/lib/chat/attachments/dispatch"
+import type { extractAttachment } from "@/lib/chat/attachments/dispatch"
 import { ingestImage, MAX_IMAGE_INPUT_BYTES } from "@/lib/chat/media/ingest-media"
 import {
   LibraryItemError,
@@ -100,6 +100,7 @@ export async function uploadFileToLibrary(
   let extractedContent: Awaited<ReturnType<typeof extractAttachment>>["extractedContent"]
   if (file.size <= FILES_EXTRACT_MAX_BYTES) {
     try {
+      const { extractAttachment } = await import("@/lib/chat/attachments/dispatch")
       const result = await extractAttachment({
         url: bytesToDataUrl(new Uint8Array(await readBlobAsArrayBuffer(file)), mediaType),
         mediaType,

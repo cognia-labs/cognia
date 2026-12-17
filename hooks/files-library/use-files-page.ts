@@ -48,7 +48,7 @@ const NO_SNIPPETS: ReadonlyMap<string, string> = new Map()
 /**
  * What the sidebar draws: the page's own library (its folders, collections,
  * newest few and Trash) and actions over it, even while a team place has
- * its own backend mounted (ADR-0262 S5).
+ * its own backend mounted (ADR-0262).
  */
 export interface FilesSidebarModel {
   folders: LibraryFolder[]
@@ -115,11 +115,11 @@ export interface FilesPage {
   searchBounded: boolean
   /** Folders that exist only on this page until something is put in them. */
   pendingFolderIds: ReadonlySet<string>
-  /** Persistent folder metadata keyed by `LibraryFolder.id` (F09/F11b). */
+  /** Persistent folder metadata keyed by `LibraryFolder.id`. */
   folderMeta: ReadonlyMap<string, FilesFolderMeta>
-  /** Trashed persistent folders for whole-folder restore/purge (F09). */
+  /** Trashed persistent folders for whole-folder restore/purge. */
   trashedFolders: readonly FilesTrashedFolder[]
-  /** Present when the current folder returned 403 restricted_folder (F11b). */
+  /** Present when the current folder returned 403 restricted_folder. */
   restrictedFolder?: { workspaceId: string; folderId: string; path: string }
 }
 
@@ -181,7 +181,7 @@ function useFilesPageOver(backend: FilesBackend, home: FilesBackend): FilesPage 
   const appliedCollectionRef = useRef<string | null>(null)
 
   // Clear preview, selection, and trash dialogs if the listing is cleared on an
-  // authoritative error (403/401/404/signed-out) so stale item state cannot linger (F01/A01).
+  // authoritative error (403/401/404/signed-out) so stale item state cannot linger.
   const clearSelection = selection.clear
   useEffect(() => {
     if (entries === undefined && source.error) {

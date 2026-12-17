@@ -107,7 +107,7 @@ function RemoteFilesLibrary() {
 function FilesLibraryOver({ home }: { home: FilesBackend }) {
   // The URL follows the place from here, above the body: entering or leaving a
   // team place remounts the body, which would read the old URL back as a
-  // fresh deep link and undo the move (ADR-0262 S5).
+  // fresh deep link and undo the move (ADR-0262).
   useFilesDeepLink()
   return (
     <FilesHomeBackendProvider backend={home}>

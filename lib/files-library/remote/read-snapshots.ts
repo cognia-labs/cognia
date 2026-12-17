@@ -1,4 +1,4 @@
-// Host-side read snapshots for `files_library_read_chunk` (ADR-0262 S2,
+// Host-side read snapshots for `files_library_read_chunk` (ADR-0262,
 // audit F01/F02).
 //
 // A paired device reads a workspace file or a large document slice by slice.

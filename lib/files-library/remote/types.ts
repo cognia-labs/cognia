@@ -9,7 +9,7 @@
 //
 // The request parsers run on the host even though the companion server
 // validates against the published schema first: the desktop-writes bridge is
-// also reachable from a headless brain and from tests, and an arm that trusts
+// also reachable from a headless Node backend and from tests, and an arm that trusts
 // its payload is how a caller would get to name a folder id or a key the
 // library never offered it.
 
@@ -45,7 +45,7 @@ export type FilesRemoteEntry = Omit<FilesEntry, "searchText" | "excerpt">
  * are about the remote path itself.
  */
 export type FilesRemoteErrorCode =
-  /** The host is a headless brain, which serves no Files library. */
+  /** The host is a headless Node backend, which serves no Files library. */
   | "headless_host"
   /** A key, folder or upload the host does not have (or no longer has). */
   | "files_remote_not_found"
@@ -59,7 +59,7 @@ export type FilesRemoteErrorCode =
   | "files_remote_session_unwritable"
   /**
    * What a paired device assembled did not match the digest the host named
-   * for the read, twice (ADR-0262 S2). Raised on the device, never sent.
+   * for the read, twice (ADR-0262). Raised on the device, never sent.
    */
   | "files_remote_integrity_failed"
   /** One of the host's own write errors (`files.errors.*`). */
@@ -168,7 +168,7 @@ export interface FilesRemoteReadChunk {
 
 /**
  * Prefix of a read version that is the SHA-256 of the whole content the host
- * snapshotted (ADR-0262 S2, audit F01/F02). The token stays a plain string on
+ * snapshotted (ADR-0262, audit F01/F02). The token stays a plain string on
  * the wire, so older devices keep comparing it between slices.
  */
 export const FILES_REMOTE_DIGEST_VERSION_PREFIX = "sha256:"

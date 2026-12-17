@@ -16,7 +16,7 @@
 // same way a selection that went stale on the desktop is.
 //
 // Two hosts install the desktop-write source, and the bridge prefers a
-// connected headless brain. The brain serves no Files page, so every arm
+// connected headless Node backend. The brain serves no Files page, so every arm
 // answers `headless_host` there instead of reading a library nobody manages.
 
 import type { Platform } from "@/lib/platform/detect"
@@ -173,7 +173,7 @@ function readHostDocumentText(entry: FilesEntry): string | null {
 let sharedLedger: FilesIdempotencyLedger | null = null
 
 /**
- * Short-TTL snapshot cache for `files_library_list` (G09): multi-page sweeps of
+ * Short-TTL snapshot cache for `files_library_list`: multi-page sweeps of
  * a 10,000-item library reuse one sorted snapshot + revision in `O(pageSize)`
  * instead of re-reading Dexie, re-sorting and re-hashing on every page. Any
  * `files_library_*` write bumps `listSnapshotGeneration` to invalidate immediately.
@@ -370,7 +370,7 @@ async function search(
  * `FILES_REMOTE_TEXT_MAX` in `files_library_get`. Only for entries the host
  * itself lists, and only up to `FILES_REMOTE_MAX_BYTES`. Every slice of one
  * read comes from one snapshot of the whole content, and carries its SHA-256
- * as the version (ADR-0262 S2, audit F01/F02; `./read-snapshots`).
+ * as the version (ADR-0262, audit F01/F02; `./read-snapshots`).
  */
 async function readChunk(
   d: Resolved,

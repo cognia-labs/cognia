@@ -10,7 +10,7 @@
  * A tap opens the folder; "⋯" (44px) carries the folder's own menu — new
  * subfolder, rename, color, icon, delete. Folders are not selectable and not
  * dragged here; re-parenting a folder is a desktop gesture. A team files folder
- * (ADR-0262 S5) opens its team place and shows no item count (a listing holds
+ * (ADR-0262) opens its team place and shows no item count (a listing holds
  * one folder).
  */
 

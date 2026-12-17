@@ -5,7 +5,7 @@
  * AI-generated and Shared with me. A lens narrows whichever place the sidebar
  * picked; the Trash has no lenses, so it shows none.
  *
- * In a team files place (ADR-0262 S5) the server applies the lens. There is no
+ * In a team files place (ADR-0262) the server applies the lens. There is no
  * suggestion ranking there, so Suggested reads "All", and Favorites is held
  * back in the first version: listed, inert, and labeled so
  * (`teamViewForLens`).

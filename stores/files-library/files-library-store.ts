@@ -74,7 +74,7 @@ interface FilesLibraryState {
   section: FilesSection
   lens: FilesLens
   search: string
-  /** Scope when searching inside a Team Files workspace (F10a). */
+  /** Scope when searching inside a Team Files workspace. */
   teamSearchScope: "workspace" | "org"
   filters: FilesViewFilters
   /** Entry key shown in the preview pane. */
@@ -95,9 +95,9 @@ interface FilesLibraryState {
   saveTemplateTarget: string | null
   /** Entry keys the share dialog shares as one link. */
   shareTarget: string[] | null
-  /** Entry key "Save to team files" uploads (ADR-0262 S5). */
+  /** Entry key "Save to team files" uploads (ADR-0262). */
   saveToTeamTarget: string | null
-  /** Team file or folder whose direct grants / restricted ACL dialog is open (F11b). */
+  /** Team file or folder whose direct grants / restricted ACL dialog is open. */
   teamAccessTarget: TeamShareAccessTarget | null
   /** Entry keys the tag editor dialog acts on. */
   tagTarget: string[] | null
@@ -205,7 +205,7 @@ export const useFilesLibraryStore = create<FilesLibraryState>()(
         set((state) => ({
           section,
           selectedKey: null,
-          // A team place holds Favorites back (ADR-0262 S5): open it on All instead.
+          // A team place holds Favorites back (ADR-0262): open it on All instead.
           ...(section.kind === "team" && state.lens === "favorites"
             ? { lens: DEFAULT_FILES_LENS }
             : {}),

@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * A team file's versions in the preview (ADR-0262 S5): every immutable version,
+ * A team file's versions in the preview (ADR-0262): every immutable version,
  * newest first, the current one marked, with who uploaded it and how, and the
  * runs that pin it. Any version downloads (checked against its digest);
  * an older one can be made current again as a new version, where changes are
@@ -91,7 +91,7 @@ export function FilesVersionSection({
   const download = useCallback(
     async (version: FilesVersion) => {
       if (!ops.downloadToDevice && !ops.downloadVersion) return
-      // F03: enforce the same page transfer size cap on historical versions as current versions
+      // Enforce the same page transfer size cap on historical versions as current versions
       // when streaming to disk is unavailable.
       const maxBytes = ops.capabilities.maxTransferBytes
       if (maxBytes !== undefined && version.byteLength > maxBytes) {

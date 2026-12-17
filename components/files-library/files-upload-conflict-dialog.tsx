@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Unified same-name upload conflict confirmation dialog (F08): pauses regular
+ * Unified same-name upload conflict confirmation dialog: pauses regular
  * uploads or drag-and-drop when a team file already exists at the target path,
  * offering "Upload as new version", "Keep both", or "Skip" — with an optional
  * "Apply to all remaining conflicts" checkbox for multi-file batches.

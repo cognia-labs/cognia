@@ -6,7 +6,7 @@
  * dropped items and folders, can itself be dragged, and right-click or "⋯"
  * opens the same folder menu as the sidebar tree.
  *
- * A team files folder (ADR-0262 S5) opens its team place. Its item count is
+ * A team files folder (ADR-0262) opens its team place. Its item count is
  * not known (a listing holds one folder), so it shows none; a folder made
  * here that holds nothing yet says it is kept only once something is put in.
  */
@@ -45,7 +45,7 @@ export interface FilesFolderItemProps {
   now: number
   /** Made on this page and still empty: it exists only here until something is put in it. */
   pending?: boolean
-  /** Team folder marked as restricted (F11b). */
+  /** Team folder marked as restricted. */
   restricted?: boolean
 }
 
@@ -254,7 +254,7 @@ export function FilesFolderRow({ folder, itemCount, actions, now, pending }: Fil
         </TableCell>
         <TableCell className="hidden @xl/files:table-cell" />
         {parseTeamFolderId(folder.id) ? (
-          // A team folder is a path: its last change is not known (ADR-0262 S5).
+          // A team folder is a path: its last change is not known (ADR-0262).
           <TableCell className="w-28" />
         ) : (
           <TableCell

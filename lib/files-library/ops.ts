@@ -6,9 +6,9 @@
  *    `lib/db/files-library-*` and `lib/files-library/*`, exactly what the page
  *    always ran.
  *  - **remote** (`remote/remote-ops.ts`) — a paired device managing the host's
- *    library over `files_library_*` (§9).
+ *    library over `files_library_*` RPC commands.
  *  - **team** — one folder of a team files workspace on the collaboration
- *    server (ADR-0262 S5), mounted by the team files module for a team place.
+ *    server, mounted by the team files module for a team place (ADR-0262).
  *
  * The page's actions (`hooks/files-library/use-files-actions.ts`) sequence
  * these and speak to the user; neither of them knows which library it is.
@@ -61,15 +61,15 @@ import {
 } from "./use-in-chat"
 
 /**
- * Something the library cannot do here, held back on purpose (CLAUDE.md
- * rule 7): the reason is the type, the UI labels the entry point with it, and
- * a test pins both. A paired device holds back what needs the desktop's
- * editors; a device with no workspace of its own holds back workspace files.
+ * Something the library cannot do here, intentionally held back: the reason is
+ * typed here, the UI labels the entry point with it, and a test pins both.
+ * A paired device holds back what needs the desktop's editors; a device with
+ * no workspace of its own holds back workspace files.
  */
 export interface FilesHeldBack {
   reason: string
   /**
-   * Where the person can do it instead: the desktop app, or nowhere yet (a
+   * Where the user can do it instead: the desktop app, or nowhere yet (a
    * first version that does not offer it; the label says so).
    */
   remedy: "desktop" | "none"
@@ -96,7 +96,7 @@ export interface FilesBatchItemFailure {
 }
 
 /**
- * Outcome of a multi-item operation that partially succeeded (F02): names both
+ * Outcome of a multi-item operation that partially succeeded: names both
  * what changed on the backend (so the UI refreshes and offers Undo) and every
  * item that failed (so the UI offers Retry).
  */
@@ -126,7 +126,7 @@ export interface FilesUploadConflict {
 
 export type FilesUploadConflictResolution = "new-version" | "keep-both" | "skip"
 
-/** Sentinel thrown when a person chooses Skip in an upload conflict prompt (F08). */
+/** Sentinel thrown when a user chooses Skip in an upload conflict prompt. */
 export class FilesUploadSkippedError extends Error {
   constructor(readonly path: string) {
     super(`upload skipped: ${path}`)
@@ -134,7 +134,7 @@ export class FilesUploadSkippedError extends Error {
   }
 }
 
-/** Persistent folder metadata attached to a `LibraryFolder` row (F09/F11b). */
+/** Persistent folder metadata attached to a `LibraryFolder` row. */
 export interface FilesFolderMeta {
   serverId: string
   path: string
@@ -143,7 +143,7 @@ export interface FilesFolderMeta {
   canAccess: boolean
 }
 
-/** A trashed persistent folder listed in Trash for whole-folder restore/purge (F09). */
+/** A trashed persistent folder listed in Trash for whole-folder restore/purge. */
 export interface FilesTrashedFolder {
   id: string
   name: string
@@ -179,7 +179,7 @@ export interface FilesCapabilities {
    */
   maxPreviewBytes?: number
   /**
-   * The Workspace files group (ADR-0223 §8). Held back where no task-workspace
+   * The Workspace files group (ADR-0223). Held back where no task-workspace
    * ledger or disk is in reach: a browser or a phone using its own library.
    * A paired device lists the host's.
    */
@@ -187,7 +187,7 @@ export interface FilesCapabilities {
   /**
    * Changing what is there: uploads, new folders, rename, move, Trash and
    * restore. Absent: the library can. Held back on a phone reading team files,
-   * and for a Viewer of a team workspace (ADR-0262 S5).
+   * and for a Viewer of a team workspace (ADR-0262).
    */
   write?: true | FilesHeldBack
   /** Ending trashed items for good. Absent: the library can. A team workspace needs a Maintainer. */
@@ -201,14 +201,14 @@ export interface FilesCapabilities {
   duplicate?: true | FilesHeldBack
   /**
    * "Use in chat". Absent: the library can. Team files hold it back until the
-   * agent tools read pinned versions (ADR-0262 S6).
+   * agent tools read pinned versions (ADR-0262).
    */
   useInChat?: true | FilesHeldBack
-  /** Direct "Save as…" streaming download to a user-chosen destination (F03). */
+  /** Direct "Save as…" streaming download to a user-chosen destination. */
   saveAs?: boolean
 }
 
-/** Result of streaming a file directly to the user's device (F03). */
+/** Result of streaming a file directly to the user's device. */
 export type FilesSavedDownload =
   | {
       kind: "saved"
@@ -227,7 +227,7 @@ export interface FilesVersion {
   sha256: string
   mediaType: string
   createdAt: number
-  /** Who uploaded it: a person's id, or null for one no longer known. */
+  /** Who uploaded it: a user's id, or null for one no longer known. */
   uploadedBy: string | null
   method: "person" | "agent" | "token"
   /** The older version this one restored ("Restore as new version"). */
@@ -285,7 +285,7 @@ export interface FilesOps {
   restore(entries: readonly FilesEntry[]): Promise<void>
   /** End trashed items for good (`lib/files-library/trash.ts`); `retired` stayed at their source. */
   purge(entries: readonly FilesEntry[]): Promise<{ retired: number }>
-  /** Empty the place's entire Trash atomically on the server when supported (A04 / F02). */
+  /** Empty the place's entire Trash atomically on the server when supported. */
   emptyTrash?(): Promise<{ purged: number; skippedPinned: number }>
   /** Record that the item was opened (it then counts as recent). */
   touch(entry: FilesEntry): Promise<void>
@@ -299,9 +299,9 @@ export interface FilesOps {
       signal?: AbortSignal
       onProgress?: (progress: { uploadedBytes: number; totalBytes: number }) => void
       onPhase?: (phase: "hashing" | "sending" | "committing") => void
-      /** Task-scoped state preserved across retries of the same upload task (A06 / F06). */
+      /** Task-scoped state preserved across retries of the same upload task. */
       attemptState?: Record<string, unknown>
-      /** Ask the user how to resolve a same-path collision before publishing (F08). */
+      /** Ask the user how to resolve a same-path collision before publishing. */
       onConflict?: (conflict: FilesUploadConflict) => Promise<FilesUploadConflictResolution>
     }
   ): Promise<void>
@@ -326,9 +326,9 @@ export interface FilesOps {
     style: { color?: LibraryFolderColor | null; icon?: LibraryFolderIcon | null }
   ): Promise<void>
   deleteFolder(folderId: string, mode: DeleteLibraryFolderMode): Promise<void>
-  /** Restore a trashed persistent folder and its trashed subtree (F09). */
+  /** Restore a trashed persistent folder and its trashed subtree. */
   restoreFolder?(folder: FilesTrashedFolder): Promise<{ restoredEntries: number }>
-  /** Permanently delete a trashed persistent folder and its subtree (F09). */
+  /** Permanently delete a trashed persistent folder and its subtree. */
   purgeFolder?(folder: FilesTrashedFolder): Promise<{ purgedEntries: number }>
   saveCollection(draft: {
     id?: string
@@ -336,7 +336,7 @@ export interface FilesOps {
     query: LibrarySmartCollectionQuery
   }): Promise<LibrarySmartCollection>
   deleteCollection(collectionId: string): Promise<void>
-  /** Active snapshot share links and live FileSpace grants covering an entry (G08). */
+  /** Active snapshot share links and live FileSpace grants covering an entry. */
   accessFor?(entry: FilesEntry): Promise<FilesEntryAccess>
   /** Revoke a snapshot share link on the desktop owner. */
   revokeSharedLink?(code: string): Promise<void>
@@ -351,7 +351,7 @@ export interface FilesOps {
   /**
    * Stream a file (or one of its historical versions) directly to disk on
    * runtimes that support it (Tauri desktop / Web File System Access API),
-   * falling back to a verified Blob elsewhere (F03).
+   * falling back to a verified Blob elsewhere.
    */
   downloadToDevice?(
     entry: FilesEntry,

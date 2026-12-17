@@ -6,7 +6,7 @@
  * folder view's own menu (`FilesMenuNodes`).
  *
  * What the library holds back stays listed and says why (CLAUDE.md rule 7):
- * colors and icons in a team files place (ADR-0262 S5), and every change where
+ * colors and icons in a team files place (ADR-0262), and every change where
  * changes are held back (a phone reading team files, a Viewer).
  */
 

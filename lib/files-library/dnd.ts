@@ -6,7 +6,7 @@
  *   they go to the Trash. Dragging a selected item drags the whole selection.
  * - A folder onto another folder re-parents it — never into itself or its own
  *   subtree, and never as a no-op onto the parent it already has.
- * - Team files (ADR-0262 S5) stay in their workspace: team items and folders
+ * - Team files (ADR-0262) stay in their workspace: team items and folders
  *   move only onto that workspace's folders, and nothing crosses between a
  *   team place and this library (the sidebar's folders and Trash are this
  *   library's). "Save to team files" is the way across.

@@ -1,16 +1,16 @@
 /**
- * Session-scoped Files transfer center (G03): tracks per-file upload and zip
- * export tasks in memory (Zustand) with byte progress, AbortSignal cancellation,
- * and session-scoped retry callbacks, without persisting `File` blobs in Dexie
- * or coupling to the desktop-only SFTP Dexie queue.
+ * Session-scoped in-memory Files transfer store (Zustand).
+ *
+ * Tracks per-file upload, zip export, and team file transfer tasks with byte
+ * progress, `AbortSignal` cancellation, and session-scoped retry callbacks,
+ * without persisting `File` blobs in Dexie or coupling to the desktop SFTP queue.
  */
 
 import { create } from "zustand"
 
 /**
- * `team-upload` / `team-download` move a team file to or from the
- * collaboration server (ADR-0262 S5): the page's uploads and downloads in a
- * team place, and "Save to team files".
+ * Transfer category: `team-upload` and `team-download` transfer team files
+ * to or from the collaboration server (ADR-0262).
  */
 export type FilesTransferKind = "upload" | "export-zip" | "team-upload" | "team-download"
 
@@ -23,9 +23,9 @@ export interface FilesTransferTask {
   kind: FilesTransferKind
   name: string
   status: FilesTransferStatus
-  /** Sub-stage while `status === "running"` (F06 / A09). */
+  /** Sub-stage while `status === "running"`. */
   phase?: FilesTransferPhase
-  /** Cancel was requested during `committing`; waiting for server outcome (A09). */
+  /** True when cancellation was requested during `committing` and is awaiting server outcome. */
   cancelling?: boolean
   loadedBytes: number
   totalBytes: number
@@ -158,7 +158,7 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
   markCompleted: (id) =>
     set((state) => ({
       tasks: state.tasks.map((task) =>
-        // A09: never jump a finalized "cancelled" task to "completed".
+        // Never jump a finalized "cancelled" task to "completed".
         task.id === id && task.status !== "cancelled"
           ? {
               ...task,
@@ -212,7 +212,7 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
     const target = get().tasks.find((task) => task.id === id)
     if (!target || (target.status !== "queued" && target.status !== "running")) return
     target.abortController?.abort()
-    // A09: while the server is finalizing (`committing`), wait for the commit/abort
+    // While the server is finalizing (`committing`), wait for the commit/abort
     // outcome instead of prematurely claiming "cancelled" when the version may land.
     if (target.phase === "committing") {
       set((state) => ({
@@ -244,7 +244,7 @@ export const useFilesTransferStore = create<FilesTransferState>((set, get) => ({
     if (target.status !== "failed" && target.status !== "cancelled") return
     // Re-activate before invoking retryFn so retrying a cancelled task succeeds
     // even when retryFn transitions directly to completed, while markCompleted
-    // still blocks late completions on an unretried cancelled task (A09).
+    // still blocks late completions on an unretried cancelled task.
     set((state) => ({
       tasks: state.tasks.map((task) =>
         task.id === id

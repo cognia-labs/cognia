@@ -5,7 +5,7 @@
  * Folders. Filing keeps an item past its conversation; taking it out drops
  * that unless it is also a favorite.
  *
- * In a team files place (ADR-0262 S5) the choices are that workspace's root
+ * In a team files place (ADR-0262) the choices are that workspace's root
  * and the folders the place has listed (the way down and the folder in view's
  * subfolders); a team file has no "out of Folders".
  */

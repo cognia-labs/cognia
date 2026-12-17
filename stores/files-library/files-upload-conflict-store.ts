@@ -1,5 +1,5 @@
 /**
- * Serialized queue for same-name upload conflict prompts (F08): when regular
+ * Serialized queue for same-name upload conflict prompts: when regular
  * uploads or drag-and-drop collide with an existing team file, `useFilesActions`
  * pauses and asks the person whether to upload a new version, keep both, or skip.
  */

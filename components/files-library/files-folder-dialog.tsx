@@ -35,7 +35,7 @@ export function folderErrorKey(error: unknown, has: (key: string) => boolean): s
  * Create a folder (at the top level or inside another), or rename one, in
  * the library the page manages (this device's, or a paired host's).
  *
- * In a team files place (ADR-0262 S5) a new folder exists only on this page
+ * In a team files place (ADR-0262) a new folder exists only on this page
  * until something is put in it, and the dialog says so. Renaming the team
  * folder in view keeps the view on it at its new path.
  */

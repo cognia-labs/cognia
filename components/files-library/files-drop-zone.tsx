@@ -4,7 +4,7 @@
  * Drop files from the system onto the Files page to upload them (ADR-0223).
  * Directories are walked by the composer's own `collectDroppedFiles`, with the
  * same cap; while a folder is in view the uploads are filed in it (a team
- * files folder's uploads go to the server, ADR-0262 S5). Dragging
+ * files folder's uploads go to the server, ADR-0262). Dragging
  * items inside the page is dnd-kit's pointer drag, not HTML drag and drop, so
  * the two never meet.
  */

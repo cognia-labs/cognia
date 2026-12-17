@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * Session-scoped Files transfer tray (G03): surfaces per-file upload and zip
- * export progress, team file uploads and downloads (ADR-0262 S5),
+ * Session-scoped Files transfer tray: surfaces per-file upload and zip
+ * export progress, team file uploads and downloads (ADR-0262),
  * cancellation, retry on failed/cancelled items, and quick cleanup of
  * finished items without persisting `File` blobs in IndexedDB.
  */

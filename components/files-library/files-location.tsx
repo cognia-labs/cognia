@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The backend of the place in view (ADR-0262 S5). Most places are the page's
+ * The backend of the place in view (ADR-0262). Most places are the page's
  * own library, already mounted above; a team files place is the
  * collaboration server's, mounted here by the team files module through its
  * port (`types/modules/ports/team-files.ts`), around the same page body.

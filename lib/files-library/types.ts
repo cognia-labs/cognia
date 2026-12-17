@@ -26,7 +26,7 @@ export type FilesSection =
   | FilesTeamSection
 
 /**
- * A folder of a team files workspace (ADR-0262 S5), or its Trash. Team files
+ * A folder of a team files workspace (ADR-0262), or its Trash. Team files
  * live only here: All, Recents, the type groups and search never list them.
  * `path` is the normalized folder path, `""` for the workspace root.
  */
@@ -35,7 +35,7 @@ export interface FilesTeamSection {
   workspaceId: string
   path: string
   trash?: boolean
-  /** Grant-backed org-wide "Shared with me" inbox (F10b). */
+  /** Grant-backed org-wide "Shared with me" inbox. */
   sharedWithMe?: boolean
 }
 
@@ -178,7 +178,7 @@ export interface FilesEntry {
   /** Set on a workspace file (ADR-0223 §8): where it lives on the host's disk. */
   workspace?: FilesWorkspaceFile
   /**
-   * Set on a team file (ADR-0262 S5): the collaboration server keeps it, not
+   * Set on a team file (ADR-0262): the collaboration server keeps it, not
    * this library. Its `kind` reads as `upload` (a file) and its key is
    * `teamEntryKey`; nothing local carries it.
    */
@@ -197,7 +197,7 @@ export interface FilesTeamFile {
   revision: number
   /** The current version: what Download, the preview and a new upload build on. */
   version: { id: string; byteLength: number; sha256: string; mediaType: string }
-  /** Present when listed from the grant-backed "Shared with me" inbox (F10b). */
+  /** Present when listed from the grant-backed "Shared with me" inbox. */
   sharedGrant?: {
     grantId: string
     permission: "read" | "write"

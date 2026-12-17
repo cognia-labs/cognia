@@ -49,7 +49,7 @@ export interface FlatLibraryFolder {
 /** Depth-first flattening for the move-to-folder picker. */
 export function flattenLibraryFolders(
   folders: readonly LibraryFolder[],
-  /** Where the walk starts: this library's root, or a team workspace's (ADR-0262 S5). */
+  /** Where the walk starts: this library's root, or a team workspace's (ADR-0262). */
   rootId: string = ROOT_LIBRARY_FOLDER_ID
 ): FlatLibraryFolder[] {
   const out: FlatLibraryFolder[] = []

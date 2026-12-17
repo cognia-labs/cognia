@@ -7,7 +7,7 @@
  * inside it; anywhere else they land at the top level.
  *
  * Where the library holds document creation back (a paired device, ADR-0223
- * §9; a team files place, ADR-0262 S5), both document entries stay listed,
+ * §9; a team files place, ADR-0262), both document entries stay listed,
  * disabled, saying where to make one instead or why not. In a team place,
  * uploads and new folders go into the folder in view; where changes are held
  * back (a phone, a Viewer) those entries are disabled and say so too.

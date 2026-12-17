@@ -6,7 +6,7 @@
  * folders on, and a folder to drag. Right-click or "⋯" opens the folder's
  * menu.
  *
- * While the page is in a team files place (ADR-0262 S5) the tree only
+ * While the page is in a team files place (ADR-0262) the tree only
  * navigates (`navigateOnly`): its folders are this library's, and the page's
  * dialogs and drops act on the team place in view.
  */

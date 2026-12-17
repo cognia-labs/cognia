@@ -12,7 +12,7 @@
  * has not kept. A favorited one shows under Favorites, a filed one in its
  * folder, and Recents shows those and any one opened from Files.
  *
- * Team files (ADR-0262 S5) show only in their own location: a team place
+ * Team files (ADR-0262) show only in their own location: a team place
  * lists the folder the server listed, already filtered by the lens, and no
  * local place ever shows a team file.
  */

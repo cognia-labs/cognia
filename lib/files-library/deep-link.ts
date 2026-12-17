@@ -3,7 +3,7 @@
  * `?item=` the entry whose preview opens.
  *
  * Sections serialize as `all`, `recent`, `trash`, `group:<group>`,
- * `folder:<id>`, `collection:<id>`, and for a team files folder (ADR-0262 S5)
+ * `folder:<id>`, `collection:<id>`, and for a team files folder (ADR-0262)
  * `team:<workspace>:<path>` or `team-trash:<workspace>`, both parts
  * URI-encoded. ADR-0200 used `?tab=` for five tabs that mixed places with
  * lenses; those links still resolve — `recent`, `folders`, `images` and `all`

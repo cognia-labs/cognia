@@ -6,7 +6,7 @@
  * the folder tree and the Trash. Folders and the Trash accept drops; Recents
  * lists the newest few and "Show more" opens the Recents place.
  *
- * The team files workspaces (ADR-0262 S5) are drawn by the team files module
+ * The team files workspaces (ADR-0262) are drawn by the team files module
  * through its port, under the folder tree. Everything else is the page's own
  * library: while a team place is in view (`away`) those places only navigate.
  * Opening a recent item goes back to All first, and the folder and collection

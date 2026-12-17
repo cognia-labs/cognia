@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * "Save to team files" for a Files item (ADR-0262 S5): the page's dialog host
+ * "Save to team files" for a Files item (ADR-0262): the page's dialog host
  * hands the item's bytes to the team files module's dialog (through its port),
  * which picks the workspace and folder and uploads them. The bytes are read
  * only when the person confirms, from the library the item is in.

@@ -5,7 +5,7 @@
  * everything offers to clear it; the Trash, a lens and each kind of place
  * explain what would appear there. The Workspace files group says what lands
  * in it, or, where this device lists none, that the desktop app does. A team
- * files folder (ADR-0262 S5) has its own copy: the folder, each server view,
+ * files folder (ADR-0262) has its own copy: the folder, each server view,
  * and the workspace's Trash.
  */
 

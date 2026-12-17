@@ -1,6 +1,6 @@
 /**
  * Content-addressed segmented full-text search index & snippet extraction for
- * the Files library (G01).
+ * the Files library.
  *
  * Why a dedicated module:
  * - `aggregate.ts` is pure and synchronous; `filter.ts` is stateless.

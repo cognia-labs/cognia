@@ -6,7 +6,7 @@
  * `FilesLibrary` mounts the page's home backend: this device's own database
  * (`useLocalFilesBackend`) or, on a paired device, the host's library over
  * `files_library_*` (`useRemoteFilesBackend`, §9). A place may mount its own
- * backend over it (ADR-0262 S5): a team files folder is the collaboration
+ * backend over it (ADR-0262): a team files folder is the collaboration
  * server's, mounted by the team files module. Everything below the nearest
  * provider reads it from here — the page model, its actions, the folder
  * dialogs, thumbnails and the preview — so neither layout knows which one it
@@ -66,9 +66,9 @@ export interface FilesSource {
   retrySearch?: () => void
   /** Read the library again (pull to refresh, Retry). Absent where it is live. */
   refresh?: () => Promise<void>
-  /** More server pages exist beyond the entries fetched so far (F04). */
+  /** More server pages exist beyond the entries fetched so far. */
   hasMoreEntries?: boolean
-  /** Fetch the next server page of entries and append it (F04). */
+  /** Fetch the next server page of entries and append it. */
   loadMoreEntries?: () => Promise<void>
   /** True while a server page fetch is in flight. */
   loadingMoreEntries?: boolean
@@ -76,14 +76,14 @@ export interface FilesSource {
   error?: string
   /**
    * Folders made here that hold nothing yet and so exist only on this page
-   * (a team folder is a path prefix, ADR-0262 S5); the page labels them.
+   * (a team folder is a path prefix, ADR-0262); the page labels them.
    */
   pendingFolderIds?: ReadonlySet<string>
-  /** Persistent folder metadata keyed by `LibraryFolder.id` (F09/F11b). */
+  /** Persistent folder metadata keyed by `LibraryFolder.id`. */
   folderMeta?: ReadonlyMap<string, FilesFolderMeta>
-  /** Trashed persistent folders available for whole-folder restore or purge (F09). */
+  /** Trashed persistent folders available for whole-folder restore or purge. */
   trashedFolders?: readonly FilesTrashedFolder[]
-  /** Populated when the current location returned 403 restricted_folder (F11b). */
+  /** Populated when the current location returned 403 restricted_folder. */
   restrictedFolder?: { workspaceId: string; folderId: string; path: string }
 }
 
