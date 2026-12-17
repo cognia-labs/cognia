@@ -45,7 +45,7 @@ pub fn set_config(config: serde_json::Value) {
     if let Ok(mut ctx) = CONTEXT.lock() {
         ctx.config = config;
     }
-    forward_to_monitor();
+    publish_to_monitor();
 }
 
 /// Append a breadcrumb, evicting the oldest beyond [`MAX_BREADCRUMBS`].
@@ -56,7 +56,7 @@ pub fn push_breadcrumb(crumb: Breadcrumb) {
         }
         ctx.breadcrumbs.push_back(crumb);
     }
-    forward_to_monitor();
+    publish_to_monitor();
 }
 
 /// Current snapshot, used by the panic hook. Tolerant of a poisoned lock —
@@ -71,10 +71,8 @@ pub fn snapshot() -> ContextSnapshot {
     }
 }
 
-/// Push the current snapshot (plus app-only extras) to the out-of-process
-/// monitor as a `KIND_META` envelope so a subsequent native crash renders with
-/// the same context the in-process panic path would use. Best-effort.
-pub fn publish_to_monitor() {
+/// Serialize the latest snapshot and app state on the forwarder thread.
+fn send_snapshot() {
     let meta = crate::crash::report::MonitorMeta {
         context: snapshot(),
         extra: crate::crash::report::app_extra(),
@@ -136,7 +134,8 @@ impl ForwardSignal {
 
 static FORWARD: ForwardSignal = ForwardSignal::new();
 
-fn forward_to_monitor() {
+/// Schedule a snapshot without ever waiting for the monitor, including at boot.
+pub fn publish_to_monitor() {
     FORWARD.raise();
     static FORWARDER: OnceLock<()> = OnceLock::new();
     FORWARDER.get_or_init(|| {
@@ -144,11 +143,10 @@ fn forward_to_monitor() {
             .name("crash-context-forward".into())
             .spawn(|| loop {
                 FORWARD.wait();
-                publish_to_monitor();
+                send_snapshot();
             });
         if let Err(error) = spawned {
-            // Native-crash reports then carry the context from the last
-            // explicit `publish_to_monitor` only; panics are unaffected.
+            // Native reports still capture the dump. Panics use the in-process snapshot.
             log::warn!("crash: context forwarder thread failed to start: {error}");
         }
     });

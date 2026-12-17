@@ -1,3 +1,9 @@
+//! OpenTelemetry (OTLP) and observability export runtime.
+//!
+//! Resolves OTLP trace endpoints and headers, loads stored telemetry
+//! credentials (Langfuse, Grafana Cloud, and custom headers), and exports
+//! trace/metric payloads with bounded response reads and request cancellation.
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -81,6 +87,7 @@ fn parse_otlp_headers(value: &str) -> Result<HashMap<String, String>, String> {
 // live in the tauri-free `trace_context` module; re-exported at their old path.
 pub use crate::trace_context::{set_parent, validate_traceparent};
 
+/// Credential variant used to authenticate outbound telemetry exports.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(
     rename_all = "camelCase",
@@ -645,7 +652,7 @@ mod native_otel {
     /// their own and drive each export with a plain executor, so an async
     /// HTTP client created there has no Tokio reactor: with the stock
     /// `reqwest-client` every export failed ("there is no reactor running")
-    /// and the receiver saw nothing (F10). This client runs each request on
+    /// and the receiver saw nothing. This client runs each request on
     /// the Host's runtime (`cognia_core::rt`, which also covers a worker
     /// thread outside any runtime) and builds it from the live proxy policy
     /// for its target, like every other outbound Rust call.
@@ -1336,7 +1343,7 @@ mod tests {
         assert_eq!(tool.parent_span_id, model.span_id);
         assert_eq!(failed.parent_span_id, root.span_id);
 
-        // A02: the timing-less failure carries its marker and its error status.
+        // The timing-less failure carries its marker and its error status.
         assert_eq!(failed.status.as_ref().map(|status| status.code), Some(2));
         let latency_known = failed
             .attributes

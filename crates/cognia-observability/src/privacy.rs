@@ -54,6 +54,7 @@ pub const CLIENT_PRIVACY_MANIFEST_V1: ClientPrivacyManifest = ClientPrivacyManif
     secret_keys: &[
         "password",
         "passwd",
+        "pwd",
         "token",
         "accessToken",
         "refreshToken",
@@ -63,6 +64,7 @@ pub const CLIENT_PRIVACY_MANIFEST_V1: ClientPrivacyManifest = ClientPrivacyManif
         "cookie",
         "clientSecret",
         "privateKey",
+        "bearer",
     ],
     replacement: "[REDACTED]",
 };
@@ -116,8 +118,25 @@ fn is_debug_session_active(
         .unwrap_or(false)
 }
 
-static BEARER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)Bearer\s+[A-Za-z0-9\-._~+/]+=*").expect("bearer pattern"));
+static BEARER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*").expect("bearer pattern")
+});
+static URL_QUERY_SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|key|password|sig|signature)=)[^&#\s"']+"#,
+    )
+    .expect("url query secret pattern")
+});
+static URL_EMBEDDED_CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(https?://)[^\s/:@"']+:[^\s/@"']+@"#)
+        .expect("url embedded credential pattern")
+});
+static KEY_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|pwd|secret|token)["']?\s*(?:=\s*(?:"[^"\r\n\[\]]{4,}"|'[^'\r\n\[\]]{4,}'|[^\s,;"'&#\[\]]{4,})|:\s*(?:"[^"\r\n\[\]]{4,}"|'[^'\r\n\[\]]{4,}'|[^\s,;"'&#\[\]]{8,}))"#,
+    )
+    .expect("key assignment pattern")
+});
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b").expect("email pattern")
 });
@@ -126,9 +145,13 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
         .expect("path pattern")
 });
 
+/// Fail-closed recursion depth bound matching `MAX_PRIVACY_DEPTH` in
+/// `packages/logging/src/privacy-manifest.ts`.
+pub const MAX_PRIVACY_DEPTH: usize = 16;
+
 /// Apply the free-text rules in the same order as the TypeScript gate. Order is
-/// load-bearing: `Bearer <token>` must collapse before the email rule can chew
-/// on a token that happens to contain an `@`.
+/// load-bearing: `Bearer <token>` and embedded URL credentials must collapse
+/// before the email rule can chew on an `@` inside them.
 ///
 /// Public so other native artifacts that are not V1 events (the crash
 /// report, its user description) redact on exactly the same terms.
@@ -138,7 +161,16 @@ pub fn redact_text(value: &str) -> String {
 
 pub fn redact_text_with_replacement(value: &str, replacement: &str) -> String {
     let stage = redact_high_confidence_credentials_with_replacement(value, replacement);
-    let stage = BEARER.replace_all(&stage, replacement);
+    let stage = BEARER.replace_all(&stage, regex::NoExpand(replacement));
+    let stage = URL_QUERY_SECRET.replace_all(&stage, |caps: &regex::Captures<'_>| {
+        format!("{}{}", &caps[1], replacement)
+    });
+    let stage = URL_EMBEDDED_CREDENTIAL.replace_all(&stage, |caps: &regex::Captures<'_>| {
+        format!("{}{}@", &caps[1], replacement)
+    });
+    let stage = KEY_ASSIGNMENT.replace_all(&stage, |caps: &regex::Captures<'_>| {
+        format!("{}{}", &caps[1], replacement)
+    });
     let stage = EMAIL.replace_all(&stage, "[REDACTED_EMAIL]");
     PATH.replace_all(&stage, "[REDACTED_PATH]").into_owned()
 }
@@ -149,30 +181,31 @@ pub fn redact_json_line(line: &str) -> String {
     let has_newline = line.ends_with('\n');
     let trimmed = line.trim_end_matches(['\r', '\n']);
     if let Ok(mut parsed) = serde_json::from_str::<Value>(trimmed) {
-        fn scrub_json(val: &mut Value) {
+        fn scrub_json(val: &mut Value, depth: usize, targets: &[SecretKeyTarget]) {
+            if matches!(val, Value::Array(_) | Value::Object(_)) && depth >= MAX_PRIVACY_DEPTH {
+                *val = Value::String(CLIENT_PRIVACY_MANIFEST_V1.replacement.to_string());
+                return;
+            }
             match val {
                 Value::String(text) => *text = redact_text(text),
                 Value::Array(items) => {
                     for item in items {
-                        scrub_json(item);
+                        scrub_json(item, depth + 1, targets);
                     }
                 }
                 Value::Object(map) => {
                     for (k, v) in map.iter_mut() {
-                        if matches_secret_key_raw(
-                            k,
-                            &key_set(CLIENT_PRIVACY_MANIFEST_V1.secret_keys),
-                        ) {
+                        if matches_secret_key(k, targets) {
                             *v = Value::String(CLIENT_PRIVACY_MANIFEST_V1.replacement.to_string());
                         } else {
-                            scrub_json(v);
+                            scrub_json(v, depth + 1, targets);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        scrub_json(&mut parsed);
+        scrub_json(&mut parsed, 0, &DEFAULT_SECRET_TARGETS);
         if let Ok(mut out) = serde_json::to_string(&parsed) {
             if has_newline {
                 out.push('\n');
@@ -223,15 +256,110 @@ fn split_key_words(key: &str) -> Vec<String> {
     words
 }
 
+struct SecretKeyTarget {
+    words: Vec<String>,
+    compact: String,
+}
+
+fn compile_secret_targets(keys: &[&str]) -> Vec<SecretKeyTarget> {
+    keys.iter()
+        .filter_map(|key| {
+            let words = split_key_words(key);
+            if words.is_empty() {
+                return None;
+            }
+            let compact = words.join("");
+            Some(SecretKeyTarget { words, compact })
+        })
+        .collect()
+}
+
+static DEFAULT_SECRET_TARGETS: LazyLock<Vec<SecretKeyTarget>> =
+    LazyLock::new(|| compile_secret_targets(CLIENT_PRIVACY_MANIFEST_V1.secret_keys));
+
+const META_PREFIXES: &[&str] = &[
+    "include", "has", "is", "use", "allow", "require", "enable", "show", "hide",
+];
+const META_SUFFIXES: &[&str] = &[
+    "configured",
+    "present",
+    "enabled",
+    "disabled",
+    "count",
+    "counts",
+    "limit",
+    "limits",
+    "budget",
+    "usage",
+    "used",
+    "rate",
+    "price",
+    "cost",
+    "strategy",
+    "mode",
+    "status",
+    "state",
+    "source",
+    "length",
+    "size",
+    "hint",
+    "type",
+    "name",
+    "names",
+    "title",
+    "dir",
+    "path",
+    "window",
+];
+const SESSION_NON_SECRET_NEIGHBORS: &[&str] = &[
+    "id",
+    "ids",
+    "count",
+    "counts",
+    "mode",
+    "state",
+    "status",
+    "name",
+    "type",
+    "title",
+    "dir",
+    "path",
+    "label",
+    "index",
+    "list",
+    "active",
+    "parent",
+    "child",
+    "team",
+    "sdk",
+    "coordinator",
+    "terminal",
+    "browser",
+    "target",
+    "source",
+];
+
+fn has_consecutive_words(haystack: &[String], needle: &[String]) -> bool {
+    !needle.is_empty()
+        && needle.len() <= haystack.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn is_meta_key(first: &str, last: &str) -> bool {
+    META_PREFIXES.contains(&first) || META_SUFFIXES.contains(&last)
+}
+
 fn key_set(keys: &[&str]) -> BTreeSet<String> {
     keys.iter().map(|key| normalize_key(key)).collect()
 }
 
-fn matches_secret_key_raw(raw_key: &str, secrets: &BTreeSet<String>) -> bool {
-    let normalized = normalize_key(raw_key);
-    if secrets.contains(&normalized) {
-        return true;
-    }
+/// Exact port of `isSensitiveLogKey` in `packages/logging/src/redaction.ts`.
+/// Metadata-word exemptions only apply to `token`, `apikey`, `secret`, and
+/// `clientsecret` — never to `password`, `passwd`, `authorization`, `cookie`,
+/// `privatekey`, or `bearer`.
+fn matches_secret_key(raw_key: &str, targets: &[SecretKeyTarget]) -> bool {
     let words = split_key_words(raw_key);
     let (Some(first), Some(last)) = (
         words.first().map(String::as_str),
@@ -239,53 +367,59 @@ fn matches_secret_key_raw(raw_key: &str, secrets: &BTreeSet<String>) -> bool {
     ) else {
         return false;
     };
-    const META_PREFIXES: &[&str] = &["include", "has", "is", "use", "allow", "require"];
-    const META_SUFFIXES: &[&str] = &[
-        "configured",
-        "present",
-        "enabled",
-        "count",
-        "counts",
-        "limit",
-        "limits",
-        "budget",
-        "usage",
-        "used",
-        "strategy",
-        "mode",
-        "status",
-        "state",
-        "source",
-        "length",
-        "hint",
-        "name",
-    ];
-    // Whole-word prefix/suffix checks prevent `userToken` (`use`) or
-    // `hashedPassword` (`has`) or `issuerToken` (`is`) from bypassing redaction.
-    if META_PREFIXES.contains(&first) || META_SUFFIXES.contains(&last) {
-        return false;
+    let compact = words.join("");
+
+    for target in targets {
+        if compact == target.compact {
+            return true;
+        }
+        if target.compact == "session" {
+            continue;
+        }
+        if target.compact == "token" {
+            if !words.iter().any(|w| w == "token") {
+                continue;
+            }
+            if is_meta_key(first, last) {
+                continue;
+            }
+            return true;
+        }
+
+        let matches_sequence = has_consecutive_words(&words, &target.words)
+            || (target.words.len() == 1 && words.iter().any(|w| w == &target.words[0]))
+            || (target.compact.len() >= 6
+                && (compact.ends_with(&target.compact) || compact.contains(&target.compact)));
+        if !matches_sequence {
+            continue;
+        }
+
+        if matches!(
+            target.compact.as_str(),
+            "apikey" | "secret" | "clientsecret"
+        ) && is_meta_key(first, last)
+        {
+            continue;
+        }
+
+        if words.iter().any(|w| w == "session")
+            && words
+                .iter()
+                .all(|w| w == "session" || SESSION_NON_SECRET_NEIGHBORS.contains(&w.as_str()))
+        {
+            continue;
+        }
+
+        return true;
     }
-    const SECRET_SUFFIXES: &[&str] = &[
-        "apikey",
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "privatekey",
-        "cookie",
-        "authorization",
-        "bearer",
-    ];
-    SECRET_SUFFIXES.iter().any(|s| normalized.ends_with(s))
-        || words
-            .iter()
-            .any(|w| matches!(w.as_str(), "password" | "passwd" | "secret"))
+
+    false
 }
 
 struct SanitizeContext<'a> {
     allow_content: bool,
     blocked: BTreeSet<String>,
-    secrets: BTreeSet<String>,
+    secrets: Vec<SecretKeyTarget>,
     replacement: &'a str,
     removed: BTreeSet<String>,
 }
@@ -295,6 +429,7 @@ fn sanitize_value(
     value: &Value,
     path: &str,
     key_hint: Option<&str>,
+    depth: usize,
     ctx: &mut SanitizeContext<'_>,
 ) -> Option<Value> {
     if let Some(hint) = key_hint {
@@ -303,7 +438,7 @@ fn sanitize_value(
             ctx.removed.insert(path.to_string());
             return None;
         }
-        if matches_secret_key_raw(hint, &ctx.secrets) {
+        if matches_secret_key(hint, &ctx.secrets) {
             return Some(Value::String(ctx.replacement.to_string()));
         }
     }
@@ -314,20 +449,28 @@ fn sanitize_value(
             ctx.replacement,
         ))),
         Value::Array(items) => {
+            if depth >= MAX_PRIVACY_DEPTH {
+                return Some(Value::String(ctx.replacement.to_string()));
+            }
             let sanitized = items
                 .iter()
                 .enumerate()
                 .filter_map(|(index, item)| {
-                    sanitize_value(item, &format!("{path}[{index}]"), None, ctx)
+                    sanitize_value(item, &format!("{path}[{index}]"), None, depth + 1, ctx)
                 })
                 .collect();
             Some(Value::Array(sanitized))
         }
         Value::Object(entries) => {
+            if depth >= MAX_PRIVACY_DEPTH {
+                return Some(Value::String(ctx.replacement.to_string()));
+            }
             let mut result = Map::new();
             for (key, nested) in entries {
                 let nested_path = format!("{path}.{key}");
-                if let Some(sanitized) = sanitize_value(nested, &nested_path, Some(key), ctx) {
+                if let Some(sanitized) =
+                    sanitize_value(nested, &nested_path, Some(key), depth + 1, ctx)
+                {
                     result.insert(key.clone(), sanitized);
                 }
             }
@@ -359,7 +502,7 @@ pub fn apply_observability_privacy(
     let mut ctx = SanitizeContext {
         allow_content,
         blocked: key_set(manifest.blocked_content_keys),
-        secrets: key_set(manifest.secret_keys),
+        secrets: compile_secret_targets(manifest.secret_keys),
         replacement: manifest.replacement,
         removed: event.privacy.removed_fields.iter().cloned().collect(),
     };
@@ -368,7 +511,7 @@ pub fn apply_observability_privacy(
     // sanitized on exactly the same terms as the named fields — a producer must
     // not be able to smuggle content past the gate by inventing a key.
     let payload_value = serde_json::to_value(&event.payload).unwrap_or(Value::Null);
-    let sanitized = sanitize_value(&payload_value, "payload", None, &mut ctx)
+    let sanitized = sanitize_value(&payload_value, "payload", None, 0, &mut ctx)
         .unwrap_or(Value::Object(Map::new()));
     let payload: ObservabilityPayload = serde_json::from_value(sanitized)
         .unwrap_or_else(|_| ObservabilityPayload::message(redact_text(&event.payload.message)));
@@ -459,11 +602,11 @@ pub fn redact_high_confidence_credentials(input: &str) -> String {
 }
 
 fn redact_high_confidence_credentials_with_replacement(input: &str, replacement: &str) -> String {
-    let stage = PRIVATE_KEY_BLOCK.replace_all(input, replacement);
-    let stage = AWS_KEY.replace_all(&stage, replacement);
-    let stage = JWT.replace_all(&stage, replacement);
+    let stage = PRIVATE_KEY_BLOCK.replace_all(input, regex::NoExpand(replacement));
+    let stage = AWS_KEY.replace_all(&stage, regex::NoExpand(replacement));
+    let stage = JWT.replace_all(&stage, regex::NoExpand(replacement));
     PROVIDER_SECRET
-        .replace_all(&stage, replacement)
+        .replace_all(&stage, regex::NoExpand(replacement))
         .into_owned()
 }
 
@@ -817,5 +960,115 @@ mod tests {
         assert!(scrubbed.ends_with('\n'));
         let parsed: Value = serde_json::from_str(scrubbed.trim()).expect("must stay valid JSON");
         assert_eq!(parsed["fields"]["message"], "key [REDACTED]");
+    }
+
+    #[test]
+    fn metadata_word_exemptions_never_bypass_non_token_secrets_and_depth_fails_closed() {
+        let mut deep = serde_json::json!({ "password": "deep-secret" });
+        for _ in 0..18 {
+            deep = serde_json::json!({ "child": deep });
+        }
+
+        let mut event = base_event();
+        let mut data = Map::new();
+        data.insert("usePassword".into(), Value::from("pw-1"));
+        data.insert("allowAuthorization".into(), Value::from("auth-1"));
+        data.insert("passwordSource".into(), Value::from("src-1"));
+        data.insert("cookieName".into(), Value::from("sid-1"));
+        data.insert("privateKeySource".into(), Value::from("key-src"));
+        data.insert("APIKey".into(), Value::from("acronym-key"));
+        data.insert("tokenCount".into(), Value::from(42));
+        data.insert("hasToken".into(), Value::from(true));
+        data.insert("apiKeyConfigured".into(), Value::from(true));
+        data.insert("tokenPrice".into(), Value::from(0.01));
+        data.insert("deep".into(), deep.clone());
+        event.payload = ObservabilityPayload::message(
+            "Basic dXNlcjpwYXNz https://alice:hunter2@api.example.com/v1?key=AIzaSecret123&sig=abc123&ok=1 api_key=supersecretvalue",
+        )
+        .with_data(data);
+
+        let result =
+            apply_observability_privacy(&event, &PrivacyApplicationOptions::default(), now());
+        assert_eq!(
+            result.payload.message,
+            "[REDACTED] https://[REDACTED]@api.example.com/v1?key=[REDACTED]&sig=[REDACTED]&ok=1 [REDACTED]"
+        );
+        let data = result.payload.data.unwrap();
+        assert_eq!(data["usePassword"], Value::from("[REDACTED]"));
+        assert_eq!(data["allowAuthorization"], Value::from("[REDACTED]"));
+        assert_eq!(data["passwordSource"], Value::from("[REDACTED]"));
+        assert_eq!(data["cookieName"], Value::from("[REDACTED]"));
+        assert_eq!(data["privateKeySource"], Value::from("[REDACTED]"));
+        assert_eq!(data["APIKey"], Value::from("[REDACTED]"));
+        assert_eq!(data["tokenCount"], Value::from(42));
+        assert_eq!(data["hasToken"], Value::from(true));
+        assert_eq!(data["apiKeyConfigured"], Value::from(true));
+        assert_eq!(data["tokenPrice"], Value::from(0.01));
+
+        let mut cursor = &data["deep"];
+        let mut steps = 0;
+        while let Some(child) = cursor.get("child") {
+            cursor = child;
+            steps += 1;
+        }
+        assert!(steps <= MAX_PRIVACY_DEPTH);
+        assert_eq!(cursor, &Value::from("[REDACTED]"));
+
+        // `redact_json_line` must enforce the same depth bound and key rules.
+        let json_line = serde_json::json!({
+            "usePassword": "pw-2",
+            "cookieName": "sid-2",
+            "deep": deep,
+        })
+        .to_string();
+        let scrubbed_line = redact_json_line(&json_line);
+        let scrubbed_val: Value = serde_json::from_str(&scrubbed_line).unwrap();
+        assert_eq!(scrubbed_val["usePassword"], Value::from("[REDACTED]"));
+        assert_eq!(scrubbed_val["cookieName"], Value::from("[REDACTED]"));
+        assert!(!scrubbed_line.contains("deep-secret"));
+    }
+
+    #[test]
+    fn redacts_bearer_pwd_quoted_and_punctuation_passwords_and_treats_custom_replacement_literally()
+    {
+        let mut event = base_event();
+        let mut data = Map::new();
+        data.insert("bearer".into(), Value::from("b-1"));
+        data.insert("authBearer".into(), Value::from("b-2"));
+        data.insert("useBearer".into(), Value::from("b-3"));
+        data.insert("pwd".into(), Value::from("p-1"));
+        data.insert("dbPwd".into(), Value::from("p-2"));
+        data.insert("cwd".into(), Value::from("relative-dir"));
+        event.payload = ObservabilityPayload::message(
+            "https://api.example.com/oauth?client_secret=oauth_sec_12345 db_password=hunter2 password=\"supersecretvalue\" password=p@ssw0rd!123 AKIAIOSFODNN7EXAMPLE",
+        )
+        .with_data(data);
+
+        let custom_manifest = ClientPrivacyManifest {
+            replacement: "$0",
+            ..CLIENT_PRIVACY_MANIFEST_V1
+        };
+        let result = apply_observability_privacy(
+            &event,
+            &PrivacyApplicationOptions {
+                manifest: Some(&custom_manifest),
+                debug_session: None,
+            },
+            now(),
+        );
+        assert!(!result.payload.message.contains("oauth_sec_12345"));
+        assert!(!result.payload.message.contains("hunter2"));
+        assert!(!result.payload.message.contains("supersecretvalue"));
+        assert!(!result.payload.message.contains("p@ssw0rd!123"));
+        // Custom replacement `$0` must be treated literally, never expanding back to the AWS key.
+        assert!(!result.payload.message.contains("AKIAIOSFODNN7EXAMPLE"));
+        assert!(result.payload.message.contains("$0"));
+        let data = result.payload.data.unwrap();
+        assert_eq!(data["bearer"], Value::from("$0"));
+        assert_eq!(data["authBearer"], Value::from("$0"));
+        assert_eq!(data["useBearer"], Value::from("$0"));
+        assert_eq!(data["pwd"], Value::from("$0"));
+        assert_eq!(data["dbPwd"], Value::from("$0"));
+        assert_eq!(data["cwd"], Value::from("relative-dir"));
     }
 }

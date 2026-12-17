@@ -10,8 +10,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Envelope the app process ships to the out-of-process monitor via
-/// `KIND_META`, so a later native crash can be rendered with the same context
+/// Envelope the app process sends to the monitor over its context pipe
+/// so a later native crash can be rendered with the same context
 /// and application state the in-process panic path would have used. The monitor
 /// supplies `system` itself (same machine), so it isn't carried here.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

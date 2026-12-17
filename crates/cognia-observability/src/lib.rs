@@ -25,6 +25,8 @@ pub mod diagnostic_package;
 pub mod diagnostic_submit;
 pub mod event;
 pub mod log_query;
+#[cfg(feature = "perf-host")]
+pub mod perf;
 pub mod privacy;
 pub mod recovery;
 // ADR-0067 Tier C — the recovery *runtime* (persistence, controller,

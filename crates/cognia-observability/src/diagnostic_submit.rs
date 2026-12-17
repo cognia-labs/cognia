@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     /// Captured with ed25519-dalek 2 and sha2 0.10, before this crate moved
-    /// to ed25519-dalek 3 and sha2 0.11 (ADR-0196 P1c). An installation keeps
+    /// to ed25519-dalek 3 and sha2 0.11 (ADR-0196). An installation keeps
     /// its key across app updates and the diagnostic service verifies what it
     /// signs, so the public key, the id derived from it and every signature
     /// must come out byte-identical, and a signature the old version made must

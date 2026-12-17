@@ -521,7 +521,7 @@ impl RecoveryController {
             .clone()
     }
 
-    /// Hear every change to what this Host's start holds (ADR-0260 §8). A
+    /// Subscribe to every change to what this Host's start holds (ADR-0260 §8). A
     /// controller with no diagnostics directory has no policy to change.
     pub fn observe_startup(&self, observer: crate::startup_policy_store::StartupObserver) {
         if let Some(startup) = &self.startup {

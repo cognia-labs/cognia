@@ -177,21 +177,44 @@ impl RotatingLogFile {
     }
 
     fn maybe_rotate(&mut self, incoming_len: u64) -> io::Result<()> {
-        if self.max_bytes == 0 || self.written_bytes + incoming_len <= self.max_bytes {
+        if self.max_bytes == 0
+            || self.written_bytes == 0
+            || self.written_bytes + incoming_len <= self.max_bytes
+        {
             return Ok(());
         }
         let _ = self.file.flush();
-        if let Some(parent) = self.path.parent() {
-            let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f");
-            let rotated = parent.join(format!("{STRUCTURED_LOG_ROTATED_PREFIX}{stamp}.log"));
-            let _ = std::fs::rename(&self.path, &rotated);
-            prune_rotated_structured_logs(parent, self.keep_rotated);
+        let Some(parent) = self.path.parent() else {
+            return Ok(());
+        };
+        let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f");
+        let mut rotated = parent.join(format!("{STRUCTURED_LOG_ROTATED_PREFIX}{stamp}.log"));
+        let mut suffix = 1usize;
+        while rotated.exists() {
+            rotated = parent.join(format!(
+                "{STRUCTURED_LOG_ROTATED_PREFIX}{stamp}-{suffix}.log"
+            ));
+            suffix += 1;
         }
-        self.file = OpenOptions::new()
+        if std::fs::rename(&self.path, &rotated).is_err() {
+            // Preserve true file size if rename failed (e.g. locked file on Windows)
+            // rather than zeroing `written_bytes` and letting the file grow unbounded.
+            self.written_bytes = self
+                .file
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(self.written_bytes);
+            return Ok(());
+        }
+        prune_rotated_structured_logs(parent, self.keep_rotated);
+        if let Ok(fresh) = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&self.path)?;
-        self.written_bytes = 0;
+            .open(&self.path)
+        {
+            self.written_bytes = fresh.metadata().map(|m| m.len()).unwrap_or(0);
+            self.file = fresh;
+        }
         Ok(())
     }
 
@@ -524,5 +547,28 @@ mod tests {
             rotated_count <= 2,
             "expected <= 2 rotated files, got {rotated_count}"
         );
+    }
+
+    #[test]
+    fn rapid_same_millisecond_rotations_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        let mut writer = RotatingLogFile::open(path, 20, 10).unwrap();
+
+        for i in 0..4 {
+            let line = format!("{{\"i\":{i},\"msg\":\"rapid rotation burst\"}}\n");
+            writer.write_redacted(line.as_bytes()).unwrap();
+        }
+
+        let rotated_count = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(STRUCTURED_LOG_ROTATED_PREFIX))
+            })
+            .count();
+        assert_eq!(rotated_count, 3);
     }
 }

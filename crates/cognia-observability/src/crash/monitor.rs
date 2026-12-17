@@ -6,8 +6,8 @@
 //! process installs a `crash_handler::CrashHandler` that, on a native fault,
 //! pings the monitor and requests the dump cross-process.
 //!
-//! The app also forwards the latest redacted context + app state as `KIND_META`
-//! messages, so the monitor can render a companion `.txt`/`.json` next to the
+//! The app also forwards the latest redacted context + app state over the
+//! child's stdin, so the monitor can render a companion `.txt`/`.json` next to the
 //! `.dmp` in the same MC-style layout as panic reports.
 
 // ADR-0067 Tier C: this was `#[cfg(desktop)]`, a cfg emitted by tauri-build's
@@ -32,15 +32,16 @@ mod desktop_impl {
     use crate::crash::report::{self, CrashKind, CrashReport, MonitorMeta};
     use crate::crash::system_info;
     use std::fs::{self, File};
+    use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
+    use std::process::Stdio;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex, OnceLock};
 
-    /// Message kind carrying the serialized [`MonitorMeta`] envelope.
-    const KIND_META: u32 = 1;
+    // Bound the redacted config and 50 breadcrumbs before allocating a frame.
+    const MAX_META_BYTES: usize = 1024 * 1024;
     const MONITOR_ARG: &str = "--crash-monitor";
 
-    static CLIENT: OnceLock<Arc<minidumper::Client>> = OnceLock::new();
     static MONITOR_CHILD: OnceLock<Mutex<std::process::Child>> = OnceLock::new();
 
     /// If this process was launched as the crash monitor, run the server loop
@@ -60,6 +61,16 @@ mod desktop_impl {
 
     fn run_monitor(socket_path: &str) {
         let dir = crate::crash::crash_reports_dir();
+        // Accept a parent connection only once the pipe has a consumer.
+        let last_meta = Arc::new(Mutex::new(MonitorMeta::default()));
+        let reader_meta = Arc::clone(&last_meta);
+        if let Err(error) = std::thread::Builder::new()
+            .name("crash-context-reader".into())
+            .spawn(move || read_snapshots(io::stdin().lock(), &reader_meta))
+        {
+            eprintln!("crash-monitor: failed to start context reader: {error}");
+            return;
+        }
         let socket = minidumper::SocketName::path(socket_path);
         let mut server = match minidumper::Server::with_name(socket) {
             Ok(server) => server,
@@ -71,7 +82,7 @@ mod desktop_impl {
         let shutdown = AtomicBool::new(false);
         let handler = MonitorHandler {
             dir,
-            last_meta: Mutex::new(None),
+            last_meta,
             stem: Mutex::new(None),
         };
         if let Err(error) = server.run(Box::new(handler), &shutdown, None) {
@@ -104,10 +115,16 @@ mod desktop_impl {
                 connected = Some(client);
                 break;
             }
-            if child.is_none() {
+            if let Some(child) = child.as_mut() {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    log::warn!("crash: monitor exited before connecting");
+                    return;
+                }
+            } else {
                 child = match std::process::Command::new(&exe)
                     .arg(MONITOR_ARG)
                     .arg(&socket_str)
+                    .stdin(Stdio::piped())
                     .spawn()
                 {
                     Ok(child) => Some(child),
@@ -120,20 +137,24 @@ mod desktop_impl {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
-        let client = match connected {
-            Some(client) => Arc::new(client),
+        let client_for_crash = match connected {
+            Some(client) => client,
             None => {
+                if let Some(mut child) = child {
+                    if child.kill().is_ok() {
+                        let _ = child.wait();
+                    }
+                }
                 log::warn!("crash: monitor connection timed out; native capture disabled");
                 return;
             }
         };
-        let _ = CLIENT.set(client.clone());
 
-        let client_for_crash = client;
         #[allow(unsafe_code)]
         let attach = crash_handler::CrashHandler::attach(unsafe {
             crash_handler::make_crash_event(move |cc: &crash_handler::CrashContext| {
-                // Flush in-flight messages before the dump (matters on macOS).
+                // Synchronize the control connection without waiting for the
+                // context pipe. The monitor uses its last complete snapshot.
                 let _ = client_for_crash.ping();
                 crash_handler::CrashEventResult::Handled(client_for_crash.request_dump(cc).is_ok())
             })
@@ -159,16 +180,59 @@ mod desktop_impl {
         }
     }
 
-    /// Forward the latest serialized [`MonitorMeta`] to the monitor. Best-effort.
+    // minidumper 0.11 reads a payload in one vectored receive. A short stream
+    // read can turn the tail of a large JSON snapshot into the next allocation
+    // size. Reserve that connection for the crash handler's control messages.
+    fn write_snapshot(mut writer: impl Write, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() > MAX_META_BYTES {
+            return Ok(());
+        }
+        writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        writer.write_all(bytes)
+    }
+
+    fn read_snapshots(mut reader: impl Read, latest: &Mutex<MonitorMeta>) {
+        let mut header = [0; 4];
+        let mut buffer = Vec::new();
+        while reader.read_exact(&mut header).is_ok() {
+            let size = u32::from_le_bytes(header) as usize;
+            if size > MAX_META_BYTES {
+                // Drain with bounded memory so the writer can still send the
+                // next frame. EOF also covers a parent that died mid-frame.
+                if io::copy(&mut reader.by_ref().take(size as u64), &mut io::sink()).is_err() {
+                    return;
+                }
+                continue;
+            }
+            buffer.resize(size, 0);
+            if reader.read_exact(&mut buffer).is_err() {
+                return;
+            }
+            // A crash can interrupt any write. Only publish a complete snapshot.
+            if let Ok(meta) = serde_json::from_slice(&buffer) {
+                if let Ok(mut slot) = latest.lock() {
+                    *slot = meta;
+                }
+            }
+        }
+    }
+
+    /// Only the background context forwarder writes to this pipe.
     pub fn send_meta(bytes: &[u8]) {
-        if let Some(client) = CLIENT.get() {
-            let _ = client.send_message(KIND_META, bytes);
+        let Some(mut child) = MONITOR_CHILD.get().and_then(|child| child.lock().ok()) else {
+            return;
+        };
+        if let Some(pipe) = child.stdin.as_mut() {
+            if write_snapshot(pipe, bytes).is_err() {
+                // A partial frame cannot be retried on this stream.
+                child.stdin.take();
+            }
         }
     }
 
     struct MonitorHandler {
         dir: Option<PathBuf>,
-        last_meta: Mutex<Option<Vec<u8>>>,
+        last_meta: Arc<Mutex<MonitorMeta>>,
         stem: Mutex<Option<String>>,
     }
 
@@ -194,8 +258,7 @@ mod desktop_impl {
                 .last_meta
                 .lock()
                 .ok()
-                .and_then(|m| m.clone())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .map(|mut meta| std::mem::take(&mut *meta))
                 .unwrap_or_default();
 
             let crash = CrashReport {
@@ -243,7 +306,6 @@ mod desktop_impl {
         ) -> minidumper::LoopAction {
             match result {
                 Ok(mut md_bin) => {
-                    use std::io::Write;
                     let _ = md_bin.file.flush();
                     self.write_companion(&md_bin.path);
                 }
@@ -255,13 +317,7 @@ mod desktop_impl {
             minidumper::LoopAction::Exit
         }
 
-        fn on_message(&self, kind: u32, buffer: Vec<u8>) {
-            if kind == KIND_META {
-                if let Ok(mut slot) = self.last_meta.lock() {
-                    *slot = Some(buffer);
-                }
-            }
-        }
+        fn on_message(&self, _kind: u32, _buffer: Vec<u8>) {}
 
         fn on_client_disconnected(&self, num_clients: usize) -> minidumper::LoopAction {
             // App exited cleanly (no crash) — don't leave an orphan monitor.
@@ -276,6 +332,52 @@ mod desktop_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn snapshot_bytes(value: &str) -> Vec<u8> {
+            serde_json::to_vec(&MonitorMeta {
+                extra: serde_json::json!(value),
+                ..Default::default()
+            })
+            .unwrap()
+        }
+
+        #[test]
+        fn metadata_survives_short_reads_and_keeps_the_last_complete_snapshot() {
+            struct Fragmented<'a>(&'a [u8]);
+            impl std::io::Read for Fragmented<'_> {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    let n = buf.len().min(3);
+                    self.0.read(&mut buf[..n])
+                }
+            }
+
+            let large = "diagnostic".repeat(32 * 1024);
+            let mut stream = Vec::new();
+            for value in ["first", &large] {
+                write_snapshot(&mut stream, &snapshot_bytes(value)).unwrap();
+            }
+            write_snapshot(&mut stream, b"not json").unwrap();
+            write_snapshot(&mut stream, &snapshot_bytes("truncated")).unwrap();
+            stream.pop();
+            let latest = Mutex::new(MonitorMeta::default());
+            read_snapshots(Fragmented(&stream), &latest);
+            assert_eq!(latest.into_inner().unwrap().extra, large);
+        }
+
+        #[test]
+        fn oversize_metadata_cannot_replace_a_good_snapshot_or_desync_the_writer() {
+            let mut stream = Vec::new();
+            let oversized = vec![0; MAX_META_BYTES + 1];
+            write_snapshot(&mut stream, &oversized).unwrap();
+            assert!(stream.is_empty());
+            stream.extend_from_slice(&(oversized.len() as u32).to_le_bytes());
+            stream.extend_from_slice(&oversized);
+            write_snapshot(&mut stream, &snapshot_bytes("valid")).unwrap();
+            stream.extend_from_slice(&u32::MAX.to_le_bytes());
+            let latest = Mutex::new(MonitorMeta::default());
+            read_snapshots(&stream[..], &latest);
+            assert_eq!(latest.into_inner().unwrap().extra, "valid");
+        }
 
         #[test]
         fn send_meta_without_client_is_noop() {

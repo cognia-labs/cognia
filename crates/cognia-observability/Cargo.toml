@@ -24,13 +24,13 @@ ocr-paddle = []
 # binary (ureq over reqwest, no tokio, no tracing). `src-tauri` turns it on.
 desktop-host = [
   "runtime-host",
+  "perf-host",
   "dep:tauri",
   "dep:tauri-plugin-log",
   "dep:tauri-plugin-opener",
   "dep:fern",
   "dep:tracing",
   "dep:tracing-subscriber",
-  "dep:sysinfo",
   "dep:reqwest",
   "dep:once_cell",
   "dep:base64",
@@ -46,6 +46,18 @@ desktop-host = [
   "dep:oslog",
   "dep:libsystemd",
   "dep:syslog",
+]
+# Lease scheduling and OS/runtime sampling without a WebView dependency.
+# Keep the default diagnostic client free of the sampling runtime.
+perf-host = [
+  "dep:base64",
+  "dep:libc",
+  "uuid/v7",
+  "dep:sysinfo",
+  "dep:parking_lot",
+  "dep:tokio",
+  "cognia-core/rt",
+  "dep:cognia-instrument",
 ]
 # ADR-0196 E3b — the tauri-free slice of the host the companion core and the
 # headless server need on their own: W3C trace-context propagation
@@ -103,6 +115,8 @@ tauri-plugin-opener = { workspace = true, optional = true }
 fern = { version = "0.7", optional = true }
 tracing = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "json", "registry"], optional = true }
+parking_lot = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt", "time"] }
 sysinfo = { workspace = true, features = ["system"], optional = true }
 reqwest = { workspace = true, features = ["json", "rustls-no-provider", "stream", "socks", "http2", "multipart", "form"], optional = true }
 once_cell = { workspace = true, optional = true }
@@ -149,10 +163,12 @@ oslog = { version = "0.2", optional = true }
 libsystemd = { version = "0.7", optional = true }
 syslog = { version = "7", optional = true }
 
+[target."cfg(unix)".dependencies]
+libc = { workspace = true, optional = true }
+
 [dev-dependencies]
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
-# `telemetry`'s OTLP export tests stand up a loopback TCP listener. tokio is
-# test-only here: the production paths use `tauri::async_runtime`.
+# The OTLP export tests use a loopback TCP listener.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "net"] }
 tempfile.workspace = true
 # The official OTLP/JSON decoder (pinned to the SDK line in use) checks that the

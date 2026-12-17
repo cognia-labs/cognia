@@ -117,7 +117,7 @@ impl StartupPolicyStore {
         }
     }
 
-    /// Hear every change this process makes; replaces an earlier observer.
+    /// Subscribe to every change this process makes; replaces an earlier observer.
     pub fn observe(&self, observer: StartupObserver) {
         let mut slot = self
             .observer
@@ -443,7 +443,7 @@ impl StartupPolicyRuntime {
         &self.log
     }
 
-    /// Hear every change this process makes to what a start holds: each
+    /// Subscribe to every change this process makes to what a start holds: each
     /// policy write, a file moved aside, and each boot claiming its decision
     /// (ADR-0260 §8).
     pub fn observe(&self, observer: StartupObserver) {

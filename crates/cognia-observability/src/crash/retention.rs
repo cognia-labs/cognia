@@ -219,6 +219,10 @@ mod tests {
     use super::*;
     use std::fs;
 
+    // The recorder is intentionally shared by the desktop diagnostics command.
+    // Serialize only tests that publish to this process-global slot.
+    static PRUNE_RECORDER: Mutex<()> = Mutex::new(());
+
     fn write(path: &Path, bytes: &str) {
         fs::write(path, bytes).unwrap();
     }
@@ -240,6 +244,7 @@ mod tests {
 
     #[test]
     fn prunes_reports_older_than_max_age() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let now = stem_timestamp("crash-2026-06-11_00-00-00-panic").unwrap();
         // 40 days old → pruned; 5 days old → kept.
@@ -270,6 +275,7 @@ mod tests {
 
     #[test]
     fn deletes_all_three_extensions_for_a_pruned_stem() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let now = stem_timestamp("crash-2026-06-11_00-00-00-panic").unwrap();
         report(
@@ -290,6 +296,7 @@ mod tests {
 
     #[test]
     fn enforces_max_report_count_keeping_newest() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let now = stem_timestamp("crash-2026-06-11_00-00-00-panic").unwrap();
         let policy = RetentionPolicy {
@@ -317,6 +324,7 @@ mod tests {
 
     #[test]
     fn the_receipt_store_is_never_counted_or_pruned_as_a_report() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let now = stem_timestamp("crash-2026-06-11_00-00-00-panic").unwrap();
         let policy = RetentionPolicy {
@@ -340,6 +348,7 @@ mod tests {
 
     #[test]
     fn a_staged_package_goes_with_its_pruned_report() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let now = stem_timestamp("crash-2026-06-11_00-00-00-panic").unwrap();
         let old = "crash-2026-01-01_00-00-00-panic";
@@ -358,6 +367,7 @@ mod tests {
 
     #[test]
     fn missing_dir_yields_zero_outcome() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let outcome = prune_crash_reports(
             Path::new("/nonexistent/cognia/crash-reports"),
             &RetentionPolicy::default(),
@@ -402,6 +412,7 @@ mod tests {
 
     #[test]
     fn record_last_prune_replaces_previous_outcome() {
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         record_last_prune(PruneOutcome {
             pruned: 0,
             remaining: 2,
@@ -422,13 +433,13 @@ mod tests {
 
     #[test]
     fn last_prune_records_outcome() {
-        // Exercises the recorder via a real prune. Ordering vs other tests is
-        // irrelevant — we only assert a value is present and well-formed.
+        let _guard = PRUNE_RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         report(dir.path(), "crash-2026-06-10_00-00-00-panic", &["txt"]);
-        prune_crash_reports(dir.path(), &RetentionPolicy::default(), Utc::now());
-        let recorded = last_prune().expect("a prune was recorded");
-        assert!(recorded.remaining <= 1);
+        let now = stem_timestamp("crash-2026-06-11_00-00-00-panic").unwrap();
+        let outcome = prune_crash_reports(dir.path(), &RetentionPolicy::default(), now);
+        assert_eq!(outcome.remaining, 1);
+        assert_eq!(last_prune(), Some(outcome));
     }
 
     #[test]

@@ -168,7 +168,7 @@ fn parse_epoch_ms(timestamp: &str) -> Option<i64> {
         .ok()
         .map(|time| time.timestamp_millis())
         .or_else(|| {
-            NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S")
+            NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S%.f")
                 .ok()
                 .map(|time| Utc.from_utc_datetime(&time).timestamp_millis())
         })
@@ -218,42 +218,111 @@ fn parse_structured_line(line: &str) -> Option<NativeLogEntry> {
     })
 }
 
+fn is_plain_level(group: &str) -> bool {
+    matches!(
+        group.trim().to_ascii_uppercase().as_str(),
+        "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL"
+    )
+}
+
 fn parse_plain_line(line: &str) -> Option<NativeLogEntry> {
     let mut rest = line.trim_end();
-    let mut groups = Vec::new();
-    while rest.starts_with('[') && groups.len() <= 6 {
-        let close = rest.find(']')?;
-        groups.push(&rest[1..close]);
-        rest = rest[close + 1..].trim_start();
+    let mut groups: Vec<(&str, &str)> = Vec::new();
+    let mut level_index: Option<usize> = None;
+
+    // Consume up to 4 header bracket groups (`[date][time][target][LEVEL]` or
+    // `[date][time][LEVEL][target]`). Never swallow `[tag]` prefixes or
+    // unclosed `[` characters from the message body.
+    while groups.len() < 4 && rest.starts_with('[') {
+        let Some(close) = rest.find(']') else {
+            break;
+        };
+        let group = &rest[1..close];
+        let after_bracket = &rest[close + 1..];
+        let trimmed_after = after_bracket.trim_start();
+        let had_ws_after = trimmed_after.len() != after_bracket.len();
+
+        let idx = groups.len();
+        groups.push((group, trimmed_after));
+        rest = trimmed_after;
+
+        if level_index.is_none() && is_plain_level(group) {
+            level_index = Some(idx);
+            if idx >= 3 || had_ws_after {
+                break;
+            }
+        } else if level_index.is_some() {
+            // In `[YYYY-MM-DD][HH:MM:SS][info][ERROR] msg`, group 2 is a target
+            // whose name happens to be a level word and group 3 is the real
+            // `[LEVEL]`. Keep `[LEVEL][target]` when group 2 is uppercase and
+            // group 3 is lowercase (e.g. `[INFO][error]`).
+            if idx == 3
+                && is_plain_level(group)
+                && (!group.chars().any(|c| c.is_ascii_lowercase())
+                    || groups[2].0.chars().any(|c| c.is_ascii_lowercase()))
+            {
+                level_index = Some(idx);
+            }
+            // Consumed the 4th header group (`[target]` or `[LEVEL]`).
+            break;
+        }
     }
-    let level_index = groups.iter().position(|group| {
-        matches!(
-            group.trim().to_ascii_uppercase().as_str(),
-            "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL"
-        )
-    })?;
+
+    let level_index = level_index?;
     // Support both tauri-plugin-log's real desktop format:
     //   `[YYYY-MM-DD][HH:MM:SS][target][LEVEL] message`  (level_index == 3, target == groups[2])
+    //   `[ISO-TS][target][LEVEL] message`                (level_index == 2, target == groups[1])
     // and the alternate format:
     //   `[YYYY-MM-DD][HH:MM:SS][LEVEL][target] message`  (level_index == 2, target == groups[3])
-    let (timestamp, target) = if level_index >= 3 && groups.get(level_index + 1).is_none() {
-        let ts = groups[..level_index - 1].join(" ").trim().to_owned();
-        let tgt = groups[level_index - 1].trim().to_owned();
-        (ts, tgt)
+    let target_before_level = if level_index >= 3 {
+        true
+    } else if level_index == 2 {
+        let joined_two = format!("{} {}", groups[0].0.trim(), groups[1].0.trim());
+        let two_is_ts = parse_epoch_ms(&joined_two).is_some();
+        let one_is_ts = parse_epoch_ms(groups[0].0.trim()).is_some();
+        if one_is_ts && !two_is_ts {
+            true
+        } else if two_is_ts {
+            false
+        } else {
+            groups.get(level_index + 1).is_none()
+        }
     } else {
-        let ts = groups[..level_index].join(" ").trim().to_owned();
+        false
+    };
+
+    let (timestamp, target, message) = if target_before_level {
+        let ts = groups[..level_index - 1]
+            .iter()
+            .map(|(g, _)| g.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let tgt = groups[level_index - 1].0.trim().to_owned();
+        let msg = if groups.len() > level_index + 1 {
+            groups[level_index].1
+        } else {
+            rest
+        };
+        (ts, tgt, msg)
+    } else {
+        let ts = groups[..level_index]
+            .iter()
+            .map(|(g, _)| g.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
         let tgt = groups
             .get(level_index + 1)
-            .map(|value| value.trim().to_owned())
+            .map(|(g, _)| g.trim().to_owned())
             .unwrap_or_default();
-        (ts, tgt)
+        (ts, tgt, rest)
     };
+
     Some(NativeLogEntry {
         epoch_ms: parse_epoch_ms(&timestamp),
         timestamp,
-        level: groups[level_index].trim().to_ascii_lowercase(),
+        level: groups[level_index].0.trim().to_ascii_lowercase(),
         target,
-        message: rest.to_owned(),
+        message: message.to_owned(),
         fields: None,
     })
 }
@@ -303,7 +372,8 @@ fn level_rank(level: &str) -> u8 {
         "trace" => 0,
         "debug" => 1,
         "warn" | "warning" => 3,
-        "error" | "fatal" => 4,
+        "error" => 4,
+        "fatal" => 5,
         _ => 2,
     }
 }
@@ -409,6 +479,93 @@ mod tests {
         assert_eq!(result.entries[0].level, "error");
         assert_eq!(result.entries[0].message, "sidecar exited");
         assert!(result.entries[0].epoch_ms.is_some());
+    }
+
+    #[test]
+    fn parses_plain_lines_with_bracketed_message_prefixes_and_unclosed_brackets() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = [
+            "[2026-07-11][01:05:00][cognia_sidecar::supervisor][ERROR] [claudeAgentSdk] sidecar crashed",
+            "[2026-07-11][01:05:01][cognia_sidecar::supervisor][ERROR][tag] adjacent tag",
+            "[2026-07-11][01:05:02][cognia_sidecar::supervisor][ERROR] [unclosed bracket payload",
+            "[2026-07-11][01:05:03][INFO][boot] [startup] ready",
+            "[2026-07-11][01:05:04][WARN] [noTargetTag] warning body",
+            "[2026-07-11T01:05:05Z][app_lib::boot][ERROR] [isoTag] iso message",
+        ]
+        .join("\n");
+        std::fs::write(dir.path().join(PLAIN_LOG_FILE), lines).unwrap();
+
+        let since_ms = parse_epoch_ms("2026-07-11 01:04:00").unwrap();
+        let result = query_log_dir(
+            dir.path(),
+            &NativeLogQuery {
+                file: NativeLogFile::Plain,
+                since_ms: Some(since_ms),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(result.entries.len(), 6);
+        // Returned newest first:
+        assert_eq!(result.entries[0].target, "app_lib::boot");
+        assert_eq!(result.entries[0].message, "[isoTag] iso message");
+        assert_eq!(result.entries[1].target, "");
+        assert_eq!(result.entries[1].message, "[noTargetTag] warning body");
+        assert_eq!(result.entries[2].target, "boot");
+        assert_eq!(result.entries[2].message, "[startup] ready");
+        assert_eq!(result.entries[3].target, "cognia_sidecar::supervisor");
+        assert_eq!(result.entries[3].message, "[unclosed bracket payload");
+        assert_eq!(result.entries[4].target, "cognia_sidecar::supervisor");
+        assert_eq!(result.entries[4].message, "[tag] adjacent tag");
+        assert_eq!(result.entries[5].target, "cognia_sidecar::supervisor");
+        assert_eq!(
+            result.entries[5].message,
+            "[claudeAgentSdk] sidecar crashed"
+        );
+        assert!(result.entries.iter().all(|e| e.epoch_ms.is_some()));
+    }
+
+    #[test]
+    fn parses_level_named_targets_subsecond_timestamps_and_distinguishes_fatal_from_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = [
+            "[2026-07-11][01:05:00.123][info][ERROR] level-named target error",
+            "[2026-07-11][01:05:01.456][INFO][error] alt-format target named error",
+            "[2026-07-11][01:05:02.789][boot][FATAL] fatal crash",
+        ]
+        .join("\n");
+        std::fs::write(dir.path().join(PLAIN_LOG_FILE), lines).unwrap();
+
+        let since_ms = parse_epoch_ms("2026-07-11 01:05:00.100").unwrap();
+        let all = query_log_dir(
+            dir.path(),
+            &NativeLogQuery {
+                file: NativeLogFile::Plain,
+                since_ms: Some(since_ms),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(all.entries.len(), 3);
+        assert_eq!(all.entries[2].target, "info");
+        assert_eq!(all.entries[2].level, "error");
+        assert_eq!(all.entries[2].message, "level-named target error");
+        assert_eq!(all.entries[1].target, "error");
+        assert_eq!(all.entries[1].level, "info");
+        assert_eq!(all.entries[0].level, "fatal");
+
+        let fatal_only = query_log_dir(
+            dir.path(),
+            &NativeLogQuery {
+                file: NativeLogFile::Plain,
+                min_level: Some("fatal".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(fatal_only.entries.len(), 1);
+        assert_eq!(fatal_only.entries[0].message, "fatal crash");
     }
 
     #[test]
