@@ -186,8 +186,9 @@ export async function admitWorkflowAppRunPlacement(
   const { app, release } = input.resolved
   const authorization = authorizeWorkflowAppRequest(release, input.actor)
   const caller = workflowAppCaller(input.resolved, authorization)
+  const localAccountId = app.accountId
   const id = workflowInvocationId({
-    accountId: app.accountId,
+    accountId: localAccountId,
     entrypoint: "http",
     deploymentId: release.deploymentId,
     caller,
@@ -251,7 +252,7 @@ export async function admitWorkflowAppRunPlacement(
     }
   }
   if (workflowAppReleaseHasQuota(release)) {
-    await refreshPlacedWorkflowAppRuns({ accountId: app.accountId, appId: app.id }, overrides)
+    await refreshPlacedWorkflowAppRuns({ localAccountId, appId: app.id }, overrides)
   }
 
   const now = deps.now()
@@ -279,7 +280,7 @@ export async function admitWorkflowAppRunPlacement(
   }
   const invocation: WorkflowInvocation = {
     id,
-    accountId: app.accountId,
+    accountId: localAccountId,
     entrypoint: "http",
     caller,
     deploymentId: release.deploymentId,
@@ -302,7 +303,7 @@ export async function admitWorkflowAppRunPlacement(
       [db.workflowInvocations, db.sessionUsage, db.workflowDeployments, db.hostDispatchQueue],
       async () => {
         const deployment = await db.workflowDeployments.get(release.deploymentId)
-        if (deployment?.status !== "active" || deployment.accountId !== app.accountId) {
+        if (deployment?.status !== "active" || deployment.accountId !== localAccountId) {
           refusal = new WorkflowAdmissionError(
             "deployment-not-found",
             "The approved workflow deployment is no longer active"
@@ -312,7 +313,7 @@ export async function admitWorkflowAppRunPlacement(
         try {
           await assertWorkflowAppAdmissionQuota({
             appId: app.id,
-            accountId: app.accountId,
+            localAccountId,
             release,
             now,
           })
@@ -326,7 +327,7 @@ export async function admitWorkflowAppRunPlacement(
         // without its job nor ship a job whose invocation was never reserved.
         await enqueueHostDispatch({
           id: dispatchId,
-          accountId: app.accountId,
+          accountId: localAccountId,
           domain: "schedule-handoff",
           targetRef: host.ref,
           kind: WORKFLOW_APP_RUN_HANDOFF_KIND,
@@ -455,7 +456,7 @@ export async function enqueueWorkflowAppRunCancel(input: {
   invocationId: string
   runId: string
   hostRef: string
-  accountId: string
+  localAccountId: string
   createDispatchId?: string
   now?: number
 }): Promise<void> {
@@ -463,7 +464,7 @@ export async function enqueueWorkflowAppRunCancel(input: {
   const cancelId = workflowAppRunCancelDispatchId(input.invocationId)
   await enqueueHostDispatch({
     id: cancelId,
-    accountId: input.accountId,
+    accountId: input.localAccountId,
     domain: "schedule-handoff",
     targetRef: input.hostRef,
     kind: WORKFLOW_APP_RUN_CANCEL_KIND,
@@ -853,7 +854,7 @@ export async function cancelPlacedWorkflowAppRun(
         }
         return {
           kind: "enqueue-remote-cancel" as const,
-          accountId: job?.accountId ?? "local",
+          localAccountId: job?.accountId ?? "local",
           hostRef: latest.hostRef,
           createDispatchId: latest.dispatchId,
         }
@@ -871,7 +872,7 @@ export async function cancelPlacedWorkflowAppRun(
         invocationId: current.id,
         runId,
         hostRef: outcome.hostRef,
-        accountId: outcome.accountId,
+        localAccountId: outcome.localAccountId,
         createDispatchId: outcome.createDispatchId,
         now,
       })
@@ -947,14 +948,14 @@ export async function judgePlacedWorkflowAppRunDisclosure(
  * one leaves its runs counted as active, which is the only safe reading.
  */
 export async function refreshPlacedWorkflowAppRuns(
-  scope: { accountId: string; appId: string },
+  scope: { localAccountId: string; appId: string },
   overrides: Partial<WorkflowAppRunPlacementDeps> = {}
 ): Promise<void> {
   const prefix = `app:${scope.appId}:release:`
   const unsettled = await getDb()
     .workflowInvocations.filter(
       (invocation) =>
-        invocation.accountId === scope.accountId &&
+        invocation.accountId === scope.localAccountId &&
         invocation.caller.startsWith(prefix) &&
         invocation.placement !== undefined &&
         (invocation.placement.state === "dispatching" || invocation.placement.state === "accepted")

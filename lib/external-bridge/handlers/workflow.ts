@@ -172,7 +172,7 @@ export async function getWorkflowRunCore(input: WorkflowMcpRunRef): Promise<Work
     import("@/lib/workflow/api/workflow-api-service"),
   ])
   return getWorkflowApiRun({
-    accountId: getActiveAccountId(),
+    localAccountId: getActiveAccountId(),
     runId: input.runId,
     scopes: WORKFLOW_MCP_AUTHORITY_SCOPES,
   })
@@ -187,7 +187,7 @@ export async function listWorkflowEventsCore(input: WorkflowMcpEventsInput): Pro
     import("@/lib/workflow/api/workflow-api-service"),
   ])
   return listWorkflowApiEvents({
-    accountId: getActiveAccountId(),
+    localAccountId: getActiveAccountId(),
     runId: input.runId,
     scopes: WORKFLOW_MCP_AUTHORITY_SCOPES,
     afterSequence: input.afterSequence,
@@ -205,7 +205,7 @@ export async function cancelWorkflowRunCore(input: WorkflowMcpCancelInput): Prom
     import("@/lib/workflow/api/workflow-api-service"),
   ])
   return cancelWorkflowApiRun({
-    accountId: getActiveAccountId(),
+    localAccountId: getActiveAccountId(),
     runId: input.runId,
     scopes: WORKFLOW_MCP_AUTHORITY_SCOPES,
     caller: input.caller,

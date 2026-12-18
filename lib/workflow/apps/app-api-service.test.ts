@@ -139,14 +139,18 @@ describe("application-level workflow API", () => {
       actor,
       afterSequence: 12,
     })
-    expect(listEvents).toHaveBeenCalledWith(expect.objectContaining({ afterSequence: 12 }))
+    expect(listEvents).toHaveBeenCalledWith(
+      expect.objectContaining({ localAccountId: "account_1", afterSequence: 12 })
+    )
     await cancelWorkflowAppRun({
       accountId: "account_1",
       appSlug: "review",
       runId: "run_1",
       actor,
     })
-    expect(cancelRun).toHaveBeenCalledWith(expect.objectContaining({ runId: "run_1" }))
+    expect(cancelRun).toHaveBeenCalledWith(
+      expect.objectContaining({ localAccountId: "account_1", runId: "run_1" })
+    )
   })
 
   it("does not let an external subject read another subject's run", async () => {

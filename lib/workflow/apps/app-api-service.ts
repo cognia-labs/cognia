@@ -132,7 +132,7 @@ export async function getWorkflowAppRun(
   const { invocation } = await assertOwnedAppRun(input)
   if (invocation.placement) return readPlacedWorkflowAppRun(invocation)
   return getWorkflowApiRun({
-    accountId: input.accountId,
+    localAccountId: input.accountId,
     runId: input.runId,
     scopes: ["workflow:read"],
   })
@@ -149,7 +149,7 @@ export async function listWorkflowAppRunEvents(
     })
   }
   return listWorkflowApiEvents({
-    accountId: input.accountId,
+    localAccountId: input.accountId,
     runId: input.runId,
     scopes: ["workflow:read"],
     afterSequence: input.afterSequence,
@@ -161,7 +161,7 @@ export async function cancelWorkflowAppRun(input: Parameters<typeof assertOwnedA
   const owned = await assertOwnedAppRun(input)
   if (owned.invocation.placement) return cancelPlacedWorkflowAppRun(owned.invocation)
   return cancelWorkflowApiRun({
-    accountId: input.accountId,
+    localAccountId: input.accountId,
     runId: input.runId,
     scopes: ["workflow:run"],
     caller: owned.caller,

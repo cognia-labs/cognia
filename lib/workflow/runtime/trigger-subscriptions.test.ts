@@ -89,7 +89,7 @@ describe("trigger-subscriptions", () => {
     const matches = findMatchingWorkflows("trigger.integration.event", {
       pluginId: "github-delivery",
       integrationId: "github",
-      accountId: "account-1",
+      integrationAccountId: "account-1",
       eventType: "pull_request.opened",
       resourceKind: "repository",
       resourceId: "cognia/cognia-next",
@@ -98,10 +98,21 @@ describe("trigger-subscriptions", () => {
 
     const other = findMatchingWorkflows("trigger.integration.event", {
       pluginId: "linear-delivery",
-      accountId: "account-1",
+      integrationAccountId: "account-1",
       eventType: "issue.created",
     })
     expect(other.map((match) => match.workflowId)).toEqual(["wf_any"])
+
+    // The stored node param `accountId` filters on the integration account.
+    const otherAccount = findMatchingWorkflows("trigger.integration.event", {
+      pluginId: "github-delivery",
+      integrationId: "github",
+      integrationAccountId: "account-2",
+      eventType: "pull_request.opened",
+      resourceKind: "repository",
+      resourceId: "cognia/cognia-next",
+    })
+    expect(otherAccount.map((match) => match.workflowId)).toEqual(["wf_any"])
   })
 
   it("matches connector.inbound by adapterId when params bind it", () => {

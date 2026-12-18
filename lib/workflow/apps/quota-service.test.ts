@@ -71,7 +71,7 @@ it("enforces request and active-run quotas across releases of the same app", asy
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ requestsPerMinute: 1 }),
       now: 10_000,
     })
@@ -79,7 +79,7 @@ it("enforces request and active-run quotas across releases of the same app", asy
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ concurrentRuns: 1 }),
       now: 10_000,
     })
@@ -118,7 +118,7 @@ it("allows in-flight work to finish and rejects the next admission after daily u
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ dailyTokenBudget: 100 }),
       now: 10_000,
     })
@@ -126,7 +126,7 @@ it("allows in-flight work to finish and rejects the next admission after daily u
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ dailyCostBudgetUsd: 2 }),
       now: 10_000,
     })
@@ -188,7 +188,7 @@ it("counts the usage a placed run's Host reported, once, against the daily budge
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ dailyTokenBudget: 110 }),
       now: 10_000,
     })
@@ -196,7 +196,7 @@ it("counts the usage a placed run's Host reported, once, against the daily budge
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ dailyTokenBudget: 111, dailyCostBudgetUsd: 2.3 }),
       now: 10_000,
     })
@@ -212,7 +212,7 @@ it("counts the usage a placed run's Host reported, once, against the daily budge
   await expect(
     assertWorkflowAppAdmissionQuota({
       appId: "app_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: release({ dailyCostBudgetUsd: 100 }),
       now: 10_000,
     })

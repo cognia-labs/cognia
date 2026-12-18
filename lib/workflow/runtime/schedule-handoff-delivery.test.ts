@@ -242,6 +242,10 @@ describe("createScheduleHandoffDelivery: placed Workflow App runs (WF-13)", () =
       expect.objectContaining({
         invocationId: "wfi_serving",
         runId: "run_placed",
+        hostRef: "cloud-a",
+        // Read from the stored dispatch row (`HostDispatchJobRow.accountId`).
+        localAccountId: "account-1",
+        createDispatchId: "dispatch-1",
       })
     )
   })

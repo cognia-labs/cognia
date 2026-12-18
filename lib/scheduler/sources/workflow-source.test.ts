@@ -1,11 +1,30 @@
 import {
   createWorkflowSource,
   deriveWorkflowSchedules,
+  listWorkflowSchedules,
   toUnifiedTrigger,
   WorkflowSourceWriteNotSupportedError,
   type WorkflowScheduleEntry,
 } from "./workflow-source"
 import type { VisualWorkflow, WorkflowNode } from "@/types/workflow/visual"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { getDb } from "@/lib/db/schema"
+
+// Only the two reads `listWorkflowSchedules` makes are replaced; a Proxy keeps
+// every other export live, because both modules sit in a circular import with
+// the database schema and an eager spread would read it half-initialised.
+jest.mock("@/lib/accounts/active-account-id", () => {
+  const actual = jest.requireActual("@/lib/accounts/active-account-id")
+  const getActiveAccountId = jest.fn(() => actual.getActiveAccountId())
+  return new Proxy(actual, {
+    get: (target, key) => (key === "getActiveAccountId" ? getActiveAccountId : target[key]),
+  })
+})
+jest.mock("@/lib/db/schema", () => {
+  const actual = jest.requireActual("@/lib/db/schema")
+  const getDb = jest.fn(() => actual.getDb())
+  return new Proxy(actual, { get: (target, key) => (key === "getDb" ? getDb : target[key]) })
+})
 
 function cron(
   id: string,
@@ -443,5 +462,59 @@ describe("createWorkflowSource", () => {
       skippedCount: 1,
       reason: "missed-run-coalesced",
     })
+  })
+})
+
+describe("listWorkflowSchedules", () => {
+  it("runs only what the active local profile deployed to production", async () => {
+    const draft = makeWorkflow({ nodes: [cron("trigger-1", "*/5 * * * *")] })
+    const published = makeWorkflow()
+    const versions: Record<string, { id: string; workflowId: string; accountId: string }> = {
+      "v-alpha": { id: "v-alpha", workflowId: "wf-1", accountId: "acct_alpha" },
+      "v-foreign": { id: "v-foreign", workflowId: "wf-1", accountId: "acct_bravo" },
+    }
+    const deployments = [
+      {
+        id: "d-alpha",
+        accountId: "acct_alpha",
+        workflowId: "wf-1",
+        environment: "production",
+        versionId: "v-alpha",
+        status: "active",
+      },
+      {
+        id: "d-charlie",
+        accountId: "acct_charlie",
+        workflowId: "wf-1",
+        environment: "production",
+        versionId: "v-foreign",
+        status: "active",
+      },
+    ]
+    const db = {
+      workflows: { toArray: async () => [draft] },
+      workflowDeployments: {
+        where: () => ({ equals: () => ({ toArray: async () => deployments }) }),
+      },
+      workflowVersions: {
+        bulkGet: async (ids: string[]) =>
+          ids.map((id) => (versions[id] ? { ...versions[id], definition: published } : undefined)),
+      },
+    }
+    jest.mocked(getDb).mockReturnValue(db as never)
+    try {
+      const deployed = deriveWorkflowSchedules([draft], new Map([["wf-1", published]]))
+      const undeployed = deriveWorkflowSchedules([draft], new Map())
+      expect(deployed).not.toEqual(undeployed)
+
+      jest.mocked(getActiveAccountId).mockReturnValue("acct_alpha")
+      await expect(listWorkflowSchedules()).resolves.toEqual(deployed)
+      // Another profile's deployment, and a version recorded under a third profile, run nothing here.
+      jest.mocked(getActiveAccountId).mockReturnValue("acct_charlie")
+      await expect(listWorkflowSchedules()).resolves.toEqual(undeployed)
+    } finally {
+      jest.mocked(getDb).mockReset()
+      jest.mocked(getActiveAccountId).mockReset()
+    }
   })
 })

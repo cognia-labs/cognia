@@ -257,7 +257,7 @@ describe("workflow HTTP API service", () => {
     })
 
     const status = await getWorkflowApiRun({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:read"],
     })
@@ -275,7 +275,7 @@ describe("workflow HTTP API service", () => {
       error: { message: "failed for alice@example.com", stack: "private stack" },
     })
     const failed = await getWorkflowApiRun({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:read"],
     })
@@ -286,7 +286,7 @@ describe("workflow HTTP API service", () => {
     for (let depth = 0; depth < 25; depth += 1) deeplyNested = { child: deeplyNested }
     await getDb().workflowRuns.update(started.runId, { output: deeplyNested })
     const redacted = await getWorkflowApiRun({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:read"],
     })
@@ -294,7 +294,7 @@ describe("workflow HTTP API service", () => {
 
     await expect(
       getWorkflowApiRun({
-        accountId: "acct_other",
+        localAccountId: "acct_other",
         runId: started.runId,
         scopes: ["workflow:read"],
       })
@@ -320,7 +320,7 @@ describe("workflow HTTP API service", () => {
     })
     await expect(
       getWorkflowApiRun({
-        accountId: deployment.accountId,
+        localAccountId: deployment.accountId,
         runId: run.id,
         scopes: ["workflow:read"],
       })
@@ -333,7 +333,7 @@ describe("workflow HTTP API service", () => {
     await getDb().workflowRuns.update(run.id, { deploymentId: undefined })
     await expect(
       getWorkflowApiRun({
-        accountId: deployment.accountId,
+        localAccountId: deployment.accountId,
         runId: run.id,
         scopes: ["workflow:read"],
       })
@@ -343,7 +343,7 @@ describe("workflow HTTP API service", () => {
     await getDb().workflowDeployments.delete(deployment.id)
     await expect(
       getWorkflowApiRun({
-        accountId: deployment.accountId,
+        localAccountId: deployment.accountId,
         runId: run.id,
         scopes: ["workflow:read"],
       })
@@ -383,7 +383,7 @@ describe("workflow HTTP API service", () => {
     ])
 
     const page = await listWorkflowApiEvents({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:read"],
       afterSequence: 1,
@@ -400,7 +400,7 @@ describe("workflow HTTP API service", () => {
     ])
 
     const firstPage = await listWorkflowApiEvents({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:read"],
       afterSequence: 0,
@@ -411,7 +411,7 @@ describe("workflow HTTP API service", () => {
     })
 
     const boundedPage = await listWorkflowApiEvents({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:read"],
       afterSequence: 0,
@@ -433,7 +433,7 @@ describe("workflow HTTP API service", () => {
     await getDb().workflowRuns.update(started.runId, { status: "waiting" })
 
     const cancelled = await cancelWorkflowApiRun({
-      accountId: deployment.accountId,
+      localAccountId: deployment.accountId,
       runId: started.runId,
       scopes: ["workflow:run"],
       caller: "oidc:user-1",
@@ -442,7 +442,7 @@ describe("workflow HTTP API service", () => {
 
     await expect(
       cancelWorkflowApiRun({
-        accountId: "acct_other",
+        localAccountId: "acct_other",
         runId: started.runId,
         scopes: ["workflow:run"],
         caller: "oidc:user-2",

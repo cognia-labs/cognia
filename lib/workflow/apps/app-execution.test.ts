@@ -208,10 +208,10 @@ describe("workflow app execution boundary", () => {
       })
     )
     const admissionCheck = execute.mock.calls[0]?.[0].admissionCheck
-    await admissionCheck?.({ accountId: "account_1", now: 123 })
+    await admissionCheck?.({ localAccountId: "account_1", now: 123 })
     expect(assertQuota).toHaveBeenCalledWith({
       appId: "wfa_1",
-      accountId: "account_1",
+      localAccountId: "account_1",
       release: anonymous.release,
       now: 123,
     })
@@ -259,7 +259,7 @@ describe("workflow app execution boundary", () => {
     }
     await executePublishedWorkflowApp({ resolved: metered, actor, input: {} })
     expect(refreshPlacedWorkflowAppRuns).toHaveBeenCalledWith({
-      accountId: "account_1",
+      localAccountId: "account_1",
       appId: "wfa_1",
     })
     expect((refreshPlacedWorkflowAppRuns as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(

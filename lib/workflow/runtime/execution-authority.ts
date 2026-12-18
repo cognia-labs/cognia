@@ -131,7 +131,7 @@ export interface ExecuteDeployedWorkflowInput {
   /** Called after the admission ledger has durably reserved the run id. */
   onAdmitted?: (runId: string) => unknown
   /** Runs inside the same write transaction as the invocation reservation. */
-  admissionCheck?: (context: { accountId: string; now: number }) => Promise<void>
+  admissionCheck?: (context: { localAccountId: string; now: number }) => Promise<void>
   /** Called after the orchestrator has persisted the WorkflowRun row. */
   onPersisted?: (runId: string) => unknown
 }
@@ -367,10 +367,11 @@ export async function executeDeployedWorkflow(
       `No active ${input.environment ?? "production"} deployment for workflow ${input.workflowId}`
     )
   }
+  const localAccountId = resolved.deployment.accountId
 
   const now = Date.now()
   const id = invocationId({
-    accountId: resolved.deployment.accountId,
+    accountId: localAccountId,
     entrypoint: input.entrypoint,
     deploymentId: resolved.deployment.id,
     caller: input.caller,
@@ -424,7 +425,7 @@ export async function executeDeployedWorkflow(
 
   const invocation: WorkflowInvocation = {
     id,
-    accountId: resolved.deployment.accountId,
+    accountId: localAccountId,
     entrypoint: input.entrypoint,
     caller: input.caller,
     deploymentId: resolved.deployment.id,
@@ -528,10 +529,7 @@ export async function executeDeployedWorkflow(
           }
           if (input.lockedDependency && input.entrypoint !== "subworkflow") {
             const deployment = await db.workflowDeployments.get(input.lockedDependency.deploymentId)
-            if (
-              deployment?.status !== "active" ||
-              deployment.accountId !== resolved.deployment.accountId
-            ) {
+            if (deployment?.status !== "active" || deployment.accountId !== localAccountId) {
               const error = new WorkflowAdmissionError(
                 "deployment-not-found",
                 "The approved workflow deployment is no longer active"
@@ -542,7 +540,7 @@ export async function executeDeployedWorkflow(
           }
           if (input.admissionCheck) {
             try {
-              await input.admissionCheck({ accountId: resolved.deployment.accountId, now })
+              await input.admissionCheck({ localAccountId, now })
             } catch (error) {
               admissionCheckError = error
               throw error

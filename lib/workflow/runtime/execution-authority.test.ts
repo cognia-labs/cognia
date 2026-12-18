@@ -842,6 +842,30 @@ describe("ExecutionAuthority", () => {
     )
   })
 
+  it("keeps stored invocation ids stable across builds", () => {
+    // Invocation ids are stored and replayed by idempotent retries. The identity
+    // is hashed with its key names, so renaming an identity key (`accountId`)
+    // would give every retry after an upgrade a different id.
+    expect(
+      invocationId({
+        accountId: "acct",
+        entrypoint: "http",
+        deploymentId: "wfd",
+        caller: "client:a",
+        idempotencyKey: "same-key",
+      })
+    ).toBe("wfi_9d7322a61f6f16328c97c33c82186816")
+    expect(
+      invocationId({
+        accountId: "acct",
+        entrypoint: "trigger",
+        deploymentId: "wfd",
+        caller: "trigger.cron",
+        idempotencyKey: "same-key",
+      })
+    ).toBe("wfi_e5227745ad8110e96e536d0fa10c8395")
+  })
+
   it("does not lock the workflow a completion trigger listens to", async () => {
     const source = await createWorkflow({ name: "Source", nodes: [], edges: [] })
     const subscriber = await createWorkflow({
@@ -1664,8 +1688,8 @@ describe("ExecutionAuthority", () => {
     const release = {
       snapshot: { quota: { concurrentRuns: 1 } },
     } as import("@/types/workflow/app").WorkflowAppRelease
-    const checkQuota = async ({ accountId, now }: { accountId: string; now: number }) =>
-      assertWorkflowAppAdmissionQuota({ appId: "app_wait", accountId, release, now })
+    const checkQuota = async ({ localAccountId, now }: { localAccountId: string; now: number }) =>
+      assertWorkflowAppAdmissionQuota({ appId: "app_wait", localAccountId, release, now })
 
     const waiting = await executeDeployedWorkflow({
       workflowId: workflow.id,

@@ -162,7 +162,7 @@ export async function publishWorkflowLifecycle(
   metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
 ): Promise<PublishWorkflowResult> {
   const skillBeforePublish = await findWorkflowSkill(workflowId)
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   try {
     return await withDbReopenRetry(() => {
       const db = getDb()
@@ -180,7 +180,7 @@ export async function publishWorkflowLifecycle(
             db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
             db.workflowDeployments
               .where("[accountId+workflowId+environment]")
-              .equals([accountId, workflowId, "production"])
+              .equals([localAccountId, workflowId, "production"])
               .first(),
           ]).then(([existing, skills, versions, existingDeployment]) => {
             if (!existing) throw new Error(`publishWorkflow: workflow ${workflowId} not found`)
@@ -197,13 +197,14 @@ export async function publishWorkflowLifecycle(
             const version = createWorkflowVersion({
               workflow: existing,
               workflowInterface,
-              accountId,
+              accountId: localAccountId,
               sequence,
               createdAt: at,
               ...metadata,
             })
             const deploymentId =
-              existingDeployment?.id ?? workflowDeploymentId(accountId, workflowId, "production")
+              existingDeployment?.id ??
+              workflowDeploymentId(localAccountId, workflowId, "production")
             const deploymentRevision = (existingDeployment?.revision ?? 0) + 1
             const workflow: VisualWorkflow = {
               ...existing,
@@ -223,7 +224,7 @@ export async function publishWorkflowLifecycle(
               db.workflowVersions.add(version),
               db.workflowDeployments.put({
                 id: deploymentId,
-                accountId,
+                accountId: localAccountId,
                 workflowId,
                 environment: "production",
                 versionId: version.id,
@@ -295,7 +296,7 @@ async function deleteGeneratedSkill(skillId: string): Promise<void> {
 
 /** Explicitly remove a workflow's callable contract and generated Skill. */
 export async function unpublishWorkflowLifecycle(workflowId: string): Promise<void> {
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const db = getDb()
   await db.transaction(
     "rw",
@@ -308,7 +309,7 @@ export async function unpublishWorkflowLifecycle(workflowId: string): Promise<vo
         db.workflows.get(workflowId),
         db.workflowDeployments
           .where("[accountId+workflowId+environment]")
-          .equals([accountId, workflowId, "production"])
+          .equals([localAccountId, workflowId, "production"])
           .first(),
       ])
       if (stored) {
@@ -361,7 +362,7 @@ export async function publishWorkflowToStagingLifecycle(
   at: number,
   metadata: { versionName?: string; releaseNotes?: string; createdBy?: string } = {}
 ): Promise<PublishWorkflowToStagingResult> {
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   return withDbReopenRetry(() => {
     const db = getDb()
     return db.transaction(
@@ -375,7 +376,7 @@ export async function publishWorkflowToStagingLifecycle(
           db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
           db.workflowDeployments
             .where("[accountId+workflowId+environment]")
-            .equals([accountId, workflowId, "staging"])
+            .equals([localAccountId, workflowId, "staging"])
             .first(),
         ])
         if (!existing) throw new Error(`publishWorkflowToStaging: workflow ${workflowId} not found`)
@@ -387,19 +388,19 @@ export async function publishWorkflowToStagingLifecycle(
         const version = createWorkflowVersion({
           workflow: existing,
           workflowInterface,
-          accountId,
+          accountId: localAccountId,
           sequence,
           createdAt: at,
           ...metadata,
         })
         const deploymentId =
-          existingStaging?.id ?? workflowDeploymentId(accountId, workflowId, "staging")
+          existingStaging?.id ?? workflowDeploymentId(localAccountId, workflowId, "staging")
         const deploymentRevision = (existingStaging?.revision ?? 0) + 1
         await Promise.all([
           db.workflowVersions.add(version),
           db.workflowDeployments.put({
             id: deploymentId,
-            accountId,
+            accountId: localAccountId,
             workflowId,
             environment: "staging",
             versionId: version.id,
@@ -431,13 +432,13 @@ export async function promoteWorkflowStagingToProductionLifecycle(
   at: number,
   options: PromoteStagingToProductionOptions = {}
 ): Promise<PromoteStagingToProductionResult> {
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const db = getDb()
   const [storedDraft, stagingDeployment] = await Promise.all([
     db.workflows.get(workflowId),
     db.workflowDeployments
       .where("[accountId+workflowId+environment]")
-      .equals([accountId, workflowId, "staging"])
+      .equals([localAccountId, workflowId, "staging"])
       .first(),
   ])
   if (!storedDraft) throw new Error(`promoteWorkflow: workflow ${workflowId} not found`)
@@ -446,7 +447,7 @@ export async function promoteWorkflowStagingToProductionLifecycle(
     throw new Error(`promoteWorkflow: workflow ${workflowId} has no active staging deployment`)
   }
   const version = await db.workflowVersions.get(stagingDeployment.versionId)
-  if (!version || version.workflowId !== workflowId || version.accountId !== accountId) {
+  if (!version || version.workflowId !== workflowId || version.accountId !== localAccountId) {
     throw new Error(
       `promoteWorkflow: staging version ${stagingDeployment.versionId} is not owned by workflow ${workflowId}`
     )
@@ -478,7 +479,7 @@ export async function promoteWorkflowStagingToProductionLifecycle(
           db.workflows.get(workflowId),
           db.workflowDeployments
             .where("[accountId+workflowId+environment]")
-            .equals([accountId, workflowId, "production"])
+            .equals([localAccountId, workflowId, "production"])
             .first(),
           findWorkflowSkill(workflowId),
         ])
@@ -486,7 +487,7 @@ export async function promoteWorkflowStagingToProductionLifecycle(
         assertWorkflowWritable(currentDraft)
 
         const deploymentId =
-          prodDeployment?.id ?? workflowDeploymentId(accountId, workflowId, "production")
+          prodDeployment?.id ?? workflowDeploymentId(localAccountId, workflowId, "production")
         const deploymentRevision = (prodDeployment?.revision ?? 0) + 1
         const toolName = toolNameForWorkflow(version.definition)
         const published = {
@@ -510,7 +511,7 @@ export async function promoteWorkflowStagingToProductionLifecycle(
         await Promise.all([
           db.workflowDeployments.put({
             id: deploymentId,
-            accountId,
+            accountId: localAccountId,
             workflowId,
             environment: "production",
             versionId: version.id,
@@ -544,7 +545,7 @@ export async function rollbackWorkflowLifecycle(
   versionId: string,
   at: number
 ): Promise<PublishWorkflowResult> {
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const db = getDb()
   return db.transaction(
     "rw",
@@ -559,12 +560,12 @@ export async function rollbackWorkflowLifecycle(
         db.workflowVersions.get(versionId),
         db.workflowDeployments
           .where("[accountId+workflowId+environment]")
-          .equals([accountId, workflowId, "production"])
+          .equals([localAccountId, workflowId, "production"])
           .first(),
         findWorkflowSkill(workflowId),
       ])
       if (!stored) throw new Error(`rollbackWorkflow: workflow ${workflowId} not found`)
-      if (!version || version.workflowId !== workflowId || version.accountId !== accountId) {
+      if (!version || version.workflowId !== workflowId || version.accountId !== localAccountId) {
         throw new Error(
           `rollbackWorkflow: version ${versionId} is not owned by workflow ${workflowId}`
         )
@@ -716,7 +717,7 @@ export function replaceWorkflowWithPublication(
 
 /** Commit deletion of the workflow and generated Skill together with their tombstones. */
 export async function deleteWorkflowWithPublication(workflowId: string): Promise<void> {
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const db = getDb()
   await db.transaction(
     "rw",
@@ -727,7 +728,7 @@ export async function deleteWorkflowWithPublication(workflowId: string): Promise
     async () => {
       const deployment = await db.workflowDeployments
         .where("[accountId+workflowId+environment]")
-        .equals([accountId, workflowId, "production"])
+        .equals([localAccountId, workflowId, "production"])
         .first()
       if (deployment) {
         await db.workflowDeployments.put({

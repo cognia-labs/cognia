@@ -48,7 +48,7 @@ export interface WorkflowAppRunHandoffLedger {
     invocationId: string
     runId: string
     hostRef: string
-    accountId: string
+    localAccountId: string
     createDispatchId?: string
   }) => Promise<void>
 }
@@ -236,7 +236,7 @@ async function deliverAppRunHandoff(
           invocationId: payload.invocationId,
           runId: job.remoteRunId ?? payload.runId,
           hostRef: job.targetRef,
-          accountId: job.accountId,
+          localAccountId: job.accountId,
           createDispatchId: job.id,
         })
       }
@@ -281,7 +281,7 @@ async function deliverAppRunHandoff(
               invocationId: payload.invocationId,
               runId: reply.runId,
               hostRef: job.targetRef,
-              accountId: job.accountId,
+              localAccountId: job.accountId,
               createDispatchId: job.id,
             })
           }

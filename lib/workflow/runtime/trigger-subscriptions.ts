@@ -96,10 +96,11 @@ function rebuildIndex(rows: readonly DeployedTriggerDefinition[]): void {
  */
 export async function readDeployedTriggerDefinitions(): Promise<DeployedTriggerDefinition[]> {
   const db = getDb()
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const deployments = (await db.workflowDeployments.where("status").equals("active").toArray())
     .filter(
-      (deployment) => deployment.accountId === accountId && deployment.environment === "production"
+      (deployment) =>
+        deployment.accountId === localAccountId && deployment.environment === "production"
     )
     .sort((a, b) => a.workflowId.localeCompare(b.workflowId))
   if (deployments.length === 0) return []
@@ -298,7 +299,7 @@ export interface TriggerMatchContext {
   /** Marketplace integration identifiers and normalized event filters. */
   pluginId?: string
   integrationId?: string
-  accountId?: string
+  integrationAccountId?: string
   eventType?: string
   resourceKind?: string
   resourceId?: string
@@ -444,7 +445,13 @@ function matches(entry: SubscribedTrigger, ctx: TriggerMatchContext): boolean {
   ) {
     return false
   }
-  if (typeof p.accountId === "string" && p.accountId.length > 0 && ctx.accountId !== p.accountId) {
+  // The stored node param keeps its wire name; it filters on the integration account.
+  const integrationAccountFilter = p.accountId
+  if (
+    typeof integrationAccountFilter === "string" &&
+    integrationAccountFilter.length > 0 &&
+    ctx.integrationAccountId !== integrationAccountFilter
+  ) {
     return false
   }
   if (Array.isArray(p.eventTypes) && p.eventTypes.length > 0) {

@@ -105,6 +105,11 @@ describe("queued Host writes", () => {
       (await queueWorkflowSaveOnHost(workflow({ id: "wf_c" }))).id,
       { targetId: "host-other" }
     )
+    // Nor is a row another local profile queued (`MobileOutboundJobRow.accountId`).
+    await getDb().mobileOutboundQueue.update(
+      (await queueWorkflowSaveOnHost(workflow({ id: "wf_d" }))).id,
+      { accountId: "acct_other" }
+    )
     expect([...(await pendingWorkflowHostWriteIds())]).toEqual(["wf_a"])
   })
 })

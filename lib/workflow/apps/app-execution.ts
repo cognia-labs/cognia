@@ -117,7 +117,7 @@ export async function executePublishedWorkflowApp(input: {
   // quota; settle what their Hosts already finished before counting them.
   if (workflowAppReleaseHasQuota(release)) {
     const { refreshPlacedWorkflowAppRuns } = await import("./app-run-placement")
-    await refreshPlacedWorkflowAppRuns({ accountId: app.accountId, appId: app.id })
+    await refreshPlacedWorkflowAppRuns({ localAccountId: app.accountId, appId: app.id })
   }
   try {
     return await executeDeployedWorkflow({
@@ -147,7 +147,7 @@ export async function executePublishedWorkflowApp(input: {
       admissionCheck: ({ now }) =>
         assertWorkflowAppAdmissionQuota({
           appId: app.id,
-          accountId: app.accountId,
+          localAccountId: app.accountId,
           release,
           now,
         }),

@@ -479,7 +479,7 @@ describe("quota and sharing across Hosts", () => {
       }),
     }
     await refreshPlacedWorkflowAppRuns(
-      { accountId: getActiveAccountId(), appId: "wfa_1" },
+      { localAccountId: getActiveAccountId(), appId: "wfa_1" },
       deps(target)
     )
     expect((await onlyInvocation()).status).toBe("completed")

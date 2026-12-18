@@ -224,7 +224,7 @@ export async function probeWorkflowPlacement(
 }
 
 export interface GetWorkflowApiRunInput {
-  accountId: string
+  localAccountId: string
   runId: string
   scopes: readonly string[]
 }
@@ -246,7 +246,7 @@ export async function getWorkflowApiRun(
   input: GetWorkflowApiRunInput
 ): Promise<WorkflowApiRunView> {
   assertScope(input.scopes, "workflow:read")
-  const run = await getOwnedRun(input.accountId, input.runId)
+  const run = await getOwnedRun(input.localAccountId, input.runId)
   return {
     runId: run.id,
     workflowId: run.workflowId,
@@ -289,7 +289,7 @@ export async function listWorkflowApiEvents(input: ListWorkflowApiEventsInput): 
   terminal: boolean
 }> {
   assertScope(input.scopes, "workflow:read")
-  const run = await getOwnedRun(input.accountId, input.runId)
+  const run = await getOwnedRun(input.localAccountId, input.runId)
   const limit = Math.max(1, Math.min(input.limit ?? 200, 1_000))
   const events = await getDb()
     .workflowRunEvents.where("[runId+sequence]")
@@ -327,7 +327,7 @@ export async function cancelWorkflowApiRun(input: CancelWorkflowApiRunInput): Pr
   mode: string
 }> {
   assertScope(input.scopes, "workflow:run")
-  await getOwnedRun(input.accountId, input.runId)
+  await getOwnedRun(input.localAccountId, input.runId)
   const result = await cancelWorkflowRun(
     input.runId,
     `cancelled via workflow API by ${input.caller}`
@@ -370,14 +370,14 @@ export async function dispatchWorkflowApiBridgeCommand(
   payload: Record<string, unknown>
 ): Promise<WorkflowApiBridgeResponse> {
   try {
-    const accountId = requiredString(payload, "accountId")
+    const localAccountId = requiredString(payload, "accountId")
     const scopes = scopesFrom(payload)
     switch (command) {
       case "workflow_api_run_create":
         return {
           ok: true,
           data: await createWorkflowApiRun({
-            accountId,
+            accountId: localAccountId,
             deploymentId: requiredString(payload, "deploymentId"),
             caller: requiredString(payload, "caller"),
             scopes,
@@ -391,7 +391,7 @@ export async function dispatchWorkflowApiBridgeCommand(
         return {
           ok: true,
           data: await getWorkflowApiRun({
-            accountId,
+            localAccountId,
             runId: requiredString(payload, "runId"),
             scopes,
           }),
@@ -412,7 +412,7 @@ export async function dispatchWorkflowApiBridgeCommand(
         return {
           ok: true,
           data: await listWorkflowApiEvents({
-            accountId,
+            localAccountId,
             runId: requiredString(payload, "runId"),
             scopes,
             afterSequence,
@@ -423,7 +423,7 @@ export async function dispatchWorkflowApiBridgeCommand(
         return {
           ok: true,
           data: await cancelWorkflowApiRun({
-            accountId,
+            localAccountId,
             runId: requiredString(payload, "runId"),
             caller: requiredString(payload, "caller"),
             scopes,

@@ -52,19 +52,19 @@ function refused(code: string, message: string, retryable = false): WorkflowAppH
 
 /** Admit the exact release-locked version another Host already admitted as an App run. */
 export async function createWorkflowAppRunHandoff(input: {
-  accountId: string
+  localAccountId: string
   callerDeviceId: string
   request: WorkflowAppHandoffCreateRequest
 }): Promise<WorkflowAppHandoffCreateReply> {
   const { request } = input
-  if (input.accountId !== getActiveAccountId()) {
+  if (input.localAccountId !== getActiveAccountId()) {
     return refused("deployment_not_found", "Workflow deployment was not found")
   }
   const version = await getWorkflowVersion(request.versionId)
   if (
     !version ||
     version.workflowId !== request.workflowId ||
-    version.accountId !== input.accountId
+    version.accountId !== input.localAccountId
   ) {
     return refused("version_not_found", "This Host does not have the release's workflow version")
   }
@@ -74,7 +74,7 @@ export async function createWorkflowAppRunHandoff(input: {
       "This Host's copy of the release's workflow version differs"
     )
   }
-  const deployment = await getWorkflowDeploymentById(request.deploymentId, input.accountId)
+  const deployment = await getWorkflowDeploymentById(request.deploymentId, input.localAccountId)
   if (
     !deployment ||
     deployment.status !== "active" ||
@@ -130,17 +130,17 @@ export async function createWorkflowAppRunHandoff(input: {
 
 /** The run, if `callerDeviceId`'s Host handed it over to this Host's active account. */
 async function ownedHandoffRun(
-  accountId: string,
+  localAccountId: string,
   callerDeviceId: string,
   runId: string
 ): Promise<boolean> {
-  if (accountId !== getActiveAccountId()) return false
+  if (localAccountId !== getActiveAccountId()) return false
   const run = await getDb().workflowRuns.get(runId)
   const invocationId = run?.executionBinding?.invocationId
   if (!invocationId) return false
   const invocation = await getDb().workflowInvocations.get(invocationId)
   return (
-    invocation?.accountId === accountId &&
+    invocation?.accountId === localAccountId &&
     invocation.runId === runId &&
     invocation.caller === handoffCaller(callerDeviceId)
   )
@@ -187,21 +187,21 @@ async function judgeDisclosure(
 
 /** Status (and optionally events and a disclosure verdict) of a handed-over run. */
 export async function getHandoffRun(input: {
-  accountId: string
+  localAccountId: string
   callerDeviceId: string
   request: HandoffRunGetRequest
 }): Promise<HandoffRunReply> {
   const { request } = input
-  if (!(await ownedHandoffRun(input.accountId, input.callerDeviceId, request.runId))) {
+  if (!(await ownedHandoffRun(input.localAccountId, input.callerDeviceId, request.runId))) {
     return { run: null }
   }
   const scopes = ["workflow:read"] as const
   const [run, usage, events, disclosure] = await Promise.all([
-    getWorkflowApiRun({ accountId: input.accountId, runId: request.runId, scopes }),
+    getWorkflowApiRun({ localAccountId: input.localAccountId, runId: request.runId, scopes }),
     runUsage(request.runId),
     request.afterSequence !== undefined
       ? listWorkflowApiEvents({
-          accountId: input.accountId,
+          localAccountId: input.localAccountId,
           runId: request.runId,
           scopes,
           afterSequence: request.afterSequence,
@@ -222,15 +222,15 @@ export async function getHandoffRun(input: {
 
 /** Cancel a handed-over run on behalf of the Host that handed it over. */
 export async function cancelHandoffRun(input: {
-  accountId: string
+  localAccountId: string
   callerDeviceId: string
   runId: string
 }): Promise<HandoffRunCancelReply> {
-  if (!(await ownedHandoffRun(input.accountId, input.callerDeviceId, input.runId))) {
+  if (!(await ownedHandoffRun(input.localAccountId, input.callerDeviceId, input.runId))) {
     return { runId: input.runId, found: false, cancelled: false, mode: "not-found" }
   }
   const result = await cancelWorkflowApiRun({
-    accountId: input.accountId,
+    localAccountId: input.localAccountId,
     runId: input.runId,
     caller: handoffCaller(input.callerDeviceId),
     scopes: ["workflow:run"],

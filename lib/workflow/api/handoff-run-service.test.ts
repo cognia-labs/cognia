@@ -75,9 +75,9 @@ async function settled(runId: string): Promise<string> {
 describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
   it("admits exactly the locked version under the serving run id, once per serving invocation", async () => {
     const request = await publishedApp()
-    const accountId = getActiveAccountId()
+    const localAccountId = getActiveAccountId()
     const first = await createWorkflowAppRunHandoff({
-      accountId,
+      localAccountId,
       callerDeviceId: "dev-a",
       request,
     })
@@ -86,7 +86,7 @@ describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
 
     // A redelivered job (same serving invocation id) maps to the same run.
     const replay = await createWorkflowAppRunHandoff({
-      accountId,
+      localAccountId,
       callerDeviceId: "dev-a",
       request,
     })
@@ -113,24 +113,29 @@ describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
 
   it("never counts the App's quota a second time on the target", async () => {
     const request = await publishedApp()
-    const accountId = getActiveAccountId()
-    await createWorkflowAppRunHandoff({ accountId, callerDeviceId: "dev-a", request })
+    const localAccountId = getActiveAccountId()
+    await createWorkflowAppRunHandoff({ localAccountId, callerDeviceId: "dev-a", request })
     const release = {
       snapshot: { quota: { concurrentRuns: 1, requestsPerMinute: 1 } },
     } as unknown as WorkflowAppRelease
     // The handed-over run is admitted as `host:dev-a`, never as an `app:` caller.
     await expect(
-      assertWorkflowAppAdmissionQuota({ appId: "wfa_1", accountId, release, now: Date.now() })
+      assertWorkflowAppAdmissionQuota({
+        appId: "wfa_1",
+        localAccountId,
+        release,
+        now: Date.now(),
+      })
     ).resolves.toBeUndefined()
     await settled("run_from_serving_host")
   })
 
   it("refuses a missing version, a different digest and an inactive deployment, typed and final", async () => {
     const request = await publishedApp()
-    const accountId = getActiveAccountId()
+    const localAccountId = getActiveAccountId()
     await expect(
       createWorkflowAppRunHandoff({
-        accountId,
+        localAccountId,
         callerDeviceId: "dev-a",
         request: { ...request, versionId: "wfv_missing" },
       })
@@ -140,7 +145,7 @@ describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
     })
     await expect(
       createWorkflowAppRunHandoff({
-        accountId,
+        localAccountId,
         callerDeviceId: "dev-a",
         request: { ...request, expectedVersionDigest: "wfv1:other" },
       })
@@ -150,10 +155,14 @@ describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
     })
     await getDb().workflowDeployments.update(request.deploymentId, { status: "disabled" })
     await expect(
-      createWorkflowAppRunHandoff({ accountId, callerDeviceId: "dev-a", request })
+      createWorkflowAppRunHandoff({ localAccountId, callerDeviceId: "dev-a", request })
     ).resolves.toMatchObject({ outcome: "refused", refusal: { code: "deployment_not_found" } })
     await expect(
-      createWorkflowAppRunHandoff({ accountId: "other-account", callerDeviceId: "dev-a", request })
+      createWorkflowAppRunHandoff({
+        localAccountId: "other-account",
+        callerDeviceId: "dev-a",
+        request,
+      })
     ).resolves.toMatchObject({ outcome: "refused", refusal: { code: "deployment_not_found" } })
     expect(await getDb().workflowInvocations.count()).toBe(0)
   })
@@ -162,8 +171,8 @@ describe("createWorkflowAppRunHandoff (WF-13 target)", () => {
 describe("host-scoped reads of a handed-over run", () => {
   it("answers only the Host that handed the run over, with usage, events and a disclosure verdict", async () => {
     const request = await publishedApp()
-    const accountId = getActiveAccountId()
-    await createWorkflowAppRunHandoff({ accountId, callerDeviceId: "dev-a", request })
+    const localAccountId = getActiveAccountId()
+    await createWorkflowAppRunHandoff({ localAccountId, callerDeviceId: "dev-a", request })
     await settled("run_from_serving_host")
     await getDb().sessionUsage.put({
       messageId: "wf:run_from_serving_host:prompt",
@@ -182,7 +191,7 @@ describe("host-scoped reads of a handed-over run", () => {
     mockCheckPersonalSink.mockResolvedValue({ outcome: "allow" })
 
     const reply = await getHandoffRun({
-      accountId,
+      localAccountId,
       callerDeviceId: "dev-a",
       request: {
         runId: "run_from_serving_host",
@@ -205,13 +214,13 @@ describe("host-scoped reads of a handed-over run", () => {
     // Another Host, even a paired one, learns nothing about the run.
     await expect(
       getHandoffRun({
-        accountId,
+        localAccountId,
         callerDeviceId: "dev-b",
         request: { runId: "run_from_serving_host" },
       })
     ).resolves.toEqual({ run: null })
     await expect(
-      cancelHandoffRun({ accountId, callerDeviceId: "dev-b", runId: "run_from_serving_host" })
+      cancelHandoffRun({ localAccountId, callerDeviceId: "dev-b", runId: "run_from_serving_host" })
     ).resolves.toEqual({
       runId: "run_from_serving_host",
       found: false,
@@ -222,8 +231,8 @@ describe("host-scoped reads of a handed-over run", () => {
 
   it("withholds when the run's personal sink withholds or cannot decide", async () => {
     const request = await publishedApp()
-    const accountId = getActiveAccountId()
-    await createWorkflowAppRunHandoff({ accountId, callerDeviceId: "dev-a", request })
+    const localAccountId = getActiveAccountId()
+    await createWorkflowAppRunHandoff({ localAccountId, callerDeviceId: "dev-a", request })
     await settled("run_from_serving_host")
     mockCheckPersonalSink.mockResolvedValueOnce({
       outcome: "withhold",
@@ -233,7 +242,7 @@ describe("host-scoped reads of a handed-over run", () => {
     const disclosure = { payload: "{}", label: "public workflow result" }
     await expect(
       getHandoffRun({
-        accountId,
+        localAccountId,
         callerDeviceId: "dev-a",
         request: { runId: "run_from_serving_host", disclosure },
       })
@@ -241,7 +250,7 @@ describe("host-scoped reads of a handed-over run", () => {
     mockCheckPersonalSink.mockRejectedValueOnce(new Error("Personal sink execution unavailable"))
     await expect(
       getHandoffRun({
-        accountId,
+        localAccountId,
         callerDeviceId: "dev-a",
         request: { runId: "run_from_serving_host", disclosure },
       })
@@ -252,11 +261,11 @@ describe("host-scoped reads of a handed-over run", () => {
 
   it("lets the handing-over Host cancel its run", async () => {
     const request = await publishedApp()
-    const accountId = getActiveAccountId()
-    await createWorkflowAppRunHandoff({ accountId, callerDeviceId: "dev-a", request })
+    const localAccountId = getActiveAccountId()
+    await createWorkflowAppRunHandoff({ localAccountId, callerDeviceId: "dev-a", request })
     await settled("run_from_serving_host")
     const result = await cancelHandoffRun({
-      accountId,
+      localAccountId,
       callerDeviceId: "dev-a",
       runId: "run_from_serving_host",
     })

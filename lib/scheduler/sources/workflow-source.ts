@@ -165,13 +165,14 @@ function cronParams(node: WorkflowNode): {
  */
 export async function listWorkflowSchedules(): Promise<WorkflowScheduleEntry[]> {
   const db = getDb()
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const [drafts, deployments] = await Promise.all([
     db.workflows.toArray(),
     db.workflowDeployments.where("status").equals("active").toArray(),
   ])
   const live = deployments.filter(
-    (deployment) => deployment.accountId === accountId && deployment.environment === "production"
+    (deployment) =>
+      deployment.accountId === localAccountId && deployment.environment === "production"
   )
   const versions = await db.workflowVersions.bulkGet(live.map((deployment) => deployment.versionId))
   const deployedDefinitions = new Map<string, VisualWorkflow>()
@@ -180,7 +181,7 @@ export async function listWorkflowSchedules(): Promise<WorkflowScheduleEntry[]> 
     if (
       version &&
       version.workflowId === deployment.workflowId &&
-      version.accountId === accountId
+      version.accountId === localAccountId
     ) {
       deployedDefinitions.set(deployment.workflowId, version.definition)
     }

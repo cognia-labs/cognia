@@ -19,7 +19,7 @@ export class WorkflowAppQuotaError extends Error {
 
 export async function assertWorkflowAppAdmissionQuota(input: {
   appId: string
-  accountId: string
+  localAccountId: string
   release: WorkflowAppRelease
   now: number
 }): Promise<void> {
@@ -29,7 +29,7 @@ export async function assertWorkflowAppAdmissionQuota(input: {
   const invocations = await getDb()
     .workflowInvocations.filter(
       (invocation) =>
-        invocation.accountId === input.accountId && invocation.caller.startsWith(prefix)
+        invocation.accountId === input.localAccountId && invocation.caller.startsWith(prefix)
     )
     .toArray()
 
