@@ -46,7 +46,7 @@ import {
   type CloudSessionState,
 } from "@/lib/identity/cloud-session"
 import { clearHostDeployment } from "@/lib/identity/host-person"
-import { completeSignOut } from "@/lib/identity/complete-sign-in"
+import type { CloudSignOutOutcome } from "@/lib/identity/cloud-sign-out"
 import {
   KNOWN_SOCIAL_PROVIDERS,
   discoverDeployment,
@@ -63,13 +63,7 @@ import {
   type DeploymentSourceDeps,
 } from "@/lib/identity/deployment-source"
 import { officialDeployment, type OfficialDeployment } from "@/lib/identity/official-deployment"
-import {
-  signOutFromLogto,
-  signOutLeftTokensLive,
-  signOutRevocationWarning,
-  type LogtoSignOutRevocationWarning,
-} from "@/lib/logto/app-session"
-import { tryOpenUrl } from "@/lib/native/opener"
+import { useCloudSignOut } from "@/hooks/account/use-cloud-sign-out"
 import { useAccountStore } from "@/stores/account/account-store"
 
 export interface CloudDeploymentCardDeps {
@@ -77,12 +71,10 @@ export interface CloudDeploymentCardDeps {
   localAccountId?: string
   discover?: (source: DeploymentSource) => Promise<DeploymentDiscovery>
   readState?: (localAccountId: string) => Promise<CloudSessionState>
-  signOut?: (localAccountId: string) => Promise<{
-    endSessionUrl?: string | null
-    endSessionOpened?: boolean
-    tokensLive: boolean
-    revocationWarning?: LogtoSignOutRevocationWarning | null
-  }>
+  /** Defaults to `signOutOfCloud`; the outcome is announced by `useCloudSignOut`. */
+  signOut?: (localAccountId: string) => Promise<CloudSignOutOutcome>
+  /** Opens the issuer's logout page. Defaults to the platform opener. */
+  openUrl?: (url: string) => Promise<boolean>
   /** What "sign in" does once the offline choice is withdrawn. */
   reload?: () => void
   /** Forget the desktop host's own trust anchor. Defaults to the Tauri command. */
@@ -101,20 +93,6 @@ export interface CloudDeploymentCardProps {
   deps?: CloudDeploymentCardDeps
 }
 
-async function defaultSignOut(
-  localAccountId: string
-): ReturnType<NonNullable<CloudDeploymentCardDeps["signOut"]>> {
-  const report = await signOutFromLogto({
-    localAccountId,
-    afterClear: (context) => completeSignOut({ localAccountId, ...context }),
-  })
-  return {
-    endSessionUrl: report.endSessionUrl ?? null,
-    tokensLive: signOutLeftTokensLive(report),
-    revocationWarning: signOutRevocationWarning(report),
-  }
-}
-
 function defaultReload(): void {
   window.location.reload()
 }
@@ -129,6 +107,10 @@ export function CloudDeploymentCard({
   const depsRef = useRef(deps)
   useEffect(() => {
     depsRef.current = deps
+  })
+  const runSignOut = useCloudSignOut({
+    ...(deps.signOut ? { signOut: deps.signOut } : {}),
+    ...(deps.openUrl ? { openUrl: deps.openUrl } : {}),
   })
   const servedAccountId = useAccountStore(
     (store) => store.unlockedAccountId ?? store.activeAccountId
@@ -276,21 +258,10 @@ export function CloudDeploymentCard({
   const signOut = async () => {
     setBusy(true)
     try {
-      const report = await (depsRef.current.signOut ?? defaultSignOut)(localAccountId)
-      toast.success(t("signOutDone"))
-      const warning = report.revocationWarning ?? (report.tokensLive ? "failed" : null)
-      if (warning === "failed") toast.warning(t("revocationFailed"))
-      else if (warning === "unsupported") toast.warning(t("revocationUnsupported"))
-      if (report.endSessionUrl) {
-        const opened = report.endSessionOpened ?? (await tryOpenUrl(report.endSessionUrl))
-        if (!opened) toast.warning(t("endSessionBlocked"))
-      }
-      await reloadSession()
-    } catch (cause) {
-      toast.error(
-        t("signOutFailed", { message: cause instanceof Error ? cause.message : String(cause) })
-      )
+      // The hook announces the outcome; the card shows what the profile now reads.
+      await runSignOut(localAccountId)
     } finally {
+      await reloadSession()
       setBusy(false)
     }
   }

@@ -438,3 +438,46 @@ it("still arms idle locking for a remembered profile outside the desktop shell",
   act(() => jest.advanceTimersByTime(FIVE_MINUTES + 1))
   expect(lockMock).toHaveBeenCalledTimes(1)
 })
+
+it("arms exactly when the shared idle-lock policy says the lock applies", () => {
+  // Settings describes the idle lock from `resolveIdleLockPolicy`; the hook
+  // must agree with it, or the overview would promise a countdown nobody runs.
+  const { resolveIdleLockPolicy, currentIdleLockEnvironment } = jest.requireActual<
+    typeof import("@/lib/accounts/idle-lock-policy")
+  >("@/lib/accounts/idle-lock-policy")
+  const cases: Array<() => void> = [
+    () => {
+      mockRemembered = true
+      enterTauriShell()
+    },
+    () => {
+      mockPetRole = "overlay"
+    },
+    () => {
+      setEnv("NODE_ENV", "development")
+    },
+    () => {},
+  ]
+  for (const arrange of cases) {
+    mockRemembered = false
+    mockPetRole = null
+    setEnv("NODE_ENV", ORIGINAL_NODE_ENV)
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    lockMock.mockClear()
+    arrange()
+    const policy = resolveIdleLockPolicy(
+      {
+        minutes: 5,
+        unlockedAccountId: mockUnlockedAccountId,
+        unlockedAccount: mockRemembered
+          ? ({ id: mockUnlockedAccountId, rememberOnDevice: true } as never)
+          : null,
+      },
+      currentIdleLockEnvironment()
+    )
+    const { unmount } = renderHook(() => useAutoLockOnIdle())
+    act(() => jest.advanceTimersByTime(FIVE_MINUTES + 1))
+    expect(lockMock).toHaveBeenCalledTimes(policy.applies ? 1 : 0)
+    unmount()
+  }
+})

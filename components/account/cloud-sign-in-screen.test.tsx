@@ -439,6 +439,73 @@ describe("CloudSignInScreen", () => {
     expect(screen.queryByTestId("cloud-sign-in-offline")).not.toBeInTheDocument()
   })
 
+  it("offers the owner's sign-in or another profile when the profile belongs to someone else", () => {
+    const onSignInAsOwner = jest.fn()
+    const onManageProfiles = jest.fn()
+    const h = handlers()
+    render(
+      <CloudSignInScreen
+        view={{ kind: "bound-to-another", ownerName: "Ada" }}
+        error={null}
+        busy={false}
+        {...h}
+        onSignInAsOwner={onSignInAsOwner}
+        onManageProfiles={onManageProfiles}
+      />
+    )
+    const view = screen.getByTestId("cloud-sign-in-bound-to-another")
+    expect(view).toHaveTextContent("boundToAnother.title(Ada)")
+    fireEvent.click(screen.getByTestId("cloud-sign-in-bound-owner"))
+    expect(onSignInAsOwner).toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-bound-profiles"))
+    expect(onManageProfiles).toHaveBeenCalled()
+    // Signing the owner out is never offered as the way forward.
+    expect(screen.queryByTestId("cloud-sign-in-sign-out")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("cloud-sign-in-offline"))
+    expect(h.onContinueOffline).toHaveBeenCalled()
+  })
+
+  it("names an unknown owner generically", () => {
+    render(
+      <CloudSignInScreen
+        view={{ kind: "bound-to-another", ownerName: null }}
+        error={null}
+        busy
+        {...handlers()}
+        onSignInAsOwner={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("cloud-sign-in-bound-owner")).toHaveTextContent(
+      "boundToAnother.signInAsOwner(boundToAnother.unknownOwner)"
+    )
+    expect(screen.getByTestId("cloud-sign-in-bound-owner")).toBeDisabled()
+    expect(screen.queryByTestId("cloud-sign-in-bound-profiles")).not.toBeInTheDocument()
+  })
+
+  it("says an invitation waits for the connection, and offers to drop it rather than to continue an organization", () => {
+    const onRetryInvitation = jest.fn()
+    const onContinueCurrent = jest.fn()
+    render(
+      <CloudSignInScreen
+        view={{ kind: "invitation-failed", waitingForNetwork: true }}
+        error={null}
+        busy={false}
+        {...handlers()}
+        onRetryInvitation={onRetryInvitation}
+        onContinueCurrent={onContinueCurrent}
+      />
+    )
+    const view = screen.getByTestId("cloud-sign-in-invitation-failed")
+    expect(view).toHaveTextContent("invitation.waitingTitle")
+    expect(view).toHaveTextContent("invitation.waitingBody")
+    fireEvent.click(screen.getByTestId("cloud-sign-in-invitation-retry"))
+    expect(onRetryInvitation).toHaveBeenCalled()
+    const dismiss = screen.getByTestId("cloud-sign-in-invitation-continue")
+    expect(dismiss).toHaveTextContent("invitation.dismiss")
+    fireEvent.click(dismiss)
+    expect(onContinueCurrent).toHaveBeenCalled()
+  })
+
   it("keeps horizontal padding on the inner section so safe-area-px cannot collapse it to zero", () => {
     render(
       <CloudSignInScreen view={{ kind: "checking" }} error={null} busy={false} {...handlers()} />

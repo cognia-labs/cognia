@@ -13,12 +13,12 @@
   "bioCounter": "{count} / {max}",
   "bioLabel": "Bio",
   "bioPlaceholder": "A short line about you (optional).",
-  "description": "Your local display name, avatar and bio. Stored on this device, synced to companion devices, and included in backups — no cloud account.",
-  "displayNameHint": "Leave empty to use the name derived from your subscription account.",
+  "description": "How you appear in this app: display name, avatar, status and bio. Saved with this local profile's settings, synced to its companion devices and included in its backups. Editing it changes only this app profile, not the local profile name or your cloud account name.",
+  "displayNameHint": "Changes only this app profile's name. Leave it empty to show your model subscription's email prefix instead.",
   "displayNameLabel": "Display name",
   "displayNamePlaceholder": "How should we call you?",
-  "emailReadOnly": "Signed in as {email}",
-  "fallbackName": "Signed-out",
+  "emailReadOnly": "Model subscription email: {email}",
+  "fallbackName": "No display name",
   "previewHint": "Add a status to show what you're up to.",
   "previewTitle": "How you appear",
   "pronounsHint": "Shown next to your name on companion devices.",
@@ -29,5 +29,9 @@
   "statusPlaceholder": "What you're up to (optional).",
   "timezoneHint": "Used for notifications, greetings, and new goals & schedules. Defaults to this device's zone.",
   "timezoneLabel": "Timezone",
-  "title": "Profile"
+  "title": "App profile",
+  "nameSource": {
+    "appProfile": "Name set in this app profile.",
+    "subscriptionEmail": "Taken from your model subscription's email until you set a display name here."
+  }
 }

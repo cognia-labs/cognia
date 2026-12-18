@@ -69,6 +69,7 @@ function buildResult(overrides: Record<string, unknown> = {}) {
     profile: {},
     loaded: true,
     resolvedDisplayName: null as string | null,
+    displayNameSource: null as "app-profile" | "subscription-email" | null,
     resolvedAvatarUrl: null as string | null,
     email: "",
     credentialLoading: false,
@@ -290,5 +291,47 @@ describe("ProfileSection", () => {
     render(<ProfileSection />)
     fireEvent.click(screen.getByTestId("profile-timezone"))
     expect(result.save).toHaveBeenCalledWith({ timezone: "Asia/Tokyo" })
+  })
+
+  it("labels a name set in this app profile as its own", () => {
+    mockUseUserProfile.mockReturnValue(
+      baseResult({
+        profile: { displayName: "Max" },
+        resolvedDisplayName: "Max",
+        displayNameSource: "app-profile",
+      })
+    )
+    render(<ProfileSection />)
+    const source = screen.getByTestId("profile-name-source")
+    expect(source).toHaveAttribute("data-source", "app-profile")
+    expect(source).toHaveTextContent("nameSource.appProfile")
+  })
+
+  it("says when the name shown is only the model subscription's email prefix", () => {
+    mockUseUserProfile.mockReturnValue(
+      baseResult({
+        resolvedDisplayName: "max",
+        displayNameSource: "subscription-email",
+        email: "max@example.com",
+      })
+    )
+    render(<ProfileSection />)
+    const source = screen.getByTestId("profile-name-source")
+    expect(source).toHaveAttribute("data-source", "subscription-email")
+    expect(source).toHaveTextContent("nameSource.subscriptionEmail")
+  })
+
+  it("treats a name being typed as this app profile's", () => {
+    mockUseUserProfile.mockReturnValue(
+      baseResult({ resolvedDisplayName: "max", displayNameSource: "subscription-email" })
+    )
+    render(<ProfileSection />)
+    fireEvent.change(screen.getByTestId("profile-display-name"), { target: { value: "Ada" } })
+    expect(screen.getByTestId("profile-name-source")).toHaveAttribute("data-source", "app-profile")
+  })
+
+  it("shows no source line when no name resolves", () => {
+    render(<ProfileSection />)
+    expect(screen.queryByTestId("profile-name-source")).not.toBeInTheDocument()
   })
 })

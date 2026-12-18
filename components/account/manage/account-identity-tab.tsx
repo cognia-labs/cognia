@@ -29,8 +29,15 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { type CollabAccountMembership } from "@/lib/collab/client"
 import { sessionMatchesDeployment, type CloudSessionState } from "@/lib/identity/cloud-session"
-import { completeSignOut } from "@/lib/identity/complete-sign-in"
+import type { CloudSignOutOutcome } from "@/lib/identity/cloud-sign-out"
 import { type DeploymentDiscovery } from "@/lib/identity/deployment-discovery"
+import {
+  HostLinkRetryRefused,
+  readHostLink,
+  retryHostLink,
+  type HostLinkDeps,
+  type HostLinkState,
+} from "@/lib/identity/host-link"
 import { subscribeDeploymentSource } from "@/lib/identity/deployment-source"
 import type { OfficialLinkedIdentitiesState } from "@/lib/identity/official-linked-identities"
 import { issuerIdentities } from "@/lib/identity/issuer-identities"
@@ -43,13 +50,7 @@ import {
   type OrgSwitchSnapshot,
 } from "@/lib/identity/org-switch"
 import { requestCloudSignIn } from "@/lib/identity/sign-in-request"
-import {
-  signOutFromLogto,
-  signOutLeftTokensLive,
-  signOutRevocationWarning,
-  type LogtoSignOutRevocationWarning,
-} from "@/lib/logto/app-session"
-import { tryOpenUrl } from "@/lib/native/opener"
+import { useCloudSignOut } from "@/hooks/account/use-cloud-sign-out"
 import { forgetOfflineChoice } from "@/components/account/cloud-sign-in-gate"
 import { CloudDeploymentCard } from "@/components/settings/companion/cloud-deployment-card"
 import { OfficialAccountAccess } from "@/components/account/manage/official-account-access"
@@ -61,34 +62,20 @@ import { useAccountStore } from "@/stores/account/account-store"
 import type { LocalAccountRecord } from "@/lib/accounts/account-types"
 
 export interface AccountIdentityTabDeps extends OrgSwitchDeps {
-  signOut?: (localAccountId: string) => Promise<{
-    endSessionUrl?: string | null
-    endSessionOpened?: boolean
-    tokensLive: boolean
-    revocationWarning?: LogtoSignOutRevocationWarning | null
-  }>
+  /** Defaults to `signOutOfCloud`; the outcome is announced by `useCloudSignOut`. */
+  signOut?: (localAccountId: string) => Promise<CloudSignOutOutcome>
+  /** Opens the issuer's logout page. Defaults to the platform opener. */
+  openUrl?: (url: string) => Promise<boolean>
   reload?: () => void
   /** Ask the gate for its sign-in screen. Defaults to the request bus. */
   requestSignIn?: (localAccountId: string) => void
+  /** The desktop host's record of the signed-in person. */
+  hostLink?: HostLinkDeps
 }
 
 export interface AccountIdentityTabProps {
   account: LocalAccountRecord
   deps?: AccountIdentityTabDeps
-}
-
-async function defaultSignOut(
-  localAccountId: string
-): ReturnType<NonNullable<AccountIdentityTabDeps["signOut"]>> {
-  const report = await signOutFromLogto({
-    localAccountId,
-    afterClear: (context) => completeSignOut({ localAccountId, ...context }),
-  })
-  return {
-    endSessionUrl: report.endSessionUrl ?? null,
-    tokensLive: signOutLeftTokensLive(report),
-    revocationWarning: signOutRevocationWarning(report),
-  }
 }
 
 export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabProps) {
@@ -114,6 +101,26 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
   useEffect(() => {
     depsRef.current = deps
   })
+  const runSignOut = useCloudSignOut({
+    ...(deps.signOut ? { signOut: deps.signOut } : {}),
+    ...(deps.openUrl ? { openUrl: deps.openUrl } : {}),
+  })
+  const [hostLink, setHostLink] = useState<{ userId: string; state: HostLinkState } | null>(null)
+  const [hostLinkBusy, setHostLinkBusy] = useState(false)
+  const activeUserId = state?.status === "active" && isServedProfile ? state.identity.userId : null
+
+  // The desktop host's record follows the signed-in person. Read per person,
+  // and a stale answer for a previous person is dropped.
+  useEffect(() => {
+    if (!activeUserId) return
+    let cancelled = false
+    void readHostLink(account.id, activeUserId, depsRef.current.hostLink).then((next) => {
+      if (!cancelled) setHostLink({ userId: activeUserId, state: next })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [account.id, activeUserId])
 
   const load = useCallback(async () => {
     const request = loadOrgSwitchSnapshot(account.id, depsRef.current)
@@ -149,6 +156,26 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
     }
   }, [load])
 
+  const retryHost = async () => {
+    if (!activeUserId) return
+    setHostLinkBusy(true)
+    try {
+      const next = await retryHostLink(account.id, activeUserId, depsRef.current.hostLink)
+      setHostLink({ userId: activeUserId, state: next })
+    } catch (cause) {
+      toast.error(
+        cause instanceof HostLinkRetryRefused
+          ? t("hostLink.retryRefused")
+          : t("hostLink.retryFailed", {
+              message: cause instanceof Error ? cause.message : String(cause),
+            })
+      )
+      await load()
+    } finally {
+      setHostLinkBusy(false)
+    }
+  }
+
   const switchTo = async (membership: CollabAccountMembership) => {
     if (!isServedProfile) {
       toast.error(t("signInOtherProfile"))
@@ -180,23 +207,11 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
     }
     setBusy(true)
     try {
-      const report = await (depsRef.current.signOut ?? defaultSignOut)(account.id)
-      toast.success(t("signOutDone"))
-      const warning = report.revocationWarning ?? (report.tokensLive ? "failed" : null)
-      if (warning === "failed") toast.warning(t("revocationFailed"))
-      else if (warning === "unsupported") toast.warning(t("revocationUnsupported"))
-      if (report.endSessionUrl) {
-        const opened = report.endSessionOpened ?? (await tryOpenUrl(report.endSessionUrl))
-        if (!opened) toast.warning(t("endSessionBlocked"))
-      }
-      await load()
-    } catch (cause) {
-      toast.error(
-        t("signOutFailed", {
-          message: cause instanceof Error ? cause.message : String(cause),
-        })
-      )
+      // The outcome (complete, partial, failed, superseded) is announced by the
+      // hook. Whatever it was, the tab shows what the profile now reads.
+      await runSignOut(account.id)
     } finally {
+      await load()
       setBusy(false)
     }
   }
@@ -341,6 +356,33 @@ export function AccountIdentityTab({ account, deps = {} }: AccountIdentityTabPro
               ? t("sessionExpires", { date: new Date(state.session.expiresAt).toLocaleString() })
               : t("sessionUnknownExpiry")}
           </dd>
+          {hostLink &&
+          hostLink.userId === state.identity.userId &&
+          hostLink.state !== "not-applicable" ? (
+            <>
+              <dt className="text-muted-foreground">{t("hostLink.label")}</dt>
+              <dd
+                className="flex flex-wrap items-center gap-2 text-xs"
+                data-testid="account-identity-host-link"
+                data-state={hostLink.state}
+              >
+                <span role="status">{t(`hostLink.${hostLink.state}`)}</span>
+                {hostLink.state !== "connected" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-xs"
+                    disabled={hostLinkBusy || busy}
+                    onClick={() => void retryHost()}
+                    data-testid="account-identity-host-link-retry"
+                  >
+                    {hostLinkBusy ? t("hostLink.retrying") : t("hostLink.retry")}
+                  </Button>
+                ) : null}
+              </dd>
+            </>
+          ) : null}
         </dl>
       ) : (
         <p className="text-sm text-muted-foreground" data-testid="account-identity-signed-out">

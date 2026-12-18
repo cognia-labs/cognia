@@ -74,13 +74,26 @@ export function subscribeAccountScopeChanged(listener: () => void): () => void {
   }
 }
 
+/**
+ * The profile an operation was started for is no longer the open one: it was
+ * locked, switched or reopened. A typed error so callers can tell "this result
+ * belongs to a profile that is gone" from a storage or network failure.
+ */
+export class AccountScopeChangedError extends Error {
+  readonly code = "account_scope_changed"
+  constructor(message = "The local profile changed during authentication.") {
+    super(message)
+    this.name = "AccountScopeChangedError"
+  }
+}
+
 /** Capture one open profile lifetime, including lock/reopen of the same account. */
 export function captureAccountScope(localAccountId = getActiveAccountId()): () => void {
   const database = getDb()
   const assertCurrent = () => {
     // Check the captured handle first: a lock must not reopen the legacy DB.
     if (!database.isOpen() || getDb() !== database || getActiveAccountId() !== localAccountId) {
-      throw new Error("The local profile changed during authentication.")
+      throw new AccountScopeChangedError()
     }
   }
   assertCurrent()

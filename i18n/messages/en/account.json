@@ -52,7 +52,7 @@
     "recoverySaved": "I saved this recovery key",
     "recoveryTitle": "Save your recovery key",
     "recoveryUnlockAction": "Unlock and set a new password",
-    "recoveryUnlockDescription": "Enter the one-time recovery key you saved when this account was created, then choose a new password. The recovery key keeps working afterwards.",
+    "recoveryUnlockDescription": "Enter the latest recovery key you saved for this profile, then choose a new password. The same recovery key keeps working afterwards; only replacing it under Security retires it. Automatic unlock on this device, if it was on, is turned off.",
     "recoveryUnlockForm": "Unlock with a recovery key",
     "reloadWindow": "Reload the window",
     "revealPassword": "Show password",
@@ -143,7 +143,7 @@
     "emptyList": "No local accounts yet",
     "listLabel": "Local accounts",
     "lockNow": "Lock now",
-    "lockNowHelp": "Lock this session; a password is required to unlock it again.",
+    "lockNowHelp": "Lock this profile now. Opening it again takes its password or a quick unlock method enrolled on this device.",
     "lockNowLabel": "Lock now",
     "newAccount": "New account",
     "newDisplayNameLabel": "New account name",
@@ -404,7 +404,9 @@
       "continueCurrent": "Continue to my current organization",
       "needsDeploymentTitle": "Connect to the inviting deployment first",
       "needsDeploymentBody": "This invitation belongs to a self-hosted organization deployment. Connect to that deployment in Settings → Cloud account, then open the invitation link again.",
-      "dismiss": "Continue without accepting"
+      "dismiss": "Continue without accepting",
+      "waitingTitle": "Waiting for the connection to accept the invitation",
+      "waitingBody": "You are signed in, but the identity service cannot be reached. The invitation is kept and continues by itself once you are back online."
     },
     "claim": {
       "title": "Claim this deployment",
@@ -418,7 +420,6 @@
     },
     "error": {
       "generic": "Sign-in did not complete: {message}",
-      "profileBoundToAnother": "This profile already belongs to {name}. Sign out there first.",
       "notInvited": "The server refused: that token is not a valid invitation.",
       "reauthRequired": "The session cannot mint an organization token. Sign in again.",
       "noCollaborationService": "The deployment announces no collaboration service, so there is no organization to join.",
@@ -429,11 +430,6 @@
     "signedInAs": "Signed in as {name}",
     "signedInNoName": "Signed in",
     "signOut": "Sign out",
-    "signOutWarning": {
-      "revocationFailed": "Signed out locally, but the identity provider could not be reached. The remote session may still be active.",
-      "revocationUnsupported": "Signed out locally. This identity provider does not advertise token revocation, so the remote session may stay active until it expires.",
-      "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page."
-    },
     "deployment": {
       "title": "Cloud deployment",
       "description": "The Cognia Cloud this profile signs in to. Enter the gateway address, check what it offers, then use it: the sign-in screen takes over from there.",
@@ -452,11 +448,6 @@
       "forget": "Forget",
       "signIn": "Sign in",
       "signOut": "Sign out",
-      "signOutDone": "Signed out of the cloud account.",
-      "signOutFailed": "Sign-out failed: {message}",
-      "revocationFailed": "The identity provider did not confirm the sign-out. The session may still be valid there.",
-      "revocationUnsupported": "Signed out locally. This identity provider does not advertise token revocation, so the remote session may stay active until it expires.",
-      "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page.",
       "retrySession": "Retry",
       "signInOtherProfile": "Switch to this profile to sign it in.",
       "error": {
@@ -533,6 +524,41 @@
       "tryAgain": "Close this window and sign in again from Cognia.",
       "orphanedTitle": "Cognia is no longer waiting here",
       "orphanedBody": "This window lost its connection to the Cognia page that opened it. Close it and start signing in again from Cognia."
+    },
+    "signOutOutcome": {
+      "completed": "Signed out of the cloud account on this device.",
+      "partial": "Signed out on this device. Not finished: {steps}.",
+      "retriedLater": "The unfinished local steps are retried automatically when the app starts or returns to the foreground.",
+      "failed": "Could not sign out: {message}. Nothing was changed.",
+      "revocationUnsupported": "This identity provider cannot revoke tokens, so the remote session stays valid until it expires.",
+      "step": {
+        "profile": "updating the profile details",
+        "binding": "releasing this profile's sign-in",
+        "hostLink": "telling the desktop host",
+        "botLinks": "withdrawing the bot access this sign-in granted",
+        "remoteRevocation": "the identity provider confirming the revocation",
+        "browserSession": "ending the identity provider's browser session"
+      }
+    },
+    "signInOutcome": {
+      "profilePending": "Signed in. Your profile details will be updated shortly.",
+      "incompleteActive": "Signed in, but some details could not be saved yet. They are completed automatically.",
+      "incomplete": "The sign-in did not finish. Sign in again.",
+      "links": {
+        "identityConflict": "{count, plural, one {# linked sign-in already belongs} other {# linked sign-ins already belong}} to another person on this device. Nothing was merged.",
+        "identityUnavailable": "Your linked sign-ins could not be checked. You are still signed in.",
+        "principalConflict": "{count, plural, one {# bot identity} other {# bot identities}} matching this sign-in {count, plural, one {belongs} other {belong}} to another person. Nothing was taken over.",
+        "principalAwaiting": "{count, plural, one {# bot identity matched} other {# bot identities matched}} this sign-in and {count, plural, one {waits} other {wait}} for an operator's approval.",
+        "principalUnavailable": "Your bot identities could not be checked. You are still signed in.",
+        "hostUnavailable": "The desktop host could not record who signed in. Retry it from Account › Identity."
+      }
+    },
+    "boundToAnother": {
+      "title": "This profile belongs to {name}",
+      "description": "Its conversations and data stay with {name}, so signing in here as someone else is refused. Sign in as {name}, or use another profile for this account.",
+      "unknownOwner": "another person",
+      "signInAsOwner": "Sign in as {name}",
+      "manageProfiles": "Use another profile"
     }
   },
   "identity": {
@@ -562,11 +588,6 @@
     "switching": "Switching",
     "switched": "Switched to {org}.",
     "switchFailed": "Could not switch: {message}",
-    "signOutDone": "Signed out.",
-    "signOutFailed": "Sign-out failed: {message}",
-    "revocationFailed": "Signed out locally, but the identity provider could not be told.",
-    "revocationUnsupported": "Signed out locally. This identity provider does not advertise token revocation, so the remote session may stay active until it expires.",
-    "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page.",
     "loadFailed": "Could not read this profile's cloud identity: {message}",
     "retry": "Try again",
     "foreignSession": "This profile holds a session from another provider. Sign in to use the configured deployment, or sign out to clear it.",
@@ -635,6 +656,10 @@
       "requested": "Account deletion scheduled.",
       "cancelled": "Account deletion cancelled.",
       "retry": "Try again",
+      "paused": "This account service cannot confirm the waiting period yet, so new deletion requests are paused. A request you already made can still be viewed and cancelled here.",
+      "recheckPending": "Your deletion request was sent, but its result could not be checked yet. Try again to see what was scheduled.",
+      "windowDiffers": "Deletion was scheduled for {date}, {actual, plural, one {# day} other {# days}} after the request, not the {confirmed, plural, one {# day} other {# days}} you confirmed. Cancel it if that is not what you want.",
+      "windowUnverified": "Deletion is scheduled, but the service did not report times that can be checked against the {confirmed, plural, one {# day} other {# days}} you confirmed. Cancel it if you are unsure.",
       "error": {
         "differentPerson": "You confirmed with a different account than the one signed in here. Nothing was deleted.",
         "staleSignIn": "That sign-in was not recent enough. Confirm again.",
@@ -645,7 +670,10 @@
         "notScheduled": "Account deletion was not scheduled because the server state changed. Refresh and check your account status.",
         "generic": "Could not reach the account service: {message}",
         "unknownPeriod": "The service did not report the deletion waiting period. Refresh to check before continuing.",
-        "periodChanged": "The deletion waiting period changed. Review the new period before confirming again."
+        "periodChanged": "The deletion waiting period changed. Review the new period before confirming again.",
+        "offline": "Could not reach the account service. Check your connection and try again.",
+        "cancelUnconfirmed": "The cancellation could not be confirmed, and deletion is still pending. Try cancelling again.",
+        "notScheduledUnanswered": "The request got no answer, and the account shows no deletion scheduled. Nothing will be deleted. You can start again."
       }
     },
     "signInOtherProfile": "Switch to this profile to sign it in.",
@@ -675,12 +703,22 @@
       "askRemove": "Remove the recovery passkey added {date}?",
       "waiting": "Waiting for confirmation…",
       "history": "Recent account activity",
+      "retry": "Try again",
+      "noSessions": "No cloud logins to show.",
+      "noPasskeys": "No recovery passkey saved yet.",
+      "recoveryNotOffered": "This account service does not offer recovery passkeys.",
+      "recoveryUnknown": "Could not check whether this account service offers recovery passkeys. Refresh to check again.",
+      "alreadyEnded": "That login had already ended.",
+      "alreadyRemoved": "That passkey had already been removed.",
+      "unconfirmed": "Could not confirm whether that took effect. Check the list before trying again.",
       "error": {
         "unsupported": "This identity service does not offer login management yet.",
         "expired": "Please sign in again.",
-        "stale": "This login already ended. Refresh the list.",
         "lastMethod": "Keep at least one sign-in method. Refresh to see available options.",
-        "failed": "The request did not complete. Check your account and try again."
+        "failed": "The request did not complete. Check your account and try again.",
+        "offline": "Could not reach the account service. Check your connection and try again.",
+        "differentPerson": "You confirmed with a different account than the one signed in here. Nothing was changed.",
+        "staleSignIn": "That sign-in was not recent enough. Try again."
       },
       "events": {
         "signedIn": "Signed in",
@@ -690,6 +728,17 @@
         "passkeyRemoved": "Recovery passkey removed",
         "passkeyUsed": "Signed in with a passkey"
       }
+    },
+    "hostLink": {
+      "label": "Desktop host",
+      "connected": "Knows you are signed in",
+      "not-linked": "Has not been told who is signed in",
+      "another-person": "Records another person for this profile",
+      "unavailable": "Could not be reached",
+      "retry": "Tell the host again",
+      "retrying": "Updating…",
+      "retryFailed": "Could not update the desktop host: {message}",
+      "retryRefused": "This profile is no longer signed in as that person, so the host was left unchanged."
     }
   },
   "invite": {

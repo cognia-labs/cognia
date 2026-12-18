@@ -52,7 +52,7 @@
     "recoverySaved": "我已保存此恢复密钥",
     "recoveryTitle": "保存恢复密钥",
     "recoveryUnlockAction": "解锁并设置新密码",
-    "recoveryUnlockDescription": "输入创建账户时保存的一次性恢复密钥，然后设置新密码。恢复密钥在此之后依然有效。",
+    "recoveryUnlockDescription": "输入你为此档案保存的最新恢复密钥，然后设置新密码。同一恢复密钥在此之后依然有效，只有在“安全”中更换才会使其失效。如果此档案在本设备上开启了自动解锁，该设置会被关闭。",
     "recoveryUnlockForm": "使用恢复密钥解锁",
     "reloadWindow": "重新加载窗口",
     "revealPassword": "显示密码",
@@ -143,7 +143,7 @@
     "emptyList": "还没有本地账户",
     "listLabel": "本地账户",
     "lockNow": "立即锁定",
-    "lockNowHelp": "锁定当前会话；再次解锁需要输入密码。",
+    "lockNowHelp": "立即锁定此档案。再次打开需要输入密码，或使用在本设备上登记的快速解锁方式。",
     "lockNowLabel": "立即锁定",
     "newAccount": "新建账户",
     "newDisplayNameLabel": "新账户名称",
@@ -404,7 +404,9 @@
       "continueCurrent": "继续使用当前组织",
       "needsDeploymentTitle": "请先连接发出邀请的部署",
       "needsDeploymentBody": "此邀请属于自托管组织部署。请先在「设置 → 云账号」中连接对应部署，然后再重新打开该邀请链接。",
-      "dismiss": "暂不接受并继续"
+      "dismiss": "暂不接受并继续",
+      "waitingTitle": "等待网络恢复后接受邀请",
+      "waitingBody": "你已登录，但暂时无法连接身份服务。邀请会保留，恢复联网后自动继续。"
     },
     "claim": {
       "title": "认领此部署",
@@ -418,7 +420,6 @@
     },
     "error": {
       "generic": "登录未完成：{message}",
-      "profileBoundToAnother": "此配置文件已属于 {name}。请先在那里退出。",
       "notInvited": "服务器拒绝：该令牌不是有效的邀请。",
       "reauthRequired": "当前会话无法签发组织令牌，请重新登录。",
       "noCollaborationService": "此部署没有声明协作服务，没有可加入的组织。",
@@ -429,11 +430,6 @@
     "signedInAs": "已以 {name} 登录",
     "signedInNoName": "已登录",
     "signOut": "退出登录",
-    "signOutWarning": {
-      "revocationFailed": "已在本地退出，但无法连接身份提供方，远端会话可能仍然有效。",
-      "revocationUnsupported": "已在本地退出。该身份提供方不支持令牌撤销，远端会话在过期前可能仍然有效。",
-      "endSessionBlocked": "已在本地退出，但浏览器拦截了身份提供方的退出页面。"
-    },
     "deployment": {
       "title": "云端部署",
       "description": "此账户登录的 Cognia Cloud。填写网关地址，先检查它提供什么，再使用它：之后由登录页面接管。",
@@ -452,11 +448,6 @@
       "forget": "忘记",
       "signIn": "登录",
       "signOut": "退出登录",
-      "signOutDone": "已退出云账号。",
-      "signOutFailed": "退出失败：{message}",
-      "revocationFailed": "身份提供方未确认退出，那边的会话可能仍然有效。",
-      "revocationUnsupported": "已在本地退出。该身份提供方不支持令牌撤销，远端会话在过期前可能仍然有效。",
-      "endSessionBlocked": "已在本地退出，但浏览器拦截了身份提供方的退出页面。",
       "retrySession": "重试",
       "signInOtherProfile": "请先切换到此配置文件再登录。",
       "error": {
@@ -533,6 +524,41 @@
       "tryAgain": "请关闭此窗口，回到 Cognia 重新登录。",
       "orphanedTitle": "Cognia 已不在此等待",
       "orphanedBody": "此窗口与打开它的 Cognia 页面失去了联系。请关闭它，回到 Cognia 重新登录。"
+    },
+    "signOutOutcome": {
+      "completed": "已在此设备上退出云账号。",
+      "partial": "已在此设备上退出，以下步骤尚未完成：{steps}。",
+      "retriedLater": "未完成的本地步骤会在应用启动或回到前台时自动重试。",
+      "failed": "无法退出：{message}。未做任何更改。",
+      "revocationUnsupported": "此身份提供方不支持撤销令牌，远端会话在过期前仍然有效。",
+      "step": {
+        "profile": "更新资料",
+        "binding": "解除此档案的登录",
+        "hostLink": "通知桌面主机",
+        "botLinks": "收回此次登录授予的机器人访问",
+        "remoteRevocation": "身份提供方确认撤销",
+        "browserSession": "结束身份提供方的浏览器会话"
+      }
+    },
+    "signInOutcome": {
+      "profilePending": "已登录，资料稍后更新。",
+      "incompleteActive": "已登录，但部分信息暂未保存，稍后会自动补全。",
+      "incomplete": "登录未完成，请重新登录。",
+      "links": {
+        "identityConflict": "{count, plural, other {# 个关联登录}}已属于此设备上的另一个人，未做合并。",
+        "identityUnavailable": "暂时无法核对关联登录，你仍处于登录状态。",
+        "principalConflict": "与此次登录匹配的 {count, plural, other {# 个机器人身份}}属于另一个人，未被接管。",
+        "principalAwaiting": "{count, plural, other {# 个机器人身份}}与此次登录匹配，正在等待管理员批准。",
+        "principalUnavailable": "暂时无法核对机器人身份，你仍处于登录状态。",
+        "hostUnavailable": "桌面主机未能记录登录者，可在 账户 › 身份 中重试。"
+      }
+    },
+    "boundToAnother": {
+      "title": "此档案属于 {name}",
+      "description": "其中的对话和数据归 {name} 所有，因此不能以其他人的身份在这里登录。请以 {name} 登录，或为此账号使用另一个档案。",
+      "unknownOwner": "另一个人",
+      "signInAsOwner": "以 {name} 登录",
+      "manageProfiles": "使用其他档案"
     }
   },
   "identity": {
@@ -562,11 +588,6 @@
     "switching": "正在切换",
     "switched": "已切换到 {org}。",
     "switchFailed": "无法切换：{message}",
-    "signOutDone": "已退出登录。",
-    "signOutFailed": "退出登录失败：{message}",
-    "revocationFailed": "已在本地退出，但无法通知身份提供方。",
-    "revocationUnsupported": "已在本地退出。该身份提供方不支持令牌撤销，远端会话在过期前可能仍然有效。",
-    "endSessionBlocked": "已在本地退出，但浏览器拦截了身份提供方的退出页面。",
     "loadFailed": "无法读取此配置文件的云端身份：{message}",
     "retry": "重试",
     "foreignSession": "此配置文件持有来自另一处身份服务的会话。请登录以使用当前配置的部署，或退出登录以清除旧会话。",
@@ -635,6 +656,10 @@
       "requested": "已安排注销账号。",
       "cancelled": "已撤销注销。",
       "retry": "重试",
+      "paused": "当前账号服务版本还不能确认注销冷静期，因此暂停发起新的注销申请。已有申请仍可在此查看和撤销。",
+      "recheckPending": "注销申请已发出，但尚未能核对结果。请重试以查看实际安排。",
+      "windowDiffers": "注销被安排在 {date}，距申请 {actual} 天，与你确认的 {confirmed} 天不同。如不符合预期，请撤销。",
+      "windowUnverified": "注销已安排，但服务返回的时间无法与你确认的 {confirmed} 天核对。如有疑问，请撤销。",
       "error": {
         "differentPerson": "你确认时使用的账号与此处登录的账号不同。未删除任何内容。",
         "staleSignIn": "该次登录不够新，请再次确认。",
@@ -645,7 +670,10 @@
         "notScheduled": "服务端状态已变化，本次注销请求未生效。请刷新并检查账号状态。",
         "generic": "无法连接账号服务：{message}",
         "unknownPeriod": "服务未返回注销冷静期。请刷新确认后继续。",
-        "periodChanged": "注销冷静期已变更，请核对新期限后重新确认。"
+        "periodChanged": "注销冷静期已变更，请核对新期限后重新确认。",
+        "offline": "无法连接账号服务。请检查网络后重试。",
+        "cancelUnconfirmed": "未能确认撤销结果，注销仍在等待执行。请再次撤销。",
+        "notScheduledUnanswered": "申请未收到响应，账号目前也没有安排注销，不会删除任何内容。你可以重新发起。"
       }
     },
     "signInOtherProfile": "请先切换到此配置文件再登录。",
@@ -675,12 +703,22 @@
       "askRemove": "要移除于 {date} 添加的账号恢复通行密钥吗？",
       "waiting": "正在等待确认…",
       "history": "最近账号活动",
+      "retry": "重试",
+      "noSessions": "没有可显示的云端登录。",
+      "noPasskeys": "尚未保存账号恢复通行密钥。",
+      "recoveryNotOffered": "当前账号服务不提供账号恢复通行密钥。",
+      "recoveryUnknown": "无法确认当前账号服务是否提供账号恢复通行密钥。请刷新后再查看。",
+      "alreadyEnded": "这次登录此前已经结束。",
+      "alreadyRemoved": "这个通行密钥此前已被移除。",
+      "unconfirmed": "无法确认操作是否生效。请先查看列表，再决定是否重试。",
       "error": {
         "unsupported": "当前身份服务尚未提供登录管理功能。",
         "expired": "请重新登录。",
-        "stale": "这次登录已经结束，请刷新列表。",
         "lastMethod": "请至少保留一种登录方式。刷新可查看可用选项。",
-        "failed": "本次操作未完成，请核对账号后重试。"
+        "failed": "本次操作未完成，请核对账号后重试。",
+        "offline": "无法连接账号服务。请检查网络后重试。",
+        "differentPerson": "你确认时使用的账号与此处登录的账号不同。未做任何更改。",
+        "staleSignIn": "该次登录不够新，请重试。"
       },
       "events": {
         "signedIn": "已登录",
@@ -690,6 +728,17 @@
         "passkeyRemoved": "已移除账号恢复通行密钥",
         "passkeyUsed": "已使用通行密钥登录"
       }
+    },
+    "hostLink": {
+      "label": "桌面主机",
+      "connected": "已知道你已登录",
+      "not-linked": "尚未记录登录者",
+      "another-person": "为此档案记录的是另一个人",
+      "unavailable": "无法连接",
+      "retry": "重新通知主机",
+      "retrying": "正在更新…",
+      "retryFailed": "无法更新桌面主机：{message}",
+      "retryRefused": "此档案已不再以该身份登录，主机保持不变。"
     }
   },
   "invite": {

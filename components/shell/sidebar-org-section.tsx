@@ -30,14 +30,19 @@ import {
 import type { CollabAccountMembership } from "@/lib/collab/client"
 
 export interface SidebarOrgSectionProps {
-  accountId: string
+  localAccountId: string
   /** Load only while the menu is open. */
   open: boolean
   onSwitched?: () => void
   deps?: OrgSwitchDeps
 }
 
-export function SidebarOrgSection({ accountId, open, onSwitched, deps }: SidebarOrgSectionProps) {
+export function SidebarOrgSection({
+  localAccountId,
+  open,
+  onSwitched,
+  deps,
+}: SidebarOrgSectionProps) {
   const t = useTranslations("desktop.sidebarUser.org")
   const tRole = useTranslations("account.identity.roleName")
   const [snapshot, setSnapshot] = useState<OrgSwitchSnapshot | null>(null)
@@ -49,13 +54,13 @@ export function SidebarOrgSection({ accountId, open, onSwitched, deps }: Sidebar
 
   const load = useCallback(async () => {
     try {
-      setSnapshot(await loadOrgSwitchSnapshot(accountId, depsRef.current))
+      setSnapshot(await loadOrgSwitchSnapshot(localAccountId, depsRef.current))
     } catch {
       // Reading the session or the deployment failed outright: the block has
       // nothing true to say, so it says nothing rather than a half answer.
       setSnapshot(null)
     }
-  }, [accountId])
+  }, [localAccountId])
 
   useEffect(() => {
     if (open) queueMicrotask(() => void load())
@@ -75,7 +80,7 @@ export function SidebarOrgSection({ accountId, open, onSwitched, deps }: Sidebar
   const switchTo = async (membership: CollabAccountMembership) => {
     setSwitching(membership.orgId)
     try {
-      await switchOrganization(snapshot, membership, accountId, depsRef.current)
+      await switchOrganization(snapshot, membership, localAccountId, depsRef.current)
       toast.success(t("switched", { org: membership.orgName }))
       onSwitched?.()
       await load()

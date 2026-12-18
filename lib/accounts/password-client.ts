@@ -35,7 +35,7 @@ export async function createPasswordVerifier(password: string): Promise<Password
 /**
  * Verify a local account password.
  *
- * Passing `accountId` also binds the desktop host to that account, which is how
+ * Passing `localAccountId` also binds the desktop host to that account, which is how
  * the companion API learns whose devices it is serving instead of assuming a
  * single hardcoded tenant. The bind is deliberately tied to this call because a
  * successful verification is the only moment the host sees proof that the caller
@@ -44,7 +44,7 @@ export async function createPasswordVerifier(password: string): Promise<Password
 export async function verifyPassword(
   password: string,
   verifier: PasswordVerifierRecord,
-  accountId?: string,
+  localAccountId?: string,
   recoveryKey?: string
 ): Promise<boolean> {
   assertUsablePassword(password)
@@ -55,7 +55,7 @@ export async function verifyPassword(
     const result = await (invoke as InvokeFn)<unknown>(ACCOUNT_PASSWORD_VERIFY_COMMAND, {
       password,
       verifier,
-      accountId,
+      accountId: localAccountId,
       ...(recoveryKey !== undefined ? { recoveryKey } : {}),
     })
     if (typeof result !== "boolean") {
@@ -90,7 +90,7 @@ export async function unbindLocalAccount(): Promise<void> {
  * a rotated password would be refused as a mismatch on every later unlock.
  */
 export async function rotateNativePassword(
-  accountId: string,
+  localAccountId: string,
   currentPassword: string,
   currentVerifier: PasswordVerifierRecord,
   newPassword: string,
@@ -102,7 +102,7 @@ export async function rotateNativePassword(
   }
   try {
     const result = await (invoke as InvokeFn)<unknown>(ACCOUNT_PASSWORD_ROTATE_COMMAND, {
-      accountId,
+      accountId: localAccountId,
       currentPassword,
       currentVerifier,
       newPassword,
@@ -121,7 +121,7 @@ export async function rotateNativePassword(
  * verifier, and activate the native account security session.
  */
 export async function recoverNativePassword(
-  accountId: string,
+  localAccountId: string,
   recoveryKey: string,
   currentVerifier: PasswordVerifierRecord,
   newPassword: string
@@ -136,7 +136,7 @@ export async function recoverNativePassword(
   }
   try {
     const result = await (invoke as InvokeFn)<unknown>(ACCOUNT_PASSWORD_ROTATE_COMMAND, {
-      accountId,
+      accountId: localAccountId,
       currentPassword: "",
       currentVerifier,
       newPassword,

@@ -145,7 +145,7 @@ it("opens add mode and removes only after a themed confirmation", async () => {
   await user.click(within(dialog).getByRole("button", { name: "Remove Host" }))
   await waitFor(() =>
     expect(onRemove).toHaveBeenCalledWith({
-      accountId: "acct_web",
+      localAccountId: "acct_web",
       hostId: "companion-studio",
       platform: "web",
     })
@@ -198,7 +198,7 @@ it("asks for a replacement from the saved Hosts when removing the active one", a
   await user.click(within(chooser).getByRole("button", { name: "Remove Host" }))
   await waitFor(() =>
     expect(onRemove).toHaveBeenCalledWith({
-      accountId: "acct_web",
+      localAccountId: "acct_web",
       hostId: "companion-studio",
       platform: "web",
       fallbackHostId: "companion-office",

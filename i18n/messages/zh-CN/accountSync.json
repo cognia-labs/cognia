@@ -2,7 +2,7 @@
   "section": {
     "title": "同步设备",
     "preview": "预览",
-    "previewHint": "同步处于预览阶段。对话、角色、技能、记忆和共享设置会在你的设备之间端到端加密同步。API 密钥和设备专属设置会留在各自的设备上。",
+    "previewHint": "同步处于预览阶段。你的数据会在你的设备之间端到端加密同步；下方列表逐项说明每类数据中哪些字段会同步、哪些留在各设备上。",
     "loading": "正在检查同步…",
     "locked": "请先解锁此配置文件再使用同步。",
     "signedOut": "登录你的 Cognia 账号后才能使用同步。",
@@ -108,7 +108,16 @@
   },
   "removed": {
     "title": "此设备已从同步中移除",
-    "body": "于 {date} 被另一台设备移除。它的同步密钥已删除，本地数据不受影响。",
+    "by": "{date} 被「{name}」移除。",
+    "byAnotherDevice": "{date} 被另一台设备移除。",
+    "syncStopped": "此设备上的同步已停止：同步密钥已删除，在你重新添加此设备之前不会发送或接收任何内容。",
+    "locked": "发现移除时已锁定此档案，需要用密码重新打开。",
+    "notOpen": "发现移除时此档案不是当前打开的档案，因此没有锁定任何内容。",
+    "deviceManaged": "此设备自己的工作空间没有密码，因此不会被锁定，只停止了同步。",
+    "rememberWithdrawn": "已关闭「在这台设备上自动解锁」：此档案打开时会要求输入密码。",
+    "rememberFailed": "无法关闭「在这台设备上自动解锁」。请在此档案的设置中关闭它，让它打开时要求输入密码。",
+    "localKept": "你的本地内容仍保留在此设备上。",
+    "localKeptPassword": "你的本地内容仍加密保留在此设备上，只能用此档案的密码打开。",
     "rejoin": "重新添加此设备"
   },
   "approve": {
@@ -134,7 +143,39 @@
   },
   "summary": {
     "notInBuild": "账号同步：此版本未提供",
-    "notInBuildHint": "设备密钥和批准功能是预览功能，仅在测试版中提供。"
+    "notInBuildHint": "此版本不会在设备之间同步任何内容：所有数据都留在此设备上。",
+    "enabled": "账号同步（预览）：{count, plural, other {# 类数据}}可以在你的设备之间端到端加密同步。"
+  },
+  "capability": {
+    "title": "同步范围：{count, plural, other {# 类数据}}",
+    "intro": "只有这里列出的内容会端到端加密地离开此设备，其余内容都留在此设备上。",
+    "class": {
+      "content": "内容",
+      "settings": "共享设置"
+    },
+    "tables": {
+      "sessions": "对话",
+      "messages": "消息",
+      "characters": "角色",
+      "skills": "技能",
+      "memories": "记忆",
+      "projects": "项目",
+      "sessionFolders": "对话文件夹",
+      "promptPresets": "提示词预设",
+      "promptOverrides": "提示词覆盖",
+      "chatTemplates": "对话模板",
+      "settings": "设置"
+    },
+    "counts": "{synced, plural, other {# 个字段同步}}；{local, plural, other {# 个字段}}留在各设备上。",
+    "settingsCounts": "{synced, plural, other {# 项设置同步}}；{local, plural, other {# 项设置}}留在各设备上。",
+    "excludes": {
+      "builtIn": "内置项不同步：每台设备保留自己的内置项。"
+    },
+    "fields": "显示字段",
+    "syncedFields": "同步",
+    "localFields": "留在各设备上",
+    "none": "无",
+    "listSeparator": "、"
   },
   "fleet": {
     "waitingTitle": "需要批准同步",
@@ -175,10 +216,10 @@
     "tooLarge": "{count, plural, other {# 个项目}}过大，无法同步，将保留在此设备上。",
     "classes": {
       "title": "同步内容",
-      "content": "对话、项目、文件夹、预设、模板、角色、技能和记忆",
-      "contentHint": "内置项目与本机目录路径等设备专属字段会留在此设备上。",
+      "content": "内容",
+      "contentHint": "{tables}",
       "settings": "共享设置",
-      "settingsHint": "适用于所有设备的偏好，例如你的个人资料。设备专属设置和 API 密钥会留在这里。",
+      "settingsHint": "{count, plural, other {# 项适用于所有设备的设置}}。其余设置留在此设备上。",
       "failed": "无法更改同步内容：{message}",
       "offHint": "已关闭：更改只保留在此设备上。重新打开后会发送；两边改了同一项时，以较新的更改为准。"
     }

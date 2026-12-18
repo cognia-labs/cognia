@@ -158,7 +158,7 @@ export function RuntimeTargetMenuSection({
     setError(null)
     try {
       await onRemoveOverride({
-        accountId,
+        localAccountId: accountId,
         hostId: target.id,
         platform: "web",
         ...(fallbackHostId ? { fallbackHostId } : {}),

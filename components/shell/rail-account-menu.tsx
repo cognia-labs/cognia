@@ -170,6 +170,11 @@ export function RailAccountMenu({ className }: { className?: string }) {
   const roving = useSidebarRowRoving("guild-account", false)
 
   const displayName = identity.displayName ?? activeAccount?.displayName ?? t("noProfile")
+  const nameSource = identity.displayName
+    ? t("nameSourceCloud")
+    : activeAccount
+      ? t("nameSourceLocal")
+      : undefined
   const initial = displayName.trim().charAt(0).toUpperCase() || "?"
   const tint = avatarColor({ name: displayName })
   const standingId = useId()
@@ -276,7 +281,19 @@ export function RailAccountMenu({ className }: { className?: string }) {
           <div className="flex items-center gap-2.5 px-2 py-2">
             {avatar("menu")}
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-sm font-medium">{displayName}</span>
+              {/* Which record the name is: the cloud account's, or the local
+                  profile's (also while a bound session cannot name anyone). */}
+              <span
+                className="truncate text-sm font-medium"
+                title={nameSource}
+                data-testid="rail-account-menu-name"
+                data-name-source={
+                  identity.displayName ? "cloud" : activeAccount ? "local-profile" : "none"
+                }
+              >
+                {displayName}
+                {nameSource ? <span className="sr-only"> ({nameSource})</span> : null}
+              </span>
               <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
                 {identity.standing === "local" ? (
                   <LaptopIcon className="size-3 shrink-0" aria-hidden />
@@ -299,7 +316,7 @@ export function RailAccountMenu({ className }: { className?: string }) {
           {identity.standing === "org" && activeAccount ? (
             <>
               <SidebarOrgSection
-                accountId={activeAccount.id}
+                localAccountId={activeAccount.id}
                 open={open}
                 onSwitched={() => setOpen(false)}
               />

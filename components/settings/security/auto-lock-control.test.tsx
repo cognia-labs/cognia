@@ -38,8 +38,11 @@ beforeEach(() => {
   mockedAccountState = { accounts: [], unlockedAccountId: null }
 })
 
+const ORIGINAL_NODE_ENV = process.env.NODE_ENV
+
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+  ;(process.env as Record<string, string | undefined>).NODE_ENV = ORIGINAL_NODE_ENV
 })
 
 describe("AutoLockControl", () => {
@@ -97,5 +100,25 @@ describe("AutoLockControl", () => {
     render(<AutoLockControl />)
     expect(screen.getByTestId("account-auto-lock-select")).not.toBeDisabled()
     expect(screen.getByText("autoLock.help")).toBeInTheDocument()
+  })
+
+  it("stays inert for a remembered desktop profile even while the interval is Never", () => {
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    mockedAccountState = {
+      accounts: [{ id: "acct_mine", rememberOnDevice: true }],
+      unlockedAccountId: "acct_mine",
+    }
+    render(<AutoLockControl />)
+    expect(screen.getByTestId("account-auto-lock-select")).toBeDisabled()
+    expect(screen.getByText("autoLock.inertHelp")).toBeInTheDocument()
+  })
+
+  it("stays editable in a development build but says the timer is not armed there", () => {
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = "development"
+    mockedSettings = { accountAutoLockMinutes: 15 }
+    mockedAccountState = { accounts: [{ id: "acct_mine" }], unlockedAccountId: "acct_mine" }
+    render(<AutoLockControl />)
+    expect(screen.getByTestId("account-auto-lock-select")).not.toBeDisabled()
+    expect(screen.getByText("autoLock.developmentHelp")).toBeInTheDocument()
   })
 })

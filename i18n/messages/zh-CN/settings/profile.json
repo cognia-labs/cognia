@@ -13,12 +13,12 @@
   "bioCounter": "{count} / {max}",
   "bioLabel": "简介",
   "bioPlaceholder": "一句话介绍自己（可选）。",
-  "description": "本地显示名称、头像与简介。仅存储在本设备，同步到伴侣设备并包含在备份中 — 无需云端账户。",
-  "displayNameHint": "留空则使用订阅账号派生的名称。",
+  "description": "你在本应用中的展示方式：显示名称、头像、状态与简介。随此本地档案的设置保存，同步到它的伴侣设备并包含在它的备份中。在这里修改只改变应用资料，不会改变本地档案名称或云账号名称。",
+  "displayNameHint": "只修改此应用资料的名称。留空则显示模型订阅邮箱的前缀。",
   "displayNameLabel": "显示名称",
   "displayNamePlaceholder": "希望我们怎么称呼你？",
-  "emailReadOnly": "已登录：{email}",
-  "fallbackName": "未登录",
+  "emailReadOnly": "模型订阅邮箱：{email}",
+  "fallbackName": "未设置显示名称",
   "previewHint": "添加一句状态，让别人知道你在忙什么。",
   "previewTitle": "展示效果",
   "pronounsHint": "在协同设备上显示在你的名字旁。",
@@ -29,5 +29,9 @@
   "statusPlaceholder": "你正在做什么（可选）。",
   "timezoneHint": "用于通知、问候以及新的目标与计划任务。默认使用本设备的时区。",
   "timezoneLabel": "时区",
-  "title": "个人资料"
+  "title": "应用资料",
+  "nameSource": {
+    "appProfile": "名称在此应用资料中设置。",
+    "subscriptionEmail": "在这里设置显示名称之前，取自模型订阅的邮箱。"
+  }
 }

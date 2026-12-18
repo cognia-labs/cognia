@@ -14,6 +14,7 @@ import {
   LogOutIcon,
   MailWarningIcon,
   UserRoundIcon,
+  UserRoundXIcon,
   WifiOffIcon,
 } from "lucide-react"
 
@@ -68,7 +69,22 @@ export type CloudSignInView =
    * A person already in an organization opened an invitation and redeeming
    * it failed. They keep their current organization: retry, or continue.
    */
-  | { kind: "invitation-failed"; needsDeployment?: boolean }
+  | {
+      kind: "invitation-failed"
+      needsDeployment?: boolean
+      /**
+       * The session is kept but the identity service is unreachable. The
+       * invitation continues by itself when the network or the app comes
+       * back; retry is still offered.
+       */
+      waitingForNetwork?: boolean
+    }
+  /**
+   * The sign-in named a different person than the one this profile belongs
+   * to. Refused before anything was saved. The way forward is the owner's own
+   * sign-in or another profile, never signing the owner out.
+   */
+  | { kind: "bound-to-another"; ownerName: string | null }
   | { kind: "unavailable"; baseUrl: string | null; message: string; canContinueOffline: boolean }
 
 export interface CloudSignInScreenProps {
@@ -94,6 +110,10 @@ export interface CloudSignInScreenProps {
   onContinueCurrent?: () => void
   onClaim: (input: { credential: string; orgName: string }) => void
   onSignOut: () => void
+  /** `bound-to-another`: back to the sign-in, to sign in as the owner. */
+  onSignInAsOwner?: () => void
+  /** `bound-to-another`: open the profiles, to switch to another or create one. */
+  onManageProfiles?: () => void
 }
 
 export function CloudSignInScreen(props: CloudSignInScreenProps) {
@@ -171,15 +191,64 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
           />
         ) : null}
 
+        {view.kind === "bound-to-another" ? (
+          <div className="flex flex-col gap-3" data-testid="cloud-sign-in-bound-to-another">
+            <Heading icon={<UserRoundXIcon className="size-5" aria-hidden />}>
+              {t("boundToAnother.title", {
+                name: view.ownerName ?? t("boundToAnother.unknownOwner"),
+              })}
+            </Heading>
+            <p className="text-sm text-muted-foreground">
+              {t("boundToAnother.description", {
+                name: view.ownerName ?? t("boundToAnother.unknownOwner"),
+              })}
+            </p>
+            {props.onSignInAsOwner ? (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={props.onSignInAsOwner}
+                data-testid="cloud-sign-in-bound-owner"
+              >
+                {t("boundToAnother.signInAsOwner", {
+                  name: view.ownerName ?? t("boundToAnother.unknownOwner"),
+                })}
+              </Button>
+            ) : null}
+            {props.onManageProfiles ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={props.onManageProfiles}
+                data-testid="cloud-sign-in-bound-profiles"
+              >
+                {t("boundToAnother.manageProfiles")}
+              </Button>
+            ) : null}
+            <OfflineButton onClick={props.onContinueOffline} />
+          </div>
+        ) : null}
+
         {view.kind === "invitation-failed" ? (
           <div className="flex flex-col gap-3" data-testid="cloud-sign-in-invitation-failed">
             <Heading icon={<MailWarningIcon className="size-5" aria-hidden />}>
               {t(
-                view.needsDeployment ? "invitation.needsDeploymentTitle" : "invitation.failedTitle"
+                view.needsDeployment
+                  ? "invitation.needsDeploymentTitle"
+                  : view.waitingForNetwork
+                    ? "invitation.waitingTitle"
+                    : "invitation.failedTitle"
               )}
             </Heading>
-            <p className="text-sm text-muted-foreground">
-              {t(view.needsDeployment ? "invitation.needsDeploymentBody" : "invitation.failedBody")}
+            <p className="text-sm text-muted-foreground" role="status">
+              {t(
+                view.needsDeployment
+                  ? "invitation.needsDeploymentBody"
+                  : view.waitingForNetwork
+                    ? "invitation.waitingBody"
+                    : "invitation.failedBody"
+              )}
             </p>
             {!view.needsDeployment && props.onRetryInvitation ? (
               <Button
@@ -200,7 +269,11 @@ export function CloudSignInScreen(props: CloudSignInScreenProps) {
                 onClick={props.onContinueCurrent}
                 data-testid="cloud-sign-in-invitation-continue"
               >
-                {t(view.needsDeployment ? "invitation.dismiss" : "invitation.continueCurrent")}
+                {t(
+                  view.needsDeployment || view.waitingForNetwork
+                    ? "invitation.dismiss"
+                    : "invitation.continueCurrent"
+                )}
               </Button>
             ) : null}
           </div>

@@ -1455,6 +1455,13 @@
         "toggle": "高级：手动配置 Logto"
       },
       "awaitingCode": "在浏览器中完成登录。浏览器跳回后这里会自动继续。如果没有，把它跳转到的地址粘贴到这里。",
+      "boundToAnother": {
+        "description": "其中的对话和数据归 {name} 所有，因此不能以其他人的身份在这里登录。请以 {name} 登录，或为此账号使用另一个档案。",
+        "manageProfiles": "使用其他档案",
+        "signInAsOwner": "以 {name} 登录",
+        "title": "此档案属于 {name}",
+        "unknownOwner": "另一个人"
+      },
       "callback": {
         "cancelled": "登录已取消。",
         "close": "关闭此窗口",
@@ -1509,7 +1516,6 @@
           "url": "网关"
         },
         "description": "此账户登录的 Cognia Cloud。填写网关地址，先检查它提供什么，再使用它：之后由登录页面接管。",
-        "endSessionBlocked": "已在本地退出，但浏览器拦截了身份提供方的退出页面。",
         "error": {
           "invalid": "请输入 http(s) 地址；若主机为自签名，再填 64 位十六进制指纹。"
         },
@@ -1542,8 +1548,6 @@
           "unavailableMessage": "{message}"
         },
         "retrySession": "重试",
-        "revocationFailed": "身份提供方未确认退出，那边的会话可能仍然有效。",
-        "revocationUnsupported": "已在本地退出。该身份提供方不支持令牌撤销，远端会话在过期前可能仍然有效。",
         "session": {
           "active": "已登录",
           "error": "身份提供方返回错误",
@@ -1557,8 +1561,6 @@
         "signIn": "登录",
         "signInOtherProfile": "请先切换到此配置文件再登录。",
         "signOut": "退出登录",
-        "signOutDone": "已退出云账号。",
-        "signOutFailed": "退出失败：{message}",
         "title": "云端部署",
         "use": "使用此部署",
         "useOfficial": "改用官方账号"
@@ -1570,7 +1572,6 @@
         "invitationRecipient": "此邀请是发给其他人的：只有使用邀请中指定的已验证邮箱登录的人才能接受。请用该账号登录，或请对方重新发送邀请。",
         "noCollaborationService": "此部署没有声明协作服务，没有可加入的组织。",
         "notInvited": "服务器拒绝：该令牌不是有效的邀请。",
-        "profileBoundToAnother": "此配置文件已属于 {name}。请先在那里退出。",
         "reauthRequired": "当前会话无法签发组织令牌，请重新登录。",
         "stateMismatch": "该回调属于另一次登录尝试，请重新开始。"
       },
@@ -1586,7 +1587,9 @@
         "submit": "加入",
         "title": "我有邀请",
         "tokenLabel": "邀请令牌",
-        "tokenPlaceholder": "粘贴令牌"
+        "tokenPlaceholder": "粘贴令牌",
+        "waitingBody": "你已登录，但暂时无法连接身份服务。邀请会保留，恢复联网后自动继续。",
+        "waitingTitle": "等待网络恢复后接受邀请"
       },
       "legal": {
         "and": "与",
@@ -1627,11 +1630,34 @@
       },
       "retry": "重试",
       "settling": "正在查找你的组织",
+      "signInOutcome": {
+        "incomplete": "登录未完成，请重新登录。",
+        "incompleteActive": "已登录，但部分信息暂未保存，稍后会自动补全。",
+        "links": {
+          "hostUnavailable": "桌面主机未能记录登录者，可在 账户 › 身份 中重试。",
+          "identityConflict": "{count, plural, other {# 个关联登录}}已属于此设备上的另一个人，未做合并。",
+          "identityUnavailable": "暂时无法核对关联登录，你仍处于登录状态。",
+          "principalAwaiting": "{count, plural, other {# 个机器人身份}}与此次登录匹配，正在等待管理员批准。",
+          "principalConflict": "与此次登录匹配的 {count, plural, other {# 个机器人身份}}属于另一个人，未被接管。",
+          "principalUnavailable": "暂时无法核对机器人身份，你仍处于登录状态。"
+        },
+        "profilePending": "已登录，资料稍后更新。"
+      },
       "signOut": "退出登录",
-      "signOutWarning": {
-        "endSessionBlocked": "已在本地退出，但浏览器拦截了身份提供方的退出页面。",
-        "revocationFailed": "已在本地退出，但无法连接身份提供方，远端会话可能仍然有效。",
-        "revocationUnsupported": "已在本地退出。该身份提供方不支持令牌撤销，远端会话在过期前可能仍然有效。"
+      "signOutOutcome": {
+        "completed": "已在此设备上退出云账号。",
+        "failed": "无法退出：{message}。未做任何更改。",
+        "partial": "已在此设备上退出，以下步骤尚未完成：{steps}。",
+        "retriedLater": "未完成的本地步骤会在应用启动或回到前台时自动重试。",
+        "revocationUnsupported": "此身份提供方不支持撤销令牌，远端会话在过期前仍然有效。",
+        "step": {
+          "binding": "解除此档案的登录",
+          "botLinks": "收回此次登录授予的机器人访问",
+          "browserSession": "结束身份提供方的浏览器会话",
+          "hostLink": "通知桌面主机",
+          "profile": "更新资料",
+          "remoteRevocation": "身份提供方确认撤销"
+        }
       },
       "signedInAs": "已以 {name} 登录",
       "signedInNoName": "已登录",
@@ -1713,7 +1739,7 @@
       "recoverySaved": "我已保存此恢复密钥",
       "recoveryTitle": "保存恢复密钥",
       "recoveryUnlockAction": "解锁并设置新密码",
-      "recoveryUnlockDescription": "输入创建账户时保存的一次性恢复密钥，然后设置新密码。恢复密钥在此之后依然有效。",
+      "recoveryUnlockDescription": "输入你为此档案保存的最新恢复密钥，然后设置新密码。同一恢复密钥在此之后依然有效，只有在“安全”中更换才会使其失效。如果此档案在本设备上开启了自动解锁，该设置会被关闭。",
       "recoveryUnlockForm": "使用恢复密钥解锁",
       "registryFailureTitle": "无法加载本地账号",
       "registryTimeoutDescription": "读取本地账号超时。请关闭其他 Cognia 标签页或窗口后重试。本地数据未被删除。",
@@ -1753,6 +1779,8 @@
     "identity": {
       "access": {
         "active": "最近活跃于 {date}",
+        "alreadyEnded": "这次登录此前已经结束。",
+        "alreadyRemoved": "这个通行密钥此前已被移除。",
         "askEnd": "要退出 {name} 在 {date} 建立的登录吗？",
         "askOthers": "要退出其他所有云端登录吗？",
         "askRemove": "要移除于 {date} 添加的账号恢复通行密钥吗？",
@@ -1764,10 +1792,12 @@
         "enroll": "保存账号恢复通行密钥",
         "enrolled": "已保存通行密钥。以后无需社交账号也能登录。",
         "error": {
+          "differentPerson": "你确认时使用的账号与此处登录的账号不同。未做任何更改。",
           "expired": "请重新登录。",
           "failed": "本次操作未完成，请核对账号后重试。",
           "lastMethod": "请至少保留一种登录方式。刷新可查看可用选项。",
-          "stale": "这次登录已经结束，请刷新列表。",
+          "offline": "无法连接账号服务。请检查网络后重试。",
+          "staleSignIn": "该次登录不够新，请重试。",
           "unsupported": "当前身份服务尚未提供登录管理功能。"
         },
         "events": {
@@ -1782,14 +1812,20 @@
         "explain": "请在浏览器中重新验证身份，将通行密钥保存在社交账号失效后仍能使用的位置。之后可在登录页用它找回账号，再来这里更新登录方式。",
         "hint": "退出将结束该浏览器登录，关联应用无法继续续期。已有请求最多还可持续 15 分钟。同步设备和配对主机需单独管理。",
         "history": "最近账号活动",
+        "noPasskeys": "尚未保存账号恢复通行密钥。",
+        "noSessions": "没有可显示的云端登录。",
         "others": "退出其他登录",
         "passkey": "账号恢复通行密钥",
         "recovery": "使用通行密钥找回云账号",
+        "recoveryNotOffered": "当前账号服务不提供账号恢复通行密钥。",
+        "recoveryUnknown": "无法确认当前账号服务是否提供账号恢复通行密钥。请刷新后再查看。",
         "refresh": "刷新",
         "remove": "移除",
         "removed": "已从账号移除此通行密钥。",
+        "retry": "重试",
         "started": "登录于 {date}",
         "title": "云端登录记录",
+        "unconfirmed": "无法确认操作是否生效。请先查看列表，再决定是否重试。",
         "unknown": "未知浏览器",
         "waiting": "正在等待确认…"
       },
@@ -1806,11 +1842,14 @@
         "delete": "注销账号",
         "description": "{days} 天后永久删除你的 Cognia 账号、已关联的登录方式以及云端同步空间（同步数据、同步密钥、已登记设备及操作日志）。本设备上的本地内容保留。",
         "error": {
+          "cancelUnconfirmed": "未能确认撤销结果，注销仍在等待执行。请再次撤销。",
           "differentPerson": "你确认时使用的账号与此处登录的账号不同。未删除任何内容。",
           "generic": "无法连接账号服务：{message}",
           "inProgress": "冷静期已结束，注销清除正在执行中，无法再撤销。",
           "notScheduled": "服务端状态已变化，本次注销请求未生效。请刷新并检查账号状态。",
+          "notScheduledUnanswered": "申请未收到响应，账号目前也没有安排注销，不会删除任何内容。你可以重新发起。",
           "nothingToCancel": "没有可撤销的待处理注销请求，账号可能已被删除或已清除。",
+          "offline": "无法连接账号服务。请检查网络后重试。",
           "periodChanged": "注销冷静期已变更，请核对新期限后重新确认。",
           "staleSignIn": "该次登录不够新，请再次确认。",
           "stillPending": "账号仍处于待注销状态，请刷新后重试。",
@@ -1818,19 +1857,33 @@
           "unknownPeriod": "服务未返回注销冷静期。请刷新确认后继续。"
         },
         "loading": "正在检查账号",
+        "paused": "当前账号服务版本还不能确认注销冷静期，因此暂停发起新的注销申请。已有申请仍可在此查看和撤销。",
         "pending": "你的账号将在 {date} 之后删除。",
         "pendingNoDate": "你的账号已安排注销。",
         "purging": "冷静期已结束，正在永久清除你的账号与云端同步空间，已无法撤销。",
+        "recheckPending": "注销申请已发出，但尚未能核对结果。请重试以查看实际安排。",
         "requested": "已安排注销账号。",
         "retry": "重试",
         "stop": "停止",
         "submitting": "正在提交注销请求…",
-        "title": "注销账号"
+        "title": "注销账号",
+        "windowDiffers": "注销被安排在 {date}，距申请 {actual} 天，与你确认的 {confirmed} 天不同。如不符合预期，请撤销。",
+        "windowUnverified": "注销已安排，但服务返回的时间无法与你确认的 {confirmed} 天核对。如有疑问，请撤销。"
       },
       "deploymentSection": "云端部署",
       "description": "此配置文件在共享部署上是谁，以及它在哪个组织中工作。",
-      "endSessionBlocked": "已在本地退出，但浏览器拦截了身份提供方的退出页面。",
       "foreignSession": "此配置文件持有来自另一处身份服务的会话。请登录以使用当前配置的部署，或退出登录以清除旧会话。",
+      "hostLink": {
+        "another-person": "为此档案记录的是另一个人",
+        "connected": "已知道你已登录",
+        "label": "桌面主机",
+        "not-linked": "尚未记录登录者",
+        "retry": "重新通知主机",
+        "retryFailed": "无法更新桌面主机：{message}",
+        "retryRefused": "此档案已不再以该身份登录，主机保持不变。",
+        "retrying": "正在更新…",
+        "unavailable": "无法连接"
+      },
       "layerGuide": {
         "cloud": "登录平台失效后，可使用提前保存的通行密钥或其他已绑定平台登录。如果没有备用方式，请联系原登录平台。",
         "local": "本地档案与「本地保险库恢复密钥」仅保护当前设备上的本地数据（在「安全」与「危险区」标签页管理）。",
@@ -1877,8 +1930,6 @@
       "organization": "组织",
       "person": "人",
       "retry": "重试",
-      "revocationFailed": "已在本地退出，但无法通知身份提供方。",
-      "revocationUnsupported": "已在本地退出。该身份提供方不支持令牌撤销，远端会话在过期前可能仍然有效。",
       "role": "角色",
       "roleName": {
         "admin": "管理员",
@@ -1892,8 +1943,6 @@
       "signIn": "登录",
       "signInOtherProfile": "请先切换到此配置文件再登录。",
       "signOut": "退出登录",
-      "signOutDone": "已退出登录。",
-      "signOutFailed": "退出登录失败：{message}",
       "signedOut": "此配置文件尚未登录云端身份。",
       "state": {
         "active": "有效",
@@ -1968,7 +2017,7 @@
       "emptyList": "还没有本地账户",
       "listLabel": "本地账户",
       "lockNow": "立即锁定",
-      "lockNowHelp": "锁定当前会话；再次解锁需要输入密码。",
+      "lockNowHelp": "立即锁定此档案。再次打开需要输入密码，或使用在本设备上登记的快速解锁方式。",
       "lockNowLabel": "立即锁定",
       "newAccount": "新建账户",
       "newDisplayNameLabel": "新账户名称",
@@ -2171,16 +2220,47 @@
       "unknownName": "一台设备",
       "waitingReveal": "正在等待新设备…"
     },
+    "capability": {
+      "class": {
+        "content": "内容",
+        "settings": "共享设置"
+      },
+      "counts": "{synced, plural, other {# 个字段同步}}；{local, plural, other {# 个字段}}留在各设备上。",
+      "excludes": {
+        "builtIn": "内置项不同步：每台设备保留自己的内置项。"
+      },
+      "fields": "显示字段",
+      "intro": "只有这里列出的内容会端到端加密地离开此设备，其余内容都留在此设备上。",
+      "listSeparator": "、",
+      "localFields": "留在各设备上",
+      "none": "无",
+      "settingsCounts": "{synced, plural, other {# 项设置同步}}；{local, plural, other {# 项设置}}留在各设备上。",
+      "syncedFields": "同步",
+      "tables": {
+        "characters": "角色",
+        "chatTemplates": "对话模板",
+        "memories": "记忆",
+        "messages": "消息",
+        "projects": "项目",
+        "promptOverrides": "提示词覆盖",
+        "promptPresets": "提示词预设",
+        "sessionFolders": "对话文件夹",
+        "sessions": "对话",
+        "settings": "设置",
+        "skills": "技能"
+      },
+      "title": "同步范围：{count, plural, other {# 类数据}}"
+    },
     "data": {
       "choicePending": "此设备和你的账号都有数据。请先选择如何合并，然后开始同步。",
       "choose": "选择…",
       "classes": {
-        "content": "对话、项目、文件夹、预设、模板、角色、技能和记忆",
-        "contentHint": "内置项目与本机目录路径等设备专属字段会留在此设备上。",
+        "content": "内容",
+        "contentHint": "{tables}",
         "failed": "无法更改同步内容：{message}",
         "offHint": "已关闭：更改只保留在此设备上。重新打开后会发送；两边改了同一项时，以较新的更改为准。",
         "settings": "共享设置",
-        "settingsHint": "适用于所有设备的偏好，例如你的个人资料。设备专属设置和 API 密钥会留在这里。",
+        "settingsHint": "{count, plural, other {# 项适用于所有设备的设置}}。其余设置留在此设备上。",
         "title": "同步内容"
       },
       "clockSkew": "本设备系统时间与服务端偏差过大，请校准系统时间后重试同步。",
@@ -2337,8 +2417,17 @@
       "wrong": "这些字符与密钥不符。"
     },
     "removed": {
-      "body": "于 {date} 被另一台设备移除。它的同步密钥已删除，本地数据不受影响。",
+      "by": "{date} 被「{name}」移除。",
+      "byAnotherDevice": "{date} 被另一台设备移除。",
+      "deviceManaged": "此设备自己的工作空间没有密码，因此不会被锁定，只停止了同步。",
+      "localKept": "你的本地内容仍保留在此设备上。",
+      "localKeptPassword": "你的本地内容仍加密保留在此设备上，只能用此档案的密码打开。",
+      "locked": "发现移除时已锁定此档案，需要用密码重新打开。",
+      "notOpen": "发现移除时此档案不是当前打开的档案，因此没有锁定任何内容。",
       "rejoin": "重新添加此设备",
+      "rememberFailed": "无法关闭「在这台设备上自动解锁」。请在此档案的设置中关闭它，让它打开时要求输入密码。",
+      "rememberWithdrawn": "已关闭「在这台设备上自动解锁」：此档案打开时会要求输入密码。",
+      "syncStopped": "此设备上的同步已停止：同步密钥已删除，在你重新添加此设备之前不会发送或接收任何内容。",
       "title": "此设备已从同步中移除"
     },
     "section": {
@@ -2349,7 +2438,7 @@
       "locked": "请先解锁此配置文件再使用同步。",
       "pollError": "无法连接同步服务：{message}",
       "preview": "预览",
-      "previewHint": "同步处于预览阶段。对话、角色、技能、记忆和共享设置会在你的设备之间端到端加密同步。API 密钥和设备专属设置会留在各自的设备上。",
+      "previewHint": "同步处于预览阶段。你的数据会在你的设备之间端到端加密同步；下方列表逐项说明每类数据中哪些字段会同步、哪些留在各设备上。",
       "retry": "重试",
       "signedOut": "登录你的 Cognia 账号后才能使用同步。",
       "title": "同步设备",
@@ -2364,8 +2453,9 @@
       "title": "在此设备上设置同步"
     },
     "summary": {
+      "enabled": "账号同步（预览）：{count, plural, other {# 类数据}}可以在你的设备之间端到端加密同步。",
       "notInBuild": "账号同步：此版本未提供",
-      "notInBuildHint": "设备密钥和批准功能是预览功能，仅在测试版中提供。"
+      "notInBuildHint": "此版本不会在设备之间同步任何内容：所有数据都留在此设备上。"
     }
   },
   "agentChanges": {
@@ -17461,6 +17551,8 @@
       "lockFailed": "无法锁定 Cognia。",
       "manageAccounts": "配置档案",
       "menuAria": "{name} 的账户菜单",
+      "nameSourceCloud": "来自 Cognia 云账号的名称",
+      "nameSourceLocal": "本地档案名称",
       "noProfile": "尚未创建档案",
       "org": {
         "heading": "组织",
@@ -33209,6 +33301,7 @@
     },
     "me": {
       "a2uiRow": "迷你应用 (A2UI)",
+      "aboutBackAria": "返回我的",
       "aboutRow": "关于",
       "account": {
         "fiveHourLabel": "5 小时额度",
@@ -33330,8 +33423,10 @@
         "githubDescription": "查看仓库与发布说明。",
         "githubLabel": "GitHub 源码",
         "legalTitle": "法律",
-        "licenseDescription": "源代码遵循 MIT 协议。第三方声明详见桌面端「关于」面板。",
+        "licenseDescription": "源代码遵循 GNU AGPL-3.0 协议，完整声明详见「关于」页面。",
         "licenseLabel": "许可证",
+        "movedDescription": "文档、资源与 AGPL-3.0 法律声明已统一整合至「关于」页面。",
+        "openAbout": "前往关于页面",
         "resourcesTitle": "资源"
       },
       "helpRow": "帮助与文档",
@@ -33431,27 +33526,47 @@
       "sectionJumpAria": "跳转到设置分组",
       "settingsLink": "应用设置",
       "signOut": {
-        "accountMissingToast": "当前没有可退出的活动账号。",
-        "biometricDescription": "断开桌面宿主配对前重新验证身份。",
-        "biometricHelp": "断开本机与桌面宿主的配对前要求面部或指纹验证。",
-        "biometricLabel": "退出前要求生物识别",
-        "biometricReason": "请验证以断开本设备的桌面配对",
-        "biometricTitle": "退出登录",
+        "accountMissingToast": "本设备没有活动账号，未执行断开。",
+        "biometricDescription": "本设备移除与 {host} 的配对前需要验证身份。",
+        "biometricHelp": "断开本机与桌面主机的配对前要求面部或指纹验证。",
+        "biometricLabel": "断开主机前要求验证",
+        "biometricReason": "请验证以断开 {host}",
+        "biometricTitle": "断开 {host}",
         "cancel": "取消",
-        "confirmAction": "退出",
-        "confirmDescription": "将断开并清除本设备与当前桌面宿主的配对凭据。本机数据与 Cognia 云账号登录状态会保留，可随时重新配对。",
-        "confirmTitle": "断开桌面配对？",
-        "cta": "退出登录",
-        "errorToast": "退出失败：{reason}",
-        "fallbackConfirm": "退出登录",
-        "fallbackDescription": "当前 Host 正在使用中。请选择退出后此设备要切换到的已保存 Host。",
-        "fallbackField": "接替的 Host",
-        "fallbackInvalidToast": "退出前请先选择一个要切换到的已保存 Host。",
-        "fallbackTitle": "选择接替的 Host",
+        "checking": "正在检查已配对的主机…",
+        "clearedBody": "{host} 在本设备上的对话与数据副本、同步进度，以及尚未发送给它的全部内容。",
+        "clearedTitle": "将从本设备清除",
+        "close": "关闭",
+        "confirmAction": "断开",
+        "confirmDescription": "本设备会先请求 {host} 撤销本设备，再移除配对。若 {host} 无法确认，配对将保留。",
+        "confirmTitle": "断开 {host}？",
+        "cta": "断开 {host}",
+        "errorToast": "{host} 仍处于配对状态，未执行断开：{reason}",
+        "failedRemoved": "{host} 已断开，但本设备上的收尾步骤失败：{reason}",
+        "failedSwitched": "本设备已改用 {active}，但 {host} 仍处于配对状态：{reason}",
+        "failedSwitchedNoHost": "本设备已不再使用 {host}，但 {host} 仍处于配对状态：{reason}",
+        "failedUnchanged": "{host} 仍处于配对状态，未执行断开：{reason}",
+        "failedUnknown": "断开 {host} 时无法确认结果：{reason}。请先查看已配对的主机再重试。",
+        "fallbackField": "本设备改用",
+        "fallbackInvalidToast": "所选的接替主机已不在已保存列表中，未执行断开。",
+        "keptBody": "Cognia 云账号登录、其他主机以及模型订阅。",
+        "keptBodySole": "Cognia 云账号登录以及模型订阅。",
+        "keptTitle": "保留",
+        "loadErrorHint": "无法读取本设备已配对的主机：{reason}",
+        "loadRetry": "重试",
         "lockoutToast": "尝试次数过多，请稍后再试。",
-        "pending": "正在退出…",
-        "scopeChangedToast": "确认期间账号或 Host 已切换，未执行退出。",
-        "successToast": "已断开，桌面配对已清除。"
+        "noHostCta": "未配对桌面主机",
+        "noHostHint": "本设备未与桌面主机配对，没有可断开的主机。Cognia 云账号登录请在「云账号」中管理。",
+        "noHostToast": "该主机已不再与本设备配对，未执行断开。",
+        "removing": "正在断开 {host}…",
+        "removingNote": "此操作已提交，无法中途停止。{host} 响应或请求超时后此对话框会关闭。",
+        "retryAction": "重新断开 {host}",
+        "scopeChangedToast": "确认期间账号或主机已切换，未执行断开。",
+        "stayOn": "本设备继续使用 {active}。",
+        "successSwitchedToast": "已断开 {host}，现在使用 {active}。",
+        "successToast": "已断开 {host}。",
+        "takeoverSole": "{host} 是唯一已配对的主机。断开后本设备将回到配对页面。",
+        "verifying": "正在确认…"
       },
       "skillsRow": "技能",
       "slashCommandsRow": "斜杠命令",
@@ -33581,6 +33696,7 @@
         "usageTokens": "Token"
       },
       "unpinned": "已从常用移除",
+      "updatesRow": "应用与内容更新",
       "versionLabel": "版本",
       "webSearchRow": "网络搜索",
       "workflowsSettingsRow": "工作流设置",
@@ -50602,40 +50718,100 @@
       }
     },
     "account": {
-      "connect": "连接账号",
-      "description": "你的身份、用量、资料、订阅与已配对设备，集中于一处。",
+      "cloud": {
+        "chooseDeployment": "选择登录位置",
+        "deployment": {
+          "none": "此档案未选择部署",
+          "official": "Cognia 官方账号",
+          "selfHosted": "自托管 · {host}",
+          "unreachable": "自托管 · {host}（无法连接）",
+          "unreachableUnknown": "自托管部署（无法连接）"
+        },
+        "deploymentLabel": "部署",
+        "description": "你在 Cognia 部署上的身份，用于登录、组织与同步。模型订阅与它无关。",
+        "lastKnown": "上次已知",
+        "loadFailed": "无法读取此档案的云端登录状态。",
+        "manage": "管理",
+        "organizationLabel": "组织",
+        "organizationNone": "未选择组织",
+        "organizationPersonal": "个人账号，无组织",
+        "personHint": "来自你的登录平台。重命名本地档案或应用资料不会改变它。",
+        "personLabel": "云账号名称",
+        "retry": "重试",
+        "signIn": "登录",
+        "signInAgain": "重新登录",
+        "status": {
+          "checking": "正在核对云账号…",
+          "error": "登录服务返回了错误",
+          "offline": "离线。显示上次已知状态；联网前云端操作暂停。",
+          "otherDeployment": "已登录的是另一个部署，而不是此档案当前使用的部署",
+          "reauth": "登录需要重新验证",
+          "signedIn": "已登录",
+          "signedOut": "未登录"
+        },
+        "statusLabel": "状态",
+        "title": "Cognia 云账号"
+      },
+      "description": "本地档案、Cognia 云账号、设备与模型订阅各自独立，分别在自己的页面管理；修改其中一项不会改变其他项。",
       "devicePaired": "已配对 · {id}",
       "deviceUnpaired": "尚未配对设备",
+      "devices": {
+        "description": "本应用配对的主机，以及本设备在账户同步中的状态。",
+        "title": "设备与连接"
+      },
       "devicesManage": "管理",
       "devicesTitle": "协同设备",
       "emailCopied": "已复制邮箱",
-      "emailCopyAria": "复制邮箱地址",
+      "emailCopyAria": "复制订阅邮箱",
       "emailCopyFailed": "复制邮箱失败",
-      "fallbackName": "未登录",
-      "fallbackPlan": "免费",
-      "localAccountsManage": "管理",
-      "localAccountsSummary": "{name} · {count} 个本地账户",
-      "localAccountsTitle": "本地账户",
+      "idleLock": {
+        "development": "开发版本中不生效。",
+        "deviceManaged": "未生效：此工作空间在本设备上无需密码即可打开，锁定会在下次启动时被撤销。请在“管理”中设置密码后再使用。",
+        "label": "空闲锁定",
+        "manage": "安全",
+        "noProfile": "没有已打开的档案，无需锁定。",
+        "off": "已关闭。此档案空闲时不会锁定。",
+        "on": "闲置 {minutes} 分钟后锁定。",
+        "remembered": "未生效：此档案在本设备上自动解锁，锁定会在下次启动时被撤销。请在“管理”中关闭自动解锁后再使用。",
+        "secondaryWindow": "在此窗口中不生效。"
+      },
+      "local": {
+        "count": "本设备上共 {count} 个本地档案",
+        "description": "用于打开本设备上的加密数据。锁定、切换和恢复只作用于此档案。",
+        "manage": "管理",
+        "nameHint": "显示在锁屏和档案切换器中。在“管理”中重命名只改变此档案的名称，不会改变应用显示名称或云账号名称。",
+        "nameLabel": "本地档案名称",
+        "noProfile": "没有已打开的档案",
+        "title": "本地档案"
+      },
       "lockIncomplete": "账户已锁定，但部分清理未完成",
       "lockNow": "立即锁定",
       "lockedNow": "账户已锁定",
-      "manageDescription": "更改套餐、账单信息，或退出登录。",
-      "manageTitle": "管理账户",
-      "notSignedIn": "未登录",
       "pair": "配对设备",
-      "securityAutoLockOff": "未开启自动锁定",
-      "securityAutoLockOn": "闲置 {minutes} 分钟后自动锁定",
-      "securityManage": "管理",
-      "securityTitle": "安全与自动锁定",
-      "sessionActionFailed": "操作失败，请重试。",
-      "sessionDescription": "当前登录状态及其保持活跃的时长。",
-      "sessionRefreshed": "会话已刷新",
-      "sessionTitle": "会话",
-      "signedOut": "已登出",
-      "subscriptionManage": "管理",
-      "subscriptionTitle": "订阅",
-      "switchAccountAria": "切换本地账号",
-      "switchAccountRequiresUnlock": "该账号已锁定 — 请在“管理”中解锁。",
+      "recovery": {
+        "cloud": "云端恢复通行密钥：如果你的 Cognia 云账号提供并且你已保存，常用登录平台不可用时可用它登录。它属于云账号，本设备的密码不会影响它。",
+        "label": "恢复",
+        "local": "本地恢复密钥：忘记密码时，可在本设备上打开此档案的加密数据。修改密码或用此密钥重设密码后，同一密钥仍然有效；只有在“管理”中更换恢复密钥才会使其失效。",
+        "localDeviceManaged": "本地恢复密钥：此工作空间的密钥保存在本设备上，设置密码时会展示给你。",
+        "sync": "同步恢复密钥：没有其他设备可以批准时，用它把设备加入账户同步。它不依赖此档案的密码，修改或重设密码不会影响它。"
+      },
+      "subscription": {
+        "actionFailed": "操作失败，请重试。",
+        "confirmChanges": "在“管理”中重新启用之前，本应用不会再用 {account} 进行模型调用。",
+        "confirmKeeps": "你的 Cognia 云账号、此本地档案及其数据保持不变。",
+        "confirmTitle": "停用模型订阅 {account}？",
+        "connected": "已连接",
+        "deactivated": "模型订阅已停用",
+        "description": "本应用用于模型调用的模型服务订阅，它不是你的 Cognia 登录。",
+        "emailLabel": "订阅邮箱",
+        "manage": "管理",
+        "notConnected": "未连接",
+        "refreshed": "订阅令牌已刷新",
+        "title": "模型订阅",
+        "unnamed": "此订阅"
+      },
+      "switchAccountAria": "切换本地档案",
+      "switchAccountRequiresUnlock": "该档案已锁定 — 请在“管理”中解锁。",
       "title": "账户",
       "usageFiveHour": "5 小时用量",
       "usageReset": "剩余 {remaining}",
@@ -61257,12 +61433,16 @@
       "bioCounter": "{count} / {max}",
       "bioLabel": "简介",
       "bioPlaceholder": "一句话介绍自己（可选）。",
-      "description": "本地显示名称、头像与简介。仅存储在本设备，同步到伴侣设备并包含在备份中 — 无需云端账户。",
-      "displayNameHint": "留空则使用订阅账号派生的名称。",
+      "description": "你在本应用中的展示方式：显示名称、头像、状态与简介。随此本地档案的设置保存，同步到它的伴侣设备并包含在它的备份中。在这里修改只改变应用资料，不会改变本地档案名称或云账号名称。",
+      "displayNameHint": "只修改此应用资料的名称。留空则显示模型订阅邮箱的前缀。",
       "displayNameLabel": "显示名称",
       "displayNamePlaceholder": "希望我们怎么称呼你？",
-      "emailReadOnly": "已登录：{email}",
-      "fallbackName": "未登录",
+      "emailReadOnly": "模型订阅邮箱：{email}",
+      "fallbackName": "未设置显示名称",
+      "nameSource": {
+        "appProfile": "名称在此应用资料中设置。",
+        "subscriptionEmail": "在这里设置显示名称之前，取自模型订阅的邮箱。"
+      },
       "previewHint": "添加一句状态，让别人知道你在忙什么。",
       "previewTitle": "展示效果",
       "pronounsHint": "在协同设备上显示在你的名字旁。",
@@ -61273,7 +61453,7 @@
       "statusPlaceholder": "你正在做什么（可选）。",
       "timezoneHint": "用于通知、问候以及新的目标与计划任务。默认使用本设备的时区。",
       "timezoneLabel": "时区",
-      "title": "个人资料"
+      "title": "应用资料"
     },
     "promptCenter": {
       "actions": {
@@ -63389,6 +63569,7 @@
     "security": {
       "autoLock": {
         "description": "在一段时间无操作后锁定账户，需重新验证身份方可继续。",
+        "developmentHelp": "开发版本不会启用此计时。这里选择的时长在正式版本中生效。",
         "help": "超过该空闲时间后，账户将被锁定，需再次解锁。",
         "inertHelp": "此档案在这台设备上自动解锁时，此设置不生效。",
         "label": "空闲后锁定",
@@ -63545,8 +63726,8 @@
           "label": "揭示密钥前确认"
         },
         "signOut": {
-          "help": "在清除配对令牌与已存凭据前，重新进行生物识别校验。",
-          "label": "退出登录前确认"
+          "help": "在此设备移除与桌面主机的配对前，重新进行生物识别校验。",
+          "label": "断开主机连接前确认"
         }
       },
       "sensitiveScreens": {

@@ -29,27 +29,16 @@
  *   must not keep the account open. Every continuation belongs to the initiating
  *   account revision, so it cannot lock a subsequently opened profile.
  *
- * - **Not on overlay windows.** The desktop pet / fleet-island windows load the
- *   same layout and pass straight through `AccountGate`, so they would each run
- *   their own timer — and they never see the pointer and key events happening in
- *   the main window. Left ungated, an overlay window would lock the whole app
- *   out from under someone actively working in it.
+ * - **Only where an idle lock means something.** Overlay windows, profiles
+ *   that open without a prompt (the device-managed workspace, "unlock
+ *   automatically on this device") and development builds never arm. That
+ *   decision is `resolveIdleLockPolicy` (`lib/accounts/idle-lock-policy.ts`),
+ *   which Settings reads too, so the overview never describes a countdown this
+ *   hook does not run. Every reason is documented there.
  *
  * - **Not desktop-only.** The earlier `isTauri()` gate was wrong: an ordinary
  *   browser has a real local account backed by the Browser Vault, and locking it
  *   is exactly as meaningful there.
- *
- * - **Not on profiles that open without a prompt.** The device-managed desktop
- *   workspace and any profile with "unlock automatically on this device"
- *   reopen themselves on the next reload, so locking them protects nothing and
- *   only interrupts. See `unlocksWithoutPrompt`.
- *
- * - **Never armed in a development build.** `pnpm dev` / `pnpm tauri dev`
- *   spend most of their life backgrounded behind an editor, which reads as
- *   pure idle — the lock bought no security there (the dev-local account's
- *   password is a bundle constant) and cost a prompt every idle window.
- *   `NEXT_PUBLIC_ACCOUNT_GATE=1`, the same flag that forces the real password
- *   gate in dev, re-arms the timer so the lock stays testable.
  *
  * The default is Never (`accountAutoLockMinutes: 0` in `lib/db/settings.ts`), so
  * it is inert until the user sets a non-zero timeout in Settings → Account →
@@ -58,10 +47,8 @@
 
 import { useEffect, useRef } from "react"
 
-import { unlocksWithoutPrompt } from "@/lib/accounts/desktop-local-account"
-import { isAccountGateForced } from "@/lib/accounts/dev-auto-unlock"
+import { currentIdleLockEnvironment, resolveIdleLockPolicy } from "@/lib/accounts/idle-lock-policy"
 import { interruptSession } from "@/lib/ai/agent/execution/sidecar-client"
-import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { useAccountStore } from "@/stores/account/account-store"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { useSettingsStore } from "@/stores/settings"
@@ -71,35 +58,23 @@ const ACTIVITY_EVENTS = ["pointerdown", "keydown", "pointermove", "wheel", "touc
 // write a brief grace period, without making the security boundary depend on it.
 const INTERRUPT_GRACE_MS = 1_000
 
-/**
- * Is the idle lock meaningful in this build?
- *
- * Written against `process.env` literals so Next's build-time inlining folds
- * the development branch away — a computed lookup would leave it in the
- * production bundle. `NODE_ENV === "development"` is what `next dev` sets for
- * both `pnpm dev` and `pnpm tauri dev`; every shipped artifact (static export
- * for the desktop/mobile shells, the E2E build) is `production` and still arms.
- */
-function autoLockAppliesInThisBuild(): boolean {
-  if (isAccountGateForced()) return true
-  return process.env.NODE_ENV !== "development"
-}
-
 export function useAutoLockOnIdle(): void {
   const minutes = useSettingsStore((s) => s.settings?.accountAutoLockMinutes ?? 0)
   const unlockedAccountId = useAccountStore((s) => s.unlockedAccountId)
   const accountRevision = useAccountStore((s) => s.accountRevision)
-  const opensWithoutPrompt = useAccountStore((s) =>
-    unlocksWithoutPrompt(s.accounts?.find((account) => account.id === s.unlockedAccountId))
+  const unlockedAccount = useAccountStore(
+    (s) => s.accounts?.find((account) => account.id === s.unlockedAccountId) ?? null
   )
+  const armed = resolveIdleLockPolicy(
+    { minutes, unlockedAccountId, unlockedAccount },
+    currentIdleLockEnvironment()
+  ).applies
   const lastActivityRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    if (!autoLockAppliesInThisBuild()) return
-    if (minutes <= 0 || !unlockedAccountId || opensWithoutPrompt) return
-    if (isSecondaryOverlayRole(getWindowRole())) return
+    if (!armed) return
 
     const windowMs = minutes * 60_000
     let disposed = false
@@ -229,5 +204,5 @@ export function useAutoLockOnIdle(): void {
       document.removeEventListener("visibilitychange", onVisibility)
       window.removeEventListener("focus", onVisibility)
     }
-  }, [minutes, unlockedAccountId, accountRevision, opensWithoutPrompt])
+  }, [minutes, unlockedAccountId, accountRevision, armed])
 }

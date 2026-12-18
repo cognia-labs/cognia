@@ -790,7 +790,9 @@
     "themeSystem": "System",
     "usage": "Usage",
     "usageLeft": "{percent}% left",
-    "theme": "Theme"
+    "theme": "Theme",
+    "nameSourceCloud": "Name from your Cognia cloud account",
+    "nameSourceLocal": "Local profile name"
   },
   "statusBar": {
     "connOffline": "Offline",

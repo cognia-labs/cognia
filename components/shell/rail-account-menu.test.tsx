@@ -70,8 +70,8 @@ jest.mock("@/components/account/runtime-target-menu-section", () => ({
   RuntimeTargetMenuSection: () => <div data-testid="runtime-targets" />,
 }))
 jest.mock("@/components/shell/sidebar-org-section", () => ({
-  SidebarOrgSection: ({ accountId, open }: { accountId: string; open: boolean }) => (
-    <div data-testid="org-section" data-account={accountId} data-open={String(open)} />
+  SidebarOrgSection: ({ localAccountId, open }: { localAccountId: string; open: boolean }) => (
+    <div data-testid="org-section" data-account={localAccountId} data-open={String(open)} />
   ),
 }))
 
@@ -213,6 +213,23 @@ describe("RailAccountMenu — the menu", () => {
       "src",
       "data:image/png;base64,AA"
     )
+  })
+
+  it("says the name in the menu is the local profile's while no cloud name is known", async () => {
+    identity = { ...identity, standing: "cloud", needsReauth: true }
+    await open()
+    const name = screen.getByTestId("rail-account-menu-name")
+    expect(name).toHaveAttribute("data-name-source", "local-profile")
+    expect(name).toHaveAttribute("title", "nameSourceLocal")
+    expect(name).toHaveTextContent("Irma Salazar")
+  })
+
+  it("says the name in the menu is the cloud account's when the session names one", async () => {
+    identity = { ...identity, displayName: "Ada Lovelace", standing: "cloud" }
+    await open()
+    const name = screen.getByTestId("rail-account-menu-name")
+    expect(name).toHaveAttribute("data-name-source", "cloud")
+    expect(name).toHaveAttribute("title", "nameSourceCloud")
   })
 
   it("offers the organization block only to a profile bound to an org", async () => {

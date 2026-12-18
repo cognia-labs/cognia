@@ -51,12 +51,6 @@ import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-rol
 import { detectHostProfile, type HostProfile } from "@/lib/platform/capabilities"
 import { platformSignInDrivers } from "@/lib/logto/platform-drivers"
 import { LogtoSignInCancelled } from "@/lib/logto/capacitor-drivers"
-import {
-  signOutFromLogto,
-  signOutRevocationWarning,
-  type LogtoSignOutRevocationWarning,
-} from "@/lib/logto/app-session"
-import { tryOpenUrl } from "@/lib/native/opener"
 import { CollabError, type CollabAccountMembership } from "@/lib/collab/client"
 import {
   readCloudSessionState,
@@ -64,8 +58,10 @@ import {
   type CloudSessionState,
 } from "@/lib/identity/cloud-session"
 import { readLogtoIdentity } from "@/lib/identity/logto-claims"
-import { completeSignOut } from "@/lib/identity/complete-sign-in"
 import { UserBindingError } from "@/lib/identity/user-binding"
+import { SignInIncompleteError } from "@/lib/identity/auth-operation"
+import type { CloudSignOutOutcome } from "@/lib/identity/cloud-sign-out"
+import type { IdentityReconcileOutcome } from "@/lib/identity/identity-reconcile"
 import { configureHostDeployment } from "@/lib/identity/host-person"
 import { authConfigIssuerKind } from "@/lib/tauri/companion-auth"
 import {
@@ -79,7 +75,11 @@ import {
   shouldOfferOfficialSignIn,
   shouldShowRecoveryNotice,
 } from "@/lib/identity/official-sign-in-prompt"
-import { signInToOfficialAccount } from "@/lib/identity/personal-sign-in"
+import {
+  linksNeedAttention,
+  signInToOfficialAccount,
+  type PersonalSignIn,
+} from "@/lib/identity/personal-sign-in"
 import { latestRecoveryNotice } from "@/lib/identity/official-account-access"
 import { fetchOfficialAccountConfig } from "@/lib/identity/official-account-config"
 import { isOfficialIssuer } from "@/lib/identity/official-deployment"
@@ -97,21 +97,18 @@ import { clearPendingInvitation, readPendingInvitation } from "@/lib/identity/pe
 import { isShareImportRoute } from "@/lib/share/viewer-context"
 import { useAccountStore } from "@/stores/account/account-store"
 import { captureAccountScope } from "@/lib/accounts/active-account-id"
+import { useCloudSignOut } from "@/hooks/account/use-cloud-sign-out"
+import { useCloudIdentityReconcile } from "@/hooks/account/use-cloud-identity-reconcile"
 
 import { type LogtoDrivers, type LogtoSession, type OidcIssuerKind } from "@/lib/logto/client"
 import type { SocialProvider } from "@/lib/identity/deployment-discovery"
 import type { OfficialDeployment, OfficialSocialProvider } from "@/lib/identity/official-deployment"
 
+import { AccountManageDialog } from "./account-manage-dialog"
 import { CloudSignInScreen, type CloudSignInView } from "./cloud-sign-in-screen"
 
 export const CLOUD_OFFLINE_KEY_PREFIX = "cognia.cloud-sign-in.offline"
 const UNGATED_PATHS = ["/logto/callback", "/invite", "/pair", "/onboarding"]
-
-export interface CloudSignOutOutcome {
-  endSessionUrl?: string | null
-  endSessionOpened?: boolean
-  revocationWarning?: LogtoSignOutRevocationWarning | null
-}
 
 export interface CloudSignInGateDeps {
   discover?: () => Promise<DeploymentDiscovery>
@@ -126,7 +123,12 @@ export interface CloudSignInGateDeps {
   adopt?: typeof adoptOrganization
   claim?: typeof claimDeployment
   redeem?: typeof redeemInvitation
-  signOut?: (localAccountId: string) => Promise<CloudSignOutOutcome | void>
+  /** Sign the profile out. Defaults to `signOutOfCloud` (`lib/identity/cloud-sign-out.ts`). */
+  signOut?: (localAccountId: string) => Promise<CloudSignOutOutcome>
+  /** Open the issuer's logout page. Defaults to the native opener. */
+  openUrl?: (url: string) => Promise<boolean>
+  /** Bring credentials and binding back in step. Defaults to the shared reconcile. */
+  reconcile?: (localAccountId: string) => Promise<IdentityReconcileOutcome>
   /** Point the desktop host at the deployment. Defaults to the Tauri command. */
   configureHost?: typeof configureHostDeployment
   profile?: HostProfile
@@ -173,18 +175,40 @@ export function forgetOfflineChoice(localAccountId: string): void {
   }
 }
 
-async function defaultSignOut(localAccountId: string): Promise<CloudSignOutOutcome> {
-  const report = await signOutFromLogto({
-    localAccountId,
-    afterClear: (context) => completeSignOut({ localAccountId, ...context }),
-  })
-  const endSessionUrl = report.endSessionUrl ?? null
-  const endSessionOpened = endSessionUrl ? await tryOpenUrl(endSessionUrl) : true
-  return {
-    endSessionUrl,
-    endSessionOpened,
-    revocationWarning: signOutRevocationWarning(report),
+/**
+ * The person a refused sign-in named this profile's owner as, when the
+ * refusal was "this profile belongs to someone else" (ADR-0149 §8). Null for
+ * every other failure.
+ */
+function boundOwner(cause: unknown): { ownerName: string | null } | null {
+  if (!(cause instanceof UserBindingError) || cause.code !== "already-bound-to-another-user") {
+    return null
   }
+  return { ownerName: cause.existing?.displayName ?? cause.existing?.email ?? null }
+}
+
+/** What the links of a completed official sign-in left the person to hear about. */
+function linkNotices(
+  links: PersonalSignIn["links"],
+  t: (key: string, values?: Record<string, string | number>) => string
+): string[] {
+  const notices: string[] = []
+  if (!linksNeedAttention(links)) return notices
+  if (links.identities.conflicts > 0) {
+    notices.push(t("signInOutcome.links.identityConflict", { count: links.identities.conflicts }))
+  }
+  if (links.identities.unavailable) notices.push(t("signInOutcome.links.identityUnavailable"))
+  if (links.principals.conflicts > 0) {
+    notices.push(t("signInOutcome.links.principalConflict", { count: links.principals.conflicts }))
+  }
+  if (links.principals.awaitingApproval > 0) {
+    notices.push(
+      t("signInOutcome.links.principalAwaiting", { count: links.principals.awaitingApproval })
+    )
+  }
+  if (links.principals.unavailable) notices.push(t("signInOutcome.links.principalUnavailable"))
+  if (links.host === "unavailable") notices.push(t("signInOutcome.links.hostUnavailable"))
+  return notices
 }
 
 export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
@@ -229,6 +253,20 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   const pendingState = useRef("")
   const deepLinkWait = useRef<AbortController | null>(null)
   const activeDriversRef = useRef<LogtoDrivers | null>(null)
+  // A pending invitation is waiting for the identity service to answer again.
+  const invitationWaitRef = useRef(false)
+  const [profilesOpen, setProfilesOpen] = useState(false)
+  const runSignOut = useCloudSignOut({
+    ...(deps.signOut ? { signOut: deps.signOut } : {}),
+    ...(deps.openUrl ? { openUrl: deps.openUrl } : {}),
+  })
+  // Finish an interrupted sign-out and refill a profile cache a sign-in could
+  // not write, whenever the profile opens, the app returns or the network does.
+  useCloudIdentityReconcile(
+    localAccountId ?? null,
+    loaded && !locked,
+    deps.reconcile ? { reconcile: deps.reconcile } : {}
+  )
 
   // The E2E build walks past the gate, except in the lane that exists to test
   // it: `NEXT_PUBLIC_E2E_CLOUD_GATE=1` keeps the gate live under E2E.
@@ -249,12 +287,9 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
 
   const explain = useCallback(
     (cause: unknown): string => {
-      if (cause instanceof UserBindingError && cause.code === "already-bound-to-another-user") {
-        return t("error.profileBoundToAnother", {
-          name: cause.existing?.displayName ?? cause.existing?.userId ?? "",
-        })
-      }
       if (cause instanceof LogtoSignInCancelled) return ""
+      // A popup or deep-link wait aborted by the person's cancel.
+      if (cause instanceof Error && cause.name === "AbortError") return ""
       if (cause instanceof CloudSignInError) {
         if (cause.code === "cancelled") return ""
         if (cause.code === "reauth-required") return t("error.reauthRequired")
@@ -324,6 +359,12 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
           })
         }
       } catch (cause) {
+        const owner = boundOwner(cause)
+        if (owner) {
+          setError(null)
+          setView({ kind: "bound-to-another", ...owner })
+          return
+        }
         setError(explain(cause))
         setView(
           onFailure === "keep-current"
@@ -454,6 +495,18 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
       }
     }
     const resume = () => void checkNotice()
+    // A pending invitation held while the identity service is unreachable
+    // continues once, when the network or the app comes back. Several events
+    // arriving together run the decision once; the redemption reuses the
+    // operation id stored with the invitation (`pending-invitation.ts`).
+    let resumed = false
+    const resumeInvitation = () => {
+      if (cancelled || resumed || !invitationWaitRef.current) return
+      if (document.visibilityState === "hidden" || navigator.onLine === false) return
+      resumed = true
+      invitationWaitRef.current = false
+      setDiscoveryEpoch((epoch) => epoch + 1)
+    }
     queueMicrotask(() => {
       void (async () => {
         try {
@@ -590,6 +643,18 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
             return
           }
           if (ours && state.status === "offline") {
+            if (readPendingInvitation()) {
+              // The person opened an invitation, but the session cannot be
+              // refreshed to redeem it. Keep it, say so, and continue when the
+              // connection is back instead of passing it by silently.
+              invitationWaitRef.current = true
+              setError(null)
+              setView({ kind: "invitation-failed", waitingForNetwork: true })
+              setPhase("screen")
+              window.addEventListener("online", resumeInvitation)
+              document.addEventListener("visibilitychange", resumeInvitation)
+              return
+            }
             // A kept session on an unreachable issuer: the plane refreshes on
             // its own once the issuer answers. Nothing to ask the person.
             setPhase("pass")
@@ -635,6 +700,8 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
       cancelled = true
       notices.abort()
       document.removeEventListener("visibilitychange", resume)
+      window.removeEventListener("online", resumeInvitation)
+      document.removeEventListener("visibilitychange", resumeInvitation)
       officialPromptRef.current = null
     }
   }, [loaded, locked, localAccountId, ungated, discoveryEpoch, offerOfficial])
@@ -691,6 +758,24 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     }
   }
 
+  /** Where a failed sign-in leaves the screen. A cancel reports nothing. */
+  const showSignInFailure = (cause: unknown, fallback: CloudSignInView) => {
+    const owner = boundOwner(cause)
+    if (owner) {
+      setError(null)
+      setView({ kind: "bound-to-another", ...owner })
+      return
+    }
+    if (cause instanceof SignInIncompleteError) {
+      setError(t("signInOutcome.incomplete"))
+      setView(fallback)
+      return
+    }
+    const message = explain(cause)
+    setError(message || null)
+    setView(fallback)
+  }
+
   const runSignIn = async (method: CloudSignInMethod) => {
     const deployment = deploymentRef.current
     if (!deployment || !localAccountId) return
@@ -708,20 +793,31 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
         { redirectUri, clientKind },
         { localAccountId, assertCurrent }
       )
+      // Cancelled or replaced while it ran: the screen belongs to the newer
+      // attempt (or the person's cancel) now.
+      if (activeDriversRef.current !== drivers) return
       assertCurrent()
       setBusy(false)
       await settle(session, assertCurrent)
     } catch (cause) {
+      // A late rejection of an abandoned attempt (the popup closing after the
+      // person cancelled) is not this screen's failure.
+      if (activeDriversRef.current !== drivers) return
       // The web popup was reserved inside the click; a sign-in that failed
       // before opening it must not leave a blank window behind.
       drivers.abandon?.()
       setBusy(false)
-      // A cancel is the person's own choice, not a failure to report.
-      const message = explain(cause)
-      setError(message || null)
-      setView({ kind: "sign-in", deployment, canContinueOffline: true })
+      if (cause instanceof SignInIncompleteError && cause.state === "active") {
+        // Signed in; a later step did not land. Read the profile again, which
+        // settles the organization from the session it now holds.
+        toast.warning(t("signInOutcome.incompleteActive"))
+        endCodeWait()
+        setDiscoveryEpoch((epoch) => epoch + 1)
+        return
+      }
+      showSignInFailure(cause, { kind: "sign-in", deployment, canContinueOffline: true })
     } finally {
-      endCodeWait()
+      if (activeDriversRef.current === drivers) endCodeWait()
     }
   }
 
@@ -736,7 +832,7 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     setView({ kind: "signing-in", canContinueOffline: true })
     try {
       const assertCurrent = captureAccountScope(localAccountId)
-      await (deps.signInOfficial ?? signInToOfficialAccount)(
+      const result = await (deps.signInOfficial ?? signInToOfficialAccount)(
         deployment,
         drivers,
         { redirectUri, clientKind, socialProvider: provider },
@@ -746,15 +842,28 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
       assertCurrent()
       recordOfficialPromptDecision(localAccountId, "signed-in")
       if (provider === "passkey") toast.success(t("official.recovered"))
+      if (result.identity.projectionPending) toast.info(t("signInOutcome.profilePending"))
+      const notices = linkNotices(result.links, t)
+      if (notices.length > 0) {
+        toast.warning(
+          notices[0],
+          notices.length > 1 ? { description: notices.slice(1).join(" ") } : {}
+        )
+      }
       setBusy(false)
       setPhase("pass")
     } catch (cause) {
       if (activeDriversRef.current !== drivers) return
       drivers.abandon?.()
       setBusy(false)
-      const message = explain(cause)
-      setError(message || null)
-      setView(prompt.view)
+      if (cause instanceof SignInIncompleteError && cause.state === "active") {
+        // Signed in; a later step did not land and is completed by reconcile.
+        recordOfficialPromptDecision(localAccountId, "signed-in")
+        toast.warning(t("signInOutcome.incompleteActive"))
+        setPhase("pass")
+        return
+      }
+      showSignInFailure(cause, prompt.view)
     } finally {
       if (activeDriversRef.current === drivers) endCodeWait()
     }
@@ -766,6 +875,11 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
     try {
       await work()
     } catch (cause) {
+      const owner = boundOwner(cause)
+      if (owner) {
+        setView({ kind: "bound-to-another", ...owner })
+        return
+      }
       setError(explain(cause))
     } finally {
       setBusy(false)
@@ -796,107 +910,127 @@ export function CloudSignInGate({ children, deps = {} }: CloudSignInGateProps) {
   if (phase === "pass") return <>{children}</>
 
   return (
-    <CloudSignInScreen
-      view={view}
-      error={error}
-      busy={busy}
-      personName={personName}
-      onSocial={(provider: SocialProvider) =>
-        void runSignIn({ kind: "social", directSignIn: provider.directSignIn })
-      }
-      onOfficialProvider={(provider) => void runOfficialSignIn(provider)}
-      onLogto={() => void runSignIn({ kind: "logto" })}
-      onManual={(config) => void runSignIn({ kind: "manual", config })}
-      onSubmitCode={(pasted) => {
-        const extracted = extractCallback(pasted)
-        if (!extracted) {
-          setError(t("error.callbackMalformed"))
-          return
+    <>
+      <CloudSignInScreen
+        view={view}
+        error={error}
+        busy={busy}
+        personName={personName}
+        onSocial={(provider: SocialProvider) =>
+          void runSignIn({ kind: "social", directSignIn: provider.directSignIn })
         }
-        if (extracted.state && extracted.state !== pendingState.current) {
-          setError(t("error.stateMismatch"))
-          return
-        }
-        setError(null)
-        setView({ kind: "signing-in", canContinueOffline: true })
-        codeResolver.current?.({ code: extracted.code, state: pendingState.current })
-      }}
-      onCancelCode={() => cancelSignIn()}
-      onCancelSignIn={() => cancelSignIn()}
-      onRetry={() => setDiscoveryEpoch((epoch) => epoch + 1)}
-      onContinueOffline={() => {
-        if (view.kind === "signing-in" || view.kind === "awaiting-code") {
-          const drivers = activeDriversRef.current
-          codeRejecter.current?.(new CloudSignInError("cancelled", "cancelled"))
-          endCodeWait()
-          drivers?.abandon?.()
-          setBusy(false)
-        }
-        if (officialPromptRef.current?.firstRun) {
-          recordOfficialPromptDecision(localAccountId, "offline")
-        } else {
-          rememberOffline(localAccountId)
-        }
-        officialPromptRef.current = null
-        setPhase("pass")
-      }}
-      onChoose={(membership: CollabAccountMembership) =>
-        void withSession((deployment, session, scope) =>
-          (deps.adopt ?? adoptOrganization)(
-            deployment,
-            session,
-            {
-              orgId: membership.orgId,
-              logtoOrganizationId: membership.logtoOrganizationId ?? "",
-              userId: membership.userId,
-              ...(view.kind === "choose" && view.identities && view.identities.length > 0
-                ? { identities: view.identities }
-                : {}),
-            },
-            scope
-          )
-        )
-      }
-      onRetryInvitation={() => {
-        const session = sessionRef.current
-        if (!session) return
-        setError(null)
-        void settle(session, undefined, "keep-current")
-      }}
-      onContinueCurrent={() => {
-        // Abandoning the failed invitation drops its stored token so later
-        // navigation through an ungated route never unexpectedly replays it.
-        clearPendingInvitation()
-        setError(null)
-        setPhase("pass")
-      }}
-      onRedeem={(token) =>
-        void withSession((deployment, session, scope) =>
-          (deps.redeem ?? redeemInvitation)(deployment, session, token, scope)
-        )
-      }
-      onClaim={(input) =>
-        void withSession((deployment, session, scope) =>
-          (deps.claim ?? claimDeployment)(deployment, session, input, scope)
-        )
-      }
-      onSignOut={() =>
-        void act(async () => {
-          const outcome = await (deps.signOut ?? defaultSignOut)(localAccountId)
-          sessionRef.current = null
-          setPersonName(null)
-          const deployment = deploymentRef.current
-          if (deployment) setView({ kind: "sign-in", deployment, canContinueOffline: true })
-          if (outcome?.revocationWarning === "failed") {
-            setError(t("signOutWarning.revocationFailed"))
-          } else if (outcome?.revocationWarning === "unsupported") {
-            setError(t("signOutWarning.revocationUnsupported"))
-          } else if (outcome?.endSessionUrl && outcome.endSessionOpened === false) {
-            setError(t("signOutWarning.endSessionBlocked"))
+        onOfficialProvider={(provider) => void runOfficialSignIn(provider)}
+        onLogto={() => void runSignIn({ kind: "logto" })}
+        onManual={(config) => void runSignIn({ kind: "manual", config })}
+        onSubmitCode={(pasted) => {
+          const extracted = extractCallback(pasted)
+          if (!extracted) {
+            setError(t("error.callbackMalformed"))
+            return
           }
-        })
-      }
-    />
+          if (extracted.state && extracted.state !== pendingState.current) {
+            setError(t("error.stateMismatch"))
+            return
+          }
+          setError(null)
+          setView({ kind: "signing-in", canContinueOffline: true })
+          codeResolver.current?.({ code: extracted.code, state: pendingState.current })
+        }}
+        onCancelCode={() => cancelSignIn()}
+        onCancelSignIn={() => cancelSignIn()}
+        onRetry={() => setDiscoveryEpoch((epoch) => epoch + 1)}
+        onContinueOffline={() => {
+          if (view.kind === "signing-in" || view.kind === "awaiting-code") {
+            const drivers = activeDriversRef.current
+            codeRejecter.current?.(new CloudSignInError("cancelled", "cancelled"))
+            endCodeWait()
+            drivers?.abandon?.()
+            setBusy(false)
+          }
+          if (officialPromptRef.current?.firstRun) {
+            recordOfficialPromptDecision(localAccountId, "offline")
+          } else {
+            rememberOffline(localAccountId)
+          }
+          officialPromptRef.current = null
+          setPhase("pass")
+        }}
+        onChoose={(membership: CollabAccountMembership) =>
+          void withSession((deployment, session, scope) =>
+            (deps.adopt ?? adoptOrganization)(
+              deployment,
+              session,
+              {
+                orgId: membership.orgId,
+                logtoOrganizationId: membership.logtoOrganizationId ?? "",
+                userId: membership.userId,
+                ...(view.kind === "choose" && view.identities && view.identities.length > 0
+                  ? { identities: view.identities }
+                  : {}),
+              },
+              scope
+            )
+          )
+        }
+        onRetryInvitation={() => {
+          setError(null)
+          if (view.kind === "invitation-failed" && view.waitingForNetwork) {
+            // No session to settle yet: read the profile again.
+            invitationWaitRef.current = false
+            setDiscoveryEpoch((epoch) => epoch + 1)
+            return
+          }
+          const session = sessionRef.current
+          if (!session) return
+          void settle(session, undefined, "keep-current")
+        }}
+        onContinueCurrent={() => {
+          // Abandoning the failed invitation drops its stored token so later
+          // navigation through an ungated route never unexpectedly replays it.
+          invitationWaitRef.current = false
+          clearPendingInvitation()
+          setError(null)
+          setPhase("pass")
+        }}
+        onSignInAsOwner={() => {
+          setError(null)
+          const prompt = officialPromptRef.current
+          const deployment = deploymentRef.current
+          if (prompt) setView(prompt.view)
+          else if (deployment) setView({ kind: "sign-in", deployment, canContinueOffline: true })
+        }}
+        onManageProfiles={() => setProfilesOpen(true)}
+        onRedeem={(token) =>
+          void withSession((deployment, session, scope) =>
+            (deps.redeem ?? redeemInvitation)(deployment, session, token, scope)
+          )
+        }
+        onClaim={(input) =>
+          void withSession((deployment, session, scope) =>
+            (deps.claim ?? claimDeployment)(deployment, session, input, scope)
+          )
+        }
+        onSignOut={() =>
+          void (async () => {
+            setError(null)
+            setBusy(true)
+            try {
+              // Announces its own outcome, step by step (`use-cloud-sign-out.ts`).
+              await runSignOut(localAccountId)
+            } finally {
+              sessionRef.current = null
+              setPersonName(null)
+              setBusy(false)
+              // Show what the profile now is rather than what the sign-out
+              // hoped: signed out asks for a sign-in, a sign-out that changed
+              // nothing settles the kept session again.
+              setDiscoveryEpoch((epoch) => epoch + 1)
+            }
+          })()
+        }
+      />
+      <AccountManageDialog open={profilesOpen} onOpenChange={setProfilesOpen} />
+    </>
   )
 }
 

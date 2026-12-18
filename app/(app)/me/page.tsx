@@ -16,7 +16,7 @@
  *   ├─ MeSection: Pinned (pinned rows, when any)         ┤
  *   ├─ MeSection × 6 (account / appearance / connection / ┤
  *   │                 automation / data / about)          │
- *   └─ SignOutButton (biometric-gated, clears both)      ┘
+ *   └─ SignOutButton ("Disconnect {Host}", biometric-gated)┘
  *
  * The grouped rows are data-driven from `me-entries.ts` so the same list
  * powers rendering, search (`matchMeEntry`) and pin/favorite

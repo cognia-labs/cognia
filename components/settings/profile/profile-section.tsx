@@ -1,11 +1,16 @@
 "use client"
 
 /**
- * User profile editor — the ONE component dual-mounted on the desktop
+ * App profile editor — the ONE component dual-mounted on the desktop
  * settings shell (embedded in the Account section) and the mobile sub-page
  * (`/me/profile`). Edits the local-first `AppSettings.profile` blob via
  * `useUserProfile()`; identity precedence (custom > credential-derived)
  * lives in that hook, not here.
+ *
+ * This is one of three names a person meets (the local profile's and the
+ * cloud account's are the others), so the preview says which record the name
+ * on show came from: one set here, or the model subscription's email prefix
+ * standing in for one. Editing here changes only this app profile.
  *
  * Text fields keep a transient draft while focused and persist on blur —
  * no setState-in-effect, no per-keystroke write-queue churn. A live "how you
@@ -46,13 +51,21 @@ export const PRONOUNS_MAX = 32
 export const STATUS_MAX = 80
 
 export interface ProfileSectionProps {
-  /** Render the read-only "Signed in as {email}" line. Defaults to `true`. */
+  /** Render the read-only model-subscription email line. Defaults to `true`. */
   showEmail?: boolean
 }
 
 export function ProfileSection({ showEmail = true }: ProfileSectionProps = {}) {
   const t = useTranslations("settings.profile")
-  const { profile, loaded, resolvedDisplayName, resolvedAvatarUrl, email, save } = useUserProfile()
+  const {
+    profile,
+    loaded,
+    resolvedDisplayName,
+    displayNameSource,
+    resolvedAvatarUrl,
+    email,
+    save,
+  } = useUserProfile()
 
   // Draft-or-stored pattern: `null` means "not editing — show the stored
   // value"; a string means the user is mid-edit. Avoids syncing state from
@@ -152,7 +165,7 @@ export function ProfileSection({ showEmail = true }: ProfileSectionProps = {}) {
                   </AvatarFallback>
                 ) : (
                   // No name yet: a person glyph rather than the initials of
-                  // the localized placeholder ("SI" for "Signed-out").
+                  // the localized placeholder ("ND" for "No display name").
                   <AvatarFallback
                     className="bg-muted text-muted-foreground"
                     data-testid="profile-preview-avatar-placeholder"
@@ -185,6 +198,19 @@ export function ProfileSection({ showEmail = true }: ProfileSectionProps = {}) {
                 )}
               </div>
             </div>
+            {/* Which record the name on show came from. A draft being typed is
+                this app profile's by definition. */}
+            {nameValue.trim() || displayNameSource ? (
+              <p
+                className="text-[11px] text-muted-foreground"
+                data-testid="profile-name-source"
+                data-source={nameValue.trim() ? "app-profile" : displayNameSource}
+              >
+                {nameValue.trim() || displayNameSource === "app-profile"
+                  ? t("nameSource.appProfile")
+                  : t("nameSource.subscriptionEmail")}
+              </p>
+            ) : null}
           </div>
 
           <div className="flex flex-col gap-1">

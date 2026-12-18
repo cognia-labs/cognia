@@ -1455,6 +1455,13 @@
         "toggle": "Advanced: configure Logto manually"
       },
       "awaitingCode": "Finish signing in in the browser. This screen continues on its own once the browser hands you back. If it does not, paste the address it landed on.",
+      "boundToAnother": {
+        "description": "Its conversations and data stay with {name}, so signing in here as someone else is refused. Sign in as {name}, or use another profile for this account.",
+        "manageProfiles": "Use another profile",
+        "signInAsOwner": "Sign in as {name}",
+        "title": "This profile belongs to {name}",
+        "unknownOwner": "another person"
+      },
       "callback": {
         "cancelled": "Sign-in was cancelled.",
         "close": "Close this window",
@@ -1509,7 +1516,6 @@
           "url": "Gateway"
         },
         "description": "The Cognia Cloud this profile signs in to. Enter the gateway address, check what it offers, then use it: the sign-in screen takes over from there.",
-        "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page.",
         "error": {
           "invalid": "Enter an http(s) address, and a 64-character hex fingerprint if the host is self-signed."
         },
@@ -1542,8 +1548,6 @@
           "unavailableMessage": "{message}"
         },
         "retrySession": "Retry",
-        "revocationFailed": "The identity provider did not confirm the sign-out. The session may still be valid there.",
-        "revocationUnsupported": "Signed out locally. This identity provider does not advertise token revocation, so the remote session may stay active until it expires.",
         "session": {
           "active": "Signed in",
           "error": "The identity provider answered with an error",
@@ -1557,8 +1561,6 @@
         "signIn": "Sign in",
         "signInOtherProfile": "Switch to this profile to sign it in.",
         "signOut": "Sign out",
-        "signOutDone": "Signed out of the cloud account.",
-        "signOutFailed": "Sign-out failed: {message}",
         "title": "Cloud deployment",
         "use": "Use this deployment",
         "useOfficial": "Use the official account"
@@ -1570,7 +1572,6 @@
         "invitationRecipient": "This invitation is for a different person: it can only be accepted by someone signed in with the verified email it names. Sign in with that account, or ask for a new invitation.",
         "noCollaborationService": "The deployment announces no collaboration service, so there is no organization to join.",
         "notInvited": "The server refused: that token is not a valid invitation.",
-        "profileBoundToAnother": "This profile already belongs to {name}. Sign out there first.",
         "reauthRequired": "The session cannot mint an organization token. Sign in again.",
         "stateMismatch": "The callback belongs to a different sign-in attempt. Start again."
       },
@@ -1586,7 +1587,9 @@
         "submit": "Join",
         "title": "I have an invitation",
         "tokenLabel": "Invitation token",
-        "tokenPlaceholder": "Paste the token"
+        "tokenPlaceholder": "Paste the token",
+        "waitingBody": "You are signed in, but the identity service cannot be reached. The invitation is kept and continues by itself once you are back online.",
+        "waitingTitle": "Waiting for the connection to accept the invitation"
       },
       "legal": {
         "and": "and",
@@ -1627,11 +1630,34 @@
       },
       "retry": "Try again",
       "settling": "Looking up your organizations",
+      "signInOutcome": {
+        "incomplete": "The sign-in did not finish. Sign in again.",
+        "incompleteActive": "Signed in, but some details could not be saved yet. They are completed automatically.",
+        "links": {
+          "hostUnavailable": "The desktop host could not record who signed in. Retry it from Account › Identity.",
+          "identityConflict": "{count, plural, one {# linked sign-in already belongs} other {# linked sign-ins already belong}} to another person on this device. Nothing was merged.",
+          "identityUnavailable": "Your linked sign-ins could not be checked. You are still signed in.",
+          "principalAwaiting": "{count, plural, one {# bot identity matched} other {# bot identities matched}} this sign-in and {count, plural, one {waits} other {wait}} for an operator's approval.",
+          "principalConflict": "{count, plural, one {# bot identity} other {# bot identities}} matching this sign-in {count, plural, one {belongs} other {belong}} to another person. Nothing was taken over.",
+          "principalUnavailable": "Your bot identities could not be checked. You are still signed in."
+        },
+        "profilePending": "Signed in. Your profile details will be updated shortly."
+      },
       "signOut": "Sign out",
-      "signOutWarning": {
-        "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page.",
-        "revocationFailed": "Signed out locally, but the identity provider could not be reached. The remote session may still be active.",
-        "revocationUnsupported": "Signed out locally. This identity provider does not advertise token revocation, so the remote session may stay active until it expires."
+      "signOutOutcome": {
+        "completed": "Signed out of the cloud account on this device.",
+        "failed": "Could not sign out: {message}. Nothing was changed.",
+        "partial": "Signed out on this device. Not finished: {steps}.",
+        "retriedLater": "The unfinished local steps are retried automatically when the app starts or returns to the foreground.",
+        "revocationUnsupported": "This identity provider cannot revoke tokens, so the remote session stays valid until it expires.",
+        "step": {
+          "binding": "releasing this profile's sign-in",
+          "botLinks": "withdrawing the bot access this sign-in granted",
+          "browserSession": "ending the identity provider's browser session",
+          "hostLink": "telling the desktop host",
+          "profile": "updating the profile details",
+          "remoteRevocation": "the identity provider confirming the revocation"
+        }
       },
       "signedInAs": "Signed in as {name}",
       "signedInNoName": "Signed in",
@@ -1713,7 +1739,7 @@
       "recoverySaved": "I saved this recovery key",
       "recoveryTitle": "Save your recovery key",
       "recoveryUnlockAction": "Unlock and set a new password",
-      "recoveryUnlockDescription": "Enter the one-time recovery key you saved when this account was created, then choose a new password. The recovery key keeps working afterwards.",
+      "recoveryUnlockDescription": "Enter the latest recovery key you saved for this profile, then choose a new password. The same recovery key keeps working afterwards; only replacing it under Security retires it. Automatic unlock on this device, if it was on, is turned off.",
       "recoveryUnlockForm": "Unlock with a recovery key",
       "registryFailureTitle": "Your accounts could not be loaded",
       "registryTimeoutDescription": "Reading your local accounts took too long. Close other Cognia tabs or windows, then try again. Your local data has not been deleted.",
@@ -1753,6 +1779,8 @@
     "identity": {
       "access": {
         "active": "Last active {date}",
+        "alreadyEnded": "That login had already ended.",
+        "alreadyRemoved": "That passkey had already been removed.",
         "askEnd": "Sign out {name}, signed in {date}?",
         "askOthers": "Sign out all other cloud logins?",
         "askRemove": "Remove the recovery passkey added {date}?",
@@ -1764,10 +1792,12 @@
         "enroll": "Save a recovery passkey",
         "enrolled": "Passkey saved. You can now sign in without your social account.",
         "error": {
+          "differentPerson": "You confirmed with a different account than the one signed in here. Nothing was changed.",
           "expired": "Please sign in again.",
           "failed": "The request did not complete. Check your account and try again.",
           "lastMethod": "Keep at least one sign-in method. Refresh to see available options.",
-          "stale": "This login already ended. Refresh the list.",
+          "offline": "Could not reach the account service. Check your connection and try again.",
+          "staleSignIn": "That sign-in was not recent enough. Try again.",
           "unsupported": "This identity service does not offer login management yet."
         },
         "events": {
@@ -1782,14 +1812,20 @@
         "explain": "Confirm your identity in your browser. Save a passkey where you can still reach it after losing your social login. You can then use it on the sign-in screen and update your sign-in methods here.",
         "hint": "Signing out ends this browser login and its app renewals. Existing requests can continue for up to 15 minutes. Synced devices and paired hosts are managed separately.",
         "history": "Recent account activity",
+        "noPasskeys": "No recovery passkey saved yet.",
+        "noSessions": "No cloud logins to show.",
         "others": "Sign out other logins",
         "passkey": "Recovery passkey",
         "recovery": "Recover your account with a passkey",
+        "recoveryNotOffered": "This account service does not offer recovery passkeys.",
+        "recoveryUnknown": "Could not check whether this account service offers recovery passkeys. Refresh to check again.",
         "refresh": "Refresh",
         "remove": "Remove",
         "removed": "Passkey removed from this account.",
+        "retry": "Try again",
         "started": "Signed in {date}",
         "title": "Cloud logins",
+        "unconfirmed": "Could not confirm whether that took effect. Check the list before trying again.",
         "unknown": "Unknown browser",
         "waiting": "Waiting for confirmation…"
       },
@@ -1806,11 +1842,14 @@
         "delete": "Delete account",
         "description": "Deletes your Cognia account, linked sign-ins, and cloud sync space (synced items, sync keys, enrolled devices, and sync log) after {days, plural, one {# day} other {# days}}. Data stored on this device stays.",
         "error": {
+          "cancelUnconfirmed": "The cancellation could not be confirmed, and deletion is still pending. Try cancelling again.",
           "differentPerson": "You confirmed with a different account than the one signed in here. Nothing was deleted.",
           "generic": "Could not reach the account service: {message}",
           "inProgress": "Cooling-off has ended and deletion is already in progress. It can no longer be cancelled.",
           "notScheduled": "Account deletion was not scheduled because the server state changed. Refresh and check your account status.",
+          "notScheduledUnanswered": "The request got no answer, and the account shows no deletion scheduled. Nothing will be deleted. You can start again.",
           "nothingToCancel": "There was no pending deletion to cancel. Your account may already have been deleted or cleared.",
+          "offline": "Could not reach the account service. Check your connection and try again.",
           "periodChanged": "The deletion waiting period changed. Review the new period before confirming again.",
           "staleSignIn": "That sign-in was not recent enough. Confirm again.",
           "stillPending": "Account deletion is still pending. Refresh and try again.",
@@ -1818,19 +1857,33 @@
           "unknownPeriod": "The service did not report the deletion waiting period. Refresh to check before continuing."
         },
         "loading": "Checking the account",
+        "paused": "This account service cannot confirm the waiting period yet, so new deletion requests are paused. A request you already made can still be viewed and cancelled here.",
         "pending": "Your account will be deleted after {date}.",
         "pendingNoDate": "Your account is scheduled for deletion.",
         "purging": "Your account and cloud sync space are now being permanently deleted and can no longer be cancelled.",
+        "recheckPending": "Your deletion request was sent, but its result could not be checked yet. Try again to see what was scheduled.",
         "requested": "Account deletion scheduled.",
         "retry": "Try again",
         "stop": "Stop",
         "submitting": "Scheduling deletion…",
-        "title": "Delete account"
+        "title": "Delete account",
+        "windowDiffers": "Deletion was scheduled for {date}, {actual, plural, one {# day} other {# days}} after the request, not the {confirmed, plural, one {# day} other {# days}} you confirmed. Cancel it if that is not what you want.",
+        "windowUnverified": "Deletion is scheduled, but the service did not report times that can be checked against the {confirmed, plural, one {# day} other {# days}} you confirmed. Cancel it if you are unsure."
       },
       "deploymentSection": "Cloud deployment",
       "description": "Who this profile is on the shared deployment, and which organization it works in.",
-      "endSessionBlocked": "Signed out locally, but the browser blocked opening the identity provider's sign-out page.",
       "foreignSession": "This profile holds a session from another provider. Sign in to use the configured deployment, or sign out to clear it.",
+      "hostLink": {
+        "another-person": "Records another person for this profile",
+        "connected": "Knows you are signed in",
+        "label": "Desktop host",
+        "not-linked": "Has not been told who is signed in",
+        "retry": "Tell the host again",
+        "retryFailed": "Could not update the desktop host: {message}",
+        "retryRefused": "This profile is no longer signed in as that person, so the host was left unchanged.",
+        "retrying": "Updating…",
+        "unavailable": "Could not be reached"
+      },
       "layerGuide": {
         "cloud": "If your provider becomes unavailable, sign in with an enrolled recovery passkey or another linked provider. Without either, contact the provider.",
         "local": "Local profile & Local Vault Recovery Key protect data stored on this device (managed under Security and Danger zone).",
@@ -1877,8 +1930,6 @@
       "organization": "Organization",
       "person": "Person",
       "retry": "Try again",
-      "revocationFailed": "Signed out locally, but the identity provider could not be told.",
-      "revocationUnsupported": "Signed out locally. This identity provider does not advertise token revocation, so the remote session may stay active until it expires.",
       "role": "Role",
       "roleName": {
         "admin": "Admin",
@@ -1892,8 +1943,6 @@
       "signIn": "Sign in",
       "signInOtherProfile": "Switch to this profile to sign it in.",
       "signOut": "Sign out",
-      "signOutDone": "Signed out.",
-      "signOutFailed": "Sign-out failed: {message}",
       "signedOut": "This profile is not signed in to a cloud identity.",
       "state": {
         "active": "Active",
@@ -1968,7 +2017,7 @@
       "emptyList": "No local accounts yet",
       "listLabel": "Local accounts",
       "lockNow": "Lock now",
-      "lockNowHelp": "Lock this session; a password is required to unlock it again.",
+      "lockNowHelp": "Lock this profile now. Opening it again takes its password or a quick unlock method enrolled on this device.",
       "lockNowLabel": "Lock now",
       "newAccount": "New account",
       "newDisplayNameLabel": "New account name",
@@ -2171,16 +2220,47 @@
       "unknownName": "A device",
       "waitingReveal": "Waiting for the new device…"
     },
+    "capability": {
+      "class": {
+        "content": "Content",
+        "settings": "Shared settings"
+      },
+      "counts": "{synced, plural, one {# field syncs} other {# fields sync}}; {local, plural, one {# field stays} other {# fields stay}} on each device.",
+      "excludes": {
+        "builtIn": "Built-in items do not sync: every device keeps its own."
+      },
+      "fields": "Show fields",
+      "intro": "Only what is listed here leaves this device, end-to-end encrypted. Everything else stays on this device.",
+      "listSeparator": ", ",
+      "localFields": "Stay on each device",
+      "none": "None",
+      "settingsCounts": "{synced, plural, one {# setting syncs} other {# settings sync}}; {local, plural, one {# setting stays} other {# settings stay}} on each device.",
+      "syncedFields": "Sync",
+      "tables": {
+        "characters": "Characters",
+        "chatTemplates": "Chat templates",
+        "memories": "Memories",
+        "messages": "Messages",
+        "projects": "Projects",
+        "promptOverrides": "Prompt overrides",
+        "promptPresets": "Prompt presets",
+        "sessionFolders": "Conversation folders",
+        "sessions": "Conversations",
+        "settings": "Settings",
+        "skills": "Skills"
+      },
+      "title": "What sync covers: {count, plural, one {# kind of data} other {# kinds of data}}"
+    },
     "data": {
       "choicePending": "This device and your account both hold data. Choose how to combine them before sync starts.",
       "choose": "Choose…",
       "classes": {
-        "content": "Conversations, projects, folders, presets, templates, characters, skills and memories",
-        "contentHint": "Built-in items and machine-specific folder paths stay on this device.",
+        "content": "Content",
+        "contentHint": "{tables}",
         "failed": "Could not change what syncs: {message}",
         "offHint": "Off: changes stay on this device. They are sent when you turn this back on, and where both sides changed the same item, the newer change wins.",
         "settings": "Shared settings",
-        "settingsHint": "Preferences meant for every device, such as your profile. Device-specific settings and API keys stay here.",
+        "settingsHint": "{count, plural, one {# setting meant for every device} other {# settings meant for every device}}. The other settings stay on this device.",
         "title": "What syncs"
       },
       "clockSkew": "This device's clock is too far out of sync with the server. Check your system date and time, then try syncing again.",
@@ -2337,8 +2417,17 @@
       "wrong": "Those characters do not match the key."
     },
     "removed": {
-      "body": "Removed on {date} by another device. Its sync keys were deleted; your local data is untouched.",
+      "by": "Removed on {date} by {name}.",
+      "byAnotherDevice": "Removed on {date} by another device.",
+      "deviceManaged": "This device’s own workspace has no password, so it was not locked: only sync stopped.",
+      "localKept": "Your local content stays on this device.",
+      "localKeptPassword": "Your local content stays on this device, encrypted, and opens only with this profile’s password.",
+      "locked": "This profile was locked when the removal was found, so it had to be opened again with its password.",
+      "notOpen": "This profile was not the open one when the removal was found, so nothing was locked.",
       "rejoin": "Add this device again",
+      "rememberFailed": "“Unlock automatically on this device” could not be turned off. Turn it off in this profile’s settings so it asks for its password when it opens.",
+      "rememberWithdrawn": "“Unlock automatically on this device” was turned off: this profile now asks for its password when it opens.",
+      "syncStopped": "Sync stopped on this device: its sync keys were deleted, and nothing is sent or received until you add it again.",
       "title": "This device was removed from sync"
     },
     "section": {
@@ -2349,7 +2438,7 @@
       "locked": "Unlock this profile to use sync.",
       "pollError": "Could not reach the sync service: {message}",
       "preview": "Preview",
-      "previewHint": "Sync is in preview. Conversations, characters, skills, memories and shared settings sync between your devices, end-to-end encrypted. API keys and device-specific settings stay on each device.",
+      "previewHint": "Sync is in preview. Your data syncs between your devices, end-to-end encrypted; the list below shows each kind of data, which of its fields sync and which stay on each device.",
       "retry": "Try again",
       "signedOut": "Sign in to your Cognia account to use sync.",
       "title": "Sync devices",
@@ -2364,8 +2453,9 @@
       "title": "Set up sync on this device"
     },
     "summary": {
+      "enabled": "Account sync (preview): {count, plural, one {# kind of data} other {# kinds of data}} can sync between your devices, end-to-end encrypted.",
       "notInBuild": "Account sync: not in this build",
-      "notInBuildHint": "Device keys and approvals are a preview available in staging builds."
+      "notInBuildHint": "Nothing syncs between devices in this build: all data stays on this device."
     }
   },
   "agentChanges": {
@@ -17461,6 +17551,8 @@
       "lockFailed": "Cognia could not be locked.",
       "manageAccounts": "Profiles",
       "menuAria": "Account menu for {name}",
+      "nameSourceCloud": "Name from your Cognia cloud account",
+      "nameSourceLocal": "Local profile name",
       "noProfile": "No profile",
       "org": {
         "heading": "Organization",
@@ -33209,6 +33301,7 @@
     },
     "me": {
       "a2uiRow": "Mini apps (A2UI)",
+      "aboutBackAria": "Back to Me",
       "aboutRow": "About",
       "account": {
         "fiveHourLabel": "5-hour quota",
@@ -33330,8 +33423,10 @@
         "githubDescription": "Browse the repository and release notes.",
         "githubLabel": "Source on GitHub",
         "legalTitle": "Legal",
-        "licenseDescription": "Source under MIT. Third-party notices listed in the desktop About panel.",
+        "licenseDescription": "Licensed under GNU AGPL-3.0. Full notices live in About.",
         "licenseLabel": "License",
+        "movedDescription": "Documentation, resources, and AGPL-3.0 legal notices now live inside About.",
+        "openAbout": "Open About",
         "resourcesTitle": "Resources"
       },
       "helpRow": "Help & docs",
@@ -33431,27 +33526,47 @@
       "sectionJumpAria": "Jump to settings section",
       "settingsLink": "App settings",
       "signOut": {
-        "accountMissingToast": "There is no active account to sign out of.",
-        "biometricDescription": "Re-prompts before clearing this device's desktop Host pairing.",
+        "accountMissingToast": "There is no active account on this device. Nothing was disconnected.",
+        "biometricDescription": "Verify before this device removes its pairing with {host}.",
         "biometricHelp": "Require face or fingerprint unlock before disconnecting this phone from its desktop Host.",
-        "biometricLabel": "Confirm before sign-out",
-        "biometricReason": "Confirm to disconnect this device's desktop pairing",
-        "biometricTitle": "Sign out",
+        "biometricLabel": "Confirm before disconnecting a Host",
+        "biometricReason": "Confirm to disconnect {host}",
+        "biometricTitle": "Disconnect {host}",
         "cancel": "Cancel",
-        "confirmAction": "Sign out",
-        "confirmDescription": "This disconnects the current desktop Host pairing on this device. Local data and Cognia Cloud sign-ins stay untouched, and you can pair again at any time.",
-        "confirmTitle": "Disconnect desktop pairing?",
-        "cta": "Sign out",
-        "errorToast": "Sign-out failed: {reason}",
-        "fallbackConfirm": "Sign out",
-        "fallbackDescription": "This Host is the active one. Pick the saved Host this device should switch to after signing out.",
-        "fallbackField": "Replacement Host",
-        "fallbackInvalidToast": "Choose one of the saved Hosts to switch to before signing out.",
-        "fallbackTitle": "Choose a replacement Host",
+        "checking": "Checking paired Hosts…",
+        "clearedBody": "{host}'s copies of chats and data on this device, its sync position, and everything still waiting to be sent to it.",
+        "clearedTitle": "Removed from this device",
+        "close": "Close",
+        "confirmAction": "Disconnect",
+        "confirmDescription": "This device asks {host} to revoke it, then removes the pairing. If {host} can't confirm, the pairing is kept.",
+        "confirmTitle": "Disconnect {host}?",
+        "cta": "Disconnect {host}",
+        "errorToast": "{host} is still paired. Nothing was disconnected: {reason}",
+        "failedRemoved": "{host} was disconnected, but finishing up on this device failed: {reason}",
+        "failedSwitched": "This device now uses {active}, but {host} is still paired: {reason}",
+        "failedSwitchedNoHost": "This device no longer uses {host}, but {host} is still paired: {reason}",
+        "failedUnchanged": "{host} is still paired. Nothing was disconnected: {reason}",
+        "failedUnknown": "Couldn't confirm what changed while disconnecting {host}: {reason}. Check your paired Hosts before trying again.",
+        "fallbackField": "Switch this device to",
+        "fallbackInvalidToast": "The Host you chose to switch to is no longer saved. Nothing was disconnected.",
+        "keptBody": "Your Cognia Cloud sign-in, your other Hosts and your model subscription.",
+        "keptBodySole": "Your Cognia Cloud sign-in and your model subscription.",
+        "keptTitle": "Kept",
+        "loadErrorHint": "Couldn't read the Hosts paired with this device: {reason}",
+        "loadRetry": "Try again",
         "lockoutToast": "Too many attempts. Try again later.",
-        "pending": "Signing out…",
-        "scopeChangedToast": "The account or Host changed while you were confirming. Nothing was signed out.",
-        "successToast": "Disconnected — desktop pairing cleared."
+        "noHostCta": "No desktop Host paired",
+        "noHostHint": "This device isn't paired with a desktop Host, so there is nothing to disconnect. Your Cognia Cloud sign-in is managed under Cloud account.",
+        "noHostToast": "That Host is no longer paired with this device. Nothing was disconnected.",
+        "removing": "Disconnecting {host}…",
+        "removingNote": "This can't be stopped now. The dialog closes when {host} answers or the request times out.",
+        "retryAction": "Retry disconnecting {host}",
+        "scopeChangedToast": "The account or Host changed while you were confirming. Nothing was disconnected.",
+        "stayOn": "This device keeps using {active}.",
+        "successSwitchedToast": "Disconnected {host}. Now using {active}.",
+        "successToast": "Disconnected {host}.",
+        "takeoverSole": "{host} is the only paired Host. This device returns to pairing afterwards.",
+        "verifying": "Confirming…"
       },
       "skillsRow": "Skills",
       "slashCommandsRow": "Slash commands",
@@ -33581,6 +33696,7 @@
         "usageTokens": "Tokens"
       },
       "unpinned": "Removed from favorites",
+      "updatesRow": "Updates",
       "versionLabel": "Version",
       "webSearchRow": "Web search",
       "workflowsSettingsRow": "Workflow settings",
@@ -50602,40 +50718,100 @@
       }
     },
     "account": {
-      "connect": "Connect account",
-      "description": "Your identity, plan usage, profile, subscription and paired devices.",
+      "cloud": {
+        "chooseDeployment": "Choose where to sign in",
+        "deployment": {
+          "none": "None chosen for this profile",
+          "official": "Cognia official account",
+          "selfHosted": "Self-hosted · {host}",
+          "unreachable": "Self-hosted · {host} (unreachable)",
+          "unreachableUnknown": "Self-hosted deployment (unreachable)"
+        },
+        "deploymentLabel": "Deployment",
+        "description": "Who you are on a Cognia deployment, for sign-in, organizations and sync. A model subscription is a separate thing.",
+        "lastKnown": "Last known",
+        "loadFailed": "Couldn't read this profile's cloud sign-in.",
+        "manage": "Manage",
+        "organizationLabel": "Organization",
+        "organizationNone": "No organization chosen",
+        "organizationPersonal": "Personal account, no organization",
+        "personHint": "Comes from your sign-in provider. Renaming your local profile or app profile does not change it.",
+        "personLabel": "Cloud account name",
+        "retry": "Try again",
+        "signIn": "Sign in",
+        "signInAgain": "Sign in again",
+        "status": {
+          "checking": "Checking your cloud account…",
+          "error": "The sign-in service returned an error",
+          "offline": "Offline. Showing the last known state; cloud actions are paused until the connection returns.",
+          "otherDeployment": "Signed in to a different deployment than the one this profile uses now",
+          "reauth": "Your sign-in needs to be renewed",
+          "signedIn": "Signed in",
+          "signedOut": "Not signed in"
+        },
+        "statusLabel": "Status",
+        "title": "Cognia cloud account"
+      },
+      "description": "Your local profile, Cognia cloud account, devices and model subscription. Each is a separate thing with its own page; changing one leaves the others as they are.",
       "devicePaired": "Paired · {id}",
       "deviceUnpaired": "No device paired",
+      "devices": {
+        "description": "Hosts this app is paired with, and this device's place in account sync.",
+        "title": "Devices & connections"
+      },
       "devicesManage": "Manage",
       "devicesTitle": "Companion devices",
       "emailCopied": "Email copied",
-      "emailCopyAria": "Copy email address",
+      "emailCopyAria": "Copy subscription email",
       "emailCopyFailed": "Couldn't copy email",
-      "fallbackName": "Signed-out",
-      "fallbackPlan": "Free",
-      "localAccountsManage": "Manage",
-      "localAccountsSummary": "{name} · {count, plural, one {# local account} other {# local accounts}}",
-      "localAccountsTitle": "Local accounts",
+      "idleLock": {
+        "development": "Not in effect in development builds.",
+        "deviceManaged": "Not in effect: this workspace opens without a password on this device, so a lock would be undone at the next launch. Set a password under Manage to use it.",
+        "label": "Idle lock",
+        "manage": "Security",
+        "noProfile": "No profile is open, so there is nothing to lock.",
+        "off": "Off. This profile is not locked when idle.",
+        "on": "Locks after {minutes} min idle.",
+        "remembered": "Not in effect: this profile unlocks automatically on this device, so a lock would be undone at the next launch. Turn off automatic unlock under Manage to use it.",
+        "secondaryWindow": "Not in effect in this window."
+      },
+      "local": {
+        "count": "{count, plural, one {# local profile on this device} other {# local profiles on this device}}",
+        "description": "Opens this device's encrypted data. Locking, switching and recovery act on this profile only.",
+        "manage": "Manage",
+        "nameHint": "Shown on the lock screen and in the profile switcher. Renaming it under Manage changes only this profile's name, not your app display name or cloud account name.",
+        "nameLabel": "Local profile name",
+        "noProfile": "No profile is open",
+        "title": "Local profile"
+      },
       "lockIncomplete": "Account locked, but part of the teardown failed",
       "lockNow": "Lock now",
       "lockedNow": "Account locked",
-      "manageDescription": "Change your plan, billing details, or sign out.",
-      "manageTitle": "Manage account",
-      "notSignedIn": "Not signed in",
       "pair": "Pair a device",
-      "securityAutoLockOff": "Auto-lock is off",
-      "securityAutoLockOn": "Auto-locks after {minutes} min idle",
-      "securityManage": "Manage",
-      "securityTitle": "Security & auto-lock",
-      "sessionActionFailed": "Couldn't complete that — try again.",
-      "sessionDescription": "Your current sign-in and how long it stays active.",
-      "sessionRefreshed": "Session refreshed",
-      "sessionTitle": "Session",
-      "signedOut": "Signed out",
-      "subscriptionManage": "Manage",
-      "subscriptionTitle": "Subscription",
-      "switchAccountAria": "Switch local account",
-      "switchAccountRequiresUnlock": "This account is locked — unlock it from Manage.",
+      "recovery": {
+        "cloud": "Cloud recovery passkey: if your Cognia cloud account offers one and you saved it, it signs you in when your usual sign-in provider is unavailable. It belongs to the cloud account; this device's password does not affect it.",
+        "label": "Recovery",
+        "local": "Local recovery key: opens this profile's encrypted data on this device if you forget the password. Changing the password, or resetting it with this key, keeps the same key working; only Replace recovery key under Manage retires it.",
+        "localDeviceManaged": "Local recovery key: this workspace's key is kept on this device and shown to you when you set a password.",
+        "sync": "Sync recovery key: adds a device to your account sync when no other device can approve it. It does not depend on this profile's password, so changing or resetting the password leaves it as it is."
+      },
+      "subscription": {
+        "actionFailed": "Couldn't complete that — try again.",
+        "confirmChanges": "This app stops using {account} for model calls until you activate it again under Manage.",
+        "confirmKeeps": "Your Cognia cloud account, this local profile and its data stay as they are.",
+        "confirmTitle": "Deactivate the model subscription {account}?",
+        "connected": "Connected",
+        "deactivated": "Model subscription deactivated",
+        "description": "A model provider subscription this app uses for model calls. It is not your Cognia sign-in.",
+        "emailLabel": "Subscription email",
+        "manage": "Manage",
+        "notConnected": "Not connected",
+        "refreshed": "Subscription token refreshed",
+        "title": "Model subscription",
+        "unnamed": "this subscription"
+      },
+      "switchAccountAria": "Switch local profile",
+      "switchAccountRequiresUnlock": "This profile is locked — unlock it from Manage.",
       "title": "Account",
       "usageFiveHour": "5-hour usage",
       "usageReset": "{remaining} left",
@@ -61257,12 +61433,16 @@
       "bioCounter": "{count} / {max}",
       "bioLabel": "Bio",
       "bioPlaceholder": "A short line about you (optional).",
-      "description": "Your local display name, avatar and bio. Stored on this device, synced to companion devices, and included in backups — no cloud account.",
-      "displayNameHint": "Leave empty to use the name derived from your subscription account.",
+      "description": "How you appear in this app: display name, avatar, status and bio. Saved with this local profile's settings, synced to its companion devices and included in its backups. Editing it changes only this app profile, not the local profile name or your cloud account name.",
+      "displayNameHint": "Changes only this app profile's name. Leave it empty to show your model subscription's email prefix instead.",
       "displayNameLabel": "Display name",
       "displayNamePlaceholder": "How should we call you?",
-      "emailReadOnly": "Signed in as {email}",
-      "fallbackName": "Signed-out",
+      "emailReadOnly": "Model subscription email: {email}",
+      "fallbackName": "No display name",
+      "nameSource": {
+        "appProfile": "Name set in this app profile.",
+        "subscriptionEmail": "Taken from your model subscription's email until you set a display name here."
+      },
       "previewHint": "Add a status to show what you're up to.",
       "previewTitle": "How you appear",
       "pronounsHint": "Shown next to your name on companion devices.",
@@ -61273,7 +61453,7 @@
       "statusPlaceholder": "What you're up to (optional).",
       "timezoneHint": "Used for notifications, greetings, and new goals & schedules. Defaults to this device's zone.",
       "timezoneLabel": "Timezone",
-      "title": "Profile"
+      "title": "App profile"
     },
     "promptCenter": {
       "actions": {
@@ -63389,6 +63569,7 @@
     "security": {
       "autoLock": {
         "description": "Lock the account after a period of inactivity, requiring re-authentication to continue.",
+        "developmentHelp": "Not armed in development builds. The interval chosen here applies in released builds.",
         "help": "After this idle time, the account locks and must be unlocked again.",
         "inertHelp": "Not used while this profile unlocks automatically on this device.",
         "label": "Lock after inactivity",
@@ -63545,8 +63726,8 @@
           "label": "Confirm before revealing secrets"
         },
         "signOut": {
-          "help": "Re-prompt biometric before clearing the pairing token and stored credentials.",
-          "label": "Confirm before signing out"
+          "help": "Re-prompt biometric before this device removes its pairing with a desktop Host.",
+          "label": "Confirm before disconnecting a Host"
         }
       },
       "sensitiveScreens": {

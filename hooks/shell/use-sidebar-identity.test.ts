@@ -2,7 +2,41 @@
  * @jest-environment jsdom
  */
 
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
+
+// The open profile database, switched the way `activateAccountDatabase` does
+// it: the name first, then the listeners, synchronously.
+let mockDatabase = "cognia-account-local_acct_a-encrypted-v1"
+const mockDatabaseListeners = new Set<(next: string, prev: string) => void>()
+jest.mock("@/lib/db/schema", () => ({
+  activeDatabaseName: () => mockDatabase,
+  onActiveDatabaseChange: (listener: (next: string, prev: string) => void) => {
+    mockDatabaseListeners.add(listener)
+    return () => mockDatabaseListeners.delete(listener)
+  },
+  getDb: () => {
+    throw new Error("no account database in this test")
+  },
+}))
+// The scope channel, as `lib/accounts/active-account-id.ts` runs it.
+const mockScopeListeners = new Set<() => void>()
+jest.mock("@/lib/accounts/active-account-id", () => ({
+  getActiveAccountId: () =>
+    mockDatabase.replace("cognia-account-", "").replace("-encrypted-v1", ""),
+  notifyAccountScopeChanged: () => {
+    for (const listener of [...mockScopeListeners]) listener()
+  },
+  subscribeAccountScopeChanged: (listener: () => void) => {
+    mockScopeListeners.add(listener)
+    return () => mockScopeListeners.delete(listener)
+  },
+}))
+
+function switchDatabase(name: string): void {
+  const previous = mockDatabase
+  mockDatabase = name
+  for (const listener of [...mockDatabaseListeners]) listener(name, previous)
+}
 
 const readCloudSessionState = jest.fn()
 jest.mock("@/lib/identity/cloud-session", () => ({
@@ -40,10 +74,12 @@ jest.mock("@cognia/logging", () => {
   return { loggers: new Proxy({}, { get: () => stub }), createLogger: () => stub }
 })
 
+import { notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 import { saveDeploymentSource } from "@/lib/identity/deployment-source"
 import { useSidebarIdentity } from "./use-sidebar-identity"
 
 beforeEach(() => {
+  mockDatabase = "cognia-account-local_acct_a-encrypted-v1"
   localStorage.clear()
   readCloudSessionState.mockReset()
   discoverDeployment.mockReset()
@@ -187,6 +223,81 @@ describe("useSidebarIdentity", () => {
     })
     const { result } = renderHook(() => useSidebarIdentity(true))
     await waitFor(() => expect(result.current.needsReauth).toBe(true))
+    expect(result.current.standing).toBe("local")
+  })
+
+  it("reads the binding of the profile open at request time", async () => {
+    renderHook(() => useSidebarIdentity(false))
+    await waitFor(() =>
+      expect(readCloudSessionState).toHaveBeenCalledWith({ localAccountId: "local_acct_a" })
+    )
+  })
+
+  it("re-reads when a sign-in or sign-out publishes a scope change, menu closed or not", async () => {
+    const { result } = renderHook(() => useSidebarIdentity(false))
+    await waitFor(() => expect(readCloudSessionState).toHaveBeenCalledTimes(1))
+    readCloudSessionState.mockResolvedValue({
+      status: "active",
+      session: {},
+      identity: { userId: "usr_1", logtoSubject: "s", displayName: "Ada" },
+    })
+    act(() => notifyAccountScopeChanged())
+    await waitFor(() => expect(result.current.displayName).toBe("Ada"))
+  })
+
+  it("never shows the previous profile's name, address or organization after a switch", async () => {
+    readCloudSessionState.mockResolvedValue({
+      status: "active",
+      session: {},
+      identity: {
+        userId: "usr_a",
+        logtoSubject: "a",
+        displayName: "Alpha",
+        email: "alpha@x.dev",
+        orgId: "org_a",
+      },
+    })
+    const { result } = renderHook(() => useSidebarIdentity(false))
+    await waitFor(() => expect(result.current.displayName).toBe("Alpha"))
+    expect(result.current.standing).toBe("org")
+
+    let resolveBeta: (value: unknown) => void = () => {}
+    readCloudSessionState.mockReturnValue(new Promise((resolve) => (resolveBeta = resolve)))
+    act(() => switchDatabase("cognia-account-acct_beta-encrypted-v1"))
+    // From the switch until Beta's binding is read: Beta's local standing.
+    expect(result.current.displayName).toBeNull()
+    expect(result.current.email).toBeNull()
+    expect(result.current.standing).toBe("local")
+    expect(readCloudSessionState).toHaveBeenLastCalledWith({ localAccountId: "acct_beta" })
+
+    await act(async () => {
+      resolveBeta({
+        status: "active",
+        session: {},
+        identity: { userId: "usr_b", logtoSubject: "b", displayName: "Beta" },
+      })
+    })
+    await waitFor(() => expect(result.current.displayName).toBe("Beta"))
+    expect(result.current.standing).toBe("cloud")
+  })
+
+  it("drops an answer that arrives after its profile's database was closed", async () => {
+    let resolveAlpha: (value: unknown) => void = () => {}
+    readCloudSessionState.mockReturnValueOnce(new Promise((resolve) => (resolveAlpha = resolve)))
+    const { result } = renderHook(() => useSidebarIdentity(false))
+    await waitFor(() => expect(readCloudSessionState).toHaveBeenCalledTimes(1))
+    readCloudSessionState.mockResolvedValue({ status: "signed-out" })
+    act(() => switchDatabase("cognia-account-acct_beta-encrypted-v1"))
+    await waitFor(() => expect(readCloudSessionState).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      resolveAlpha({
+        status: "active",
+        session: {},
+        identity: { userId: "usr_a", logtoSubject: "a", displayName: "Alpha", orgId: "org_a" },
+      })
+    })
+    expect(result.current.displayName).toBeNull()
     expect(result.current.standing).toBe("local")
   })
 })

@@ -19,6 +19,7 @@ import {
   getActiveAccountId,
   getOpenAccountDatabaseId,
   captureAccountScope,
+  AccountScopeChangedError,
 } from "./active-account-id"
 
 const originalEnv = process.env.COGNIA_LOCAL_ACCOUNT_ID
@@ -35,6 +36,7 @@ describe("captureAccountScope", () => {
     const assertCurrent = captureAccountScope("acct_alpha")
     expect(assertCurrent).not.toThrow()
     mockSelectedDb = { name: "cognia-account-acct_beta", isOpen: () => true }
+    expect(assertCurrent).toThrow(AccountScopeChangedError)
     expect(assertCurrent).toThrow("profile changed")
     mockSelectedDb = { name: "cognia-account-acct_alpha", isOpen: () => true }
     expect(assertCurrent).toThrow("profile changed")

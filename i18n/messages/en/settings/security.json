@@ -6,7 +6,8 @@
     "off": "Never",
     "option": "{minutes} min",
     "title": "Auto-lock",
-    "inertHelp": "Not used while this profile unlocks automatically on this device."
+    "inertHelp": "Not used while this profile unlocks automatically on this device.",
+    "developmentHelp": "Not armed in development builds. The interval chosen here applies in released builds."
   },
   "contextInspector": {
     "auditGap": "Governance history is incomplete because some projections failed.",
@@ -44,8 +45,8 @@
       "label": "Confirm before revealing secrets"
     },
     "signOut": {
-      "help": "Re-prompt biometric before clearing the pairing token and stored credentials.",
-      "label": "Confirm before signing out"
+      "help": "Re-prompt biometric before this device removes its pairing with a desktop Host.",
+      "label": "Confirm before disconnecting a Host"
     }
   },
   "policyChangeTitle": "Change biometric protection",

@@ -10,6 +10,7 @@ import type { CloudSessionState } from "@/lib/identity/cloud-session"
 import { officialDeployment } from "@/lib/identity/official-deployment"
 import { completeSignOut } from "@/lib/identity/complete-sign-in"
 import { signOutFromLogto } from "@/lib/logto/app-session"
+import type { CloudSignOutOutcome } from "@/lib/identity/cloud-sign-out"
 
 import { CloudDeploymentCard, type CloudDeploymentCardDeps } from "./cloud-deployment-card"
 
@@ -20,10 +21,11 @@ jest.mock("next-intl", () => ({
     t.has = () => true
     return t
   },
+  useLocale: () => "en",
 }))
 jest.mock("next/navigation", () => ({ usePathname: () => "/" }))
 jest.mock("sonner", () => ({
-  toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn() },
+  toast: { success: jest.fn(), warning: jest.fn(), error: jest.fn(), info: jest.fn() },
 }))
 jest.mock("@/lib/accounts/active-account-id", () => ({ getActiveAccountId: () => "acct_active" }))
 jest.mock("@/lib/native/opener", () => ({
@@ -77,12 +79,31 @@ function memory() {
   }
 }
 
+function outcome(
+  steps: CloudSignOutOutcome["steps"],
+  endSessionUrl: string | null = null
+): CloudSignOutOutcome {
+  return {
+    localAccountId: "acct_a",
+    result: Object.values(steps).some((step) => step === "failed" || step === "pending")
+      ? "partial"
+      : "completed",
+    steps: {
+      binding: "done",
+      ...steps,
+      ...(endSessionUrl ? { browserSession: "pending" as const } : {}),
+    },
+    state: "signed-out",
+    endSessionUrl,
+  }
+}
+
 function deps(overrides: Partial<CloudDeploymentCardDeps> = {}): CloudDeploymentCardDeps {
   return {
     localAccountId: "acct_a",
     discover: jest.fn(async () => ready as DeploymentDiscovery),
     readState: jest.fn(async () => ({ status: "signed-out" }) as CloudSessionState),
-    signOut: jest.fn(async () => ({ endSessionUrl: null, tokensLive: false })),
+    signOut: jest.fn(async () => outcome({})),
     reload: jest.fn(),
     storage: { local: memory() },
     ...overrides,
@@ -283,14 +304,16 @@ describe("CloudDeploymentCard", () => {
     const context = { assertCurrent: jest.fn() }
     jest.mocked(completeSignOut).mockImplementation(async () => {
       order.push("identity")
+      return { botLinks: "done", hostLink: "not-applicable" }
     })
     jest.mocked(signOutFromLogto).mockImplementation(async (options) => {
       order.push("clear")
-      await options?.afterClear?.(context)
+      const detail = await options?.afterClear?.(context)
       order.push("return")
       return {
         hadSession: true,
         cleared: true,
+        cleanup: { status: "done", detail },
         endSessionUrl: null,
         refreshTokenRevocation: null,
         accessTokenRevocation: null,
@@ -516,7 +539,7 @@ describe("CloudDeploymentCard", () => {
     )
     const signOut = jest
       .fn()
-      .mockResolvedValueOnce({ endSessionUrl: "https://logto.example/end", tokensLive: true })
+      .mockResolvedValueOnce(outcome({ remoteRevocation: "failed" }, "https://logto.example/end"))
       .mockRejectedValueOnce(new Error("network down"))
     const d = deps({
       storage: { local },
@@ -575,12 +598,10 @@ describe("CloudDeploymentCard", () => {
           }) as unknown as DeploymentDiscovery
       ),
       readState,
-      signOut: jest.fn(async () => ({
-        endSessionUrl: "https://b.example/logout",
-        endSessionOpened: false,
-        tokensLive: false,
-        revocationWarning: "unsupported" as const,
-      })),
+      signOut: jest.fn(async () =>
+        outcome({ remoteRevocation: "unsupported" }, "https://b.example/logout")
+      ),
+      openUrl: jest.fn(async () => false),
     })
     render(<CloudDeploymentCard deps={d} />)
     expect(await screen.findByTestId("cloud-deployment-session")).toHaveTextContent(
@@ -598,7 +619,10 @@ describe("CloudDeploymentCard", () => {
       expect(screen.getByTestId("cloud-deployment-session")).toHaveTextContent("session.offline")
     )
     expect(screen.getByTestId("cloud-deployment-sign-out")).toBeInTheDocument()
-    expect(toast.warning).toHaveBeenCalledWith("account.cloud.deployment.revocationUnsupported")
-    expect(toast.warning).toHaveBeenCalledWith("account.cloud.deployment.endSessionBlocked")
+    expect(toast.info).toHaveBeenCalledWith("account.cloud.signOutOutcome.revocationUnsupported")
+    expect(toast.warning).toHaveBeenCalledWith(
+      "account.cloud.signOutOutcome.partial(account.cloud.signOutOutcome.step.browserSession)",
+      {}
+    )
   })
 })

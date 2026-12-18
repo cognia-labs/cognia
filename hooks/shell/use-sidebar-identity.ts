@@ -16,12 +16,25 @@
  * it labelled a signed-in profile "on this device" until someone opened the
  * menu. The usage aggregate stays lazy, because it hits the same rate-limited
  * endpoints the status bar polls and nobody can see the number until the menu
- * is out. Both re-read on each open, so a sign-in from Settings lands.
+ * is out. Both re-read on each open, so a sign-in from Settings lands, and the
+ * binding is also re-read whenever a sign-in, sign-out or organization switch
+ * publishes a scope change.
+ *
+ * # Whose name this is
+ *
+ * `displayName` and `email` are the cloud account's and nothing else's: `null`
+ * means the card falls back to the local profile's own name. A profile switch in place keeps this hook mounted, so every
+ * reading is kept with the database it was taken for. From the moment the
+ * window opens another profile's database the card shows that profile's local
+ * standing until its own binding has been read, never the previous profile's
+ * name, address or organization, and a read that finishes for a database no
+ * longer open is dropped.
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { getActiveAccountId, subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
+import { activeDatabaseName, onActiveDatabaseChange } from "@/lib/db/schema"
 import {
   readCloudSessionState,
   sessionMatchesDeployment,
@@ -99,6 +112,14 @@ function identityFrom(state: CloudSessionState): SidebarIdentity {
   }
 }
 
+function subscribeDatabaseSwitch(listener: () => void): () => void {
+  return onActiveDatabaseChange(() => listener())
+}
+
+function serverDatabaseName(): string | null {
+  return null
+}
+
 /**
  * @param active Whether the card's menu is open. The USAGE aggregate is read on
  * the first `true` and refreshed on each subsequent open, because it hits the
@@ -111,27 +132,49 @@ function identityFrom(state: CloudSessionState): SidebarIdentity {
  * each open too, so a sign-in from Settings lands.
  */
 export function useSidebarIdentity(active: boolean): SidebarIdentity {
-  const [identity, setIdentity] = useState<SidebarIdentity>(SIGNED_OUT)
+  // Which profile's database is open. A reading belongs to the one it was
+  // taken under and is drawn only while that one is still open.
+  const database = useSyncExternalStore(
+    subscribeDatabaseSwitch,
+    activeDatabaseName,
+    serverDatabaseName
+  )
+  const [reading, setReading] = useState<{
+    database: string | null
+    identity: SidebarIdentity
+  } | null>(null)
   const [deploymentEpoch, setDeploymentEpoch] = useState(0)
+  const [scopeEpoch, setScopeEpoch] = useState(0)
   const { snapshots, refresh } = useAllConfiguredLimits()
 
   useEffect(() => subscribeDeploymentSource(() => setDeploymentEpoch((epoch) => epoch + 1)), [])
+  useEffect(() => subscribeAccountScopeChanged(() => setScopeEpoch((epoch) => epoch + 1)), [])
 
   // `active` is a dependency so an open re-reads, but the first run happens on
   // mount whatever it is. A ref rather than a second state: this decides
   // whether an effect runs, and it must not itself schedule a render.
   const readOnce = useRef(false)
-  const lastEpoch = useRef(0)
+  const lastEpochs = useRef({ deployment: 0, scope: 0, database: database })
   useEffect(() => {
-    const deploymentChanged = deploymentEpoch !== lastEpoch.current
-    lastEpoch.current = deploymentEpoch
-    if (!active && !deploymentChanged && readOnce.current) return
+    const changed =
+      deploymentEpoch !== lastEpochs.current.deployment ||
+      scopeEpoch !== lastEpochs.current.scope ||
+      database !== lastEpochs.current.database
+    lastEpochs.current = { deployment: deploymentEpoch, scope: scopeEpoch, database }
+    if (!active && !changed && readOnce.current) return
     readOnce.current = true
     let alive = true
+    // Captured at request time: the answer is about this profile only.
     const localAccountId = getActiveAccountId()
     const source = loadDeploymentSource(localAccountId)
+    const settle = (identity: SidebarIdentity) => {
+      // The effect's cleanup covers a switch React has seen; the name check
+      // covers one that landed while the read was in flight.
+      if (!alive || (database !== null && activeDatabaseName() !== database)) return
+      setReading({ database, identity })
+    }
     void Promise.all([
-      readCloudSessionState(),
+      readCloudSessionState({ localAccountId }),
       source
         ? discoverDeployment({
             localAccountId,
@@ -141,16 +184,15 @@ export function useSidebarIdentity(active: boolean): SidebarIdentity {
         : Promise.resolve(null),
     ])
       .then(([state, discovered]) => {
-        if (!alive) return
         if (
           state.status !== "signed-out" &&
           discovered?.status === "ready" &&
           !sessionMatchesDeployment(state, discovered)
         ) {
-          setIdentity({ ...SIGNED_OUT, needsReauth: true })
+          settle({ ...SIGNED_OUT, needsReauth: true })
           return
         }
-        setIdentity(identityFrom(state))
+        settle(identityFrom(state))
       })
       .catch((cause: unknown) => {
         // A profile whose binding cannot be read at all is not signed out, but
@@ -161,7 +203,9 @@ export function useSidebarIdentity(active: boolean): SidebarIdentity {
     return () => {
       alive = false
     }
-  }, [active, deploymentEpoch])
+  }, [active, deploymentEpoch, scopeEpoch, database])
+
+  const identity = reading && reading.database === database ? reading.identity : SIGNED_OUT
 
   useEffect(() => {
     if (active) void refresh()

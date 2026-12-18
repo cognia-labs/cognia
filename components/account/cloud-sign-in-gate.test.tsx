@@ -11,6 +11,15 @@ jest.mock("next-intl", () => ({
   },
   // The lock-screen backdrop formats its clock and date through next-intl.
   useFormatter: () => ({ dateTime: (value: Date) => value.toISOString() }),
+  useLocale: () => "en",
+}))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+}))
+// The profiles dialog reads the whole account store; the gate only opens it.
+jest.mock("./account-manage-dialog", () => ({
+  AccountManageDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="account-manage-dialog" /> : null,
 }))
 jest.mock("next/navigation", () => ({ usePathname: () => "/" }))
 jest.mock("@/lib/accounts/active-account-id", () => ({
@@ -35,20 +44,21 @@ jest.mock("@/lib/native/opener", () => ({
 }))
 jest.mock("@/lib/logto/app-session", () => ({
   ...jest.requireActual("@/lib/logto/app-session"),
-  signOutFromLogto: jest.fn(async (deps: { afterClear?: () => Promise<void> }) => {
-    await deps.afterClear?.()
+  signOutFromLogto: jest.fn(async (deps: { afterClear?: () => Promise<unknown> }) => {
+    const detail = await deps.afterClear?.()
     return {
       hadSession: true,
       cleared: true,
       refreshTokenRevocation: null,
       accessTokenRevocation: null,
       endSessionUrl: null,
+      cleanup: { status: "done", detail },
     }
   }),
 }))
 jest.mock("@/lib/identity/complete-sign-in", () => ({
   ...jest.requireActual("@/lib/identity/complete-sign-in"),
-  completeSignOut: jest.fn(async () => {}),
+  completeSignOut: jest.fn(async () => ({ botLinks: "done", hostLink: "not-applicable" })),
 }))
 jest.mock("@/lib/logto/capacitor-drivers", () => ({
   ...jest.requireActual("@/lib/logto/capacitor-drivers"),
@@ -65,7 +75,13 @@ jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: (selector: (state: typeof mockStore) => unknown) => selector(mockStore),
 }))
 
+import { toast } from "sonner"
+
 import { CollabError } from "@/lib/collab/client"
+import { UserBindingError } from "@/lib/identity/user-binding"
+import { SignInIncompleteError } from "@/lib/identity/auth-operation"
+import type { CloudSignOutOutcome } from "@/lib/identity/cloud-sign-out"
+import type { PersonalSignIn } from "@/lib/identity/personal-sign-in"
 import { signOutFromLogto } from "@/lib/logto/app-session"
 import { completeSignOut } from "@/lib/identity/complete-sign-in"
 import { publishLogtoDeepLinkCallback } from "@/lib/logto/deep-link-callback"
@@ -111,6 +127,19 @@ const session: LogtoSession = {
   scopes: [],
 }
 
+function signOutOutcome(
+  steps: CloudSignOutOutcome["steps"] = {
+    binding: "done",
+    botLinks: "done",
+    hostLink: "not-applicable",
+    remoteRevocation: "done",
+    browserSession: "not-applicable",
+  },
+  result: CloudSignOutOutcome["result"] = "completed"
+): CloudSignOutOutcome {
+  return { localAccountId: "acct_a", result, steps, state: "signed-out", endSessionUrl: null }
+}
+
 function deps(overrides: Partial<CloudSignInGateDeps> = {}): CloudSignInGateDeps {
   return {
     discover: jest.fn(async () => deployment),
@@ -120,7 +149,8 @@ function deps(overrides: Partial<CloudSignInGateDeps> = {}): CloudSignInGateDeps
     adopt: jest.fn(async () => ({}) as never),
     claim: jest.fn(async () => ({}) as never),
     redeem: jest.fn(async () => ({}) as never),
-    signOut: jest.fn(async () => undefined),
+    signOut: jest.fn(async () => signOutOutcome()),
+    reconcile: jest.fn(async () => "nothing-to-do" as const),
     profile: "cloud-companion",
     ...overrides,
   }
@@ -135,6 +165,10 @@ function renderGate(d: CloudSignInGateDeps) {
 }
 
 beforeEach(() => {
+  jest.mocked(toast.success).mockClear()
+  jest.mocked(toast.info).mockClear()
+  jest.mocked(toast.warning).mockClear()
+  jest.mocked(toast.error).mockClear()
   sessionStorage.clear()
   localStorage.clear()
   mockStore = {
@@ -167,6 +201,7 @@ describe("CloudSignInGate", () => {
     )
     expect(completeSignOut).toHaveBeenCalledTimes(1)
     expect(completeSignOut).toHaveBeenCalledWith({ localAccountId: "acct_a" })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("completed"))
   })
 
   it("renders the reauthentication reason for a mismatched profile owner", async () => {
@@ -814,12 +849,23 @@ describe("CloudSignInGate", () => {
     fireEvent.click(await screen.findByTestId("cloud-sign-in-cancel"))
     expect(abandonPopup).toHaveBeenCalled()
     expect(await screen.findByTestId("cloud-sign-in-social-github")).toBeInTheDocument()
-    rejectLogin(new Error("cancelled"))
+    // A late rejection of the abandoned attempt is not reported (G16).
+    await act(async () => rejectLogin(new Error("popup closed")))
+    expect(screen.queryByTestId("cloud-sign-in-error")).not.toBeInTheDocument()
+    expect(screen.getByTestId("cloud-sign-in-social-github")).toBeInTheDocument()
     first.unmount()
 
     renderGate(
       deps({
-        signOut: jest.fn(async () => ({ revocationWarning: "unsupported" as const })),
+        signOut: jest.fn(async () =>
+          signOutOutcome({
+            binding: "done",
+            botLinks: "done",
+            hostLink: "not-applicable",
+            remoteRevocation: "unsupported",
+            browserSession: "not-applicable",
+          })
+        ),
         readState: async () => ({
           status: "active",
           session: {
@@ -833,9 +879,7 @@ describe("CloudSignInGate", () => {
     )
     expect(await screen.findByTestId("cloud-sign-in-person")).toHaveTextContent("sub_only")
     fireEvent.click(screen.getByTestId("cloud-sign-in-sign-out"))
-    expect(await screen.findByTestId("cloud-sign-in-error")).toHaveTextContent(
-      "signOutWarning.revocationUnsupported"
-    )
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("revocationUnsupported"))
   })
 })
 
@@ -847,7 +891,12 @@ describe("CloudSignInGate with the official account", () => {
       deployment: official,
       reason: "single-user",
     }))
-  const personal = { session: {}, identity: {}, identityConflicts: [] } as never
+  const noLinks: PersonalSignIn["links"] = {
+    identities: { connected: 0, conflicts: 0, unavailable: false },
+    principals: { connected: 0, awaitingApproval: 0, conflicts: 0, unavailable: false },
+    host: "not-applicable",
+  }
+  const personal = { session: {}, identity: {}, identityConflicts: [], links: noLinks } as never
 
   it.each([false, true])(
     "allows offline before provider discovery resolves (reauth=%s)",
@@ -1260,5 +1309,229 @@ describe("CloudSignInGate with the official account", () => {
     } finally {
       clearPendingInvitation()
     }
+  })
+})
+
+describe("CloudSignInGate account lifecycle", () => {
+  const owner = { userId: "usr_owner", displayName: "Ada" } as never
+  const official = officialDeployment({})!
+  const discoverOfficial = () =>
+    jest.fn(async (): Promise<DeploymentDiscovery> => ({
+      status: "official",
+      deployment: official,
+      reason: "single-user",
+    }))
+  const links = (overrides: Partial<PersonalSignIn["links"]> = {}): PersonalSignIn["links"] => ({
+    identities: { connected: 0, conflicts: 0, unavailable: false },
+    principals: { connected: 0, awaitingApproval: 0, conflicts: 0, unavailable: false },
+    host: "not-applicable",
+    ...overrides,
+  })
+
+  it("reconciles the open profile once it is unlocked", async () => {
+    const d = deps()
+    renderGate(d)
+    await waitFor(() => expect(d.reconcile).toHaveBeenCalledWith("acct_a"))
+  })
+
+  it("offers the owner's sign-in or another profile when the profile belongs to someone else (G2)", async () => {
+    const d = deps({
+      signIn: jest.fn(async () => {
+        throw new UserBindingError("already-bound-to-another-user", "bound", owner)
+      }),
+    })
+    renderGate(d)
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-social-github"))
+    const view = await screen.findByTestId("cloud-sign-in-bound-to-another")
+    expect(view).toHaveTextContent("boundToAnother.title(Ada)")
+    // Never the old advice to sign the owner out.
+    expect(screen.queryByTestId("cloud-sign-in-error")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("cloud-sign-in-sign-out")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("cloud-sign-in-bound-profiles"))
+    expect(screen.getByTestId("account-manage-dialog")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("cloud-sign-in-bound-owner"))
+    expect(await screen.findByTestId("cloud-sign-in-social-github")).toBeInTheDocument()
+  })
+
+  it("returns to the official screen from the bound-to-another view", async () => {
+    const signInOfficial = jest.fn(async () => {
+      throw new UserBindingError("already-bound-to-another-user", "bound")
+    })
+    renderGate(deps({ discover: discoverOfficial(), signInOfficial, profile: "web-standalone" }))
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-official-github"))
+    expect(await screen.findByTestId("cloud-sign-in-bound-to-another")).toHaveTextContent(
+      "boundToAnother.unknownOwner"
+    )
+    fireEvent.click(screen.getByTestId("cloud-sign-in-bound-owner"))
+    expect(await screen.findByTestId("cloud-sign-in-official")).toBeInTheDocument()
+    expect(readOfficialPromptDecision("acct_a")).toBeNull()
+  })
+
+  it("does not report a cancel that arrives as an aborted wait (G16)", async () => {
+    const abort = new Error("aborted")
+    abort.name = "AbortError"
+    renderGate(
+      deps({
+        signIn: jest.fn(async () => {
+          throw abort
+        }),
+      })
+    )
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-social-github"))
+    expect(await screen.findByTestId("cloud-sign-in-social-github")).toBeInTheDocument()
+    expect(screen.queryByTestId("cloud-sign-in-error")).not.toBeInTheDocument()
+  })
+
+  it("names what a completed official sign-in left pending", async () => {
+    const signInOfficial = jest.fn(
+      async () =>
+        ({
+          session: {},
+          identity: { projectionPending: true },
+          identityConflicts: [],
+          links: links({
+            principals: { connected: 0, awaitingApproval: 2, conflicts: 1, unavailable: false },
+            host: "unavailable",
+          }),
+        }) as never
+    )
+    renderGate(deps({ discover: discoverOfficial(), signInOfficial, profile: "web-standalone" }))
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-official-github"))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(toast.info).toHaveBeenCalledWith("signInOutcome.profilePending")
+    expect(toast.warning).toHaveBeenCalledWith("signInOutcome.links.principalConflict(1)", {
+      description: "signInOutcome.links.principalAwaiting(2) signInOutcome.links.hostUnavailable",
+    })
+  })
+
+  it("passes a sign-in that committed but did not finish, and asks again for one that left the profile signed out", async () => {
+    const committed = jest.fn(async () => {
+      throw new SignInIncompleteError("active")
+    })
+    const first = renderGate(
+      deps({ discover: discoverOfficial(), signInOfficial: committed, profile: "web-standalone" })
+    )
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-official-github"))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(toast.warning).toHaveBeenCalledWith("signInOutcome.incompleteActive")
+    expect(readOfficialPromptDecision("acct_a")).toBe("signed-in")
+    first.unmount()
+
+    localStorage.clear()
+    const lost = jest.fn(async () => {
+      throw new SignInIncompleteError("reauth-required")
+    })
+    renderGate(
+      deps({ discover: discoverOfficial(), signInOfficial: lost, profile: "web-standalone" })
+    )
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-official-github"))
+    expect(await screen.findByTestId("cloud-sign-in-error")).toHaveTextContent(
+      "signInOutcome.incomplete"
+    )
+    expect(screen.getByTestId("cloud-sign-in-official")).toBeInTheDocument()
+  })
+
+  it("re-reads the profile after a self-hosted sign-in that committed but did not finish", async () => {
+    const readState = jest
+      .fn<Promise<Awaited<ReturnType<NonNullable<CloudSignInGateDeps["readState"]>>>>, [string]>()
+      .mockResolvedValueOnce({ status: "signed-out" })
+      .mockResolvedValue({
+        status: "active",
+        session,
+        identity: { userId: "usr_1", logtoSubject: "s", orgId: "org_1" },
+      })
+    const d = deps({
+      readState,
+      signIn: jest.fn(async () => {
+        throw new SignInIncompleteError("active")
+      }),
+    })
+    renderGate(d)
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-social-github"))
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(toast.warning).toHaveBeenCalledWith("signInOutcome.incompleteActive")
+    expect(d.discover).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps an invitation while the identity service is unreachable and continues it once when back online (G15)", async () => {
+    rememberPendingInvitation("Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg")
+    const offline = {
+      status: "offline" as const,
+      sessionMetadata: { issuer: session.issuer, clientId: "c", resource: "r", scopes: [] },
+    }
+    const readState = jest
+      .fn<Promise<Awaited<ReturnType<NonNullable<CloudSignInGateDeps["readState"]>>>>, [string]>()
+      .mockResolvedValueOnce(offline)
+      .mockResolvedValue({
+        status: "active",
+        session,
+        identity: { userId: "usr_1", logtoSubject: "s", orgId: "org_1" },
+      })
+    const d = deps({ readState })
+    renderGate(d)
+    const waiting = await screen.findByTestId("cloud-sign-in-invitation-failed")
+    expect(waiting).toHaveTextContent("invitation.waitingTitle")
+    expect(d.settle).not.toHaveBeenCalled()
+
+    // Two signals arriving together continue the invitation once.
+    act(() => {
+      window.dispatchEvent(new Event("online"))
+      window.dispatchEvent(new Event("online"))
+    })
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    expect(d.settle).toHaveBeenCalledTimes(1)
+    expect(d.discover).toHaveBeenCalledTimes(2)
+  })
+
+  it("lets the person drop a waiting invitation and go on offline", async () => {
+    rememberPendingInvitation("Qm9uam91ciBsZSBtb25kZSwgamUgc3VpcyB1biB0b2tlbg")
+    const d = deps({
+      readState: jest.fn(async () => ({
+        status: "offline" as const,
+        sessionMetadata: { issuer: session.issuer, clientId: "c", resource: "r", scopes: [] },
+      })),
+    })
+    renderGate(d)
+    const dismiss = await screen.findByTestId("cloud-sign-in-invitation-continue")
+    expect(dismiss).toHaveTextContent("invitation.dismiss")
+    fireEvent.click(dismiss)
+    expect(await screen.findByTestId("app")).toBeInTheDocument()
+    act(() => {
+      window.dispatchEvent(new Event("online"))
+    })
+    expect(d.discover).toHaveBeenCalledTimes(1)
+  })
+
+  it("re-reads the profile after a partial sign-out and names what is left", async () => {
+    const d = deps({
+      readState: jest.fn(async () => ({
+        status: "active" as const,
+        session,
+        identity: { userId: "usr_a", logtoSubject: "s", displayName: "Ada" },
+      })),
+      settle: async () => ({ outcome: "unaffiliated" as const }),
+      signOut: jest.fn(async () =>
+        signOutOutcome(
+          {
+            binding: "pending",
+            botLinks: "pending",
+            hostLink: "pending",
+            remoteRevocation: "done",
+            browserSession: "not-applicable",
+          },
+          "partial"
+        )
+      ),
+    })
+    renderGate(d)
+    fireEvent.click(await screen.findByTestId("cloud-sign-in-sign-out"))
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("partial("), {
+        description: "retriedLater",
+      })
+    )
+    await waitFor(() => expect(d.discover).toHaveBeenCalledTimes(2))
   })
 })

@@ -790,7 +790,9 @@
     "themeSystem": "跟随系统",
     "usage": "用量",
     "usageLeft": "剩余 {percent}%",
-    "theme": "主题"
+    "theme": "主题",
+    "nameSourceCloud": "来自 Cognia 云账号的名称",
+    "nameSourceLocal": "本地档案名称"
   },
   "statusBar": {
     "connOffline": "离线",

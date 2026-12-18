@@ -19,7 +19,7 @@
 
 const SALT = new TextEncoder().encode("cognia/partition-artifact-key/v1")
 
-let installed: { accountId: string; base: CryptoKey } | null = null
+let installed: { localAccountId: string; base: CryptoKey } | null = null
 
 function subtle(): SubtleCrypto {
   if (!globalThis.crypto?.subtle)
@@ -32,31 +32,31 @@ function subtle(): SubtleCrypto {
  * needs; the caller still owns (and zeroes) `contentKey`.
  */
 export async function installPartitionArtifactKeyBase(
-  accountId: string,
+  localAccountId: string,
   contentKey: Uint8Array
 ): Promise<void> {
-  if (!accountId) throw new Error("An account id is required for partition artifact keys")
+  if (!localAccountId) throw new Error("An account id is required for partition artifact keys")
   if (contentKey.length !== 32) throw new Error("Partition content key must be exactly 32 bytes.")
   const copy = contentKey.slice()
   try {
     const base = await subtle().importKey("raw", copy, "HKDF", false, ["deriveBits"])
-    installed = { accountId, base }
+    installed = { localAccountId, base }
   } finally {
     copy.fill(0)
   }
 }
 
-/** Whether this process derives artifact keys for `accountId` from its partition base. */
-export function hasPartitionArtifactKeys(accountId: string): boolean {
-  return installed?.accountId === accountId
+/** Whether this process derives artifact keys for `localAccountId` from its partition base. */
+export function hasPartitionArtifactKeys(localAccountId: string): boolean {
+  return installed?.localAccountId === localAccountId
 }
 
 /** The 256-bit artifact key for one domain of the partition's account. */
 export async function derivePartitionArtifactKey(
-  accountId: string,
+  localAccountId: string,
   domain: string
 ): Promise<Uint8Array> {
-  if (!installed || installed.accountId !== accountId) {
+  if (!installed || installed.localAccountId !== localAccountId) {
     throw new Error("No partition artifact key base is installed for this account")
   }
   if (!domain) throw new Error("An artifact domain is required")
@@ -65,7 +65,7 @@ export async function derivePartitionArtifactKey(
       name: "HKDF",
       hash: "SHA-256",
       salt: SALT,
-      info: new TextEncoder().encode(`${domain}\u0000${accountId}`),
+      info: new TextEncoder().encode(`${domain}\u0000${localAccountId}`),
     },
     installed.base,
     256

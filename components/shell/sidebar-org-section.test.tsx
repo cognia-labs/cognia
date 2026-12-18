@@ -70,13 +70,13 @@ beforeEach(() => {
 describe("SidebarOrgSection", () => {
   it("loads nothing and renders nothing while the menu is closed", () => {
     const readState = jest.fn(async () => stateIn("org_a"))
-    render(<SidebarOrgSection accountId="acct_1" open={false} deps={deps({ readState })} />)
+    render(<SidebarOrgSection localAccountId="acct_1" open={false} deps={deps({ readState })} />)
     expect(screen.queryByTestId("sidebar-org-section")).toBeNull()
     expect(readState).not.toHaveBeenCalled()
   })
 
   it("names the current org with the role held there, and offers the others", async () => {
-    render(<SidebarOrgSection accountId="acct_1" open deps={deps()} />)
+    render(<SidebarOrgSection localAccountId="acct_1" open deps={deps()} />)
     const current = await screen.findByTestId("sidebar-org-current")
     expect(current).toHaveTextContent("Alpha")
     expect(current).toHaveTextContent("account.identity.roleName.admin")
@@ -89,7 +89,7 @@ describe("SidebarOrgSection", () => {
   it("switches through the shared path, closes the menu and announces the new org", async () => {
     const onSwitched = jest.fn()
     const d = deps()
-    render(<SidebarOrgSection accountId="acct_1" open onSwitched={onSwitched} deps={d} />)
+    render(<SidebarOrgSection localAccountId="acct_1" open onSwitched={onSwitched} deps={d} />)
     fireEvent.click(await screen.findByTestId("sidebar-org-switch-org_b"))
 
     await waitFor(() => expect(onSwitched).toHaveBeenCalled())
@@ -110,7 +110,7 @@ describe("SidebarOrgSection", () => {
         throw new Error("reauth-required")
       }),
     })
-    render(<SidebarOrgSection accountId="acct_1" open onSwitched={onSwitched} deps={d} />)
+    render(<SidebarOrgSection localAccountId="acct_1" open onSwitched={onSwitched} deps={d} />)
     fireEvent.click(await screen.findByTestId("sidebar-org-switch-org_b"))
 
     await waitFor(() =>
@@ -124,7 +124,7 @@ describe("SidebarOrgSection", () => {
   it("keeps the current org visible and says so when the listing fails", async () => {
     render(
       <SidebarOrgSection
-        accountId="acct_1"
+        localAccountId="acct_1"
         open
         deps={deps({
           listMemberships: async () => {
@@ -141,7 +141,7 @@ describe("SidebarOrgSection", () => {
     const readState = jest.fn(async () => stateIn(undefined))
     render(
       <SidebarOrgSection
-        accountId="acct_1"
+        localAccountId="acct_1"
         open
         deps={deps({ readState, listMemberships: async () => ({ memberships: [] }) })}
       />

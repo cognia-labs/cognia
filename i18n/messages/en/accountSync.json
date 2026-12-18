@@ -2,7 +2,7 @@
   "section": {
     "title": "Sync devices",
     "preview": "Preview",
-    "previewHint": "Sync is in preview. Conversations, characters, skills, memories and shared settings sync between your devices, end-to-end encrypted. API keys and device-specific settings stay on each device.",
+    "previewHint": "Sync is in preview. Your data syncs between your devices, end-to-end encrypted; the list below shows each kind of data, which of its fields sync and which stay on each device.",
     "loading": "Checking sync…",
     "locked": "Unlock this profile to use sync.",
     "signedOut": "Sign in to your Cognia account to use sync.",
@@ -108,7 +108,16 @@
   },
   "removed": {
     "title": "This device was removed from sync",
-    "body": "Removed on {date} by another device. Its sync keys were deleted; your local data is untouched.",
+    "by": "Removed on {date} by {name}.",
+    "byAnotherDevice": "Removed on {date} by another device.",
+    "syncStopped": "Sync stopped on this device: its sync keys were deleted, and nothing is sent or received until you add it again.",
+    "locked": "This profile was locked when the removal was found, so it had to be opened again with its password.",
+    "notOpen": "This profile was not the open one when the removal was found, so nothing was locked.",
+    "deviceManaged": "This device’s own workspace has no password, so it was not locked: only sync stopped.",
+    "rememberWithdrawn": "“Unlock automatically on this device” was turned off: this profile now asks for its password when it opens.",
+    "rememberFailed": "“Unlock automatically on this device” could not be turned off. Turn it off in this profile’s settings so it asks for its password when it opens.",
+    "localKept": "Your local content stays on this device.",
+    "localKeptPassword": "Your local content stays on this device, encrypted, and opens only with this profile’s password.",
     "rejoin": "Add this device again"
   },
   "approve": {
@@ -134,7 +143,39 @@
   },
   "summary": {
     "notInBuild": "Account sync: not in this build",
-    "notInBuildHint": "Device keys and approvals are a preview available in staging builds."
+    "notInBuildHint": "Nothing syncs between devices in this build: all data stays on this device.",
+    "enabled": "Account sync (preview): {count, plural, one {# kind of data} other {# kinds of data}} can sync between your devices, end-to-end encrypted."
+  },
+  "capability": {
+    "title": "What sync covers: {count, plural, one {# kind of data} other {# kinds of data}}",
+    "intro": "Only what is listed here leaves this device, end-to-end encrypted. Everything else stays on this device.",
+    "class": {
+      "content": "Content",
+      "settings": "Shared settings"
+    },
+    "tables": {
+      "sessions": "Conversations",
+      "messages": "Messages",
+      "characters": "Characters",
+      "skills": "Skills",
+      "memories": "Memories",
+      "projects": "Projects",
+      "sessionFolders": "Conversation folders",
+      "promptPresets": "Prompt presets",
+      "promptOverrides": "Prompt overrides",
+      "chatTemplates": "Chat templates",
+      "settings": "Settings"
+    },
+    "counts": "{synced, plural, one {# field syncs} other {# fields sync}}; {local, plural, one {# field stays} other {# fields stay}} on each device.",
+    "settingsCounts": "{synced, plural, one {# setting syncs} other {# settings sync}}; {local, plural, one {# setting stays} other {# settings stay}} on each device.",
+    "excludes": {
+      "builtIn": "Built-in items do not sync: every device keeps its own."
+    },
+    "fields": "Show fields",
+    "syncedFields": "Sync",
+    "localFields": "Stay on each device",
+    "none": "None",
+    "listSeparator": ", "
   },
   "fleet": {
     "waitingTitle": "Sync approval needed",
@@ -175,10 +216,10 @@
     "tooLarge": "{count, plural, one {# item is} other {# items are}} too large to sync and stay on this device.",
     "classes": {
       "title": "What syncs",
-      "content": "Conversations, projects, folders, presets, templates, characters, skills and memories",
-      "contentHint": "Built-in items and machine-specific folder paths stay on this device.",
+      "content": "Content",
+      "contentHint": "{tables}",
       "settings": "Shared settings",
-      "settingsHint": "Preferences meant for every device, such as your profile. Device-specific settings and API keys stay here.",
+      "settingsHint": "{count, plural, one {# setting meant for every device} other {# settings meant for every device}}. The other settings stay on this device.",
       "failed": "Could not change what syncs: {message}",
       "offHint": "Off: changes stay on this device. They are sent when you turn this back on, and where both sides changed the same item, the newer change wins."
     }
