@@ -25,14 +25,14 @@ describe("identity-principal-links (connectors member)", () => {
     const lark = {
       attachSignIn: jest.fn(async () => {
         order.push("lark")
-        return { attached: ["fp_1"], foreign: ["fp_x"] }
+        return { attached: ["fp_1"], foreign: ["fp_x"], awaitingApproval: ["fp_1"] }
       }),
       unlinkSelfBound: jest.fn(async () => ["fp_1"]),
     }
     const slack = {
       attachSignIn: jest.fn(async () => {
         order.push("slack")
-        return { attached: ["sp_1"], foreign: [] }
+        return { attached: ["sp_1"], foreign: [], awaitingApproval: [] }
       }),
       unlinkSelfBound: jest.fn(async () => ["sp_1", "sp_2"]),
     }
@@ -40,6 +40,7 @@ describe("identity-principal-links (connectors member)", () => {
     await expect(port.attachSignIn(attachInput)).resolves.toEqual({
       attached: ["fp_1", "sp_1"],
       foreign: ["fp_x"],
+      awaitingApproval: ["fp_1"],
     })
     expect(order).toEqual(["lark", "slack"])
     expect(lark.attachSignIn).toHaveBeenCalledWith(attachInput)
@@ -49,7 +50,11 @@ describe("identity-principal-links (connectors member)", () => {
 
   it("reports nothing when no vendor keeps a registry", async () => {
     mockVendors.push(vendor("discord"))
-    await expect(port.attachSignIn(attachInput)).resolves.toEqual({ attached: [], foreign: [] })
+    await expect(port.attachSignIn(attachInput)).resolves.toEqual({
+      attached: [],
+      foreign: [],
+      awaitingApproval: [],
+    })
     await expect(port.unlinkSelfBound(unlinkInput)).resolves.toEqual([])
   })
 

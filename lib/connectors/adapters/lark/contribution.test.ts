@@ -53,7 +53,11 @@ jest.mock("./principal/inbound", () => ({
   resolveLarkInboundPrincipal: jest.fn(async () => "inbound"),
 }))
 jest.mock("./principal/login-link", () => ({
-  attachSignInToFeishuPrincipals: jest.fn(async () => ({ attached: ["fp_1"], foreign: [] })),
+  attachSignInToFeishuPrincipals: jest.fn(async () => ({
+    attached: ["fp_1"],
+    foreign: [],
+    awaitingApproval: [],
+  })),
   unlinkSelfBoundPrincipals: jest.fn(async () => ["fp_2"]),
 }))
 jest.mock("./principal/unbound", () => ({
@@ -307,7 +311,11 @@ describe("larkContribution", () => {
   it("links sign-ins to Feishu principals through the login-link module", async () => {
     const links = larkContribution.principalLinks!
     const attach = { userId: "u1", logtoSubject: "sub", identities: [] }
-    await expect(links.attachSignIn(attach)).resolves.toEqual({ attached: ["fp_1"], foreign: [] })
+    await expect(links.attachSignIn(attach)).resolves.toEqual({
+      attached: ["fp_1"],
+      foreign: [],
+      awaitingApproval: [],
+    })
     expect(attachSignInToFeishuPrincipals).toHaveBeenCalledWith(attach)
     const unlink = { localAccountId: "acct", userId: "u1" }
     await expect(links.unlinkSelfBound(unlink)).resolves.toEqual(["fp_2"])

@@ -66,7 +66,7 @@ export async function attachSignInToFeishuPrincipals(
   input: AttachSignInInput,
   deps: AttachSignInDeps = {}
 ): Promise<AttachSignInReport> {
-  const report: AttachSignInReport = { attached: [], foreign: [] }
+  const report: AttachSignInReport = { attached: [], foreign: [], awaitingApproval: [] }
   const logtoSubject = input.logtoSubject.trim()
   if (!logtoSubject) return report
 
@@ -100,6 +100,7 @@ export async function attachSignInToFeishuPrincipals(
           report.foreign.push(principal.id)
           continue
         }
+        if (principal.status !== "active") report.awaitingApproval.push(principal.id)
         // An existing subject stays: the same person holding a different one
         // means a second deployment, and the first subject is not wrong.
         if (principal.logtoSubject) continue

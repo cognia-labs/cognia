@@ -15,11 +15,16 @@ function linkingVendors() {
 
 export const port: IdentityPrincipalLinks = {
   async attachSignIn(input) {
-    const report = { attached: [] as string[], foreign: [] as string[] }
+    const report = {
+      attached: [] as string[],
+      foreign: [] as string[],
+      awaitingApproval: [] as string[],
+    }
     for (const links of linkingVendors()) {
-      const { attached, foreign } = await links.attachSignIn(input)
+      const { attached, foreign, awaitingApproval } = await links.attachSignIn(input)
       report.attached.push(...attached)
       report.foreign.push(...foreign)
+      report.awaitingApproval.push(...awaitingApproval)
     }
     return report
   },

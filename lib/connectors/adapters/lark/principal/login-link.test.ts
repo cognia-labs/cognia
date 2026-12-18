@@ -101,7 +101,7 @@ describe("login-link", () => {
         identities: [larkIdentity()],
       })
 
-      expect(report).toEqual({ attached: [], foreign: [foreign.id] })
+      expect(report).toEqual({ attached: [], foreign: [foreign.id], awaitingApproval: [] })
       expect((await getFeishuPrincipalById(foreign.id))?.logtoSubject).toBeUndefined()
     })
 
@@ -153,7 +153,7 @@ describe("login-link", () => {
           { userId: "usr_ada", logtoSubject: "sub_ada", identities: [larkIdentity()], now: T0 + 1 },
           { listByUnionId, rebind }
         )
-      ).toEqual({ attached: [own.id], foreign: [] })
+      ).toEqual({ attached: [own.id], foreign: [], awaitingApproval: [] })
       expect(listByUnionId).toHaveBeenCalledWith("tk_a", "on_ada")
       expect(rebind).toHaveBeenCalledWith(own.id, { logtoSubject: "sub_ada" }, T0 + 1)
       expect((await getFeishuPrincipalById(own.id))?.logtoSubject).toBeUndefined()
@@ -166,7 +166,25 @@ describe("login-link", () => {
         logtoSubject: "   ",
         identities: [larkIdentity()],
       })
-      expect(report).toEqual({ attached: [], foreign: [] })
+      expect(report).toEqual({ attached: [], foreign: [], awaitingApproval: [] })
+    })
+
+    it("names the person's inactive principals as awaiting approval instead of foreign", async () => {
+      const withdrawn = await principal({ openId: "ou_1", unionId: "on_ada" })
+      await setFeishuPrincipalStatus(withdrawn.id, "unlinked", T0 + 1)
+
+      const report = await attachSignInToFeishuPrincipals({
+        userId: "usr_ada",
+        logtoSubject: "sub_ada",
+        identities: [larkIdentity()],
+        now: T0 + 2,
+      })
+
+      expect(report).toEqual({
+        attached: [withdrawn.id],
+        foreign: [],
+        awaitingApproval: [withdrawn.id],
+      })
     })
   })
 

@@ -195,7 +195,7 @@ export async function handlePlusCreate(
     // event stamps it, and the registry stays the authority either way.
     if (resolution.status === "resolved" && session.platformConversationKey) {
       await stampConnectorConversationPrincipal(session.platformConversationKey, {
-        accountId: resolution.accountId,
+        localAccountId: resolution.accountId,
         principalId: resolution.principal.id,
       }).catch(() => undefined)
     }

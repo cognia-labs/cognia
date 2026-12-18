@@ -1239,7 +1239,7 @@ export class ConnectorBus {
         principalId: principalResolution.principal.id,
       })
       await stampConnectorConversationPrincipal(event.conversationKey, {
-        accountId: principalResolution.accountId,
+        localAccountId: principalResolution.accountId,
         principalId: principalResolution.principal.id,
       }).catch(() => undefined)
       // In-memory stamp for downstream run-initiator attribution (recovery

@@ -168,7 +168,7 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
     const stored = await getAdapterInstance(opts.id)
     if (shouldStop(run, owner)) return
     const row = stored ? structuredClone(stored) : undefined
-    const accountId =
+    const ilinkAccountId =
       typeof row?.settings?.accountId === "string" ? row.settings.accountId : undefined
     if (cursorScope !== scope || row) {
       const saved = row?.settings?.ilinkCheckpoint as
@@ -184,7 +184,7 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
         saved?.baseUrl === baseUrl &&
         saved.credentialHash === credentialHash &&
         saved.credentialRevision === credentialRevision &&
-        saved.accountId === accountId &&
+        saved.accountId === ilinkAccountId &&
         typeof saved.cursor === "string"
           ? saved.cursor
           : ""
@@ -192,7 +192,7 @@ export function createWechatPersonalAdapter(opts: WechatPersonalAdapterOptions):
     if (cursorScope !== scope) {
       cursorScope = scope
       checkpointConfigured = Boolean(row)
-      checkpointAccountId = accountId
+      checkpointAccountId = ilinkAccountId
       configurationScope = row ? pollConfiguration(row) : undefined
     }
     return {

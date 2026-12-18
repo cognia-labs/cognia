@@ -110,7 +110,7 @@ export interface LarkIntentDependencies {
     chatId: string
     openId: string
     principalId?: string
-    accountId?: string
+    localAccountId?: string
   }) => Promise<{ conversationKey: string; sessionId?: string }>
 }
 
@@ -160,7 +160,7 @@ async function defaultEnsureSurfaceSession(input: {
   chatId: string
   openId: string
   principalId?: string
-  accountId?: string
+  localAccountId?: string
 }): Promise<{ conversationKey: string; sessionId?: string }> {
   const baseKey = buildConversationKey("lark", input.adapterId, input.chatId)
   const existingInFlight = surfaceSessionInFlight.get(baseKey)
@@ -191,9 +191,9 @@ async function defaultEnsureSurfaceSession(input: {
         surfaceSessionSeed(input.adapterId, input.chatId, input.openId),
         undefined
       )
-      if (input.principalId && input.accountId && created.platformConversationKey) {
+      if (input.principalId && input.localAccountId && created.platformConversationKey) {
         await stampConnectorConversationPrincipal(created.platformConversationKey, {
-          accountId: input.accountId,
+          localAccountId: input.localAccountId,
           principalId: input.principalId,
         }).catch(() => undefined)
       }
@@ -502,7 +502,7 @@ export async function handleLarkIntentFrame(
         chatId,
         openId,
         ...(resolution.status === "resolved"
-          ? { principalId: resolution.principal.id, accountId: resolution.accountId }
+          ? { principalId: resolution.principal.id, localAccountId: resolution.accountId }
           : {}),
       })
       await deps.call("lark_result_complete", {

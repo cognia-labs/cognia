@@ -25,6 +25,12 @@ export interface PrincipalSignInAttachReport {
   attached: string[]
   /** Principals the sign-in matched that belong to another person: reported, never taken over. */
   foreign: string[]
+  /**
+   * The person's own principals the sign-in matched that are not active (a
+   * self-bound access withdrawn at sign-out, or one an operator disabled). The
+   * bot answers them only once an operator approves them again.
+   */
+  awaitingApproval: string[]
 }
 
 export interface PrincipalSelfBoundUnlinkInput {
