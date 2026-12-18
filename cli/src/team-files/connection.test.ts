@@ -182,7 +182,7 @@ describe("connectTeamFiles", () => {
       fetchImpl: server.collabFetch as typeof fetch,
     })
     if (!result.ok) throw new Error(JSON.stringify(result.problem))
-    expect(result.connection).toMatchObject({ mode: "person", accountId: "local_acct_a" })
+    expect(result.connection).toMatchObject({ mode: "person", localAccountId: "local_acct_a" })
     expect((await result.connection.workspaces()).map((w) => w.name)).toEqual(["Design", "Ops"])
     const page = await result.connection.client.list("ws_design")
     expect(page.items.map((item) => item.path)).toEqual(["a.txt"])
@@ -216,7 +216,7 @@ describe("connectTeamFiles", () => {
     })
     expect(unbound).toEqual({
       ok: false,
-      problem: { kind: "not-signed-in", accountId: "local_acct_a" },
+      problem: { kind: "not-signed-in", localAccountId: "local_acct_a" },
     })
     const signedOut = await connectTeamFiles(files("--account", "local_acct_b"), {
       env,
@@ -228,7 +228,7 @@ describe("connectTeamFiles", () => {
     })
     expect(signedOut).toEqual({
       ok: false,
-      problem: { kind: "not-signed-in", accountId: "local_acct_b" },
+      problem: { kind: "not-signed-in", localAccountId: "local_acct_b" },
     })
   })
 

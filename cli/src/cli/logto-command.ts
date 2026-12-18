@@ -532,9 +532,9 @@ function statusRecord(
   const session = entry.session
   const person = entry.person ?? (session ? personOfSession(session, 0) : null)
   return {
-    account: entry.accountId,
-    selected: entry.accountId === current.id,
-    ...(entry.accountId === current.id
+    account: entry.localAccountId,
+    selected: entry.localAccountId === current.id,
+    ...(entry.localAccountId === current.id
       ? { selectedBy: describeLocalAccountSource(current.source) }
       : {}),
     state: accountState(entry, now),

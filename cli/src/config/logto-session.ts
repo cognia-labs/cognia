@@ -563,7 +563,7 @@ export async function freshSessionFor(
 
 /** One local account that has a sign-in directory under the home. */
 export interface AccountSignInEntry {
-  accountId: string
+  localAccountId: string
   dir: AccountSignInDir
   session: LogtoSession | null
   /** Null when unbound; an unreadable binding is reported, not hidden. */
@@ -575,7 +575,7 @@ export interface AccountSignInEntry {
 /** What is stored for one account. Nothing is refreshed. */
 export function readAccountSignIn(
   dir: AccountSignInDir,
-  accountId: string,
+  localAccountId: string,
   fsImpl: LogtoSessionFs = realLogtoSessionFs
 ): AccountSignInEntry {
   let person: BoundPerson | null = null
@@ -586,7 +586,7 @@ export function readAccountSignIn(
     personError = error instanceof Error ? error.message : String(error)
   }
   return {
-    accountId,
+    localAccountId,
     dir,
     session: readLogtoSessionFile(dir, fsImpl),
     person,
@@ -602,11 +602,13 @@ export function listAccountSignIns(
 ): AccountSignInEntry[] {
   const entries: AccountSignInEntry[] = []
   for (const name of fsImpl.listDirs(localAccountsRoot(home))) {
-    const accountId = accountIdFromDirName(name)
-    if (accountId !== null)
-      entries.push(readAccountSignIn(accountSignInDir(home, accountId), accountId, fsImpl))
+    const localAccountId = accountIdFromDirName(name)
+    if (localAccountId !== null)
+      entries.push(
+        readAccountSignIn(accountSignInDir(home, localAccountId), localAccountId, fsImpl)
+      )
   }
   return entries.sort((a, b) =>
-    a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0
+    a.localAccountId < b.localAccountId ? -1 : a.localAccountId > b.localAccountId ? 1 : 0
   )
 }

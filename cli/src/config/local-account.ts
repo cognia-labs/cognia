@@ -92,12 +92,16 @@ declare const accountSignInDirBrand: unique symbol
 export type AccountSignInDir = string & { readonly [accountSignInDirBrand]: true }
 
 /** `<home>/accounts/<encoded id>`; throws on an id {@link invalidLocalAccountId} refuses. */
-export function accountSignInDir(home: string, accountId: string): AccountSignInDir {
-  const invalid = invalidLocalAccountId(accountId)
+export function accountSignInDir(home: string, localAccountId: string): AccountSignInDir {
+  const invalid = invalidLocalAccountId(localAccountId)
   if (invalid) throw new Error(invalid)
   // `.` and `..` survive encodeURIComponent unchanged; spell them so they stay names.
   const encoded =
-    accountId === "." ? "%2E" : accountId === ".." ? "%2E%2E" : encodeURIComponent(accountId)
+    localAccountId === "."
+      ? "%2E"
+      : localAccountId === ".."
+        ? "%2E%2E"
+        : encodeURIComponent(localAccountId)
   return path.join(localAccountsRoot(home), encoded) as AccountSignInDir
 }
 

@@ -64,7 +64,7 @@ describe("filesCommand", () => {
       orgId: ORG,
       serverUrl: "https://collab.fake",
       mode: "person",
-      accountId: "local_acct_a",
+      localAccountId: "local_acct_a",
       tokenSelf: () => client.tokenSelf(),
       workspaces: async () => server.workspaces,
     }
@@ -167,7 +167,10 @@ describe("filesCommand", () => {
       expect(noServer.code).toBe(FILES_EXIT.usage)
       expect(noServer.err()).toContain("COGNIA_COLLAB_URL")
       const signedOut = await run(["ls"], {
-        connect: async () => ({ ok: false, problem: { kind: "not-signed-in", accountId: "acct" } }),
+        connect: async () => ({
+          ok: false,
+          problem: { kind: "not-signed-in", localAccountId: "acct" },
+        }),
       })
       expect(signedOut.code).toBe(FILES_EXIT.unauthorized)
       expect(signedOut.err()).toContain("cognia-agent logto login --account acct")

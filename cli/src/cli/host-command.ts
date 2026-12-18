@@ -140,10 +140,14 @@ export interface HostCommandDeps {
  * session, but only while it still signs in as the person the account is
  * bound to.
  */
-function loginAccount(home: string, accountId: string, sessionFs?: LogtoSessionFs): LoginAccount {
-  const dir = accountSignInDir(home, accountId)
+function loginAccount(
+  home: string,
+  localAccountId: string,
+  sessionFs?: LogtoSessionFs
+): LoginAccount {
+  const dir = accountSignInDir(home, localAccountId)
   return {
-    id: accountId,
+    id: localAccountId,
     session: async () => {
       const person = readBoundPerson(dir, sessionFs)
       return person ? freshSessionFor(dir, person, { sessionFs }) : null

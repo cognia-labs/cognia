@@ -338,9 +338,9 @@ function connectionFailure(
       return emitFailure(
         out,
         {
-          error: t("connect.notSignedIn", { account: problem.accountId }),
+          error: t("connect.notSignedIn", { account: problem.localAccountId }),
           cause: "auth",
-          fix: [t("fix.signIn", { account: problem.accountId }), t("fix.token")],
+          fix: [t("fix.signIn", { account: problem.localAccountId }), t("fix.token")],
         },
         FILES_EXIT.unauthorized
       )

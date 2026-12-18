@@ -48,7 +48,7 @@ export interface TeamFilesConnection {
   serverUrl: string
   mode: "person" | "token"
   /** The local account a person connection acts for. */
-  accountId?: string
+  localAccountId?: string
   /** What the token is for: its one workspace and what it may do today. */
   tokenSelf(): Promise<TeamFileTokenSelf>
   /** The workspaces a `team:` reference may name. */
@@ -65,7 +65,7 @@ export type TeamFilesConnectionProblem =
   /** `--token-file` cannot be read, or what it holds is not a token. */
   | { kind: "bad-token"; detail: string }
   /** No person bound to the account, or no session for them now. */
-  | { kind: "not-signed-in"; accountId: string }
+  | { kind: "not-signed-in"; localAccountId: string }
   /** `--account` (or its env) names no valid account. */
   | { kind: "bad-account"; detail: string }
 
@@ -205,8 +205,8 @@ export async function connectTeamFiles(
 
   const resolved = resolveLocalAccount(args, deps.env)
   if (!resolved.ok) return { ok: false, problem: { kind: "bad-account", detail: resolved.error } }
-  const accountId = resolved.account.id
-  const dir = accountSignInDir(deps.home, accountId)
+  const localAccountId = resolved.account.id
+  const dir = accountSignInDir(deps.home, localAccountId)
   let person: ReturnType<typeof readBoundPerson>
   try {
     person = readBoundPerson(dir, deps.sessionFs)
@@ -218,7 +218,7 @@ export async function connectTeamFiles(
     fetchImpl,
   }
   if (!person || !(await freshSessionFor(dir, person, sessionDeps))) {
-    return { ok: false, problem: { kind: "not-signed-in", accountId } }
+    return { ok: false, problem: { kind: "not-signed-in", localAccountId } }
   }
   const bound = person
   const collab = new CollabClient({
@@ -239,7 +239,7 @@ export async function connectTeamFiles(
       orgId: where.orgId,
       serverUrl: client.transport.baseUrl,
       mode: "person",
-      accountId,
+      localAccountId,
       tokenSelf: () => client.tokenSelf(),
       workspaces: async () => {
         try {

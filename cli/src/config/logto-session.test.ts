@@ -290,7 +290,7 @@ describe("listAccountSignIns", () => {
     await beginLogtoLogin(OTHER, fs)
     fs.mkdirp(path.join(HOME, "accounts", "%zz"))
     const entries = listAccountSignIns(HOME, fs)
-    expect(entries.map((e) => e.accountId)).toEqual(["local_acct_a", "work"])
+    expect(entries.map((e) => e.localAccountId)).toEqual(["local_acct_a", "work"])
     expect(entries[0]).toMatchObject({
       session: expect.any(Object),
       person: { subject: "usr_ann" },
@@ -304,7 +304,7 @@ describe("listAccountSignIns", () => {
     const fs = fakeFs()
     fs.store.set(logtoBoundPersonPath(DIR), "garbage")
     const [entry] = listAccountSignIns(HOME, fs)
-    expect(entry).toMatchObject({ accountId: "local_acct_a", person: null })
+    expect(entry).toMatchObject({ localAccountId: "local_acct_a", person: null })
     expect(entry!.personError).toMatch(/not a readable binding/)
   })
 })
@@ -526,7 +526,9 @@ describe("concurrent writers of an account's sign-in", () => {
       await Promise.all([freshLogtoSessionFile(dir, deps), freshLogtoSessionFile(dir, deps)])
       expect(refreshToken).toHaveBeenCalledTimes(1)
       expect(nodeFs.existsSync(path.join(dir, "auth", "locks"))).toBe(true)
-      expect(listAccountSignIns(home).map((entry) => entry.accountId)).toEqual(["local_acct_a"])
+      expect(listAccountSignIns(home).map((entry) => entry.localAccountId)).toEqual([
+        "local_acct_a",
+      ])
       expect((nodeFs.statSync(dir).mode & 0o777).toString(8)).toBe("700")
     } finally {
       nodeFs.rmSync(home, { recursive: true, force: true })

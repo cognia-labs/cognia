@@ -197,8 +197,12 @@ function failureOf(value: unknown): ProviderDiagnosticFailure | undefined {
   }
 }
 
-function sourceKey(providerId: string, sourceId: string, accountId: string | undefined): string {
-  return `${providerId}\u0000${sourceId}\u0000${accountId ?? ""}`
+function sourceKey(
+  providerId: string,
+  sourceId: string,
+  providerAccountId: string | undefined
+): string {
+  return `${providerId}\u0000${sourceId}\u0000${providerAccountId ?? ""}`
 }
 
 function meterFor(
@@ -254,8 +258,8 @@ export function hostBalanceLimits(
     const sourceId = text(snapshot.sourceId)
     const fetchedAt = finite(snapshot.fetchedAt)
     if (!providerId || !sourceId || fetchedAt === undefined) continue
-    const accountId = text(snapshot.accountId)
-    const source = sources.get(sourceKey(providerId, sourceId, accountId))
+    const providerAccountId = text(snapshot.accountId)
+    const source = sources.get(sourceKey(providerId, sourceId, providerAccountId))
     const label = source?.label ?? sourceId
     const amounts = amountsOf(snapshot.amounts)
     const failure = failureOf(snapshot.failure)
@@ -275,11 +279,11 @@ export function hostBalanceLimits(
       limits: {
         provider: providerId,
         sourceId,
-        ...(accountId ? { accountId } : {}),
+        ...(providerAccountId ? { accountId: providerAccountId } : {}),
         accountLabel:
           `${providerId} · ${label}` +
           (source?.primary ? " (primary)" : "") +
-          (accountId ? ` · account ${accountId}` : ""),
+          (providerAccountId ? ` · account ${providerAccountId}` : ""),
         fetchedAt,
         meters: amounts.map((amount) =>
           meterFor(sourceId, label, amount, amounts.length > 1, fetchedAt, providerId)

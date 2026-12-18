@@ -195,15 +195,15 @@ function deviceRecord(
 
 const trimSlash = (value: string) => value.replace(/\/+$/, "")
 
-/** The `logto login` that signs `accountId` in to the deployment a Host announces. */
+/** The `logto login` that signs `localAccountId` in to the deployment a Host announces. */
 function signInCommand(
   config: MultiTenantAuthConfig,
-  accountId: string,
+  localAccountId: string,
   tenantId: string | undefined
 ): string {
   const clientId = config.oidc.nativeClientId ?? config.oidc.webClientId
   return (
-    `cognia-agent logto login --account ${accountId} --issuer ${config.oidc.issuer} ` +
+    `cognia-agent logto login --account ${localAccountId} --issuer ${config.oidc.issuer} ` +
     `--client-id ${clientId} --resource ${config.oidc.audience} --org ${tenantId ?? "<tenant>"}`
   )
 }

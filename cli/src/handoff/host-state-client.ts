@@ -544,11 +544,11 @@ export async function attachLocalHost(
   const endpoint = await detectDesktop(deps)
   if (options.signal?.aborted) throw attachAbortError(options.signal)
   if (!endpoint) throw new Error("no_running_cognia_desktop")
-  const accountId = options.accountId ?? "local-default"
+  const localAccountId = options.accountId ?? "local-default"
   const client = createLocalHostStateClient(endpoint, deps)
   const status = await client.status(
     {
-      accountId,
+      accountId: localAccountId,
       runtimeTargetId: options.targetId,
     },
     options.signal
@@ -558,7 +558,7 @@ export async function attachLocalHost(
     ? sessionStateChannel(options.targetId, options.sessionId)
     : sessionIndexChannel(options.targetId)
   const record: AttachedHostStateRecord = {
-    accountId,
+    accountId: localAccountId,
     runtimeTargetId: options.targetId,
     hostId: status.hostId,
     hostGeneration: status.hostGeneration,
@@ -582,7 +582,7 @@ export async function attachLocalHost(
     if (!isBindingActive()) throw attachAbortError(options.signal)
     const fresh = await client.snapshot(
       {
-        accountId,
+        accountId: localAccountId,
         runtimeTargetId: options.targetId,
         channel,
       },
@@ -653,7 +653,7 @@ export async function attachLocalHost(
   }
   const snapshot = await client.snapshot(
     {
-      accountId,
+      accountId: localAccountId,
       runtimeTargetId: options.targetId,
       channel,
     },
@@ -735,14 +735,17 @@ export async function attachCommand(
   const out = deps.out ?? realOutput
   const runtimeTargetId = stringFlag(args, "target")
   const sessionId = stringFlag(args, "session")
-  const accountId = stringFlag(args, "account") ?? "local-default"
+  const localAccountId = stringFlag(args, "account") ?? "local-default"
   if (!runtimeTargetId) {
     out.error("attach: --target <id> is required")
     return 2
   }
   let connection: AttachedHostConnection
   try {
-    connection = await attachLocalHost({ targetId: runtimeTargetId, sessionId, accountId }, deps)
+    connection = await attachLocalHost(
+      { targetId: runtimeTargetId, sessionId, accountId: localAccountId },
+      deps
+    )
   } catch (error) {
     if (error instanceof Error && error.message === "no_running_cognia_desktop") {
       out.error("attach: no running Cognia desktop found")
