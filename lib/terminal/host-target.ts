@@ -84,7 +84,7 @@ export function endpointTargetKey(
  *
  * Distinguishes:
  *   - desktop remote-host overlays (per transport instance + endpoint identity),
- *   - paired mobile / web companion targets (per activation generation + baseUrl + deviceId + targetId + accountId),
+ *   - paired mobile / web companion targets (per activation generation + baseUrl + deviceId + targetId + local account),
  *   - local desktop / unconfigured standalone (`"default"`).
  */
 export function currentTerminalTargetKey(): string {

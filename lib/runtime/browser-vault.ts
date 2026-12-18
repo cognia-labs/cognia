@@ -805,7 +805,7 @@ export async function rotateBrowserVaultRecoveryKey(
 }
 
 /**
- * Redeem the one-time recovery key: unwrap the master key from `recoveryWrap`,
+ * Redeem the recovery key: unwrap the master key from `recoveryWrap`,
  * re-wrap it under a new password, and leave the vault unlocked.
  *
  * This is the only path back into an account whose password is lost. It has to

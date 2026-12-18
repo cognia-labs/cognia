@@ -2,9 +2,12 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { SignOutButton } from "./sign-out-button"
 
-// Destructive sign-out trigger. Opens a confirm AlertDialog; the actual sign-out
-// is gated behind `useCompanionSignOut` (biometric prompt + credential/pairing
-// wipe), which no-ops in the Storybook browser.
+// "Disconnect {Host}" trigger. It reads the paired Hosts from the credential
+// book; the Storybook browser has none, so it renders the disabled "No desktop
+// Host paired" state with its explanation. With a pairing it opens a confirm
+// AlertDialog naming the Host, its successor, what is cleared and what is kept,
+// and removes the pairing through `useCompanionSignOut` (biometric gate, then
+// remote revocation before the local erase).
 const meta = {
   title: "Mobile/Me/SignOutButton",
   component: SignOutButton,

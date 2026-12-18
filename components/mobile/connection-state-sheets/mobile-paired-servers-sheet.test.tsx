@@ -117,7 +117,7 @@ it("requires destructive confirmation and passes the selected fallback", async (
   expect(screen.getByText("Remove A")).toBeInTheDocument()
   fireEvent.click(screen.getByText("confirmRemove"))
   await waitFor(() => expect(removeHost).toHaveBeenCalledWith({
-    accountId: "local_acct_a",
+    localAccountId: "local_acct_a",
     hostId: "host-a",
     fallbackHostId: "host-b",
     platform: "mobile",

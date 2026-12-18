@@ -106,7 +106,7 @@ describe("routePushTapToItsHost", () => {
     expect(d.switchHost).not.toHaveBeenCalled()
     settle()
     expect(await routed).toEqual({ kind: "switched", label: "Cloud box" })
-    expect(d.switchHost).toHaveBeenCalledWith({ accountId: "acct", hostId: "host-b" })
+    expect(d.switchHost).toHaveBeenCalledWith({ localAccountId: "acct", hostId: "host-b" })
   })
 
   it("opens without switching when the Host became selected while the boot settled", async () => {

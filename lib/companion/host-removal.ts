@@ -26,7 +26,7 @@ import { revokeCompanionDevice } from "./device-revocation"
 import { switchCompanionHost, type CompanionClientPlatform } from "./host-orchestration"
 
 export interface RemoveCompanionHostInput {
-  accountId: string
+  localAccountId: string
   hostId: string
   platform: CompanionClientPlatform
   fallbackHostId?: string
@@ -63,11 +63,11 @@ export async function removeCompanionHost(
   const registry = dependencies ? null : new RuntimeTargetRegistry()
   const deps = dependencies ?? productionDependencies(registry!)
   try {
-    const key = { accountNamespace: input.accountId, hostId: input.hostId }
+    const key = { accountNamespace: input.localAccountId, hostId: input.hostId }
     const [record, active, hosts] = await Promise.all([
       deps.book.get(key),
-      deps.book.getActive(input.accountId),
-      deps.book.list(input.accountId),
+      deps.book.getActive(input.localAccountId),
+      deps.book.list(input.localAccountId),
     ])
     // A runtime target can outlive its book record — a pairing whose activation
     // failed used to leave one behind, and that row is what the Host picker
@@ -93,12 +93,12 @@ export async function removeCompanionHost(
         throw new Error("The selected fallback Host is not paired.")
       }
       await deps.switchHost({
-        accountId: input.accountId,
+        accountId: input.localAccountId,
         hostId: input.fallbackHostId,
         platform: input.platform,
       })
     } else if (removingActive && input.platform === "web") {
-      await deps.switchWebStandalone(input.accountId)
+      await deps.switchWebStandalone(input.localAccountId)
     }
 
     if (credential) {
@@ -112,11 +112,11 @@ export async function removeCompanionHost(
     if (removingActive && input.platform === "mobile" && alternatives.length === 0) {
       // Releasing the runner and subscriptions is irreversible for this mount.
       // Keep the still-paired Host live if the remote removal was refused.
-      await deps.quiesceSoleMobile(input.accountId, input.hostId)
-      await deps.book.clearActive?.(input.accountId, input.hostId)
-      await deps.deleteActiveRuntimeTarget(input.accountId, input.hostId)
+      await deps.quiesceSoleMobile(input.localAccountId, input.hostId)
+      await deps.book.clearActive?.(input.localAccountId, input.hostId)
+      await deps.deleteActiveRuntimeTarget(input.localAccountId, input.hostId)
     } else {
-      await deps.deleteRuntimeTarget(input.accountId, input.hostId)
+      await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
     }
     if (removingActive && input.platform === "mobile" && alternatives.length === 0) {
       // Revocation and registry updates may yield while edits continue. Commit
@@ -148,15 +148,15 @@ async function forgetRuntimeTargetOnly(
   input: RemoveCompanionHostInput,
   deps: HostRemovalDependencies
 ): Promise<void> {
-  const wasActive = (await deps.activeRuntimeTargetId(input.accountId)) === input.hostId
+  const wasActive = (await deps.activeRuntimeTargetId(input.localAccountId)) === input.hostId
   if (wasActive && input.platform === "web") {
-    await deps.switchWebStandalone(input.accountId)
-    await deps.deleteRuntimeTarget(input.accountId, input.hostId)
+    await deps.switchWebStandalone(input.localAccountId)
+    await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
   } else if (wasActive) {
-    await deps.quiesceSoleMobile(input.accountId, input.hostId)
-    await deps.deleteActiveRuntimeTarget(input.accountId, input.hostId)
+    await deps.quiesceSoleMobile(input.localAccountId, input.hostId)
+    await deps.deleteActiveRuntimeTarget(input.localAccountId, input.hostId)
   } else {
-    await deps.deleteRuntimeTarget(input.accountId, input.hostId)
+    await deps.deleteRuntimeTarget(input.localAccountId, input.hostId)
   }
   if (wasActive && input.platform !== "web") await settlePendingAccountWrites()
   await deleteHostDatabases(input, deps)
@@ -174,7 +174,7 @@ async function deleteHostDatabases(
   deps: HostRemovalDependencies
 ): Promise<void> {
   await deleteRuntimeTargetDatabases(
-    input.accountId,
+    input.localAccountId,
     input.hostId,
     { deleteDatabase: deps.deleteDatabase, databaseExists: deps.databaseExists },
     "Companion Host database"

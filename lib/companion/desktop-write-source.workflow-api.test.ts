@@ -201,7 +201,7 @@ describe("desktop write source workflow API bridge", () => {
         })
       ).resolves.toEqual({ outcome: "accepted", runId: "run_placed", status: "pending" })
       expect(createWorkflowAppRunHandoff).toHaveBeenCalledWith({
-        accountId: "acct-1",
+        localAccountId: "acct-1",
         callerDeviceId: "source-host-device",
         request: create,
       })
@@ -237,7 +237,7 @@ describe("desktop write source workflow API bridge", () => {
         callerDeviceId: "source-host-device",
       })
       expect(getHandoffRun).toHaveBeenCalledWith({
-        accountId: "acct-1",
+        localAccountId: "acct-1",
         callerDeviceId: "source-host-device",
         request: {
           runId: "run_placed",
@@ -251,7 +251,7 @@ describe("desktop write source workflow API bridge", () => {
         callerDeviceId: "source-host-device",
       })
       expect(cancelHandoffRun).toHaveBeenCalledWith({
-        accountId: "acct-1",
+        localAccountId: "acct-1",
         callerDeviceId: "source-host-device",
         runId: "run_placed",
       })

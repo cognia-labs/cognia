@@ -316,7 +316,9 @@ describe("the /pair Host this app is connected to", () => {
     await target.transport.call("external_agent_cancel_run", {})
     await target.transport.call("external_agent_resolve_decision", { decision: "allow" })
     expect(call).toHaveBeenCalledTimes(2)
+    // The fixed config is stamped with the local profile the channel opened for.
     expect(createTransport.mock.calls[0][0]()).toMatchObject({
+      accountId: "acct",
       targetId: "box",
       deviceId: "phone-device",
     })
@@ -328,6 +330,44 @@ describe("the /pair Host this app is connected to", () => {
     expect(received).toHaveBeenCalledTimes(1)
     target.close()
     expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads the pairing under the opening account and refuses a config bound to another one", async () => {
+    const loadRecord = jest.fn(async () => ({ ...record, deviceId: liveConfig.deviceId }) as never)
+    const createTransport = jest.fn(() => ({
+      call: jest.fn(),
+      subscribe: jest.fn(),
+      destroy: jest.fn(),
+    }))
+    const target = await openRemoteHostTarget("companion:box", {
+      mode: "retained-run",
+      createTransport,
+      paired: paired({
+        activeTarget: () => ({ accountId: "acct", targetId: "box", routingGeneration: 1 }),
+        loadConfig: () => ({ ...liveConfig, accountId: "acct" }),
+        loadRecord,
+      }),
+    })
+    // The opening lookup and the retained pairing check both use the captured account.
+    expect(loadRecord.mock.calls).toEqual([
+      ["acct", "box"],
+      ["acct", "box"],
+    ])
+    target.close()
+
+    createTransport.mockClear()
+    await expect(
+      openRemoteHostTarget("companion:box", {
+        mode: "retained-run",
+        createTransport,
+        paired: paired({
+          activeTarget: () => ({ accountId: "acct", targetId: "box", routingGeneration: 1 }),
+          loadConfig: () => ({ ...liveConfig, accountId: "other-acct" }),
+          loadRecord,
+        }),
+      })
+    ).rejects.toThrow("connection changed")
+    expect(createTransport).not.toHaveBeenCalled()
   })
 
   it("does not refresh a retained endpoint for a replaced device and invalidates its authority", async () => {

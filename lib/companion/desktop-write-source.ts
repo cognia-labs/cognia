@@ -2810,7 +2810,7 @@ async function workflowAppHandoffCreate(payload: Record<string, unknown>): Promi
   }
   const { createWorkflowAppRunHandoff } = await import("@/lib/workflow/api/handoff-run-service")
   return createWorkflowAppRunHandoff({
-    accountId: getActiveAccountId(),
+    localAccountId: getActiveAccountId(),
     callerDeviceId,
     request: {
       ...request,
@@ -2852,7 +2852,7 @@ async function workflowHandoffRunGet(payload: Record<string, unknown>): Promise<
   }
   const { getHandoffRun } = await import("@/lib/workflow/api/handoff-run-service")
   return getHandoffRun({
-    accountId: getActiveAccountId(),
+    localAccountId: getActiveAccountId(),
     callerDeviceId,
     request: {
       runId,
@@ -2878,7 +2878,7 @@ async function workflowHandoffRunCancel(payload: Record<string, unknown>): Promi
     throw new Error("workflow_handoff_run_cancel.runId is required")
   }
   const { cancelHandoffRun } = await import("@/lib/workflow/api/handoff-run-service")
-  return cancelHandoffRun({ accountId: getActiveAccountId(), callerDeviceId, runId })
+  return cancelHandoffRun({ localAccountId: getActiveAccountId(), callerDeviceId, runId })
 }
 
 /** Read-only projection of the pending workflow-approval registry (ADR-0061). */

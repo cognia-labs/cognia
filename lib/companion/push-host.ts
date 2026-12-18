@@ -45,10 +45,13 @@ export type PushHostMatch =
 /** Match a device id against the pairings of one local account. */
 export async function matchPushHost(
   deviceId: string,
-  accountId: string,
+  localAccountId: string,
   book: Pick<CompanionCredentialBook, "list" | "getActive">
 ): Promise<PushHostMatch> {
-  const [hosts, active] = await Promise.all([book.list(accountId), book.getActive(accountId)])
+  const [hosts, active] = await Promise.all([
+    book.list(localAccountId),
+    book.getActive(localAccountId),
+  ])
   if (active?.deviceId === deviceId) return { kind: "current" }
   const matches = hosts.filter((host) => host.deviceId === deviceId)
   if (matches.length === 0) return { kind: "unpaired" }
@@ -68,7 +71,7 @@ export interface PushHostTapDeps {
    * end up bound to that Host.
    */
   bootSettled: Promise<void>
-  switchHost(input: { accountId: string; hostId: string }): Promise<unknown>
+  switchHost(input: { localAccountId: string; hostId: string }): Promise<unknown>
   /** Aborted when the tap no longer matters: a newer tap, or the app's lifecycle ended. */
   signal: AbortSignal
   unlockWaitMs?: number
@@ -91,18 +94,18 @@ function waitForLocalAccount(deps: PushHostTapDeps): Promise<string | null> {
   if (now || deps.signal.aborted) return Promise.resolve(now)
   return new Promise((resolve) => {
     let settled = false
-    const finish = (accountId: string | null) => {
+    const finish = (localAccountId: string | null) => {
       if (settled) return
       settled = true
       unsubscribe()
       clearTimeout(timer)
       deps.signal.removeEventListener("abort", onAbort)
-      resolve(accountId)
+      resolve(localAccountId)
     }
     const onAbort = () => finish(null)
     const unsubscribe = deps.subscribeAccount(() => {
-      const accountId = deps.localAccountId()
-      if (accountId) finish(accountId)
+      const localAccountId = deps.localAccountId()
+      if (localAccountId) finish(localAccountId)
     })
     const timer = setTimeout(() => finish(null), deps.unlockWaitMs ?? PUSH_TAP_UNLOCK_WAIT_MS)
     deps.signal.addEventListener("abort", onAbort)
@@ -117,32 +120,32 @@ export async function routePushTapToItsHost(
   deviceId: string,
   deps: PushHostTapDeps
 ): Promise<PushHostTapOutcome> {
-  const accountId = await waitForLocalAccount(deps)
-  if (!accountId || deps.signal.aborted) return { kind: "dropped" }
+  const localAccountId = await waitForLocalAccount(deps)
+  if (!localAccountId || deps.signal.aborted) return { kind: "dropped" }
 
   let match: PushHostMatch
   try {
-    match = await matchPushHost(deviceId, accountId, deps.book)
+    match = await matchPushHost(deviceId, localAccountId, deps.book)
     if (match.kind === "other") {
       await deps.bootSettled
       if (deps.signal.aborted) return { kind: "dropped" }
       // The boot, or a switch the person made meanwhile, may have selected it already.
-      match = await matchPushHost(deviceId, accountId, deps.book)
+      match = await matchPushHost(deviceId, localAccountId, deps.book)
     }
   } catch (error) {
     return deps.signal.aborted ? { kind: "dropped" } : { kind: "failed", error }
   }
-  if (deps.signal.aborted || deps.localAccountId() !== accountId) return { kind: "dropped" }
+  if (deps.signal.aborted || deps.localAccountId() !== localAccountId) return { kind: "dropped" }
   if (match.kind === "current") return { kind: "open" }
   if (match.kind !== "other") return match
 
   const { host } = match
   try {
-    await deps.switchHost({ accountId, hostId: host.hostId })
+    await deps.switchHost({ localAccountId, hostId: host.hostId })
   } catch (error) {
     return deps.signal.aborted ? { kind: "dropped" } : { kind: "failed", label: host.label, error }
   }
-  if (deps.signal.aborted || deps.localAccountId() !== accountId) return { kind: "dropped" }
+  if (deps.signal.aborted || deps.localAccountId() !== localAccountId) return { kind: "dropped" }
   return { kind: "switched", label: host.label }
 }
 

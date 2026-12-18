@@ -141,7 +141,7 @@ export function MobilePairedServersSheet({ open, onOpenChange }: MobilePairedSer
     setError(null)
     try {
       const remove = () => removeCompanionHost({
-        accountId: DEFAULT_LOCAL_ACCOUNT_ID,
+        localAccountId: DEFAULT_LOCAL_ACCOUNT_ID,
         hostId: removeCandidate.hostId,
         fallbackHostId: fallbackHostId || undefined,
         platform: "mobile",

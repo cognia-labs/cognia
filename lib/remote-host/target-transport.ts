@@ -70,7 +70,7 @@ export interface PairedHostTargetDeps {
 
 /** Use the account's existing lock/switch barrier and Vault unlock lifetime. */
 export function retainRunAccountAuthority(
-  accountId: string | undefined,
+  localAccountId: string | undefined,
   onInvalidated: () => void,
   currentAccount: () => string | undefined = () => getActiveRuntimeTargetContext()?.accountId
 ): { assertCurrent(): void; close(): void } {
@@ -87,7 +87,7 @@ export function retainRunAccountAuthority(
       assertPerformanceSecurityGeneration(generation)
       if (
         invalid ||
-        (accountId && currentAccount() !== accountId) ||
+        (localAccountId && currentAccount() !== localAccountId) ||
         (vault && (getActiveBrowserVault() !== vault || !vault.isUnlocked()))
       )
         throw new Error("Run account authorization changed")
@@ -156,6 +156,8 @@ async function openPairedHostTarget(
   if (!active || active.targetId !== hostId || config?.targetId !== hostId) {
     throw new Error(`Paired Host ${hostId} is not the Host this app is connected to`)
   }
+  // The local profile this channel was opened for; every later check compares against it.
+  const localAccountId = active.accountId
   let invalidateConnection = () => {
     invalid = true
   }
@@ -164,7 +166,7 @@ async function openPairedHostTarget(
     const next = (deps.activeTarget ?? getActiveRuntimeTargetContext)()
     const nextConfig = (deps.loadConfig ?? loadCompanionConfig)()
     if (
-      next?.accountId !== active.accountId ||
+      next?.accountId !== localAccountId ||
       invalid ||
       closed ||
       !pairingKnown ||
@@ -178,7 +180,7 @@ async function openPairedHostTarget(
       if (
         retained &&
         (invalid ||
-          next?.accountId !== active.accountId ||
+          next?.accountId !== localAccountId ||
           (nextConfig?.targetId === hostId && nextConfig.deviceId !== config.deviceId))
       )
         invalidateConnection()
@@ -187,18 +189,17 @@ async function openPairedHostTarget(
   }
   const authorization = retained
     ? retainRunAccountAuthority(
-        active.accountId,
+        localAccountId,
         () => invalidateConnection(),
         () => (deps.activeTarget ?? getActiveRuntimeTargetContext)()?.accountId
       )
     : undefined
   const loadRecord =
     deps.loadRecord ??
-    ((localAccountId, id) =>
-      companionCredentialBook().get({ accountNamespace: localAccountId, hostId: id }))
+    ((accountNamespace, id) => companionCredentialBook().get({ accountNamespace, hostId: id }))
   let opened = false
   try {
-    const record = await loadRecord(active.accountId, hostId)
+    const record = await loadRecord(localAccountId, hostId)
     assertCurrent()
     if (!record) throw new Error(`Paired Host ${hostId} is not paired`)
     const deviceId = record.deviceId
@@ -207,12 +208,12 @@ async function openPairedHostTarget(
       retained &&
       ((deviceId !== undefined && deviceId !== config.deviceId) ||
         (thumbprint !== undefined && thumbprint !== config.deviceKeyThumbprint) ||
-        (config.accountId !== undefined && config.accountId !== active.accountId))
+        (config.accountId !== undefined && config.accountId !== localAccountId))
     )
       throw new Error(`Paired Host ${hostId} connection changed`)
     const validatePairing = async () => {
       if (!retained) return
-      const next = await loadRecord(active.accountId, hostId).catch((error: unknown) => {
+      const next = await loadRecord(localAccountId, hostId).catch((error: unknown) => {
         pairingKnown = false
         throw error
       })
@@ -242,7 +243,7 @@ async function openPairedHostTarget(
     }
     // A fixed config is essential: the app router and the default companion
     // transport both follow the currently selected Host after an async boundary.
-    const admittedConfig = { ...config, accountId: active.accountId, targetId: hostId }
+    const admittedConfig = { ...config, accountId: localAccountId, targetId: hostId }
     const pinnedConfig = await withSigningKey(admittedConfig).catch(() => admittedConfig)
     assertCurrent()
     const create =

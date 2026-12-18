@@ -293,7 +293,7 @@ describe("<PairedStep />", () => {
     await user.click(screen.getByTestId("pair-signout"))
     await waitFor(() => expect(onAfterSignOut).toHaveBeenCalled())
     expect(removeHost).toHaveBeenCalledWith({
-      accountId: "local_acct_a",
+      localAccountId: "local_acct_a",
       hostId: "host-a",
       platform: "mobile",
     })
@@ -383,7 +383,7 @@ describe("<PairedStep /> — replacement Host on sign-out", () => {
     await waitFor(() => expect(onAfterSignOut).toHaveBeenCalled())
     expect(guardCalls).toHaveLength(1)
     expect(removeHost).toHaveBeenCalledWith({
-      accountId: "local_acct_a",
+      localAccountId: "local_acct_a",
       hostId: "host-a",
       platform: "mobile",
       fallbackHostId: "host-b",

@@ -18,6 +18,14 @@ export const LOCAL_HOST_TARGET_ID = "local-host"
 
 let activeScope: RuntimeTargetScope | null = null
 let nextRoutingGeneration = 1
+/**
+ * Count of applied context changes. Unlike the scope key it never repeats:
+ * callers may pass an explicit routing generation (the outbound runner installs
+ * every route at generation 0), so a switch A → B → A can land on a scope key
+ * identical to the first A. A guard that must refuse to act across any switch
+ * in between compares this revision instead.
+ */
+let contextRevision = 0
 const listeners = new Set<() => void>()
 
 /** Observe direct routing changes as well as transitions through the lifecycle coordinator. */
@@ -52,12 +60,23 @@ export function setActiveRuntimeTargetContext(
     targetId: checkedTargetId,
     routingGeneration: generation,
   }
+  contextRevision += 1
   for (const listener of [...listeners]) listener()
 }
 
 /** Stable primitive snapshot for React consumers and asynchronous scope guards. */
 export function getRuntimeTargetScopeKey(): string {
   return JSON.stringify(activeScope)
+}
+
+/**
+ * Monotonic revision of the routing context: it advances on every applied set
+ * or clear and never returns to an earlier value, so equal revisions prove no
+ * switch happened in between. No-op sets (same route, same generation) and
+ * clears of an already empty context leave it unchanged.
+ */
+export function getRuntimeTargetContextRevision(): number {
+  return contextRevision
 }
 
 export function getActiveRuntimeTargetContext(): RuntimeTargetScope | null {
@@ -67,6 +86,7 @@ export function getActiveRuntimeTargetContext(): RuntimeTargetScope | null {
 export function clearActiveRuntimeTargetContext(): void {
   if (!activeScope) return
   activeScope = null
+  contextRevision += 1
   for (const listener of [...listeners]) listener()
 }
 

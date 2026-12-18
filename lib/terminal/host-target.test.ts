@@ -73,6 +73,20 @@ describe("currentTerminalTargetKey", () => {
     const remoteTwo = currentTerminalTargetKey()
     expect(remoteOne).not.toBe(remoteTwo)
   })
+
+  it("keys the same Host apart per local account (runtime scope and endpoint accountId)", () => {
+    setActiveRuntimeTargetContext("acct_alpha1", "host-one", 7)
+    const scopeAlpha = currentTerminalTargetKey()
+    setActiveRuntimeTargetContext("acct_beta01", "host-one", 7)
+    expect(currentTerminalTargetKey()).not.toBe(scopeAlpha)
+
+    clearActiveRuntimeTargetContext()
+    setActiveRemoteTransport(makeTransport())
+    setActiveRemoteEndpoint({ ...ENDPOINT_A, accountId: "acct_alpha1" })
+    const remoteAlpha = currentTerminalTargetKey()
+    setActiveRemoteEndpoint({ ...ENDPOINT_A, accountId: "acct_beta01" })
+    expect(currentTerminalTargetKey()).not.toBe(remoteAlpha)
+  })
 })
 
 describe("callWithTerminalAdminLease", () => {
@@ -189,6 +203,23 @@ describe("captureActiveTerminalRemoteTarget", () => {
     await expect(bound.assertCurrent()).rejects.toThrow(/changed during launch/i)
     bound.release()
   })
+
+  it("treats a paired endpoint that changed only its local account as another target", async () => {
+    let activeEndpoint = { ...ENDPOINT_A, remoteHost: undefined, accountId: "acct_alpha1" }
+    const bound = await captureActiveTerminalRemoteTarget({
+      endpointResolver: async () => activeEndpoint,
+    })
+    await expect(bound.assertCurrent()).resolves.toBeUndefined()
+
+    activeEndpoint = { ...activeEndpoint, accountId: "acct_beta01" }
+    await expect(bound.assertCurrent()).rejects.toThrow(/changed during launch/i)
+    const other = await captureActiveTerminalRemoteTarget({
+      endpointResolver: async () => activeEndpoint,
+    })
+    expect(other.key).not.toBe(bound.key)
+    bound.release()
+    other.release()
+  })
 })
 
 describe("openBoundSessionTarget", () => {
@@ -273,6 +304,7 @@ describe("captureSessionRemoteTarget", () => {
               deviceId: "dev-a",
               deviceKeyThumbprint: "thumb-a",
               serverVersion: "1.0.0",
+              accountId: "acct_alpha1",
             },
             credentialRef: "host-a",
             addedAt: 1,
@@ -288,6 +320,7 @@ describe("captureSessionRemoteTarget", () => {
     )
 
     expect(bound.endpoint.baseUrl).toBe("https://host-a.local:27890")
+    expect(bound.endpoint.accountId).toBe("acct_alpha1")
     expect(bound.remoteHost).toEqual({ id: "host-a", label: "Host A" })
     expect(bound.transport).toBe(hostATransport)
     bound.release()

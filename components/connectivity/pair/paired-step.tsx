@@ -181,15 +181,18 @@ export function PairedStep({
     // Settle what will be removed — and, when other Hosts are saved, which one
     // takes over — before the biometric prompt, so the person authenticates a
     // decision they have already made. Cancelling the choice is not an error.
-    let plan: { accountId: string; hostId: string; fallbackHostId?: string } | null
+    let plan: { localAccountId: string; hostId: string; fallbackHostId?: string } | null
     try {
-      const accountId =
+      const localAccountId =
         getActiveRuntimeTargetContext()?.accountId ??
         (platform === "mobile" ? DEFAULT_LOCAL_ACCOUNT_ID : null)
-      if (!accountId) throw new Error(t("accountContextMissing"))
+      if (!localAccountId) throw new Error(t("accountContextMissing"))
       const book = companionCredentialBook()
-      const [active, hosts] = await Promise.all([book.getActive(accountId), book.list(accountId)])
-      plan = active ? { accountId, hostId: active.hostId } : null
+      const [active, hosts] = await Promise.all([
+        book.getActive(localAccountId),
+        book.list(localAccountId),
+      ])
+      plan = active ? { localAccountId, hostId: active.hostId } : null
       const alternatives = active ? hosts.filter((host) => host.hostId !== active.hostId) : []
       if (plan && alternatives.length > 0) {
         const selected = await chooseFallback({
@@ -219,7 +222,7 @@ export function PairedStep({
     const performSignOut = async () => {
       if (!plan) return
       await removeCompanionHost({
-        accountId: plan.accountId,
+        localAccountId: plan.localAccountId,
         hostId: plan.hostId,
         platform: platform === "web" ? "web" : "mobile",
         ...(plan.fallbackHostId ? { fallbackHostId: plan.fallbackHostId } : {}),

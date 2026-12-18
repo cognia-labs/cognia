@@ -97,7 +97,10 @@ it.each(["paired", "orphan"])(
       events.push("flush:end")
     })
     try {
-      await removeCompanionHost({ accountId, hostId: "host-a", platform: "mobile" }, dependencies)
+      await removeCompanionHost(
+        { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+        dependencies
+      )
       expect(events).toEqual([
         "quiesce",
         "flush:start",
@@ -116,7 +119,10 @@ it.each(["paired", "orphan"])(
 it("requires an explicit fallback for active removal when alternatives exist", async () => {
   const { dependencies } = harness()
   await expect(
-    removeCompanionHost({ accountId, hostId: "host-a", platform: "mobile" }, dependencies)
+    removeCompanionHost(
+      { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+      dependencies
+    )
   ).rejects.toThrow(/fallback Host is required/i)
   expect(dependencies.revoke).not.toHaveBeenCalled()
 })
@@ -124,7 +130,7 @@ it("requires an explicit fallback for active removal when alternatives exist", a
 it("switches to the selected fallback before explicit revocation and cleanup", async () => {
   const { dependencies, removed, switched, active } = harness()
   await removeCompanionHost(
-    { accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
+    { localAccountId: accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
     dependencies
   )
 
@@ -147,7 +153,7 @@ it("keeps the book record when the removed Host's encrypted database survives", 
 
   await expect(
     removeCompanionHost(
-      { accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
+      { localAccountId: accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
       dependencies
     )
   ).rejects.toThrow(`Companion Host database deletion could not be verified: ${encrypted}`)
@@ -159,7 +165,7 @@ it("keeps every local record when remote revocation fails after fallback switchi
   const { dependencies, removed, active } = harness({ revokeFails: true })
   await expect(
     removeCompanionHost(
-      { accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
+      { localAccountId: accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
       dependencies
     )
   ).rejects.toThrow("offline")
@@ -170,10 +176,44 @@ it("keeps every local record when remote revocation fails after fallback switchi
   expect(dependencies.deleteDatabase).not.toHaveBeenCalled()
 })
 
+it("retries only the still-paired Host after the switch to its successor landed", async () => {
+  const { dependencies, removed, switched, active } = harness()
+  const revoke = dependencies.revoke as jest.Mock
+  revoke.mockRejectedValueOnce(new Error("Request timed out"))
+  await expect(
+    removeCompanionHost(
+      { localAccountId: accountId, hostId: "host-a", fallbackHostId: "host-b", platform: "mobile" },
+      dependencies
+    )
+  ).rejects.toThrow("Request timed out")
+  expect(active()).toBe("host-b")
+  expect(removed).toEqual([])
+
+  // The retry names host-a again. It is no longer active, so nothing switches
+  // and host-b, now in use, is left alone.
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+    dependencies
+  )
+
+  expect(switched).toEqual(["host-b"])
+  expect(active()).toBe("host-b")
+  expect(revoke).toHaveBeenCalledTimes(2)
+  expect(revoke).toHaveBeenLastCalledWith(expect.objectContaining({ targetId: "host-a" }))
+  expect(removed).toEqual(["host-a"])
+  expect(dependencies.deleteRuntimeTarget).toHaveBeenCalledWith(accountId, "host-a")
+  expect(dependencies.deleteRuntimeTarget).not.toHaveBeenCalledWith(accountId, "host-b")
+  expect(dependencies.quiesceSoleMobile).not.toHaveBeenCalled()
+  expect(dependencies.enterUnpaired).not.toHaveBeenCalled()
+})
+
 it("keeps the sole mobile runner and subscriptions live when the Host is offline", async () => {
   const { dependencies, active } = harness({ hosts: ["host-a"], revokeFails: true })
   await expect(
-    removeCompanionHost({ accountId, hostId: "host-a", platform: "mobile" }, dependencies)
+    removeCompanionHost(
+      { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+      dependencies
+    )
   ).rejects.toThrow("offline")
   expect(active()).toBe("host-a")
   expect(dependencies.quiesceSoleMobile).not.toHaveBeenCalled()
@@ -182,7 +222,10 @@ it("keeps the sole mobile runner and subscriptions live when the Host is offline
 
 it("revokes the sole Mobile Host while active, then enters unpaired flow", async () => {
   const { dependencies } = harness({ hosts: ["host-a"] })
-  await removeCompanionHost({ accountId, hostId: "host-a", platform: "mobile" }, dependencies)
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "host-a", platform: "mobile" },
+    dependencies
+  )
 
   expect(dependencies.quiesceSoleMobile).toHaveBeenCalled()
   expect(dependencies.deleteActiveRuntimeTarget).toHaveBeenCalledWith(accountId, "host-a")
@@ -191,7 +234,10 @@ it("revokes the sole Mobile Host while active, then enters unpaired flow", async
 
 it("switches Web to standalone before revoking its sole Companion Host", async () => {
   const { dependencies, switched } = harness({ hosts: ["host-a"] })
-  await removeCompanionHost({ accountId, hostId: "host-a", platform: "web" }, dependencies)
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "host-a", platform: "web" },
+    dependencies
+  )
   expect(switched).toEqual(["web-standalone"])
   expect(dependencies.deleteRuntimeTarget).toHaveBeenCalledWith(accountId, "host-a")
 })
@@ -199,7 +245,10 @@ it("switches Web to standalone before revoking its sole Companion Host", async (
 it("clears a runtime target whose book record is already gone", async () => {
   const { dependencies, removed, switched } = harness({ hosts: ["host-b"], active: "host-b" })
 
-  await removeCompanionHost({ accountId, hostId: "orphan-host", platform: "web" }, dependencies)
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "orphan-host", platform: "web" },
+    dependencies
+  )
 
   // Nothing to revoke with, and nothing to revoke: the pairing that wrote this
   // row never completed. Refusing here left it listed in the Host picker with
@@ -226,7 +275,10 @@ it("moves Web off an orphaned target before clearing it when the pointer still n
     activeTargetId: "orphan-host",
   })
 
-  await removeCompanionHost({ accountId, hostId: "orphan-host", platform: "web" }, dependencies)
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "orphan-host", platform: "web" },
+    dependencies
+  )
 
   expect(switched).toEqual(["web-standalone"])
   expect(dependencies.deleteRuntimeTarget).toHaveBeenCalledWith(accountId, "orphan-host")
@@ -239,7 +291,10 @@ it("quiesces Mobile and enters unpaired when the orphaned target is still active
     activeTargetId: "orphan-host",
   })
 
-  await removeCompanionHost({ accountId, hostId: "orphan-host", platform: "mobile" }, dependencies)
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "orphan-host", platform: "mobile" },
+    dependencies
+  )
 
   expect(dependencies.quiesceSoleMobile).toHaveBeenCalledWith(accountId, "orphan-host")
   expect(dependencies.deleteActiveRuntimeTarget).toHaveBeenCalledWith(accountId, "orphan-host")
@@ -251,7 +306,10 @@ it("refuses to report an orphan cleared when its target database survives", asyn
   dependencies.databaseExists = jest.fn().mockResolvedValue(true)
 
   await expect(
-    removeCompanionHost({ accountId, hostId: "orphan-host", platform: "web" }, dependencies)
+    removeCompanionHost(
+      { localAccountId: accountId, hostId: "orphan-host", platform: "web" },
+      dependencies
+    )
   ).rejects.toThrow(/deletion could not be verified/i)
 })
 
@@ -261,7 +319,10 @@ it("finishes removal locally when the record survives but its credential is gone
     credentialless: true,
   })
 
-  await removeCompanionHost({ accountId, hostId: "host-a", platform: "web" }, dependencies)
+  await removeCompanionHost(
+    { localAccountId: accountId, hostId: "host-a", platform: "web" },
+    dependencies
+  )
 
   // A locked Vault throws instead of resolving null, so a null credential means
   // the secret is gone and remote revocation is impossible, not merely blocked.
