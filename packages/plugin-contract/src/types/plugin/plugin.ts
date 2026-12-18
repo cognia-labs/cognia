@@ -498,6 +498,21 @@ export interface PluginResilienceConfig {
 /**
  * Plugin manifest - describes a plugin's metadata and requirements
  */
+/** One entry of `PluginManifest.media`. */
+export interface PluginManifestMediaItem {
+  type: "image" | "video" | "audio"
+  /** Packaged relative path or HTTPS URL. */
+  src: string
+  /** A still shown before a video plays. Packaged relative path or HTTPS URL. */
+  poster?: string
+  /** One line under the item. */
+  caption?: string
+  /** Text alternative for an image. */
+  alt?: string
+  /** The app theme the capture shows. Omitted when it does not depend on one. */
+  theme?: "light" | "dark"
+}
+
 export interface PluginManifest {
   /** Unique plugin identifier (reverse domain notation recommended) */
   id: string
@@ -561,6 +576,17 @@ export interface PluginManifest {
 
   /** Preview images */
   screenshots?: string[]
+
+  /**
+   * The overview gallery: images, short videos and audio clips, each with an
+   * optional caption. `src` and `poster` are packaged relative paths (inside
+   * the plugin root) or HTTPS URLs. Hosts read packaged files through their own
+   * media reader, which checks the bytes against an image/video/audio allow
+   * list, and show remote media behind a click-to-load placeholder so opening a
+   * plugin's page never pings a third party. `screenshots` stays the simple,
+   * image-only form; the gallery shows both.
+   */
+  media?: PluginManifestMediaItem[]
 
   // Entry Points
   /** Main entry point for frontend code */

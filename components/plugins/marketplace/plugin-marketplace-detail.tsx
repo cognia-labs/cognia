@@ -5,7 +5,7 @@
 // (highlighting dangerous permissions), the dependency list, and a single
 // install / uninstall CTA.
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, CodeIcon, ExternalLinkIcon } from "lucide-react"
 import {
@@ -39,7 +39,10 @@ import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { InstallButton } from "../_shared/install-button"
 import { PluginVersionBadge } from "../_shared/plugin-version-badge"
 import { PluginDependencyPanel } from "../_shared/plugin-dependency-panel"
-import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
+import { MessageImageCollectionProvider } from "@/components/chat/renderers/message-image-collection"
+import { readmeRepositoryBase, resolveReadmeImage } from "@/lib/plugin/utils/readme-assets"
+import { PluginMediaGallery } from "../_shared/plugin-media-gallery"
+import { PluginReadme } from "../_shared/plugin-readme"
 import type { PluginManifest } from "@/types/plugin"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
@@ -96,6 +99,9 @@ export function PluginMarketplaceDetail({
   onUninstall,
 }: Props) {
   const t = useTranslations("plugins.marketplaceDetail")
+  const manifest = useEntryManifest(entry)
+  const repository = entry?.repository ?? manifestRepository(manifest)
+  const repositoryBase = useMemo(() => readmeRepositoryBase(repository), [repository])
 
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
@@ -124,7 +130,7 @@ export function PluginMarketplaceDetail({
               className="flex flex-col gap-4 px-4 pb-6"
               data-testid="plugin-marketplace-detail-body"
             >
-              <RawManifestSection entry={entry} />
+              <RawManifestSection entryId={entry.id} manifest={manifest} />
               <MetaCard entry={entry} />
 
               {entry.permissions && entry.permissions.length > 0 && (
@@ -138,25 +144,33 @@ export function PluginMarketplaceDetail({
                 manifest={{ dependencies: entry.dependencies } as PluginManifest}
               />
 
-              {entry.readme && (
-                <Card className="gap-2 py-0">
-                  <CardHeader className="px-3 pt-3">
-                    <CardTitle className="text-xs">{t("readme")}</CardTitle>
-                  </CardHeader>
-                  <CardContent className="px-3 pb-3">
-                    <ScrollArea className="max-h-[40vh]">
-                      <div className="pr-2 text-sm">
-                        <MarkdownRenderer
-                          content={entry.readme}
-                          enableMermaid={false}
-                          enableMath={false}
-                          rhythm="document"
-                        />
-                      </div>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
-              )}
+              {/* One image collection: the viewer pages from a gallery shot into
+                  the README's images. The README is plain page content, no
+                  inner scroller: the sheet already scrolls. */}
+              <MessageImageCollectionProvider>
+                <PluginMediaGallery
+                  manifest={manifest ?? entry.manifest}
+                  pluginId={entry.id}
+                  pluginRoot={entry.source === "builtin" ? `builtin://${entry.id}` : undefined}
+                  resolveRelative={(src) => resolveReadmeImage(src, repositoryBase)}
+                />
+                {entry.readme && (
+                  <section className="space-y-1.5" data-testid="plugin-marketplace-readme">
+                    <h3 className="text-xs font-semibold text-muted-foreground">{t("readme")}</h3>
+                    <div className="max-w-[72ch] min-w-0 text-sm">
+                      <PluginReadme
+                        content={entry.readme}
+                        trusted={entry.source === "builtin"}
+                        pluginId={entry.id}
+                        pluginRoot={
+                          entry.source === "builtin" ? `builtin://${entry.id}` : undefined
+                        }
+                        repository={repository}
+                      />
+                    </div>
+                  </section>
+                )}
+              </MessageImageCollectionProvider>
             </div>
 
             <SheetFooter className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
@@ -328,32 +342,29 @@ interface VersionOption {
 }
 
 /**
- * Fetches the entry's full registry manifest and exposes it behind a
- * "View raw manifest" dialog with Shiki JSON highlighting — the same viewer
- * the installed-plugin detail overview uses — so a manifest can be inspected
- * before installing. Renders nothing until a manifest is available (e.g. the
- * registry is unreachable, or a built-in has no remote entry).
+ * The entry's full registry manifest: the one it was opened with, then the
+ * registry's copy once fetched (media, screenshots and the raw-manifest viewer
+ * all read it). Best effort: an unreachable registry keeps the seeded one.
  */
-function RawManifestSection({ entry }: { entry: DetailEntry }) {
-  const t = useTranslations("plugins.marketplaceDetail")
-  const tCommon = useTranslations("common")
-  const [manifest, setManifest] = useState<PluginManifest | null>(entry.manifest ?? null)
-  const [open, setOpen] = useState(false)
-
+function useEntryManifest(entry: DetailEntry | null): PluginManifest | null {
+  const entryId = entry?.id ?? null
+  const seeded = entry?.manifest ?? null
+  const [manifest, setManifest] = useState<PluginManifest | null>(seeded)
   // Reset to the new entry's own manifest on switch (React-19 render-time
   // pattern, mirroring InstallSection) before the async fetch resolves.
-  const [trackedId, setTrackedId] = useState(entry.id)
-  if (trackedId !== entry.id) {
-    setTrackedId(entry.id)
-    setManifest(entry.manifest ?? null)
+  const [trackedId, setTrackedId] = useState(entryId)
+  if (trackedId !== entryId) {
+    setTrackedId(entryId)
+    setManifest(seeded)
   }
 
   useEffect(() => {
+    if (!entryId) return
     let cancelled = false
     void (async () => {
       try {
         const client: MarketplaceClient = await loadPluginMarketplaceClient()
-        const full = await client.getPlugin(entry.id)
+        const full = await client.getPlugin(entryId)
         if (!cancelled && full?.manifest && Object.keys(full.manifest).length > 0) {
           setManifest(full.manifest)
         }
@@ -364,7 +375,38 @@ function RawManifestSection({ entry }: { entry: DetailEntry }) {
     return () => {
       cancelled = true
     }
-  }, [entry.id])
+  }, [entryId])
+
+  return manifest && Object.keys(manifest).length > 0 ? manifest : null
+}
+
+function manifestRepository(manifest: PluginManifest | null): string | undefined {
+  const repository = (manifest as { repository?: unknown } | null)?.repository
+  if (typeof repository === "string") return repository
+  if (repository && typeof repository === "object") {
+    const url = (repository as { url?: unknown }).url
+    return typeof url === "string" ? url : undefined
+  }
+  return undefined
+}
+
+/**
+ * Exposes the entry's full registry manifest behind a
+ * "View raw manifest" dialog with Shiki JSON highlighting — the same viewer
+ * the installed-plugin detail overview uses — so a manifest can be inspected
+ * before installing. Renders nothing until a manifest is available (e.g. the
+ * registry is unreachable, or a built-in has no remote entry).
+ */
+function RawManifestSection({
+  entryId,
+  manifest,
+}: {
+  entryId: string
+  manifest: PluginManifest | null
+}) {
+  const t = useTranslations("plugins.marketplaceDetail")
+  const tCommon = useTranslations("common")
+  const [open, setOpen] = useState(false)
 
   if (!manifest || Object.keys(manifest).length === 0) return null
 
@@ -392,7 +434,7 @@ function RawManifestSection({ entry }: { entry: DetailEntry }) {
                   <CodeBlockTitle>
                     <CodeIcon className="size-3.5" />
                     {/* i18n-exempt: manifest filename extension */}
-                    <CodeBlockFilename>{entry.id}.json</CodeBlockFilename>
+                    <CodeBlockFilename>{entryId}.json</CodeBlockFilename>
                   </CodeBlockTitle>
                   <CodeBlockActions>
                     <CodeBlockCopyButton aria-label={tCommon("copy")} />

@@ -863,3 +863,35 @@ describe("knobs inherited from the transcript (D10)", () => {
     expect(order()).toHaveLength(4)
   })
 })
+
+describe("documentAssets (a document that ships with its own files)", () => {
+  const renderMedia = jest.fn(({ src, alt }: { src: string; alt?: string }) => (
+    <span data-testid="doc-media" data-src={src}>
+      {alt}
+    </span>
+  ))
+
+  beforeEach(() => renderMedia.mockClear())
+
+  it("hands media to renderMedia with the source as written, even when untrusted", () => {
+    const assets = { renderMedia }
+    render(
+      <MarkdownRenderer
+        untrusted
+        content={"![Flow](./docs/flow.png)\n\n![Remote](https://cdn.example.com/a.png)"}
+        documentAssets={assets}
+      />
+    )
+    const media = screen.getAllByTestId("doc-media")
+    expect(media.map((node) => node.getAttribute("data-src"))).toEqual([
+      "./docs/flow.png",
+      "https://cdn.example.com/a.png",
+    ])
+    expect(screen.queryByTestId("image-block")).toBeNull()
+  })
+
+  it("leaves images and links to the normal policy without documentAssets", () => {
+    render(<MarkdownRenderer untrusted content={"![Flow](./docs/flow.png)"} />)
+    expect(screen.queryByTestId("doc-media")).toBeNull()
+  })
+})

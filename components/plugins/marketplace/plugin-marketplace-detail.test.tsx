@@ -127,6 +127,48 @@ describe("PluginMarketplaceDetail", () => {
     expect(screen.getByTestId("plugin-marketplace-detail-body")).toHaveClass("px-4")
   })
 
+  it("renders the README as page content, untrusted, with no inner scroller", () => {
+    render(
+      <PluginMarketplaceDetail
+        open
+        entry={detail}
+        installed={false}
+        installing={false}
+        onClose={() => {}}
+        onInstall={() => {}}
+        onUninstall={() => {}}
+      />
+    )
+    const readme = screen.getByTestId("plugin-marketplace-readme")
+    expect(readme.innerHTML).not.toMatch(/max-h-\[40vh\]/)
+    expect(screen.getByTestId("plugin-readme")).toHaveAttribute("data-trusted", "false")
+  })
+
+  it("shows the manifest's media, resolving relative files to the repository", () => {
+    render(
+      <PluginMarketplaceDetail
+        open
+        entry={{
+          ...detail,
+          manifest: {
+            id: "p",
+            media: [{ type: "image", src: "docs/shot.png", caption: "Shot" }],
+          } as unknown as PluginManifest,
+        }}
+        installed={false}
+        installing={false}
+        onClose={() => {}}
+        onInstall={() => {}}
+        onUninstall={() => {}}
+      />
+    )
+    expect(screen.getByTestId("plugin-media-gallery")).toBeInTheDocument()
+    // Not installed: the file lives in the repository, so it is remote and
+    // waits behind the placeholder until asked for.
+    expect(screen.getByTestId("plugin-media-remote")).toBeInTheDocument()
+    expect(screen.getByTestId("plugin-media-tile")).toHaveAttribute("data-status", "blocked")
+  })
+
   it("renders entry metadata + install CTA", () => {
     render(
       <PluginMarketplaceDetail

@@ -126,6 +126,36 @@ export function untrustedMarkdownUrlTransform(url: string, key?: string): string
   return ""
 }
 
+/** No scheme and no leading `/`, `//` or `#`: a target relative to the document. */
+export function isDocumentRelativeUrl(url: string): boolean {
+  if (url === "" || url.startsWith("#") || url.startsWith("/")) return false
+  return !/^[a-z][a-z0-9+.-]*:/i.test(url)
+}
+
+type MarkdownUrlTransform = (url: string, key: string, node: never) => string | null | undefined
+
+/**
+ * The URL policy for a document that ships with its own files (a plugin
+ * README, see `MarkdownDocumentAssets`): media sources pass through as
+ * written, because the document's own media renderer reads and validates
+ * them; relative links go through `resolveHref` first, then through `base` like
+ * any other link; everything else is `base`.
+ */
+export function documentAssetUrlTransform<T extends MarkdownUrlTransform>(
+  base: T,
+  resolveHref: ((href: string) => string | null) | undefined
+): T {
+  const transform = (url: string, key: string, node: never) => {
+    if (key === "src") return url
+    if (key === "href" && resolveHref && isDocumentRelativeUrl(url)) {
+      const resolved = resolveHref(url)
+      return resolved === null ? "" : base(resolved, key, node)
+    }
+    return base(url, key, node)
+  }
+  return transform as T
+}
+
 /**
  * Streamdown raw parsing with the finalized renderer's safe allow-list. In-app
  * references are linked after sanitization, so their marks survive it.

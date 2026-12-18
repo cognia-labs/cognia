@@ -150,6 +150,21 @@ describe("PluginDetailOverview", () => {
     expect(readme.innerHTML).not.toMatch(/max-h-\[|overflow-y-auto/)
   })
 
+  it("renders a third-party README untrusted, with Mermaid on and a safe-mode notice", () => {
+    mockPlugin = makePlugin({ readme: "# Hello", source: "marketplace" })
+    render(<PluginDetailOverview pluginId="alpha" />)
+    const readme = screen.getByTestId("plugin-readme")
+    expect(readme).toHaveAttribute("data-trusted", "false")
+    expect(screen.getByTestId("plugin-readme-sandbox-notice")).toBeInTheDocument()
+  })
+
+  it("trusts the README of a plugin that ships with the app", () => {
+    mockPlugin = makePlugin({ readme: "# Hello", source: "builtin" })
+    render(<PluginDetailOverview pluginId="alpha" />)
+    expect(screen.getByTestId("plugin-readme")).toHaveAttribute("data-trusted", "true")
+    expect(screen.queryByTestId("plugin-readme-sandbox-notice")).toBeNull()
+  })
+
   it("says when there is no README", () => {
     mockPlugin = makePlugin({
       readme: undefined,
@@ -325,14 +340,27 @@ describe("manifest metadata that had no renderer", () => {
     return render(<PluginDetailOverview pluginId="alpha" />)
   }
 
-  it("renders the screenshot gallery when the manifest ships previews", () => {
-    renderOverview({ screenshots: ["https://example.test/a.png"] })
-    expect(screen.getByTestId("plugin-screenshot-gallery")).toBeInTheDocument()
+  it("renders the media gallery when the manifest ships previews", () => {
+    renderOverview({
+      screenshots: ["https://example.test/a.png"],
+      media: [{ type: "video", src: "https://example.test/tour.mp4", caption: "Tour" }],
+    })
+    expect(screen.getByTestId("plugin-media-gallery")).toBeInTheDocument()
+    expect(screen.getAllByTestId("plugin-media-tile")).toHaveLength(2)
+    // Remote media waits behind the anti-tracking placeholder.
+    expect(screen.getAllByTestId("plugin-media-remote")).toHaveLength(2)
   })
 
   it("renders no gallery block when there are no previews", () => {
     renderOverview({})
-    expect(screen.queryByTestId("plugin-screenshot-gallery")).toBeNull()
+    expect(screen.queryByTestId("plugin-media-gallery")).toBeNull()
+  })
+
+  it("keeps the facts column beside a long README on a wide pane", () => {
+    renderOverview({})
+    const about = screen.getByTestId("plugin-detail-about")
+    expect(about.className).toContain("@2xl/plugin-detail:sticky")
+    expect(about.className).toContain("@2xl/plugin-detail:self-start")
   })
 
   it("renders keyword chips and writes the tag facet when one is clicked", () => {

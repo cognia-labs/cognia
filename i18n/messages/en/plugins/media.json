@@ -1,0 +1,36 @@
+{
+  "error": {
+    "codes": {
+      "destination_denied": "The address points at a private or local network, which media loading never reaches.",
+      "invalid_argument": "The request for this file was malformed.",
+      "invalid_source": "This reference cannot be loaded here (unsupported scheme or a path outside the plugin).",
+      "kind_mismatch": "The file's contents do not match its declared type.",
+      "read_failed": "The file could not be read from the plugin package.",
+      "remote_failed": "The remote server did not return the file.",
+      "svg_active_content": "This SVG contains scripts or event handlers and was refused.",
+      "timeout": "Loading took too long and was stopped.",
+      "too_large": "The file is larger than media previews allow.",
+      "unknown": "Something went wrong while loading this file.",
+      "unsupported_media": "This file is not an image, video or audio format previews support."
+    },
+    "retry": "Retry",
+    "title": "Cannot show this media"
+  },
+  "galleryHint": "Click an image to open the viewer",
+  "galleryTitle": "Media",
+  "open": "Open {name}",
+  "readme": {
+    "sandboxNotice": "Third-party README shown in safe mode: raw HTML and embedded app UI are off, images come from the plugin package or load on request."
+  },
+  "remote": {
+    "body": "Not loaded yet, so opening this page did not contact {host}.",
+    "loadOnce": "Load once",
+    "loading": "Loading…",
+    "openExternal": "Open in browser",
+    "title": "External media"
+  },
+  "theme": {
+    "dark": "Shows the dark theme",
+    "light": "Shows the light theme"
+  }
+}

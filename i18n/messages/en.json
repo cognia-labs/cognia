@@ -39367,13 +39367,11 @@
       "capabilityChipAria": "{capability} capability — {count} contributions",
       "capabilityChipLabel": "{name} · {count}",
       "configure": "Configure",
-      "dangerousPermissionsAria": "{count, plural, =1 {1 sensitive permission} other {# sensitive permissions}}",
       "disable": "Disable",
       "enable": "Enable",
       "erroredAria": "Plugin reported an error",
       "moreCapabilitiesAria": "{count} more capabilities",
       "openDetails": "Open details",
-      "permissionCount": "{count, plural, =0 {no permissions} =1 {1 permission} other {# permissions}}",
       "reviewPermissions": "Review permissions",
       "rollback": "Rollback…",
       "runtimeWarnings": {
@@ -39560,6 +39558,10 @@
       "chipReady": "cognia CLI ready",
       "description": "The plugin-author CLI scaffolds, builds, signs, and hot-reloads plugins.",
       "docs": "Docs",
+      "footBridgeDown": "{version} · bridge offline",
+      "footDesktopOnly": "desktop app only",
+      "footLine": "Cognia CLI · {detail}",
+      "footMissing": "not installed",
       "install": "Install cognia CLI",
       "installedUnknownVersion": "Installed",
       "missingHint": "Not found on your PATH. Install it to scaffold and hot-reload plugins.",
@@ -39835,7 +39837,9 @@
         "switchFailed": "Could not switch to {name}",
         "switchTo": "Switch to",
         "switched": "Switched to {name}",
-        "triggerLabel": "Cogset"
+        "triggerLabel": "Cogset",
+        "triggerTooltip": "Running Cogset: {name} ({members}). Switch, manage or share",
+        "triggerTooltipNone": "No Cogset applied. Switch, manage or share"
       }
     },
     "comparison": {
@@ -40357,7 +40361,6 @@
         "updating": "Updating"
       },
       "screenshotAlt": "Screenshot {index}",
-      "screenshots": "Screenshots",
       "sectionAnalytics": "Analytics",
       "sectionBackup": "Backup",
       "sectionDependencies": "Dependency graph",
@@ -40980,6 +40983,42 @@
       "title": "GitHub marketplace sources",
       "unreviewed": "cognia doesn't review these plugins. They run with the permissions they request — check the repository before you install anything from it."
     },
+    "media": {
+      "error": {
+        "codes": {
+          "destination_denied": "The address points at a private or local network, which media loading never reaches.",
+          "invalid_argument": "The request for this file was malformed.",
+          "invalid_source": "This reference cannot be loaded here (unsupported scheme or a path outside the plugin).",
+          "kind_mismatch": "The file's contents do not match its declared type.",
+          "read_failed": "The file could not be read from the plugin package.",
+          "remote_failed": "The remote server did not return the file.",
+          "svg_active_content": "This SVG contains scripts or event handlers and was refused.",
+          "timeout": "Loading took too long and was stopped.",
+          "too_large": "The file is larger than media previews allow.",
+          "unknown": "Something went wrong while loading this file.",
+          "unsupported_media": "This file is not an image, video or audio format previews support."
+        },
+        "retry": "Retry",
+        "title": "Cannot show this media"
+      },
+      "galleryHint": "Click an image to open the viewer",
+      "galleryTitle": "Media",
+      "open": "Open {name}",
+      "readme": {
+        "sandboxNotice": "Third-party README shown in safe mode: raw HTML and embedded app UI are off, images come from the plugin package or load on request."
+      },
+      "remote": {
+        "body": "Not loaded yet, so opening this page did not contact {host}.",
+        "loadOnce": "Load once",
+        "loading": "Loading…",
+        "openExternal": "Open in browser",
+        "title": "External media"
+      },
+      "theme": {
+        "dark": "Shows the dark theme",
+        "light": "Shows the light theme"
+      }
+    },
     "mobile": {
       "mirroredHint": "This device mirrors your paired desktop. Changes are queued and applied there when it next comes online.",
       "refresh": "Refresh catalog",
@@ -41494,6 +41533,7 @@
       "detailSheetLabel": "Plugin detail",
       "devtools": "Devtools",
       "discover": "Discover",
+      "footEntryAria": "{section}: {status}",
       "governance": "Governance",
       "governanceSub": {
         "analytics": "Analytics",
@@ -41523,6 +41563,11 @@
       "installedDesktopOnly": "Desktop only — install requires the native app",
       "installedDesktopOnlyHint": "Plugins are installed and run by the Cognia desktop app. Open it on your desktop to install or update this one.",
       "installing": "Installing…",
+      "permissionCount": {
+        "aria": "{count, plural, =1 {Declares 1 permission} other {Declares # permissions}}",
+        "ariaSensitive": "{count, plural, =1 {Declares 1 permission} other {Declares # permissions}}, {sensitive, plural, =1 {1 sensitive} other {# sensitive}}",
+        "label": "{count, plural, =1 {1 permission} other {# permissions}}"
+      },
       "retry": "Retry",
       "uninstall": "Uninstall",
       "uninstalling": "Uninstalling…"
@@ -41626,6 +41671,8 @@
     "title": "Plugins",
     "toolbar": {
       "checkUpdates": "Check for updates",
+      "checkUpdatesHint": "Check installed plugins for updates",
+      "checkUpdatesWithCount": "{count, plural, one {# update available} other {# updates available}} — review and install",
       "clearSearch": "Clear search",
       "convertPlugin": "Convert plugin…",
       "desktopOnlyGroupHint": "These install from disk or a git checkout, which runs in the desktop backend.",
@@ -41658,6 +41705,7 @@
       "groupManifest": "Manifest",
       "groupWasm": "Plugin bundle",
       "install": "Install",
+      "installHint": "Install a plugin from a file, URL, Git, a Cogpack or another ecosystem",
       "loadUnpacked": "Load unpacked…",
       "moreActions": "More plugin actions",
       "syncDone": "Registry synced — {count, plural, =0 {no updates available} one {# update available} other {# updates available}}",

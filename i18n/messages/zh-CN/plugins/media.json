@@ -1,0 +1,36 @@
+{
+  "error": {
+    "codes": {
+      "destination_denied": "地址指向私有或本地网络，媒体加载不会访问这类地址。",
+      "invalid_argument": "读取该文件的请求格式有误。",
+      "invalid_source": "无法在这里加载该引用（协议不受支持，或路径超出插件目录）。",
+      "kind_mismatch": "文件内容与声明的类型不一致。",
+      "read_failed": "无法从插件包读取该文件。",
+      "remote_failed": "远程服务器没有返回该文件。",
+      "svg_active_content": "该 SVG 含有脚本或事件处理器，已拒绝显示。",
+      "timeout": "加载超时，已停止。",
+      "too_large": "文件超过媒体预览允许的大小。",
+      "unknown": "加载该文件时出错。",
+      "unsupported_media": "该文件不是预览支持的图片、视频或音频格式。"
+    },
+    "retry": "重试",
+    "title": "无法显示该媒体"
+  },
+  "galleryHint": "点击图片进入灯箱预览",
+  "galleryTitle": "媒体预览",
+  "open": "查看大图：{name}",
+  "readme": {
+    "sandboxNotice": "第三方 README 已在安全模式下渲染：禁用原始 HTML 与内嵌界面，图片从插件包读取或按需加载。"
+  },
+  "remote": {
+    "body": "尚未加载，打开本页没有访问 {host}。",
+    "loadOnce": "加载一次",
+    "loading": "加载中…",
+    "openExternal": "在浏览器中打开",
+    "title": "外部媒体"
+  },
+  "theme": {
+    "dark": "展示深色主题",
+    "light": "展示浅色主题"
+  }
+}

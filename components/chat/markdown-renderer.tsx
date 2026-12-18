@@ -29,6 +29,7 @@ import {
   MarkdownInlineCode,
 } from "@/components/chat/markdown/shared-components"
 import { resolveChatMarkdownConfig } from "@/components/chat/markdown/chat-markdown-config"
+import { documentAssetUrlTransform } from "@/components/chat/markdown/rendering-policy"
 import { useMessageRenderContext } from "@/components/chat/message-render-context"
 import {
   rehypeMarkdownMentions,
@@ -118,6 +119,28 @@ const SafeDiffBlock = withRendererErrorBoundary(DiffBlock, "Diff")
 const SafeChartBlock = withRendererErrorBoundary(ChartBlock, "Chart")
 const SafeA2UIBlock = withRendererErrorBoundary(A2UIBlock, "A2UI")
 
+/** An image, video or audio reference in Markdown, before any URL policy. */
+export interface MarkdownDocumentMedia {
+  src: string
+  alt?: string
+  title?: string
+}
+
+/**
+ * How a document that ships next to its own files (a plugin README) draws its
+ * media and resolves its relative links.
+ *
+ * `renderMedia` replaces the image/video/audio override and receives `src` as
+ * written, not passed through the URL policy, so a relative path can be read
+ * from where the document lives; the renderer owns validating it. `resolveHref`
+ * rewrites a relative link target (return `null` to drop it); the result then
+ * goes through the URL policy like any other link. Keep the object stable.
+ */
+export interface MarkdownDocumentAssets {
+  renderMedia: (media: MarkdownDocumentMedia) => React.ReactNode
+  resolveHref?: (href: string) => string | null
+}
+
 export interface MarkdownRendererProps {
   content: string
   className?: string
@@ -203,6 +226,8 @@ export interface MarkdownRendererProps {
    * drawn as a mention inside the Markdown. Keep the array stable.
    */
   mentions?: readonly MarkdownMention[]
+  /** See `MarkdownDocumentAssets`. */
+  documentAssets?: MarkdownDocumentAssets
 }
 
 const mentionLists = new WeakMap<object, WeakMap<readonly MarkdownMention[], MarkdownPluggable[]>>()
@@ -263,6 +288,7 @@ function MarkdownRendererBody({
   untrustedMath = false,
   headingIds,
   mentions,
+  documentAssets,
 }: MarkdownRendererProps) {
   // One configuration for both chat engines. Each explicit prop overrides
   // its `markdown` knob, so non-chat callers keep their own choices.
@@ -291,7 +317,15 @@ function MarkdownRendererBody({
     mentions
   )
 
-  const components = useMemo(
+  const urlTransform = useMemo(
+    () =>
+      documentAssets
+        ? documentAssetUrlTransform(config.urlTransform, documentAssets.resolveHref)
+        : config.urlTransform,
+    [config, documentAssets]
+  )
+
+  const baseComponents = useMemo(
     () =>
       buildComponents({
         enableMermaid,
@@ -337,6 +371,17 @@ function MarkdownRendererBody({
       untrusted,
     ]
   )
+  const components = useMemo(() => {
+    if (!documentAssets) return baseComponents
+    const { renderMedia } = documentAssets
+    return {
+      ...baseComponents,
+      img({ src, alt, title }: { src?: unknown; alt?: string; title?: string }) {
+        if (typeof src !== "string" || src === "") return null
+        return renderMedia({ src, alt, title })
+      },
+    }
+  }, [baseComponents, documentAssets])
 
   return (
     <div
@@ -346,7 +391,7 @@ function MarkdownRendererBody({
         remarkPlugins={config.remarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}
-        urlTransform={config.urlTransform}
+        urlTransform={urlTransform}
       >
         {processedContent}
       </ReactMarkdown>

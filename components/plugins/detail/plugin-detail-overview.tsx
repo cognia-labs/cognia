@@ -9,15 +9,20 @@
 //   ┌──────────────────┐          ┌──────────────────────┬──────────┐
 //   │ last error       │          │ last error (full width)          │
 //   │ About            │          ├──────────────────────┬──────────┤
-//   │ Dependencies     │          │ Screenshots          │ About    │
+//   │ Dependencies     │          │ Media                │ About    │
 //   │ Keywords         │          │ README               │ Deps     │
-//   │ Screenshots      │          │ VS Code compat       │ Keywords │
-//   │ README …         │          │ Verification         │          │
+//   │ Media            │          │ VS Code compat       │ Keywords │
+//   │ README …         │          │ Verification         │ (sticky) │
 //   └──────────────────┘          └──────────────────────┴──────────┘
 //
 // On a narrow pane the short facts come first because a long README would
 // otherwise bury them; on a wide one they become a side column, which is the
-// reading layout of every package registry page.
+// reading layout of every package registry page. That column sticks to the top
+// of the pane's scroller, so About, Dependencies and Keywords stay beside a
+// long README instead of scrolling away after the first screen.
+//
+// The gallery and the README share one image collection: the viewer opened
+// from a gallery shot pages on into the README's images.
 //
 // What this file deliberately does not do:
 //
@@ -61,10 +66,11 @@ import type {
 } from "@/types/plugin"
 import { usePluginsStore } from "@/stores/plugins"
 import { PluginLicense } from "../_shared/plugin-license"
-import { PluginScreenshotGallery } from "../_shared/plugin-screenshot-gallery"
+import { PluginMediaGallery } from "../_shared/plugin-media-gallery"
+import { PluginReadme } from "../_shared/plugin-readme"
+import { MessageImageCollectionProvider } from "@/components/chat/renderers/message-image-collection"
 import { PluginDependencyPanel } from "../_shared/plugin-dependency-panel"
 import { parsePluginSource } from "../plugin-source-badge"
-import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { CodeBlock } from "@/components/chat/renderers/code-block"
 import type { PluginManifest } from "@/types/plugin"
 import { PluginDetailGroup, PluginMetaList, PluginMetaRow } from "./plugin-detail-group"
@@ -75,7 +81,7 @@ interface OverviewManifestMeta {
   description?: string
   author?: string | { name: string }
   homepage?: string
-  repository?: string | { url?: string }
+  repository?: string | { url?: string; directory?: string }
   license?: string
   dependencies?: Record<string, string>
 }
@@ -210,7 +216,7 @@ export function PluginDetailOverview({ pluginId, onFilterApplied }: PluginDetail
 
       {/* Facts column. First on a narrow pane, the right column on a wide one. */}
       <aside
-        className="min-w-0 space-y-4 @2xl/plugin-detail:col-start-2 @2xl/plugin-detail:row-start-[var(--about-row)]"
+        className="min-w-0 space-y-4 @2xl/plugin-detail:sticky @2xl/plugin-detail:top-0 @2xl/plugin-detail:col-start-2 @2xl/plugin-detail:row-start-[var(--about-row)] @2xl/plugin-detail:self-start"
         style={{ ["--about-row" as string]: plugin.error ? 2 : 1 }}
         aria-label={t("aboutTitle")}
         data-testid="plugin-detail-about"
@@ -290,35 +296,36 @@ export function PluginDetailOverview({ pluginId, onFilterApplied }: PluginDetail
         style={{ ["--about-row" as string]: plugin.error ? 2 : 1 }}
         data-testid="plugin-detail-reading"
       >
-        {/* Both of these existed in the manifest type and had no renderer
-            anywhere: a plugin could ship previews and advertise keywords, and
-            the product showed neither. */}
-        <PluginScreenshotGallery
-          screenshots={(plugin.manifest as { screenshots?: string[] }).screenshots}
-          pluginRoot={plugin.path}
-        />
+        <MessageImageCollectionProvider>
+          <PluginMediaGallery
+            manifest={plugin.manifest}
+            pluginId={plugin.id}
+            pluginRoot={plugin.path}
+          />
 
-        {plugin.readme ? (
-          <PluginDetailGroup title={t("readme")} testId="plugin-detail-readme">
-            {/* A readable measure on a wide pane; long code lines scroll in
-                their own blocks rather than widening the column. */}
-            <div className="max-w-[72ch] min-w-0 text-sm">
-              <MarkdownRenderer
-                content={plugin.readme}
-                enableMermaid={false}
-                enableMath={false}
-                rhythm="document"
-              />
-            </div>
-          </PluginDetailGroup>
-        ) : (
-          // Not the manifest description: the header already shows it in the
-          // user's language, and repeating the raw (often English) text here
-          // printed it twice in two languages.
-          <p className="text-xs text-muted-foreground" data-testid="plugin-detail-no-readme">
-            {t("noReadme")}
-          </p>
-        )}
+          {plugin.readme ? (
+            <PluginDetailGroup title={t("readme")} testId="plugin-detail-readme">
+              {/* A readable measure on a wide pane; long code lines scroll in
+                  their own blocks rather than widening the column. */}
+              <div className="max-w-[72ch] min-w-0 text-sm">
+                <PluginReadme
+                  content={plugin.readme}
+                  trusted={knownSource === "builtin"}
+                  pluginId={plugin.id}
+                  pluginRoot={plugin.path}
+                  repository={manifest.repository}
+                />
+              </div>
+            </PluginDetailGroup>
+          ) : (
+            // Not the manifest description: the header already shows it in the
+            // user's language, and repeating the raw (often English) text here
+            // printed it twice in two languages.
+            <p className="text-xs text-muted-foreground" data-testid="plugin-detail-no-readme">
+              {t("noReadme")}
+            </p>
+          )}
+        </MessageImageCollectionProvider>
 
         <PluginVscodeCompatSection manifest={plugin.manifest as unknown as PluginManifest} />
 
