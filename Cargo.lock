@@ -3228,6 +3228,7 @@ dependencies = [
  "futures-util",
  "hex",
  "image",
+ "infer",
  "log",
  "notify",
  "once_cell",

@@ -141,6 +141,58 @@ where
     .map_err(|_| "public_request_failed".to_string())
 }
 
+/// URL-free refusals [`send_pinned_public_with_redirect_limit`] reports as
+/// themselves. Anything else collapses to `public_request_failed`.
+const PUBLIC_POLICY_REFUSALS: [&str; 6] = [
+    "public_destination_denied",
+    "download_destination_denied",
+    "download_policy_invalid",
+    "public_redirect_denied",
+    "public_redirect_invalid",
+    "public_redirect_limit",
+];
+
+/// [`send_pinned_public`] for a GET whose redirect chain is capped below the
+/// default ten (the value is clamped to that ceiling). Every hop still passes
+/// the same HTTPS, DNS-pinning and private-address checks. Policy refusals
+/// keep their URL-free codes so a caller can tell "refused" from "failed";
+/// every other failure stays `public_request_failed`.
+pub async fn send_pinned_public_with_redirect_limit<F>(
+    request: RequestBuilder,
+    redirects: PublicRedirects,
+    max_redirects: usize,
+    make_builder: F,
+    timeout: Duration,
+) -> Result<Response, String>
+where
+    F: Fn(&str) -> Result<ClientBuilder, String>,
+{
+    let request = request.build().map_err(|_| "public_request_invalid")?;
+    if request.method() != Method::GET || request.body().is_some() {
+        return Err("public_request_invalid".into());
+    }
+    tokio::time::timeout(
+        timeout,
+        send_pinned_with_redirect_limit(
+            request,
+            redirects,
+            make_builder,
+            |url| resolve_public_host(url, timeout),
+            || crate::proxy_config::current().map_err(|_| "public_proxy_policy_failed".into()),
+            max_redirects,
+        ),
+    )
+    .await
+    .map_err(|_| "public_request_timed_out".to_string())?
+    .map_err(|error| {
+        if PUBLIC_POLICY_REFUSALS.contains(&error.as_str()) {
+            error
+        } else {
+            "public_request_failed".to_string()
+        }
+    })
+}
+
 /// A credential-free presigned PUT. Keeps checked DNS/proxy tunneling while
 /// permitting bounded media chunks; redirects and API credentials are denied.
 ///
@@ -166,6 +218,7 @@ where
             |url| resolve_public_host(url, timeout),
             || crate::proxy_config::current().map_err(|_| "public_proxy_policy_failed".into()),
             MAX_PUBLIC_UPLOAD_BYTES,
+            MAX_REDIRECTS,
         ),
     )
     .await
@@ -205,7 +258,41 @@ where
     Fut: Future<Output = Result<CheckedHost, String>>,
     P: Fn() -> Result<crate::proxy_config::ProxyConfig, String>,
 {
-    send_pinned_with_body_limit(request, redirects, make_builder, resolve, proxy, 64 * 1024).await
+    send_pinned_with_redirect_limit(
+        request,
+        redirects,
+        make_builder,
+        resolve,
+        proxy,
+        MAX_REDIRECTS,
+    )
+    .await
+}
+
+async fn send_pinned_with_redirect_limit<F, R, Fut, P>(
+    request: Request,
+    redirects: PublicRedirects,
+    make_builder: F,
+    resolve: R,
+    proxy: P,
+    max_redirects: usize,
+) -> Result<Response, String>
+where
+    F: Fn(&str) -> Result<ClientBuilder, String>,
+    R: Fn(Url) -> Fut,
+    Fut: Future<Output = Result<CheckedHost, String>>,
+    P: Fn() -> Result<crate::proxy_config::ProxyConfig, String>,
+{
+    send_pinned_with_body_limit(
+        request,
+        redirects,
+        make_builder,
+        resolve,
+        proxy,
+        64 * 1024,
+        max_redirects.min(MAX_REDIRECTS),
+    )
+    .await
 }
 
 async fn send_pinned_with_body_limit<F, R, Fut, P>(
@@ -215,6 +302,7 @@ async fn send_pinned_with_body_limit<F, R, Fut, P>(
     resolve: R,
     proxy: P,
     max_body_bytes: usize,
+    max_redirects: usize,
 ) -> Result<Response, String>
 where
     F: Fn(&str) -> Result<ClientBuilder, String>,
@@ -223,7 +311,7 @@ where
     P: Fn() -> Result<crate::proxy_config::ProxyConfig, String>,
 {
     let initial = request.url().origin();
-    for hop in 0..=MAX_REDIRECTS {
+    for hop in 0..=max_redirects {
         validate_public_hop(request.url(), &initial, redirects)?;
         request.headers_mut().remove(REFERER);
         request.headers_mut().remove(HOST);
@@ -271,7 +359,7 @@ where
         if redirects == PublicRedirects::None {
             return Err("public_redirect_denied".into());
         }
-        if hop == MAX_REDIRECTS {
+        if hop == max_redirects {
             return Err("public_redirect_limit".into());
         }
         let target = response
@@ -966,6 +1054,83 @@ mod tests {
         assert_eq!(resolutions.load(Ordering::SeqCst), 1);
         assert!(!error.contains("SECRET"));
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_public_redirect_limit_stops_before_resolving_the_next_hop() {
+        let (second, second_cert, second_task) = tls_response(
+            b"HTTP/1.1 302 Found\r\nLocation: https://third.test/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        )
+        .await;
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: https://public.test:{}/again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            second.port()
+        );
+        let (first, first_cert, first_task) = tls_response(redirect.into_bytes()).await;
+        let builder = |_: &str| {
+            Ok(reqwest::Client::builder()
+                .no_proxy()
+                .add_root_certificate(first_cert.clone())
+                .add_root_certificate(second_cert.clone()))
+        };
+        let request = builder("")
+            .unwrap()
+            .build()
+            .unwrap()
+            .get(format!("https://public.test:{}/media", first.port()))
+            .build()
+            .unwrap();
+        let resolutions = AtomicUsize::new(0);
+        let error = send_pinned_with_redirect_limit(
+            request,
+            PublicRedirects::Delegated,
+            builder,
+            |url| {
+                resolutions.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(CheckedHost {
+                        host: url.host_str().unwrap().into(),
+                        addrs: vec![SocketAddr::from(([127, 0, 0, 1], url.port().unwrap()))],
+                    })
+                }
+            },
+            || Ok(crate::proxy_config::ProxyConfig::default()),
+            1,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "public_redirect_limit");
+        // The first hop and the one permitted redirect; third.test is never resolved.
+        assert_eq!(resolutions.load(Ordering::SeqCst), 2);
+        first_task.await.unwrap();
+        second_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirect_limited_public_get_keeps_policy_refusals_and_rejects_bodies() {
+        crate::proxy_config::ensure_crypto_provider();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let builder = |_: &str| Ok(reqwest::Client::builder().no_proxy());
+        let refused = send_pinned_public_with_redirect_limit(
+            client.get("https://127.0.0.1/media.png"),
+            PublicRedirects::Delegated,
+            3,
+            builder,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused, "download_destination_denied");
+        let posted = send_pinned_public_with_redirect_limit(
+            client.post("https://public.test/media.png").body("x"),
+            PublicRedirects::Delegated,
+            3,
+            builder,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(posted, "public_request_invalid");
     }
 
     #[tokio::test]

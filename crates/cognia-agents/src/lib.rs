@@ -9,6 +9,8 @@
 //!   - exposes Tauri commands for the frontend ([`commands`])
 //!   - writes the desktop's config, history and credentials into the cognia
 //!     CLI home under the CLI's own lock ([`cli_home`])
+//!   - inventories, read-only, the extension packages Claude Code, Codex CLI,
+//!     Gemini CLI, OpenCode and Cursor have installed ([`extension_inventory`])
 //!
 //! The frontend's `lib/claude/agents/*` adapters consume the canonical JSON
 //! tree and produce one back; this crate is the boundary that knows how they
@@ -23,6 +25,7 @@
 
 pub mod cli_home;
 pub mod commands;
+pub mod extension_inventory;
 pub mod gateway_config;
 pub mod io;
 pub mod paths;

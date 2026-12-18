@@ -78,6 +78,10 @@ pub struct RootEnv {
     pub omp_profile: Option<String>,
     /// `$PI_PROFILE` — fallback profile env var honoured by OMP.
     pub pi_profile: Option<String>,
+    /// `$GEMINI_CLI_HOME` — replaces the home directory Gemini CLI puts its
+    /// `.gemini` tree under (`homedir()` in google-gemini/gemini-cli
+    /// `packages/core/src/utils/paths.ts`).
+    pub gemini_cli_home: Option<String>,
 }
 
 /// Absolute per-vendor root directories. An empty string means "not
@@ -110,17 +114,16 @@ pub struct VendorRoots {
     pub omp_agent_dir: String,
     /// `$PI_CODING_AGENT_SESSION_DIR` or `<omp_agent_dir>/sessions`.
     pub omp_session_dir: String,
-    /// `<home>/.gemini` — Gemini CLI's user-scope directory (its session
-    /// transcripts live under `tmp/`).
+    /// `$GEMINI_CLI_HOME/.gemini` or `<home>/.gemini` — Gemini CLI's
+    /// user-scope directory (its session transcripts live under `tmp/`, its
+    /// extensions under `extensions/`).
     ///
-    /// Home-relative with no environment override: unlike `$CLAUDE_CONFIG_DIR`
-    /// / `$CODEX_HOME` / `$XDG_*` / `$PI_CODING_AGENT_DIR`, no relocation
-    /// variable for Gemini CLI is confirmed against upstream, and inventing one
-    /// here would be a path this resolver claims to honour and does not. The
-    /// point of carrying it anyway is that the renderer stops deriving the path
-    /// itself — `lib/session-import/adapters/gemini-cli.ts` was one of only two
-    /// sources still joining onto a bare `home`, which is exactly the drift
-    /// this module exists to end. Adding an override later is one line here.
+    /// Gemini CLI resolves its home through `homedir()` in
+    /// `packages/core/src/utils/paths.ts`, which returns `$GEMINI_CLI_HOME`
+    /// when set. Carrying the answer here is what stops the renderer deriving
+    /// the path itself — `lib/session-import/adapters/gemini-cli.ts` was one of
+    /// only two sources still joining onto a bare `home`, which is exactly the
+    /// drift this module exists to end.
     pub gemini_dir: String,
     /// `<home>/.continue` — Continue's global directory (its session JSON lives
     /// under `sessions/`). Home-relative, no confirmed override; see
@@ -306,7 +309,9 @@ pub fn vendor_roots_from(
         .or(omp_xdg_session)
         .or_else(|| omp_agent.as_ref().map(|d| d.join("sessions")));
 
-    let gemini = home_dir.as_ref().map(|h| h.join(".gemini"));
+    let gemini = env_path(env.gemini_cli_home)
+        .or_else(|| home_dir.clone())
+        .map(|h| h.join(".gemini"));
     let continue_dir = home_dir.as_ref().map(|h| h.join(".continue"));
     let cursor = home_dir.as_ref().map(|h| h.join(".cursor"));
 
@@ -344,6 +349,7 @@ pub fn vendor_roots() -> VendorRoots {
             pi_config_dir: env_var("PI_CONFIG_DIR"),
             omp_profile: env_var("OMP_PROFILE"),
             pi_profile: env_var("PI_PROFILE"),
+            gemini_cli_home: env_var("GEMINI_CLI_HOME"),
         },
         home(),
         dirs::data_dir(),
@@ -699,7 +705,9 @@ mod tests {
             pi_config_dir: Some("  ".to_string()),
             omp_profile: Some("  ".to_string()),
             pi_profile: Some("default".to_string()),
+            gemini_cli_home: Some(" ".to_string()),
         });
+        assert_eq!(got.gemini_dir, "/h/.gemini");
         assert_eq!(got.claude_config_dir, "/h/.claude");
         assert_eq!(got.codex_home, "/h/.codex");
         assert_eq!(got.opencode_config_dir, "/h/.config/opencode");
@@ -795,6 +803,26 @@ mod tests {
         assert!(got
             .opencode_platform_data_dir
             .starts_with("E:\\Profiles\\u\\Roaming"));
+    }
+
+    #[test]
+    fn gemini_cli_home_relocates_the_gemini_tree() {
+        let got = unix_roots(RootEnv {
+            gemini_cli_home: Some("/g".to_string()),
+            ..RootEnv::default()
+        });
+        assert_eq!(got.gemini_dir, "/g/.gemini");
+        // The override applies even without a home directory.
+        let homeless = vendor_roots_from(
+            RootEnv {
+                gemini_cli_home: Some("/g".to_string()),
+                ..RootEnv::default()
+            },
+            None,
+            None,
+            false,
+        );
+        assert_eq!(homeless.gemini_dir, "/g/.gemini");
     }
 
     #[test]

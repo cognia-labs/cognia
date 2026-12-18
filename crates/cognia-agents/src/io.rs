@@ -118,7 +118,10 @@ fn parse_jsonc(raw: &str) -> Result<Json, String> {
     serde_json::from_str(&stripped).map_err(|e| format!("jsonc parse: {}", e))
 }
 
-fn parse_toml(raw: &str) -> Result<Json, String> {
+/// Parse TOML text into the canonical JSON tree. Shared with the read-only
+/// extension inventory, which reads Codex's `config.toml` through its own
+/// size-capped, root-confined reader rather than [`read_file`].
+pub(crate) fn parse_toml(raw: &str) -> Result<Json, String> {
     let doc: DocumentMut = raw
         .parse::<DocumentMut>()
         .map_err(|e| format!("toml parse: {}", e))?;
@@ -946,6 +949,19 @@ fn json_to_toml(v: &Json) -> Option<toml_edit::Item> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parse_toml_maps_quoted_table_keys_and_reports_errors() {
+        let parsed = parse_toml(
+            "[plugins.\"pdf@openai\"]\nenabled = false\n[marketplaces.team]\nsource = \"https://x\"\n",
+        )
+        .unwrap();
+        assert_eq!(parsed["plugins"]["pdf@openai"]["enabled"], json!(false));
+        assert_eq!(parsed["marketplaces"]["team"]["source"], json!("https://x"));
+        assert!(parse_toml("[unterminated")
+            .unwrap_err()
+            .starts_with("toml parse"));
+    }
 
     #[test]
     fn serialize_toml_removes_legacy_dotted_mcp_servers_table() {

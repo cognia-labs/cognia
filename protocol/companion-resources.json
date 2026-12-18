@@ -49,6 +49,7 @@
         "call_reservation": {},
         "command_telemetry": {},
         "config": {},
+        "extension": {},
         "feature": {},
         "hook": {},
         "mode": {},
@@ -932,6 +933,7 @@
         "capabilities": {},
         "cli": {},
         "computer_use": {},
+        "config_env": {},
         "context_menu": {},
         "detached_signature": {},
         "dev_plugin": {},
@@ -975,6 +977,7 @@
             "uv": {}
           }
         },
+        "remote_media": {},
         "runtime": {},
         "shell_allowlist": {},
         "shortcut": {},

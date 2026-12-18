@@ -3,6 +3,7 @@
 //   read_agent_config(agent)            -> { path, exists, raw, parsed, parseError? }
 //   write_agent_config(agent, value, expectedRaw?) -> { path, backupPath? }
 //   agent_vendor_roots()                -> { claudeConfigDir, codexHome, ... }
+//   agent_extension_inventory(projectRoot?) -> { hosts: [{ host, status, packages, ... }] }
 
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +128,22 @@ pub fn agent_vendor_roots() -> VendorRoots {
     vendor_roots()
 }
 
+/// Inventory, read-only, the extension packages that Claude Code, Codex CLI,
+/// Gemini CLI, OpenCode and Cursor have installed on this machine, plus the
+/// project-scoped ones of `project_root` when given. Each host degrades on its
+/// own (`not-installed` / `unparseable`); nothing is written.
+///
+/// Runs on the async runtime's blocking pool (`async` on a sync fn): the scan
+/// reads many small files and must not hold the main thread.
+#[cfg_attr(feature = "tauri-host", tauri::command(async))]
+pub fn agent_extension_inventory(
+    project_root: Option<String>,
+) -> Result<super::extension_inventory::AgentExtensionInventory, String> {
+    Ok(super::extension_inventory::inventory(
+        project_root.as_deref(),
+    ))
+}
+
 /// Read a workspace's project-scoped MCP config — the `.mcp.json` file Claude
 /// Code checks into the repo, which the standalone CLI already loads
 /// (`cli/src/mcp/load-mcp-config.ts`) but the desktop could not see.
@@ -175,6 +192,15 @@ mod tests {
     #[test]
     fn agent_vendor_roots_matches_the_pure_resolver() {
         assert_eq!(agent_vendor_roots(), vendor_roots());
+    }
+
+    #[test]
+    fn agent_extension_inventory_reports_all_five_hosts() {
+        let out = agent_extension_inventory(Some("/definitely/not/a/project".to_string()))
+            .expect("inventory never fails as a whole");
+        assert_eq!(out.hosts.len(), 5);
+        let blank = agent_extension_inventory(Some("   ".to_string())).expect("blank root");
+        assert_eq!(blank.hosts.len(), 5);
     }
 
     #[test]

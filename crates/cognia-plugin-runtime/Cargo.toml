@@ -84,6 +84,9 @@ dirs.workspace = true
 notify.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 reqwest = { workspace = true, features = ["json", "rustls-no-provider", "stream", "socks", "http2", "multipart"] }
+# Magic-byte sniffing for plugin media (`media_entry`). Already in the tree
+# through tauri-utils; `default-features = false` drops the OLE/CFB reader.
+infer = { version = "0.22", default-features = false }
 # Marketplace archive staging / extraction.
 tempfile.workspace = true
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs", "bzip2"] }

@@ -81,6 +81,9 @@
     "agent_compact": {
       "to": "agent.session.compact"
     },
+    "agent_extension_inventory": {
+      "to": "agent.extension.detect"
+    },
     "agent_interrupt": {
       "to": "agent.session.interrupt"
     },
@@ -2483,6 +2486,9 @@
     "plugin_computer_use_text_editor": {
       "to": "plugin.computer_use.exec_text_editor"
     },
+    "plugin_config_read_env": {
+      "to": "plugin.config_env.read"
+    },
     "plugin_context_menu_register": {
       "to": "plugin.context_menu.register"
     },
@@ -2509,6 +2515,9 @@
     },
     "plugin_enable": {
       "to": "plugin.enable"
+    },
+    "plugin_fetch_remote_media": {
+      "to": "plugin.remote_media.fetch"
     },
     "plugin_finalize_staged_update": {
       "to": "plugin.staged_update.finalize"
@@ -2689,6 +2698,9 @@
     },
     "plugin_read_entry_base64": {
       "to": "plugin.entry.read_base64"
+    },
+    "plugin_read_media_entry": {
+      "to": "plugin.entry.read_media"
     },
     "plugin_read_verification": {
       "to": "plugin.verification.read"

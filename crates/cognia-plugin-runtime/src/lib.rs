@@ -15,6 +15,8 @@
 //! - [`permissions`] — grant / list / revoke.
 //! - [`api_bridge`] — generic `plugin_api_invoke` / `plugin_api_batch_invoke`
 //!   pass-through.
+//! - [`media_entry`] — sniffed, size-capped plugin media (local entries and
+//!   user-requested remote HTTPS items) returned as base64 for `blob:` URLs.
 //! - [`commands`] — re-exports for `tauri::generate_handler!`.
 //!
 //! # State model
@@ -31,6 +33,7 @@ pub mod cli_exec;
 pub mod cogpack_transfer;
 pub mod command_hooks;
 pub mod commands;
+pub mod config_env;
 mod contained_path;
 pub mod context_menu;
 mod contract;
@@ -44,6 +47,7 @@ pub mod lifecycle;
 pub mod local_package;
 pub mod managed_ide_dev;
 pub mod marketplace;
+pub mod media_entry;
 pub mod node_runtime;
 /// OS notifications through the Tauri plugin; `tauri-host` only (ADR-0196).
 #[cfg(feature = "tauri-host")]

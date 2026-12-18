@@ -224,6 +224,10 @@ fn open_parent_dir(root: &Path, relative: &Path, create: bool) -> Result<(Dir, O
 /// enforcing a hard byte ceiling before reading so large files cannot exhaust
 /// host memory or IPC buffers. Walks only the target path components
 /// (O(depth)) via `open_dir_nofollow` + `FollowSymlinks::No`.
+/// Prefix of the error [`read_existing_plugin_file_bounded`] returns when the
+/// file is over its cap, so callers can report "too large" as its own outcome.
+pub(crate) const PLUGIN_FILE_TOO_LARGE: &str = "plugin file exceeds maximum allowed size";
+
 pub(crate) fn read_existing_plugin_file_bounded(
     root: &Path,
     value: &str,
@@ -246,9 +250,7 @@ pub(crate) fn read_existing_plugin_file_bounded(
         return Err("opened plugin entry is not a regular file".into());
     }
     if metadata.len() > max_bytes as u64 {
-        return Err(format!(
-            "plugin file exceeds maximum allowed size of {max_bytes} bytes"
-        ));
+        return Err(format!("{PLUGIN_FILE_TOO_LARGE} of {max_bytes} bytes"));
     }
     let mut bytes = Vec::with_capacity((metadata.len() as usize).min(max_bytes));
     let limit = (max_bytes as u64).saturating_add(1);
@@ -256,9 +258,7 @@ pub(crate) fn read_existing_plugin_file_bounded(
         .read_to_end(&mut bytes)
         .map_err(|error| format!("read opened plugin file: {error}"))?;
     if bytes.len() > max_bytes {
-        return Err(format!(
-            "plugin file exceeds maximum allowed size of {max_bytes} bytes"
-        ));
+        return Err(format!("{PLUGIN_FILE_TOO_LARGE} of {max_bytes} bytes"));
     }
     Ok(bytes)
 }
@@ -407,9 +407,10 @@ mod tests {
             read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 16).unwrap(),
             vec![1_u8; 16]
         );
-        let error = read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 15)
-            .unwrap_err();
-        assert!(error.contains("exceeds maximum allowed size"));
+        let error =
+            read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 15).unwrap_err();
+        assert!(error.starts_with(PLUGIN_FILE_TOO_LARGE));
+        assert!(error.contains("exceeds maximum allowed size of 15 bytes"));
         assert!(read_existing_plugin_file_bounded(root.path(), "assets/icon.png", 0).is_err());
     }
 

@@ -740,6 +740,9 @@ pub fn run() {
             // host ($CLAUDE_CONFIG_DIR / $CODEX_HOME / $XDG_*). Every importer
             // takes its scan roots from this one answer — see lib/agent-roots/.
             agents::commands::agent_vendor_roots,
+            // Read-only inventory of the plugins/extensions Claude Code, Codex
+            // CLI, Gemini CLI, OpenCode and Cursor have installed (local-only).
+            agents::commands::agent_extension_inventory,
             // Project-scoped `.mcp.json` (read-only — it's usually committed).
             agents::commands::read_project_mcp_config,
             codex_app_dispatch::codex_app_dispatch_conversation,
@@ -1684,6 +1687,9 @@ pub fn run() {
             plugin_api::lifecycle::plugin_unload,
             plugin_api::lifecycle::plugin_read_entry,
             plugin_api::lifecycle::plugin_read_entry_base64,
+            plugin_api::media_entry::plugin_read_media_entry,
+            plugin_api::media_entry::plugin_fetch_remote_media,
+            plugin_api::config_env::plugin_config_read_env,
             plugin_api::lifecycle::plugin_launch_js,
             plugin_api::lifecycle::plugin_invoke_js_callback,
             plugin_api::lifecycle::plugin_deactivate_js,
