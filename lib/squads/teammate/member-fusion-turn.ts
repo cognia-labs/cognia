@@ -27,8 +27,10 @@
  * two cannot disagree. A delegate turn that parks on a person raises its
  * approval on the team run's execution run and waits for the answer.
  *
- * Returns `null` when the member asked for nothing (or the `agentsWorkflows`
- * surface is off), and the caller runs the channel it always ran.
+ * Returns `null` when the member asked for nothing (or Router + Fusion is
+ * switched off), and the caller runs the channel it always ran. A chosen mode
+ * is explicit work, so turning off only the `agentsWorkflows` surface — the
+ * ledger of ordinary Agent/workflow calls — does not skip it.
  */
 
 import type { AgentTeammate } from "@/types/agent/agent-team"
@@ -44,7 +46,7 @@ import {
 } from "@/lib/router-fusion/gate/explicit-run"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 
-import type { TokenUsage } from "./dispatch-teammate"
+import { normalizeTeammateUsage, type TeammateTurnOutcome } from "./teammate-usage"
 
 export interface MemberFusionTurnInput {
   /** The team run this member belongs to; its id scopes INV-09. */
@@ -73,7 +75,12 @@ const ISSUE_CODE: Record<Exclude<FusionActionIssue, "routerFusionOff">, string> 
   workspaceRequired: "WORKSPACE_REQUIRED",
 }
 
-export type MemberFusionTurn = { text: string; usage?: TokenUsage }
+/**
+ * A fusion member's answer. Its spend is the ledger's: the run books one usage
+ * row per model call itself, so the dispatch draws the tokens against the
+ * team's budget and books no row of its own.
+ */
+export type MemberFusionTurn = TeammateTurnOutcome
 
 /**
  * Run the member's turn as a fusion run, or answer `null` so the caller runs
@@ -151,12 +158,15 @@ export async function runMemberFusionTurn(
     )
   }
   input.onCapture?.({ type: "text-delta", delta: outcome.text })
+  const usage = normalizeTeammateUsage(outcome.usage)
   return {
     text: outcome.text,
-    usage: {
-      promptTokens: outcome.usage.promptTokens,
-      completionTokens: outcome.usage.completionTokens,
-      totalTokens: outcome.usage.totalTokens,
+    ...(usage ? { usage } : {}),
+    billing: {
+      kind: "ledger",
+      ...(Number.isFinite(outcome.spentMicrousd)
+        ? { costUsd: outcome.spentMicrousd / 1_000_000 }
+        : {}),
     },
   }
 }

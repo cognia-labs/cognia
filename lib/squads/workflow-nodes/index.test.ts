@@ -418,7 +418,7 @@ describe("dispatchTeamTask", () => {
   })
 
   it("prefixes upstream results, normalizes the dispatch shape and publishes the result", async () => {
-    const teamCtx = { team, runId: "run-1", teamId: "team-1" }
+    const teamCtx = { team, runId: "run-1", teamId: "team-1", storeWriter: {} }
     getTeamRunContext.mockReturnValue(teamCtx)
     readDependencyResults.mockReturnValue([
       { taskId: "dep", taskTitle: "Research", writerName: "Ada", value: "found it" },
@@ -480,7 +480,7 @@ describe("dispatchTeamTask", () => {
   })
 
   it("keeps read access, defaults the task kind to code and still completes when publishing fails", async () => {
-    getTeamRunContext.mockReturnValue({ team })
+    getTeamRunContext.mockReturnValue({ team, storeWriter: {} })
     dispatchTeammate.mockResolvedValue({ text: "notes", teammateId: "m", teammateName: "M" })
     autoPublishTaskResult.mockImplementation(() => {
       throw new Error("blackboard offline")
@@ -499,7 +499,7 @@ describe("dispatchTeamTask", () => {
       "por-upstream-results"
     )
     const scopedTeam = { id: "team-1", projectId: "ws-1" }
-    getTeamRunContext.mockReturnValue({ team: scopedTeam })
+    getTeamRunContext.mockReturnValue({ team: scopedTeam, storeWriter: {} })
     readDependencyResults.mockReturnValue([{ taskId: "dep", value: "found it" }])
     dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "m", teammateName: "M" })
 

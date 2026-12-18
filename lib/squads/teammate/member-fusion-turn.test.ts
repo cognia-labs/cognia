@@ -95,9 +95,12 @@ describe("runMemberFusionTurn", () => {
           }) as never,
       })
     )
+    // The ledger books this run's spend itself; the dispatch only draws the
+    // tokens against the team's budget and reports the ledger's figure.
     expect(turn).toEqual({
       text: "the member's checked answer",
       usage: { promptTokens: 120, completionTokens: 40, totalTokens: 160 },
+      billing: { kind: "ledger", costUsd: 0.008 },
     })
     expect(calls[0]).toMatchObject({
       mode: "cascade",

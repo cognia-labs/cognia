@@ -599,6 +599,34 @@ describe("recordTeamUsage", () => {
     })
   })
 
+  it("books each dispatch attempt of one task on its own row", async () => {
+    // A lead-review revision dispatches the same task to the same teammate
+    // again; keyed by task alone, the second attempt overwrote the first.
+    const first = await recordTeamUsage({
+      runId: "tr1",
+      teammateId: "mate-a",
+      taskId: "task-7",
+      attemptId: "child-1",
+      usage: { inputTokens: 30, outputTokens: 12 },
+    })
+    const second = await recordTeamUsage({
+      runId: "tr1",
+      teammateId: "mate-a",
+      taskId: "task-7",
+      attemptId: "child-2",
+      usage: { inputTokens: 5, outputTokens: 1 },
+    })
+    expect(first).toMatchObject({
+      messageId: "team:tr1:mate-a:task-7:child-1",
+      attemptId: "child-1",
+    })
+    expect(second).toMatchObject({
+      messageId: "team:tr1:mate-a:task-7:child-2",
+      attemptId: "child-2",
+    })
+    expect(await getDb().sessionUsage.where("sessionId").equals("team:tr1").count()).toBe(2)
+  })
+
   it("no-ops on missing ids", async () => {
     expect(
       await recordTeamUsage({ runId: "", teammateId: "m", taskId: "t", usage: { inputTokens: 1 } })

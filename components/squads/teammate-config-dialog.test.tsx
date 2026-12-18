@@ -620,9 +620,21 @@ describe("teammate Router + Fusion action", () => {
     )
   })
 
-  it("[ACC:OFF-AGENTS] offers nothing but Auto while the surface is off", async () => {
+  it("[ACC:OFF-AGENTS] still offers every mode while only the Agents ledger is off", async () => {
     mockSettings.settings = {
       routerFusion: { enabled: true, surfaces: { agentsWorkflows: false } },
+    }
+    render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />)
+    fireEvent.click(screen.getByTestId("fusion-action-trigger"))
+    expect(await screen.findByRole("option", { name: /actions\.panel/ })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+  })
+
+  it("offers nothing but Auto while Router + Fusion is off", async () => {
+    mockSettings.settings = {
+      routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />)
     fireEvent.click(screen.getByTestId("fusion-action-trigger"))

@@ -571,23 +571,33 @@ export async function recordWorkflowStepUsage(args: {
 }
 
 /**
- * Shadow-write one agent-team teammate turn's usage. Idempotent on
- * `team:<runId>:<teammateId>:<taskId>`. Standalone team runs would otherwise
- * never reach the unified usage tab (they only emit agent-trace spans).
+ * Shadow-write one agent-team teammate turn's usage. Standalone team runs
+ * would otherwise never reach the unified usage tab (they only emit
+ * agent-trace spans).
+ *
+ * Idempotent on `team:<runId>:<teammateId>:<taskId>[:<attemptId>]`. The
+ * attempt is the dispatch's durable child: a lead-review revision dispatches
+ * the same task to the same teammate again, and keying it by task alone
+ * overwrote the first attempt's spend with the second's. A retried write of
+ * one attempt still lands on its own row.
  */
 export async function recordTeamUsage(args: {
   runId: string
   teammateId: string
   taskId: string
+  /** The dispatch attempt (its durable child run id), when there is one. */
+  attemptId?: string
   usage: SurfaceUsageInput
   at?: number
 }): Promise<SessionUsageRow | null> {
   if (!args.runId || !args.teammateId || !args.taskId) return null
   const row = buildSurfaceRow({
-    messageId: `team:${args.runId}:${args.teammateId}:${args.taskId}`,
+    messageId: `team:${args.runId}:${args.teammateId}:${args.taskId}${
+      args.attemptId ? `:${args.attemptId}` : ""
+    }`,
     sessionId: `team:${args.runId}`,
     surface: "agent-team",
-    usage: args.usage,
+    usage: args.attemptId ? { ...args.usage, attemptId: args.attemptId } : args.usage,
     at: args.at ?? Date.now(),
   })
   if (!row) return null

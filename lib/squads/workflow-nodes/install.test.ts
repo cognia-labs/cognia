@@ -62,12 +62,21 @@ describe("team run recovery ownership", () => {
       },
     ])
     const runWorkflow = jest.fn()
-    jest.doMock("@/lib/workflow/runtime/tauri-bridge", () => ({ reloadInFlightRuns }))
+    // A paired client: only the mirror names candidates, no run-table scan.
+    jest.doMock("@/lib/workflow/runtime/tauri-bridge", () => ({
+      reloadInFlightRuns,
+      hasNativeWorkflowPlane: () => false,
+    }))
     jest.doMock("@/lib/workflow/runtime/orchestrator", () => ({ runWorkflow }))
+    // The synthesized run has no durable row here; ownership comes from the
+    // mirror row alone, which is what a paired client sees.
+    jest.doMock("@/lib/db/schema", () => ({
+      getDb: () => ({ workflowRuns: { get: async () => undefined } }),
+    }))
     const { installTeamWorkflowNodeRuntime: install } = await import("./install")
     const { resumeInFlightRuns } = await import("@/lib/workflow/runtime/resume-controller")
     install()
-    expect(await resumeInFlightRuns()).toMatchObject({ attempted: 1, delegated: 1, failed: 0 })
+    expect(await resumeInFlightRuns()).toMatchObject({ attempted: 1, delegated: 1, started: 0 })
     expect(runWorkflow).not.toHaveBeenCalled()
   })
 })

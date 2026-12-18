@@ -17,17 +17,17 @@ import {
 import { RUNTIME_CAPABILITIES } from "./resolve-agent-execution-spec"
 
 /**
- * A capability the Claude rail genuinely does not serve, read off the table
- * instead of written down. These cases used `steer`, which the rail turned out
- * to support all along — so they were asserting fail-closed against a
- * capability that should never have failed.
+ * A capability the Claude rail serves but the selected host withholds. The rail
+ * now serves every capability id, so a static "unserved" probe no longer
+ * exists; fail-closed is exercised the way a real host produces it instead: a
+ * backend whose `hostCapabilities` lack a capability the policy requires.
  */
-const UNSERVED_BY_CLAUDE = (() => {
-  const served = new Set(RUNTIME_CAPABILITIES["claude-agent-sdk"])
-  const id = AGENT_CAPABILITY_IDS.find((c) => !served.has(c))
-  if (!id) throw new Error("claude-agent-sdk now serves every capability — pick a new probe")
-  return id
-})()
+const WITHHELD = "steer" as const
+const HOST_WITHOUT_WITHHELD = {
+  isTauri: true,
+  isHeadlessHost: false,
+  hostCapabilities: AGENT_CAPABILITY_IDS.filter((capability) => capability !== WITHHELD),
+}
 
 const acquireWorkspaceBundle = jest.fn(async () => ({
   bundleId: "bundle-1",
@@ -266,12 +266,9 @@ it("fails closed on requireTools with no host (no-fallback mapping)", async () =
 
 it("fails BEFORE any rail spend when a hard-required capability is unsatisfied", async () => {
   await expect(
-    executeAgentTurn(
-      "p",
-      { toolsEnabled: true },
-      { isTauri: true, isHeadlessHost: false },
-      { policy: { requires: [UNSERVED_BY_CLAUDE] } }
-    )
+    executeAgentTurn("p", { toolsEnabled: true }, HOST_WITHOUT_WITHHELD, {
+      policy: { requires: [WITHHELD] },
+    })
   ).rejects.toBeInstanceOf(AgentCapabilityUnsatisfiedError)
   expect(agentRail).not.toHaveBeenCalled()
   expect(completionRail).not.toHaveBeenCalled()
@@ -315,9 +312,9 @@ it("openAgentSession fails closed on unsatisfied hard capabilities before creati
   await expect(
     openAgentSession({
       sessionId: "s-43",
-      environment: { isTauri: true, isHeadlessHost: false },
+      environment: HOST_WITHOUT_WITHHELD,
       legacy: { toolsEnabled: true },
-      options: { policy: { requires: [UNSERVED_BY_CLAUDE] } },
+      options: { policy: { requires: [WITHHELD] } },
     })
   ).rejects.toBeInstanceOf(AgentCapabilityUnsatisfiedError)
 })

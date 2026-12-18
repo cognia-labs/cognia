@@ -183,6 +183,7 @@ jest.mock("./resolve-external-backing", () => ({
     resolveExternalMock(...a),
   resolveTeammatePinnedConfigId: jest.requireActual("./resolve-external-backing")
     .resolveTeammatePinnedConfigId,
+  resolveTeammatePresetId: jest.requireActual("./resolve-external-backing").resolveTeammatePresetId,
 }))
 
 // Passthrough spy on the ONE resolver, so a test can assert what was handed to
@@ -1784,10 +1785,12 @@ describe("dispatchTeammate — remote durable worker", () => {
       return {
         status: "completed",
         disposalProof: { kind: "ack", epoch: 2, at: 3 },
+        // The worker's real result: `AgentRunUsage` and the model it ran.
         result: {
           status: "completed",
           text: "remote answer",
-          usage: { promptTokens: 2, completionTokens: 3, totalTokens: 5 },
+          model: "remote-served-model",
+          usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 1 },
         },
       }
     })
@@ -1885,6 +1888,17 @@ describe("dispatchTeammate — remote durable worker", () => {
         expect.objectContaining({
           text: "remote answer",
           usage: { promptTokens: 2, completionTokens: 3, totalTokens: 5 },
+        })
+      )
+      // The row names the model the worker reported, not the spec's binding.
+      expect(recordTeamUsageMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          usage: expect.objectContaining({
+            inputTokens: 2,
+            outputTokens: 3,
+            cacheReadTokens: 1,
+            model: "remote-served-model",
+          }),
         })
       )
       expect(complete.mock.invocationCallOrder[0]!).toBeLessThan(
@@ -2589,6 +2603,51 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     )
   })
 
+  it("runs a claude teammate on the external preset its capability bundle names", async () => {
+    // Regression: the resolver was fed the declared `claude` runtime, froze the
+    // built-in rail, and `channelFromSpec` overwrote the external channel —
+    // so the resolved external agent never ran.
+    isTauriMock.mockReturnValue(true)
+    resolveExternalMock.mockResolvedValue("agent-1")
+    externalExecuteMock.mockResolvedValue({ success: true, finalResponse: "external answer" })
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: { capabilities: { externalAgentPresetIds: { add: ["codex-app-server"] } } },
+      })
+    )
+
+    const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit code" })
+
+    expect(result.channel).toBe("external")
+    expect(result.text).toBe("external answer")
+    expect(resolveSpecMock.mock.calls[0][0].legacy.runtime).toBe("codex-app-server")
+    expect(externalExecuteMock).toHaveBeenCalledWith("agent-1", "edit code", expect.anything())
+    expect(runAndCaptureMock).not.toHaveBeenCalled()
+    expect(beginDurableDispatchMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runtime: "codex-app-server" })
+    )
+  })
+
+  it("refuses an external teammate whose binding pins a built-in runtime", async () => {
+    isTauriMock.mockReturnValue(true)
+    resolveExternalMock.mockResolvedValue("agent-1")
+    const { ctx, pool } = makeCtx(
+      makeTeammate({
+        config: {
+          runtime: "codex-app-server",
+          execution: { mode: "pinned", runtimePolicy: "claude-agent-sdk" },
+        },
+      })
+    )
+
+    await expect(
+      dispatchTeammate(ctx, { taskId: "t1", prompt: "edit code" })
+    ).rejects.toMatchObject({ name: "TeammateRuntimeConflictError" })
+    expect(externalExecuteMock).not.toHaveBeenCalled()
+    expect(runAndCaptureMock).not.toHaveBeenCalled()
+    expect(pool.recordFailure).toHaveBeenCalled()
+  })
+
   it("forwards an explicit provider/model/account binding independently of the native model hint", async () => {
     isTauriMock.mockReturnValue(true)
     resolveExternalMock.mockResolvedValue("agent-1")
@@ -2611,15 +2670,45 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
       model: "native-model",
     })
     expect(resolveSpecMock.mock.calls[0][0].legacy.modelId).toBe("kimi-for-coding")
-    expect(priceTokensMock).toHaveBeenCalledWith(cogniaModel.providerId, cogniaModel.modelId, {
-      inputTokens: 10,
-      outputTokens: 2,
+    // A Cognia-model turn is the gateway's to book: the team writes no row of
+    // its own and prices nothing, or the tokens would count twice.
+    expect(priceTokensMock).not.toHaveBeenCalled()
+    expect(recordTeamUsageMock).not.toHaveBeenCalled()
+  })
+
+  it("books an own-account external turn as spend paid elsewhere, with the agent's own figure", async () => {
+    isTauriMock.mockReturnValue(true)
+    resolveExternalMock.mockResolvedValue("agent-1")
+    externalExecuteMock.mockResolvedValue({
+      success: true,
+      finalResponse: "ok",
+      tokenUsage: {
+        promptTokens: 40,
+        promptTokensIncludeCache: true,
+        completionTokens: 2,
+        totalTokens: 42,
+        cacheReadTokens: 30,
+        providerCost: { amount: 0.02, currency: "USD" },
+      },
     })
+    const { ctx } = makeCtx(makeTeammate({ config: { runtime: "codex-app-server" } }))
+    const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit code" })
+    expect(result.usage).toEqual({
+      promptTokens: 10,
+      completionTokens: 2,
+      totalTokens: 12,
+      cacheReadTokens: 30,
+      reportedCostUsd: 0.02,
+    })
+    expect(priceTokensMock).not.toHaveBeenCalled()
     expect(recordTeamUsageMock).toHaveBeenCalledWith(
       expect.objectContaining({
         usage: expect.objectContaining({
-          providerId: cogniaModel.providerId,
-          model: cogniaModel.modelId,
+          inputTokens: 10,
+          cacheReadTokens: 30,
+          costUsd: 0.02,
+          costSource: "sdk",
+          imported: true,
         }),
       })
     )
@@ -3307,19 +3396,99 @@ describe("dispatchTeammate — failures + validation", () => {
 })
 
 describe("dispatchTeammate — usage + signal", () => {
-  it("accumulates valid token usage onto the budget", async () => {
-    executeAgentMock.mockResolvedValue({
-      text: "ok",
-      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
-    })
+  // The text executor's real return: `ExecuteAgentUsage` (`inputTokens`, …)
+  // plus the provider/model that actually answered. The reader used to accept
+  // only `promptTokens`, so every one of these turns lost its usage.
+  const textExecutorResult = {
+    text: "ok",
+    usage: {
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+      cacheReadTokens: 3,
+      cacheCreationTokens: 2,
+    },
+    servedBy: { providerId: "openai", modelId: "gpt-5.6-mini" },
+  }
+
+  it("accumulates the text executor's production usage onto the budget", async () => {
+    executeAgentMock.mockResolvedValue(textExecutorResult)
     const { ctx } = makeCtx(makeTeammate())
     const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
-    expect(result.usage).toEqual({ promptTokens: 10, completionTokens: 5, totalTokens: 15 })
+    expect(result.usage).toEqual({
+      promptTokens: 10,
+      completionTokens: 5,
+      totalTokens: 15,
+      cacheReadTokens: 3,
+      cacheWriteTokens: 2,
+    })
     expect((ctx.budget as unknown as { add: jest.Mock }).add).toHaveBeenCalledWith({
       promptTokens: 10,
       completionTokens: 5,
       totalTokens: 15,
     })
+  })
+
+  it("books the text turn under the model that served it, not the configured one", async () => {
+    executeAgentMock.mockResolvedValue(textExecutorResult)
+    const { ctx } = makeCtx(makeTeammate({ config: { model: "configured-model" } }))
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(recordTeamUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run1",
+        teammateId: "tm1",
+        taskId: "t1",
+        usage: expect.objectContaining({
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadTokens: 3,
+          cacheCreationTokens: 2,
+          model: "gpt-5.6-mini",
+          providerId: "openai",
+        }),
+      })
+    )
+  })
+
+  it("keeps the sidecar capture's production usage and the answering attempt's model", async () => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    resolveSendOptionsMock.mockResolvedValue({ provider: "anthropic", model: "claude-sonnet-x" })
+    const { usageInfoFromUsageBlock } = jest.requireActual("@/lib/usage/usage-info")
+    runAndCaptureMock.mockResolvedValue({
+      text: "done",
+      usage: usageInfoFromUsageBlock(
+        { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 4 },
+        { totalCostUsd: 0.01 }
+      ),
+    })
+    const { ctx } = makeCtx(makeTeammate())
+    const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(result.channel).toBe("sidecar")
+    expect(result.usage).toEqual({
+      promptTokens: 10,
+      completionTokens: 5,
+      totalTokens: 15,
+      cacheReadTokens: 4,
+      reportedCostUsd: 0.01,
+    })
+    expect((ctx.budget as unknown as { add: jest.Mock }).add).toHaveBeenCalledWith({
+      promptTokens: 10,
+      completionTokens: 5,
+      totalTokens: 15,
+    })
+    expect(recordTeamUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        usage: expect.objectContaining({
+          model: "claude-sonnet-x",
+          providerId: "anthropic",
+          costUsd: 0.01,
+          costSource: "sdk",
+          costKnown: true,
+        }),
+      })
+    )
   })
 
   it("ignores a malformed usage object", async () => {
@@ -3864,7 +4033,22 @@ describe("dispatchTeammate — Router + Fusion member action", () => {
     )
   })
 
-  it("[ACC:OFF-AGENTS] leaves the member on its ordinary channel while the surface is off", async () => {
+  it("[ACC:OFF-AGENTS] runs a chosen mode while only the Agents ledger is off: a chosen mode is explicit work", async () => {
+    // The default fixture: Router + Fusion on, its ordinary-traffic surface off.
+    runAgentsWorkflowsFusionMock.mockResolvedValue(answered)
+    const { ctx } = makeCtx(makeTeammate({ config: { fusionAction: "cascade" } }))
+
+    const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "do it" })
+
+    expect(result.text).toBe("the member's checked answer")
+    expect(runAgentsWorkflowsFusionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "cascade" })
+    )
+    expect(executeAgentMock).not.toHaveBeenCalled()
+  })
+
+  it("leaves the member on its ordinary channel while Router + Fusion is off", async () => {
+    fusionSettings = { routerFusion: { enabled: false, surfaces: { agentsWorkflows: true } } }
     executeAgentMock.mockResolvedValue({ text: "the answer" })
     const { ctx } = makeCtx(makeTeammate({ config: { fusionAction: "cascade" } }))
 

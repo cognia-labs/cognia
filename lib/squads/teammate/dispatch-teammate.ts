@@ -21,8 +21,6 @@ import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { recordTeamUsage, swallowUsageWrite } from "@/lib/db/session-usage"
-import { priceTokensForModel } from "@/lib/usage/pricing"
-import type { SpanUsage } from "@/types/agent-trace/span"
 import type { AgentTeammate, ResolvedCapabilities } from "@/types/agent/agent-team"
 import type { Character } from "@cognia/agent-config-types"
 import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
@@ -40,7 +38,7 @@ import {
   PROTOCOL_PERMISSION_MODE_SUPPORT,
 } from "@/lib/ai/agent/external/policy/permission-modes"
 import { resolveTeammateCapabilities } from "./capability-resolver"
-import { resolveTeammatePinnedConfigId } from "./resolve-external-backing"
+import { resolveTeammatePinnedConfigId, resolveTeammatePresetId } from "./resolve-external-backing"
 import { ExternalAgentBindingError } from "@/lib/ai/agent/external/config/agent-binding"
 import { holdPersonSpawn } from "@/lib/sandbox/spawn-placement-registry"
 import {
@@ -84,6 +82,15 @@ import { requestWorkerWake, shouldAttemptWake } from "../workers/wake-worker"
 import { runMemberFusionTurn } from "./member-fusion-turn"
 import { externalSessionControl, remoteTurnControl, sidecarSessionControl } from "./child-controls"
 import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
+import {
+  normalizeTeammateUsage,
+  teammateResponseModel,
+  teammateSpanUsage,
+  teammateTurnCost,
+  teammateUsageRow,
+  type TeammateTokenUsage,
+  type TeammateTurnOutcome,
+} from "./teammate-usage"
 
 const DEFAULT_PER_TASK_TIMEOUT_MS = 600_000
 
@@ -111,11 +118,8 @@ async function assertRemoteDispatchAvailable(durableReady = true): Promise<void>
   throw new RemoteTeammateUnavailableError(reason, t(reason))
 }
 
-export interface TokenUsage {
-  promptTokens: number
-  completionTokens: number
-  totalTokens: number
-}
+/** A teammate turn's tokens; see `./teammate-usage.ts` for every channel's shape. */
+export type TokenUsage = TeammateTokenUsage
 
 /**
  * An exact-worker claim (`requireTeammateId`) could not be satisfied. Distinct
@@ -141,6 +145,25 @@ export class ExternalRuntimeUnavailableError extends Error {
         `which is unavailable on this host; the task was NOT re-routed to the built-in engine`
     )
     this.name = "ExternalRuntimeUnavailableError"
+  }
+}
+
+/**
+ * A teammate's external runtime and its execution binding disagree: the
+ * teammate resolved an external agent, but its binding pins a built-in runtime
+ * policy. Not retryable — the configuration has to change.
+ */
+export class TeammateRuntimeConflictError extends Error {
+  constructor(
+    readonly teammateName: string,
+    readonly externalRuntime: string,
+    readonly frozenRuntime: string
+  ) {
+    super(
+      `dispatchTeammate: "${teammateName}" runs on external agent "${externalRuntime}", ` +
+        `but its execution binding pins the built-in "${frozenRuntime}" runtime`
+    )
+    this.name = "TeammateRuntimeConflictError"
   }
 }
 
@@ -217,28 +240,6 @@ export interface DispatchTeammateResult {
   degradedReason?: "sidecar-unavailable"
 }
 
-function toSpanUsage(usage: TokenUsage): SpanUsage {
-  return {
-    inputTokens: usage.promptTokens,
-    outputTokens: usage.completionTokens,
-    cacheReadTokens: 0,
-    cacheCreationTokens: 0,
-  }
-}
-
-function readUsage(result: unknown): TokenUsage | undefined {
-  const usage = (result as { usage?: TokenUsage } | null)?.usage
-  if (
-    usage &&
-    typeof usage.promptTokens === "number" &&
-    typeof usage.completionTokens === "number" &&
-    typeof usage.totalTokens === "number"
-  ) {
-    return usage
-  }
-  return undefined
-}
-
 /** Run one teammate turn through the tool-enabled sidecar path. */
 async function runToolEnabled(
   teamCtx: TeamRunContext,
@@ -263,7 +264,7 @@ async function runToolEnabled(
   processOrigin?: { childRunId: string; dispatchEpoch: number },
   additionalRoots: readonly string[] = [],
   remoteWorkspace?: SessionSshWorkspaceBinding
-): Promise<{ text: string; usage?: TokenUsage }> {
+): Promise<TeammateTurnOutcome> {
   // A member of a run in a lightweight SSH workspace works in its worktree on
   // the host: the session carries that binding and no local directory, so it
   // gets the `ssh_workspace_*` tools and none of the local ones.
@@ -592,7 +593,24 @@ async function runToolEnabled(
         : new Error("dispatchTeammate: no routing candidate")
     }
     executionFailed = capturedTurnUnfinished(result) !== null
-    return { text: result.text ?? "", usage: readUsage(result) }
+    const usage = normalizeTeammateUsage(result.usage)
+    // The attempt that answered: a routing fallback swaps the provider and
+    // model the turn started with, and only the answering pair is evidence.
+    return {
+      text: result.text ?? "",
+      ...(usage ? { usage } : {}),
+      billing: {
+        kind: "priced",
+        ...(attemptOptions.provider || attemptOptions.model
+          ? {
+              servedBy: {
+                ...(attemptOptions.provider ? { providerId: attemptOptions.provider } : {}),
+                ...(attemptOptions.model ? { modelId: attemptOptions.model } : {}),
+              },
+            }
+          : {}),
+      },
+    }
   } finally {
     // These sessions belong to one dispatch, not to a continuing conversation.
     // An interrupted/completed turn may leave background tools alive. Closing
@@ -654,17 +672,19 @@ async function runExternalBacked(
   retainedVisibilityDigest?: string,
   onVisibilityPrepared?: (digest: string) => void,
   additionalRoots: readonly string[] = []
-): Promise<{ text: string; usage?: TokenUsage }> {
+): Promise<TeammateTurnOutcome> {
   const [
     { getExternalAgentManager },
     { deriveExternalSessionPermission },
     { resolveAcpMcpServers },
     { pipeExternalEventsToCapture },
+    { parseGatewaySessionId },
   ] = await Promise.all([
     import("@/lib/ai/agent/external/manager"),
     import("@/lib/ai/agent/external/policy/permission-cascade"),
     import("@/lib/ai/agent/external/runtimes/acp/resolve-acp-mcp-servers"),
     import("@/lib/ai/agent/external/session/external-event-progress"),
+    import("@/lib/ai/agent/external/config/gateway-task"),
   ])
   const manager = getExternalAgentManager()
 
@@ -783,18 +803,31 @@ async function runExternalBacked(
         extraRoots = additionalRoots
       }
     }
+    // The preset is only the executable. An absent teammate binding selects
+    // native mode; a retained gateway session carries its frozen binding. A
+    // teammate pinned to one exact config runs THAT saved agent, so its own
+    // gateway binding (or native mode) applies unless the teammate overrides.
+    const inheritsAgentBinding =
+      teammate.config?.cogniaModel === undefined &&
+      Boolean(sessionId || resolveTeammatePinnedConfigId(teammate))
+    // The binding the manager will apply, resolved the way it resolves it
+    // (`gatewayBindingFor`): it decides who pays for the turn.
+    const taskBinding =
+      teammate.config?.cogniaModel !== undefined
+        ? teammate.config.cogniaModel
+        : inheritsAgentBinding
+          ? (manager.getAgent(agentId)?.config.cogniaModel ??
+            parseGatewaySessionId(sessionId)?.binding ??
+            null)
+          : null
     const result = await manager.execute(
       agentId,
       visible.prompt,
       bindPersonalEgressOptions(
         {
-          // The preset is only the executable. An absent teammate binding selects
-          // native mode; a retained gateway session carries its frozen binding. A
-          // teammate pinned to one exact config runs THAT saved agent, so its own
-          // gateway binding (or native mode) applies unless the teammate overrides.
           ...(teammate.config?.cogniaModel !== undefined
             ? { cogniaModel: teammate.config.cogniaModel }
-            : sessionId || resolveTeammatePinnedConfigId(teammate)
+            : inheritsAgentBinding
               ? {}
               : { cogniaModel: null }),
           ...(sessionId ? { sessionId } : {}),
@@ -844,15 +877,31 @@ async function runExternalBacked(
     }
 
     executionFailed = false
+    const usage = normalizeTeammateUsage(result.tokenUsage)
+    // A gateway task ran on a Cognia model and the gateway books every request
+    // it served (the chat lane's `cognia` payer); any other turn ran on the
+    // agent's own account. The session the manager returns is the evidence,
+    // the binding it was asked for the fallback.
+    const gatewayTask = parseGatewaySessionId(result.sessionId)
+    const binding = gatewayTask?.binding ?? taskBinding ?? undefined
     return {
       text: result.finalResponse ?? "",
-      usage: result.tokenUsage
-        ? {
-            promptTokens: result.tokenUsage.promptTokens,
-            completionTokens: result.tokenUsage.completionTokens,
-            totalTokens: result.tokenUsage.totalTokens,
-          }
-        : undefined,
+      ...(usage ? { usage } : {}),
+      billing:
+        gatewayTask || binding
+          ? {
+              kind: "external",
+              payer: "cognia",
+              ...(binding?.providerId || binding?.modelId
+                ? {
+                    binding: {
+                      ...(binding.providerId ? { providerId: binding.providerId } : {}),
+                      ...(binding.modelId ? { modelId: binding.modelId } : {}),
+                    },
+                  }
+                : {}),
+            }
+          : { kind: "external", payer: "agent" },
     }
   } finally {
     releasePersonHold?.()
@@ -876,7 +925,7 @@ async function runTextOnly(
   knowledgeAccess?: TeamRunContext["knowledgeAccess"],
   onExecutorStopped?: () => void,
   remoteWorkspace?: SessionSshWorkspaceBinding
-): Promise<{ text: string; usage?: TokenUsage }> {
+): Promise<TeammateTurnOutcome> {
   const { executeAgent } = await import("@/lib/ai/agent/agent-executor")
   signal.throwIfAborted()
   const visible = await visibleTeamTurn(teamCtx, prompt, systemPrompt, "teammate-text")
@@ -895,7 +944,12 @@ async function runTextOnly(
   // A Host/environment change can select a tool rail instead; its capture
   // result alone cannot prove executor teardown.
   if (result.channel === "text") onExecutorStopped?.()
-  return { text: result.text ?? "", usage: readUsage(result) }
+  const usage = normalizeTeammateUsage(result.usage)
+  return {
+    text: result.text ?? "",
+    ...(usage ? { usage } : {}),
+    billing: { kind: "priced", ...(result.servedBy ? { servedBy: result.servedBy } : {}) },
+  }
 }
 
 /**
@@ -1121,8 +1175,9 @@ export async function dispatchTeammate(
     })
 
     const modelHint = teamCtx.modelPref.get().modelHint
-    const accountingModel = teammate.config?.cogniaModel?.modelId ?? modelHint
-    const accountingProvider = teammate.config?.cogniaModel?.providerId ?? teammate.config?.provider
+    // What the dispatch asks for, recorded as the span's request model. It is
+    // intent only: the usage and cost below follow what actually answered.
+    const requestedModel = teammate.config?.cogniaModel?.modelId ?? modelHint
     let promptText = typeof args.prompt === "function" ? args.prompt(teammate) : args.prompt
 
     // Resolved agentic step budget: a teammate's own `maxSteps` overrides the
@@ -1177,6 +1232,14 @@ export async function dispatchTeammate(
       }
       if (externalAgentId) channel = "external"
     }
+    // The runtime the resolver must freeze. A `claude` teammate that picks up
+    // an external preset through its capability bundle runs on that preset:
+    // feeding the resolver the declared `claude` made it freeze the built-in
+    // rail, and `channelFromSpec` then overwrote the external channel resolved
+    // above, so the external agent never ran.
+    const effectiveRuntime = externalAgentId
+      ? (resolveTeammatePresetId(teammate, resolvedCaps) ?? runtime)
+      : runtime
 
     // A teammate the user pointed at Codex does not get quietly run on Claude.
     //
@@ -1276,7 +1339,7 @@ export async function dispatchTeammate(
           // Honest by construction: the guard above guarantees that a non-claude
           // runtime reached a resolved external agent, so there is no case left
           // where this would have to be rewritten to "claude".
-          runtime,
+          runtime: effectiveRuntime,
           modelId: teammate.config?.cogniaModel?.modelId ?? modelHint ?? teammate.config?.model,
           toolsEnabled: args.preferToolEnabled !== false,
         },
@@ -1289,6 +1352,12 @@ export async function dispatchTeammate(
       })
       frozenExecutionSpec = spec
       channel = channelFromSpec(spec, environment)
+      // A resolved external agent must be what runs. An execution binding that
+      // pins a built-in runtime policy contradicts it; refuse rather than run
+      // the built-in rail under an external teammate's name.
+      if (externalAgentId && channel !== "external") {
+        throw new TeammateRuntimeConflictError(teammate.name, effectiveRuntime, spec.runtimeAdapter)
+      }
       // ADR-0090 Phase 7: intersect the plugin capability bundle with what the
       // FROZEN runtime can serve (mcp / native subagents / tool-backed ids).
       // A later dispatch may freeze a different runtime. Keep the cached
@@ -1371,7 +1440,7 @@ export async function dispatchTeammate(
         ...(args.taskKind ? { taskKind: args.taskKind } : {}),
         repositoryId: durableRepositoryId,
         ...(args.fileOwnership ? { fileOwnership: args.fileOwnership } : {}),
-        runtime,
+        runtime: effectiveRuntime,
         // A preset/channel is not ownership: connection can await, switch
         // Hosts, use a network adapter or be replaced by a Fusion turn.
         // Bind only after observing the actual process/active-turn registry.
@@ -1440,7 +1509,7 @@ export async function dispatchTeammate(
       ...(teamCtx.traceId ? { traceId: teamCtx.traceId } : {}),
       agentId: teammate.id,
       agentName: teammate.name,
-      ...(accountingModel ? { requestModel: accountingModel } : {}),
+      ...(requestedModel ? { requestModel: requestedModel } : {}),
     })
 
     // ADR-0090 Phase 7: draw this dispatch through the run's budget governor
@@ -1451,9 +1520,7 @@ export async function dispatchTeammate(
 
     const activeDispatch = durableDispatch
     const activeSpan = span
-    const executeTurn = async (
-      admissionSignal?: AbortSignal
-    ): Promise<{ text: string; usage?: TokenUsage }> => {
+    const executeTurn = async (admissionSignal?: AbortSignal): Promise<TeammateTurnOutcome> => {
       // Once admitted, remote pause/terminate is governed by its control
       // receipt. The coordinator aborts admission before invoking that control.
       const dispatchLifetimeSignal = combinedSignal
@@ -2026,8 +2093,22 @@ export async function dispatchTeammate(
             sourceEventId: `agent-team:${teamCtx.runId}:${leaseId}:completed`,
           })
           await projectFleet(disposalConfirmed ? "ended" : "waiting-input")
-          const usage = outcome.result.usage as TokenUsage | undefined
-          return { text: outcome.result.text ?? "", ...(usage ? { usage } : {}) }
+          // The worker's result is untyped JSON from another process: its usage
+          // is validated here, and only the model it reports having run is
+          // evidence of what served the turn (the spec's binding is a request).
+          const usage = normalizeTeammateUsage(outcome.result.usage)
+          const reportedModel =
+            typeof outcome.result.model === "string" && outcome.result.model.trim()
+              ? outcome.result.model.trim()
+              : undefined
+          return {
+            text: outcome.result.text ?? "",
+            ...(usage ? { usage } : {}),
+            billing: {
+              kind: "priced",
+              ...(reportedModel ? { servedBy: { modelId: reportedModel } } : {}),
+            },
+          }
         } catch (error) {
           remoteActive = false
           await controlOperation?.catch(() => undefined)
@@ -2107,8 +2188,8 @@ export async function dispatchTeammate(
       // A member configured with a Router + Fusion action answers with a
       // fusion run instead of a model turn on any channel (ADR-0188 D3/D21).
       // `runMemberFusionTurn` returns null after one property read for every
-      // teammate on `auto` — which is all of them by default — and while the
-      // `agentsWorkflows` surface is off, so the channels below are untouched.
+      // teammate on `auto` — which is all of them by default — and while
+      // Router + Fusion is switched off, so the channels below are untouched.
       await activeDispatch?.startLocalExecution()
       combinedSignal.throwIfAborted()
       // The member-fusion adapter intentionally carries only its parent run.
@@ -2381,17 +2462,23 @@ export async function dispatchTeammate(
         output: text,
       })
     }
-    const pricedUsage = turn.usage
-      ? priceTokensForModel(accountingProvider, accountingModel, {
-          inputTokens: turn.usage.promptTokens,
-          outputTokens: turn.usage.completionTokens,
-        })
-      : undefined
+    // The money follows the evidence: the model that answered (never the
+    // configured one), the agent's own figure, or the fusion ledger's booking.
+    // An amount nobody can establish stays absent rather than a known zero.
+    const turnCost = teammateTurnCost(turn)
     await durableDispatch?.complete({
       text,
       workspaceRevision: await workspaceEvidenceRevision(taskWorkspaceChanges as ResourceChange[]),
-      usage: turn.usage,
-      ...(pricedUsage?.known ? { costUsd: pricedUsage.cost } : {}),
+      ...(turn.usage
+        ? {
+            usage: {
+              promptTokens: turn.usage.promptTokens,
+              completionTokens: turn.usage.completionTokens,
+              totalTokens: turn.usage.totalTokens,
+            },
+          }
+        : {}),
+      ...(turnCost?.known ? { costUsd: turnCost.costUsd } : {}),
       ...(taskWorkspaceChanges.length > 0
         ? { diffContent: JSON.stringify(taskWorkspaceChanges) }
         : {}),
@@ -2400,23 +2487,33 @@ export async function dispatchTeammate(
     await settleRemoteDispatch()
     teamCtx.pool.recordSuccess(teammate.id)
     if (turn.usage) {
+      const drawn = {
+        promptTokens: turn.usage.promptTokens,
+        completionTokens: turn.usage.completionTokens,
+        totalTokens: turn.usage.totalTokens,
+      }
       // One accounting authority: the governor's child account when present
       // (it draws the same root guard), the legacy guard otherwise.
-      if (budgetAccount) budgetAccount.add(turn.usage)
-      else teamCtx.budget.add(turn.usage)
-      // Shadow-write into the unified billing table so standalone team runs
-      // (which otherwise only emit agent-trace spans) count toward Usage-tab
-      // spend. Fire-and-forget — never let the billing mirror fail the turn.
+      if (budgetAccount) budgetAccount.add(drawn)
+      else teamCtx.budget.add(drawn)
+    }
+    // Shadow-write into the unified billing table so standalone team runs
+    // (which otherwise only emit agent-trace spans) count toward Usage-tab
+    // spend — unless another writer owns this turn's row (the gateway, the
+    // fusion ledger). Keyed by the durable child, so a revision of the same
+    // task books its own row instead of overwriting the first attempt's.
+    // Fire-and-forget — never let the billing mirror fail the turn.
+    const usageRow = teammateUsageRow(turn)
+    if (usageRow) {
       swallowUsageWrite(
         recordTeamUsage({
           runId: teamCtx.runId,
           teammateId: teammate.id,
           taskId: args.taskId,
+          ...(durableDispatch ? { attemptId: durableDispatch.childRunId } : {}),
           usage: {
-            inputTokens: turn.usage.promptTokens,
-            outputTokens: turn.usage.completionTokens,
-            ...(accountingModel ? { model: accountingModel } : {}),
-            ...(accountingProvider ? { providerId: accountingProvider } : {}),
+            ...usageRow,
+            ...(teamCtx.team.projectId ? { projectId: teamCtx.team.projectId } : {}),
           },
         })
       )
@@ -2455,9 +2552,10 @@ export async function dispatchTeammate(
         if (durableDispatch) await durableDispatch.projectIfCurrent(projectSuccess)
       }
     }
+    const responseModel = teammateResponseModel(turn.billing)
     endSpan(span.spanId, {
-      ...(turn.usage ? { usage: toSpanUsage(turn.usage) } : {}),
-      ...(accountingModel ? { responseModel: accountingModel } : {}),
+      ...(turn.usage ? { usage: teammateSpanUsage(turn.usage) } : {}),
+      ...(responseModel ? { responseModel } : {}),
       outputPreview: (turn.text ?? "").slice(0, 200),
     })
     reporter?.finalize("done")
@@ -2467,7 +2565,7 @@ export async function dispatchTeammate(
       text: await visibleTeamDerivedText(teamCtx, text, `teammate-result:${args.taskId}`),
       teammateId: teammate.id,
       teammateName: teammate.name,
-      usage: turn.usage,
+      ...(turn.usage ? { usage: turn.usage } : {}),
       channel,
       ...(degradedReason ? { degradedReason } : {}),
     }
