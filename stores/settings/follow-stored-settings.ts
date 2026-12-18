@@ -15,6 +15,13 @@
  * target) or its connection is closed and reopened, it moves to the current
  * one, and a read that finishes after the database it started on stopped
  * being active is dropped (`refreshFromDatabase`).
+ *
+ * The first answer after such a move is read back whatever its stamp says.
+ * The object the store holds then was read from the database just left, which
+ * may be another profile's: two rows can carry the same `updatedAt` (a profile
+ * restored from another one's backup, or two rows never written), and the
+ * stamp check alone would leave the previous profile's settings, its avatar
+ * and display name among them, on screen for the rest of the session.
  */
 
 import Dexie, { type Subscription } from "dexie"
@@ -38,6 +45,10 @@ export function followStoredSettings(deps: FollowStoredSettingsDeps = {}): () =>
   const activeDb = deps.activeDb ?? getDb
   const subscribeScope = deps.subscribeScope ?? subscribeRuntimeTargetContext
   let watched: CogniaDB | null = null
+  /** The database the last watch was on, by name, kept across a closed connection. */
+  let lastWatchedName: string | null = null
+  /** The watch moved here from another database; its first answer is applied. */
+  let movedFromAnother = false
   let subscription: Subscription | null = null
   let retry: ReturnType<typeof setTimeout> | null = null
   let stopped = false
@@ -53,7 +64,10 @@ export function followStoredSettings(deps: FollowStoredSettingsDeps = {}): () =>
     }
     if (db === watched && subscription) return
     subscription?.unsubscribe()
+    // By name: a reopened connection to the same database is a new handle.
+    if (lastWatchedName !== null && db.name !== lastWatchedName) movedFromAnother = true
     watched = db
+    lastWatchedName = db.name
     // `Dexie.liveQuery`, not the named export: the latter is undefined under
     // Jest's module interop (see `prompt-overrides-initializer.tsx`).
     subscription = Dexie.liveQuery(async () => {
@@ -63,7 +77,8 @@ export function followStoredSettings(deps: FollowStoredSettingsDeps = {}): () =>
       next: (stamp) => {
         const store = useSettingsStore.getState()
         if (!store.loaded || store.loadFailed) return
-        if (stamp === (store.settings?.updatedAt ?? null)) return
+        if (!movedFromAnother && stamp === (store.settings?.updatedAt ?? null)) return
+        movedFromAnother = false
         void store.refreshFromDatabase(db)
       },
       error: () => {

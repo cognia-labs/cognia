@@ -89,6 +89,8 @@ import { IDENTITIES_CLAIM } from "./issuer-identities"
 import type { PersonalSignInDeps } from "./personal-sign-in"
 import { adoptOrganization } from "./cloud-sign-in-flow"
 import type { ReadyDeployment } from "./deployment-discovery"
+import { signOutOfCloud } from "./cloud-sign-out"
+import { reconcileCloudIdentity } from "./identity-reconcile"
 
 const mockNativeSecrets = new Map<string, string>()
 const mockHostPersons = new Map<string, string>()
@@ -598,4 +600,110 @@ it("an interrupted composed logout cannot unbind the host Person from a newer su
     gate.release.resolve()
     spy.mockRestore()
   }
+})
+
+// Plan G13: clear → deactivate → the same person signs in again → the binding
+// lands → the profile cache write fails. The sign-in used to throw while a
+// re-read said "active". Now the result agrees with the re-read.
+it("a failed profile cache write keeps the committed sign-in and is repaired for the same person", async () => {
+  await logout()
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+  projection.upsert.mockRejectedValueOnce(new Error("QuotaExceededError"))
+  const candidate = session(alice, "cache-fails")
+  const signedIn = await login(candidate)
+  warn.mockRestore()
+  expect(signedIn.identity.projectionPending).toBe(true)
+  expect(await loadLogtoSession(mockProfileId)).toEqual(candidate)
+  expect(await readCloudSessionState({ localAccountId: mockProfileId, registry })).toMatchObject({
+    status: "active",
+    identity: { userId: alice },
+  })
+  const sync = await officialSyncSession({ localAccountId: mockProfileId, registry, deployment })
+  expect(sync?.userId).toBe(alice)
+
+  const written: string[] = []
+  const repaired = await reconcileCloudIdentity(mockProfileId, {
+    registry,
+    captureScope: () => () => {},
+    projectionMissing: async () => true,
+    writeProjection: async (identity) => {
+      written.push(identity.user.id)
+    },
+  })
+  expect(repaired).toBe("profile-repaired")
+  expect(written).toEqual([alice])
+  expect(await content.table("messages").get(localContent.id)).toEqual(localContent)
+})
+
+// Plan G14: clear → the binding deactivation write fails. The sign-out used to
+// throw before revoking anything and left the binding active behind a
+// "signed-out" profile. Now each step is reported, the captured tokens are
+// still revoked, and the next reconcile finishes the deactivation.
+it("a failed binding deactivation still revokes, reports partial, and is finished on reconcile", async () => {
+  const signOutWrite = jest
+    .spyOn(registry, "signOut")
+    .mockRejectedValueOnce(new Error("binding write failed"))
+  const revoke = jest.fn(async () => ({ status: "revoked" as const }))
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+  const outcome = await signOutOfCloud(mockProfileId, {
+    signOut: (deps, options) =>
+      signOutFromLogto(
+        {
+          ...deps,
+          fetchImpl: noNetwork,
+          discover: async () => ({
+            issuer: deployment.issuer,
+            authorizationEndpoint: `${deployment.issuer}/authorize`,
+            tokenEndpoint: `${deployment.issuer}/token`,
+          }),
+          revoke,
+        },
+        options
+      ),
+    complete: (deps) =>
+      completeSignOut({ ...deps, registry, host, unlinkSelfBound: async () => [] }),
+    readState: (id) => readCloudSessionState({ localAccountId: id, registry }),
+  })
+  warn.mockRestore()
+  expect(outcome).toMatchObject({
+    result: "partial",
+    state: "signed-out",
+    steps: { binding: "pending", remoteRevocation: "done" },
+  })
+  expect(revoke).toHaveBeenCalledTimes(2)
+  expect(await loadLogtoSession(mockProfileId)).toBeNull()
+  expect(await registry.get(mockProfileId)).toMatchObject({ userId: alice })
+  expect(
+    await officialSyncSession({ localAccountId: mockProfileId, registry, deployment })
+  ).toBeNull()
+
+  expect(
+    await reconcileCloudIdentity(mockProfileId, {
+      registry,
+      complete: (deps) =>
+        completeSignOut({ ...deps, registry, host, unlinkSelfBound: async () => [] }),
+    })
+  ).toBe("binding-deactivated")
+  expect(signOutWrite).toHaveBeenCalledTimes(2)
+  expect(await registry.get(mockProfileId)).toBeNull()
+  expect(await registry.getOwner(mockProfileId)).toMatchObject({ userId: alice })
+  // Only the original person resumes, and a second reconcile has nothing to do.
+  await expect(login(session(bob))).rejects.toMatchObject({ code: "already-bound-to-another-user" })
+  await login(session(alice, "after-reconcile"))
+  expect(await registry.get(mockProfileId)).toMatchObject({ userId: alice })
+  expect(await content.table("messages").get(localContent.id)).toEqual(localContent)
+})
+
+it("reconcile never deactivates a profile that still holds its credentials", async () => {
+  const complete = jest.fn()
+  expect(
+    await reconcileCloudIdentity(mockProfileId, {
+      registry,
+      complete,
+      captureScope: () => () => {},
+      projectionMissing: async () => false,
+    })
+  ).toBe("nothing-to-do")
+  expect(complete).not.toHaveBeenCalled()
+  expect(await registry.get(mockProfileId)).toMatchObject({ userId: alice })
 })

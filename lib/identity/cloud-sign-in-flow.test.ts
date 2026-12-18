@@ -15,6 +15,7 @@ import {
   settleAfterSignIn,
   signInWithDeployment,
 } from "./cloud-sign-in-flow"
+import { SignInIncompleteError } from "./auth-operation"
 import type { LinkSignedInIdentitiesReport } from "./link-signed-in-identities"
 import { PENDING_INVITATION_KEY, readPendingInvitation } from "./pending-invitation"
 
@@ -117,7 +118,12 @@ function harness(
       conflicts: [],
       skipped: [],
     })),
-    attachPrincipals: jest.fn(async () => ({ attached: [] as string[], foreign: [] as string[] })),
+    attachPrincipals: jest.fn(async () => ({
+      attached: [] as string[],
+      foreign: [] as string[],
+      awaitingApproval: [] as string[],
+      unavailable: 0,
+    })),
     refreshPlane: jest.fn(async () => null),
     operationId: () => "op_fixed",
     now: () => 99,
@@ -189,6 +195,29 @@ describe("signInWithDeployment", () => {
       }
     )
     expect(deps.complete).toHaveBeenCalledWith(session, { localAccountId: "acct_a" })
+  })
+
+  it("reports the profile's read-back state when binding fails after the commit", async () => {
+    const { deps } = harness()
+    const failure = signInWithDeployment(
+      deployment,
+      { kind: "logto" },
+      { openUrl: () => {}, waitForCode: async () => ({ code: "c", state: "s" }) },
+      { redirectUri: "https://app/cb", clientKind: "web" },
+      {
+        ...deps,
+        complete: async () => {
+          throw new Error("binding write failed")
+        },
+        readState: async () => ({
+          status: "reauth-required",
+          reason: "binding-missing",
+          sessionMetadata: null,
+        }),
+      }
+    )
+    await expect(failure).rejects.toBeInstanceOf(SignInIncompleteError)
+    await expect(failure).rejects.toMatchObject({ state: "reauth-required" })
   })
 
   it("uses a manual configuration verbatim", async () => {
@@ -420,7 +449,12 @@ describe("adoptOrganization", () => {
       },
     ]
     deps.linkIdentities.mockResolvedValueOnce({ linked, conflicts: [], skipped: [] })
-    deps.attachPrincipals.mockResolvedValueOnce({ attached: ["fp_1"], foreign: ["fp_2"] })
+    deps.attachPrincipals.mockResolvedValueOnce({
+      attached: ["fp_1"],
+      foreign: ["fp_2"],
+      awaitingApproval: [],
+      unavailable: 0,
+    })
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
 
     await adoptOrganization(deployment, session, { ...target, identities: IDENTITIES }, deps)

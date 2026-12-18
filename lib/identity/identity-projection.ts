@@ -14,7 +14,7 @@
  * the server arrives it overwrites this row; the row's shape does not change.
  */
 
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { AccountScopeChangedError, getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import {
   externalIdentityId,
@@ -42,7 +42,7 @@ export async function writeIdentityProjection(
   const assertCurrent = () => {
     assertAuthCurrent?.()
     if (!db.isOpen() || getDb() !== db || getActiveAccountId() !== binding.localAccountId) {
-      throw new Error("The local profile changed while projecting its identity.")
+      throw new AccountScopeChangedError("The local profile changed while projecting its identity.")
     }
   }
   assertCurrent()

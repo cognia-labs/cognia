@@ -26,6 +26,8 @@
  * as a legacy alias.
  */
 
+import { withSignInRecheck } from "./auth-operation"
+import { readCloudSessionState } from "./cloud-session"
 import { completeSignIn, type CompleteSignInDeps } from "./complete-sign-in"
 import { readLogtoIdentity } from "./logto-claims"
 import {
@@ -126,6 +128,8 @@ export interface CloudSignInDeps {
   operationId?: () => string
   /** Where the invitation under redemption is kept; sessionStorage by default. */
   pendingInvitations?: PendingInvitationStore
+  /** Reads the profile back after a sign-in failed past its commit. */
+  readState?: typeof readCloudSessionState
   now?: () => number
 }
 
@@ -218,20 +222,36 @@ export async function signInWithDeployment(
     assertCurrent?.()
     bound = true
   }
-  const session = await (deps.signIn ?? signInToLogto)(config, drivers, {
-    localAccountId,
-    beforeCommit: async (candidate) => {
-      deps.assertCurrent?.()
-      await (deps.validate ?? assertSignedInIdentityOwner)(candidate, { localAccountId })
-      deps.assertCurrent?.()
+  // A failure after the credentials were committed is reported as what the
+  // profile now IS (`SignInIncompleteError`), never as a bare error.
+  return withSignInRecheck(
+    async (markCommitted) => {
+      const session = await (deps.signIn ?? signInToLogto)(config, drivers, {
+        localAccountId,
+        beforeCommit: async (candidate) => {
+          deps.assertCurrent?.()
+          await (deps.validate ?? assertSignedInIdentityOwner)(candidate, { localAccountId })
+          deps.assertCurrent?.()
+        },
+        afterCommit: async (candidate, context) => {
+          markCommitted()
+          await bind(candidate, context)
+        },
+      })
+      // Injected sign-in drivers may return a session directly; production
+      // commits through bind above.
+      if (!bound) {
+        markCommitted()
+        await bind(session)
+      }
+      return session
     },
-    afterCommit: async (candidate, context) => {
-      await bind(candidate, context)
-    },
-  })
-  // Injected sign-in drivers may return a session directly; production commits through bind above.
-  if (!bound) await bind(session)
-  return session
+    () =>
+      (deps.readState ?? readCloudSessionState)({
+        localAccountId,
+        ...(deps.registry ? { registry: deps.registry } : {}),
+      })
+  )
 }
 
 export type AccountStanding =

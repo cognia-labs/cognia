@@ -18,6 +18,7 @@
 
 import { getActiveAccountId, notifyAccountScopeChanged } from "@/lib/accounts/active-account-id"
 
+import { isSupersededAuthError } from "./auth-operation"
 import { identityProjection } from "./identity-projection"
 import { bindHostPerson, unbindHostPerson, type HostPersonDeps } from "./host-person"
 import {
@@ -56,11 +57,31 @@ function reportHostFailure(deps: CompleteSignInDeps, error: unknown): void {
   console.warn("[identity] could not mirror the signed-in person to the host", error)
 }
 
+/**
+ * Whether the desktop host now knows who is signed in. `unavailable` is the
+ * best-effort mirror failing (a companion server that never started, a locked
+ * host): the sign-in stands, and the identity tab offers to retry it for the
+ * same person.
+ */
+export type HostLinkStatus = "connected" | "unavailable" | "not-applicable"
+
+export interface CompletedSignIn extends SignedInIdentity {
+  hostLink: HostLinkStatus
+}
+
+/** What a sign-out's local cleanup did, step by step, once the binding is deactivated. */
+export interface SignOutCleanup {
+  /** Self-bound IM principals of the departing person. */
+  botLinks: "done" | "failed" | "not-applicable"
+  /** The desktop host's record of the person. */
+  hostLink: "done" | "failed" | "not-applicable"
+}
+
 /** Bind the profile, fill the projection, and tell the host. */
 export async function completeSignIn(
   session: LogtoSession,
   deps: CompleteSignInDeps = {}
-): Promise<SignedInIdentity> {
+): Promise<CompletedSignIn> {
   const localAccountId = deps.localAccountId ?? getActiveAccountId()
   deps.assertCurrent?.()
 
@@ -75,8 +96,9 @@ export async function completeSignIn(
   })
   deps.assertCurrent?.()
 
+  let hostLink: HostLinkStatus
   try {
-    await bindHostPerson(
+    const mirrored = await bindHostPerson(
       {
         localAccountId,
         userId: identity.user.id,
@@ -88,13 +110,15 @@ export async function completeSignIn(
       },
       { ...deps.host, ...(deps.authRevision ? { authRevision: deps.authRevision } : {}) }
     )
+    hostLink = mirrored ? "connected" : "not-applicable"
   } catch (error) {
     reportHostFailure(deps, error)
+    hostLink = "unavailable"
   }
   deps.assertCurrent?.()
   if (!deps.deferScopeNotification) notifyAccountScopeChanged()
 
-  return identity
+  return { ...identity, hostLink }
 }
 
 /**
@@ -106,18 +130,21 @@ export async function completeSignIn(
  * an issue the moment somebody signed out, and they are re-filled from the
  * server anyway.
  */
-export async function completeSignOut(deps: CompleteSignInDeps = {}): Promise<void> {
+export async function completeSignOut(deps: CompleteSignInDeps = {}): Promise<SignOutCleanup> {
   const localAccountId = deps.localAccountId ?? getActiveAccountId()
   const registry = deps.registry ?? new UserBindingRegistry()
   deps.assertCurrent?.()
 
   const departing = await registry.get(localAccountId)
   deps.assertCurrent?.()
+  // The one step that may refuse: a binding left active after the credentials
+  // are gone is what `identity-reconcile.ts` finishes on the next start.
   await registry.signOut(localAccountId, undefined, deps.assertCurrent)
   deps.assertCurrent?.()
 
   // Bots this person reached only because they were signed in here stop
   // answering them. Best-effort: the sign-out itself has already happened.
+  let botLinks: SignOutCleanup["botLinks"] = "not-applicable"
   if (departing) {
     try {
       await (deps.unlinkSelfBound ?? unlinkSelfBoundPrincipals)({
@@ -125,22 +152,29 @@ export async function completeSignOut(deps: CompleteSignInDeps = {}): Promise<vo
         userId: departing.userId,
         ...(deps.assertCurrent ? { assertCurrent: deps.assertCurrent } : {}),
       })
+      botLinks = "done"
     } catch (error) {
+      if (isSupersededAuthError(error)) throw error
       console.warn("[identity] could not unlink self-bound Feishu principals", error)
+      botLinks = "failed"
     }
   }
   deps.assertCurrent?.()
 
+  let hostLink: SignOutCleanup["hostLink"]
   try {
-    await unbindHostPerson(localAccountId, {
+    const unbound = await unbindHostPerson(localAccountId, {
       ...deps.host,
       ...(deps.authRevision ? { authRevision: deps.authRevision } : {}),
     })
+    hostLink = unbound ? "done" : "not-applicable"
   } catch (error) {
     reportHostFailure(deps, error)
+    hostLink = "failed"
   }
   deps.assertCurrent?.()
   notifyAccountScopeChanged()
+  return { botLinks, hostLink }
 }
 
 /** Who is signed into this profile, or `null`. */

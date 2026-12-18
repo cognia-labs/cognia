@@ -135,6 +135,25 @@ describe("completeSignIn", () => {
 
     expect(onHostMirrorFailed).toHaveBeenCalledTimes(1)
     expect(await registry.get("acct_alpha")).toMatchObject({ userId: identity.user.id })
+    expect(identity.hostLink).toBe("unavailable")
+  })
+
+  it("reports the host link as connected on a desktop and not applicable elsewhere", async () => {
+    const registry = await freshRegistry("host-link")
+    const desktop = await completeSignIn(session(), {
+      localAccountId: "acct_alpha",
+      registry,
+      projection: collector().projection,
+      host: { invokeFn: jest.fn().mockResolvedValue(undefined), isDesktop: () => true },
+    })
+    expect(desktop.hostLink).toBe("connected")
+    const web = await completeSignIn(session(), {
+      localAccountId: "acct_alpha",
+      registry,
+      projection: collector().projection,
+      host: { isDesktop: () => false },
+    })
+    expect(web.hostLink).toBe("not-applicable")
   })
 
   it("never reaches the projection or the host when the binding is refused", async () => {
@@ -191,12 +210,14 @@ describe("completeSignOut", () => {
       host: { isDesktop: () => false },
     })
 
-    await completeSignOut({
+    const cleanup = await completeSignOut({
       localAccountId: "acct_alpha",
       registry,
       host: { invokeFn, isDesktop: () => true },
+      unlinkSelfBound: async () => [],
     })
 
+    expect(cleanup).toEqual({ botLinks: "done", hostLink: "done" })
     expect(await registry.get("acct_alpha")).toBeNull()
     expect(await registry.getOwner("acct_alpha")).toMatchObject({ logtoSubject: "logto_ada" })
     await expect(
@@ -248,22 +269,24 @@ describe("completeSignOut", () => {
       throw new Error("db closed")
     })
 
-    await completeSignOut({
+    const first = await completeSignOut({
       localAccountId: "acct_alpha",
       registry,
       host: { isDesktop: () => false },
       unlinkSelfBound: failing,
     })
+    expect(first).toEqual({ botLinks: "failed", hostLink: "not-applicable" })
     expect(await registry.get("acct_alpha")).toBeNull()
     expect(warn).toHaveBeenCalled()
 
     const notCalled = jest.fn(async () => [])
-    await completeSignOut({
+    const second = await completeSignOut({
       localAccountId: "acct_alpha",
       registry,
       host: { isDesktop: () => false },
       unlinkSelfBound: notCalled,
     })
+    expect(second.botLinks).toBe("not-applicable")
     expect(notCalled).not.toHaveBeenCalled()
     warn.mockRestore()
   })
@@ -277,8 +300,14 @@ describe("completeSignOut", () => {
     }
 
     await completeSignOut({ localAccountId: "acct_alpha", registry, host, onHostMirrorFailed })
-    await completeSignOut({ localAccountId: "acct_alpha", registry, host, onHostMirrorFailed })
+    const again = await completeSignOut({
+      localAccountId: "acct_alpha",
+      registry,
+      host,
+      onHostMirrorFailed,
+    })
 
+    expect(again.hostLink).toBe("failed")
     expect(await registry.get("acct_alpha")).toBeNull()
     expect(onHostMirrorFailed).toHaveBeenCalledTimes(2)
   })

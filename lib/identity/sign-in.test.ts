@@ -2,6 +2,7 @@
 import "fake-indexeddb/auto"
 
 import { ACCOUNT_REGISTRY_DB_NAME, CogniaAccountRegistryDB } from "@/lib/accounts/account-db"
+import { AccountScopeChangedError } from "@/lib/accounts/active-account-id"
 import { isOrgId, isUserId } from "@/types/identity"
 import idVectors from "@/crates/cognia-companion-security/fixtures/identity-id-vectors.json"
 
@@ -12,6 +13,7 @@ import {
   deriveUserId,
   expectedUserId,
   resolveIdentityFromClaims,
+  signedInIdentityFor,
   type IdentityProjectionWriter,
   type SignedInIdentity,
 } from "./sign-in"
@@ -289,5 +291,74 @@ describe("bindSignedInIdentity", () => {
       })
     ).rejects.toThrow(UserBindingError)
     expect(projection.upsert).not.toHaveBeenCalled()
+  })
+
+  it("keeps a bound sign-in when only the profile cache write fails, and marks it pending", async () => {
+    const registry = await freshRegistry("projection-fails")
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    const projection: IdentityProjectionWriter = {
+      upsert: jest.fn(async () => {
+        throw new Error("QuotaExceededError")
+      }),
+    }
+    const identity = await bindSignedInIdentity(session({}), {
+      localAccountId: "acct_alpha",
+      registry,
+      projection,
+    })
+    expect(identity.projectionPending).toBe(true)
+    expect(await registry.get("acct_alpha")).toMatchObject({ userId: identity.user.id })
+    warn.mockRestore()
+  })
+
+  it("does not treat a profile switch during the cache write as a cache fault", async () => {
+    const registry = await freshRegistry("projection-switch")
+    const projection: IdentityProjectionWriter = {
+      upsert: jest.fn(async () => {
+        throw new AccountScopeChangedError(
+          "The local profile changed while projecting its identity."
+        )
+      }),
+    }
+    await expect(
+      bindSignedInIdentity(session({}), { localAccountId: "acct_alpha", registry, projection })
+    ).rejects.toBeInstanceOf(AccountScopeChangedError)
+  })
+
+  it("does not treat a stale auth scope during the cache write as a cache fault", async () => {
+    const registry = await freshRegistry("projection-stale")
+    let current = true
+    const projection: IdentityProjectionWriter = {
+      upsert: jest.fn(async () => {
+        current = false
+        throw new Error("write aborted")
+      }),
+    }
+    await expect(
+      bindSignedInIdentity(session({}), {
+        localAccountId: "acct_alpha",
+        registry,
+        projection,
+        assertCurrent: () => {
+          if (!current) throw new Error("superseded sign-in")
+        },
+      })
+    ).rejects.toThrow("superseded sign-in")
+  })
+})
+
+describe("signedInIdentityFor", () => {
+  it("keeps the binding's canonical user id over the derived one", async () => {
+    const claims = await resolveIdentityFromClaims(readLogtoIdentity(session({}))!, ISSUER, 1)
+    const identity = signedInIdentityFor(claims, {
+      localAccountId: "acct_alpha",
+      userId: "usr_canonical000000000000000000000",
+      logtoSubject: "logto_ada",
+      logtoIssuer: ISSUER,
+      boundAt: 1,
+      updatedAt: 1,
+    })
+    expect(identity.user.id).toBe("usr_canonical000000000000000000000")
+    expect(identity.user.displayName).toBe(claims.user.displayName)
   })
 })

@@ -19,7 +19,11 @@ function moduleProviding(id: string, load: () => Promise<unknown>): HostModuleMa
 
 function member(attached: string[], foreign: string[], unlinked: string[]) {
   return {
-    attachSignIn: jest.fn(async (_input: PrincipalSignInAttachInput) => ({ attached, foreign })),
+    attachSignIn: jest.fn(async (_input: PrincipalSignInAttachInput) => ({
+      attached,
+      foreign,
+      awaitingApproval: attached.filter((id) => id.endsWith("_waiting")),
+    })),
     unlinkSelfBound: jest.fn(async (_input: PrincipalSelfBoundUnlinkInput) => unlinked),
   } satisfies IdentityPrincipalLinks
 }
@@ -38,15 +42,17 @@ afterEach(() => {
 
 describe("principal links", () => {
   it("asks every registry and merges their reports", async () => {
-    const connectors = member(["fp_1"], ["fp_x"], ["fp_1"])
+    const connectors = member(["fp_1", "fp_waiting"], ["fp_x"], ["fp_1"])
     const collab = member(["cp_1"], [], ["cp_2"])
     __setPortModulesForTesting([
       moduleProviding("connectors", async () => ({ port: connectors })),
       moduleProviding("collab", async () => ({ port: collab })),
     ])
     await expect(attachSignInToPrincipals(attachInput)).resolves.toEqual({
-      attached: ["fp_1", "cp_1"],
+      attached: ["fp_1", "fp_waiting", "cp_1"],
       foreign: ["fp_x"],
+      awaitingApproval: ["fp_waiting"],
+      unavailable: 0,
     })
     expect(connectors.attachSignIn).toHaveBeenCalledWith(attachInput)
     await expect(unlinkSelfBoundPrincipals(unlinkInput)).resolves.toEqual(["fp_1", "cp_2"])
@@ -58,6 +64,8 @@ describe("principal links", () => {
     await expect(attachSignInToPrincipals(attachInput)).resolves.toEqual({
       attached: [],
       foreign: [],
+      awaitingApproval: [],
+      unavailable: 0,
     })
     await expect(unlinkSelfBoundPrincipals(unlinkInput)).resolves.toEqual([])
   })
@@ -82,6 +90,8 @@ describe("principal links", () => {
     await expect(attachSignInToPrincipals(attachInput)).resolves.toEqual({
       attached: ["cp_1"],
       foreign: [],
+      awaitingApproval: [],
+      unavailable: 2,
     })
     await expect(unlinkSelfBoundPrincipals(unlinkInput)).resolves.toEqual(["cp_2"])
     expect(errorLog).toHaveBeenCalledWith("principal links failed to load", {

@@ -1,6 +1,8 @@
 /**
  * Runtime discovery of an official Cognia account deployment's enabled social
- * sign-in providers and deletion cooling-off window (`GET /api/account/config`).
+ * sign-in providers, deletion cooling-off window and recovery-passkey support
+ * (`GET /api/account/config`), plus the request helper every
+ * `/api/account/*` client in this directory shares.
  *
  * Separate from `official-deployment.ts` so synchronous callers keep reading
  * static build configuration without network side effects, while sign-in and
@@ -19,6 +21,7 @@ import {
 export interface OfficialAccountRuntimeConfig {
   providers: OfficialSocialProvider[]
   coolingOffDays?: number
+  /** Parsed as `true` only when the issuer advertises `passkeyRecovery: true`. */
   passkeyRecovery?: boolean
 }
 
@@ -27,6 +30,103 @@ export interface FetchOfficialAccountConfigDeps {
   signal?: AbortSignal
   /** Bypass the per-issuer in-memory cache. */
   forceRefresh?: boolean
+  timeoutMs?: number
+}
+
+/** How long an `/api/account/*` request may take before it counts as unanswered. */
+export const ACCOUNT_SERVICE_TIMEOUT_MS = 20_000
+
+/**
+ * The account service gave no HTTP answer: the request failed in transit
+ * (`network`, a browser `TypeError` or a native transport error) or ran past
+ * its deadline (`timeout`). Whether a write took effect is then unknown.
+ */
+export class AccountServiceUnreachable extends Error {
+  constructor(
+    readonly reason: "network" | "timeout",
+    options?: { cause?: unknown }
+  ) {
+    super(
+      reason === "timeout"
+        ? "the account service did not answer in time"
+        : "the account service could not be reached",
+      options
+    )
+    this.name = "AccountServiceUnreachable"
+  }
+}
+
+export interface AccountServiceRequestDeps {
+  fetchImpl?: typeof fetch
+  /** The caller's own cancellation; its reason is rethrown as is. */
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export interface AccountServiceAnswer {
+  status: number
+  ok: boolean
+  /** The JSON body, or `null` when there was none or it was not JSON. */
+  body: unknown
+}
+
+/**
+ * One request to an `/api/account/*` endpoint, bounded by a deadline that
+ * covers both the headers and the body. Resolves with whatever HTTP answer
+ * arrived; rejects with the caller's abort reason when the caller aborted, and
+ * with {@link AccountServiceUnreachable} when no answer came. Never retries:
+ * callers decide what an unanswered write means.
+ */
+export async function callAccountService(
+  url: string,
+  init: Omit<RequestInit, "signal">,
+  deps: AccountServiceRequestDeps = {}
+): Promise<AccountServiceAnswer> {
+  const callerSignal = deps.signal
+  callerSignal?.throwIfAborted()
+  const fetchImpl = deps.fetchImpl ?? (createPlatformFetch() as unknown as typeof fetch)
+  const controller = new AbortController()
+  let timedOut = false
+  let settle!: (reason: unknown) => void
+  // Settles the race even against a transport that ignores its signal.
+  const stopped = new Promise<never>((_, reject) => {
+    settle = reject
+  })
+  stopped.catch(() => undefined)
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason)
+    settle(callerSignal?.reason)
+  }
+  callerSignal?.addEventListener("abort", onCallerAbort, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    const reason = new AccountServiceUnreachable("timeout")
+    controller.abort(reason)
+    settle(reason)
+  }, deps.timeoutMs ?? ACCOUNT_SERVICE_TIMEOUT_MS)
+  try {
+    return await Promise.race([
+      (async () => {
+        const response = await fetchImpl(url, { ...init, signal: controller.signal })
+        const text = await response.text()
+        let body: unknown = null
+        try {
+          body = text ? JSON.parse(text) : null
+        } catch {
+          body = null
+        }
+        return { status: response.status, ok: response.ok, body }
+      })(),
+      stopped,
+    ])
+  } catch (cause) {
+    if (callerSignal?.aborted) throw callerSignal.reason
+    if (timedOut) throw new AccountServiceUnreachable("timeout", { cause })
+    throw new AccountServiceUnreachable("network", { cause })
+  } finally {
+    clearTimeout(timer)
+    callerSignal?.removeEventListener("abort", onCallerAbort)
+  }
 }
 
 const KNOWN_OFFICIAL_PROVIDERS = new Set<string>(OFFICIAL_SOCIAL_PROVIDERS)
@@ -41,6 +141,15 @@ export function resetOfficialAccountConfigCache(): void {
   configCache.clear()
 }
 
+/**
+ * A cooling-off window the person can confirm: a whole, positive number of
+ * days. Anything else (a fraction, zero, a string) is unknown, because the
+ * service compares the confirmed number exactly.
+ */
+export function positiveWholeDays(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined
+}
+
 function parseRuntimeConfig(body: unknown): OfficialAccountRuntimeConfig | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
@@ -52,11 +161,7 @@ function parseRuntimeConfig(body: unknown): OfficialAccountRuntimeConfig | null 
       if (!providers.includes(provider)) providers.push(provider)
     }
   }
-  const rawDays = record.coolingOffDays
-  const coolingOffDays =
-    typeof rawDays === "number" && Number.isFinite(rawDays) && rawDays >= 1
-      ? Math.trunc(rawDays)
-      : undefined
+  const coolingOffDays = positiveWholeDays(record.coolingOffDays)
   return {
     providers,
     ...(coolingOffDays !== undefined ? { coolingOffDays } : {}),
@@ -77,19 +182,35 @@ export async function fetchOfficialAccountConfig(
     const cached = configCache.get(deployment.issuer)
     if (cached && cached.expiresAt > Date.now()) return cached.config
   }
-  const fetchImpl = deps.fetchImpl ?? (createPlatformFetch() as unknown as typeof fetch)
   try {
-    const response = await fetchImpl(accountConfigUrl(deployment.issuer), {
-      method: "GET",
-      headers: { accept: "application/json" },
-      ...(deps.signal ? { signal: deps.signal } : {}),
-    })
-    if (!response.ok) return null
-    const parsed = parseRuntimeConfig(await response.json().catch(() => null))
+    const answer = await callAccountService(
+      accountConfigUrl(deployment.issuer),
+      { method: "GET", headers: { accept: "application/json" } },
+      deps
+    )
+    if (!answer.ok) return null
+    const parsed = parseRuntimeConfig(answer.body)
     if (parsed)
       configCache.set(deployment.issuer, { config: parsed, expiresAt: Date.now() + CONFIG_TTL_MS })
     return parsed
   } catch {
     return null
   }
+}
+
+/**
+ * What the account screens may say about recovery passkeys:
+ *
+ * - `available`: the live config advertises `passkeyRecovery: true`;
+ * - `not-offered`: the config was read and does not advertise it (missing or
+ *   `false`);
+ * - `unknown`: the config could not be read (`null`), so nothing is promised.
+ */
+export type PasskeyRecoveryAvailability = "available" | "not-offered" | "unknown"
+
+export function passkeyRecoveryAvailability(
+  config: OfficialAccountRuntimeConfig | null
+): PasskeyRecoveryAvailability {
+  if (!config) return "unknown"
+  return config.passkeyRecovery === true ? "available" : "not-offered"
 }

@@ -1,4 +1,9 @@
-import { settlePersonalSignIn, signInToOfficialAccount } from "./personal-sign-in"
+import { SignInIncompleteError } from "./auth-operation"
+import {
+  linksNeedAttention,
+  settlePersonalSignIn,
+  signInToOfficialAccount,
+} from "./personal-sign-in"
 import { officialDeployment } from "./official-deployment"
 import { IDENTITIES_CLAIM } from "./issuer-identities"
 
@@ -50,7 +55,12 @@ describe("settlePersonalSignIn", () => {
       conflicts: [],
       skipped: [],
     }))
-    const attachPrincipals = jest.fn(async () => ({ attached: ["p1"], foreign: [] }))
+    const attachPrincipals = jest.fn(async () => ({
+      attached: ["p1", "p2"],
+      foreign: ["p3"],
+      awaitingApproval: ["p2"],
+      unavailable: 0,
+    }))
 
     const result = await settlePersonalSignIn(session([lark]), {
       localAccountId: "acct_a",
@@ -72,6 +82,38 @@ describe("settlePersonalSignIn", () => {
     })
     expect(result.identity.user.id).toBe(USER)
     expect(result.identityConflicts).toEqual([])
+    expect(result.links).toEqual({
+      identities: { connected: 1, conflicts: 0, unavailable: false },
+      principals: { connected: 2, awaitingApproval: 1, conflicts: 1, unavailable: false },
+      host: "not-applicable",
+    })
+    expect(linksNeedAttention(result.links)).toBe(true)
+  })
+
+  it("carries the host link the binding step reported", async () => {
+    const result = await settlePersonalSignIn(session(), {
+      localAccountId: "acct_a",
+      complete: async () => ({ ...signedIn(), hostLink: "unavailable" as const }),
+    })
+    expect(result.links.host).toBe("unavailable")
+    expect(linksNeedAttention(result.links)).toBe(true)
+  })
+
+  it("marks principals unavailable when their registries cannot answer, keeping the sign-in", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    const linked = { userId: USER, provider: "lark" as const, subject: "on_union_1" }
+    const result = await settlePersonalSignIn(session([lark]), {
+      localAccountId: "acct_a",
+      complete: async () => signedIn(),
+      linkIdentities: async () => ({ linked: [linked] as never, conflicts: [], skipped: [] }),
+      attachPrincipals: async () => {
+        throw new Error("registry down")
+      },
+    })
+    expect(result.identity.user.id).toBe(USER)
+    expect(result.links.identities).toEqual({ connected: 1, conflicts: 0, unavailable: false })
+    expect(result.links.principals.unavailable).toBe(true)
+    warn.mockRestore()
   })
 
   it("reports conflicts and links nothing it was not asked to", async () => {
@@ -90,6 +132,7 @@ describe("settlePersonalSignIn", () => {
       attachPrincipals,
     })
     expect(result.identityConflicts).toEqual([conflict])
+    expect(result.links.identities).toEqual({ connected: 0, conflicts: 1, unavailable: false })
     expect(attachPrincipals).not.toHaveBeenCalled()
     warn.mockRestore()
   })
@@ -114,6 +157,7 @@ describe("settlePersonalSignIn", () => {
       },
     })
     expect(result.identity.user.id).toBe(USER)
+    expect(result.links.identities.unavailable).toBe(true)
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
   })
@@ -162,5 +206,49 @@ describe("signInToOfficialAccount", () => {
       afterCommit: expect.any(Function),
     })
     expect(complete).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports what the profile reads when a step after the commit fails", async () => {
+    const failure = signInToOfficialAccount(
+      officialDeployment({})!,
+      drivers,
+      { redirectUri: "cn.cognia.app:/auth/callback", clientKind: "native" },
+      {
+        localAccountId: "acct_a",
+        signIn: async (_config, _drivers, deps) => {
+          await deps!.afterCommit!(session(), { assertCurrent: () => {} })
+          return session()
+        },
+        complete: async () => {
+          throw new Error("binding write failed")
+        },
+        readState: async () => ({
+          status: "reauth-required",
+          reason: "binding-missing",
+          sessionMetadata: null,
+        }),
+      }
+    )
+    await expect(failure).rejects.toBeInstanceOf(SignInIncompleteError)
+    await expect(failure).rejects.toMatchObject({ state: "reauth-required" })
+  })
+
+  it("lets a refusal before the commit through unchanged", async () => {
+    const readState = jest.fn()
+    await expect(
+      signInToOfficialAccount(
+        officialDeployment({})!,
+        drivers,
+        { redirectUri: "cn.cognia.app:/auth/callback", clientKind: "native" },
+        {
+          localAccountId: "acct_a",
+          signIn: async () => {
+            throw new Error("already bound")
+          },
+          readState,
+        }
+      )
+    ).rejects.toThrow("already bound")
+    expect(readState).not.toHaveBeenCalled()
   })
 })

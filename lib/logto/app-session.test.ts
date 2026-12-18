@@ -14,11 +14,13 @@ import {
   signOutLeftTokensLive,
   signOutRevocationWarning,
   updateLogtoSession,
+  withClearedLogtoCredentials,
   type LogtoAppSessionDeps,
   type LogtoAuthCommitContext,
   type LogtoSignOutReport,
 } from "./app-session"
 import { LogtoRefreshError, type LogtoSession } from "./client"
+import { subscribeAccountScopeChanged } from "@/lib/accounts/active-account-id"
 
 const NOW = 1_000_000
 
@@ -603,6 +605,94 @@ describe("auth mutation fencing", () => {
     expect(afterClear).not.toHaveBeenCalled()
     expect(state.current()).not.toBeNull()
   })
+
+  it("still notifies and revokes the captured tokens when the cleanup after the clear fails", async () => {
+    const previous = session({ accessToken: "captured-at", refreshToken: "captured-rt" })
+    const state = memorySession(previous, "acct_logout_cleanup_failure")
+    const revoke = jest.fn(async () => ({ status: "revoked" as const }))
+    const listener = jest.fn()
+    const unsubscribe = subscribeAccountScopeChanged(listener)
+    try {
+      const report = await signOutFromLogto({
+        ...state.deps,
+        revoke,
+        afterClear: async () => {
+          throw new Error("binding write failed")
+        },
+      })
+      expect(state.current()).toBeNull()
+      expect(report.cleanup).toMatchObject({ status: "failed" })
+      expect(listener).toHaveBeenCalled()
+      expect(revoke.mock.calls.map((call) => (call as unknown[])[1])).toEqual([
+        "captured-rt",
+        "captured-at",
+      ])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it("reports what the cleanup resolved with", async () => {
+    const state = memorySession(session(), "acct_logout_cleanup_detail")
+    const report = await signOutFromLogto({
+      ...state.deps,
+      afterClear: async () => ({ hostLink: "done" }),
+    })
+    expect(report.cleanup).toEqual({ status: "done", detail: { hostLink: "done" } })
+  })
+
+  // Losing the auth lock mid-cleanup is pinned end to end by
+  // lib/identity/auth-lifecycle.integration.test.ts ("an interrupted composed
+  // logout cannot unbind the host Person from a newer successful login").
+})
+
+describe("withClearedLogtoCredentials", () => {
+  it("runs the task only while the profile verifiably holds no credentials", async () => {
+    const task = jest.fn(async () => "finished")
+    expect(
+      await withClearedLogtoCredentials(task, {
+        ...memorySession(null, "acct_cleared").deps,
+        loadReauth: async () => null,
+      })
+    ).toBe("finished")
+    expect(task).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips a profile with a session or a re-authentication marker", async () => {
+    const task = jest.fn(async () => "finished")
+    expect(
+      await withClearedLogtoCredentials(task, memorySession(session(), "acct_signed_in").deps)
+    ).toBeNull()
+    expect(
+      await withClearedLogtoCredentials(task, {
+        ...memorySession(null, "acct_marked").deps,
+        loadReauth: async () => ({
+          reason: "expired",
+          metadata: {
+            issuer: "https://logto.test/oidc",
+            clientId: "app_1",
+            resource: "https://api.test",
+            scopes: [],
+          },
+          at: NOW,
+        }),
+      })
+    ).toBeNull()
+    expect(task).not.toHaveBeenCalled()
+  })
+
+  it("propagates an unreadable keyring instead of treating it as signed out", async () => {
+    const task = jest.fn(async () => "finished")
+    await expect(
+      withClearedLogtoCredentials(task, {
+        ...memorySession(null, "acct_unreadable").deps,
+        load: async () => {
+          throw new Error("keyring locked")
+        },
+      })
+    ).rejects.toThrow("keyring locked")
+    expect(task).not.toHaveBeenCalled()
+  })
 })
 
 describe("resolveLogtoSession", () => {
@@ -973,6 +1063,7 @@ describe("signOutFromLogto", () => {
       signOutRevocationWarning({
         hadSession: true,
         cleared: true,
+        cleanup: { status: "none" },
         refreshTokenRevocation: { status: "unsupported" },
         accessTokenRevocation: { status: "unsupported" },
         endSessionUrl: null,
@@ -982,6 +1073,7 @@ describe("signOutFromLogto", () => {
       signOutRevocationWarning({
         hadSession: true,
         cleared: true,
+        cleanup: { status: "none" },
         refreshTokenRevocation: { status: "unsupported" },
         accessTokenRevocation: { status: "failed", reason: "down" },
         endSessionUrl: null,
@@ -991,6 +1083,7 @@ describe("signOutFromLogto", () => {
       signOutRevocationWarning({
         hadSession: false,
         cleared: true,
+        cleanup: { status: "none" },
         refreshTokenRevocation: { status: "unsupported" },
         accessTokenRevocation: null,
         endSessionUrl: null,

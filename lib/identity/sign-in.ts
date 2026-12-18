@@ -45,6 +45,7 @@ import {
 } from "@/types/identity"
 
 import type { LogtoSession } from "@/lib/logto/client"
+import { isSupersededAuthError } from "./auth-operation"
 import { isOfficialIssuer } from "./official-deployment"
 import { readLogtoIdentity, type LogtoIdentity } from "./logto-claims"
 import {
@@ -102,6 +103,12 @@ export interface SignedInIdentity {
   /** Absent when the token carried no organization to take a role in. */
   orgRole?: OrgRole
   binding: UserBindingRow
+  /**
+   * The person is bound but their cached profile (the projection rows) could
+   * not be written. The sign-in stands; the cache is repaired later for the
+   * same person (`identity-reconcile.ts`).
+   */
+  projectionPending?: true
 }
 
 /**
@@ -256,16 +263,43 @@ export async function bindSignedInIdentity(
     }
   }
 
+  const resolved = signedInIdentityFor({ user, org, orgRole }, binding)
+
+  deps.assertCurrent?.()
+  try {
+    if (deps.assertCurrent) await deps.projection?.upsert(resolved, deps.assertCurrent)
+    else await deps.projection?.upsert(resolved)
+  } catch (error) {
+    // A profile switch, a lost auth lock or a newer sign-in means this identity
+    // no longer belongs here: that is not a cache fault and must not pass.
+    if (isSupersededAuthError(error)) throw error
+    deps.assertCurrent?.()
+    // The binding is written and the credentials are committed, so a re-read
+    // already says "active". Failing the sign-in now would contradict it. The
+    // cache is a copy, so the sign-in stands and the copy is repaired later.
+    console.warn("[identity] the signed-in person's profile could not be cached", error)
+    resolved.projectionPending = true
+  }
+  deps.assertCurrent?.()
+  return resolved
+}
+
+/**
+ * The identity a binding and the claims of its session describe, with the
+ * binding's user id winning: it may be the server's canonical id rather than
+ * the derived one (`reconcile-user-id.ts`). Shared by sign-in and by the
+ * projection repair, so both write the same rows.
+ */
+export function signedInIdentityFor(
+  claims: { user: User; org?: Org; orgRole?: OrgRole },
+  binding: UserBindingRow
+): SignedInIdentity {
+  const { user, org, orgRole } = claims
   const resolved: SignedInIdentity = {
     user: binding.userId === user.id ? user : { ...user, id: binding.userId },
     binding,
   }
   if (org) resolved.org = org
   if (orgRole) resolved.orgRole = orgRole
-
-  deps.assertCurrent?.()
-  if (deps.assertCurrent) await deps.projection?.upsert(resolved, deps.assertCurrent)
-  else await deps.projection?.upsert(resolved)
-  deps.assertCurrent?.()
   return resolved
 }

@@ -92,8 +92,11 @@ export interface LogtoAppSessionDeps {
   beforeCommit?: (candidate: LogtoSession) => Promise<void>
   /** Publish local identity only after credential persistence succeeds. */
   afterCommit?: (candidate: LogtoSession, context: LogtoAuthCommitContext) => Promise<void>
-  /** Finish local identity deactivation while the logout commit is still exclusive. */
-  afterClear?: (context: LogtoAuthCommitContext) => Promise<void>
+  /**
+   * Finish local identity deactivation while the logout commit is still
+   * exclusive. What it resolves with is reported back as `cleanup.detail`.
+   */
+  afterClear?: (context: LogtoAuthCommitContext) => Promise<unknown>
   loadRevision?: typeof loadLogtoAuthRevision
   saveRevision?: typeof saveLogtoAuthRevision
   fetchImpl?: typeof fetch
@@ -475,6 +478,44 @@ function sameStoredSession(left: LogtoSession | null, right: LogtoSession): bool
   )
 }
 
+function lockStillHeld(assertHeld: () => void): boolean {
+  try {
+    assertHeld()
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Run `task` under the auth lock only while this profile verifiably holds no
+ * credentials: no session and no re-authentication marker were READ (a read
+ * that throws, a locked keyring, propagates instead of counting as absent).
+ *
+ * For finishing an interrupted sign-out: the binding deactivation that should
+ * have followed the clear is redone only when the clear demonstrably happened
+ * and no newer sign-in has committed since. Resolves `null` without running
+ * the task otherwise. `context.authRevision` is the persisted revision the
+ * task's host writes are fenced to, as after a sign-out's own clear.
+ */
+export async function withClearedLogtoCredentials<T>(
+  task: (context: LogtoAuthCommitContext) => Promise<T>,
+  deps: LogtoAppSessionDeps = {}
+): Promise<T | null> {
+  const localAccountId = deps.localAccountId ?? getActiveAccountId()
+  deps = { ...deps, localAccountId }
+  const load = deps.load ?? loadLogtoSession
+  const loadReauth = deps.loadReauth ?? loadLogtoReauthMarker
+  return withAuthLock(localAccountId, deps, async (assertHeld) => {
+    if (await load(localAccountId)) return null
+    if (await loadReauth(localAccountId)) return null
+    assertHeld()
+    const raw = usesAtomicStorage(deps) ? await loadRevisionValue(deps) : null
+    assertHeld()
+    return task({ assertCurrent: assertHeld, ...(raw ? { authRevision: raw } : {}) })
+  })
+}
+
 function withAuthLock<T>(
   key: string,
   deps: LogtoAppSessionDeps,
@@ -554,11 +595,23 @@ export interface LogtoSignOutOptions {
   postLogoutRedirectUri?: string
 }
 
+/**
+ * The local cleanup that runs once the credentials are cleared (`afterClear`).
+ *
+ * - `none`: no cleanup was asked for.
+ * - `done`: it finished; `detail` is what it resolved with.
+ * - `failed`: it threw. The credentials stay cleared (restoring them would
+ *   revive a login the person ended) and the caller decides what is left over.
+ */
+export type LogtoSignOutCleanup =
+  { status: "none" } | { status: "done"; detail: unknown } | { status: "failed"; error: unknown }
+
 export interface LogtoSignOutReport {
   /** Whether there was a session to sign out of. */
   hadSession: boolean
   /** Local material is always cleared, whatever the issuer said. */
   cleared: true
+  cleanup: LogtoSignOutCleanup
   refreshTokenRevocation: LogtoRevocationOutcome | null
   accessTokenRevocation: LogtoRevocationOutcome | null
   /**
@@ -587,12 +640,18 @@ export function signOutLeftTokensLive(report: LogtoSignOutReport): boolean {
 }
 
 /**
- * Sign out: revoke at the issuer (best effort, reported), then drop the
- * session and any re-authentication marker from the keyring.
+ * Sign out: drop the session and any re-authentication marker from the
+ * keyring, finish the local cleanup, then revoke at the issuer (best effort,
+ * reported).
  *
  * Local clearing and identity deactivation finish before issuer work. A delayed
  * revocation cannot erase a newer login, and a failed local delete propagates
- * instead of reporting a successful sign-out.
+ * instead of reporting a successful sign-out: nothing changed, so it is a plain
+ * failure. Once the credentials ARE cleared, a failing cleanup no longer stops
+ * the rest. Observers still learn the scope changed and the captured tokens
+ * are still revoked; the failure is reported in `cleanup`. Only losing the
+ * auth lock (or the profile) mid-cleanup propagates, because then a newer
+ * sign-in may own what follows.
  */
 export async function signOutFromLogto(
   deps: LogtoAppSessionDeps = {},
@@ -605,17 +664,28 @@ export async function signOutFromLogto(
   const discover = deps.discover ?? discoverLogtoEndpoints
   const shouldRevoke = options.revoke ?? true
 
+  let cleanup: LogtoSignOutCleanup = { status: "none" }
+  let cleanupLostLock: unknown = null
   const session = await withAuthLock(localAccountId, deps, async (assertHeld) => {
     const current = await load(localAccountId)
     assertHeld()
     const context = await commitMutation(deps, { kind: "clear" }, assertHeld)
     assertHeld()
-    await deps.afterClear?.(context)
+    if (deps.afterClear) {
+      try {
+        cleanup = { status: "done", detail: await deps.afterClear(context) }
+      } catch (error) {
+        cleanup = { status: "failed", error }
+        if (!lockStillHeld(assertHeld)) cleanupLostLock = error
+      }
+    }
     return current
   })
   // Immediately invalidate collaboration caches and live views as soon as local
-  // credentials are cleared, before issuer revocation round-trips finish.
+  // credentials are cleared, before issuer revocation round-trips finish. This
+  // runs on every branch past the clear, including a failed cleanup.
   notifyAccountScopeChanged()
+  if (cleanupLostLock !== null) throw cleanupLostLock
   let refreshTokenRevocation: LogtoRevocationOutcome | null = null
   let accessTokenRevocation: LogtoRevocationOutcome | null = null
   let endSessionUrl: string | null = null
@@ -652,6 +722,7 @@ export async function signOutFromLogto(
   return {
     hadSession: Boolean(session),
     cleared: true,
+    cleanup,
     refreshTokenRevocation,
     accessTokenRevocation,
     endSessionUrl,

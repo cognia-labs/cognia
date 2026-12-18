@@ -31,6 +31,7 @@ function report(over: Partial<LogtoSignOutReport> = {}): LogtoSignOutReport {
     refreshTokenRevocation: { status: "revoked" },
     accessTokenRevocation: { status: "revoked" },
     endSessionUrl: null,
+    cleanup: { status: "none" },
     ...over,
   }
 }

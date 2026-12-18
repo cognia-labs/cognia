@@ -228,7 +228,7 @@ describe("web provider secret store", () => {
 
     const removed = await deleteWebSecretsByPrefix("mcp-account:acct_a:", {
       vaultPrefix: "keyring:mcp-credentials/v1:",
-      accountId: "acct_a",
+      localAccountId: "acct_a",
     })
     expect(removed).toBe(1)
     expect(await device.load("mcp-account:acct_a:s1")).toBeNull()
@@ -253,7 +253,7 @@ describe("web provider secret store", () => {
     mockGetActiveBrowserVault.mockReturnValue(vaultWithPrefix)
     const vaultRemoved = await deleteWebSecretsByPrefix("mcp-account:acct_a:", {
       vaultPrefix: "keyring:mcp-credentials/v1:",
-      accountId: "acct_a",
+      localAccountId: "acct_a",
     })
     expect(vaultRemoved).toBe(1)
     expect(vault.values.has("keyring:mcp-credentials/v1:mcp-account:acct_a:vault-only")).toBe(false)
@@ -264,7 +264,7 @@ describe("web provider secret store", () => {
     mockDeleteBrowserVaultSecretsByPrefix.mockResolvedValueOnce(2)
     const lockedRemoved = await deleteWebSecretsByPrefix("mcp-account:acct_a:", {
       vaultPrefix: "keyring:mcp-credentials/v1:",
-      accountId: "acct_a",
+      localAccountId: "acct_a",
     })
     expect(mockDeleteBrowserVaultSecretsByPrefix).toHaveBeenCalledWith(
       "acct_a",

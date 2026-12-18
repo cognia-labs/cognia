@@ -359,7 +359,7 @@ export function createWebProviderSecretStore(
  */
 export async function deleteWebSecretsByPrefix(
   prefix: string,
-  options?: { vaultPrefix?: string; accountId?: string }
+  options?: { vaultPrefix?: string; localAccountId?: string }
 ): Promise<number> {
   if (!prefix || typeof indexedDB === "undefined") return 0
   const rows = await database().secrets.where("name").startsWith(prefix).toArray()
@@ -368,13 +368,15 @@ export async function deleteWebSecretsByPrefix(
   const vaultFullPrefix = `${vaultPrefix}${prefix}`
   const vaultMatches =
     vault !== null &&
-    (!options?.accountId || !vault.localAccountId || vault.localAccountId === options.accountId)
+    (!options?.localAccountId ||
+      !vault.localAccountId ||
+      vault.localAccountId === options.localAccountId)
 
   let removed = 0
   let purgedVaultDirectly = false
   // Purge secrets stored directly in the Browser Vault (which deletes its
   // device-wrapped copy on save/promotion). When the vault is locked or belongs
-  // to another account, delete matching rows directly by (accountId, name)
+  // to another account, delete matching rows directly by (local account, name)
   // prefix in IndexedDB so locked MCP secrets never survive clear-all.
   if (
     vaultMatches &&
@@ -386,8 +388,8 @@ export async function deleteWebSecretsByPrefix(
       vault as { deleteSecretsByPrefix: (p: string) => Promise<number> }
     ).deleteSecretsByPrefix(vaultFullPrefix)
     purgedVaultDirectly = true
-  } else if (options?.accountId && typeof deleteBrowserVaultSecretsByPrefix === "function") {
-    removed += await deleteBrowserVaultSecretsByPrefix(options.accountId, vaultFullPrefix)
+  } else if (options?.localAccountId && typeof deleteBrowserVaultSecretsByPrefix === "function") {
+    removed += await deleteBrowserVaultSecretsByPrefix(options.localAccountId, vaultFullPrefix)
     purgedVaultDirectly = true
   }
 
@@ -396,7 +398,7 @@ export async function deleteWebSecretsByPrefix(
     if (vaultMatches && vault) {
       await vault.deleteSecret(`${vaultPrefix}${row.name}`)
       await deviceStore.delete(row.name)
-    } else if (vault === null && options?.accountId && !purgedVaultDirectly) {
+    } else if (vault === null && options?.localAccountId && !purgedVaultDirectly) {
       const existing = parseWebSecretEnvelope(await deviceStore.load(row.name).catch(() => null))
       const clock = nextEnvelopeClock(existing)
       await deviceStore.save(

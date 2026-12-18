@@ -5,7 +5,12 @@ import { renderHook, act } from "@testing-library/react"
 
 import type { AppSettings, UserProfile } from "@cognia/agent-config-types"
 
-import { resolveAvatarUrl, resolveDisplayName, useUserProfile } from "./use-user-profile"
+import {
+  resolveAvatarUrl,
+  resolveDisplayName,
+  resolveDisplayNameWithSource,
+  useUserProfile,
+} from "./use-user-profile"
 
 interface MockState {
   settings: Partial<AppSettings> | null
@@ -25,6 +30,24 @@ jest.mock("@/lib/subscription/anthropic/hooks", () => ({
   useActiveAnthropicCredential: jest.fn(),
 }))
 
+// The open database, switched the way `activateAccountDatabase` does it:
+// name first, then the listeners, synchronously.
+let mockDatabaseName = "cognia-account-acct_a-encrypted-v1"
+const mockDatabaseListeners = new Set<(next: string, prev: string) => void>()
+jest.mock("@/lib/db/schema", () => ({
+  activeDatabaseName: () => mockDatabaseName,
+  onActiveDatabaseChange: (listener: (next: string, prev: string) => void) => {
+    mockDatabaseListeners.add(listener)
+    return () => mockDatabaseListeners.delete(listener)
+  },
+}))
+
+function switchDatabase(name: string): void {
+  const previous = mockDatabaseName
+  mockDatabaseName = name
+  for (const listener of [...mockDatabaseListeners]) listener(name, previous)
+}
+
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useActiveAnthropicCredential } from "@/lib/subscription/anthropic/hooks"
 
@@ -43,6 +66,7 @@ const setCredential = (email: string | undefined, loading = false) => {
 }
 
 beforeEach(() => {
+  mockDatabaseName = "cognia-account-acct_a-encrypted-v1"
   mockState.settings = null
   mockState.loaded = false
   mockState.save = jest.fn().mockResolvedValue(undefined)
@@ -74,6 +98,26 @@ describe("resolveDisplayName", () => {
   it("returns null when nothing is available", () => {
     expect(resolveDisplayName(undefined, undefined)).toBeNull()
     expect(resolveDisplayName({}, "")).toBeNull()
+  })
+})
+
+describe("resolveDisplayNameWithSource", () => {
+  it("names the app profile when a custom name is set", () => {
+    expect(resolveDisplayNameWithSource({ displayName: "Max" }, "someone@example.com")).toEqual({
+      name: "Max",
+      source: "app-profile",
+    })
+  })
+
+  it("says when the name is only the model subscription's email prefix", () => {
+    expect(resolveDisplayNameWithSource({}, "max@example.com")).toEqual({
+      name: "max",
+      source: "subscription-email",
+    })
+  })
+
+  it("returns null when nothing resolves", () => {
+    expect(resolveDisplayNameWithSource(undefined, undefined)).toBeNull()
   })
 })
 
@@ -156,5 +200,62 @@ describe("useUserProfile", () => {
     })
     const patch = mockState.save.mock.calls[0][0] as { profile: UserProfile }
     expect(patch.profile.bio).toBe("hello")
+  })
+
+  it("labels where the shown name comes from", () => {
+    mockState.settings = { profile: { displayName: "Custom Name" } }
+    mockState.loaded = true
+    setCredential("someone@example.com")
+    const custom = renderHook(() => useUserProfile())
+    expect(custom.result.current.displayNameSource).toBe("app-profile")
+    custom.unmount()
+
+    mockState.settings = { profile: {} }
+    const derived = renderHook(() => useUserProfile())
+    expect(derived.result.current.displayNameSource).toBe("subscription-email")
+    derived.unmount()
+
+    setCredential(undefined)
+    const none = renderHook(() => useUserProfile())
+    expect(none.result.current.displayNameSource).toBeNull()
+  })
+
+  it("does not show the previous profile's avatar or name after a switch, until its own settings arrive", () => {
+    mockState.settings = {
+      profile: { displayName: "Alpha", avatarDataUrl: "data:image/webp;base64,ALPHA" },
+    }
+    mockState.loaded = true
+    setCredential("alpha@example.com")
+    const { result, rerender } = renderHook(() => useUserProfile())
+    expect(result.current.resolvedDisplayName).toBe("Alpha")
+    expect(result.current.resolvedAvatarUrl).toBe("data:image/webp;base64,ALPHA")
+
+    // The window opens Beta's database; the store still holds Alpha's settings.
+    act(() => switchDatabase("cognia-account-acct_b-encrypted-v1"))
+    expect(result.current.loaded).toBe(false)
+    expect(result.current.profile).toEqual({})
+    expect(result.current.resolvedDisplayName).toBeNull()
+    expect(result.current.resolvedAvatarUrl).toBeNull()
+    expect(result.current.email).toBe("")
+
+    // Beta's row is read back into the store: a new object, from Beta's database.
+    mockState.settings = { profile: { displayName: "Beta" } }
+    rerender()
+    expect(result.current.loaded).toBe(true)
+    expect(result.current.resolvedDisplayName).toBe("Beta")
+    expect(result.current.resolvedAvatarUrl).toBeNull()
+  })
+
+  it("refuses to write another profile's fields into the profile just opened", async () => {
+    mockState.settings = { profile: { displayName: "Alpha", bio: "alpha's bio" } }
+    mockState.loaded = true
+    const { result } = renderHook(() => useUserProfile())
+    // Tag Alpha's object with Alpha's database before the switch.
+    expect(result.current.resolvedDisplayName).toBe("Alpha")
+    act(() => switchDatabase("cognia-account-acct_b-encrypted-v1"))
+    await act(async () => {
+      await result.current.save({ displayName: "late edit" })
+    })
+    expect(mockState.save).not.toHaveBeenCalled()
   })
 })

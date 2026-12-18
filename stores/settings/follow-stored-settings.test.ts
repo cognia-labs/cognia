@@ -83,6 +83,49 @@ describe("followStoredSettings", () => {
     await waitFor(() => expect(useSettingsStore.getState().settings?.fontScale).toBe("lg"))
   })
 
+  it("reads a database it moved to even when its row carries the same stamp", async () => {
+    // Another profile's row with the very same `updatedAt` (a profile restored
+    // from this one's backup): the stamp alone would keep the previous
+    // profile's settings, display name and avatar included, on screen.
+    const stamp = (await getDb().settings.get("singleton"))!.updatedAt
+    const previous = new CogniaDB(`follow-previous-${Date.now()}`, "follow-test")
+    await previous.open()
+    await previous.settings.put({
+      ...DEFAULTS,
+      theme: "light",
+      profile: { displayName: "Previous" },
+      updatedAt: stamp,
+    })
+    // The store holds the previous profile's settings, as it does right after
+    // an in-place switch.
+    useSettingsStore.setState({
+      settings: {
+        ...useSettingsStore.getState().settings!,
+        theme: "light",
+        profile: { displayName: "Previous" },
+        updatedAt: stamp,
+      },
+    })
+    let active: CogniaDB = previous
+    let notify: () => void = () => {}
+    stop = followStoredSettings({
+      activeDb: () => active,
+      subscribeScope: (listener) => {
+        notify = listener
+        return () => {}
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(useSettingsStore.getState().settings?.profile?.displayName).toBe("Previous")
+
+    // Switch to the real active database, whose row carries the same stamp.
+    active = getDb()
+    notify()
+    await waitFor(() => expect(useSettingsStore.getState().settings?.theme).toBe("dark"))
+    expect(useSettingsStore.getState().settings?.profile?.displayName).toBeUndefined()
+    previous.close()
+  })
+
   it("stops following when disposed", async () => {
     stop = followStoredSettings()
     stop()
