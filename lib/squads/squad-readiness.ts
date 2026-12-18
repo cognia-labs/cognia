@@ -17,6 +17,8 @@
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
 import type { SessionSshWorkspaceBinding } from "@/types/execution-context"
 import type { ProjectEnvironmentVersion } from "@/types/project-environment"
+import type { MemberBindingIssue } from "./teammate/member-binding-preflight"
+import type { MemberBindingDiagnosticCode } from "./teammate/member-execution-target"
 
 export type SquadReadinessBlockerCode =
   /** No `repositories[]` entry with `role: "primary"`. */
@@ -35,6 +37,12 @@ export type SquadReadinessBlockerCode =
   | "host_unavailable"
   /** The roster has no worker teammate. */
   | "no_teammates"
+  /**
+   * A member's execution binding cannot run: an unknown or disabled
+   * deployment, a credential it does not hold, a model role nothing resolves,
+   * or a pair that contradicts it (`./teammate/member-execution-target.ts`).
+   */
+  | "member_binding_invalid"
   // ── A run in a lightweight SSH workspace (ADR-0082, 2026-12-17 amendment) ──
   /** The SSH host this workspace uses is no longer saved here, or another Host dials it. */
   | "remote_profile_unavailable"
@@ -85,6 +93,10 @@ export type SquadReadinessAction =
   | "init_remote_repository"
   /** Edit the Squad's members. */
   | "configure_teammates"
+  /** Open the provider's settings (enable it, add its key). */
+  | "configure_provider"
+  /** Open the model routing settings (alias entries for a model role). */
+  | "configure_routing"
   /** Edit the Squad's delivery and integration settings. */
   | "configure_delivery"
 
@@ -109,6 +121,14 @@ export interface SquadReadinessBlocker {
     dirtyFiles?: number
     /** The members a blocker names. */
     teammateIds?: string[]
+    /** What is wrong with a member's binding, for `member_binding_invalid`. */
+    binding?: {
+      issue: MemberBindingDiagnosticCode
+      deploymentRef?: string
+      providerId?: string
+      role?: string
+      model?: string
+    }
   }
 }
 
@@ -145,6 +165,12 @@ export interface SquadReadinessDeps {
   inspectRemoteWorkspace?: (
     binding: SessionSshWorkspaceBinding
   ) => Promise<RemoteWorkspaceInspection>
+  /** The members whose execution binding cannot run. */
+  memberBindingIssues?: (
+    input: Pick<EvaluateSquadReadinessInput, "team"> & {
+      teammates: NonNullable<EvaluateSquadReadinessInput["teammates"]>
+    }
+  ) => Promise<MemberBindingIssue[]>
   now?: () => number
 }
 
@@ -272,6 +298,37 @@ function remoteRepositoryBlockers(
   return blockers
 }
 
+async function defaultMemberBindingIssues(
+  input: Parameters<NonNullable<SquadReadinessDeps["memberBindingIssues"]>>[0]
+): Promise<MemberBindingIssue[]> {
+  const { loadMemberBindingIssues } = await import("./teammate/member-binding-preflight")
+  return loadMemberBindingIssues(input)
+}
+
+const BINDING_FIX_ACTION: Record<MemberBindingIssue["diagnostic"]["fix"], SquadReadinessAction> = {
+  member: "configure_teammates",
+  provider: "configure_provider",
+  routing: "configure_routing",
+}
+
+/** One blocker per member, with the action its fix lives behind. */
+function memberBindingBlockers(issues: readonly MemberBindingIssue[]): SquadReadinessBlocker[] {
+  return issues.map(({ teammateId, diagnostic }) => ({
+    code: "member_binding_invalid",
+    action: BINDING_FIX_ACTION[diagnostic.fix],
+    detail: {
+      ...(teammateId ? { teammateIds: [teammateId] } : {}),
+      binding: {
+        issue: diagnostic.code,
+        ...(diagnostic.deploymentRef ? { deploymentRef: diagnostic.deploymentRef } : {}),
+        ...(diagnostic.providerId ? { providerId: diagnostic.providerId } : {}),
+        ...(diagnostic.role ? { role: diagnostic.role } : {}),
+        ...(diagnostic.model ? { model: diagnostic.model } : {}),
+      },
+    },
+  }))
+}
+
 function defaultWorkspaceControllerAvailable(): Promise<boolean> {
   // The Registry controller opens dispatch leases through the native task
   // workspace crate, which only the desktop and headless hosts carry.
@@ -294,6 +351,15 @@ export async function evaluateSquadReadiness(
 
   if (input.teammates && !input.teammates.some((member) => member.role === "teammate")) {
     blockers.push({ code: "no_teammates", action: "add_teammate" })
+  }
+  if (input.teammates) {
+    // A store this host cannot read leaves the judgement to dispatch, which
+    // refuses the same binding with the same diagnostic.
+    const issues = await (deps.memberBindingIssues ?? defaultMemberBindingIssues)({
+      team: input.team,
+      teammates: input.teammates,
+    }).catch(() => [])
+    blockers.push(...memberBindingBlockers(issues))
   }
 
   const primaries = (config.repositories ?? []).filter(
@@ -415,6 +481,7 @@ export async function evaluateSquadReadiness(
 /** Every blocker code, in display order. Pinned by the i18n coverage test. */
 export const SQUAD_READINESS_BLOCKER_CODES: readonly SquadReadinessBlockerCode[] = [
   "no_teammates",
+  "member_binding_invalid",
   "missing_primary_repository",
   "ambiguous_primary_repository",
   "missing_environment_ref",

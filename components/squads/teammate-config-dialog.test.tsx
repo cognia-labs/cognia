@@ -19,6 +19,12 @@ jest.mock("dexie-react-hooks", () => ({
   },
 }))
 
+// The execution binding field lists deployment profiles; none are saved here.
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: (_query: unknown, _deps: unknown, initial: unknown) => initial,
+}))
+jest.mock("@/lib/db/provider-profiles", () => ({ listDeploymentProfiles: async () => [] }))
+
 jest.mock("@/lib/db/skills", () => ({ listSkills: jest.fn() }))
 jest.mock("@/lib/db/mcp-servers", () => ({ listMcpServers: jest.fn() }))
 jest.mock("@/lib/db/twins", () => ({ listTwins: jest.fn() }))
@@ -391,6 +397,28 @@ describe("TeammateConfigDialog", () => {
       expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
         "parameterHint.builtIn"
       )
+    })
+
+    it("says a member on a remote worker takes neither effort nor temperature", () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{
+            ...teammate,
+            config: {
+              provider: "openai",
+              execution: { mode: "inherit", executionTarget: { mode: "auto" } },
+            },
+          }}
+          team={team}
+        />
+      )
+      expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
+        "parameterHint.remote"
+      )
+      expect(screen.getByTestId("teammate-temperature-override")).toBeDisabled()
+      expect(screen.getByTestId("teammate-temperature-note")).toHaveTextContent("reach.remote")
     })
 
     it("offers the lead effort but no permission cap, and says why", () => {

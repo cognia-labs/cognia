@@ -44,16 +44,18 @@ export function TeammateTemperatureField({
   const t = useTranslations("agentTeamsWorkspace.teammateConfig.temperatureField")
   const switchId = useId()
   const overridden = typeof value === "number"
-  const blocked = reach === "never"
+  const blocked = reach === "never" || reach === "remote"
 
   const note =
     reach === "never"
       ? t("reach.never")
-      : reach === "textOnly"
-        ? t("reach.textOnly")
-        : reach === "squad"
-          ? t("reach.squad")
-          : undefined
+      : reach === "remote"
+        ? t("reach.remote")
+        : reach === "textOnly"
+          ? t("reach.textOnly")
+          : reach === "squad"
+            ? t("reach.squad")
+            : undefined
 
   return (
     <div className="space-y-2" data-testid={`${testIdPrefix}-field`}>

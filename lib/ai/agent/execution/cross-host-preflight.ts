@@ -19,6 +19,7 @@
 
 import type { AgentCapabilityId } from "@cognia/agent-config-types/agent-execution"
 import { validateHandoffEnvelope, type HandoffEnvelope } from "@cognia/agent/handoff-envelope"
+import { sameCredentialRef } from "@cognia/provider-types/profile-refs"
 
 export class CrossHostPreflightError extends Error {
   readonly code:
@@ -98,7 +99,10 @@ export function preflightCrossHostDispatch(
 
   // 3. Credential locality: the ref must resolve ON the target host.
   const credentialRef = input.envelope.execution.credentialProfileRef
-  if (credentialRef && !input.target.localCredentialProfileRefs.includes(credentialRef)) {
+  if (
+    credentialRef &&
+    !input.target.localCredentialProfileRefs.some((ref) => sameCredentialRef(ref, credentialRef))
+  ) {
     throw new CrossHostPreflightError("credential-not-local", [credentialRef])
   }
 

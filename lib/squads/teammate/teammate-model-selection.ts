@@ -54,6 +54,12 @@ export interface TeammateModelCatalog {
   providersServing(modelId: string): readonly string[]
   /** Enabled routing aliases (`fast`, `powerful`, …), lower-cased. */
   isAlias?(modelId: string): boolean
+  /**
+   * The model an enabled alias routes to on one provider, when the alias has
+   * an entry for it. Resolves a model role (`fast`) on a pinned deployment
+   * without handing the router a choice the pin forbids.
+   */
+  aliasModelFor?(alias: string, providerId: string): string | undefined
 }
 
 /**
@@ -71,14 +77,16 @@ export function teammateModelCatalog(
     if (!providers.includes(option.providerId)) providers.push(option.providerId)
     byModel.set(option.modelId, providers)
   }
-  const aliases = new Set(
-    (settings?.modelMappings ?? [])
-      .filter((mapping) => mapping.enabled)
-      .map((mapping) => mapping.alias.trim().toLowerCase())
-  )
+  const enabledMappings = (settings?.modelMappings ?? []).filter((mapping) => mapping.enabled)
+  const aliases = new Set(enabledMappings.map((mapping) => mapping.alias.trim().toLowerCase()))
   return {
     providersServing: (modelId) => byModel.get(modelId) ?? [],
     isAlias: (modelId) => modelId === "auto" || aliases.has(modelId.trim().toLowerCase()),
+    aliasModelFor: (alias, providerId) => {
+      const wanted = alias.trim().toLowerCase()
+      const mapping = enabledMappings.find((entry) => entry.alias.trim().toLowerCase() === wanted)
+      return mapping?.providers.find((entry) => entry.providerId === providerId)?.modelId
+    },
   }
 }
 
@@ -180,9 +188,11 @@ export type TeammateEngine = "claude-agent-sdk" | "ai-sdk" | "external"
  * - `always`: the Cognia loop (AI SDK) on the tool rail, and the text rail;
  * - `textOnly`: Claude Code takes no sampling temperature, so only the member's
  *   text-only turns (pure-reasoning dispatches, a host-less shell) carry it;
- * - `never`: an external agent runs its own sampling.
+ * - `never`: an external agent runs its own sampling;
+ * - `remote`: a remote worker runs the turn on its own settings. The handoff
+ *   envelope carries neither temperature nor effort, so neither reaches it.
  */
-export type TeammateTemperatureReach = "always" | "textOnly" | "never"
+export type TeammateTemperatureReach = "always" | "textOnly" | "never" | "remote"
 
 export interface TeammateParameterSupport {
   engine: TeammateEngine
@@ -201,11 +211,14 @@ export function teammateParameterSupport(input: {
   provider?: string
   /** An external preset reached through the capability bundle. */
   externalPresetId?: string
+  /** The member's binding targets a remote worker rather than this host. */
+  remote?: boolean
 }): TeammateParameterSupport {
   const external =
     (input.runtime !== undefined && input.runtime !== "claude") || Boolean(input.externalPresetId)
   if (external) return { engine: "external", temperature: "never" }
   const engine = defaultEngineForProvider(input.provider)
+  if (input.remote) return { engine, temperature: "remote" }
   return { engine, temperature: engine === "ai-sdk" ? "always" : "textOnly" }
 }
 

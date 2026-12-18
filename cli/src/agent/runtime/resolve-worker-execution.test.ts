@@ -27,12 +27,13 @@ describe("resolveWorkerExecutionProfile", () => {
       backendId: "builtin",
       runtimeAdapter: resolved.spec.runtimeAdapter,
       modelBindings: resolved.spec.modelBindings,
-      deploymentRefs: ["provider:openai"],
+      // The desktop's names: the deployment profile id and the key slot.
+      deploymentRefs: ["openai"],
       capabilities: resolved.spec.capabilities.effective,
     })
     expect(resolved.spec).toMatchObject({
       specVersion: 2,
-      deploymentRef: "provider:openai",
+      deploymentRef: "openai",
       modelBindings: { primary: "gpt-test" },
       credential: { profileRef: "credential:openai" },
       identity: { sessionId: "session-1", runId: "run-1" },

@@ -3,13 +3,17 @@
   "description": "编辑该队友的身份、提示词、工具与插件能力。",
   "executionBinding": {
     "candidateIds": "候选部署",
-    "candidateIdsHint": "协调者只能在这些部署 id 中选择（当前默认选第一个候选）。",
-    "candidateIdsPlaceholder": "dep-a, dep-b",
+    "candidateIdsHint": "成员在第一个已开启且未处于冷却中的候选部署上运行。若在任何工具运行前遇到限流，本轮会切换到下一个候选。",
+    "credentialEnv": "环境变量 {name}",
+    "credentialNone": "部署自身的凭据",
     "credentialProfileRef": "凭证档案",
-    "credentialProfileRefPlaceholder": "凭证档案引用",
+    "credentialProviderKey": "{name} API 密钥",
     "credentialRefHint": "指向凭证存储的引用——绝不是原始密钥。",
+    "credentialSecret": "密钥库条目 {name}",
+    "credentialVault": "{name} 订阅账号",
+    "deploymentNone": "不固定部署（使用成员自己的模型）",
+    "deploymentOff": "{id}（已关闭）",
     "deploymentRef": "部署档案",
-    "deploymentRefPlaceholder": "部署 id（如 dep-vendor-a）",
     "description": "该成员的引擎、部署与凭证如何绑定。仅引用——端点与密钥保存在 Provider Profile 中。",
     "hostAuto": "任一就绪 Worker",
     "hostLocal": "随协调器运行",
@@ -25,8 +29,12 @@
     "modelRoleInherit": "继承",
     "modelRolePowerful": "强力",
     "modelRolePrimary": "主力",
+    "noDeployments": "尚未配置任何部署。请先在 AI 连接中添加服务商。",
+    "previewCooling": "该部署池中的所有部署都在限流冷却中。下一轮会等待最早恢复的部署。",
+    "previewInvalid": "此绑定无法运行：{reason}",
     "previewNative": "原生委派",
     "previewOrchestrated": "编排委派（{reasons}）",
+    "previewRunsOn": "运行于 {deployment}{hasModel, select, yes { · {model}} other {}}",
     "remoteDispatchDisabled": "远程队友派发已关闭。请在 Fleet 设置中启用，或明确选择“与协调器一起运行”后重试。此任务不会在本地运行。",
     "remoteDispatchUnavailable": "远程队友派发无法启动持久化运行。请在小队运行准入恢复后重试。此任务不会在本地运行。",
     "remotePrerequisitesHint": "远程目标需要启用远程派发，并有在线、可参与调度且启用 Task Workspace 的 Worker。",
@@ -34,7 +42,9 @@
     "runtimeAuto": "自动",
     "runtimeClaudeSdk": "Claude Agent SDK",
     "runtimePolicy": "引擎",
-    "title": "执行绑定"
+    "title": "执行绑定",
+    "unknownDeploymentWarning": "该部署在此已不存在。请另选一个，否则该成员无法运行。",
+    "unknownRef": "{ref}（未找到）"
   },
   "inherit": "继承",
   "modelField": {
@@ -63,7 +73,8 @@
   "parameterHint": {
     "builtIn": "推理强度对所有引擎生效；预算降档时会被取消。权限上限只能收紧 Squad 的上限。",
     "external": "推理强度在 Agent 协议支持时传递。权限上限只能收紧 Squad 的上限；无法执行该上限的 Agent 会被拒绝。",
-    "lead": "Lead 在规划和审阅时不使用工具，因此只有推理强度生效。"
+    "lead": "Lead 在规划和审阅时不使用工具，因此只有推理强度生效。",
+    "remote": "该成员在远端 Worker 上运行，使用 Worker 自己的设置：推理强度和温度都不会传过去。权限上限在远端仍然生效，否则该轮会被拒绝。"
   },
   "rosterSection": {
     "description": "存在于队员行而非预设配置上的字段。",
@@ -90,6 +101,7 @@
     "override": "覆盖",
     "reach": {
       "never": "外部 Agent 自行采样，不会发送温度。",
+      "remote": "远端 Worker 使用自己的采样设置，不会发送温度。",
       "squad": "作用于 AI SDK 引擎上的成员和纯文本轮次。Claude Code 工具轮次和外部 Agent 不接受温度；Lead 使用自身设置。",
       "textOnly": "Claude Code 工具轮次不接受温度；该成员无工具运行时生效。"
     },

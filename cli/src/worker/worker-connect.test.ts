@@ -130,7 +130,7 @@ describe("worker connect contract", () => {
         profileVersion: 1,
         backendId: "builtin",
         modelBindings: { primary: "gpt-test" },
-        deploymentRefs: ["provider:openai"],
+        deploymentRefs: ["openai"],
       },
     })
     expect(manifest.hardCapabilities).toEqual(
@@ -262,6 +262,19 @@ describe("worker connect contract", () => {
       createdAt: "2026-08-12T00:00:00.000Z",
     }
     expect(validateWorkerHandoffExecution(manifest, handoff)).toEqual([])
+    // Refs compare canonically: the desktop's profile id against a worker that
+    // still advertises `provider:<id>`, padded credential strings alike.
+    expect(manifest.executionProfile!.deploymentRefs).toEqual(["openai"])
+    expect(
+      validateWorkerHandoffExecution(
+        {
+          ...manifest,
+          credentialProfileRefs: [" credential:openai"],
+          executionProfile: { ...manifest.executionProfile!, deploymentRefs: ["provider:openai"] },
+        },
+        { ...handoff, execution: { ...execution, deploymentRef: "openai" } }
+      )
+    ).toEqual([])
     const policyHandoff = {
       ...handoff,
       execution: {

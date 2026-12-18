@@ -101,6 +101,7 @@
     "blockedSummary": "{count, plural, =1 {1 thing} other {# things}} to fix before this Squad can run",
     "blockers": {
       "no_teammates": "No teammate to dispatch. Add at least one member besides the lead.",
+      "member_binding_invalid": "{member} can't run on its model binding: {reason}",
       "missing_primary_repository": "No repository is bound. Squads work inside one primary repository.",
       "ambiguous_primary_repository": "More than one primary repository is bound ({repositoryIds}). Keep exactly one.",
       "missing_environment_ref": "No environment is chosen. Every run starts from a saved environment version.",
@@ -127,6 +128,18 @@
       "remote_external_member": "Some members run an external agent, which works in a folder on this computer rather than on the SSH host. Switch them to the built-in agent.",
       "remote_member_fusion": "Some members answer with Router + Fusion, which can't work in an SSH folder. Set their Fusion action to Auto."
     },
+    "bindingIssues": {
+      "deployment_unknown": "it pins deployment \"{deploymentRef}\", which doesn't exist here. Choose another deployment.",
+      "deployment_disabled": "its deployment \"{deploymentRef}\" belongs to {providerId}, which is turned off. Turn the provider on.",
+      "credential_invalid": "its credential reference doesn't name a credential Cognia can use. Choose the credential again.",
+      "credential_mismatch": "its credential isn't the one deployment \"{deploymentRef}\" signs in with. Choose that deployment's credential.",
+      "role_unresolved": "nothing gives the {role} model role a model{hasProvider, select, yes { on {providerId}} other {}}. Set the role on the deployment, or add a {role} routing alias.",
+      "provider_conflict": "its model is set on {providerId}, but its binding pins deployment \"{deploymentRef}\". Make the two agree.",
+      "model_conflict": "its model \"{model}\" isn't the model its binding runs. Clear the model or the binding.",
+      "pool_empty": "its deployment pool is empty. Add at least one deployment.",
+      "pool_unavailable": "no deployment in its pool exists here and is turned on. Add or turn on one."
+    },
+    "memberFallback": "A member",
     "actions": {
       "bindWorkspaceRepository": "Bind workspace repository",
       "bindEnvironment": "Bind environment",
@@ -136,7 +149,9 @@
       "initRemoteRepository": "Initialize repository…",
       "configureTeammates": "Edit members",
       "configureDelivery": "Edit delivery settings",
-      "checkAgain": "Check again"
+      "checkAgain": "Check again",
+      "configureProvider": "Open provider settings",
+      "configureRouting": "Open model routing"
     },
     "bound": {
       "repository": "Repository bound: {path}",

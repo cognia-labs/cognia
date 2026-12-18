@@ -116,6 +116,20 @@ describe("preflightCrossHostDispatch", () => {
     }
   })
 
+  it("matches a credential the target spells differently but names the same slot", () => {
+    const result = run({
+      envelope: envelope({ credentialProfileRef: "credential:openai" }),
+      target: target({ localCredentialProfileRefs: [" credential:openai "] }),
+    })
+    expect(result.envelope.execution.credentialProfileRef).toBe("credential:openai")
+    expect(() =>
+      run({
+        envelope: envelope({ credentialProfileRef: "credential:openai" }),
+        target: target({ localCredentialProfileRefs: ["vault:openai"] }),
+      })
+    ).toThrow(CrossHostPreflightError)
+  })
+
   it("requires the single-writer lease BEFORE dispatch", () => {
     try {
       run({ leaseHeld: false })

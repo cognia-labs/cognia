@@ -110,6 +110,7 @@ export default defineHostModule({
     "lib/squads/team-wave-runner.ts",
     "lib/squads/team-workflow-id.ts",
     "lib/squads/teammate/execution-binding-resolver.ts",
+    "lib/squads/teammate/member-execution-target.ts",
     "lib/squads/teammate/teammate-model-selection.ts",
     "stores/squads/agent-team-store/selectors.ts",
     "stores/squads/agent-team-store/store.ts",

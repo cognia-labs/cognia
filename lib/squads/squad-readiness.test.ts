@@ -159,6 +159,94 @@ describe("evaluateSquadReadiness", () => {
     expect(result.blockers[0]?.code).toBe("environment_not_found")
   })
 
+  it("names each member whose binding cannot run, with the action that holds its fix", async () => {
+    const memberBindingIssues = jest.fn(async () => [
+      {
+        teammateId: "m1",
+        diagnostic: {
+          code: "deployment_unknown" as const,
+          fix: "member" as const,
+          deploymentRef: "gone",
+        },
+      },
+      {
+        teammateId: "m2",
+        diagnostic: {
+          code: "deployment_disabled" as const,
+          fix: "provider" as const,
+          deploymentRef: "openai",
+          providerId: "openai",
+        },
+      },
+      {
+        teammateId: "m3",
+        diagnostic: {
+          code: "role_unresolved" as const,
+          fix: "routing" as const,
+          role: "fast" as const,
+          providerId: "relay",
+        },
+      },
+    ])
+    const teammates = [{ role: "lead" as const }, { role: "teammate" as const, id: "m1" }]
+    const result = await evaluateSquadReadiness(
+      {
+        team: {
+          id: "t",
+          config: { repositories: [primary], environmentRef: env } as AgentTeamConfig,
+        },
+        teammates,
+      },
+      { ...ready, memberBindingIssues }
+    )
+    expect(memberBindingIssues).toHaveBeenCalledWith({
+      team: expect.objectContaining({ id: "t" }),
+      teammates,
+    })
+    expect(result.ready).toBe(false)
+    expect(result.blockers).toEqual([
+      {
+        code: "member_binding_invalid",
+        action: "configure_teammates",
+        detail: {
+          teammateIds: ["m1"],
+          binding: { issue: "deployment_unknown", deploymentRef: "gone" },
+        },
+      },
+      {
+        code: "member_binding_invalid",
+        action: "configure_provider",
+        detail: {
+          teammateIds: ["m2"],
+          binding: { issue: "deployment_disabled", deploymentRef: "openai", providerId: "openai" },
+        },
+      },
+      {
+        code: "member_binding_invalid",
+        action: "configure_routing",
+        detail: {
+          teammateIds: ["m3"],
+          binding: { issue: "role_unresolved", role: "fast", providerId: "relay" },
+        },
+      },
+    ])
+  })
+
+  it("leaves a binding it cannot judge to dispatch, and skips it for a definition-only check", async () => {
+    const failing = jest.fn(async () => {
+      throw new Error("db locked")
+    })
+    const config = { repositories: [primary], environmentRef: env } as AgentTeamConfig
+    expect(await evaluate(config, { ...ready, memberBindingIssues: failing })).toMatchObject({
+      ready: true,
+    })
+    await evaluateSquadReadiness(
+      { team: { id: "t", config } },
+      { ...ready, memberBindingIssues: failing }
+    )
+    expect(failing).toHaveBeenCalledTimes(1)
+  })
+
   it("lists every code exactly once", () => {
     expect(new Set(SQUAD_READINESS_BLOCKER_CODES).size).toBe(SQUAD_READINESS_BLOCKER_CODES.length)
   })

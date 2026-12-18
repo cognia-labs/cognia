@@ -148,6 +148,9 @@ export function ExecutionSection({ team }: ExecutionSectionProps) {
       <TeammateExecutionBindingField
         value={team.config.defaultExecution}
         onChange={saveDefaultExecution}
+        scope="team"
+        selection={effective}
+        catalog={catalog}
       />
 
       <div className="space-y-1">

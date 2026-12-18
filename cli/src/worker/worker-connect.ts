@@ -8,6 +8,7 @@ import path from "node:path"
 import { PassThrough, Writable } from "node:stream"
 
 import type { AgentWorkerManifestV1, HandoffEnvelope } from "@cognia/agent"
+import { sameCredentialRef, sameDeploymentRef } from "@cognia/provider-types/profile-refs"
 import {
   CAP_TURN_INTERRUPT_V1,
   CAP_WORKER_SELF_FENCE_V1,
@@ -329,14 +330,18 @@ export function validateWorkerHandoffExecution(
   ) {
     errors.push(`model binding ${execution.modelBindingRef} is unavailable`)
   }
-  if (execution.deploymentRef && !profile.deploymentRefs.includes(execution.deploymentRef)) {
-    errors.push(`deployment ${execution.deploymentRef} is unavailable`)
+  const { deploymentRef, credentialProfileRef } = execution
+  if (
+    deploymentRef &&
+    !profile.deploymentRefs.some((ref) => sameDeploymentRef(ref, deploymentRef))
+  ) {
+    errors.push(`deployment ${deploymentRef} is unavailable`)
   }
   if (
-    execution.credentialProfileRef &&
-    !manifest.credentialProfileRefs.includes(execution.credentialProfileRef)
+    credentialProfileRef &&
+    !manifest.credentialProfileRefs.some((ref) => sameCredentialRef(ref, credentialProfileRef))
   ) {
-    errors.push(`credential profile ${execution.credentialProfileRef} is unavailable`)
+    errors.push(`credential profile ${credentialProfileRef} is unavailable`)
   }
   for (const capability of execution.requiredCapabilities ?? []) {
     if (!profile.capabilities.includes(capability)) {

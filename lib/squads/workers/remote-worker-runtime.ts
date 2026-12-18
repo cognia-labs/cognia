@@ -5,6 +5,7 @@ import type {
   HandoffEnvelope,
 } from "@cognia/agent"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
+import { sameCredentialRef, sameDeploymentRef } from "@cognia/provider-types/profile-refs"
 import { isPlaceable } from "@/lib/placement/liveness"
 import { selectPlacement } from "@/lib/placement/select"
 import { PlacementWaitingError, type PlacementCandidate } from "@/lib/placement/types"
@@ -90,7 +91,13 @@ export function evaluateRemoteWorkerPlacement(
   if (requestedModels.some((model) => !workerModels.has(model))) {
     return { ready: false, reason: "model_mismatch" }
   }
-  if (spec.deploymentRef && !profile.deploymentRefs.includes(spec.deploymentRef)) {
+  // Both sides name refs canonically (`@cognia/provider-types/profile-refs`):
+  // a worker that still advertises `provider:<id>` serves deployment `<id>`.
+  const deploymentRef = spec.deploymentRef
+  if (
+    deploymentRef &&
+    !profile.deploymentRefs.some((ref) => sameDeploymentRef(ref, deploymentRef))
+  ) {
     return { ready: false, reason: "deployment_mismatch" }
   }
   if (
@@ -98,9 +105,10 @@ export function evaluateRemoteWorkerPlacement(
   ) {
     return { ready: false, reason: "capability_mismatch" }
   }
+  const credentialRef = spec.credential?.profileRef
   if (
-    spec.credential?.profileRef &&
-    !manifest.credentialProfileRefs.includes(spec.credential.profileRef)
+    credentialRef &&
+    !manifest.credentialProfileRefs.some((ref) => sameCredentialRef(ref, credentialRef))
   ) {
     return { ready: false, reason: "credential_missing" }
   }

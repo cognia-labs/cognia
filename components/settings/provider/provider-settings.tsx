@@ -31,7 +31,11 @@ import { getSubscriptionProvider } from "@/lib/subscription/core/provider-regist
 import { discoverSubscriptionModels } from "@/lib/subscription/core/model-discovery"
 import { discoverMagpieModels } from "@cognia/provider-core/providers/magpie"
 import { useProviderSettings } from "@/hooks/settings/use-provider-settings"
-import { PROVIDER_SETTINGS_PARAM as PROVIDER_PARAM } from "@/lib/settings/deep-link"
+import {
+  isProviderDeepLinkWorkspace,
+  PROVIDER_SETTINGS_PARAM as PROVIDER_PARAM,
+  PROVIDER_WORKSPACE_PARAM,
+} from "@/lib/settings/deep-link"
 import { useProviderManager } from "@/hooks/ai/use-provider-manager"
 import { useModelsDevCatalog } from "@/hooks/settings/use-models-dev-catalog"
 import { useOpenRouterCatalog } from "@/hooks/settings/use-openrouter-catalog"
@@ -187,11 +191,17 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
   const [showQuickAdd, setShowQuickAdd] = useState(false)
   const [customDialogOpen, setCustomDialogOpen] = useState(false)
   const [editingCustomId, setEditingCustomId] = useState<string | null>(null)
+  const searchParams = useSearchParams()
   // Below the split threshold the pane is one page at a time: the list, or
   // the detail (provider / compare / routing) with a back button. Starts on
-  // the list because that is what a phone shows first; a split pane never
-  // reads it.
-  const [stackedView, setStackedView] = useState<ProviderStackedView>("list")
+  // the list because that is what a phone shows first, unless a deep link
+  // names a provider or a pane (handled below); a split pane never reads it.
+  const [stackedView, setStackedView] = useState<ProviderStackedView>(() =>
+    searchParams.get(PROVIDER_PARAM) ||
+    isProviderDeepLinkWorkspace(searchParams.get(PROVIDER_WORKSPACE_PARAM))
+      ? "detail"
+      : "list"
+  )
   // Optimistic for the duration of the write, and not one render longer.
   // `setProviderUIPreferences` is queued behind every other provider mutation,
   // so reading the persisted value straight through would make the tab switch
@@ -291,19 +301,31 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
   // 70-odd rows for the one the error was about. Consumed once and stripped,
   // so a reload or a later visit is back on the user's own selection.
   const router = useRouter()
-  const searchParams = useSearchParams()
   const requestedProviderId = searchParams.get(PROVIDER_PARAM)
+  // `?providerWorkspace=` opens one pane: a model role nothing resolves points
+  // at the routing aliases. A named provider shows its own detail pane.
+  const requestedWorkspace = searchParams.get(PROVIDER_WORKSPACE_PARAM)
   useEffect(() => {
-    if (!requestedProviderId || !settingsLoaded) return
-    const known =
-      s.filteredProviders.some(([id]) => id === requestedProviderId) ||
-      Boolean(s.customProviders[requestedProviderId])
-    if (known) void s.setSelectedProviderId(requestedProviderId)
+    if ((!requestedProviderId && !requestedWorkspace) || !settingsLoaded) return
+    const known = requestedProviderId
+      ? s.filteredProviders.some(([id]) => id === requestedProviderId) ||
+        Boolean(s.customProviders[requestedProviderId])
+      : false
+    if (known && requestedProviderId) void s.setSelectedProviderId(requestedProviderId)
+    const workspace = isProviderDeepLinkWorkspace(requestedWorkspace)
+      ? requestedWorkspace
+      : known
+        ? "providers"
+        : undefined
+    // The persisted preference, not the optimistic override: this is a write
+    // to the store, the pane follows when it lands.
+    if (workspace) void setProviderUIPreferences({ workspace })
     const next = new URLSearchParams(searchParams.toString())
     next.delete(PROVIDER_PARAM)
+    next.delete(PROVIDER_WORKSPACE_PARAM)
     router.replace(`?${next.toString()}`, { scroll: false })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedProviderId, settingsLoaded])
+  }, [requestedProviderId, requestedWorkspace, settingsLoaded])
 
   const selectedId = selectionOverride ?? s.selectedProviderId
   const selectedBuiltIn = selectedId

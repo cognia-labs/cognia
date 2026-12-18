@@ -4696,13 +4696,17 @@
       "description": "Edit identity, prompt, tools, and plugin capabilities for this teammate.",
       "executionBinding": {
         "candidateIds": "Candidate deployments",
-        "candidateIdsHint": "The coordinator picks among these deployment ids only (currently: the first candidate is selected).",
-        "candidateIdsPlaceholder": "dep-a, dep-b",
+        "candidateIdsHint": "The member runs on the first candidate that is turned on and not cooling down. A rate limit before any tool ran moves the turn to the next one.",
+        "credentialEnv": "Environment variable {name}",
+        "credentialNone": "The deployment's own credential",
         "credentialProfileRef": "Credential profile",
-        "credentialProfileRefPlaceholder": "credential profile reference",
+        "credentialProviderKey": "{name} API key",
         "credentialRefHint": "A reference into the credential store — never a raw key.",
+        "credentialSecret": "Secret {name}",
+        "credentialVault": "{name} subscription",
+        "deploymentNone": "No deployment (the member's own model)",
+        "deploymentOff": "{id} (turned off)",
         "deploymentRef": "Deployment profile",
-        "deploymentRefPlaceholder": "deployment id (e.g. dep-vendor-a)",
         "description": "How this teammate's engine, deployment and credentials are bound. References only — endpoints and keys live in provider profiles.",
         "hostAuto": "Any ready worker",
         "hostLocal": "Run with coordinator",
@@ -4718,8 +4722,12 @@
         "modelRoleInherit": "Inherit",
         "modelRolePowerful": "Powerful",
         "modelRolePrimary": "Primary",
+        "noDeployments": "No deployment is set up yet. Add a provider in AI connections first.",
+        "previewCooling": "Every deployment in this pool is cooling down after a rate limit. The next turn waits for the first one to recover.",
+        "previewInvalid": "This binding can't run: {reason}",
         "previewNative": "Native delegation",
         "previewOrchestrated": "Orchestrated ({reasons})",
+        "previewRunsOn": "Runs on {deployment}{hasModel, select, yes { · {model}} other {}}",
         "remoteDispatchDisabled": "Remote teammate dispatch is disabled. Enable it in Fleet settings or explicitly choose Run with coordinator, then retry. This task will not run locally.",
         "remoteDispatchUnavailable": "Remote teammate dispatch could not start its durable run. Retry after restoring Squad run admission. This task will not run locally.",
         "remotePrerequisitesHint": "Remote targets require remote dispatch and an online, placement-ready worker with Task Workspace enabled.",
@@ -4727,7 +4735,9 @@
         "runtimeAuto": "Auto",
         "runtimeClaudeSdk": "Claude Agent SDK",
         "runtimePolicy": "Engine",
-        "title": "Execution binding"
+        "title": "Execution binding",
+        "unknownDeploymentWarning": "This deployment no longer exists here. Choose another one, or the member can't run.",
+        "unknownRef": "{ref} (not found)"
       },
       "inherit": "Inherit",
       "modelField": {
@@ -4756,7 +4766,8 @@
       "parameterHint": {
         "builtIn": "Effort reaches every engine; a budget downshift drops it. The permission cap can only narrow the Squad's.",
         "external": "Effort is passed to the agent where its protocol takes one. The permission cap can only narrow the Squad's; an agent that cannot enforce it is refused.",
-        "lead": "The lead plans and reviews without tools, so only effort applies."
+        "lead": "The lead plans and reviews without tools, so only effort applies.",
+        "remote": "This member runs on a remote worker, which uses its own settings: effort and temperature don't reach it. The permission cap still applies there, or the turn is refused."
       },
       "rosterSection": {
         "description": "Fields that live on the teammate row, not on its preset config.",
@@ -4783,6 +4794,7 @@
         "override": "Override",
         "reach": {
           "never": "External agents sample on their own; no temperature is sent.",
+          "remote": "A remote worker samples with its own settings; no temperature is sent.",
           "squad": "Applies to members on the AI SDK engine and to text-only turns. Claude Code tool turns and external agents don't take it; the lead keeps its own.",
           "textOnly": "Claude Code tool turns take no temperature; it applies when this member runs without tools."
         },
@@ -39355,11 +39367,13 @@
       "capabilityChipAria": "{capability} capability — {count} contributions",
       "capabilityChipLabel": "{name} · {count}",
       "configure": "Configure",
+      "dangerousPermissionsAria": "{count, plural, =1 {1 sensitive permission} other {# sensitive permissions}}",
       "disable": "Disable",
       "enable": "Enable",
       "erroredAria": "Plugin reported an error",
       "moreCapabilitiesAria": "{count} more capabilities",
       "openDetails": "Open details",
+      "permissionCount": "{count, plural, =0 {no permissions} =1 {1 permission} other {# permissions}}",
       "reviewPermissions": "Review permissions",
       "rollback": "Rollback…",
       "runtimeWarnings": {
@@ -39546,10 +39560,6 @@
       "chipReady": "cognia CLI ready",
       "description": "The plugin-author CLI scaffolds, builds, signs, and hot-reloads plugins.",
       "docs": "Docs",
-      "footBridgeDown": "{version} · bridge offline",
-      "footDesktopOnly": "desktop app only",
-      "footLine": "Cognia CLI · {detail}",
-      "footMissing": "not installed",
       "install": "Install cognia CLI",
       "installedUnknownVersion": "Installed",
       "missingHint": "Not found on your PATH. Install it to scaffold and hot-reload plugins.",
@@ -39825,9 +39835,7 @@
         "switchFailed": "Could not switch to {name}",
         "switchTo": "Switch to",
         "switched": "Switched to {name}",
-        "triggerLabel": "Cogset",
-        "triggerTooltip": "Running Cogset: {name} ({members}). Switch, manage or share",
-        "triggerTooltipNone": "No Cogset applied. Switch, manage or share"
+        "triggerLabel": "Cogset"
       }
     },
     "comparison": {
@@ -41486,7 +41494,6 @@
       "detailSheetLabel": "Plugin detail",
       "devtools": "Devtools",
       "discover": "Discover",
-      "footEntryAria": "{section}: {status}",
       "governance": "Governance",
       "governanceSub": {
         "analytics": "Analytics",
@@ -41516,11 +41523,6 @@
       "installedDesktopOnly": "Desktop only — install requires the native app",
       "installedDesktopOnlyHint": "Plugins are installed and run by the Cognia desktop app. Open it on your desktop to install or update this one.",
       "installing": "Installing…",
-      "permissionCount": {
-        "aria": "{count, plural, =1 {Declares 1 permission} other {Declares # permissions}}",
-        "ariaSensitive": "{count, plural, =1 {Declares 1 permission} other {Declares # permissions}}, {sensitive, plural, =1 {1 sensitive} other {# sensitive}}",
-        "label": "{count, plural, =1 {1 permission} other {# permissions}}"
-      },
       "retry": "Retry",
       "uninstall": "Uninstall",
       "uninstalling": "Uninstalling…"
@@ -41624,8 +41626,6 @@
     "title": "Plugins",
     "toolbar": {
       "checkUpdates": "Check for updates",
-      "checkUpdatesHint": "Check installed plugins for updates",
-      "checkUpdatesWithCount": "{count, plural, one {# update available} other {# updates available}} — review and install",
       "clearSearch": "Clear search",
       "convertPlugin": "Convert plugin…",
       "desktopOnlyGroupHint": "These install from disk or a git checkout, which runs in the desktop backend.",
@@ -41658,7 +41658,6 @@
       "groupManifest": "Manifest",
       "groupWasm": "Plugin bundle",
       "install": "Install",
-      "installHint": "Install a plugin from a file, URL, Git, a Cogpack or another ecosystem",
       "loadUnpacked": "Load unpacked…",
       "moreActions": "More plugin actions",
       "syncDone": "Registry synced — {count, plural, =0 {no updates available} one {# update available} other {# updates available}}",
@@ -68295,10 +68294,23 @@
         "bindWorkspaceRepository": "Bind workspace repository",
         "checkAgain": "Check again",
         "configureDelivery": "Edit delivery settings",
+        "configureProvider": "Open provider settings",
+        "configureRouting": "Open model routing",
         "configureTeammates": "Edit members",
         "createDefaultEnvironment": "Create a default environment",
         "initRemoteRepository": "Initialize repository…",
         "openEnvironments": "Open environments"
+      },
+      "bindingIssues": {
+        "credential_invalid": "its credential reference doesn't name a credential Cognia can use. Choose the credential again.",
+        "credential_mismatch": "its credential isn't the one deployment \"{deploymentRef}\" signs in with. Choose that deployment's credential.",
+        "deployment_disabled": "its deployment \"{deploymentRef}\" belongs to {providerId}, which is turned off. Turn the provider on.",
+        "deployment_unknown": "it pins deployment \"{deploymentRef}\", which doesn't exist here. Choose another deployment.",
+        "model_conflict": "its model \"{model}\" isn't the model its binding runs. Clear the model or the binding.",
+        "pool_empty": "its deployment pool is empty. Add at least one deployment.",
+        "pool_unavailable": "no deployment in its pool exists here and is turned on. Add or turn on one.",
+        "provider_conflict": "its model is set on {providerId}, but its binding pins deployment \"{deploymentRef}\". Make the two agree.",
+        "role_unresolved": "nothing gives the {role} model role a model{hasProvider, select, yes { on {providerId}} other {}}. Set the role on the deployment, or add a {role} routing alias."
       },
       "blockedSummary": "{count, plural, =1 {1 thing} other {# things}} to fix before this Squad can run",
       "blockers": {
@@ -68306,6 +68318,7 @@
         "environment_not_found": "The chosen environment version was deleted. Choose another.",
         "environment_unenforceable": "This computer can't provide what the environment needs ({missingCapabilities}).",
         "host_unavailable": "Squads run in the Cognia desktop app. Start this one there.",
+        "member_binding_invalid": "{member} can't run on its model binding: {reason}",
         "missing_environment_ref": "No environment is chosen. Every run starts from a saved environment version.",
         "missing_primary_repository": "No repository is bound. Squads work inside one primary repository.",
         "no_teammates": "No teammate to dispatch. Add at least one member besides the lead.",
@@ -68348,6 +68361,7 @@
         "trustFirst": "Trust the folder before initializing it."
       },
       "loading": "Checking…",
+      "memberFallback": "A member",
       "ready": "Ready to run",
       "remoteFolder": "Works in {folder} on {host}",
       "title": "Readiness"

@@ -84,6 +84,26 @@ describe("remote AgentTeam worker selection", () => {
     requiredSandboxCapabilities: ["filesystem"],
   }
 
+  it("matches the desktop's profile id against a worker's provider: deployment and padded credential", () => {
+    const desktopSpec = { ...executionSpec, deploymentRef: "anthropic" }
+    const selected = selectRemoteWorker(
+      [worker("device:a")],
+      { mode: "auto" },
+      {
+        ...requirements,
+        spec: desktopSpec,
+      }
+    )
+    selected.manifest.credentialProfileRefs = [" credential:anthropic "]
+    expect(evaluateRemoteWorkerPlacement(selected, { ...requirements, spec: desktopSpec })).toEqual(
+      { ready: true }
+    )
+    selected.manifest.credentialProfileRefs = ["vault:anthropic"]
+    expect(evaluateRemoteWorkerPlacement(selected, { ...requirements, spec: desktopSpec })).toEqual(
+      { ready: false, reason: "credential_missing" }
+    )
+  })
+
   it("uses the original placement requirements when a descriptor changes before sending", () => {
     const selected = selectRemoteWorker([worker("device:a")], { mode: "auto" }, requirements)
     selected.manifest.credentialProfileRefs = []

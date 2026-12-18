@@ -117,14 +117,35 @@ export function mcpHref(link: McpDeepLink = {}): string {
 /** The provider-selection param `provider-settings.tsx` consumes. */
 export const PROVIDER_SETTINGS_PARAM = "provider"
 
+/** The workspace param `provider-settings.tsx` consumes (`?providerWorkspace=`). */
+export const PROVIDER_WORKSPACE_PARAM = "providerWorkspace"
+
+/** The panes of AI connections a link may open. Mirrors `ProviderUIPreferences["workspace"]`. */
+export const PROVIDER_WORKSPACES = ["providers", "compare", "routing"] as const
+export type ProviderDeepLinkWorkspace = (typeof PROVIDER_WORKSPACES)[number]
+
+export function isProviderDeepLinkWorkspace(
+  value: string | null | undefined
+): value is ProviderDeepLinkWorkspace {
+  return (PROVIDER_WORKSPACES as readonly string[]).includes(value ?? "")
+}
+
 /**
  * Deep-link into AI connections, optionally selecting one provider
- * (`?provider=`). Used by failures that name the provider at fault, so "Open
- * settings" lands on that provider's credentials rather than whichever row was
- * selected last.
+ * (`?provider=`) or one pane (`?providerWorkspace=`). Used by failures that
+ * name the provider at fault, so "Open settings" lands on that provider's
+ * credentials rather than whichever row was selected last, and by a model
+ * role nothing resolves, which is fixed in the routing pane's aliases.
  */
-export function providerSettingsHref(link: { provider?: string } = {}): string {
-  return settingsHref("ai-connections", { params: { [PROVIDER_SETTINGS_PARAM]: link.provider } })
+export function providerSettingsHref(
+  link: { provider?: string; workspace?: ProviderDeepLinkWorkspace } = {}
+): string {
+  return settingsHref("ai-connections", {
+    params: {
+      [PROVIDER_SETTINGS_PARAM]: link.provider,
+      [PROVIDER_WORKSPACE_PARAM]: link.workspace,
+    },
+  })
 }
 
 /** The team-selection param `components/settings/teams-section.tsx` consumes. */

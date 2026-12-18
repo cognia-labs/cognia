@@ -166,6 +166,32 @@ describe("teammateModelCatalog", () => {
     expect(view.isAlias?.("auto")).toBe(true)
     expect(view.isAlias?.("powerful")).toBe(false)
   })
+
+  it("finds the model an enabled alias routes to on one provider", () => {
+    const view = teammateModelCatalog({
+      providerSettings: {},
+      modelMappings: [
+        {
+          alias: "Fast",
+          enabled: true,
+          providers: [
+            { providerId: "openai", modelId: "gpt-5.6-mini" },
+            { providerId: "anthropic", modelId: "claude-haiku-4-5" },
+          ],
+        },
+        {
+          alias: "powerful",
+          enabled: false,
+          providers: [{ providerId: "openai", modelId: "gpt-5.6" }],
+        },
+      ] as never,
+    })
+    expect(view.aliasModelFor?.("fast", "anthropic")).toBe("claude-haiku-4-5")
+    expect(view.aliasModelFor?.("FAST", "openai")).toBe("gpt-5.6-mini")
+    expect(view.aliasModelFor?.("fast", "relay")).toBeUndefined()
+    // A disabled alias routes nowhere.
+    expect(view.aliasModelFor?.("powerful", "openai")).toBeUndefined()
+  })
 })
 
 describe("resolveTeammateTemperature", () => {
@@ -215,6 +241,15 @@ describe("teammateParameterSupport", () => {
       engine: "external",
       temperature: "never",
     })
+  })
+
+  it("sends nothing to a remote worker, which runs on its own settings", () => {
+    expect(teammateParameterSupport({ provider: "openai", remote: true })).toEqual({
+      engine: "ai-sdk",
+      temperature: "remote",
+    })
+    // An external agent stays external wherever it would run.
+    expect(teammateParameterSupport({ runtime: "codex", remote: true }).temperature).toBe("never")
   })
 })
 

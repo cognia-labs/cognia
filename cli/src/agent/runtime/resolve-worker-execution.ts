@@ -3,6 +3,10 @@ import type {
   ResolvedAgentExecutionSpec,
 } from "@cognia/agent-config-types/agent-execution"
 import type { AgentWorkerExecutionProfileV1 } from "@cognia/agent"
+import {
+  canonicalDeploymentRef,
+  encodeCredentialReference,
+} from "@cognia/provider-types/profile-refs"
 
 import { getAgentExecutionFlags } from "@/lib/ai/agent/execution/feature-flags"
 import { resolveAgentExecutionSpec } from "@/lib/ai/agent/execution/resolve-agent-execution-spec"
@@ -25,10 +29,14 @@ export function resolveWorkerExecutionProfile(
   if (!selected.ok) throw new Error(selected.error.message)
 
   const model = config.model ?? resolveActiveModel(config) ?? "unknown"
-  const deploymentRef = `provider:${config.provider}`
+  // The names a desktop binding uses: the deployment profile id (the provider
+  // id) and the provider's own key slot (`@cognia/provider-types/profile-refs`).
+  const deploymentRef = canonicalDeploymentRef(config.provider)
   const provider = config.providers[config.provider]
   const credentialProfileRef =
-    provider?.apiKey || provider?.authToken ? `credential:${config.provider}` : undefined
+    provider?.apiKey || provider?.authToken
+      ? encodeCredentialReference({ kind: "legacy-provider-settings", providerId: config.provider })
+      : undefined
   const { spec, missingRequired } = resolveAgentExecutionSpec({
     surface: "cli",
     environment: {

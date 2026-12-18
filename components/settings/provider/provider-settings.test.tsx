@@ -933,6 +933,38 @@ describe("ProviderSettings (cognia-next slim port)", () => {
     }
   })
 
+  it("opens the pane a deep link names, then strips the param", () => {
+    // A model role nothing resolves is fixed in the routing pane's aliases.
+    mockSearchParams = new URLSearchParams("section=ai-connections&providerWorkspace=routing")
+    mockHookState = makeHookState({
+      selectedProviderId: "openai",
+      filteredProviders: [["openai", { name: "OpenAI", defaultModel: "gpt-4o" }]],
+    })
+    try {
+      render(<ProviderSettings />)
+      expect(mockSetProviderUIPreferences).toHaveBeenCalledWith({ workspace: "routing" })
+      expect(mockRouterReplace).toHaveBeenCalledWith("?section=ai-connections", { scroll: false })
+    } finally {
+      mockSearchParams = new URLSearchParams("section=ai-connections")
+    }
+  })
+
+  it("shows a deep-linked provider's own pane", () => {
+    mockSearchParams = new URLSearchParams("section=ai-connections&provider=openai")
+    mockHookState = makeHookState({
+      selectedProviderId: "anthropic",
+      uiPreferences: { workspace: "routing" },
+      filteredProviders: [["openai", { name: "OpenAI", defaultModel: "gpt-4o" }]],
+    })
+    try {
+      render(<ProviderSettings />)
+      expect(mockSetSelectedProviderId).toHaveBeenCalledWith("openai")
+      expect(mockSetProviderUIPreferences).toHaveBeenCalledWith({ workspace: "providers" })
+    } finally {
+      mockSearchParams = new URLSearchParams("section=ai-connections")
+    }
+  })
+
   it("ignores a deep-linked provider that does not exist, but still strips it", () => {
     mockSearchParams = new URLSearchParams("section=ai-connections&provider=nope")
     mockHookState = makeHookState({

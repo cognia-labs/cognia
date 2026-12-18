@@ -59,6 +59,10 @@ import { listMcpServers } from "@/lib/db/mcp-servers"
 import { listTwins } from "@/lib/db/twins"
 import { resolveCharacterById } from "@/lib/db/characters"
 import {
+  migrateTeammateExecutionBinding,
+  resolveTeammateExecutionBinding,
+} from "@/lib/squads/teammate/execution-binding-resolver"
+import {
   applyTeammateConfigPatch,
   diffTeammateConfig,
   presetStateToTeammateConfig,
@@ -182,6 +186,14 @@ function TeammateConfigEditor({
 
   const settings = useSquadAppSettings()
   const catalog = useMemo(() => teammateModelCatalog(settings), [settings])
+  // A member bound to a remote worker runs on the worker's own settings: the
+  // handoff carries no temperature or effort, so the editor says so.
+  const memberRemote =
+    !isLead &&
+    resolveTeammateExecutionBinding({
+      member: draft.execution ?? migrateTeammateExecutionBinding(draft),
+      teamDefault: team.config.defaultExecution,
+    }).executionTarget.mode !== "colocate"
   const providerLabel = useProviderLabel()
   const appDefault = useMemo(() => resolveAppDefaultModel(settings), [settings])
 
@@ -225,7 +237,9 @@ function TeammateConfigEditor({
               ? t("parameterHint.lead")
               : draft.runtime && draft.runtime !== "claude"
                 ? t("parameterHint.external")
-                : t("parameterHint.builtIn")
+                : memberRemote
+                  ? t("parameterHint.remote")
+                  : t("parameterHint.builtIn")
           }
           modelField={({ state, onPatch }) => (
             <MemberModelField
@@ -309,6 +323,7 @@ function TeammateConfigEditor({
                     ? { provider: effective.provider ?? appDefault.provider }
                     : {}),
                   ...(externalPresetId ? { externalPresetId } : {}),
+                  remote: memberRemote,
                 }).temperature
             return (
               <>
@@ -429,6 +444,8 @@ function TeammateConfigEditor({
                     value={draft.execution}
                     teamDefault={team.config.defaultExecution}
                     onChange={(execution) => patchDraft({ execution })}
+                    selection={effective}
+                    catalog={catalog}
                   />
                   <TeammateTemperatureField
                     value={draft.temperature}

@@ -16,6 +16,8 @@ import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
 import { startSpan, endSpan, recordEvent } from "@cognia/agent-trace/emitter"
+import { classifyProviderErrorInfo } from "@cognia/provider-routing/error-classifier"
+import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
 import { RoutingAttemptController } from "@cognia/provider-routing"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
@@ -70,6 +72,7 @@ import { isAgentTeamRemoteDispatchEnabled } from "@/lib/ai/agent/execution/featu
 import {
   resolveTeammateExecutionBinding,
   migrateTeammateExecutionBinding,
+  type ResolvedTeammateBinding,
 } from "./execution-binding-resolver"
 import {
   getRemoteWorkerRuntime,
@@ -82,6 +85,13 @@ import { requestWorkerWake, shouldAttemptWake } from "../workers/wake-worker"
 import { runMemberFusionTurn } from "./member-fusion-turn"
 import { externalSessionControl, remoteTurnControl, sidecarSessionControl } from "./child-controls"
 import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
+import {
+  TeammateBindingError,
+  coolDownDeployment,
+  resolveMemberExecutionTarget,
+  type MemberExecutionTarget,
+} from "./member-execution-target"
+import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
 import {
   resolveTeammateModelSelection,
   resolveTeammateTemperature,
@@ -282,6 +292,41 @@ async function withMemberTemperature<T extends SendOptions>(
   const { sidecarEngineOfOptions } = await import("@/lib/chat/engine-session")
   if (sidecarEngineOfOptions(options) !== "ai-sdk") return options
   return { ...options, modelParams: { ...options.modelParams, temperature } }
+}
+
+/** The pair the rails run on, from a resolved member target. */
+function selectionFromTarget(
+  target: MemberExecutionTarget,
+  previous: TeammateModelSelection
+): TeammateModelSelection {
+  return {
+    ...(target.provider ? { provider: target.provider } : {}),
+    ...(target.model ? { model: target.model } : {}),
+    ...(target.alias ? { alias: true } : {}),
+    source: previous.source,
+  }
+}
+
+/**
+ * The policy the spec freezes for a resolved member target: its deployment
+ * and credential, with the model role already resolved into the model (the
+ * role name is never a model id).
+ */
+function targetPolicy(
+  policy: ResolvedTeammateBinding["policy"],
+  target: MemberExecutionTarget
+): ResolvedTeammateBinding["policy"] {
+  const {
+    deploymentRef: _deployment,
+    credentialProfileRef: _credential,
+    modelBindingRef: _role,
+    ...rest
+  } = policy
+  return {
+    ...rest,
+    ...(target.deploymentRef ? { deploymentRef: target.deploymentRef } : {}),
+    ...(target.credentialProfileRef ? { credentialProfileRef: target.credentialProfileRef } : {}),
+  }
 }
 
 /** Run one teammate turn through the tool-enabled sidecar path. */
@@ -985,7 +1030,8 @@ async function runTextOnly(
   knowledgeAccess?: TeamRunContext["knowledgeAccess"],
   onExecutorStopped?: () => void,
   remoteWorkspace?: SessionSshWorkspaceBinding,
-  member?: MemberTurnParams
+  member?: MemberTurnParams,
+  onEvent?: (event: CaptureStreamEvent) => void
 ): Promise<TeammateTurnOutcome> {
   const { executeAgent } = await import("@/lib/ai/agent/agent-executor")
   signal.throwIfAborted()
@@ -1013,6 +1059,7 @@ async function runTextOnly(
     // Should the host pick a tool rail, it works in the member's remote
     // worktree, never on this desktop.
     ...(remoteWorkspace ? { remoteWorkspace } : {}),
+    ...(onEvent ? { onEvent } : {}),
   })
   // Only the completion rail drains its text stream and finishReason here.
   // A Host/environment change can select a tool rail instead; its capture
@@ -1177,6 +1224,9 @@ export async function dispatchTeammate(
   let taskWorkspaceAdditionalRoots: string[] = []
   let taskWorkspaceChanges: unknown[] = []
   let settleRemoteDispatchLease: (() => Promise<void>) | undefined
+  // The member's resolved target; the failure path benches a rate-limited
+  // pool deployment so the next dispatch picks another.
+  let memberTarget: MemberExecutionTarget | undefined
   const settleRemoteDispatch = async (): Promise<void> => {
     const settle = settleRemoteDispatchLease
     settleRemoteDispatchLease = undefined
@@ -1280,9 +1330,6 @@ export async function dispatchTeammate(
         return temperature !== undefined ? { temperature } : {}
       })(),
     }
-    // What the dispatch asks for, recorded as the span's request model. It is
-    // intent only: the usage and cost below follow what actually answered.
-    const requestedModel = teammate.config?.cogniaModel?.modelId ?? member.selection.model
     let promptText = typeof args.prompt === "function" ? args.prompt(teammate) : args.prompt
 
     // Resolved agentic step budget: a teammate's own `maxSteps` overrides the
@@ -1337,6 +1384,65 @@ export async function dispatchTeammate(
       }
       if (externalAgentId) channel = "external"
     }
+    // Reconcile the pair with the execution binding: a pinned or pool-picked
+    // deployment, its credential and model role become the provider/model the
+    // rails run on and the spec freezes (`./member-execution-target.ts`).
+    // External agents run their own models; their binding stays as authored.
+    // A remote worker cannot take a routing alias, so a budget downshift does
+    // not reach one.
+    let deploymentProfiles: readonly DeploymentProfile[] = []
+    let providerAvailable: ((providerId: string) => boolean) | undefined
+    if (!wantsExternal) {
+      const needsProfiles = Boolean(
+        binding.policy.deploymentRef ||
+        binding.candidateIds ||
+        binding.policy.modelBindingRef ||
+        binding.policy.credentialProfileRef
+      )
+      if (needsProfiles) {
+        const [{ listDeploymentProfiles }, { useCircuitBreakerStore }] = await Promise.all([
+          import("@/lib/db/provider-profiles"),
+          import("@/stores/settings/circuit-breaker-store"),
+        ])
+        deploymentProfiles = await listDeploymentProfiles()
+        const breaker = useCircuitBreakerStore.getState()
+        providerAvailable = (providerId) => breaker.isAvailable(providerId)
+      }
+      const resolved = resolveMemberExecutionTarget({
+        selection:
+          executionTarget.mode === "colocate"
+            ? member.selection
+            : resolveTeammateModelSelection({
+                teammate,
+                team: teamCtx.team,
+                ...(baseAgent ? { baseAgent } : {}),
+                catalog,
+              }),
+        binding,
+        implicitBinding: !teammate.config?.execution && Boolean(teammate.config?.provider),
+        deployments: deploymentProfiles,
+        catalog,
+        ...(providerAvailable ? { providerAvailable } : {}),
+      })
+      if (!resolved.ok) {
+        const failure = new TeammateBindingError(teammate.name, resolved.diagnostic)
+        teamCtx.notifier.notify({
+          level: "critical",
+          title: "Teammate execution binding cannot run",
+          body: failure.message,
+          runId: teamCtx.runId,
+          teamId: teamCtx.teamId,
+          taskId: args.taskId,
+          dedupeKey: `member-binding:${teamCtx.runId}:${teammate.id}:${resolved.diagnostic.code}`,
+        })
+        throw failure
+      }
+      memberTarget = resolved.target
+      member.selection = selectionFromTarget(resolved.target, member.selection)
+    }
+    // What the dispatch asks for, recorded as the span's request model. It is
+    // intent only: the usage and cost below follow what actually answered.
+    const requestedModel = teammate.config?.cogniaModel?.modelId ?? member.selection.model
     // The runtime the resolver must freeze. A `claude` teammate that picks up
     // an external preset through its capability bundle runs on that preset:
     // feeding the resolver the declared `claude` made it freeze the built-in
@@ -1429,17 +1535,14 @@ export async function dispatchTeammate(
       // ADR-0090 Phase 7: fixed-precedence execution binding (member → team
       // default; run/app-default/managed slots reserved). A legacy raw-cred
       // member migrates to its provider-id deployment ref at dispatch time
-      // (refs only — the raw values are never copied). The resulting policy
-      // fragment feeds the SAME resolver call.
-      // Pool mode: until the coordinator-driven pick lands, the FIRST candidate
-      // deployment id is the deterministic selection (documented on the field's
-      // pool hint) — never a silent no-op.
-      const poolPick = binding.candidateIds?.[0]
+      // (refs only — the raw values are never copied). The member target above
+      // already picked the pool's deployment and resolved the model role into
+      // a concrete model, so the spec freezes what actually runs.
       const { spec } = resolveAgentExecutionSpec({
         surface: "team",
         environment,
         flags: getAgentExecutionFlags(),
-        policy: poolPick ? { ...binding.policy, deploymentRef: poolPick } : binding.policy,
+        policy: memberTarget ? targetPolicy(binding.policy, memberTarget) : binding.policy,
         legacy: {
           // Honest by construction: the guard above guarantees that a non-claude
           // runtime reached a resolved external agent, so there is no case left
@@ -1908,7 +2011,9 @@ export async function dispatchTeammate(
                 ? { credentialProfileRef: remoteExecutionSpec.credential.profileRef }
                 : {}),
               hostRef: target.hostRef,
-              modelRole: "primary",
+              // The role the binding asked for; the model it resolved to is
+              // the binding ref the worker checks against what it serves.
+              modelRole: memberTarget?.modelRole ?? "primary",
               modelBindingRef: remoteExecutionSpec.modelBindings.primary,
               requiredCapabilities: remoteExecutionSpec.capabilities.effective,
               requiredSandboxCapabilities: remotePolicy?.sandboxRequired ? ["filesystem"] : [],
@@ -2462,91 +2567,168 @@ export async function dispatchTeammate(
           memberEffort
         )
       }
-      if (channel === "sidecar") {
-        return runToolEnabled(
+      // A tool call is a side effect the turn cannot take back: once one ran, a
+      // rate limit fails the turn rather than re-running it elsewhere.
+      let toolActivity = false
+      const markToolActivity = (event: CaptureStreamEvent) => {
+        if (event.type === "tool-call" || event.type === "tool-result") toolActivity = true
+      }
+      const trackedCapture = (event: CaptureStreamEvent) => {
+        markToolActivity(event)
+        onTurnCapture?.(event)
+      }
+      /**
+       * After a rate limit on a pool-picked deployment, bench it and move the
+       * turn to the next candidate on the same engine. Never for a pinned
+       * deployment, after a tool call, or once the turn is cancelled.
+       */
+      const rotateLocalPool = (error: unknown, tried: Set<string>): boolean => {
+        const current = memberTarget
+        if (!current?.pool || !current.deploymentRef || toolActivity || combinedSignal.aborted)
+          return false
+        const message = error instanceof Error ? error.message : String(error)
+        const info = classifyProviderErrorInfo(message)
+        if (info.errorClass !== "rate-limit") return false
+        coolDownDeployment(current.deploymentRef, info.retryAfterMs)
+        tried.add(current.deploymentRef)
+        const engine = frozenExecutionSpec?.runtimeAdapter
+        let next: ReturnType<typeof resolveMemberExecutionTarget>
+        try {
+          next = resolveMemberExecutionTarget({
+            selection: member.selection,
+            binding,
+            deployments: deploymentProfiles,
+            catalog,
+            exclude: tried,
+            ...(providerAvailable ? { providerAvailable } : {}),
+            ...(engine === "claude-agent-sdk" || engine === "ai-sdk"
+              ? {
+                  acceptsProvider: (provider: string) =>
+                    defaultEngineForProvider(provider) === engine,
+                }
+              : {}),
+          })
+        } catch {
+          // Every remaining candidate is cooling down: the original rate limit stands.
+          return false
+        }
+        if (!next.ok || !next.target.deploymentRef) return false
+        recordEvent(activeSpan.spanId, {
+          name: "squad.pool.rotate",
+          at: Date.now(),
+          attributes: { from: current.deploymentRef, to: next.target.deploymentRef },
+        })
+        memberTarget = next.target
+        member.selection = selectionFromTarget(next.target, member.selection)
+        return true
+      }
+      const runLocalRail = async (): Promise<TeammateTurnOutcome> => {
+        if (channel === "sidecar") {
+          return runToolEnabled(
+            teamCtx,
+            teammate,
+            resolvedCaps,
+            promptText,
+            systemPrompt,
+            modelHint,
+            combinedSignal,
+            // Progress streaming off still needs tool activity seen when a pool
+            // may rotate the turn.
+            onTurnCapture || memberTarget?.pool ? trackedCapture : undefined,
+            maxSteps,
+            executionRoot,
+            activeSpan.spanId,
+            activeDispatch
+              ? async (sessionId, personalVisibilityDigest) =>
+                  activeDispatch.attachControl(
+                    sidecarSessionControl(
+                      {
+                        steerSession: async (id, message, sourceMessageId) =>
+                          (await import("@/lib/ai/agent/execution/sidecar-client")).steerSession(
+                            id,
+                            message,
+                            sourceMessageId
+                          ),
+                        interruptSession: async (id) =>
+                          (
+                            await import("@/lib/ai/agent/execution/sidecar-client")
+                          ).interruptSession(id),
+                        closeSession: async (id) =>
+                          (await import("@/lib/ai/agent/execution/sidecar-client")).closeSession(
+                            id
+                          ),
+                      },
+                      sessionId
+                    ),
+                    sessionId,
+                    undefined,
+                    personalVisibilityDigest
+                  )
+              : undefined,
+            args.taskKind,
+            baseAgent,
+            activeDispatch?.trackLocalStop,
+            activeDispatch
+              ? (sessionId) => {
+                  void activeDispatch.bindLocalSidecarSession(sessionId).catch(() => undefined)
+                }
+              : undefined,
+            activeDispatch
+              ? {
+                  childRunId: activeDispatch.childRunId,
+                  dispatchEpoch: activeDispatch.dispatchEpoch,
+                }
+              : undefined,
+            taskWorkspaceAdditionalRoots,
+            memberRemoteWorkspace,
+            member
+          )
+        }
+
+        // Twin-backed teammate on the text-only channel (web/mobile): executeAgent
+        // bypasses resolveSendOptions, so pre-inject the twin's persona + per-task RAG.
+        let textSystemPrompt = systemPrompt
+        if (teammate.config?.twinId) {
+          const injected = await applyTeammateTwinContext({
+            actorName: teammate.name,
+            baseSystemPrompt: systemPrompt,
+            userPrompt: promptText,
+            twinId: teammate.config.twinId,
+            ...(teammate.config.twinSettings ? { twinSettings: teammate.config.twinSettings } : {}),
+            ...(teamCtx.twinDeps ? { twinDeps: teamCtx.twinDeps } : {}),
+            source: "team",
+            personalContext: {
+              executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+            },
+          })
+          textSystemPrompt = injected.systemPrompt
+        }
+        return runTextOnly(
           teamCtx,
-          teammate,
-          resolvedCaps,
           promptText,
-          systemPrompt,
+          textSystemPrompt,
           modelHint,
           combinedSignal,
-          onTurnCapture,
           maxSteps,
-          executionRoot,
-          activeSpan.spanId,
-          activeDispatch
-            ? async (sessionId, personalVisibilityDigest) =>
-                activeDispatch.attachControl(
-                  sidecarSessionControl(
-                    {
-                      steerSession: async (id, message, sourceMessageId) =>
-                        (await import("@/lib/ai/agent/execution/sidecar-client")).steerSession(
-                          id,
-                          message,
-                          sourceMessageId
-                        ),
-                      interruptSession: async (id) =>
-                        (await import("@/lib/ai/agent/execution/sidecar-client")).interruptSession(
-                          id
-                        ),
-                      closeSession: async (id) =>
-                        (await import("@/lib/ai/agent/execution/sidecar-client")).closeSession(id),
-                    },
-                    sessionId
-                  ),
-                  sessionId,
-                  undefined,
-                  personalVisibilityDigest
-                )
-            : undefined,
-          args.taskKind,
-          baseAgent,
-          activeDispatch?.trackLocalStop,
-          activeDispatch
-            ? (sessionId) => {
-                void activeDispatch.bindLocalSidecarSession(sessionId).catch(() => undefined)
-              }
-            : undefined,
-          activeDispatch
-            ? { childRunId: activeDispatch.childRunId, dispatchEpoch: activeDispatch.dispatchEpoch }
-            : undefined,
-          taskWorkspaceAdditionalRoots,
+          teamCtx.knowledgeAccess,
+          activeDispatch ? () => activeDispatch.trackLocalStop?.(Promise.resolve()) : undefined,
           memberRemoteWorkspace,
-          member
+          member,
+          // Should the host pick a tool rail, a pool rotation must see its tools.
+          memberTarget?.pool ? markToolActivity : undefined
         )
       }
-
-      // Twin-backed teammate on the text-only channel (web/mobile): executeAgent
-      // bypasses resolveSendOptions, so pre-inject the twin's persona + per-task RAG.
-      let textSystemPrompt = systemPrompt
-      if (teammate.config?.twinId) {
-        const injected = await applyTeammateTwinContext({
-          actorName: teammate.name,
-          baseSystemPrompt: systemPrompt,
-          userPrompt: promptText,
-          twinId: teammate.config.twinId,
-          ...(teammate.config.twinSettings ? { twinSettings: teammate.config.twinSettings } : {}),
-          ...(teamCtx.twinDeps ? { twinDeps: teamCtx.twinDeps } : {}),
-          source: "team",
-          personalContext: {
-            executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
-          },
-        })
-        textSystemPrompt = injected.systemPrompt
+      // The local rails, retried on the pool's next deployment after a rate
+      // limit that committed nothing (`rotateLocalPool`).
+      const tried = new Set<string>()
+      for (;;) {
+        toolActivity = false
+        try {
+          return await runLocalRail()
+        } catch (error) {
+          if (!rotateLocalPool(error, tried)) throw error
+        }
       }
-      return runTextOnly(
-        teamCtx,
-        promptText,
-        textSystemPrompt,
-        modelHint,
-        combinedSignal,
-        maxSteps,
-        teamCtx.knowledgeAccess,
-        activeDispatch ? () => activeDispatch.trackLocalStop?.(Promise.resolve()) : undefined,
-        memberRemoteWorkspace,
-        member
-      )
     }
     const turn = durableDispatch
       ? await durableDispatch.run(executeTurn, combinedSignal, { deferExecutionStart: true })
@@ -2756,6 +2938,14 @@ export async function dispatchTeammate(
     // known cooldown, schedule a single guarded "continue" nudge (additive — the
     // wave's existing error handling still runs). No-op when nudges are disabled
     // (controller absent) or the error isn't a rate limit.
+    // A pool-picked deployment that hit a rate limit (remote, or after a tool
+    // call made an in-turn move unsafe) sits out, so the next dispatch picks
+    // another candidate.
+    if (memberTarget?.pool && memberTarget.deploymentRef && !waiting) {
+      const info = classifyProviderErrorInfo(error.message)
+      if (info.errorClass === "rate-limit")
+        coolDownDeployment(memberTarget.deploymentRef, info.retryAfterMs)
+    }
     const cooldown = waiting ? undefined : parseRateLimitCooldown(error.message)
     if (cooldown && teamCtx.rateLimitResume) {
       teamCtx.rateLimitResume.onRateLimit({

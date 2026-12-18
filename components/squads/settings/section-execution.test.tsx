@@ -41,6 +41,23 @@ jest.mock("@/components/shared/model-select", () => ({
   ),
 }))
 
+// The binding field's deployment profile store: one turned-on OpenAI deployment.
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: () => [
+    {
+      id: "openai",
+      providerRef: "openai",
+      endpoint: "https://openai.example",
+      transportProfileRef: "tp",
+      credentialProfileRef: { kind: "legacy-provider-settings", providerId: "openai" },
+      models: [],
+      legacyProviderId: "openai",
+      enabled: true,
+    },
+  ],
+}))
+jest.mock("@/lib/db/provider-profiles", () => ({ listDeploymentProfiles: async () => [] }))
+
 function makeTeam(config: Partial<AgentTeam["config"]> = {}): AgentTeam {
   return {
     id: "team-1",
@@ -81,6 +98,21 @@ describe("ExecutionSection", () => {
     expect(updateTeamConfigMock).toHaveBeenCalledWith(
       "team-1",
       expect.objectContaining({ defaultTimeout: 9_000, defaultExecution: { mode: "pinned" } })
+    )
+  })
+
+  it("judges the Squad default binding against the Squad default pair, as a Squad default", () => {
+    renderSection(
+      makeTeam({
+        defaultProvider: "anthropic",
+        defaultModel: "claude-sonnet-4-6",
+        defaultExecution: { mode: "pinned", deploymentRef: "openai" },
+      })
+    )
+    // Both stated at the Squad level, so they must agree.
+    expect(screen.getByTestId("execution-binding-preview")).toHaveAttribute(
+      "data-issue",
+      "provider_conflict"
     )
   })
 

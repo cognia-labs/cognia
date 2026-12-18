@@ -1,8 +1,35 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react"
 
+import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
 import { TeammateExecutionBindingField } from "./teammate-execution-binding-field"
 import { resolveAgentExecutionEnvironment } from "@/lib/ai/agent/execution/host-environment"
+import {
+  __resetDeploymentCooldownsForTests,
+  coolDownDeployment,
+} from "@/lib/squads/teammate/member-execution-target"
+
+function deployment(id: string, extra: Partial<DeploymentProfile> = {}): DeploymentProfile {
+  return {
+    id,
+    providerRef: id,
+    endpoint: `https://${id}.example`,
+    transportProfileRef: "tp-test",
+    credentialProfileRef: { kind: "legacy-provider-settings", providerId: id },
+    models: [],
+    legacyProviderId: id,
+    enabled: true,
+    ...extra,
+  }
+}
+// The deployment profile store the pickers list.
+let deployments: DeploymentProfile[] | undefined = []
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: () => deployments,
+}))
+jest.mock("@/lib/db/provider-profiles", () => ({
+  listDeploymentProfiles: async () => deployments ?? [],
+}))
 
 jest.mock("@/lib/ai/agent/execution/host-environment", () => ({
   ...jest.requireActual("@/lib/ai/agent/execution/host-environment"),
@@ -14,8 +41,13 @@ const flags: Record<string, boolean> = {
 }
 let hosts: Array<Record<string, unknown>> = []
 
+// Keys only, but a value-bearing key spells its values so the preview's
+// reason (another namespace) can be asserted.
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values && ("reason" in values || "deployment" in values)
+      ? `${key}:${JSON.stringify(values)}`
+      : key,
 }))
 jest.mock("@/hooks/agent/use-agent-execution-flag", () => ({
   useAgentExecutionFlag: (flag: string) => flags[flag] ?? false,
@@ -70,6 +102,8 @@ describe("TeammateExecutionBindingField remote prerequisites", () => {
   beforeEach(() => {
     flags.agentTeamRemoteDispatch = false
     hosts = []
+    deployments = []
+    __resetDeploymentCooldownsForTests()
   })
 
   it("keeps an offline pinned host visible while disabling remote targets", () => {
@@ -147,8 +181,10 @@ describe("TeammateExecutionBindingField remote prerequisites", () => {
 
     expect(screen.getByRole("button", { name: "hostPinnedOffline" })).toBeDisabled()
     expect(screen.getByText("hostWaitingWarning")).toBeInTheDocument()
-    expect(screen.getByPlaceholderText("deploymentRefPlaceholder")).toHaveValue("")
-    expect(screen.getByPlaceholderText("credentialProfileRefPlaceholder")).toHaveValue("")
+    // Nothing pinned yet: the pickers offer the unpinned choice, never a text box.
+    expect(screen.getByRole("button", { name: "deploymentNone" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "credentialNone" })).toBeInTheDocument()
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
   })
 
   it("routes binding, host, policy, and ref edits through the shared field", () => {
@@ -161,7 +197,7 @@ describe("TeammateExecutionBindingField remote prerequisites", () => {
           mode: "pinned",
           runtimePolicy: "ai-sdk",
           modelRole: "fast",
-          deploymentRef: "deployment:old",
+          deploymentRef: "old",
           credentialProfileRef: "credential:old",
           executionTarget: { mode: "pinned", hostRef: "device:ready" },
         }}
@@ -180,22 +216,19 @@ describe("TeammateExecutionBindingField remote prerequisites", () => {
     fireEvent.click(screen.getByRole("button", { name: "modelRoleInherit" }))
     fireEvent.click(screen.getByRole("button", { name: "modelRolePrimary" }))
 
-    const deployment = screen.getByPlaceholderText("deploymentRefPlaceholder")
-    fireEvent.change(deployment, { target: { value: " deployment:new " } })
-    fireEvent.blur(deployment)
-    const credential = screen.getByPlaceholderText("credentialProfileRefPlaceholder")
-    fireEvent.change(credential, { target: { value: " " } })
-    fireEvent.blur(credential)
+    fireEvent.click(screen.getByRole("button", { name: "deploymentNone" }))
+    fireEvent.click(screen.getByRole("button", { name: "credentialNone" }))
 
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ executionTarget: { mode: "auto" } })
     )
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ deploymentRef: "deployment:new" })
-    )
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ deploymentRef: undefined }))
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ credentialProfileRef: undefined })
     )
+    // Saved refs the store does not know stay visible, marked, and not selectable.
+    expect(screen.getAllByRole("button", { name: "unknownRef" })).toHaveLength(2)
+    expect(screen.getByText("unknownDeploymentWarning")).toBeInTheDocument()
 
     rerender(
       <TeammateExecutionBindingField
@@ -203,13 +236,119 @@ describe("TeammateExecutionBindingField remote prerequisites", () => {
         onChange={onChange}
       />
     )
-    const candidates = screen.getByPlaceholderText("candidateIdsPlaceholder")
-    fireEvent.change(candidates, { target: { value: " a, , b " } })
-    fireEvent.blur(candidates)
-    expect(onChange).toHaveBeenCalledWith({
-      mode: "pool",
-      candidateIds: ["a", "b"],
-      executionTarget: { mode: "colocate" },
+    expect(screen.getByText("noDeployments")).toBeInTheDocument()
+  })
+})
+
+describe("TeammateExecutionBindingField reference pickers", () => {
+  beforeEach(() => {
+    flags.agentTeamRemoteDispatch = false
+    hosts = []
+    __resetDeploymentCooldownsForTests()
+    deployments = [
+      deployment("openai", { modelRoles: { primary: "gpt-5.6", fast: "gpt-5.6-mini" } }),
+      deployment("relay", {
+        credentialProfileRef: { kind: "subscription-vault", providerId: "relay" },
+      }),
+      deployment("off", { enabled: false }),
+    ]
+  })
+
+  it("pins a deployment from the store, offering only its own credential", () => {
+    const onChange = jest.fn()
+    const { rerender } = render(
+      <TeammateExecutionBindingField value={{ mode: "pinned" }} onChange={onChange} />
+    )
+    // Unpinned: every visible deployment's credential, in words.
+    expect(screen.getByRole("button", { name: "credentialProviderKey" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "credentialVault" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "deploymentOff" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "relay" }))
+    expect(onChange).toHaveBeenLastCalledWith({ mode: "pinned", deploymentRef: "relay" })
+
+    rerender(
+      <TeammateExecutionBindingField
+        value={{ mode: "pinned", deploymentRef: "provider:relay" }}
+        onChange={onChange}
+      />
+    )
+    expect(screen.queryByRole("button", { name: "credentialProviderKey" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "credentialVault" }))
+    expect(onChange).toHaveBeenLastCalledWith({
+      mode: "pinned",
+      deploymentRef: "provider:relay",
+      credentialProfileRef: "vault:relay",
     })
+    // The worker-style spelling is the same deployment: not flagged unknown.
+    expect(screen.queryByText("unknownDeploymentWarning")).not.toBeInTheDocument()
+  })
+
+  it("previews what the turn runs on, and why a binding cannot run", () => {
+    const { rerender } = render(
+      <TeammateExecutionBindingField
+        value={{ mode: "pinned", deploymentRef: "openai", modelRole: "fast" }}
+        onChange={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("execution-binding-preview")).toHaveTextContent(
+      /previewRunsOn:.*"deployment":"openai".*"model":"gpt-5.6-mini"/
+    )
+
+    rerender(
+      <TeammateExecutionBindingField
+        value={{ mode: "pinned", deploymentRef: "openai" }}
+        selection={{ provider: "anthropic", model: "claude-sonnet-4-6", source: "member" }}
+        onChange={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("execution-binding-preview")).toHaveAttribute(
+      "data-issue",
+      "provider_conflict"
+    )
+    expect(screen.getByTestId("execution-binding-preview")).toHaveTextContent(/previewInvalid/)
+
+    // The Squad default judged as a Squad default: its own level's pair must agree.
+    rerender(
+      <TeammateExecutionBindingField
+        scope="team"
+        value={{ mode: "pinned", deploymentRef: "openai" }}
+        selection={{ provider: "anthropic", model: "claude-sonnet-4-6", source: "team" }}
+        onChange={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("execution-binding-preview")).toHaveAttribute(
+      "data-issue",
+      "provider_conflict"
+    )
+  })
+
+  it("edits a pool by ticking deployments, keeping pick order and unknown ids visible", () => {
+    const onChange = jest.fn()
+    render(
+      <TeammateExecutionBindingField
+        value={{ mode: "pool", candidateIds: ["gone", "relay"] }}
+        onChange={onChange}
+      />
+    )
+    expect(screen.getByRole("checkbox", { name: "relay" })).toBeChecked()
+    expect(screen.getByRole("checkbox", { name: "deploymentOff" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("checkbox", { name: "openai" }))
+    expect(onChange).toHaveBeenLastCalledWith({
+      mode: "pool",
+      candidateIds: ["gone", "relay", "openai"],
+    })
+    fireEvent.click(screen.getByRole("checkbox", { name: "unknownRef" }))
+    expect(onChange).toHaveBeenLastCalledWith({ mode: "pool", candidateIds: ["relay"] })
+  })
+
+  it("says a pool is cooling down instead of calling it broken", () => {
+    coolDownDeployment("openai", 30_000)
+    render(
+      <TeammateExecutionBindingField
+        value={{ mode: "pool", candidateIds: ["openai"] }}
+        onChange={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("execution-binding-preview")).toHaveTextContent("previewCooling")
   })
 })

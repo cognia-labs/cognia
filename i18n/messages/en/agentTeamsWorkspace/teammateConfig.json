@@ -3,13 +3,17 @@
   "description": "Edit identity, prompt, tools, and plugin capabilities for this teammate.",
   "executionBinding": {
     "candidateIds": "Candidate deployments",
-    "candidateIdsHint": "The coordinator picks among these deployment ids only (currently: the first candidate is selected).",
-    "candidateIdsPlaceholder": "dep-a, dep-b",
+    "candidateIdsHint": "The member runs on the first candidate that is turned on and not cooling down. A rate limit before any tool ran moves the turn to the next one.",
+    "credentialEnv": "Environment variable {name}",
+    "credentialNone": "The deployment's own credential",
     "credentialProfileRef": "Credential profile",
-    "credentialProfileRefPlaceholder": "credential profile reference",
+    "credentialProviderKey": "{name} API key",
     "credentialRefHint": "A reference into the credential store — never a raw key.",
+    "credentialSecret": "Secret {name}",
+    "credentialVault": "{name} subscription",
+    "deploymentNone": "No deployment (the member's own model)",
+    "deploymentOff": "{id} (turned off)",
     "deploymentRef": "Deployment profile",
-    "deploymentRefPlaceholder": "deployment id (e.g. dep-vendor-a)",
     "description": "How this teammate's engine, deployment and credentials are bound. References only — endpoints and keys live in provider profiles.",
     "hostAuto": "Any ready worker",
     "hostLocal": "Run with coordinator",
@@ -25,8 +29,12 @@
     "modelRoleInherit": "Inherit",
     "modelRolePowerful": "Powerful",
     "modelRolePrimary": "Primary",
+    "noDeployments": "No deployment is set up yet. Add a provider in AI connections first.",
+    "previewCooling": "Every deployment in this pool is cooling down after a rate limit. The next turn waits for the first one to recover.",
+    "previewInvalid": "This binding can't run: {reason}",
     "previewNative": "Native delegation",
     "previewOrchestrated": "Orchestrated ({reasons})",
+    "previewRunsOn": "Runs on {deployment}{hasModel, select, yes { · {model}} other {}}",
     "remoteDispatchDisabled": "Remote teammate dispatch is disabled. Enable it in Fleet settings or explicitly choose Run with coordinator, then retry. This task will not run locally.",
     "remoteDispatchUnavailable": "Remote teammate dispatch could not start its durable run. Retry after restoring Squad run admission. This task will not run locally.",
     "remotePrerequisitesHint": "Remote targets require remote dispatch and an online, placement-ready worker with Task Workspace enabled.",
@@ -34,7 +42,9 @@
     "runtimeAuto": "Auto",
     "runtimeClaudeSdk": "Claude Agent SDK",
     "runtimePolicy": "Engine",
-    "title": "Execution binding"
+    "title": "Execution binding",
+    "unknownDeploymentWarning": "This deployment no longer exists here. Choose another one, or the member can't run.",
+    "unknownRef": "{ref} (not found)"
   },
   "inherit": "Inherit",
   "modelField": {
@@ -63,7 +73,8 @@
   "parameterHint": {
     "builtIn": "Effort reaches every engine; a budget downshift drops it. The permission cap can only narrow the Squad's.",
     "external": "Effort is passed to the agent where its protocol takes one. The permission cap can only narrow the Squad's; an agent that cannot enforce it is refused.",
-    "lead": "The lead plans and reviews without tools, so only effort applies."
+    "lead": "The lead plans and reviews without tools, so only effort applies.",
+    "remote": "This member runs on a remote worker, which uses its own settings: effort and temperature don't reach it. The permission cap still applies there, or the turn is refused."
   },
   "rosterSection": {
     "description": "Fields that live on the teammate row, not on its preset config.",
@@ -90,6 +101,7 @@
     "override": "Override",
     "reach": {
       "never": "External agents sample on their own; no temperature is sent.",
+      "remote": "A remote worker samples with its own settings; no temperature is sent.",
       "squad": "Applies to members on the AI SDK engine and to text-only turns. Claude Code tool turns and external agents don't take it; the lead keeps its own.",
       "textOnly": "Claude Code tool turns take no temperature; it applies when this member runs without tools."
     },

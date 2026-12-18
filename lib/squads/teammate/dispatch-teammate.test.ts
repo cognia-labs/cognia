@@ -35,6 +35,12 @@ import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message
 import type { RoutingPlan } from "@cognia/provider-types/auto-router"
 import { RUNTIME_CAPABILITIES } from "@/lib/ai/agent/execution/resolve-agent-execution-spec"
 import type { RemoteWorkerRunInput } from "../workers/remote-worker-runtime"
+import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
+import {
+  __resetDeploymentCooldownsForTests,
+  deploymentCooldownUntil,
+  TeammateBindingError,
+} from "./member-execution-target"
 import { __resetFusionScopesForTesting } from "@/lib/router-fusion/gate/explicit-run"
 
 const mockedBusEmit = emitSystemBusEvent as jest.Mock
@@ -77,6 +83,35 @@ jest.mock("@/stores/settings", () => ({
     getState: () => ({
       settings: { developer: {} },
     }),
+  },
+}))
+
+// The deployment profile store the member target resolves against. Every
+// provider the suites pin has a derived deployment row.
+function deploymentProfile(id: string, extra: Partial<DeploymentProfile> = {}): DeploymentProfile {
+  return {
+    id,
+    providerRef: id,
+    endpoint: `https://${id}.example`,
+    transportProfileRef: "tp-test",
+    credentialProfileRef: { kind: "legacy-provider-settings", providerId: id },
+    models: [],
+    legacyProviderId: id,
+    enabled: true,
+    ...extra,
+  }
+}
+const DEFAULT_DEPLOYMENTS = ["anthropic", "openai", "zhipu", "dep-a", "dep-b"].map((id) =>
+  deploymentProfile(id)
+)
+const listDeploymentProfilesMock = jest.fn<Promise<DeploymentProfile[]>, []>()
+jest.mock("@/lib/db/provider-profiles", () => ({
+  listDeploymentProfiles: () => listDeploymentProfilesMock(),
+}))
+const providerAvailableMock = jest.fn<boolean, [string]>()
+jest.mock("@/stores/settings/circuit-breaker-store", () => ({
+  useCircuitBreakerStore: {
+    getState: () => ({ isAvailable: (providerId: string) => providerAvailableMock(providerId) }),
   },
 }))
 
@@ -520,6 +555,9 @@ beforeEach(() => {
     withheldMessageIds: [],
     readers: [],
   }))
+  listDeploymentProfilesMock.mockReset().mockResolvedValue(DEFAULT_DEPLOYMENTS)
+  providerAvailableMock.mockReset().mockReturnValue(true)
+  __resetDeploymentCooldownsForTests()
   externalProtocolMock = "acp"
   externalTransportMock = "stdio"
   externalEndpointMock = undefined
@@ -3390,6 +3428,111 @@ describe("dispatchTeammate — failures + validation", () => {
     })
     expect(result.text).toBe("")
     expect(pool.recordSuccess).toHaveBeenCalled()
+  })
+})
+
+describe("dispatchTeammate — member execution target", () => {
+  it("runs a pinned model role on the deployment's own model and freezes that pair", async () => {
+    listDeploymentProfilesMock.mockResolvedValue([
+      deploymentProfile("openai", { modelRoles: { primary: "gpt-5.6", fast: "gpt-5.6-mini" } }),
+    ])
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: {
+          execution: { mode: "pinned", deploymentRef: "provider:openai", modelRole: "fast" },
+        },
+      })
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(executeAgentMock.mock.calls[0][1]).toMatchObject({
+      provider: "openai",
+      model: "gpt-5.6-mini",
+    })
+    const input = resolveSpecMock.mock.calls[0][0]
+    expect(input.legacy).toMatchObject({ providerId: "openai", modelId: "gpt-5.6-mini" })
+    // The canonical id, never the worker-style `provider:` spelling.
+    expect(input.policy.deploymentRef).toBe("openai")
+  })
+
+  it("refuses an unknown pinned deployment before anything runs", async () => {
+    const { ctx, notifier, pool } = makeCtx(
+      makeTeammate({ config: { execution: { mode: "pinned", deploymentRef: "gone" } } })
+    )
+    const run = dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    await expect(run).rejects.toBeInstanceOf(TeammateBindingError)
+    await expect(run).rejects.toMatchObject({
+      diagnostic: { code: "deployment_unknown", deploymentRef: "gone" },
+    })
+    expect(notifier.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ dedupeKey: "member-binding:run1:tm1:deployment_unknown" })
+    )
+    expect(executeAgentMock).not.toHaveBeenCalled()
+    expect(pool.recordSuccess).not.toHaveBeenCalled()
+  })
+
+  it("skips a pool candidate whose provider's breaker is open", async () => {
+    providerAvailableMock.mockImplementation((provider) => provider !== "openai")
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(
+      makeTeammate({ config: { execution: { mode: "pool", candidateIds: ["openai", "zhipu"] } } })
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(executeAgentMock.mock.calls[0][1]).toMatchObject({ provider: "zhipu" })
+    expect(resolveSpecMock.mock.calls[0][0].policy).toMatchObject({ deploymentRef: "zhipu" })
+  })
+
+  it("moves a rate-limited pool turn to the next deployment and benches the first", async () => {
+    executeAgentMock
+      .mockRejectedValueOnce(new Error("HTTPError 429: rate_limit_error, retry after 30s"))
+      .mockResolvedValueOnce({ text: "ok" })
+    const { ctx } = makeCtx(
+      makeTeammate({ config: { execution: { mode: "pool", candidateIds: ["openai", "zhipu"] } } })
+    )
+    const result = await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(result.text).toBe("ok")
+    expect(executeAgentMock).toHaveBeenCalledTimes(2)
+    expect(executeAgentMock.mock.calls[0][1]).toMatchObject({ provider: "openai" })
+    expect(executeAgentMock.mock.calls[1][1]).toMatchObject({ provider: "zhipu" })
+    expect(deploymentCooldownUntil("openai")).toBeGreaterThan(Date.now())
+    expect(deploymentCooldownUntil("zhipu")).toBeUndefined()
+  })
+
+  it("does not rotate a pool turn that already ran a tool", async () => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockImplementation(
+      async (_id: string, _p: string, _o: unknown, cap: { onEvent?: (e: unknown) => void }) => {
+        cap.onEvent?.({ type: "tool-call", toolName: "Bash", input: {} })
+        throw new Error("HTTPError 429: rate_limit_error")
+      }
+    )
+    const { ctx } = makeCtx(
+      makeTeammate({ config: { execution: { mode: "pool", candidateIds: ["openai", "zhipu"] } } }),
+      { streamProgress: false }
+    )
+    await expect(dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })).rejects.toThrow("429")
+    expect(runAndCaptureMock).toHaveBeenCalledTimes(1)
+    // The failed deployment still sits out the next pick.
+    expect(deploymentCooldownUntil("openai")).toBeGreaterThan(Date.now())
+  })
+
+  it("never rotates a pinned deployment", async () => {
+    executeAgentMock.mockRejectedValue(new Error("HTTPError 429: rate_limit_error"))
+    const { ctx } = makeCtx(
+      makeTeammate({ config: { execution: { mode: "pinned", deploymentRef: "openai" } } })
+    )
+    await expect(dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })).rejects.toThrow("429")
+    expect(executeAgentMock).toHaveBeenCalledTimes(1)
+    expect(deploymentCooldownUntil("openai")).toBeUndefined()
+  })
+
+  it("does not read the profile store for a member with no binding", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(makeTeammate())
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(listDeploymentProfilesMock).not.toHaveBeenCalled()
   })
 })
 

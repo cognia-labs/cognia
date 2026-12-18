@@ -58,6 +58,14 @@ describe("TeammateTemperatureField", () => {
     )
   })
 
+  it("is disabled with the reason for a member on a remote worker", () => {
+    renderField({ value: 0.5, reach: "remote" })
+    expect(screen.getByTestId("teammate-temperature-override")).toBeDisabled()
+    expect(screen.getByTestId("teammate-temperature-note")).toHaveTextContent(
+      "A remote worker samples with its own settings"
+    )
+  })
+
   it("explains the text-only and Squad-wide reach", () => {
     const { unmount } = render(
       <NextIntlClientProvider locale="en" messages={en}>

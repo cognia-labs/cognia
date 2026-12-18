@@ -4696,13 +4696,17 @@
       "description": "编辑该队友的身份、提示词、工具与插件能力。",
       "executionBinding": {
         "candidateIds": "候选部署",
-        "candidateIdsHint": "协调者只能在这些部署 id 中选择（当前默认选第一个候选）。",
-        "candidateIdsPlaceholder": "dep-a, dep-b",
+        "candidateIdsHint": "成员在第一个已开启且未处于冷却中的候选部署上运行。若在任何工具运行前遇到限流，本轮会切换到下一个候选。",
+        "credentialEnv": "环境变量 {name}",
+        "credentialNone": "部署自身的凭据",
         "credentialProfileRef": "凭证档案",
-        "credentialProfileRefPlaceholder": "凭证档案引用",
+        "credentialProviderKey": "{name} API 密钥",
         "credentialRefHint": "指向凭证存储的引用——绝不是原始密钥。",
+        "credentialSecret": "密钥库条目 {name}",
+        "credentialVault": "{name} 订阅账号",
+        "deploymentNone": "不固定部署（使用成员自己的模型）",
+        "deploymentOff": "{id}（已关闭）",
         "deploymentRef": "部署档案",
-        "deploymentRefPlaceholder": "部署 id（如 dep-vendor-a）",
         "description": "该成员的引擎、部署与凭证如何绑定。仅引用——端点与密钥保存在 Provider Profile 中。",
         "hostAuto": "任一就绪 Worker",
         "hostLocal": "随协调器运行",
@@ -4718,8 +4722,12 @@
         "modelRoleInherit": "继承",
         "modelRolePowerful": "强力",
         "modelRolePrimary": "主力",
+        "noDeployments": "尚未配置任何部署。请先在 AI 连接中添加服务商。",
+        "previewCooling": "该部署池中的所有部署都在限流冷却中。下一轮会等待最早恢复的部署。",
+        "previewInvalid": "此绑定无法运行：{reason}",
         "previewNative": "原生委派",
         "previewOrchestrated": "编排委派（{reasons}）",
+        "previewRunsOn": "运行于 {deployment}{hasModel, select, yes { · {model}} other {}}",
         "remoteDispatchDisabled": "远程队友派发已关闭。请在 Fleet 设置中启用，或明确选择“与协调器一起运行”后重试。此任务不会在本地运行。",
         "remoteDispatchUnavailable": "远程队友派发无法启动持久化运行。请在小队运行准入恢复后重试。此任务不会在本地运行。",
         "remotePrerequisitesHint": "远程目标需要启用远程派发，并有在线、可参与调度且启用 Task Workspace 的 Worker。",
@@ -4727,7 +4735,9 @@
         "runtimeAuto": "自动",
         "runtimeClaudeSdk": "Claude Agent SDK",
         "runtimePolicy": "引擎",
-        "title": "执行绑定"
+        "title": "执行绑定",
+        "unknownDeploymentWarning": "该部署在此已不存在。请另选一个，否则该成员无法运行。",
+        "unknownRef": "{ref}（未找到）"
       },
       "inherit": "继承",
       "modelField": {
@@ -4756,7 +4766,8 @@
       "parameterHint": {
         "builtIn": "推理强度对所有引擎生效；预算降档时会被取消。权限上限只能收紧 Squad 的上限。",
         "external": "推理强度在 Agent 协议支持时传递。权限上限只能收紧 Squad 的上限；无法执行该上限的 Agent 会被拒绝。",
-        "lead": "Lead 在规划和审阅时不使用工具，因此只有推理强度生效。"
+        "lead": "Lead 在规划和审阅时不使用工具，因此只有推理强度生效。",
+        "remote": "该成员在远端 Worker 上运行，使用 Worker 自己的设置：推理强度和温度都不会传过去。权限上限在远端仍然生效，否则该轮会被拒绝。"
       },
       "rosterSection": {
         "description": "存在于队员行而非预设配置上的字段。",
@@ -4783,6 +4794,7 @@
         "override": "覆盖",
         "reach": {
           "never": "外部 Agent 自行采样，不会发送温度。",
+          "remote": "远端 Worker 使用自己的采样设置，不会发送温度。",
           "squad": "作用于 AI SDK 引擎上的成员和纯文本轮次。Claude Code 工具轮次和外部 Agent 不接受温度；Lead 使用自身设置。",
           "textOnly": "Claude Code 工具轮次不接受温度；该成员无工具运行时生效。"
         },
@@ -39355,11 +39367,13 @@
       "capabilityChipAria": "{capability} 能力——共 {count} 项贡献",
       "capabilityChipLabel": "{name} · {count}",
       "configure": "配置",
+      "dangerousPermissionsAria": "{count} 项敏感权限",
       "disable": "停用",
       "enable": "启用",
       "erroredAria": "插件报告了错误",
       "moreCapabilitiesAria": "另有 {count} 项能力",
       "openDetails": "查看详情",
+      "permissionCount": "{count, plural, =0 {无权限} other {# 项权限}}",
       "reviewPermissions": "审查权限",
       "rollback": "回滚…",
       "runtimeWarnings": {
@@ -39546,10 +39560,6 @@
       "chipReady": "cognia CLI 就绪",
       "description": "插件作者 CLI 用于脚手架、构建、签名和热重载插件。",
       "docs": "文档",
-      "footBridgeDown": "{version} · 网桥离线",
-      "footDesktopOnly": "仅桌面端",
-      "footLine": "Cognia CLI · {detail}",
-      "footMissing": "未安装",
       "install": "安装 cognia CLI",
       "installedUnknownVersion": "已安装",
       "missingHint": "未在 PATH 上找到。安装后即可脚手架和热重载插件。",
@@ -39825,9 +39835,7 @@
         "switchFailed": "无法切换到{name}",
         "switchTo": "切换到",
         "switched": "已切换到{name}",
-        "triggerLabel": "Cogset",
-        "triggerTooltip": "正在运行的 Cogset：{name}（{members}）。切换、管理或分享",
-        "triggerTooltipNone": "未应用 Cogset。切换、管理或分享"
+        "triggerLabel": "Cogset"
       }
     },
     "comparison": {
@@ -41486,7 +41494,6 @@
       "detailSheetLabel": "插件详情",
       "devtools": "开发工具",
       "discover": "发现",
-      "footEntryAria": "{section}：{status}",
       "governance": "治理",
       "governanceSub": {
         "analytics": "使用统计",
@@ -41516,11 +41523,6 @@
       "installedDesktopOnly": "仅桌面端可安装",
       "installedDesktopOnlyHint": "插件由 Cognia 桌面应用安装和运行。请在桌面端打开它来安装或更新此插件。",
       "installing": "安装中…",
-      "permissionCount": {
-        "aria": "声明了 {count} 项权限",
-        "ariaSensitive": "声明了 {count} 项权限，其中 {sensitive} 项敏感",
-        "label": "{count} 项权限"
-      },
       "retry": "重试",
       "uninstall": "卸载",
       "uninstalling": "卸载中…"
@@ -41624,8 +41626,6 @@
     "title": "插件",
     "toolbar": {
       "checkUpdates": "检查更新",
-      "checkUpdatesHint": "检查已安装插件的更新",
-      "checkUpdatesWithCount": "{count} 个插件可更新，点击查看并安装",
       "clearSearch": "清除搜索",
       "convertPlugin": "转换插件…",
       "desktopOnlyGroupHint": "这些安装方式要读取磁盘或 git 检出，只能在桌面端后台执行。",
@@ -41658,7 +41658,6 @@
       "groupManifest": "清单",
       "groupWasm": "插件包",
       "install": "安装",
-      "installHint": "从文件、URL、Git、Cogpack 或其他生态安装插件",
       "loadUnpacked": "加载本地目录…",
       "moreActions": "更多插件操作",
       "syncDone": "注册表已同步 — {count, plural, =0 {暂无可用更新} other {# 个插件有更新}}",
@@ -68295,10 +68294,23 @@
         "bindWorkspaceRepository": "绑定工作区仓库",
         "checkAgain": "重新检查",
         "configureDelivery": "编辑交付设置",
+        "configureProvider": "打开服务商设置",
+        "configureRouting": "打开模型路由",
         "configureTeammates": "编辑成员",
         "createDefaultEnvironment": "创建默认环境",
         "initRemoteRepository": "初始化仓库…",
         "openEnvironments": "打开环境设置"
+      },
+      "bindingIssues": {
+        "credential_invalid": "它的凭据引用无法对应到 Cognia 可用的凭据。请重新选择凭据。",
+        "credential_mismatch": "它的凭据不是部署“{deploymentRef}”登录所用的凭据。请选择该部署的凭据。",
+        "deployment_disabled": "它的部署“{deploymentRef}”属于 {providerId}，该服务商已关闭。请开启该服务商。",
+        "deployment_unknown": "它固定的部署“{deploymentRef}”在这里不存在。请换一个部署。",
+        "model_conflict": "它的模型“{model}”与绑定实际运行的模型不同。请清除模型或绑定。",
+        "pool_empty": "它的部署池为空。请至少添加一个部署。",
+        "pool_unavailable": "它的部署池中没有在这里存在且已开启的部署。请添加或开启一个。",
+        "provider_conflict": "它的模型设在 {providerId} 上，但其绑定固定的是部署“{deploymentRef}”。请让两者一致。",
+        "role_unresolved": "{hasProvider, select, yes {{providerId} 上} other {}}没有为 {role} 模型角色提供模型。请在部署上设置该角色，或添加名为 {role} 的路由别名。"
       },
       "blockedSummary": "还有 {count} 项需要处理，小队才能运行",
       "blockers": {
@@ -68306,6 +68318,7 @@
         "environment_not_found": "所选的环境版本已被删除，请另选一个。",
         "environment_unenforceable": "这台电脑无法满足该环境的要求（{missingCapabilities}）。",
         "host_unavailable": "小队在 Cognia 桌面应用里运行，请在那里启动。",
+        "member_binding_invalid": "{member} 无法按其模型绑定运行：{reason}",
         "missing_environment_ref": "尚未选择环境。每次运行都从一个已保存的环境版本开始。",
         "missing_primary_repository": "尚未绑定仓库。小队需要在一个主仓库内工作。",
         "no_teammates": "没有可派发的成员。请在负责人之外至少添加一名成员。",
@@ -68348,6 +68361,7 @@
         "trustFirst": "初始化前请先信任该文件夹。"
       },
       "loading": "检查中…",
+      "memberFallback": "某位成员",
       "ready": "可以运行",
       "remoteFolder": "在 {host} 上的 {folder} 中工作",
       "title": "就绪状态"

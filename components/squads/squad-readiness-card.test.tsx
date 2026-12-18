@@ -193,6 +193,61 @@ describe("SquadReadinessCard", () => {
     expect(screen.queryByText(/actions.openOnHost/)).not.toBeInTheDocument()
   })
 
+  it("names the member a binding blocker is about and links to where its fix lives", () => {
+    useAgentTeamStore.setState((state) => ({
+      teammates: { ...state.teammates, m1: { id: "m1", name: "Writer" } as never },
+    }))
+    readiness = {
+      ready: false,
+      loading: false,
+      blockers: [
+        {
+          code: "member_binding_invalid",
+          action: "configure_provider",
+          detail: {
+            teammateIds: ["m1"],
+            binding: {
+              issue: "deployment_disabled",
+              deploymentRef: "openai",
+              providerId: "openai",
+            },
+          },
+        },
+        {
+          code: "member_binding_invalid",
+          action: "configure_routing",
+          detail: { teammateIds: ["gone"], binding: { issue: "role_unresolved", role: "fast" } },
+        },
+        {
+          code: "member_binding_invalid",
+          action: "configure_teammates",
+          detail: { teammateIds: ["m1"], binding: { issue: "pool_empty" } },
+        },
+      ],
+      evaluatedAt: 1,
+    }
+    render(<SquadReadinessCard squadId="t1" />)
+    const items = screen.getAllByText(/blockers.member_binding_invalid/)
+    expect(items).toHaveLength(3)
+    expect(items[0]).toHaveTextContent('"member":"Writer"')
+    expect(items[0]).toHaveTextContent(/bindingIssues.deployment_disabled.*openai/)
+    // A member no longer on the roster still gets a sentence.
+    expect(items[1]).toHaveTextContent("squads.readiness.memberFallback")
+    expect(items[1]).toHaveTextContent(/bindingIssues.role_unresolved.*\\"hasProvider\\":\\"no\\"/)
+    expect(screen.getByTestId("squad-readiness-configure_provider")).toHaveAttribute(
+      "href",
+      "/settings?section=ai-connections&provider=openai"
+    )
+    expect(screen.getByTestId("squad-readiness-configure_routing")).toHaveAttribute(
+      "href",
+      "/settings?section=ai-connections&providerWorkspace=routing"
+    )
+    expect(screen.getByTestId("squad-readiness-configure_teammates")).toHaveAttribute(
+      "href",
+      expect.stringContaining("focus=squad-roster")
+    )
+  })
+
   it("binds the active workspace root as the primary repository in one click", () => {
     readiness = {
       ready: false,

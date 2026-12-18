@@ -11,6 +11,8 @@
  *   - a missing repository binds the active workspace's root in one click
  *   - a missing environment binds an existing one or creates a default
  *   - a missing teammate goes to the roster
+ *   - a member whose model binding cannot run goes to the roster, the
+ *     provider it names, or the routing aliases, whichever holds the fix
  *   - a host that cannot dispatch says which one can
  *   - in a lightweight SSH workspace (ADR-0082, 2026-12-17 amendment): a
  *     restricted folder offers the trust control, a folder that is not a
@@ -65,7 +67,7 @@ import {
   putProjectEnvironment,
   versionMatchesEnvironment,
 } from "@/lib/db/project-environments"
-import { settingsHref } from "@/lib/settings/deep-link"
+import { providerSettingsHref, settingsHref } from "@/lib/settings/deep-link"
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
 import { useSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
 import { onRemoteTrustChange } from "@/lib/workspace/remote-trust"
@@ -238,6 +240,7 @@ export function SquadReadinessCard({
   const own = useSquadReadiness(provided ? undefined : squadId, { remoteWorkspace, refreshKey })
   const readiness = provided ?? own
   const team = useAgentTeamStore((s) => s.teams[squadId])
+  const teammates = useAgentTeamStore((s) => s.teammates)
   const updateTeam = useAgentTeamStore((s) => s.updateTeam)
   const savedHosts = useSavedSshHosts()
   const remoteHost = remoteWorkspace
@@ -279,6 +282,23 @@ export function SquadReadinessCard({
 
   const repositoryCandidate = useMemo(() => projectRepositoryCandidate(project), [project])
   const selectedEnvironmentId = environmentId || environments?.[0]?.id || ""
+
+  /** The localized sentence, naming the member a binding blocker is about. */
+  const blockerSentence = (blocker: SquadReadinessBlocker): string => {
+    const binding = blocker.detail?.binding
+    if (blocker.code !== "member_binding_invalid" || !binding)
+      return t(`blockers.${blocker.code}`, blockerValues(blocker))
+    const memberId = blocker.detail?.teammateIds?.[0]
+    const member = (memberId ? teammates?.[memberId]?.name : undefined) ?? t("memberFallback")
+    const reason = t(`bindingIssues.${binding.issue}`, {
+      deploymentRef: binding.deploymentRef ?? "",
+      providerId: binding.providerId ?? "",
+      hasProvider: binding.providerId ? "yes" : "no",
+      role: binding.role ?? "",
+      model: binding.model ?? "",
+    })
+    return t("blockers.member_binding_invalid", { member, reason })
+  }
 
   const bindRepository = useCallback(() => {
     if (!team) return
@@ -413,11 +433,14 @@ export function SquadReadinessCard({
 
       {!readiness.loading && !readiness.ready ? (
         <ul className="space-y-2" data-testid="squad-readiness-blockers">
-          {readiness.blockers.map((blocker) => (
-            <li key={blocker.code} className="space-y-1.5" data-blocker={blocker.code}>
-              <p className="text-muted-foreground">
-                {t(`blockers.${blocker.code}`, blockerValues(blocker))}
-              </p>
+          {readiness.blockers.map((blocker, index) => (
+            // One code repeats once per member whose binding cannot run.
+            <li
+              key={`${blocker.code}-${index}`}
+              className="space-y-1.5"
+              data-blocker={blocker.code}
+            >
+              <p className="text-muted-foreground">{blockerSentence(blocker)}</p>
               {blocker.action === "configure_repository" ? (
                 <Button
                   size="sm"
@@ -512,6 +535,22 @@ export function SquadReadinessCard({
                   {blocker.action === "configure_teammates"
                     ? t("actions.configureTeammates")
                     : t("actions.configureDelivery")}
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                </Link>
+              ) : null}
+              {blocker.action === "configure_provider" || blocker.action === "configure_routing" ? (
+                <Link
+                  href={
+                    blocker.action === "configure_routing"
+                      ? providerSettingsHref({ workspace: "routing" })
+                      : providerSettingsHref({ provider: blocker.detail?.binding?.providerId })
+                  }
+                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                  data-testid={`squad-readiness-${blocker.action}`}
+                >
+                  {blocker.action === "configure_routing"
+                    ? t("actions.configureRouting")
+                    : t("actions.configureProvider")}
                   <ExternalLinkIcon aria-hidden className="size-3" />
                 </Link>
               ) : null}

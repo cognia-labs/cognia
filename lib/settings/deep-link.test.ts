@@ -1,6 +1,8 @@
 import {
   connectionsHref,
   mcpHref,
+  isProviderDeepLinkWorkspace,
+  PROVIDER_WORKSPACE_PARAM,
   providerSettingsHref,
   SETTINGS_ROUTE,
   TEAM_SETTINGS_PARAM,
@@ -133,6 +135,21 @@ describe("providerSettingsHref", () => {
     expect(providerSettingsHref({ provider: "anthropic" })).toBe(
       "/settings?section=ai-connections&provider=anthropic"
     )
+  })
+
+  it("opens one pane, alone or with a provider", () => {
+    expect(providerSettingsHref({ workspace: "routing" })).toBe(
+      `/settings?section=ai-connections&${PROVIDER_WORKSPACE_PARAM}=routing`
+    )
+    expect(providerSettingsHref({ provider: "openai", workspace: "providers" })).toBe(
+      `/settings?section=ai-connections&provider=openai&${PROVIDER_WORKSPACE_PARAM}=providers`
+    )
+  })
+
+  it("knows the panes a link may name", () => {
+    expect(isProviderDeepLinkWorkspace("routing")).toBe(true)
+    expect(isProviderDeepLinkWorkspace("models")).toBe(false)
+    expect(isProviderDeepLinkWorkspace(null)).toBe(false)
   })
 })
 

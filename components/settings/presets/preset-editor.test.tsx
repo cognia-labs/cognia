@@ -61,7 +61,7 @@ describe("PresetEditor", () => {
   })
 
   it("hides preset-only fields in the member variant and hosts its pair field", async () => {
-    const onSave = jest.fn(async () => {})
+    const onSave = jest.fn(async (_preset: unknown) => {})
     render(
       <PresetEditor
         variant="member"
