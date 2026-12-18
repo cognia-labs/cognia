@@ -7,7 +7,9 @@
  * It reads the poller's view of the space and offers what this device can do
  * from where it stands: set up the first device, join by approval or with the
  * sync recovery key, or see its data sync and manage the device list. A
- * "Preview" badge says the feature is in preview (ADR-0215).
+ * "Preview" badge says the feature is in preview (ADR-0215), and what sync
+ * carries is listed from the table policies (`SyncCapabilityDescription`).
+ * A removed device says what happened to it (`RemovedFromSyncNotice`).
  */
 
 import { useCallback, useState } from "react"
@@ -25,6 +27,7 @@ import { FirstDeviceSetup } from "./first-device-setup"
 import { JoinRequestPanel } from "./join-request-panel"
 import { RecoveryKeyForm } from "./recovery-key-form"
 import { RemovedFromSyncNotice } from "./removed-from-sync-notice"
+import { SyncCapabilityDescription } from "./sync-capability-description"
 import { SyncDeviceList } from "./sync-device-list"
 
 export interface AccountSyncSectionProps {
@@ -186,6 +189,7 @@ export function AccountSyncSection({ account }: AccountSyncSectionProps) {
           </Badge>
         </div>
         <p className="text-[11px] text-muted-foreground">{t("section.previewHint")}</p>
+        <SyncCapabilityDescription />
       </div>
       {body}
       {error ? (

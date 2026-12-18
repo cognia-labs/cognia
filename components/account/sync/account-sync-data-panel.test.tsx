@@ -7,6 +7,7 @@ jest.mock("next-intl", () => ({
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import type { AccountSyncEngine, EngineStatus } from "@/lib/account-sync/data/engine"
+import { SYNCED_SETTINGS_KEYS, SYNCED_TABLES, TABLE_POLICIES } from "@/lib/account-sync/data/tables"
 import { setRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
@@ -155,5 +156,17 @@ describe("AccountSyncDataPanel", () => {
     render(<AccountSyncDataPanel />)
     withEngine({ kind: "removed", removal: { at: 1, seq: 2, by: "dev_x" } })
     expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("describes each class switch from the table policies", () => {
+    render(<AccountSyncDataPanel />)
+    withEngine(running())
+    const content = SYNCED_TABLES.filter((table) => TABLE_POLICIES[table].cls === "content")
+    expect(screen.getByTestId("account-sync-class-content-hint")).toHaveTextContent(
+      `contentHint(${content.map((table) => `tables.${table}`).join("listSeparator")})`
+    )
+    expect(screen.getByTestId("account-sync-class-settings-hint")).toHaveTextContent(
+      `settingsHint(${SYNCED_SETTINGS_KEYS.size})`
+    )
   })
 })

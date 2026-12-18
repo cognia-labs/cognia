@@ -54,6 +54,21 @@ describe("readEnrollmentStatus", () => {
     expect(await second.vault.loadDeviceKeys()).toBeNull()
   })
 
+  it("reads a removal from the local record without contacting the sync host", async () => {
+    const server = testServer()
+    const { context, device, recoveryKeyText } = await spaceWithFirstDevice(server)
+    const second = testContext(server, "second")
+    await recoverWithKey(second, recoveryKeyText, identity("Second"))
+    const secondKeys = (await second.vault.loadDeviceKeys())!
+    await revokeDevice(context, device, secondKeys.deviceId)
+    const removed = await readEnrollmentStatus(second)
+    const pages = jest.spyOn(second.api, "registryPage")
+    const full = jest.spyOn(second.api, "registry")
+    expect(await readEnrollmentStatus(second)).toEqual(removed)
+    expect(pages).not.toHaveBeenCalled()
+    expect(full).not.toHaveBeenCalled()
+  })
+
   it("does not treat keys the list does not hold as enrolled", async () => {
     const server = testServer()
     await spaceWithFirstDevice(server)

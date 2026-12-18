@@ -45,7 +45,54 @@ export interface RemovalRecord {
   seq: number
   /** The device that removed this one. */
   by: string
+  /**
+   * That device's name, opened while this device still held the key chain.
+   * Absent when it could not be opened (the record never guesses a name).
+   */
+  byName?: string
+  /** What this device did locally about the removal; absent until it acted (`RemovalDisposition`). */
+  disposition?: RemovalDisposition
 }
+
+/**
+ * What a removed device did on its own side (ADR-0215 §10), recorded with the
+ * removal so the account page can still say so after the profile is opened
+ * again. In every case sync stopped: the keys and key chain are gone, change
+ * capture is disarmed and nothing is sent or received for the space. The
+ * local content is never deleted here; deleting a profile is its own action
+ * with its own confirmation.
+ *
+ * - `profile`
+ *   - `locked`: the profile owning the keys was the one open in this runtime,
+ *     still the same opening as when the removal was detected, and was locked.
+ *   - `not-open`: another profile (or none) was open, or the open one changed
+ *     meanwhile. Nothing was locked.
+ *   - `device-managed`: the device's own workspace. It has no password and
+ *     opens itself, so locking it would mean nothing: only sync stopped.
+ * - `rememberedUnlock` ("unlock automatically on this device")
+ *   - `withdrawn`: it was on and is now off; the next open asks for the password.
+ *   - `off`: it was not on.
+ *   - `not-applicable`: the device-managed workspace, which has no password to remember.
+ *   - `failed`: it could not be turned off; the profile may still open without a prompt.
+ *
+ * A headless host acts on a removal without a disposition: it has no local
+ * password, so its engine only stops (`data/headless-host.ts`).
+ */
+export interface RemovalDisposition {
+  /** When this device acted, ms. */
+  at: number
+  profile: "locked" | "not-open" | "device-managed"
+  rememberedUnlock: "withdrawn" | "off" | "not-applicable" | "failed"
+}
+
+const REMOVAL_PROFILE_OUTCOMES: ReadonlySet<string> = new Set<RemovalDisposition["profile"]>([
+  "locked",
+  "not-open",
+  "device-managed",
+])
+const REMEMBERED_UNLOCK_OUTCOMES: ReadonlySet<string> = new Set<
+  RemovalDisposition["rememberedUnlock"]
+>(["withdrawn", "off", "not-applicable", "failed"])
 
 export interface AccountSyncVaultScope {
   localAccountId: string
@@ -67,6 +114,15 @@ export interface AccountSyncVault {
   loadRemoval(): Promise<RemovalRecord | null>
   /** Deletes the device keys and key chain, keeps the pin, records the removal. */
   forgetDevice(removal: RemovalRecord): Promise<void>
+  /**
+   * Stores what this device did about the removal with sequence `seq`. Writes
+   * nothing and returns null when no such removal is recorded any more (the
+   * device was added back since, which cleared the record).
+   */
+  recordRemovalDisposition(
+    seq: number,
+    disposition: RemovalDisposition
+  ): Promise<RemovalRecord | null>
 }
 
 const memory = new Map<string, { raw: string; keys: DeviceKeys }>()
@@ -95,6 +151,55 @@ function parseStoredRecord(raw: string, label: string): Record<string, unknown> 
     // Report a domain error below without retaining secret material.
   }
   throw new AccountSyncCryptoError("bad_key_material", "the stored " + label + " is not readable")
+}
+
+function parseDisposition(value: unknown): RemovalDisposition | undefined {
+  if (value === undefined) return undefined
+  const disposition = value as Partial<RemovalDisposition> | null
+  if (
+    !disposition ||
+    typeof disposition !== "object" ||
+    !Number.isSafeInteger(disposition.at) ||
+    typeof disposition.profile !== "string" ||
+    !REMOVAL_PROFILE_OUTCOMES.has(disposition.profile) ||
+    typeof disposition.rememberedUnlock !== "string" ||
+    !REMEMBERED_UNLOCK_OUTCOMES.has(disposition.rememberedUnlock)
+  ) {
+    throw new AccountSyncCryptoError(
+      "bad_key_material",
+      "the stored removal record is not readable"
+    )
+  }
+  return {
+    at: disposition.at!,
+    profile: disposition.profile,
+    rememberedUnlock: disposition.rememberedUnlock,
+  } as RemovalDisposition
+}
+
+function parseRemoval(raw: string | null): RemovalRecord | null {
+  if (!raw) return null
+  const value = parseStoredRecord(raw, "removal record") as Partial<RemovalRecord>
+  if (
+    !Number.isSafeInteger(value.at) ||
+    !Number.isSafeInteger(value.seq) ||
+    typeof value.by !== "string" ||
+    !value.by ||
+    (value.byName !== undefined && (typeof value.byName !== "string" || !value.byName))
+  ) {
+    throw new AccountSyncCryptoError(
+      "bad_key_material",
+      "the stored removal record is not readable"
+    )
+  }
+  const disposition = parseDisposition(value.disposition)
+  return {
+    at: value.at!,
+    seq: value.seq!,
+    by: value.by,
+    ...(value.byName ? { byName: value.byName } : {}),
+    ...(disposition ? { disposition } : {}),
+  }
 }
 
 function parsePin(raw: string | null): RegistryPin | null {
@@ -180,21 +285,7 @@ export function createAccountSyncVault(
 
     async loadRemoval() {
       assertAvailable()
-      const raw = await store.load(key("removed"))
-      if (!raw) return null
-      const value = parseStoredRecord(raw, "removal record") as Partial<RemovalRecord>
-      if (
-        !Number.isSafeInteger(value.at) ||
-        !Number.isSafeInteger(value.seq) ||
-        typeof value.by !== "string" ||
-        !value.by
-      ) {
-        throw new AccountSyncCryptoError(
-          "bad_key_material",
-          "the stored removal record is not readable"
-        )
-      }
-      return value as RemovalRecord
+      return parseRemoval(await store.load(key("removed")))
     },
 
     async forgetDevice(removal) {
@@ -203,6 +294,15 @@ export function createAccountSyncVault(
       await store.delete(key("device"))
       await store.delete(key("chain"))
       memory.delete(cacheKey)
+    },
+
+    async recordRemovalDisposition(seq, disposition) {
+      assertAvailable()
+      const current = parseRemoval(await store.load(key("removed")))
+      if (!current || current.seq !== seq) return null
+      const next: RemovalRecord = { ...current, disposition }
+      await store.save(key("removed"), JSON.stringify(next))
+      return next
     },
   }
 }

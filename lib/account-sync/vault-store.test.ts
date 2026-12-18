@@ -89,6 +89,61 @@ describe("createAccountSyncVault", () => {
     expect(await vault.loadRemoval()).toBeNull()
   })
 
+  it("records what was done about a removal, and only for that removal", async () => {
+    const store = createMemoryKeyring()
+    const vault = createAccountSyncVault(SCOPE, store)
+    await vault.saveDeviceKeys(await generateDeviceKeyMaterial())
+    await vault.forgetDevice({ at: 5, seq: 3, by: "dev_X", byName: "Laptop" })
+    const disposition = { at: 9, profile: "locked", rememberedUnlock: "withdrawn" } as const
+    expect(await vault.recordRemovalDisposition(4, disposition)).toBeNull()
+    expect(await vault.loadRemoval()).toEqual({ at: 5, seq: 3, by: "dev_X", byName: "Laptop" })
+    expect(await vault.recordRemovalDisposition(3, disposition)).toEqual({
+      at: 5,
+      seq: 3,
+      by: "dev_X",
+      byName: "Laptop",
+      disposition,
+    })
+    expect(await vault.loadRemoval()).toEqual({
+      at: 5,
+      seq: 3,
+      by: "dev_X",
+      byName: "Laptop",
+      disposition,
+    })
+    // Added back since: the record is gone, and nothing is written.
+    await vault.saveDeviceKeys(await generateDeviceKeyMaterial())
+    expect(await vault.recordRemovalDisposition(3, disposition)).toBeNull()
+    expect(await vault.loadRemoval()).toBeNull()
+  })
+
+  it("refuses to record a disposition while the store is locked", async () => {
+    const store = createMemoryKeyring()
+    const vault = createAccountSyncVault(SCOPE, store)
+    store.persistent = false
+    await expect(
+      vault.recordRemovalDisposition(1, { at: 1, profile: "not-open", rememberedUnlock: "off" })
+    ).rejects.toBeInstanceOf(AccountSyncVaultLockedError)
+  })
+
+  it.each([
+    { byName: "" },
+    { byName: 3 },
+    { disposition: null },
+    { disposition: { at: 1, profile: "wiped", rememberedUnlock: "off" } },
+    { disposition: { at: 1, profile: "locked", rememberedUnlock: "maybe" } },
+    { disposition: { at: "1", profile: "locked", rememberedUnlock: "off" } },
+  ])("rejects a removal record with an unreadable extra (%p)", async (extra) => {
+    const store = createMemoryKeyring()
+    store.values.set(
+      SCOPE.localAccountId + ":" + SCOPE.spaceId + ":removed",
+      JSON.stringify({ at: 1, seq: 1, by: "dev_X", ...extra })
+    )
+    await expect(createAccountSyncVault(SCOPE, store).loadRemoval()).rejects.toMatchObject({
+      code: "bad_key_material",
+    })
+  })
+
   it("refuses a corrupt pin", async () => {
     const store = createMemoryKeyring()
     await store.save(`local_1:${SCOPE.spaceId}:pin`, JSON.stringify({ seq: "x" }))

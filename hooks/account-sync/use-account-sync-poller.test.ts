@@ -7,6 +7,18 @@ jest.mock("@/lib/account-sync/approval-notifications", () => ({
 jest.mock("@/lib/account-sync/sync-session", () => ({
   officialSyncSession: jest.fn(async () => null),
 }))
+jest.mock("@/lib/account-sync/enrollment/revoked", () => ({
+  secureRemovedProfile: jest.fn(async (_context: unknown, removal: unknown) => removal),
+}))
+jest.mock("@/lib/account-sync/removed-profile-host", () => ({
+  appRemovedProfileHost: jest.fn(() => ({
+    profile: () => null,
+    withdrawRememberedUnlock: async () => {},
+    openProfile: () => ({ localAccountId: "local_a", revision: 7 }),
+    lock: async () => {},
+    stopCapture: async () => {},
+  })),
+}))
 
 import { act, renderHook } from "@testing-library/react"
 
@@ -16,14 +28,21 @@ import {
 } from "@/lib/account-sync/approval-notifications"
 import type { IncomingRequest } from "@/lib/account-sync/enrollment/approve"
 import type { AccountSyncContext } from "@/lib/account-sync/enrollment/context"
+import {
+  secureRemovedProfile,
+  type RemovedProfileHost,
+} from "@/lib/account-sync/enrollment/revoked"
 import { ACCOUNT_SYNC_POLL_MS, type PollResult } from "@/lib/account-sync/poll"
+import type { RemovalRecord } from "@/lib/account-sync/vault-store"
 import { officialSyncSession } from "@/lib/account-sync/sync-session"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
 import { ACCOUNT_SYNC_SOCKET_POLL_MS, useAccountSyncPoller } from "./use-account-sync-poller"
 import type { LockManagerLike } from "@/lib/account-sync/data/engine"
 
-const context = {} as AccountSyncContext
+const context = {
+  session: { localAccountId: "local_a", spaceId: "s".repeat(43), syncUrl: "https://sync.test" },
+} as AccountSyncContext
 const request = (requestId: string) =>
   ({ requestId, state: "pending", expiresAt: 1, displayName: "X" }) as IncomingRequest
 const text = () => ({ title: "t", body: "b", open: "o" })
@@ -481,5 +500,141 @@ describe("useAccountSyncPoller", () => {
     })
     await flush()
     expect(poll).toHaveBeenCalledTimes(2)
+  })
+
+  describe("after a verified removal", () => {
+    const owned = context
+    const resolveContext = async () => owned
+    const removal: RemovalRecord = { at: 1, seq: 4, by: "dev_first", byName: "Laptop" }
+    const removedView = { view: { kind: "removed" as const, removal }, incoming: [] }
+    const enrolledView = {
+      view: { kind: "enrolled" as const, device: {} as never, registry: {} as never },
+      incoming: [],
+    }
+    const host = (): RemovedProfileHost => ({
+      profile: () => ({ deviceManaged: false, remembered: true }),
+      withdrawRememberedUnlock: jest.fn(async () => {}),
+      openProfile: jest.fn(() => ({ localAccountId: "local_a", revision: 3 })),
+      lock: jest.fn(async () => {}),
+      stopCapture: jest.fn(async () => {}),
+    })
+
+    async function firstLook() {
+      await act(async () => {
+        jest.advanceTimersByTime(0)
+      })
+      await flush()
+      await flush()
+    }
+
+    it("secures the profile once, shows what was done and stops looking", async () => {
+      const removedProfileHost = host()
+      const disposition = { at: 9, profile: "locked", rememberedUnlock: "withdrawn" } as const
+      jest.mocked(secureRemovedProfile).mockResolvedValueOnce({ ...removal, disposition })
+      const poll = jest.fn(async (): Promise<PollResult> => removedView)
+      renderHook(() =>
+        useAccountSyncPoller({
+          enabled: true,
+          notificationText: text,
+          poll,
+          resolveContext,
+          removedProfileHost,
+        })
+      )
+      await firstLook()
+      expect(secureRemovedProfile).toHaveBeenCalledTimes(1)
+      // The open profile is captured as the removal is seen.
+      expect(secureRemovedProfile).toHaveBeenCalledWith(owned, removal, removedProfileHost, {
+        opened: { localAccountId: "local_a", revision: 3 },
+        sawEnrolled: false,
+      })
+      expect(useAccountSyncStore.getState().view).toEqual({
+        kind: "removed",
+        removal: { ...removal, disposition },
+      })
+      // No further looks on its own: a removed device does not keep polling.
+      await act(async () => {
+        jest.advanceTimersByTime(10 * ACCOUNT_SYNC_POLL_MS)
+      })
+      await flush()
+      expect(poll).toHaveBeenCalledTimes(1)
+
+      // Adding the device back asks for a look; the same removal is not secured again.
+      act(() => useAccountSyncStore.getState().requestRefresh())
+      await act(async () => {
+        jest.advanceTimersByTime(0)
+      })
+      await flush()
+      await flush()
+      expect(poll).toHaveBeenCalledTimes(2)
+      expect(secureRemovedProfile).toHaveBeenCalledTimes(1)
+    })
+
+    it("secures again when this mount saw the device enrolled just before", async () => {
+      const removedProfileHost = host()
+      const results: PollResult[] = [enrolledView, removedView]
+      const poll = jest.fn(async () => results.shift() ?? removedView)
+      renderHook(() =>
+        useAccountSyncPoller({
+          enabled: true,
+          notificationText: text,
+          poll,
+          resolveContext,
+          removedProfileHost,
+          locks: null,
+        })
+      )
+      await firstLook()
+      expect(secureRemovedProfile).not.toHaveBeenCalled()
+      await act(async () => {
+        jest.advanceTimersByTime(ACCOUNT_SYNC_POLL_MS)
+      })
+      await flush()
+      await flush()
+      expect(secureRemovedProfile).toHaveBeenCalledWith(owned, removal, removedProfileHost, {
+        opened: { localAccountId: "local_a", revision: 3 },
+        sawEnrolled: true,
+      })
+    })
+
+    it("looks again when the device was added back while it was being secured", async () => {
+      jest.mocked(secureRemovedProfile).mockResolvedValueOnce(null)
+      const results: PollResult[] = [removedView, enrolledView]
+      const poll = jest.fn(async () => results.shift() ?? enrolledView)
+      renderHook(() =>
+        useAccountSyncPoller({
+          enabled: true,
+          notificationText: text,
+          poll,
+          resolveContext,
+          removedProfileHost: host(),
+        })
+      )
+      await firstLook()
+      await act(async () => {
+        jest.advanceTimersByTime(0)
+      })
+      await flush()
+      await flush()
+      expect(poll).toHaveBeenCalledTimes(2)
+      expect(useAccountSyncStore.getState().view.kind).toBe("enrolled")
+    })
+
+    it("uses the app's account store by default", async () => {
+      const poll = jest.fn(async (): Promise<PollResult> => removedView)
+      renderHook(() =>
+        useAccountSyncPoller({
+          enabled: true,
+          notificationText: text,
+          poll,
+          resolveContext,
+        })
+      )
+      await firstLook()
+      expect(jest.mocked(secureRemovedProfile).mock.calls[0]?.[3]).toEqual({
+        opened: { localAccountId: "local_a", revision: 7 },
+        sawEnrolled: false,
+      })
+    })
   })
 })

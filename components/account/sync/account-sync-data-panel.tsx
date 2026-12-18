@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import type { EngineStatus } from "@/lib/account-sync/data/engine"
+import { SYNCED_SETTINGS_KEYS } from "@/lib/account-sync/data/tables"
 import type { SyncClasses } from "@/lib/account-sync/data/types"
 import {
   getRuntimeSnapshot,
@@ -24,6 +25,8 @@ import {
   subscribeRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
+
+import { useSyncedTableLabels } from "./sync-capability-description"
 
 type Running = Extract<EngineStatus, { kind: "running" }>
 
@@ -161,9 +164,15 @@ function RunningState({ status, onSyncNow }: { status: Running; onSyncNow: () =>
 
 function SyncClassSwitches({ classes }: { classes: SyncClasses }) {
   const t = useTranslations("accountSync.data.classes")
+  const tableLabels = useSyncedTableLabels()
   const engine = useAccountSyncStore((state) => state.engine)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // What each class carries, from the table policies rather than prose.
+  const hints: Record<keyof SyncClasses, string> = {
+    content: t("contentHint", { tables: tableLabels("content") }),
+    settings: t("settingsHint", { count: SYNCED_SETTINGS_KEYS.size }),
+  }
 
   const toggle = async (cls: keyof SyncClasses, on: boolean) => {
     if (!engine) return
@@ -191,7 +200,12 @@ function SyncClassSwitches({ classes }: { classes: SyncClasses }) {
           />
           <span>
             <span className="font-medium">{t(cls)}</span>
-            <span className="block text-[11px] text-muted-foreground">{t(`${cls}Hint`)}</span>
+            <span
+              className="block text-[11px] text-muted-foreground"
+              data-testid={`account-sync-class-${cls}-hint`}
+            >
+              {hints[cls]}
+            </span>
             {classes[cls] ? null : (
               <span
                 className="block text-[11px] text-muted-foreground"

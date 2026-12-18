@@ -6,7 +6,9 @@ import {
   SYNCED_SETTINGS_KEYS,
   SYNCED_TABLES,
   TABLE_POLICIES,
+  describeSyncedTables,
   isSyncedTable,
+  localFields,
   syncedFields,
   syncsEveryRow,
 } from "./tables"
@@ -152,6 +154,52 @@ describe("account sync table policies", () => {
       "sessionFolders",
       "sessions",
       "settings",
+    ])
+  })
+
+  it("name exactly the rows their filter keeps on the device", () => {
+    for (const table of SYNCED_TABLES) {
+      const policy = TABLE_POLICIES[table]
+      if (policy.excludes === null) {
+        expect(policy.syncsRow).toBe(syncsEveryRow)
+      } else {
+        expect(policy.excludes).toBe("built-in")
+        expect(policy.syncsRow({ isBuiltIn: true })).toBe(false)
+        expect(policy.syncsRow({ isBuiltIn: false })).toBe(true)
+      }
+    }
+    expect(SYNCED_TABLES.filter((table) => TABLE_POLICIES[table].excludes).sort()).toEqual([
+      "characters",
+      "promptPresets",
+      "skills",
+    ])
+  })
+
+  it("describe every synced table from its policy, for the account page", () => {
+    const described = describeSyncedTables()
+    expect(described.map((entry) => entry.table)).toEqual(SYNCED_TABLES)
+    expect(described).toHaveLength(11)
+    for (const entry of described) {
+      const policy = TABLE_POLICIES[entry.table]
+      expect(entry.cls).toBe(policy.cls)
+      expect(entry.synced).toEqual(syncedFields(policy))
+      expect(entry.local).toEqual(localFields(policy))
+      expect(entry.excludes).toBe(policy.excludes)
+      // Every field is either described or the row key.
+      expect(
+        Object.keys(policy.fields).filter(
+          (name) => !entry.synced.includes(name) && !entry.local.includes(name)
+        )
+      ).toEqual(policy.fields.id === "key" ? ["id"] : [])
+    }
+    expect(described.find((entry) => entry.table === "settings")?.synced).toEqual(
+      [...SYNCED_SETTINGS_KEYS].sort()
+    )
+    expect(localFields(TABLE_POLICIES.messages)).toEqual([
+      "collaboration",
+      "platformConversationKey",
+      "platformMessageId",
+      "workingSetSnapshot",
     ])
   })
 

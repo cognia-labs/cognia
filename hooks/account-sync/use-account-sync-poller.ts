@@ -10,6 +10,14 @@
  *
  * Off means off: with `enabled` false the hook schedules nothing and never
  * resolves a session or touches the network (`use-account-sync-poller.test.ts`).
+ *
+ * A removed device (ADR-0215 §10) stops here too: once a look shows the
+ * verified removal, the poller schedules no further looks (a removed device
+ * reads only its local record and never contacts the sync host), and the
+ * profile that owned the keys is secured once (`secureRemovedProfile`): its
+ * remembered unlock withdrawn and, when it is still the open profile, locked.
+ * Only an explicit request (adding the device back) or the page becoming
+ * visible again looks once more.
  */
 
 import { useEffect, useRef } from "react"
@@ -25,8 +33,20 @@ import {
   createAccountSyncContext,
   type AccountSyncContext,
 } from "@/lib/account-sync/enrollment/context"
-import { pollAccountSync, pollDelayMs, requestChanges } from "@/lib/account-sync/poll"
+import {
+  secureRemovedProfile,
+  type OpenProfile,
+  type RemovedProfileHost,
+} from "@/lib/account-sync/enrollment/revoked"
+import {
+  pollAccountSync,
+  pollDelayMs,
+  requestChanges,
+  type AccountSyncView,
+} from "@/lib/account-sync/poll"
+import { appRemovedProfileHost } from "@/lib/account-sync/removed-profile-host"
 import { officialSyncSession } from "@/lib/account-sync/sync-session"
+import type { RemovalRecord } from "@/lib/account-sync/vault-store"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
 export const ACCOUNT_SYNC_POLLER_LOCK = "cognia-account-sync:enrollment-poller"
@@ -42,6 +62,8 @@ export interface UseAccountSyncPollerOptions {
   poll?: typeof pollAccountSync
   /** Web Locks leader election; defaults to `navigator.locks` when available. */
   locks?: LockManagerLike | null
+  /** Test seam; defaults to the local account store (`appRemovedProfileHost`). */
+  removedProfileHost?: RemovedProfileHost
 }
 
 function defaultPollerLocks(): LockManagerLike | null {
@@ -52,6 +74,11 @@ function defaultPollerLocks(): LockManagerLike | null {
 
 function isPollerOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false
+}
+
+function scopeOf(context: AccountSyncContext): string {
+  const { localAccountId, spaceId, syncUrl } = context.session
+  return `${localAccountId}\u0000${spaceId}\u0000${syncUrl}`
 }
 
 /** One context per profile, space and host, so the API keeps its server clock offset. */
@@ -79,14 +106,19 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
   useEffect(() => {
     textRef.current = options.notificationText
   })
-  const { enabled, resolveContext, poll, locks } = options
+  const { enabled, resolveContext, poll, locks, removedProfileHost } = options
 
   useEffect(() => {
     if (!enabled) return
     const resolve = resolveContext ?? contextResolver()
     const look = poll ?? pollAccountSync
     const lockManager = locks === undefined ? defaultPollerLocks() : locks
+    const profileHost = removedProfileHost ?? appRemovedProfileHost()
     const announced = new Set<string>()
+    // What this mount last saw per scope, and which removal it already handled.
+    const lastKind = new Map<string, AccountSyncView["kind"]>()
+    const handledRemoval = new Map<string, number>()
+    let removed = false
     let election: AbortController | null = null
     let electionKey: string | null = null
     let pendingRefresh = false
@@ -132,6 +164,12 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
         incomingCount = result.incoming.length
         useAccountSyncStore.getState().applyPoll(result, context, Date.now())
         failures = 0
+        removed = result.view.kind === "removed"
+        const settling = context ? settleRemoval(context, result.view) : null
+        if (settling) {
+          await settling
+          if (cancelled) return
+        }
         // Each tab needs its own view. Only the elected leader notifies and repeats.
         if (!leading) return
         const { added, ended } = requestChanges(announced, result.incoming)
@@ -155,10 +193,52 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
         if (pendingRefresh) {
           pendingRefresh = false
           schedule(0, true)
-        } else if (leading && !isPollerOffline()) {
+        } else if (leading && !isPollerOffline() && !removed) {
           schedule(nextDelayMs(incomingCount))
         }
       }
+    }
+
+    /**
+     * Secures the profile of a removed device once per removal in this mount
+     * (see `secureRemovedProfile`), and again when this mount saw the device
+     * enrolled just before. The open profile is captured as the removal is
+     * seen, so a profile opened meanwhile is never the one locked.
+     */
+    const settleRemoval = (
+      context: AccountSyncContext,
+      view: AccountSyncView
+    ): Promise<void> | null => {
+      const scope = scopeOf(context)
+      const sawEnrolled = lastKind.get(scope) === "enrolled"
+      lastKind.set(scope, view.kind)
+      if (view.kind !== "removed") return null
+      if (!sawEnrolled && handledRemoval.get(scope) === view.removal.seq) return null
+      handledRemoval.set(scope, view.removal.seq)
+      const opened = profileHost.openProfile()
+      return secureRemoval(context, view.removal, opened, sawEnrolled)
+    }
+
+    const secureRemoval = async (
+      context: AccountSyncContext,
+      removal: RemovalRecord,
+      opened: OpenProfile | null,
+      sawEnrolled: boolean
+    ) => {
+      const shown = await secureRemovedProfile(context, removal, profileHost, {
+        opened,
+        sawEnrolled,
+      })
+      if (cancelled || JSON.stringify(shown) === JSON.stringify(removal)) return
+      if (!shown) {
+        // Added back meanwhile: look again instead of showing a stale removal.
+        schedule(0, true)
+        return
+      }
+      // Show what was done.
+      useAccountSyncStore
+        .getState()
+        .applyPoll({ view: { kind: "removed", removal: shown }, incoming: [] }, context, Date.now())
     }
 
     const releaseLock = () => {
@@ -222,7 +302,7 @@ export function useAccountSyncPoller(options: UseAccountSyncPollerOptions): void
       }
       lookNow.current = null
     }
-  }, [enabled, resolveContext, poll, locks])
+  }, [enabled, resolveContext, poll, locks, removedProfileHost])
 
   useEffect(() => {
     if (refreshNonce > 0) lookNow.current?.()

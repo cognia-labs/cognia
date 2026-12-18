@@ -53,6 +53,13 @@ export type FieldPolicy = "sync" | "local" | "key"
  */
 export const SYNC_SCHEMA_VERSION = 4
 
+/**
+ * Rows a table keeps on the device whatever their fields, named for the
+ * account page (`describeSyncedTables`). `built-in`: items every device seeds
+ * for itself. `tables.test.ts` pins that `syncsRow` filters exactly these.
+ */
+export type RowExclusion = "built-in"
+
 export interface TablePolicy {
   table: SyncedTableName
   cls: "content" | "settings"
@@ -60,6 +67,8 @@ export interface TablePolicy {
   fields: Readonly<Record<string, FieldPolicy>>
   /** Rows that never leave the device, whatever their fields. */
   syncsRow: (row: Record<string, unknown>) => boolean
+  /** What `syncsRow` keeps on the device, or null when every row syncs. */
+  excludes: RowExclusion | null
   /**
    * Whether a whole-row write is diffed against the previous row. Messages are
    * not: they are rewritten while streaming and written by one device, so every
@@ -519,6 +528,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: SESSION_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
   messages: {
@@ -526,6 +536,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: MESSAGE_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: false,
   },
   characters: {
@@ -534,6 +545,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     fields: CHARACTER_FIELDS,
     // Every device seeds its own built-ins.
     syncsRow: (row) => row.isBuiltIn !== true,
+    excludes: "built-in",
     diff: true,
   },
   skills: {
@@ -541,6 +553,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: SKILL_FIELDS,
     syncsRow: (row) => row.isBuiltIn !== true && row.source !== "builtin",
+    excludes: "built-in",
     diff: true,
   },
   memories: {
@@ -549,6 +562,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     fields: MEMORY_FIELDS,
     // Projects sync as of schema v4, unlocking project-scoped memories across devices.
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
   projects: {
@@ -556,6 +570,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: PROJECT_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
   sessionFolders: {
@@ -563,6 +578,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: SESSION_FOLDER_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
   promptPresets: {
@@ -571,6 +587,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     fields: PROMPT_PRESET_FIELDS,
     // Every device seeds its own built-in presets.
     syncsRow: (row) => row.isBuiltIn !== true,
+    excludes: "built-in",
     diff: true,
   },
   promptOverrides: {
@@ -578,6 +595,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: PROMPT_OVERRIDE_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
   chatTemplates: {
@@ -585,6 +603,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "content",
     fields: CHAT_TEMPLATE_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
   settings: {
@@ -592,6 +611,7 @@ export const TABLE_POLICIES: Readonly<Record<SyncedTableName, TablePolicy>> = {
     cls: "settings",
     fields: SETTINGS_FIELDS,
     syncsRow: always,
+    excludes: null,
     diff: true,
   },
 }
@@ -607,6 +627,39 @@ export function syncedFields(policy: TablePolicy): string[] {
   return Object.keys(policy.fields)
     .filter((name) => policy.fields[name] === "sync")
     .sort()
+}
+
+/** The fields of `policy` that stay on the device that wrote them, in a stable order. */
+export function localFields(policy: TablePolicy): string[] {
+  return Object.keys(policy.fields)
+    .filter((name) => policy.fields[name] === "local")
+    .sort()
+}
+
+/** One synced table as the account page describes it (G11: never hand-written). */
+export interface SyncedTableDescription {
+  table: SyncedTableName
+  cls: TablePolicy["cls"]
+  /** Fields (settings keys for `settings`) that sync. */
+  synced: string[]
+  /** Fields (settings keys) that stay on each device. */
+  local: string[]
+  /** Rows kept on each device whatever their fields. */
+  excludes: RowExclusion | null
+}
+
+/** What account sync carries, table by table, straight from `TABLE_POLICIES`. */
+export function describeSyncedTables(): SyncedTableDescription[] {
+  return SYNCED_TABLES.map((table) => {
+    const policy = TABLE_POLICIES[table]
+    return {
+      table,
+      cls: policy.cls,
+      synced: syncedFields(policy),
+      local: localFields(policy),
+      excludes: policy.excludes,
+    }
+  })
 }
 
 /** The singleton row's primary key (`lib/db/settings.ts`). */

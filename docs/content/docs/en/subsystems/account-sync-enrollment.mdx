@@ -76,8 +76,24 @@ recovery key**. Each starts a new epoch whose key the removed device or the old 
 receives.
 
 A removed device deletes its keys only after it finds a validly signed removal of itself in the
-verified list. It keeps the record of when and by which device, and says so; its local data is
-untouched. A bare refusal from the server deletes nothing.
+verified list. A bare refusal from the server, a list it cannot verify or an integrity problem
+deletes nothing and locks nothing. On proof it keeps the record of when and by which device (named,
+while it can still open the name), and then, once per removal (ADR-0215 §10):
+
+- **Sync stops.** The keys and key chain are gone, change capture is disarmed, and the device stops
+  polling: it reads only its local record and contacts the sync host again only when the person
+  adds it back.
+- **"Unlock automatically on this device" is turned off** for the profile that owned the keys, so
+  its next open asks for the local password.
+- **That profile is locked** if it is the one open in this window, and still the same opening as
+  when the removal was seen. A profile opened meanwhile is never locked, and nothing is locked when
+  another profile is open.
+- **The device's own workspace** (no password) cannot be locked meaningfully: only its sync stops.
+- **The local content stays**, encrypted under the profile's own unlock. Deleting it is the separate
+  "delete profile" action with its own confirmation.
+
+What was done is stored with the removal record, and **Sync devices** shows it once the profile is
+open again (`lib/account-sync/enrollment/revoked.ts`, `lib/account-sync/removed-profile-host.ts`).
 
 ## What a device refuses
 
@@ -89,7 +105,10 @@ untouched. A bare refusal from the server deletes nothing.
 
 The feature ships dormant. It is on when `NEXT_PUBLIC_COGNIA_ACCOUNT_SYNC=1` (staging builds)
 and under `next dev`, unless that variable is `0`. With it off, nothing mounts, polls or contacts
-the sync host, and the account overview says "Account sync: not in this build". The sync host is
+the sync host, and the account overview says "Account sync: not in this build". With it on, the
+overview counts what can sync and **Sync devices** lists each synced table with the fields that
+sync, the fields that stay on each device and the rows each device keeps (built-ins), all read from
+`TABLE_POLICIES` in `lib/account-sync/data/tables.ts`. The sync host is
 `NEXT_PUBLIC_COGNIA_SYNC_URL` (default `https://sync.cognia.cn`; staging
 `https://sync-staging.cognia.cn`).
 

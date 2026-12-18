@@ -41,6 +41,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import type { AccountSyncContext } from "@/lib/account-sync/enrollment/context"
 import type { IncomingRequest } from "@/lib/account-sync/enrollment/approve"
 import { accountSyncEnabled } from "@/lib/account-sync/feature-flag"
+import { SYNCED_TABLES } from "@/lib/account-sync/data/tables"
 import type { AccountSyncView } from "@/lib/account-sync/poll"
 import { useAccountSyncStore } from "@/stores/account-sync/account-sync-store"
 
@@ -89,6 +90,20 @@ describe("AccountSyncSection", () => {
     expect(screen.getByRole("status")).toHaveTextContent("section.loading")
   })
 
+  it("lists what sync covers from the table policies, whatever this device's state", () => {
+    show({ kind: "signed-out" })
+    const capability = screen.getByTestId("account-sync-capability")
+    for (const table of SYNCED_TABLES)
+      expect(screen.getByTestId(`account-sync-capability-${table}`)).toBeInTheDocument()
+    expect(capability).toHaveTextContent(`title(${SYNCED_TABLES.length})`)
+  })
+
+  it("lists nothing when the build has no account sync", () => {
+    jest.mocked(accountSyncEnabled).mockReturnValueOnce(false)
+    show({ kind: "idle" })
+    expect(screen.queryByTestId("account-sync-capability")).toBeNull()
+  })
+
   it.each([
     [{ kind: "signed-out" }, "section.signedOut"],
     [{ kind: "locked" }, "section.locked"],
@@ -121,6 +136,24 @@ describe("AccountSyncSection", () => {
     show({ kind: "removed", removal: { at: 1, seq: 2, by: "dev_X" } })
     fireEvent.click(screen.getByTestId("account-sync-rejoin"))
     expect(screen.getByTestId("account-sync-join-choose")).toBeInTheDocument()
+  })
+
+  it("says what a removed device did about its profile", () => {
+    show({
+      kind: "removed",
+      removal: {
+        at: 1,
+        seq: 2,
+        by: "dev_X",
+        byName: "Laptop",
+        disposition: { at: 2, profile: "locked", rememberedUnlock: "withdrawn" },
+      },
+    })
+    expect(screen.getByTestId("account-sync-removed")).toHaveAttribute("data-profile", "locked")
+    expect(screen.getByTestId("account-sync-removed-profile")).toHaveTextContent("locked")
+    expect(screen.getByTestId("account-sync-removed-remember")).toHaveTextContent(
+      "rememberWithdrawn"
+    )
   })
 
   it("shows the data panel, the device list and the waiting devices for an enrolled device", () => {

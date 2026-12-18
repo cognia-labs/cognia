@@ -7,19 +7,26 @@ jest.mock("@/lib/account-sync/feature-flag", () => ({ accountSyncEnabled: jest.f
 
 import { render, screen } from "@testing-library/react"
 
+import { TABLE_POLICIES } from "@/lib/account-sync/data/tables"
 import { accountSyncEnabled } from "@/lib/account-sync/feature-flag"
 
 import { AccountSyncSummary } from "./account-sync-summary"
 
 describe("AccountSyncSummary", () => {
-  it("names account sync as not in this build when the flag is off", () => {
+  it("names account sync as not in this build when the flag is off (the production default)", () => {
     render(<AccountSyncSummary />)
-    expect(screen.getByTestId("account-sync-not-in-build")).toHaveTextContent("notInBuild")
+    const line = screen.getByTestId("account-sync-not-in-build")
+    expect(line).toHaveTextContent("notInBuild")
+    expect(line).toHaveAttribute("title", "notInBuildHint")
+    expect(screen.queryByTestId("account-sync-capability-summary")).toBeNull()
   })
 
-  it("says nothing when the build has account sync", () => {
+  it("counts what can sync from the table policies when the build has account sync", () => {
     jest.mocked(accountSyncEnabled).mockReturnValue(true)
-    const { container } = render(<AccountSyncSummary />)
-    expect(container).toBeEmptyDOMElement()
+    render(<AccountSyncSummary />)
+    expect(screen.getByTestId("account-sync-capability-summary")).toHaveTextContent(
+      `enabled(${Object.keys(TABLE_POLICIES).length})`
+    )
+    expect(screen.queryByTestId("account-sync-not-in-build")).toBeNull()
   })
 })

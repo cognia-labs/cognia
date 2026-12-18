@@ -6,7 +6,9 @@
  * - `not-enrolled`: this device holds no keys. `space` says whether the
  *   person has a space yet (first device) or not (join or recover).
  * - `enrolled`: this device is an active device of the verified list.
- * - `removed`: another device revoked this one; its keys are gone.
+ * - `removed`: another device revoked this one; its keys are gone. Read from
+ *   the local record without contacting the sync host: a removed device does
+ *   not talk to the space again until the person adds it back.
  * - `integrity`: the server showed a list this device cannot accept (older
  *   than, or different from, what it verified before). Nothing was deleted.
  */
@@ -31,11 +33,9 @@ export async function readEnrollmentStatus(context: AccountSyncContext): Promise
   try {
     const removal = await context.vault.loadRemoval()
     const device = await context.vault.loadDeviceKeys()
+    if (!device && removal) return { kind: "removed", removal }
     const registry = await verifyRegistry(context.api, context.vault)
-    if (!device) {
-      if (removal) return { kind: "removed", removal }
-      return { kind: "not-enrolled", space: registry ? "ready" : "empty", registry }
-    }
+    if (!device) return { kind: "not-enrolled", space: registry ? "ready" : "empty", registry }
     const entry = registry?.state.devices[device.deviceId]
     if (!registry || !entry || entry.signPub !== device.signPub) {
       // Keys for a space that does not list them: a genesis that never landed,
