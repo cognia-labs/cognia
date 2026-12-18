@@ -14,11 +14,28 @@
  * updates) the cogset. It never activates: switching is offered separately.
  * A member that could not be installed stays in the cogset and is listed as
  * missing, so the cogset is never quietly smaller than the cogpack.
+ *
+ * Agent extension packages (schema 2) are not cogset members. The plan lists
+ * each one: a Pi package is an install step through Pi's own install path
+ * (`runPiMutation`, the path the Agent Packages pane uses); every other host
+ * manages its own packages, so its entry is `manual` and carries the
+ * host-native command to run.
  */
 
 import { APP_VERSION } from "@/lib/app-version"
 import { newCogpackInstallId } from "@/lib/db/cogpack-installs"
 import type { PluginRow } from "@/lib/db/plugin-types"
+import type { PiMutationOutcome, PiPackagesSnapshot } from "@/lib/pi-packages/host"
+import { hostNativeCommand } from "@/lib/pi-packages/hosts/commands"
+import { agentPackageIdentity, marketplaceSourceFromSpec } from "@/lib/pi-packages/hosts/specs"
+import { piPackageIdentity } from "@/lib/pi-packages/identity"
+import {
+  planPiMutation,
+  type PiCliAvailability,
+  type PiMutationRequest,
+} from "@/lib/pi-packages/mutate"
+import { piPackageSourceString } from "@/lib/pi-packages/types"
+import { detectOsFamily } from "@/lib/platform/os"
 import { planCogsetActivation, type InstalledPluginView } from "@/lib/plugin/cogset/plan"
 import { listSecretConfigFields } from "@/lib/plugin/core/config-secrets"
 import type {
@@ -29,6 +46,7 @@ import { compareVersions, satisfiesConstraint } from "@/lib/plugin/package/depen
 import type { WasmCapabilityGrantDecision } from "@/lib/plugin/security/wasm-grant"
 import type { PluginManifest, PluginPermission } from "@/types/plugin"
 import type {
+  CogpackAgentPackage,
   CogpackInstallRow,
   CogpackMember,
   CogpackProvenance,
@@ -36,6 +54,8 @@ import type {
   CogsetRow,
   CogsetStateRow,
 } from "@/types/plugin/plugin-cogset"
+
+import { cogpackAgentPackages } from "./manifest"
 
 import type { InspectedCogpack } from "./package"
 import type { CogpackUnavailableReason, MemberResolution, StagedWasmReview } from "./resolvers"
@@ -70,6 +90,31 @@ export interface CogpackImportMemberPlan {
   install?: MemberResolution["install"]
 }
 
+/**
+ * What the import does with an agent package.
+ *
+ * - `install`: a Pi package not yet declared; installed through Pi's install
+ *   path when the user keeps it selected.
+ * - `installed`: a Pi package already declared in that scope.
+ * - `needs-workspace`: a project-scope Pi package with no workspace open.
+ * - `manual`: another host's package (or Pi off the desktop); the user runs
+ *   `command` with that host's CLI, or installs it in the host app when
+ *   `command` is null.
+ */
+export type CogpackAgentPackageAction = "install" | "installed" | "needs-workspace" | "manual"
+
+export interface CogpackAgentPackagePlan {
+  /** `<host>|<scope>|<identity>`, unique in the manifest; the choice key. */
+  key: string
+  entry: CogpackAgentPackage
+  action: CogpackAgentPackageAction
+  /** The host-native command (for `install`, the `pi install` Cognia runs). */
+  command: string | null
+  /** `install` only: Pi is not on PATH, so the settings file is edited instead. */
+  degraded: boolean
+  installByDefault: boolean
+}
+
 export interface CogpackMissingDependency {
   /** The member that requires it. */
   pluginId: string
@@ -89,6 +134,10 @@ export interface CogpackImportPlan {
   disabledOnActivation: string[]
   /** Present when this cogpack was imported before and its cogset still exists. */
   update?: { install: CogpackInstallRow; cogset: CogsetRow; entries: CogpackUpdateEntry[] }
+  /** The agent extension packages the cogpack names (empty for schema 1). */
+  agentPackages: CogpackAgentPackagePlan[]
+  /** How Pi installs run: the workspace for project scope and Pi's CLI. Null off Pi. */
+  piContext: { cwd: string | null; cli: PiCliAvailability } | null
 }
 
 export interface CogpackImportPlanDeps {
@@ -111,6 +160,10 @@ export interface CogpackImportPlanDeps {
   listPreviousInstalls: (cogpackId: string) => Promise<CogpackInstallRow[]>
   getCogset: (id: string) => Promise<CogsetRow | undefined>
   appVersion: string
+  /** Pi's declared packages and CLI, read only when the cogpack names a Pi package. */
+  loadPi: (cwd: string | null) => Promise<PiPackagesSnapshot>
+  /** Shell quoting for the commands shown (`windows` → cmd). */
+  osFamily: string | undefined
 }
 
 async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
@@ -152,6 +205,64 @@ async function defaultPlanDeps(): Promise<CogpackImportPlanDeps> {
     listPreviousInstalls: listCogpackInstallsFor,
     getCogset: cogsets.getCogset,
     appVersion: APP_VERSION,
+    loadPi: async (cwd) => (await import("@/lib/pi-packages/host")).loadPiPackages(cwd),
+    osFamily: detectOsFamily(),
+  }
+}
+
+function agentPackageKey(entry: CogpackAgentPackage): string {
+  return `${entry.host}|${entry.scope}|${agentPackageIdentity(entry.host, entry.source)}`
+}
+
+function planAgentPackage(
+  entry: CogpackAgentPackage,
+  pi: PiPackagesSnapshot | null,
+  workspaceRoot: string | null,
+  osFamily: string | undefined
+): CogpackAgentPackagePlan {
+  const key = agentPackageKey(entry)
+  const pkg = {
+    id: entry.source.spec,
+    name: entry.name,
+    scope: entry.scope,
+    source: {
+      kind: entry.source.kind,
+      spec: entry.source.spec,
+      marketplace: entry.source.marketplace
+        ? marketplaceSourceFromSpec(entry.source.marketplace)
+        : null,
+    },
+  }
+  const manual = (): CogpackAgentPackagePlan => ({
+    key,
+    entry,
+    action: "manual",
+    command: hostNativeCommand(entry.host, pkg, "install", osFamily),
+    degraded: false,
+    installByDefault: false,
+  })
+  if (entry.host !== "pi" || !pi) return manual()
+  if (entry.scope === "project" && !workspaceRoot) {
+    return { ...manual(), action: "needs-workspace" }
+  }
+  const declared = entry.scope === "project" ? pi.project.packages : pi.user.packages
+  const base = entry.scope === "project" ? `${workspaceRoot}/.pi` : (pi.userBaseDir ?? undefined)
+  const identity = piPackageIdentity(entry.source.spec, base)
+  if (declared.some((item) => piPackageIdentity(piPackageSourceString(item), base) === identity)) {
+    return { ...manual(), action: "installed" }
+  }
+  const mutation = planPiMutation(
+    { kind: "install", spec: entry.source.spec, scope: entry.scope },
+    pi.cli,
+    osFamily
+  )
+  return {
+    key,
+    entry,
+    action: "install",
+    command: mutation.command ?? null,
+    degraded: mutation.strategy === "settings-edit",
+    installByDefault: true,
   }
 }
 
@@ -165,11 +276,18 @@ function viewOf(row: PluginRow): InstalledPluginView {
   }
 }
 
+export interface CogpackImportPlanOptions {
+  /** The open workspace, where project-scope Pi packages are installed. */
+  workspaceRoot?: string | null
+}
+
 export async function planCogpackImport(
   bytes: Uint8Array,
-  deps?: CogpackImportPlanDeps
+  deps?: CogpackImportPlanDeps,
+  options: CogpackImportPlanOptions = {}
 ): Promise<CogpackImportPlan> {
   const d = deps ?? (await defaultPlanDeps())
+  const workspaceRoot = options.workspaceRoot?.trim() ? options.workspaceRoot.trim() : null
   const inspected = await d.inspect(bytes)
   const { manifest } = inspected
   const trust = await d.resolveTrust(manifest.signature)
@@ -260,6 +378,22 @@ export async function planCogpackImport(
     break
   }
 
+  const agentEntries = cogpackAgentPackages(manifest)
+  let pi: PiPackagesSnapshot | null = null
+  if (agentEntries.some((entry) => entry.host === "pi")) {
+    try {
+      pi = await d.loadPi(workspaceRoot)
+    } catch {
+      // Pi cannot be read here (not the desktop, or its settings are
+      // unreadable): its packages become manual steps rather than failing the
+      // whole import.
+      pi = null
+    }
+  }
+  const agentPackages = agentEntries.map((entry) =>
+    planAgentPackage(entry, pi, workspaceRoot, d.osFamily)
+  )
+
   return {
     inspected,
     trust,
@@ -272,6 +406,8 @@ export async function planCogpackImport(
     missingDependencies,
     disabledOnActivation,
     ...(update ? { update } : {}),
+    agentPackages,
+    piContext: pi ? { cwd: workspaceRoot, cli: pi.cli } : null,
   }
 }
 
@@ -286,11 +422,27 @@ export interface CogpackImportChoices {
   mode: "new" | "update"
   /** Update mode: locally edited plugins for which the new version wins. */
   useNext: ReadonlySet<string>
+  /**
+   * Keys of the `install` agent packages to install through Pi. Omitted means
+   * none: an agent package is only installed when the review selected it.
+   */
+  installAgentPackages?: ReadonlySet<string>
 }
 
 /** Why a member of an imported cogpack is not installed. */
 export type CogpackMissingReason =
   CogpackUnavailableReason | "install-failed" | "skipped" | "unavailable"
+
+/** What happened to one agent package. */
+export type CogpackAgentPackageOutcome =
+  | "installed"
+  | "failed"
+  /** An `install` entry the user deselected. */
+  | "skipped"
+  | "already-installed"
+  | "needs-workspace"
+  /** Left to the user: `command` in the plan says how. */
+  | "manual"
 
 export interface CogpackImportResult {
   installId: string
@@ -298,6 +450,13 @@ export interface CogpackImportResult {
   installed: string[]
   failed: Array<{ pluginId: string; message: string }>
   missing: Array<{ pluginId: string; reason: CogpackMissingReason }>
+  agentPackages: Array<{
+    key: string
+    outcome: CogpackAgentPackageOutcome
+    message?: string
+    /** Combined CLI output when Pi's CLI ran. */
+    output?: string
+  }>
 }
 
 export class CogpackRefusedError extends Error {
@@ -327,6 +486,11 @@ export interface CogpackImportApplyDeps {
   defaultGrant: (manifest: PluginManifest) => WasmCapabilityGrantDecision
   newInstallId: () => string
   now: () => number
+  /** Pi's install path: its CLI when reachable, else the settings edit. */
+  installPiPackage: (
+    request: PiMutationRequest,
+    context: { cwd: string | null; cli: PiCliAvailability }
+  ) => Promise<PiMutationOutcome>
 }
 
 async function defaultApplyDeps(): Promise<CogpackImportApplyDeps> {
@@ -353,6 +517,8 @@ async function defaultApplyDeps(): Promise<CogpackImportApplyDeps> {
     defaultGrant: (manifest) => wasmGrant.defaultWasmGrantDecision(manifest),
     newInstallId: newCogpackInstallId,
     now: Date.now,
+    installPiPackage: async (request, context) =>
+      (await import("@/lib/pi-packages/host")).runPiMutation(request, context),
   }
 }
 
@@ -360,6 +526,8 @@ export interface CogpackImportProgress {
   done: number
   total: number
   pluginId?: string
+  /** Set while an agent package installs: its plan key. */
+  agentPackage?: string
 }
 
 export async function applyCogpackImport(
@@ -388,7 +556,12 @@ export async function applyCogpackImport(
   const toInstall = plan.members.filter(
     (member) => member.install && choices.install.has(member.member.id)
   )
-  const total = toInstall.length
+  const piInstalls = plan.piContext
+    ? plan.agentPackages.filter(
+        (item) => item.action === "install" && choices.installAgentPackages?.has(item.key)
+      )
+    : []
+  const total = toInstall.length + piInstalls.length
   let done = 0
   options.onProgress?.({ done, total })
   const installed: string[] = []
@@ -413,6 +586,35 @@ export async function applyCogpackImport(
     options.onProgress?.({ done, total, pluginId: member.member.id })
   }
   if (installed.length > 0) await d.rescan()
+
+  const agentResults: CogpackImportResult["agentPackages"] = []
+  const piChosen = new Set(piInstalls.map((item) => item.key))
+  for (const item of plan.agentPackages) {
+    if (piChosen.has(item.key) && plan.piContext) {
+      const outcome = await d.installPiPackage(
+        { kind: "install", spec: item.entry.source.spec, scope: item.entry.scope },
+        plan.piContext
+      )
+      agentResults.push({
+        key: item.key,
+        outcome: outcome.ok ? "installed" : "failed",
+        ...(outcome.error ? { message: outcome.error } : {}),
+        ...(outcome.output ? { output: outcome.output } : {}),
+      })
+      done += 1
+      options.onProgress?.({ done, total, agentPackage: item.key })
+      continue
+    }
+    agentResults.push({
+      key: item.key,
+      outcome:
+        item.action === "install"
+          ? "skipped"
+          : item.action === "installed"
+            ? "already-installed"
+            : item.action,
+    })
+  }
 
   // Secrets go to the plugin, never into the cogset.
   for (const [pluginId, values] of Object.entries(choices.secrets)) {
@@ -489,5 +691,5 @@ export async function applyCogpackImport(
   })
   if (choices.trustSigner && manifest.signature) await d.trustSigner(manifest.signature)
 
-  return { installId, cogsetId, installed, failed, missing }
+  return { installId, cogsetId, installed, failed, missing, agentPackages: agentResults }
 }

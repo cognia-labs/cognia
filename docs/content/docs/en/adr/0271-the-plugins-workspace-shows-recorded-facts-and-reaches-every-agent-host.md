@@ -163,8 +163,8 @@ Installing or enabling on those hosts stays with the hosts: they own their setti
 
 - **Fields:** each entry has `host`, `name`, `version?`, `scope` (`user` or `project`) and `source` (`{ kind, spec, marketplace? }`).
 - **Reproducible sources only:** an entry is exported only when its source can be fetched again. A local path is not exported.
-- **Version:** `COGPACK_SCHEMA_VERSION` becomes 2. Import reads 1 and 2 and refuses anything else (`COGPACK_READABLE_SCHEMA_VERSIONS`).
-- **Members:** a cogpack may now carry plugins, agent packages or both. An empty one is still refused.
+- **Version:** `COGPACK_SCHEMA_VERSION` becomes 2. An export writes the lowest schema that holds its content, so a pack without agent packages stays schema 1 and older builds still open it. Import reads 1 and 2 and refuses anything else (`COGPACK_READABLE_SCHEMA_VERSIONS`).
+- **Members:** a cogpack may carry plugins, agent packages or both. An empty one is still refused. An agent-only pack must not create a cogset on import, because activating an empty cogset would turn every plugin off; the install record therefore stands without a cogset for such a pack.
 - **Import plan:** Pi entries install through the Pi mutation path into the workspace the import names (`workspaceRoot`). Entries for other hosts are listed as manual steps with their native command.
 - **Names:** the format keeps its name. No type or UI string says "v2".
 

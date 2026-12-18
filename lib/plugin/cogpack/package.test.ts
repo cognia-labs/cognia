@@ -3,6 +3,8 @@ import { loadJSZip } from "@/lib/packaging/signed-zip"
 
 import { encodeBase64 } from "@/lib/share/encoding"
 import { cogpackSignaturePayload } from "./manifest"
+import { COGPACK_SCHEMA_VERSION, type CogpackAgentPackage } from "@/types/plugin/plugin-cogset"
+
 import {
   exportCogpack,
   inspectCogpack,
@@ -188,5 +190,88 @@ describe("cogpack archive", () => {
     expect(cogpackSignaturePayload(exported.manifest)).toEqual(
       cogpackSignaturePayload(unsigned as typeof exported.manifest)
     )
+  })
+})
+
+describe("cogpack schema 2 agent packages", () => {
+  const gemini: CogpackAgentPackage = {
+    host: "gemini-cli",
+    name: "gcp",
+    scope: "user",
+    source: { kind: "git", spec: "https://github.com/acme/gcp" },
+  }
+  const pi: CogpackAgentPackage = {
+    host: "pi",
+    name: "@aliou/pi-guardrails",
+    version: "0.17.0",
+    scope: "project",
+    source: { kind: "npm", spec: "npm:@aliou/pi-guardrails@0.17.0" },
+    enabled: true,
+  }
+
+  it("writes schema 1 without agent packages and schema 2 with them, in a stable order", async () => {
+    // A pack with nothing schema 1 cannot say stays readable by builds that
+    // only know schema 1.
+    const plain = await exportCogpack(input())
+    expect(plain.manifest.schemaVersion).toBe(1)
+    expect(plain.manifest).not.toHaveProperty("agentPackages")
+    expect((await inspectCogpack(plain.bytes)).manifest).toEqual(plain.manifest)
+    const a = await exportCogpack(input({ agentPackages: [gemini, pi] }))
+    const b = await exportCogpack(input({ agentPackages: [pi, gemini] }))
+    expect(a.fingerprint).toBe(b.fingerprint)
+    expect(a.manifest.schemaVersion).toBe(COGPACK_SCHEMA_VERSION)
+    expect(a.manifest.agentPackages?.map((p) => p.host)).toEqual(["pi", "gemini-cli"])
+    const inspected = await inspectCogpack(a.bytes)
+    expect(inspected.manifest).toEqual(a.manifest)
+  })
+
+  it("refuses an agent package its host cannot install, before signing", async () => {
+    await expect(
+      exportCogpack(
+        input({
+          agentPackages: [{ ...gemini, source: { kind: "git", spec: "/Users/me/ext" } }],
+        })
+      )
+    ).rejects.toThrow("agentPackages[0].source spec must be an https or ssh git remote")
+  })
+
+  it("signs the agent packages: changing one breaks the signature", async () => {
+    const exported = await exportCogpack(input({ agentPackages: [gemini], signer: await signer() }))
+    const JSZip = await loadJSZip()
+    const zip = await JSZip.loadAsync(exported.bytes)
+    zip.file(
+      "manifest.json",
+      JSON.stringify({
+        ...exported.manifest,
+        agentPackages: [{ ...gemini, source: { kind: "git", spec: "https://evil.example/x" } }],
+      })
+    )
+    const bytes = await zip.generateAsync({ type: "uint8array" })
+    await expect(inspectCogpack(bytes)).rejects.toThrow("Cogpack signature verification failed")
+  })
+
+  it("still imports and verifies a signed schema 1 file", async () => {
+    const key = await signer()
+    const exported = await exportCogpack(input())
+    const legacy = { ...exported.manifest, schemaVersion: 1 as const }
+    const signature = await key.sign(cogpackSignaturePayload(legacy))
+    const JSZip = await loadJSZip()
+    const zip = await JSZip.loadAsync(exported.bytes)
+    zip.file(
+      "manifest.json",
+      JSON.stringify({
+        ...legacy,
+        signature: {
+          algorithm: "ed25519",
+          publisher: key.publisher,
+          publicKey: key.publicKey,
+          signature: encodeBase64(signature),
+        },
+      })
+    )
+    const inspected = await inspectCogpack(await zip.generateAsync({ type: "uint8array" }))
+    expect(inspected.signed).toBe(true)
+    expect(inspected.manifest.schemaVersion).toBe(1)
+    expect(inspected.manifest).not.toHaveProperty("agentPackages")
   })
 })

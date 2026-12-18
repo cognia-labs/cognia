@@ -37,7 +37,7 @@ import type { HostPackageChangeDeps } from "@/lib/plugin/lifecycle/host-package-
 import { packageOwnerOf, replacePluginPackages } from "@/lib/plugin/lifecycle/replace-package"
 import { verifyEd25519PackageSignature } from "@/lib/packaging/signed-zip"
 import { canonicalJsonBytes } from "@/lib/plugin/character-pack/canonical-json"
-import type { CogpackManifestV1, CogpackProvenance } from "@/types/plugin/plugin-cogset"
+import type { CogpackManifest, CogpackProvenance } from "@/types/plugin/plugin-cogset"
 
 import { COGPACK_LABEL, cogpackSignaturePayload, validateCogpackManifest } from "./manifest"
 import type { CogpackTrustResult } from "./trust"
@@ -79,7 +79,7 @@ export class TransferRefusedError extends Error {
 }
 
 export interface TransferInstallDeps {
-  resolveTrust: (signature: CogpackManifestV1["signature"]) => Promise<CogpackTrustResult>
+  resolveTrust: (signature: CogpackManifest["signature"]) => Promise<CogpackTrustResult>
   installStaged: (request: {
     uploadId: string
     manifestSha256: string
@@ -108,8 +108,8 @@ export function __resetAnsweredTransfersForTests(): void {
   answered.clear()
 }
 
-async function verifiedManifest(raw: unknown): Promise<CogpackManifestV1> {
-  let manifest: CogpackManifestV1
+async function verifiedManifest(raw: unknown): Promise<CogpackManifest> {
+  let manifest: CogpackManifest
   try {
     manifest = validateCogpackManifest(raw)
   } catch (error) {

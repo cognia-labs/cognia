@@ -9,7 +9,7 @@
 
 import { canonicalizeJson } from "@/lib/plugin/character-pack/canonical-json"
 import type {
-  CogpackManifestV1,
+  CogpackManifest,
   CogpackMember,
   CogsetMember,
   CogsetRow,
@@ -57,8 +57,8 @@ function sameMember(a: CogsetMember | undefined, b: CogsetMember | undefined): b
 }
 
 export function diffCogpackUpdate(
-  previous: CogpackManifestV1,
-  next: CogpackManifestV1,
+  previous: CogpackManifest,
+  next: CogpackManifest,
   current: CogsetRow
 ): CogpackUpdateEntry[] {
   const before = new Map(previous.members.map((member) => [member.id, member]))

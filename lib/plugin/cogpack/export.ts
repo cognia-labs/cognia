@@ -9,7 +9,8 @@
  *    non-secret config it carries. Secret fields never travel; their names do,
  *    so the importer knows what to fill in.
  * 2. `exportCogsetPreview` builds and signs the file from the reviewed preview,
- *    minus any config the user chose to leave out.
+ *    minus any config the user chose to leave out, plus the agent extension
+ *    packages the user chose to carry along (Cogpack schema 2).
  *
  * Always-on plugins are this host's choice, not the cogset's, and are never
  * exported.
@@ -23,7 +24,11 @@ import type { PluginInstallOriginRecord } from "@/types/plugin/plugin-cogset"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { listSecretConfigFields, stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import { isReproducibleOrigin, resolvePluginOrigin } from "@/lib/plugin/origin/install-origin"
-import type { CogsetRow, ReproducibleInstallOrigin } from "@/types/plugin/plugin-cogset"
+import type {
+  CogpackAgentPackage,
+  CogsetRow,
+  ReproducibleInstallOrigin,
+} from "@/types/plugin/plugin-cogset"
 
 import {
   exportCogpack,
@@ -143,6 +148,12 @@ export interface ExportCogsetPreviewInput {
   description?: string
   /** Members whose config the user chose to leave out of the file. */
   withoutConfig?: ReadonlySet<string>
+  /**
+   * Agent extension packages the user chose to carry along, already in their
+   * Cogpack form (`cogpackAgentPackageFromHost` in `lib/pi-packages/hosts/specs.ts`
+   * converts an installed package and says why one cannot travel).
+   */
+  agentPackages?: readonly CogpackAgentPackage[]
   signer?: CogpackSigner
 }
 
@@ -176,6 +187,7 @@ export async function exportCogsetPreview(
     minHostVersion: d.appVersion,
     members,
     embedded,
+    agentPackages: input.agentPackages ?? [],
     signer: input.signer,
   })
 }

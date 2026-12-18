@@ -1,6 +1,8 @@
-import type { CogpackManifestV1 } from "@/types/plugin/plugin-cogset"
+import type { CogpackManifest } from "@/types/plugin/plugin-cogset"
 
 import {
+  COGPACK_MAX_AGENT_PACKAGES,
+  cogpackAgentPackages,
   cogpackFilename,
   cogpackSignaturePayload,
   embeddedRelativePath,
@@ -91,7 +93,8 @@ describe("validateCogpackManifest", () => {
   })
 
   it.each([
-    [{ schemaVersion: 2 }, "schemaVersion"],
+    [{ schemaVersion: 3 }, "schemaVersion"],
+    [{ schemaVersion: "2" }, "schemaVersion"],
     [{ kind: "cognia.template" }, "kind"],
     [{ id: "has space" }, "id must be"],
     [{ version: "1" }, "version must be SemVer"],
@@ -154,10 +157,181 @@ describe("validateCogpackManifest", () => {
   })
 })
 
+const PI_GUARDRAILS = "npm:@aliou/pi-guardrails@0.17.0"
+
+function agentPackage(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    host: "pi",
+    name: "@aliou/pi-guardrails",
+    version: "0.17.0",
+    scope: "user",
+    source: { kind: "npm", spec: PI_GUARDRAILS },
+    enabled: true,
+    ...overrides,
+  }
+}
+
+describe("validateCogpackManifest agent packages (schema 2)", () => {
+  it("reads a schema 1 file unchanged, with no agent packages", () => {
+    const parsed = validateCogpackManifest(manifest())
+    expect(parsed.schemaVersion).toBe(1)
+    expect(parsed).not.toHaveProperty("agentPackages")
+    expect(cogpackAgentPackages(parsed)).toEqual([])
+  })
+
+  it("keeps a schema 1 signature payload byte-identical", () => {
+    const raw = manifest()
+    const parsed = validateCogpackManifest(raw)
+    // What was signed is exactly the raw manifest without `signature`.
+    expect(new TextDecoder().decode(cogpackSignaturePayload(parsed))).toBe(
+      new TextDecoder().decode(
+        cogpackSignaturePayload(raw as unknown as Parameters<typeof cogpackSignaturePayload>[0])
+      )
+    )
+  })
+
+  it("refuses agent packages in a schema 1 file", () => {
+    expect(() => validateCogpackManifest(manifest({ agentPackages: [] }))).toThrow(
+      "agentPackages needs schemaVersion 2"
+    )
+  })
+
+  it("reads every host's installable sources", () => {
+    const parsed = validateCogpackManifest(
+      manifest({
+        schemaVersion: 2,
+        agentPackages: [
+          agentPackage(),
+          agentPackage({
+            host: "pi",
+            name: "repo",
+            scope: "project",
+            source: { kind: "git", spec: "git:github.com/acme/pi-ext@v1" },
+            enabled: undefined,
+            version: undefined,
+          }),
+          agentPackage({
+            host: "claude-code",
+            name: "review",
+            source: { kind: "marketplace", spec: "review@acme", marketplace: "acme/plugins" },
+          }),
+          agentPackage({
+            host: "codex",
+            name: "pdf",
+            source: { kind: "marketplace", spec: "pdf@openai-curated" },
+          }),
+          agentPackage({
+            host: "gemini-cli",
+            name: "gcp",
+            source: { kind: "git", spec: "https://github.com/acme/gcp" },
+          }),
+          agentPackage({
+            host: "opencode",
+            name: "opencode-wakatime",
+            source: { kind: "npm", spec: "opencode-wakatime@1.2.0" },
+          }),
+          agentPackage({
+            host: "cursor",
+            name: "style",
+            source: { kind: "marketplace", spec: "style@cursor" },
+            extra: "dropped",
+          }),
+        ],
+      })
+    )
+    expect(parsed.schemaVersion).toBe(2)
+    const packages = cogpackAgentPackages(parsed)
+    expect(packages.map((p) => p.host)).toEqual([
+      "pi",
+      "pi",
+      "claude-code",
+      "codex",
+      "gemini-cli",
+      "opencode",
+      "cursor",
+    ])
+    expect(packages[1]).toEqual({
+      host: "pi",
+      name: "repo",
+      scope: "project",
+      source: { kind: "git", spec: "git:github.com/acme/pi-ext@v1" },
+    })
+    expect(packages[2].source.marketplace).toBe("acme/plugins")
+    expect(packages[6]).not.toHaveProperty("extra")
+  })
+
+  it("requires the array in schema 2, even when empty", () => {
+    expect(
+      validateCogpackManifest(manifest({ schemaVersion: 2, agentPackages: [] })).agentPackages
+    ).toEqual([])
+    expect(() => validateCogpackManifest(manifest({ schemaVersion: 2 }))).toThrow(
+      "agentPackages must be an array"
+    )
+  })
+
+  it.each([
+    [agentPackage({ host: "vim" }), "host must be one of"],
+    [agentPackage({ name: "" }), "name must be"],
+    [agentPackage({ scope: "global" }), "scope must be user or project"],
+    [agentPackage({ source: "npm:x" }), "source must be an object"],
+    [agentPackage({ source: { kind: "local", spec: "/x" } }), "source.kind must be one of"],
+    [agentPackage({ source: { kind: "npm", spec: "pi-guardrails" } }), "not a Pi npm spec"],
+    [
+      agentPackage({ host: "claude-code", source: { kind: "npm", spec: "x" } }),
+      "not installable by claude-code",
+    ],
+    [
+      agentPackage({ host: "gemini-cli", source: { kind: "git", spec: "/Users/me/ext" } }),
+      "https or ssh",
+    ],
+    [
+      agentPackage({
+        host: "codex",
+        source: { kind: "marketplace", spec: "a@b", marketplace: "./local" },
+      }),
+      "GitHub owner/repo",
+    ],
+    [agentPackage({ enabled: "yes" }), "enabled must be a boolean"],
+  ])("refuses a bad agent package %#", (bad, message) => {
+    expect(() =>
+      validateCogpackManifest(manifest({ schemaVersion: 2, agentPackages: [bad] }))
+    ).toThrow(message)
+  })
+
+  it("refuses duplicates by identity and too many entries", () => {
+    expect(() =>
+      validateCogpackManifest(
+        manifest({
+          schemaVersion: 2,
+          agentPackages: [
+            agentPackage(),
+            agentPackage({ source: { kind: "npm", spec: "npm:@aliou/pi-guardrails@0.18.0" } }),
+          ],
+        })
+      )
+    ).toThrow("lists pi")
+    // The same package in two scopes is two entries.
+    expect(
+      validateCogpackManifest(
+        manifest({
+          schemaVersion: 2,
+          agentPackages: [agentPackage(), agentPackage({ scope: "project" })],
+        })
+      ).agentPackages
+    ).toHaveLength(2)
+    const many = Array.from({ length: COGPACK_MAX_AGENT_PACKAGES + 1 }, (_, i) =>
+      agentPackage({ source: { kind: "npm", spec: `npm:pkg-${i}` } })
+    )
+    expect(() =>
+      validateCogpackManifest(manifest({ schemaVersion: 2, agentPackages: many }))
+    ).toThrow(`agentPackages exceeds ${COGPACK_MAX_AGENT_PACKAGES}`)
+  })
+})
+
 describe("helpers", () => {
   it("signs the canonical manifest without the signature", () => {
-    const base = validateCogpackManifest(manifest()) as CogpackManifestV1
-    const signed: CogpackManifestV1 = {
+    const base = validateCogpackManifest(manifest()) as CogpackManifest
+    const signed: CogpackManifest = {
       ...base,
       signature: { algorithm: "ed25519", publisher: "p", publicKey: "k", signature: "s" },
     }

@@ -1,4 +1,4 @@
-import type { CogpackManifestV1, CogpackMember, CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { CogpackManifest, CogpackMember, CogsetRow } from "@/types/plugin/plugin-cogset"
 
 import { cogsetMemberFromCogpack, diffCogpackUpdate, mergeCogpackUpdate } from "./update-diff"
 
@@ -15,7 +15,7 @@ const member = (
   ...extra,
 })
 
-const manifest = (members: CogpackMember[], version = "1.0.0"): CogpackManifestV1 => ({
+const manifest = (members: CogpackMember[], version = "1.0.0"): CogpackManifest => ({
   schemaVersion: 1,
   kind: "cognia.cogpack",
   id: "writer",

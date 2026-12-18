@@ -24,10 +24,14 @@ import {
 } from "@/lib/packaging/signed-zip"
 import type { TemplatePackageSigner } from "@/lib/templates/package"
 import { canonicalizeJson } from "@/lib/plugin/character-pack/canonical-json"
-import type {
-  CogpackFileRecord,
-  CogpackManifestV1,
-  CogpackMember,
+import {
+  AGENT_PACKAGE_HOSTS,
+  COGPACK_KIND,
+  COGPACK_SCHEMA_VERSION,
+  type CogpackAgentPackage,
+  type CogpackFileRecord,
+  type CogpackManifest,
+  type CogpackMember,
 } from "@/types/plugin/plugin-cogset"
 
 import {
@@ -70,20 +74,32 @@ export interface ExportCogpackInput {
   members: CogpackExportMember[]
   /** Plugin id → its files, for every member whose source is `embedded`. */
   embedded: ReadonlyMap<string, readonly EmbeddedPluginFile[]>
+  /** Agent extension packages that travel with the plugins (schema 2). */
+  agentPackages?: readonly CogpackAgentPackage[]
   signer?: CogpackSigner
+}
+
+/** Host order, then scope, then spec: the file is the same for the same selection. */
+function sortAgentPackages(packages: readonly CogpackAgentPackage[]): CogpackAgentPackage[] {
+  return [...packages].sort(
+    (a, b) =>
+      AGENT_PACKAGE_HOSTS.indexOf(a.host) - AGENT_PACKAGE_HOSTS.indexOf(b.host) ||
+      a.scope.localeCompare(b.scope) ||
+      a.source.spec.localeCompare(b.source.spec)
+  )
 }
 
 export interface ExportedCogpack {
   bytes: Uint8Array
   /** sha256 of the file. */
   fingerprint: string
-  manifest: CogpackManifestV1
+  manifest: CogpackManifest
 }
 
 export interface InspectedCogpack {
   bytes: Uint8Array
   fingerprint: string
-  manifest: CogpackManifestV1
+  manifest: CogpackManifest
   /** Plugin id → relative path → bytes, for every embedded member. */
   embedded: Map<string, Map<string, Uint8Array>>
   /** True when the manifest carried a signature and it verified. */
@@ -124,15 +140,19 @@ export async function exportCogpack(input: ExportCogpackInput): Promise<Exported
     members.push({ ...member, source: { kind: "embedded", root, files: records } })
   }
 
-  const draft: CogpackManifestV1 = {
-    schemaVersion: 1,
-    kind: "cognia.cogpack",
+  const agentPackages = sortAgentPackages(input.agentPackages ?? [])
+  const draft: CogpackManifest = {
+    // The lowest schema that holds the content: a pack without agent packages
+    // stays schema 1, so builds that only read schema 1 can still open it.
+    schemaVersion: agentPackages.length > 0 ? COGPACK_SCHEMA_VERSION : 1,
+    kind: COGPACK_KIND,
     id: input.id,
     version: input.version,
     name: input.name,
     ...(input.description ? { description: input.description } : {}),
     compatibility: { minHostVersion: input.minHostVersion },
     members,
+    ...(agentPackages.length > 0 ? { agentPackages } : {}),
   }
   // Sign the validated form: it is what the importer reconstructs and
   // verifies, so any normalization must happen before the signature, and an

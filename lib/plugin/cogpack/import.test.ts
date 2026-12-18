@@ -1,5 +1,12 @@
 import type { PluginRow } from "@/lib/db/plugin-types"
-import type { CogpackInstallRow, CogsetMember, CogsetRow } from "@/types/plugin/plugin-cogset"
+import type { PiPackagesSnapshot } from "@/lib/pi-packages/host"
+import type { PiMutationRequest } from "@/lib/pi-packages/mutate"
+import type {
+  CogpackAgentPackage,
+  CogpackInstallRow,
+  CogsetMember,
+  CogsetRow,
+} from "@/types/plugin/plugin-cogset"
 import type { PluginManifest } from "@/types/plugin"
 
 import {
@@ -15,9 +22,43 @@ import type { MemberResolution } from "./resolvers"
 const SHA = "0123456789abcdef0123456789abcdef01234567"
 const text = (value: string) => new TextEncoder().encode(value)
 
-async function cogpackBytes() {
+const PI_GUARDRAILS = "npm:@aliou/pi-guardrails@0.17.0"
+const PI_MEMORY = "npm:pi-memory@0.4.2"
+
+const AGENT_PACKAGES: CogpackAgentPackage[] = [
+  { host: "pi", name: "guardrails", scope: "user", source: { kind: "npm", spec: PI_GUARDRAILS } },
+  { host: "pi", name: "memory", scope: "user", source: { kind: "npm", spec: PI_MEMORY } },
+  { host: "pi", name: "memory", scope: "project", source: { kind: "npm", spec: PI_MEMORY } },
+  {
+    host: "claude-code",
+    name: "review",
+    scope: "user",
+    source: { kind: "marketplace", spec: "review@acme", marketplace: "acme/plugins" },
+    enabled: true,
+  },
+  {
+    host: "cursor",
+    name: "style",
+    scope: "user",
+    source: { kind: "marketplace", spec: "style@cursor" },
+  },
+]
+
+function piSnapshot(overrides: Partial<PiPackagesSnapshot> = {}): PiPackagesSnapshot {
+  return {
+    user: { packages: [PI_MEMORY], unparseable: false, missing: false, warnings: [] },
+    project: { packages: [], unparseable: false, missing: true, warnings: [] },
+    cli: { available: true, version: "0.84.1" },
+    projectCwd: null,
+    userBaseDir: "/h/.pi/agent",
+    ...overrides,
+  }
+}
+
+async function cogpackBytes(agentPackages: CogpackAgentPackage[] = []) {
   return (
     await exportCogpack({
+      agentPackages,
       id: "deep-writer",
       version: "2.0.0",
       name: "Deep writer",
@@ -139,6 +180,8 @@ function planDeps(overrides: Partial<CogpackImportPlanDeps> = {}): CogpackImport
     listPreviousInstalls: async () => [],
     getCogset: async () => undefined,
     appVersion: "0.4.0",
+    loadPi: async () => piSnapshot(),
+    osFamily: "macos",
     ...overrides,
   }
 }
@@ -244,6 +287,11 @@ function applyDeps() {
     }),
     newInstallId: () => "install-1",
     now: () => 99,
+    installPiPackage: jest.fn(async (request: PiMutationRequest) => ({
+      ok: request.spec !== "fail",
+      plan: { strategy: "pi-cli" as const, command: `pi install ${request.spec}` },
+      output: "installed",
+    })),
   }
   return { deps, created, updated, installs }
 }
@@ -393,5 +441,157 @@ describe("applyCogpackImport", () => {
     })
     expect(a.deps.trustSigner).toHaveBeenCalledWith(plan.inspected.manifest.signature)
     expect(a.installs[0]).toMatchObject({ signerPublicKey: "K", signerName: "Ada" })
+  })
+})
+
+describe("cogpack agent packages", () => {
+  it("plans Pi packages as install steps and other hosts as manual commands", async () => {
+    const loadPi = jest.fn(async () => piSnapshot())
+    const plan = await planCogpackImport(await cogpackBytes(AGENT_PACKAGES), planDeps({ loadPi }), {
+      workspaceRoot: "  ",
+    })
+    expect(loadPi).toHaveBeenCalledWith(null)
+    expect(plan.piContext).toEqual({ cwd: null, cli: { available: true, version: "0.84.1" } })
+    const byName = plan.agentPackages.map((item) => [
+      item.entry.host,
+      item.entry.scope,
+      item.action,
+    ])
+    expect(byName).toEqual([
+      ["pi", "project", "needs-workspace"],
+      ["pi", "user", "install"],
+      ["pi", "user", "installed"],
+      ["claude-code", "user", "manual"],
+      ["cursor", "user", "manual"],
+    ])
+    const guardrails = plan.agentPackages[1]
+    expect(guardrails).toMatchObject({
+      command: `pi install ${PI_GUARDRAILS}`,
+      degraded: false,
+      installByDefault: true,
+      key: "pi|user|npm:@aliou/pi-guardrails",
+    })
+    expect(plan.agentPackages[3].command).toBe(
+      "claude plugin marketplace add acme/plugins && claude plugin install review@acme -s user"
+    )
+    // Cursor has no CLI: the user installs it in the app.
+    expect(plan.agentPackages[4].command).toBeNull()
+  })
+
+  it("installs project Pi packages into the open workspace, degraded without Pi's CLI", async () => {
+    const plan = await planCogpackImport(
+      await cogpackBytes(AGENT_PACKAGES),
+      planDeps({ loadPi: async () => piSnapshot({ cli: { available: false } }) }),
+      { workspaceRoot: "/proj" }
+    )
+    const project = plan.agentPackages.find((item) => item.entry.scope === "project")!
+    expect(project).toMatchObject({ action: "install", command: null, degraded: true })
+    expect(plan.piContext).toEqual({ cwd: "/proj", cli: { available: false } })
+  })
+
+  it("turns Pi packages into manual steps when Pi cannot be read", async () => {
+    const plan = await planCogpackImport(
+      await cogpackBytes(AGENT_PACKAGES.slice(0, 1)),
+      planDeps({
+        loadPi: async () => {
+          throw new Error("not on desktop")
+        },
+      })
+    )
+    expect(plan.piContext).toBeNull()
+    expect(plan.agentPackages[0]).toMatchObject({
+      action: "manual",
+      command: `pi install ${PI_GUARDRAILS}`,
+      installByDefault: false,
+    })
+  })
+
+  it("never reads Pi for a cogpack without Pi packages", async () => {
+    const loadPi = jest.fn(async () => piSnapshot())
+    const plan = await planCogpackImport(await cogpackBytes(), planDeps({ loadPi }))
+    expect(loadPi).not.toHaveBeenCalled()
+    expect(plan.agentPackages).toEqual([])
+    expect(plan.piContext).toBeNull()
+  })
+
+  it("installs only the selected Pi packages and reports every outcome", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(AGENT_PACKAGES), planDeps(), {
+      workspaceRoot: "/proj",
+    })
+    const a = applyDeps()
+    const progress: Array<{ done: number; total: number; agentPackage?: string }> = []
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(),
+        secrets: {},
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+        installAgentPackages: new Set(["pi|user|npm:@aliou/pi-guardrails"]),
+      },
+      { deps: a.deps, onProgress: (p) => progress.push(p) }
+    )
+    expect(a.deps.installPiPackage).toHaveBeenCalledTimes(1)
+    expect(a.deps.installPiPackage).toHaveBeenCalledWith(
+      { kind: "install", spec: PI_GUARDRAILS, scope: "user" },
+      { cwd: "/proj", cli: { available: true, version: "0.84.1" } }
+    )
+    expect(progress.at(-1)).toEqual({
+      done: 1,
+      total: 1,
+      agentPackage: "pi|user|npm:@aliou/pi-guardrails",
+    })
+    expect(result.agentPackages).toEqual([
+      { key: "pi|project|npm:pi-memory", outcome: "skipped" },
+      { key: "pi|user|npm:@aliou/pi-guardrails", outcome: "installed", output: "installed" },
+      { key: "pi|user|npm:pi-memory", outcome: "already-installed" },
+      { key: "claude-code|user|marketplace:review@acme", outcome: "manual" },
+      { key: "cursor|user|marketplace:style@cursor", outcome: "manual" },
+    ])
+    // The manifest kept for update diffs carries the agent packages.
+    expect(a.installs[0].manifest.agentPackages).toHaveLength(5)
+  })
+
+  it("reports a failed Pi install without failing the import", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(AGENT_PACKAGES.slice(0, 1)), planDeps())
+    const a = applyDeps()
+    a.deps.installPiPackage = jest.fn(async () => ({
+      ok: false,
+      plan: { strategy: "pi-cli" as const, command: "pi install x" },
+      error: "`pi install x` exited 1.",
+    }))
+    const result = await applyCogpackImport(
+      plan,
+      {
+        install: new Set(),
+        secrets: {},
+        trustSigner: false,
+        mode: "new",
+        useNext: new Set(),
+        installAgentPackages: new Set([plan.agentPackages[0].key]),
+      },
+      { deps: a.deps }
+    )
+    expect(result.agentPackages).toEqual([
+      {
+        key: plan.agentPackages[0].key,
+        outcome: "failed",
+        message: "`pi install x` exited 1.",
+      },
+    ])
+    expect(result.cogsetId).toBe("new-cogset")
+  })
+
+  it("installs no agent package when the choice is omitted", async () => {
+    const plan = await planCogpackImport(await cogpackBytes(AGENT_PACKAGES.slice(0, 1)), planDeps())
+    const a = applyDeps()
+    const result = await applyCogpackImport(
+      plan,
+      { install: new Set(), secrets: {}, trustSigner: false, mode: "new", useNext: new Set() },
+      { deps: a.deps }
+    )
+    expect(a.deps.installPiPackage).not.toHaveBeenCalled()
+    expect(result.agentPackages).toEqual([{ key: plan.agentPackages[0].key, outcome: "skipped" }])
   })
 })

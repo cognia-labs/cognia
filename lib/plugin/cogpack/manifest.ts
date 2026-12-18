@@ -6,19 +6,32 @@
  * field is checked for shape before anything reads it, and anything this
  * version does not understand is refused rather than ignored: a member source
  * kind we cannot install would otherwise turn into a silently smaller cogset.
+ *
+ * Two schemas are read. Schema 1 names plugins only; schema 2 adds
+ * `agentPackages`, the coding-agent extension packages (Pi, Claude Code, Codex
+ * CLI, Gemini CLI, OpenCode, Cursor) that go with them, each limited to a
+ * source its host's installer takes. Export always writes schema 2. A schema 1
+ * manifest is returned exactly as signed — no `agentPackages` key is added —
+ * so its signature still verifies; `cogpackAgentPackages` reads both.
  */
 
 import { canonicalJsonBytes } from "@/lib/plugin/character-pack/canonical-json"
 import { isValidPluginId, isValidPluginVersion } from "@/lib/plugin/core/basic-validation"
 import { PackageFormatError, safeArchivePath } from "@/lib/packaging/archive-path"
 import { PACKAGE_ID, SEMVER } from "@/lib/templates/package-manifest"
+import { agentPackageIdentity, agentPackageSourceProblem } from "@/lib/pi-packages/hosts/specs"
 import {
+  AGENT_PACKAGE_HOSTS,
   COGPACK_KIND,
-  COGPACK_SCHEMA_VERSION,
+  COGPACK_READABLE_SCHEMA_VERSIONS,
+  type AgentPackageHost,
+  type CogpackAgentPackage,
+  type CogpackAgentPackageSourceKind,
   type CogpackFileRecord,
-  type CogpackManifestV1,
+  type CogpackManifest,
   type CogpackMember,
   type CogpackMemberSource,
+  type CogpackSchemaVersion,
   type CogpackSignature,
   type ReproducibleInstallOrigin,
 } from "@/types/plugin/plugin-cogset"
@@ -29,6 +42,9 @@ export const COGPACK_MAX_MEMBERS = 256
 export const COGPACK_MAX_PATH_DEPTH = 32
 export const COGPACK_MAX_NAME_LENGTH = 100
 export const COGPACK_MAX_DESCRIPTION_LENGTH = 2000
+export const COGPACK_MAX_AGENT_PACKAGES = 256
+
+const AGENT_SOURCE_KINDS: readonly CogpackAgentPackageSourceKind[] = ["npm", "git", "marketplace"]
 
 const SHA256_HEX = /^[0-9a-f]{64}$/
 const COMMIT_SHA = /^[0-9a-f]{40}$/
@@ -236,6 +252,67 @@ function parseMember(value: unknown, index: number): CogpackMember {
   }
 }
 
+function parseAgentPackage(value: unknown, index: number): CogpackAgentPackage {
+  const field = `agentPackages[${index}]`
+  if (!isRecord(value)) fail(`${field} must be an object`)
+  if (
+    typeof value.host !== "string" ||
+    !AGENT_PACKAGE_HOSTS.includes(value.host as AgentPackageHost)
+  ) {
+    fail(`${field}.host must be one of ${AGENT_PACKAGE_HOSTS.join(", ")}`)
+  }
+  const host = value.host as AgentPackageHost
+  const name = requireString(value.name, `${field}.name`, 200)
+  const version = optionalString(value.version, `${field}.version`, 64)
+  if (value.scope !== "user" && value.scope !== "project") {
+    fail(`${field}.scope must be user or project`)
+  }
+  const scope = value.scope
+  if (!isRecord(value.source)) fail(`${field}.source must be an object`)
+  const kind = value.source.kind
+  if (
+    typeof kind !== "string" ||
+    !AGENT_SOURCE_KINDS.includes(kind as CogpackAgentPackageSourceKind)
+  ) {
+    fail(`${field}.source.kind must be one of ${AGENT_SOURCE_KINDS.join(", ")}`)
+  }
+  const spec = requireString(value.source.spec, `${field}.source.spec`)
+  const marketplace = optionalString(value.source.marketplace, `${field}.source.marketplace`)
+  const source = {
+    kind: kind as CogpackAgentPackageSourceKind,
+    spec,
+    ...(marketplace !== undefined ? { marketplace } : {}),
+  }
+  const problem = agentPackageSourceProblem(host, source)
+  if (problem) fail(`${field}.source ${problem}`)
+  if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
+    fail(`${field}.enabled must be a boolean`)
+  }
+  return {
+    host,
+    name,
+    ...(version !== undefined ? { version } : {}),
+    scope,
+    source,
+    ...(value.enabled !== undefined ? { enabled: value.enabled as boolean } : {}),
+  }
+}
+
+function parseAgentPackages(value: unknown): CogpackAgentPackage[] {
+  if (!Array.isArray(value)) fail("agentPackages must be an array")
+  if (value.length > COGPACK_MAX_AGENT_PACKAGES) {
+    fail(`agentPackages exceeds ${COGPACK_MAX_AGENT_PACKAGES}`)
+  }
+  const packages = value.map(parseAgentPackage)
+  const seen = new Set<string>()
+  for (const entry of packages) {
+    const key = `${entry.host}|${entry.scope}|${agentPackageIdentity(entry.host, entry.source)}`
+    if (seen.has(key)) fail(`agentPackages lists ${entry.host} ${entry.source.spec} twice`)
+    seen.add(key)
+  }
+  return packages
+}
+
 function parseSignature(value: unknown): CogpackSignature | undefined {
   if (value === undefined) return undefined
   if (!isRecord(value) || value.algorithm !== "ed25519") fail("signature.algorithm must be ed25519")
@@ -248,11 +325,12 @@ function parseSignature(value: unknown): CogpackSignature | undefined {
 }
 
 /** Parse an untrusted manifest. Throws a `Cogpack manifest is invalid: …` error. */
-export function validateCogpackManifest(raw: unknown): CogpackManifestV1 {
+export function validateCogpackManifest(raw: unknown): CogpackManifest {
   if (!isRecord(raw)) fail("it must be an object")
-  if (raw.schemaVersion !== COGPACK_SCHEMA_VERSION) {
+  if (!COGPACK_READABLE_SCHEMA_VERSIONS.includes(raw.schemaVersion as CogpackSchemaVersion)) {
     fail(`schemaVersion ${JSON.stringify(raw.schemaVersion)} is not supported`)
   }
+  const schemaVersion = raw.schemaVersion as CogpackSchemaVersion
   if (raw.kind !== COGPACK_KIND) fail(`kind must be ${COGPACK_KIND}`)
   const id = requireString(raw.id, "id", 128)
   if (!PACKAGE_ID.test(id)) fail("id must be letters, digits, dots, dashes or underscores")
@@ -275,9 +353,15 @@ export function validateCogpackManifest(raw: unknown): CogpackManifestV1 {
     if (ids.has(member.id)) fail(`members lists ${member.id} twice`)
     ids.add(member.id)
   }
+  let agentPackages: CogpackAgentPackage[] | undefined
+  if (schemaVersion === 1) {
+    if (raw.agentPackages !== undefined) fail("agentPackages needs schemaVersion 2")
+  } else {
+    agentPackages = parseAgentPackages(raw.agentPackages)
+  }
   const signature = parseSignature(raw.signature)
   return {
-    schemaVersion: COGPACK_SCHEMA_VERSION,
+    schemaVersion,
     kind: COGPACK_KIND,
     id,
     version,
@@ -285,21 +369,29 @@ export function validateCogpackManifest(raw: unknown): CogpackManifestV1 {
     ...(description ? { description } : {}),
     compatibility: { minHostVersion },
     members,
+    ...(agentPackages ? { agentPackages } : {}),
     ...(signature ? { signature } : {}),
   }
+}
+
+/** The agent packages a manifest names: none for a schema 1 file. */
+export function cogpackAgentPackages(
+  manifest: Pick<CogpackManifest, "agentPackages">
+): CogpackAgentPackage[] {
+  return manifest.agentPackages ?? []
 }
 
 /**
  * The bytes the signature covers: RFC 8785 canonical JSON of the manifest
  * without `signature`, the same canonicalization character packs sign.
  */
-export function cogpackSignaturePayload(manifest: CogpackManifestV1): Uint8Array {
+export function cogpackSignaturePayload(manifest: CogpackManifest): Uint8Array {
   const { signature: _signature, ...unsigned } = manifest
   return canonicalJsonBytes(unsigned)
 }
 
 /** `<id>-<version>.cogpack`, safe on every file system. */
-export function cogpackFilename(manifest: Pick<CogpackManifestV1, "id" | "version">): string {
+export function cogpackFilename(manifest: Pick<CogpackManifest, "id" | "version">): string {
   const safe = (text: string) => text.replace(/[^A-Za-z0-9._-]/g, "_")
   return `${safe(manifest.id)}-${safe(manifest.version)}.cogpack`
 }

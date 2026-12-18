@@ -149,6 +149,42 @@ describe("exportCogsetPreview", () => {
     expect(inspected.manifest.members.find((m) => m.id === "gh-tools")!.config).toEqual({
       org: "acme",
     })
+    // No agent packages, so the lowest schema that holds the pack.
+    expect(inspected.manifest.schemaVersion).toBe(1)
+    expect(inspected.manifest).not.toHaveProperty("agentPackages")
+  })
+
+  it("carries the agent packages the user selected", async () => {
+    const d = deps()
+    const preview = await previewCogsetExport("c", d)
+    const exported = await exportCogsetPreview(
+      {
+        preview,
+        id: "deep-writer",
+        version: "1.0.0",
+        name: "Deep writer",
+        agentPackages: [
+          {
+            host: "opencode",
+            name: "opencode-wakatime",
+            scope: "user",
+            source: { kind: "npm", spec: "opencode-wakatime@1.2.0" },
+            enabled: true,
+          },
+        ],
+      },
+      d
+    )
+    const inspected = await inspectCogpack(exported.bytes)
+    expect(inspected.manifest.agentPackages).toEqual([
+      {
+        host: "opencode",
+        name: "opencode-wakatime",
+        scope: "user",
+        source: { kind: "npm", spec: "opencode-wakatime@1.2.0" },
+        enabled: true,
+      },
+    ])
   })
 })
 

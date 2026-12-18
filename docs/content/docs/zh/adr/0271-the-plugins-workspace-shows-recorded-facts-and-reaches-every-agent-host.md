@@ -163,8 +163,8 @@ README 通过 `MarkdownRenderer` 渲染，对所有非内置插件开启 `untrus
 
 - **字段：** 每一项包含 `host`、`name`、`version?`、`scope`（`user` 或 `project`）和 `source`（`{ kind, spec, marketplace? }`）。
 - **只导出可复现的来源：** 只有能重新获取的来源才会导出；本地路径不会导出。
-- **版本：** `COGPACK_SCHEMA_VERSION` 变为 2。导入读取 1 和 2，其他一律拒绝（`COGPACK_READABLE_SCHEMA_VERSIONS`）。
-- **成员：** Cogpack 现在可以只带插件、只带 Agent 扩展包，或两者都带；空的 Cogpack 仍会被拒绝。
+- **版本：** `COGPACK_SCHEMA_VERSION` 变为 2。导出时写入能容纳其内容的最低 schema：不带 Agent 扩展包的 Cogpack 仍是 schema 1，旧版本照样能打开。导入读取 1 和 2，其他一律拒绝（`COGPACK_READABLE_SCHEMA_VERSIONS`）。
+- **成员：** Cogpack 可以只带插件、只带 Agent 扩展包，或两者都带；空的 Cogpack 仍会被拒绝。只带 Agent 扩展包的 Cogpack 导入时不得创建 Cogset，因为激活一个空 Cogset 会关闭所有插件；这类包的安装记录因此不关联 Cogset。
 - **导入计划：** Pi 的条目通过 Pi 变更路径安装到导入时指定的工作区（`workspaceRoot`）；其他宿主的条目列为手动步骤，并附上各自的原生命令。
 - **命名：** 格式名称不变，类型名和界面文案里都不出现“v2”。
 

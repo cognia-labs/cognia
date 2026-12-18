@@ -6,7 +6,9 @@
  *   switching is exclusive except for the host's always-on set.
  * - A **cogpack** is the shareable file: a signed, versioned zip naming a set
  *   of plugins, each pinned to an exact revision, referenced when it can be
- *   fetched again and embedded when it cannot.
+ *   fetched again and embedded when it cannot. Since schema 2 it can also name
+ *   the coding-agent extension packages (Pi, Claude Code, Codex CLI, Gemini
+ *   CLI, OpenCode, Cursor) that go with those plugins.
  * - An **install origin** records where an installed plugin came from, pinned
  *   to what was actually installed. It is what lets a cogset be exported.
  *
@@ -207,7 +209,16 @@ export type EffectiveCogsetSource = "session" | "workspace" | "global"
 // Cogpacks
 // =============================================================================
 
-export const COGPACK_SCHEMA_VERSION = 1 as const
+/**
+ * The newest schema. Schema 2 added {@link CogpackManifest.agentPackages}. An
+ * export writes the lowest schema that can hold its content: schema 1 when it
+ * carries no agent packages, so builds that only read schema 1 still open it.
+ * Import reads both.
+ */
+export const COGPACK_SCHEMA_VERSION = 2 as const
+/** Every schema import reads. Anything else is refused, never guessed at. */
+export const COGPACK_READABLE_SCHEMA_VERSIONS = [1, 2] as const
+export type CogpackSchemaVersion = (typeof COGPACK_READABLE_SCHEMA_VERSIONS)[number]
 export const COGPACK_KIND = "cognia.cogpack" as const
 export const COGPACK_FILE_EXTENSION = ".cogpack"
 export const COGPACK_MIME_TYPE = "application/vnd.cognia.cogpack+zip"
@@ -251,8 +262,62 @@ export interface CogpackSignature {
   signature: string
 }
 
-export interface CogpackManifestV1 {
-  schemaVersion: typeof COGPACK_SCHEMA_VERSION
+/**
+ * The coding-agent hosts whose extension packages a cogpack can name. The ids
+ * are the matching plugin-conversion ecosystem ids, so a host package and a
+ * conversion target never need a mapping table.
+ */
+export const AGENT_PACKAGE_HOSTS = [
+  "pi",
+  "claude-code",
+  "codex",
+  "gemini-cli",
+  "opencode",
+  "cursor",
+] as const
+export type AgentPackageHost = (typeof AGENT_PACKAGE_HOSTS)[number]
+
+/** Which settings file of its host an agent package is declared in. */
+export type AgentPackageScope = "user" | "project"
+
+/**
+ * How the importer's host fetches an agent package again. Only reproducible
+ * kinds travel: a local path names a directory on the exporter's machine.
+ *
+ * - `npm`: an npm package spec (`pkg`, `pkg@1.2.3`, `@scope/pkg`). For Pi it is
+ *   Pi's own spec, prefix included (`npm:@scope/pkg@1.2.3`).
+ * - `git`: a git remote (`https://…`, `git@host:owner/repo`; for Pi its
+ *   `git:` spec).
+ * - `marketplace`: `<plugin>@<marketplace>`, installed through a marketplace
+ *   the host must know; `marketplace` names where that marketplace is added from.
+ */
+export type CogpackAgentPackageSourceKind = "npm" | "git" | "marketplace"
+
+export interface CogpackAgentPackageSource {
+  kind: CogpackAgentPackageSourceKind
+  spec: string
+  /** `marketplace` kind only: the source the host adds the marketplace from. */
+  marketplace?: string
+}
+
+/**
+ * An agent extension package a cogpack names. Pi packages are installed by the
+ * importer through Pi's own install path; every other host manages its own
+ * packages, so the import shows that host's install command instead.
+ */
+export interface CogpackAgentPackage {
+  host: AgentPackageHost
+  /** Display name, as the host lists it. */
+  name: string
+  version?: string
+  scope: AgentPackageScope
+  source: CogpackAgentPackageSource
+  /** Whether it was enabled on the exporter's host, when that host records it. */
+  enabled?: boolean
+}
+
+export interface CogpackManifest {
+  schemaVersion: CogpackSchemaVersion
   kind: typeof COGPACK_KIND
   id: string
   version: string
@@ -263,6 +328,11 @@ export interface CogpackManifestV1 {
     minHostVersion: string
   }
   members: CogpackMember[]
+  /**
+   * Schema 2: always present. Absent from a schema 1 file — its signature
+   * covers no such key, so the parsed manifest must not add one.
+   */
+  agentPackages?: CogpackAgentPackage[]
   signature?: CogpackSignature
 }
 
@@ -280,7 +350,7 @@ export interface CogpackInstallRow {
   signerPublicKey?: string
   signerName?: string
   /** The manifest as imported, kept for update diffs. */
-  manifest: CogpackManifestV1
+  manifest: CogpackManifest
   /** The cogset the import created. */
   cogsetId: string
   /** Members that were not installed, with the reason. */
