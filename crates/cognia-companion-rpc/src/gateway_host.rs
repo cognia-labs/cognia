@@ -71,7 +71,7 @@ mod tests {
         let host = HeadlessGatewayHost {
             event_bus: bus.clone(),
         };
-        host.emit("gateway://request-log", serde_json::json!({"personPartitionAccountId":person.account_id,"sessionId":"p6c-gateway"}));
+        host.emit("gateway://request-log", serde_json::json!({"personPartitionAccountId":person.local_account_id,"sessionId":"p6c-gateway"}));
         host.emit(
             "gateway://request-log",
             serde_json::json!({"personPartitionAccountId":"unknown","sessionId":"p6c-gateway"}),
@@ -82,12 +82,10 @@ mod tests {
             panic!("replay");
         };
         assert!(!replay.is_empty());
-        assert!(
-            replay
-                .iter()
-                .all(|frame| frame.partition_account_id.as_deref()
-                    == Some(person.account_id.as_str()))
-        );
+        assert!(replay
+            .iter()
+            .all(|frame| frame.partition_account_id.as_deref()
+                == Some(person.local_account_id.as_str())));
         assert!(replay
             .iter()
             .all(|frame| frame.payload.get("personPartitionAccountId").is_none()));

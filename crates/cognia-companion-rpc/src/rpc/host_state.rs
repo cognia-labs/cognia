@@ -22,14 +22,14 @@ pub(super) const COMMANDS: &[&str] = &[
 pub(super) fn bind_authority(
     args: Value,
     state: &SharedState,
-    account_id: Option<&str>,
+    tenant_id: Option<&str>,
     device_id: &str,
 ) -> Result<Value, (StatusCode, Json<RpcError>)> {
-    let account_id = account_id.ok_or_else(|| RpcError::forbidden("account scope is required"))?;
-    let grants = caller_device_grants(account_id, device_id);
+    let tenant_id = tenant_id.ok_or_else(|| RpcError::forbidden("account scope is required"))?;
+    let grants = caller_device_grants(tenant_id, device_id);
     let namespace = match cognia_companion::person_partition::current() {
-        Some(partition) => partition.account_id,
-        None => caller_account_namespace(account_id)?,
+        Some(partition) => partition.local_account_id,
+        None => caller_account_namespace(tenant_id)?,
     };
     bind_authority_values(args, &namespace, opaque_host_id(state), device_id, grants)
 }
@@ -41,14 +41,14 @@ fn caller_account_namespace(tenant_id: &str) -> Result<String, (StatusCode, Json
         .ok_or_else(|| RpcError::forbidden("tenant has no bound host account"))
 }
 
-/// The capabilities `device_id` currently holds in `account_id`. An unreadable
+/// The capabilities `device_id` currently holds in `tenant_id`. An unreadable
 /// or absent SecurityStore yields an empty set, which fails every per-action
 /// check closed rather than open.
-fn caller_device_grants(account_id: &str, device_id: &str) -> Vec<String> {
+fn caller_device_grants(tenant_id: &str, device_id: &str) -> Vec<String> {
     cognia_companion::security_store::security_store()
         .and_then(|store| {
             store
-                .capability_snapshot(account_id, device_id)
+                .capability_snapshot(tenant_id, device_id)
                 .ok()
                 .flatten()
         })
@@ -57,7 +57,7 @@ fn caller_device_grants(account_id: &str, device_id: &str) -> Vec<String> {
 
 fn bind_authority_values(
     mut args: Value,
-    account_id: &str,
+    local_account_id: &str,
     host_id: String,
     device_id: &str,
     grants: Vec<String>,
@@ -67,7 +67,7 @@ fn bind_authority_values(
         .ok_or_else(|| RpcError::malformed("HostState request must be an object".to_string()))?;
     map.insert(
         "callerAccountId".to_string(),
-        Value::String(account_id.to_string()),
+        Value::String(local_account_id.to_string()),
     );
     map.insert("authoritativeHostId".to_string(), Value::String(host_id));
     map.insert(
@@ -130,7 +130,7 @@ mod tests {
                 "device-a",
             )
             .unwrap();
-            assert_eq!(bound["callerAccountId"], partition.account_id);
+            assert_eq!(bound["callerAccountId"], partition.local_account_id);
             assert_eq!(bound["callerPartition"], true);
             assert_eq!(bound["authoritativeHostId"], legacy["authoritativeHostId"]);
             assert_eq!(bound["callerDeviceId"], "device-a");

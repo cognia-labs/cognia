@@ -676,7 +676,7 @@ fn receipt_idempotency_key(request: &ExecutionRequest) -> Result<String, Problem
     }
     if let Some(person) = super::person_partition::current() {
         let scope = super::person_partition::receipt_scope()
-            .filter(|scope| scope.account_id == person.account_id)
+            .filter(|scope| scope.local_account_id == person.local_account_id)
             .ok_or_else(|| store_unavailable(&request.request_id))?;
         return Ok(scope.key(key));
     }
@@ -1785,7 +1785,7 @@ mod tests {
         request.idempotency_key = Some(Uuid::new_v4().to_string());
         let person = PersonPartition::new("org_a".into(), "usr_aaa".into());
         let first = PersonReceiptScope {
-            account_id: person.account_id.clone(),
+            local_account_id: person.local_account_id.clone(),
             data_generation: Uuid::new_v4().to_string(),
         };
         let executions = std::sync::atomic::AtomicUsize::new(0);
@@ -1822,7 +1822,7 @@ mod tests {
         ));
         let b = PersonPartition::new("org_a".into(), "usr_bbb".into());
         let b_scope = PersonReceiptScope {
-            account_id: b.account_id.clone(),
+            local_account_id: b.local_account_id.clone(),
             data_generation: Uuid::new_v4().to_string(),
         };
         assert!(matches!(
@@ -1836,7 +1836,7 @@ mod tests {
             .person_operation("tenant-a", "device-a", &old_id, &b_scope)
             .unwrap()
             .is_none());
-        assert_eq!(store.purge_person_receipts(&person.account_id).unwrap(), 1);
+        assert_eq!(store.purge_person_receipts(&person.local_account_id).unwrap(), 1);
         let fresh = PersonReceiptScope {
             data_generation: Uuid::new_v4().to_string(),
             ..first

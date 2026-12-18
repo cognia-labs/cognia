@@ -316,13 +316,13 @@ pub enum IdempotencyDecision {
 /// remain unchanged; only partitioned requests use this reserved prefix.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PersonReceiptScope {
-    pub account_id: String,
+    pub local_account_id: String,
     pub data_generation: String,
 }
 const PERSON_RECEIPT_PREFIX: &str = "person/v1/";
 impl PersonReceiptScope {
-    fn account_prefix(account_id: &str) -> String { format!("{PERSON_RECEIPT_PREFIX}{account_id}/") }
-    fn prefix(&self) -> String { format!("{}{}/", Self::account_prefix(&self.account_id), self.data_generation) }
+    fn account_prefix(local_account_id: &str) -> String { format!("{PERSON_RECEIPT_PREFIX}{local_account_id}/") }
+    fn prefix(&self) -> String { format!("{}{}/", Self::account_prefix(&self.local_account_id), self.data_generation) }
     pub fn key(&self, key: &str) -> String { format!("{}{key}", self.prefix()) }
 }
 
@@ -1554,7 +1554,7 @@ impl SecurityStore {
     pub fn claim_session_owner(
         &self,
         session_id: &str,
-        account_id: Option<&str>,
+        local_account_id: Option<&str>,
         now: i64,
     ) -> Result<Option<String>, SecurityStoreError> {
         let mut conn = self.conn.lock();
@@ -1562,7 +1562,7 @@ impl SecurityStore {
         tx.execute(
             "INSERT OR IGNORE INTO person_session_owners (session_id, account_id, claimed_at)
              VALUES (?1, ?2, ?3)",
-            params![session_id, account_id, now],
+            params![session_id, local_account_id, now],
         )?;
         let owner: Option<String> = tx.query_row(
             "SELECT account_id FROM person_session_owners WHERE session_id = ?1",
@@ -1584,10 +1584,13 @@ impl SecurityStore {
     }
 
     /// A purged person's session claims go with their partition.
-    pub fn forget_person_sessions(&self, account_id: &str) -> Result<usize, SecurityStoreError> {
+    pub fn forget_person_sessions(
+        &self,
+        local_account_id: &str,
+    ) -> Result<usize, SecurityStoreError> {
         Ok(self.conn.lock().execute(
             "DELETE FROM person_session_owners WHERE account_id = ?1",
-            params![account_id],
+            params![local_account_id],
         )?)
     }
 
@@ -2884,8 +2887,11 @@ impl SecurityStore {
 
     /// Purge every generation of this account's receipts and their operation
     /// documents atomically. Kept separate from legacy retention/receipts.
-    pub fn purge_person_receipts(&self, account_id: &str) -> Result<usize, SecurityStoreError> {
-        let prefix = PersonReceiptScope::account_prefix(account_id);
+    pub fn purge_person_receipts(
+        &self,
+        local_account_id: &str,
+    ) -> Result<usize, SecurityStoreError> {
+        let prefix = PersonReceiptScope::account_prefix(local_account_id);
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for table in ["artifacts", "run_events"] {
@@ -5334,8 +5340,8 @@ mod tests {
         let store = SecurityStore::in_memory().unwrap();
         let schema = || store.conn.lock().query_row("SELECT sql FROM sqlite_master WHERE name = 'idempotency_records'", [], |row| row.get::<_, String>(0)).unwrap();
         let original_schema = schema();
-        let a = PersonReceiptScope { account_id: "pb_aaaaaaaaaaaaaaaaaaaaaaaa".into(), data_generation: uuid::Uuid::new_v4().to_string() };
-        let b = PersonReceiptScope { account_id: "pb_bbbbbbbbbbbbbbbbbbbbbbbb".into(), data_generation: uuid::Uuid::new_v4().to_string() };
+        let a = PersonReceiptScope { local_account_id: "pb_aaaaaaaaaaaaaaaaaaaaaaaa".into(), data_generation: uuid::Uuid::new_v4().to_string() };
+        let b = PersonReceiptScope { local_account_id: "pb_bbbbbbbbbbbbbbbbbbbbbbbb".into(), data_generation: uuid::Uuid::new_v4().to_string() };
         let create = |key: &str| {
             let IdempotencyDecision::Started { operation_id } = store.begin_idempotent_operation("tenant", "device", "host", key, "hash", 100).unwrap() else { panic!("must execute anew"); };
             store.mark_operation_running("tenant", &operation_id, 101).unwrap();
@@ -5344,12 +5350,12 @@ mod tests {
         };
         let legacy = create("legacy-key");
         let old = create(&a.key("same-key"));
-        assert_eq!(store.operation_person_account("tenant", "device", &old).unwrap().as_deref(), Some(a.account_id.as_str()));
+        assert_eq!(store.operation_person_account("tenant", "device", &old).unwrap().as_deref(), Some(a.local_account_id.as_str()));
         assert!(store.person_operation("tenant", "device", &old, &a).unwrap().is_some());
         assert!(store.person_operation("tenant", "device", &old, &b).unwrap().is_none());
         let b_operation = create(&b.key("same-key"));
-        assert_eq!(store.purge_person_receipts(&a.account_id).unwrap(), 1);
-        assert_eq!(store.purge_person_receipts(&a.account_id).unwrap(), 0);
+        assert_eq!(store.purge_person_receipts(&a.local_account_id).unwrap(), 1);
+        assert_eq!(store.purge_person_receipts(&a.local_account_id).unwrap(), 0);
         assert!(store.operation("tenant", "device", &old).unwrap().is_none());
         let fresh = PersonReceiptScope { data_generation: uuid::Uuid::new_v4().to_string(), ..a.clone() };
         assert_ne!(create(&fresh.key("same-key")), old);

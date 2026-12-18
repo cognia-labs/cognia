@@ -185,14 +185,14 @@ pub struct EventBus {
 }
 
 struct PersonSubscriber {
-    account_id: String,
+    local_account_id: String,
     device_id: String,
     tx: tokio::sync::broadcast::Sender<EventFrame>,
 }
 
 impl PersonSubscriber {
     fn accepts(&self, frame: &EventFrame) -> bool {
-        frame.partition_account_id.as_deref() == Some(self.account_id.as_str())
+        frame.partition_account_id.as_deref() == Some(self.local_account_id.as_str())
             && frame.visible_to(&self.device_id)
     }
 }
@@ -250,9 +250,9 @@ impl EventBus {
         &self,
         event_type: String,
         payload: Value,
-        account_id: String,
+        local_account_id: String,
     ) -> EventFrame {
-        self.publish_targeted(event_type, payload, None, Some(account_id))
+        self.publish_targeted(event_type, payload, None, Some(local_account_id))
     }
 
     /// ADR-0253 §6: a purged person's frames leave the replay history.
@@ -264,18 +264,18 @@ impl EventBus {
     /// [`PURGED_PARTITION`], which no brain or device holds, so no transport
     /// delivers it. The person's brain subscriptions are dropped too. Returns
     /// how many frames were redacted.
-    pub fn forget_partition(&self, account_id: &str) -> usize {
+    pub fn forget_partition(&self, local_account_id: &str) -> usize {
         let mut subscribers = self.person_subscribers.lock();
-        subscribers.retain(|subscriber| subscriber.account_id != account_id);
+        subscribers.retain(|subscriber| subscriber.local_account_id != local_account_id);
         let mut redacted = 0;
         for frame in self.buffer.lock().iter_mut() {
-            if frame.partition_account_id.as_deref() == Some(account_id) {
+            if frame.partition_account_id.as_deref() == Some(local_account_id) {
                 frame.payload = Value::Null;
                 frame.partition_account_id = Some(PURGED_PARTITION.to_owned());
                 redacted += 1;
             }
         }
-        self.remote_notifications.forget_partition(account_id);
+        self.remote_notifications.forget_partition(local_account_id);
         redacted
     }
 
@@ -384,7 +384,7 @@ impl EventBus {
         &self,
         event_type: String,
         payload: Value,
-        account_id: String,
+        local_account_id: String,
     ) -> EventFrame {
         let mut subscribers = self.person_subscribers.lock();
         let frame = EventFrame {
@@ -393,7 +393,7 @@ impl EventBus {
             payload,
             ts_ms: now_ms(),
             target_device_id: None,
-            partition_account_id: Some(account_id),
+            partition_account_id: Some(local_account_id),
         };
         let _ = self.tx.send(frame.clone());
         forward_person_frame(&mut subscribers, &frame);
@@ -409,7 +409,7 @@ impl EventBus {
         &self,
         since: Option<u64>,
         now_ms: i64,
-        account_id: &str,
+        local_account_id: &str,
     ) -> SubscribeResult {
         let mut subscribers = self.person_subscribers.lock();
         let (replay, replay_cursor) = match self.subscribe(since, now_ms) {
@@ -422,8 +422,8 @@ impl EventBus {
         };
         let (tx, receiver) = tokio::sync::broadcast::channel(PERSON_QUEUE_CAPACITY);
         let subscriber = PersonSubscriber {
-            account_id: account_id.to_owned(),
-            device_id: format!("brain-{account_id}"),
+            local_account_id: local_account_id.to_owned(),
+            device_id: format!("brain-{local_account_id}"),
             tx,
         };
         let replay = replay

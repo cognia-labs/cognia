@@ -304,7 +304,7 @@ fn person_push_registry(
     state: &SharedState,
 ) -> std::sync::Arc<cognia_companion::push::PushTokenRegistry> {
     cognia_companion::person_partition::current()
-        .map(|person| state.push_tokens.for_account(&person.account_id))
+        .map(|person| state.push_tokens.for_account(&person.local_account_id))
         .unwrap_or_else(|| state.push_tokens.clone())
 }
 
@@ -316,7 +316,7 @@ fn person_remote_notifications(
             state
                 .event_bus
                 .remote_notifications()
-                .for_account(&person.account_id)
+                .for_account(&person.local_account_id)
         })
         .unwrap_or_else(|| state.event_bus.remote_notifications().clone())
 }
@@ -441,7 +441,7 @@ pub(super) async fn dispatch(
                 Some(person) => state.event_bus.publish_person(
                     "notification://remote".to_string(),
                     payload,
-                    person.account_id,
+                    person.local_account_id,
                 ),
                 None => state
                     .event_bus
@@ -538,7 +538,7 @@ pub(super) async fn dispatch(
             // same fix applied to `companion://device-paired`: two id spaces
             // that only matched while the tenant was a hardcoded literal.
             let account_namespace =
-                cognia_companion::person_partition::current().map(|person| person.account_id)
+                cognia_companion::person_partition::current().map(|person| person.local_account_id)
                     .unwrap_or_else(|| cognia_companion::host_identity::event_namespace_for_tenant(tenant_id));
             bridge
                 .pull(
@@ -2415,10 +2415,10 @@ mod p5_tests {
         let person = PersonPartition::new("org-p5d".into(), "user-p5d".into());
         let mut operator = test_support::install_socket_for_testing(&state);
         let mut personal =
-            test_support::install_person_socket_for_testing(&state, &person.account_id);
+            test_support::install_person_socket_for_testing(&state, &person.local_account_id);
         let other = PersonPartition::new("org-p5d".into(), "other-user-p5d".into());
         let mut other_personal =
-            test_support::install_person_socket_for_testing(&state, &other.account_id);
+            test_support::install_person_socket_for_testing(&state, &other.local_account_id);
         for partitioned in [false, true] {
             for command in [
                 "host_feature_manifest",
@@ -2445,7 +2445,7 @@ mod p5_tests {
                                 "session_mark_read" | "session_mark_unread" | "session_set_attention"
                             )
                         {
-                            assert_eq!(payload["callerAccountId"], person.account_id);
+                            assert_eq!(payload["callerAccountId"], person.local_account_id);
                             assert_eq!(payload["callerPartition"], true);
                             assert_eq!(payload["callerDeviceId"], "p5d-dispatch-device");
                             assert_eq!(payload["callerDeviceGrants"], json!([]));
@@ -2518,7 +2518,7 @@ mod p5_tests {
         assert_eq!(
             state
                 .push_tokens
-                .for_account(&a.account_id)
+                .for_account(&a.local_account_id)
                 .get("same-device")
                 .unwrap()
                 .token,
@@ -2527,7 +2527,7 @@ mod p5_tests {
         assert_eq!(
             state
                 .push_tokens
-                .for_account(&b.account_id)
+                .for_account(&b.local_account_id)
                 .get("same-device")
                 .unwrap()
                 .token,

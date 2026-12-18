@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 pub struct PersonPartition {
     pub org_id: String,
     pub user_id: String,
-    pub account_id: String,
+    pub local_account_id: String,
 }
 
 impl PersonPartition {
@@ -21,8 +21,8 @@ impl PersonPartition {
         hash.update(org_id.as_bytes());
         hash.update([0]);
         hash.update(user_id.as_bytes());
-        let account_id = format!("pb_{}", &hex::encode(hash.finalize())[..24]);
-        Self { org_id, user_id, account_id }
+        let local_account_id = format!("pb_{}", &hex::encode(hash.finalize())[..24]);
+        Self { org_id, user_id, local_account_id }
     }
     /// The partition a verified device binding belongs to (ADR-0253).
     pub fn of(person: &crate::security_store::VerifiedDevicePerson) -> Self {
@@ -58,15 +58,15 @@ pub async fn scope_receipts<T>(scope: Option<PersonReceiptScope>, future: impl F
 /// invalidation takes the write fence and disconnects the slot before return.
 /// Neither this state nor its random child generation is persisted.
 pub struct PersonBrainAuthority {
-    account_id: String,
+    local_account_id: String,
     generation: RwLock<Option<String>>,
     admission: RwLock<Arc<std::sync::atomic::AtomicBool>>,
     stopped: std::sync::atomic::AtomicBool,
 }
 impl PersonBrainAuthority {
-    pub fn new(account_id: String) -> Arc<Self> {
+    pub fn new(local_account_id: String) -> Arc<Self> {
         Arc::new(Self {
-            account_id,
+            local_account_id,
             generation: RwLock::new(None),
             admission: RwLock::new(Arc::new(std::sync::atomic::AtomicBool::new(false))),
             stopped: std::sync::atomic::AtomicBool::new(false),
@@ -77,7 +77,7 @@ impl PersonBrainAuthority {
         if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
-        crate::ws_bridge::disconnect_account(&self.account_id);
+        crate::ws_bridge::disconnect_account(&self.local_account_id);
         let generation = uuid::Uuid::new_v4().to_string();
         *current = Some(generation.clone());
         let admission = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -108,7 +108,7 @@ impl PersonBrainAuthority {
     pub fn invalidate(&self) {
         let mut current = self.generation.write();
         *current = None;
-        crate::ws_bridge::disconnect_account(&self.account_id);
+        crate::ws_bridge::disconnect_account(&self.local_account_id);
     }
     pub fn stop(&self) {
         self.stopped
@@ -136,7 +136,7 @@ impl PersonChildGeneration {
         let mut current = self.authority.generation.write();
         if current.as_deref() == Some(&self.generation) {
             *current = None;
-            crate::ws_bridge::disconnect_account(&self.authority.account_id);
+            crate::ws_bridge::disconnect_account(&self.authority.local_account_id);
         }
     }
 }
@@ -149,7 +149,8 @@ impl Drop for PersonChildGeneration {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonBrainStatus {
-    pub account_id: String,
+    #[serde(rename = "accountId")]
+    pub local_account_id: String,
     pub last_used_ms: i64,
     pub running: bool,
     pub parked: bool,
@@ -165,14 +166,14 @@ pub trait PersonRequest: Send + Sync { fn receipt_scope(&self) -> PersonReceiptS
 #[async_trait::async_trait]
 pub trait PersonBrainFleet: Send + Sync {
     async fn acquire(&self, person: &PersonPartition) -> Result<Box<dyn PersonRequest>, &'static str>;
-    fn accepts_bridge(&self, account_id: &str, generation: &str) -> bool;
-    fn bridge_authority(&self, account_id: &str) -> Option<Arc<PersonBrainAuthority>>;
-    fn receipt_scope(&self, account_id: &str) -> Option<PersonReceiptScope>;
-    fn person(&self, account_id: &str) -> Option<PersonPartition>;
+    fn accepts_bridge(&self, local_account_id: &str, generation: &str) -> bool;
+    fn bridge_authority(&self, local_account_id: &str) -> Option<Arc<PersonBrainAuthority>>;
+    fn receipt_scope(&self, local_account_id: &str) -> Option<PersonReceiptScope>;
+    fn person(&self, local_account_id: &str) -> Option<PersonPartition>;
     fn statuses(&self) -> Vec<PersonBrainStatus>;
     /// Known org people, including parked brains; no server dependency.
     fn org_people(&self, org: &str) -> Vec<String> {
-        self.statuses().iter().filter_map(|status| self.person(&status.account_id))
+        self.statuses().iter().filter_map(|status| self.person(&status.local_account_id))
             .filter(|person| person.org_id == org).map(|person| person.user_id).collect()
     }
     async fn list(&self) -> Result<serde_json::Value, String>;
@@ -197,7 +198,7 @@ fn event_visible_in_store(frame: &crate::event_bus::EventFrame, device: &str, te
         Some(tenant) => store.active_oidc_device_person(tenant, device),
         None => store.person_for_account_device(device),
     };
-    person.ok().flatten().is_some_and(|person| PersonPartition::of(&person).account_id == account)
+    person.ok().flatten().is_some_and(|person| PersonPartition::of(&person).local_account_id == account)
 }
 
 /// The devices a person-partition event may wake by push. One frame stands
@@ -233,7 +234,7 @@ pub async fn purge_handler(axum::Json(body): axum::Json<PurgePerson>) -> Result<
     let fleet = fleet().ok_or_else(|| person_problem("host_data_unpartitioned"))?;
     let person = PersonPartition::new(body.org, body.user);
     fleet.purge(&person).await.map_err(person_problem)?;
-    Ok(axum::Json(serde_json::json!({ "accountId": person.account_id, "purged": true })))
+    Ok(axum::Json(serde_json::json!({ "accountId": person.local_account_id, "purged": true })))
 }
 /// ADR-0253 §8: the one status and retry flag of each code a member can see
 /// from the person-partition path (`protocol/person-partition-problems.json`).
@@ -270,17 +271,17 @@ pub mod person_test_support {
     #[async_trait::async_trait]
     impl PersonBrainFleet for PersonFleet {
         async fn acquire(&self, person: &PersonPartition) -> Result<Box<dyn PersonRequest>, &'static str> {
-            if self.person(&person.account_id).is_none() { return Err("person_brain_starting"); }
-            Ok(Box::new(Request(PersonReceiptScope { account_id:person.account_id.clone(), data_generation:"p6c-data".into() })))
+            if self.person(&person.local_account_id).is_none() { return Err("person_brain_starting"); }
+            Ok(Box::new(Request(PersonReceiptScope { local_account_id:person.local_account_id.clone(), data_generation:"p6c-data".into() })))
         }
         fn accepts_bridge(&self, account: &str, generation: &str) -> bool {
             self.active.load(std::sync::atomic::Ordering::SeqCst) && generation == self.generation && self.person(account).is_some()
         }
         fn bridge_authority(&self, _: &str) -> Option<Arc<PersonBrainAuthority>> { None }
         fn receipt_scope(&self, account: &str) -> Option<PersonReceiptScope> {
-            self.person(account).map(|person| PersonReceiptScope { account_id:person.account_id, data_generation:"p6c-data".into() })
+            self.person(account).map(|person| PersonReceiptScope { local_account_id:person.local_account_id, data_generation:"p6c-data".into() })
         }
-        fn person(&self, account: &str) -> Option<PersonPartition> { self.people.iter().find(|p| p.account_id == account).cloned() }
+        fn person(&self, account: &str) -> Option<PersonPartition> { self.people.iter().find(|p| p.local_account_id == account).cloned() }
         fn statuses(&self) -> Vec<PersonBrainStatus> { vec![] }
         async fn list(&self) -> Result<serde_json::Value, String> { Ok(serde_json::json!({"persons":[]})) }
         async fn purge(&self, _: &PersonPartition) -> Result<(), &'static str> { Ok(()) }
@@ -340,7 +341,7 @@ mod tests {
             "p5-device", "Web", "pem", "thumb", "member", 101).unwrap();
         let partition = PersonPartition::new(person.org_id.to_string(), person.user_id.to_string());
         let bus = crate::event_bus::EventBus::new();
-        let frame = bus.publish_person("sync://invalidate".into(), serde_json::json!({"table":"messages"}), partition.account_id);
+        let frame = bus.publish_person("sync://invalidate".into(), serde_json::json!({"table":"messages"}), partition.local_account_id);
         assert!(event_visible_in_store(&frame, "p5-device", Some("tenant-p5"), &store));
         assert!(event_visible_in_store(&frame, "p5-device", None, &store));
         assert!(!event_visible_in_store(&frame, "someone-else", Some("tenant-p5"), &store));
@@ -368,14 +369,14 @@ mod tests {
                 device, "Web", "pem", device, "member", 101).unwrap();
         }
         let partition = PersonPartition::new(ada.org_id.to_string(), ada.user_id.to_string());
-        let registry = PushTokenRegistry::new().for_account(&partition.account_id);
+        let registry = PushTokenRegistry::new().for_account(&partition.local_account_id);
         // A token the registry kept for a device now someone else's, and one never paired.
         for device in ["ada-phone", "ada-tablet", "bob-phone", "unpaired"] {
             registry.register(PushTokenRecord { device_id: device.into(), provider: PushProvider::Fcm,
                 token: format!("token-{device}"), app_version: None, device_locale: None, registered_at: 1 });
         }
         let bus = crate::event_bus::EventBus::new();
-        let event = bus.publish_person("claude://message-added".into(), serde_json::json!({"sessionId":"s"}), partition.account_id.clone());
+        let event = bus.publish_person("claude://message-added".into(), serde_json::json!({"sessionId":"s"}), partition.local_account_id.clone());
         assert_eq!(push_devices_in_store(&event, &registry, &store), vec!["ada-phone", "ada-tablet"]);
         // A device moved to someone else stops being woken by this partition.
         store.assign_device_user("tenant-push", "ada-tablet", Some(bob.user_id.as_str()), 102).unwrap();
@@ -387,13 +388,22 @@ mod tests {
     #[tokio::test]
     async fn p5_partition_identity_and_task_local_are_not_caller_args() {
         let a = PersonPartition::new("org".into(), "user".into());
-        assert_eq!(a.account_id, "pb_693259bd42dbe0fbdd073e21");
-        assert_ne!(a.account_id, PersonPartition::new("orgu".into(), "ser".into()).account_id);
+        assert_eq!(a.local_account_id, "pb_693259bd42dbe0fbdd073e21");
+        assert_ne!(a.local_account_id, PersonPartition::new("orgu".into(), "ser".into()).local_account_id);
         assert!(current().is_none());
         scope(Some(a.clone()), async {
             assert_eq!(current(), Some(a));
             assert!(tokio::spawn(async { current() }).await.unwrap().is_none());
         }).await;
         assert!(current().is_none());
+    }
+
+    #[test]
+    fn brain_status_keeps_its_account_id_wire_key() {
+        let status = PersonBrainStatus { local_account_id: "pb_693259bd42dbe0fbdd073e21".into(), last_used_ms: 1,
+            running: true, parked: false, restart_count: 0, ready: true, in_flight: 0, rss_bytes: 0 };
+        let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["accountId"], "pb_693259bd42dbe0fbdd073e21");
+        assert!(wire.get("localAccountId").is_none());
     }
 }

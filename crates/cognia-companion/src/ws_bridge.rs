@@ -119,7 +119,7 @@ pub enum BridgeFrame {
         brain_version: String,
         protocol: u32,
         #[serde(rename = "accountId")]
-        account_id: String,
+        local_account_id: String,
         #[serde(default)]
         capabilities: Vec<String>,
         #[serde(rename = "catalogHash")]
@@ -134,7 +134,7 @@ pub enum BridgeFrame {
         server_version: String,
         protocol: u32,
         #[serde(rename = "accountId")]
-        account_id: String,
+        local_account_id: String,
         #[serde(rename = "catalogHash")]
         catalog_hash: String,
         #[serde(rename = "contractVersion")]
@@ -352,7 +352,8 @@ impl BridgeTransport for SocketBridgeTransport {
 #[derive(Debug, Clone, Serialize)]
 pub struct BrainHello {
     pub brain_version: String,
-    pub account_id: String,
+    #[serde(rename = "account_id")]
+    pub local_account_id: String,
     pub capabilities: Vec<String>,
     pub catalog_hash: String,
     pub contract_version: u32,
@@ -547,8 +548,8 @@ pub fn connected_brain_runtime_health() -> Option<BrainRuntimeHealth> {
 
 /// Read only the current connection's report. Replacing the socket resets
 /// the bootstrap gate even when the same account reconnects.
-pub fn connected_person_runtime_health(account_id: &str) -> Option<BrainRuntimeHealth> {
-    SOCKET_BRIDGE.read().get(account_id)
+pub fn connected_person_runtime_health(local_account_id: &str) -> Option<BrainRuntimeHealth> {
+    SOCKET_BRIDGE.read().get(local_account_id)
         .filter(|slot| slot.person.is_some())
         .map(|slot| slot.runtime_health.clone())
 }
@@ -652,10 +653,10 @@ fn install_socket_bridge(
             .then_some(false);
         if !person { reset_brain_gauges(bootstrapped); }
         if !person { ACCEPTED_BRAIN_GENERATION.fetch_add(1, Ordering::SeqCst); }
-        let old_key = if person { Some(hello.account_id.clone()) }
+        let old_key = if person { Some(hello.local_account_id.clone()) }
             else { slot.iter().find(|(_, slot)| slot.person.is_none()).map(|(account, _)| account.clone()) };
         let old = old_key.and_then(|key| slot.remove(&key));
-        slot.insert(hello.account_id.clone(), BridgeSlot {
+        slot.insert(hello.local_account_id.clone(), BridgeSlot {
             runtime_health: BrainRuntimeHealth { bootstrapped, ..Default::default() },
             person: person.then(|| Arc::new(PersonBridges {
                 writes: super::desktop_writes_bridge::DesktopWritesBridge::new(),
@@ -700,26 +701,26 @@ fn clear_socket_bridge_if(conn_id: u64) {
     }
 }
 
-pub fn disconnect_account(account_id: &str) {
-    if let Some(slot) = SOCKET_BRIDGE.write().remove(account_id) {
+pub fn disconnect_account(local_account_id: &str) {
+    if let Some(slot) = SOCKET_BRIDGE.write().remove(local_account_id) {
         slot.transport.mark_disconnected();
         let _ = slot.shutdown.send(true);
         BRAIN_ACTIVITY_NOTIFY.notify_waiters();
     }
 }
 
-pub fn account_connected(account_id: &str) -> bool { SOCKET_BRIDGE.read().contains_key(account_id) }
-pub fn account_rss_bytes(account_id: &str) -> u64 { SOCKET_BRIDGE.read().get(account_id).map_or(0, |slot| slot.rss_bytes) }
+pub fn account_connected(local_account_id: &str) -> bool { SOCKET_BRIDGE.read().contains_key(local_account_id) }
+pub fn account_rss_bytes(local_account_id: &str) -> u64 { SOCKET_BRIDGE.read().get(local_account_id).map_or(0, |slot| slot.rss_bytes) }
 /// A connected brain's last activity report, by account. A person brain's runs
 /// are its member agent turns, which outlive the request that started them.
-pub fn account_activity(account_id: &str) -> Option<BrainActivity> {
-    SOCKET_BRIDGE.read().get(account_id).and_then(|slot| slot.activity)
+pub fn account_activity(local_account_id: &str) -> Option<BrainActivity> {
+    SOCKET_BRIDGE.read().get(local_account_id).and_then(|slot| slot.activity)
 }
 /// Ask a connected person-brain slot for an activity pong now. Operator
 /// slots are excluded; returns false if absent or the ping cannot be queued.
-pub fn request_account_activity(account_id: &str) -> bool {
+pub fn request_account_activity(local_account_id: &str) -> bool {
     let slots = SOCKET_BRIDGE.read();
-    let Some(slot) = slots.get(account_id).filter(|slot| slot.person.is_some()) else { return false; };
+    let Some(slot) = slots.get(local_account_id).filter(|slot| slot.person.is_some()) else { return false; };
     slot.transport.send_frame(&BridgeFrame::Ping { v: BRIDGE_PROTOCOL_VERSION, ts: now_ms() }).is_ok()
 }
 
@@ -735,9 +736,9 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
         let slots = SOCKET_BRIDGE.read();
         slots
             .iter()
-            .map(|(account_id, slot)| {
+            .map(|(local_account_id, slot)| {
                 (
-                    account_id.clone(),
+                    local_account_id.clone(),
                     slot.transport.conn_id,
                     slot.activity_seq,
                     Arc::clone(&slot.transport),
@@ -767,8 +768,8 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
 
         let all_fresh = {
             let slots = SOCKET_BRIDGE.read();
-            targets.iter().all(|(account_id, conn_id, seq_before, _)| {
-                match slots.get(account_id) {
+            targets.iter().all(|(local_account_id, conn_id, seq_before, _)| {
+                match slots.get(local_account_id) {
                     // Disconnected or replaced: handled by `brain_unavailable` / fresh connection.
                     None => true,
                     Some(slot) if slot.transport.conn_id != *conn_id => slot.activity_seq > 0,
@@ -786,8 +787,8 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
         if tokio::time::timeout(deadline - now, notified).await.is_err() {
             // Re-check once after timeout in case the pong landed right at the boundary.
             let slots = SOCKET_BRIDGE.read();
-            return targets.iter().all(|(account_id, conn_id, seq_before, _)| {
-                match slots.get(account_id) {
+            return targets.iter().all(|(local_account_id, conn_id, seq_before, _)| {
+                match slots.get(local_account_id) {
                     None => true,
                     Some(slot) if slot.transport.conn_id != *conn_id => slot.activity_seq > 0,
                     Some(slot) => slot.activity_seq > *seq_before,
@@ -802,15 +803,15 @@ pub async fn refresh_brain_activities(timeout: Duration) -> bool {
 pub fn person_activities() -> Vec<Option<BrainActivity>> {
     SOCKET_BRIDGE.read().values().filter(|slot| slot.person.is_some()).map(|slot| slot.activity).collect()
 }
-pub fn send_account_token_refresh(account_id: &str, token: String) -> Result<(), String> {
+pub fn send_account_token_refresh(local_account_id: &str, token: String) -> Result<(), String> {
     let slots = SOCKET_BRIDGE.read();
-    let slot = slots.get(account_id).ok_or("no connected brain")?;
+    let slot = slots.get(local_account_id).ok_or("no connected brain")?;
     slot.transport.send_frame(&BridgeFrame::TokenRefresh { v: BRIDGE_PROTOCOL_VERSION, token })
 }
 
 fn person_bridges() -> Option<Arc<PersonBridges>> {
     let person = super::person_partition::current()?;
-    SOCKET_BRIDGE.read().get(&person.account_id).and_then(|slot| slot.person.clone())
+    SOCKET_BRIDGE.read().get(&person.local_account_id).and_then(|slot| slot.person.clone())
 }
 pub fn writes_bridge(state: &SharedState) -> Arc<super::desktop_writes_bridge::DesktopWritesBridge> {
     if super::person_partition::current().is_some() { return person_bridges().map(|bridges| bridges.writes.clone()).unwrap_or_else(super::desktop_writes_bridge::DesktopWritesBridge::new); }
@@ -841,7 +842,7 @@ pub(crate) fn socket_bridge_transport_for_state(
 ) -> Option<Arc<SocketBridgeTransport>> {
     let slots = SOCKET_BRIDGE.read();
     let slot = if let Some(person) = super::person_partition::current() {
-        slots.get(&person.account_id).filter(|slot| slot.person.is_some())
+        slots.get(&person.local_account_id).filter(|slot| slot.person.is_some())
     } else { slots.values().find(|slot| slot.person.is_none()) };
     #[cfg(any(test, feature = "test-support"))]
     if slot
@@ -989,7 +990,7 @@ pub(crate) fn send_worker_detach(
 fn send_worker_bridge_frame(tenant_id: &str, frame: BridgeFrame) -> Result<(), String> {
     let slot = SOCKET_BRIDGE.read();
     match slot.values().find(|slot| slot.person.is_none()) {
-        Some(slot) if slot.hello.account_id == tenant_id => slot.transport.send_frame(&frame),
+        Some(slot) if slot.hello.local_account_id == tenant_id => slot.transport.send_frame(&frame),
         Some(_) => Err("worker tenant does not match the connected brain".to_string()),
         None => Err("no connected brain".to_string()),
     }
@@ -999,7 +1000,7 @@ pub fn current_brain_account_id() -> Option<String> {
     SOCKET_BRIDGE
         .read()
         .values().find(|slot| slot.person.is_none())
-        .map(|slot| slot.hello.account_id.clone())
+        .map(|slot| slot.hello.local_account_id.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,7 +1125,7 @@ async fn refuse(
 }
 
 /// Drive one brain connection.
-async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: String, person_token: Option<crate::jwt::PersonBrainClaims>) {
+async fn handle_socket(mut socket: WebSocket, state: SharedState, local_account_id: String, person_token: Option<crate::jwt::PersonBrainClaims>) {
     let person = person_token.is_some();
     // ── 1. Await hello ───────────────────────────────────────────────────────
     let hello = match tokio::time::timeout(HELLO_TIMEOUT, await_hello(&mut socket)).await {
@@ -1138,7 +1139,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
 
     let BridgeFrame::Hello {
         protocol,
-        account_id: hello_account,
+        local_account_id: hello_account,
         brain_version,
         capabilities,
         catalog_hash,
@@ -1200,7 +1201,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
         .await;
         return;
     }
-    if hello_account != account_id {
+    if hello_account != local_account_id {
         close_with(
             &mut socket,
             CLOSE_POLICY_VIOLATION,
@@ -1213,7 +1214,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
     // Purge/idle stop may race a socket waiting for hello. Recheck the
     // lifecycle reservation before installing; an old token cannot create an
     // unsupervised slot once the fleet has stopped its account.
-    if person && !super::person_partition::fleet().is_some_and(|fleet| fleet.accepts_bridge(&account_id, &person_token.as_ref().expect("person token").generation)) {
+    if person && !super::person_partition::fleet().is_some_and(|fleet| fleet.accepts_bridge(&local_account_id, &person_token.as_ref().expect("person token").generation)) {
         close_with(&mut socket, CLOSE_POLICY_VIOLATION, "person brain is no longer active").await;
         return;
     }
@@ -1223,7 +1224,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
         v: BRIDGE_PROTOCOL_VERSION,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
         protocol: BRIDGE_PROTOCOL_VERSION,
-        account_id: account_id.clone(),
+        local_account_id: local_account_id.clone(),
         catalog_hash: contract.catalog_hash().to_string(),
         contract_version: contract.schema_version(),
     };
@@ -1246,13 +1247,13 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
     if !person { BRAIN_REFUSAL.write().take(); }
     let hello = BrainHello {
             brain_version,
-            account_id: account_id.clone(),
+            local_account_id: local_account_id.clone(),
             capabilities,
             catalog_hash,
             contract_version,
         };
     let installed = if let Some(token) = person_token.as_ref() {
-        super::person_partition::fleet().and_then(|fleet| fleet.bridge_authority(&account_id))
+        super::person_partition::fleet().and_then(|fleet| fleet.bridge_authority(&local_account_id))
             .is_some_and(|authority| authority.admit(&token.generation, ||
                 install_socket_bridge(Arc::clone(&transport), shutdown_tx, hello, None, true)))
     } else {
@@ -1294,7 +1295,7 @@ async fn handle_socket(mut socket: WebSocket, state: SharedState, account_id: St
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         last_brain_activity = Instant::now();
-                        if handle_brain_frame(&state, text.as_str(), &transport, &account_id) {
+                        if handle_brain_frame(&state, text.as_str(), &transport, &local_account_id) {
                             pong_since_last_ping = true;
                         }
                     }
@@ -1383,11 +1384,11 @@ fn handle_brain_frame(
     state: &SharedState,
     text: &str,
     transport: &SocketBridgeTransport,
-    account_id: &str,
+    local_account_id: &str,
 ) -> bool {
     if !SOCKET_BRIDGE
         .read()
-        .get(account_id)
+        .get(local_account_id)
         .is_some_and(|slot| slot.transport.conn_id == transport.conn_id)
     {
         return false;
@@ -1400,7 +1401,7 @@ fn handle_brain_frame(
         }
     };
     let pong = matches!(frame, BridgeFrame::Pong { .. });
-    dispatch_brain_frame(state, frame, transport, account_id);
+    dispatch_brain_frame(state, frame, transport, local_account_id);
     pong
 }
 
@@ -1408,18 +1409,18 @@ fn dispatch_brain_frame(
     state: &SharedState,
     frame: BridgeFrame,
     transport: &SocketBridgeTransport,
-    account_id: &str,
+    local_account_id: &str,
 ) {
     match frame {
         BridgeFrame::Respond {
             command, payload, ..
         } => {
             let slots = SOCKET_BRIDGE.read();
-            let Some(slot) = slots.get(account_id).filter(|slot| slot.transport.conn_id == transport.conn_id) else { return; };
+            let Some(slot) = slots.get(local_account_id).filter(|slot| slot.transport.conn_id == transport.conn_id) else { return; };
             let person = slot.person.clone();
             drop(slots);
             if let Some(bridges) = person {
-                route_person_respond(state, account_id, &bridges, &command, payload);
+                route_person_respond(state, local_account_id, &bridges, &command, payload);
             } else { route_respond(state, &command, payload); }
         },
         BridgeFrame::Pong {
@@ -1435,7 +1436,7 @@ fn dispatch_brain_frame(
             ..
         } => {
             let mut slots = SOCKET_BRIDGE.write();
-            let Some(slot) = slots.get_mut(account_id).filter(|slot| slot.transport.conn_id == transport.conn_id) else { return; };
+            let Some(slot) = slots.get_mut(local_account_id).filter(|slot| slot.transport.conn_id == transport.conn_id) else { return; };
             slot.rss_bytes = rss_bytes;
             // Advance `activity_seq` on EVERY Pong (including legacy brains
             // with `active_runs: None`) so `refresh_brain_activities` wakes
@@ -1501,8 +1502,8 @@ fn dispatch_brain_frame(
             frame,
             ..
         } => {
-            if SOCKET_BRIDGE.read().get(account_id).is_some_and(|slot| slot.person.is_some()) { return; }
-            if let Err(error) = super::ws_worker::send_to_worker(account_id, &connection_id, frame)
+            if SOCKET_BRIDGE.read().get(local_account_id).is_some_and(|slot| slot.person.is_some()) { return; }
+            if let Err(error) = super::ws_worker::send_to_worker(local_account_id, &connection_id, frame)
             {
                 log::debug!("companion-api ws-bridge: worker frame rejected: {error}");
             }
@@ -1592,7 +1593,7 @@ fn media_response_from_payload(
 
 /// Each person slot owns its response pools. A response naming another
 /// slot's request id cannot resolve it, including after socket replacement.
-fn route_person_respond(state: &SharedState, account_id: &str, bridges: &PersonBridges, command: &str, payload: Value) {
+fn route_person_respond(state: &SharedState, local_account_id: &str, bridges: &PersonBridges, command: &str, payload: Value) {
     match command {
         "companion_sync_pull_response" => {
             if let Ok(response) = serde_json::from_value(payload) { bridges.sync.resolve(response); }
@@ -1615,8 +1616,8 @@ fn route_person_respond(state: &SharedState, account_id: &str, bridges: &PersonB
                     log::warn!("companion-api ws-bridge: refusing a malformed or oversized live reply frame");
                     return;
                 };
-                if !TRANSCRIPT_LIVE_PACE.admit(account_id, &frame, live_now_ms()) { return; }
-                let Some(person) = super::person_partition::fleet().and_then(|fleet| fleet.person(account_id)) else { return; };
+                if !TRANSCRIPT_LIVE_PACE.admit(local_account_id, &frame, live_now_ms()) { return; }
+                let Some(person) = super::person_partition::fleet().and_then(|fleet| fleet.person(local_account_id)) else { return; };
                 super::person_chat::person_publish_live(&state.event_bus, TRANSCRIPT_LIVE_TOPIC, &frame, &person);
                 return;
             }
@@ -1625,8 +1626,8 @@ fn route_person_respond(state: &SharedState, account_id: &str, bridges: &PersonB
                 TRANSCRIPT_REVISION_TOPIC => match transcript_revision_envelope(event) { Some(event) => event, None => return },
                 _ => return,
             };
-            let Some(person) = super::person_partition::fleet().and_then(|fleet| fleet.person(account_id)) else { return; };
-            state.event_bus.publish_person(topic.to_string(), event, person.account_id);
+            let Some(person) = super::person_partition::fleet().and_then(|fleet| fleet.person(local_account_id)) else { return; };
+            state.event_bus.publish_person(topic.to_string(), event, person.local_account_id);
         }
         // The brain's HostState: every confirmed change to its member's
         // conversations. This arm was missing, so the changes were dropped
@@ -1636,7 +1637,7 @@ fn route_person_respond(state: &SharedState, account_id: &str, bridges: &PersonB
         "companion_host_state_publish" => {
             if payload.get("topic").and_then(Value::as_str) != Some("host-state://action") { return; }
             let Some(event) = payload.get("event") else { return; };
-            let Some(person) = super::person_partition::fleet().and_then(|fleet| fleet.person(account_id)) else { return; };
+            let Some(person) = super::person_partition::fleet().and_then(|fleet| fleet.person(local_account_id)) else { return; };
             super::person_chat::person_publish_to(&state.event_bus, "host-state://action", event, &person);
         }
         _ => {},
@@ -1955,12 +1956,12 @@ struct TranscriptLivePace(parking_lot::Mutex<HashMap<(String, String), i64>>);
 impl TranscriptLivePace {
     /// Whether to deliver `frame` now. `settled` and `reset` always pass: they
     /// end the live reply, and dropping one would leave a device showing it.
-    fn admit(&self, account_id: &str, frame: &Value, now_ms: i64) -> bool {
+    fn admit(&self, local_account_id: &str, frame: &Value, now_ms: i64) -> bool {
         if frame.get("state").and_then(Value::as_str) != Some("streaming") { return true; }
         let Some(session) = frame.get("sessionId").and_then(Value::as_str) else { return false; };
         let mut last = self.0.lock();
         if last.len() > 1024 { last.retain(|_, at| now_ms - *at < 60_000); }
-        let key = (account_id.to_string(), session.to_string());
+        let key = (local_account_id.to_string(), session.to_string());
         match last.get(&key) {
             Some(at) if now_ms - *at < TRANSCRIPT_LIVE_MIN_INTERVAL_MS => false,
             _ => { last.insert(key, now_ms); true }
@@ -2029,7 +2030,7 @@ pub mod test_support {
             shutdown_tx,
             BrainHello {
                 brain_version: "0.0.0-test".to_string(),
-                account_id: "local_acct_a".to_string(),
+                local_account_id: "local_acct_a".to_string(),
                 capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
                 catalog_hash: crate::command_manifest::headless_contract()
                     .expect("embedded contract")
@@ -2045,17 +2046,17 @@ pub mod test_support {
         TestBridgeReceiver { rx }
     }
 
-    pub fn install_person_socket_for_testing(state: &SharedState, account_id: &str) -> TestBridgeReceiver {
-        install_person_socket_with_capabilities_for_testing(state, account_id, &[])
+    pub fn install_person_socket_for_testing(state: &SharedState, local_account_id: &str) -> TestBridgeReceiver {
+        install_person_socket_with_capabilities_for_testing(state, local_account_id, &[])
     }
 
     pub fn install_person_socket_with_capabilities_for_testing(
-        state: &SharedState, account_id: &str, capabilities: &[&str],
+        state: &SharedState, local_account_id: &str, capabilities: &[&str],
     ) -> TestBridgeReceiver {
         let (tx, rx) = mpsc::channel(MAX_BRIDGE_QUEUE_FRAMES);
         let transport = SocketBridgeTransport::new(tx, CONN_COUNTER.fetch_add(1, Ordering::SeqCst));
         let (shutdown, _) = watch::channel(false);
-        install_socket_bridge(transport, shutdown, BrainHello { brain_version: "test".into(), account_id: account_id.into(), capabilities: capabilities.iter().map(|s| (*s).into()).collect(), catalog_hash: String::new(), contract_version: 0 }, Some(Arc::as_ptr(state) as usize), true);
+        install_socket_bridge(transport, shutdown, BrainHello { brain_version: "test".into(), local_account_id: local_account_id.into(), capabilities: capabilities.iter().map(|s| (*s).into()).collect(), catalog_hash: String::new(), contract_version: 0 }, Some(Arc::as_ptr(state) as usize), true);
         TestBridgeReceiver { rx }
     }
 
@@ -2118,9 +2119,9 @@ pub mod test_support {
         }
     }
 
-    /// Pretend the connected brain of `account_id` reported `runs` at `at_ms`.
-    pub fn report_account_activity_for_testing(account_id: &str, runs: u32, at_ms: i64) {
-        if let Some(slot) = SOCKET_BRIDGE.write().get_mut(account_id) {
+    /// Pretend the connected brain of `local_account_id` reported `runs` at `at_ms`.
+    pub fn report_account_activity_for_testing(local_account_id: &str, runs: u32, at_ms: i64) {
+        if let Some(slot) = SOCKET_BRIDGE.write().get_mut(local_account_id) {
             slot.activity = Some(super::BrainActivity { active_runs: runs, reported_at_ms: at_ms });
         }
     }
@@ -2214,7 +2215,7 @@ mod tests {
         ] {
             route_person_respond(
                 &state,
-                &person.account_id,
+                &person.local_account_id,
                 &bridges,
                 "companion_event_publish",
                 json!({"topic":topic,"event":event}),
@@ -2224,14 +2225,14 @@ mod tests {
             assert_eq!(frame.payload, expected);
             assert_eq!(
                 frame.partition_account_id.as_deref(),
-                Some(person.account_id.as_str())
+                Some(person.local_account_id.as_str())
             );
             assert!(frame.target_device_id.is_none());
             assert!(receiver.try_recv().is_err(), "no per-device copies");
             assert!(crate::person_chat::person_connection_visible(
                 &frame,
-                &format!("brain-{}", person.account_id),
-                Some(&person.account_id)
+                &format!("brain-{}", person.local_account_id),
+                Some(&person.local_account_id)
             ));
             assert!(!crate::person_chat::person_connection_visible(
                 &frame,
@@ -2400,10 +2401,10 @@ mod tests {
         let mut operator = test_support::install_socket_for_testing(&state);
         let a = crate::person_partition::PersonPartition::new("org".into(), "a".into());
         let b = crate::person_partition::PersonPartition::new("org".into(), "b".into());
-        let mut a_socket = test_support::install_person_socket_for_testing(&state, &a.account_id);
-        let mut b_socket = test_support::install_person_socket_for_testing(&state, &b.account_id);
-        let transport_a = SOCKET_BRIDGE.read().get(&a.account_id).unwrap().transport.clone();
-        let transport_b = SOCKET_BRIDGE.read().get(&b.account_id).unwrap().transport.clone();
+        let mut a_socket = test_support::install_person_socket_for_testing(&state, &a.local_account_id);
+        let mut b_socket = test_support::install_person_socket_for_testing(&state, &b.local_account_id);
+        let transport_a = SOCKET_BRIDGE.read().get(&a.local_account_id).unwrap().transport.clone();
+        let transport_b = SOCKET_BRIDGE.read().get(&b.local_account_id).unwrap().transport.clone();
         assert_eq!(current_brain_account_id().as_deref(), Some("local_acct_a"));
         for kind in ["writes", "messages", "sync"] {
             let state_copy = state.clone(); let a_copy = a.clone();
@@ -2412,7 +2413,7 @@ mod tests {
                 match kind {
                     "writes" => writes_bridge(&state_copy).dispatch(transport.as_ref(), "pet_get", json!({}), Duration::from_secs(2)).await,
                     "messages" => messages_bridge(&state_copy).list_sessions(transport.as_ref(), 20, 0, None, Duration::from_secs(2)).await,
-                    _ => sync_bridge(&state_copy).pull(transport.as_ref(), "messages".into(), 0, a_copy.account_id, None, None, Duration::from_secs(2)).await,
+                    _ => sync_bridge(&state_copy).pull(transport.as_ref(), "messages".into(), 0, a_copy.local_account_id, None, None, Duration::from_secs(2)).await,
                 }
             }));
             let outgoing = tokio::time::timeout(Duration::from_secs(1), a_socket.recv()).await.unwrap().unwrap();
@@ -2423,15 +2424,15 @@ mod tests {
             let response = json!({"v": BRIDGE_PROTOCOL_VERSION, "type":"respond", "command":command,
                 "payload":{"requestId":id, "result":{"owner":"a"}, "delta":{"owner":"a"}, "error":null}}).to_string();
             let forged = response.replace("\"owner\":\"a\"", "\"owner\":\"intruder\"");
-            handle_brain_frame(&state, &forged, &transport_b, &b.account_id);
+            handle_brain_frame(&state, &forged, &transport_b, &b.local_account_id);
             let operator_transport = socket_bridge_transport().unwrap();
             handle_brain_frame(&state, &forged, &operator_transport, "local_acct_a");
             assert!(!request.is_finished(), "cross-slot response must not resolve {kind}");
-            handle_brain_frame(&state, &response, &transport_a, &a.account_id);
+            handle_brain_frame(&state, &response, &transport_a, &a.local_account_id);
             assert_eq!(request.await.unwrap().unwrap(), json!({"owner":"a"}));
             assert!(b_socket.try_recv().is_err()); assert!(operator.try_recv().is_err());
         }
-        disconnect_account(&a.account_id);
+        disconnect_account(&a.local_account_id);
         crate::person_partition::scope(Some(a), async {
             assert!(resolve_bridge_transport(&state).is_err());
             assert!(crate::data_plane::DataPlane::pick(&state).is_none());
@@ -2633,6 +2634,7 @@ mod tests {
         let contract = crate::command_manifest::headless_contract().expect("embedded contract");
         assert_eq!(hello.catalog_hash, contract.catalog_hash());
         assert_eq!(hello.contract_version, contract.schema_version());
+        assert_eq!(serde_json::to_value(&hello).unwrap()["account_id"], ACCOUNT_ID);
 
         ws.close(None).await.ok();
         wait_disconnected().await;
@@ -3344,7 +3346,7 @@ mod tests {
             "mutation":{"kind":"turn.settled","turn":"fatal-error","errorCode":"member_usage_cap_reached","revision":3}});
         route_person_respond(
             &state,
-            &person.account_id,
+            &person.local_account_id,
             &bridges,
             "companion_host_state_publish",
             json!({"topic":"host-state://action","event":event}),
@@ -3352,13 +3354,13 @@ mod tests {
         let frame = receiver.try_recv().expect("the member's HostState change");
         assert_eq!(frame.event_type, "host-state://action");
         assert_eq!(frame.payload, event);
-        assert_eq!(frame.partition_account_id.as_deref(), Some(person.account_id.as_str()));
+        assert_eq!(frame.partition_account_id.as_deref(), Some(person.local_account_id.as_str()));
         assert!(!crate::person_chat::person_connection_visible(&frame, "brain-other", Some("other")));
         assert!(!crate::person_chat::person_connection_visible(&frame, "__service__", Some("operator")));
         while receiver.try_recv().is_ok() {}
 
         // Another topic, or a brain the Host does not run, publishes nothing.
-        route_person_respond(&state, &person.account_id, &bridges, "companion_host_state_publish",
+        route_person_respond(&state, &person.local_account_id, &bridges, "companion_host_state_publish",
             json!({"topic":"sync://invalidate","event":{"table":"messages"}}));
         route_person_respond(&state, "pb_not_running", &bridges, "companion_host_state_publish",
             json!({"topic":"host-state://action","event":event}));

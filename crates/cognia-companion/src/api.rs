@@ -993,7 +993,7 @@ async fn authorized_operation(
 ) -> Result<Option<super::security_store::OperationSummary>, Problem> {
     authorized_operation_with_scope(ledger, context, operation_id, async {
         let Some(person) = super::host_surface_gate::operation_person(context).await? else { return Ok(None); };
-        Ok(super::person_partition::fleet().and_then(|fleet| fleet.receipt_scope(&person.account_id)))
+        Ok(super::person_partition::fleet().and_then(|fleet| fleet.receipt_scope(&person.local_account_id)))
     }).await
 }
 
@@ -1013,7 +1013,7 @@ async fn authorized_operation_with_scope(
         return ledger.operation(&context.tenant_id, &context.device_id, operation_id).map_err(store_error);
     };
     let Some(scope) = resolve.await? else { return Ok(None); };
-    if scope.account_id != account { return Ok(None); }
+    if scope.local_account_id != account { return Ok(None); }
     ledger.person_operation(&context.tenant_id, &context.device_id, operation_id, &scope).map_err(store_error)
 }
 
@@ -3829,7 +3829,7 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
         use crate::person_partition::{PersonPartition, PersonReceiptScope};
         let ledger = SecurityStore::in_memory().unwrap();
         let person = PersonPartition::new("org_aaa".into(), "usr_aaa".into());
-        let a = PersonReceiptScope { account_id: person.account_id, data_generation: uuid::Uuid::new_v4().to_string() };
+        let a = PersonReceiptScope { local_account_id: person.local_account_id, data_generation: uuid::Uuid::new_v4().to_string() };
         let key = a.key("same-key");
         let super::super::security_store::IdempotencyDecision::Started { operation_id } =
             ledger.begin_idempotent_operation("tenant", "device", "host", &key, "hash", 100).unwrap() else { panic!("started"); };
@@ -3839,7 +3839,7 @@ NHOGSfGvImUJsp87eHADUoTcnM3YNw6hlxze9OpZFPC7D4AB8kSk3+6hhQ==
         assert!(authorized_operation_with_scope(Ok(ledger.clone()), &context, &operation_id, async { Ok(Some(a.clone())) }).await.unwrap().is_some());
         // Same tenant and device, but the authority resolver now binds it to B.
         let b = PersonPartition::new("org_aaa".into(), "usr_bbb".into());
-        let b_scope = PersonReceiptScope { account_id: b.account_id, data_generation: uuid::Uuid::new_v4().to_string() };
+        let b_scope = PersonReceiptScope { local_account_id: b.local_account_id, data_generation: uuid::Uuid::new_v4().to_string() };
         assert!(authorized_operation_with_scope(Ok(ledger.clone()), &context, &operation_id, async { Ok(Some(b_scope)) }).await.unwrap().is_none());
         let rejoined = PersonReceiptScope { data_generation: uuid::Uuid::new_v4().to_string(), ..a };
         assert!(authorized_operation_with_scope(Ok(ledger.clone()), &context, &operation_id, async { Ok(Some(rejoined)) }).await.unwrap().is_none());

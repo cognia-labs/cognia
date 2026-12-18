@@ -74,16 +74,16 @@ pub fn issue_scoped_jwt_for_test(
     secret: &[u8],
     scope: &str,
     device_id: &str,
-    account_id: &str,
+    local_account_id: &str,
 ) -> Result<String, JwtError> {
-    validate_account_id(account_id)?;
+    validate_account_id(local_account_id)?;
     let now = now_secs();
     let claims = Claims {
         scope: scope.to_string(),
         iat: now,
         exp: now + SERVICE_TTL_SECS,
         device_id: Some(device_id.to_string()),
-        account_id: Some(account_id.to_string()),
+        account_id: Some(local_account_id.to_string()),
     };
     let token = encode(
         &Header::new(Algorithm::HS256),
@@ -99,8 +99,8 @@ pub fn issue_scoped_jwt_for_test(
 /// The middleware additionally requires the request to originate from loopback
 /// before honoring a service token — a service token minted for the localhost
 /// brain must never authenticate a remote caller.
-pub fn issue_service_jwt(secret: &[u8], account_id: &str) -> Result<(String, i64), JwtError> {
-    validate_account_id(account_id)?;
+pub fn issue_service_jwt(secret: &[u8], local_account_id: &str) -> Result<(String, i64), JwtError> {
+    validate_account_id(local_account_id)?;
     let now = now_secs();
     let exp = now + SERVICE_TTL_SECS;
     let claims = Claims {
@@ -108,7 +108,7 @@ pub fn issue_service_jwt(secret: &[u8], account_id: &str) -> Result<(String, i64
         iat: now,
         exp,
         device_id: Some(SERVICE_DEVICE_ID.to_string()),
-        account_id: Some(account_id.to_string()),
+        account_id: Some(local_account_id.to_string()),
     };
     let token = encode(
         &Header::new(Algorithm::HS256),
@@ -135,12 +135,12 @@ pub struct PersonBrainClaims {
 /// A person child has no service authority. Its token is bound to both its
 /// account and a fresh, in-memory generation minted for that child start.
 /// Refreshes reuse that generation; a restart never does.
-pub fn issue_person_brain_jwt(secret: &[u8], account_id: &str, generation: &str) -> Result<(String, i64), JwtError> {
-    validate_account_id(account_id)?;
+pub fn issue_person_brain_jwt(secret: &[u8], local_account_id: &str, generation: &str) -> Result<(String, i64), JwtError> {
+    validate_account_id(local_account_id)?;
     let now = now_secs();
     let exp = now + SERVICE_TTL_SECS;
     let claims = PersonBrainClaims { identity: Claims { scope: "person-brain".into(), iat: now, exp,
-        device_id: Some(format!("brain-{account_id}")), account_id: Some(account_id.into()) }, generation: generation.into() };
+        device_id: Some(format!("brain-{local_account_id}")), account_id: Some(local_account_id.into()) }, generation: generation.into() };
     Ok((encode(&Header::new(Algorithm::HS256), &claims, &EncodingKey::from_secret(secret))?, exp))
 }
 
@@ -209,8 +209,8 @@ fn now_secs() -> i64 {
         .as_secs() as i64
 }
 
-fn validate_account_id(account_id: &str) -> Result<(), JwtError> {
-    let bytes = account_id.as_bytes();
+fn validate_account_id(local_account_id: &str) -> Result<(), JwtError> {
+    let bytes = local_account_id.as_bytes();
     let valid = (6..=64).contains(&bytes.len())
         && bytes.first().is_some_and(|b| b.is_ascii_alphanumeric())
         && bytes
@@ -221,7 +221,7 @@ fn validate_account_id(account_id: &str) -> Result<(), JwtError> {
     if valid {
         Ok(())
     } else {
-        Err(JwtError::InvalidAccountId(account_id.to_string()))
+        Err(JwtError::InvalidAccountId(local_account_id.to_string()))
     }
 }
 

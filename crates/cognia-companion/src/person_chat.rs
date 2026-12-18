@@ -69,7 +69,7 @@ impl PersonSessions {
     pub fn bind(&self, session: &str, person: Option<&PersonPartition>) -> Result<(), &'static str> {
         let store = crate::security_store::security_store();
         self.sync(store.as_ref())?;
-        let wanted = person.map(|p| p.account_id.clone());
+        let wanted = person.map(|p| p.local_account_id.clone());
         let mut claims = self.0.write();
         let owner = match claims.owners.get(session) {
             Some(owner) => owner.clone(),
@@ -94,7 +94,7 @@ impl PersonSessions {
     pub fn check(&self, session: &str, person: Option<&PersonPartition>) -> Result<(), &'static str> {
         self.sync(crate::security_store::security_store().as_ref())?;
         let claims = self.0.read();
-        let wanted = person.map(|p| &p.account_id);
+        let wanted = person.map(|p| &p.local_account_id);
         match claims.owners.get(session) {
             Some(owner) if owner.as_ref() == wanted => Ok(()),
             None if person.is_none() => Ok(()),
@@ -105,7 +105,7 @@ impl PersonSessions {
         self.sync(crate::security_store::security_store().as_ref())?;
         let claims = self.0.read();
         if let Some(owner) = claims.owners.get(session) {
-            if owner.as_ref() != person.map(|p| &p.account_id) { return Err("session_partition_mismatch"); }
+            if owner.as_ref() != person.map(|p| &p.local_account_id) { return Err("session_partition_mismatch"); }
         }
         Ok(())
     }
@@ -116,21 +116,21 @@ impl PersonSessions {
         let _ = self.sync(crate::security_store::security_store().as_ref());
         self.0.read().owners.get(session).cloned().flatten()
     }
-    /// The sessions `account_id`'s partition claimed.
-    pub fn sessions_of(&self, account_id: &str) -> Vec<String> {
+    /// The sessions `local_account_id`'s partition claimed.
+    pub fn sessions_of(&self, local_account_id: &str) -> Vec<String> {
         let _ = self.sync(crate::security_store::security_store().as_ref());
         let mut sessions: Vec<String> = self.0.read().owners.iter()
-            .filter(|(_, owner)| owner.as_deref() == Some(account_id))
+            .filter(|(_, owner)| owner.as_deref() == Some(local_account_id))
             .map(|(session, _)| session.clone()).collect();
         sessions.sort();
         sessions
     }
     /// A purged person's claims go with their partition (ADR-0253 §6).
-    pub fn forget_person(&self, account_id: &str) -> Result<usize, &'static str> {
+    pub fn forget_person(&self, local_account_id: &str) -> Result<usize, &'static str> {
         let store = crate::security_store::security_store();
         self.sync(store.as_ref())?;
         let removed = match &store {
-            Some(store) => store.forget_person_sessions(account_id).map_err(|error| {
+            Some(store) => store.forget_person_sessions(local_account_id).map_err(|error| {
                 log::error!("person session claims could not be removed: {error}");
                 "person_storage_failed"
             })?,
@@ -138,7 +138,7 @@ impl PersonSessions {
         };
         let mut claims = self.0.write();
         let before = claims.owners.len();
-        claims.owners.retain(|_, owner| owner.as_deref() != Some(account_id));
+        claims.owners.retain(|_, owner| owner.as_deref() != Some(local_account_id));
         Ok(removed.max(before - claims.owners.len()))
     }
 }
@@ -224,7 +224,7 @@ pub fn person_publish(bus: &crate::event_bus::EventBus, channel: &str, payload: 
 /// turned each streamed chunk into dozens of frames, overflowed the channel
 /// and closed every subscriber on the Host, whoever's they were.
 pub fn person_publish_to(bus: &crate::event_bus::EventBus, channel: &str, payload: &Value, person: &PersonPartition) {
-    bus.publish_person(channel.into(), payload.clone(), person.account_id.clone());
+    bus.publish_person(channel.into(), payload.clone(), person.local_account_id.clone());
 }
 /// A member brain's live in-flight reply (`transcript://live`): one frame for
 /// the person's partition, never replayed. Delivery resolves the audience to
@@ -232,7 +232,7 @@ pub fn person_publish_to(bus: &crate::event_bus::EventBus, channel: &str, payloa
 /// event_visible`); the person's own brain may see it too, and never
 /// subscribes to it.
 pub fn person_publish_live(bus: &crate::event_bus::EventBus, channel: &str, payload: &Value, person: &PersonPartition) {
-    bus.publish_person_ephemeral(channel.into(), payload.clone(), person.account_id.clone());
+    bus.publish_person_ephemeral(channel.into(), payload.clone(), person.local_account_id.clone());
 }
 
 /// Apply before serializing replay/live frames. The service sidecar exception
@@ -276,14 +276,14 @@ mod tests {
         assert_eq!(after.check("adr0253-bob", None), Err("session_partition_mismatch"));
         after.check("adr0253-bob", Some(&bob)).unwrap();
         assert_eq!(after.bind("adr0253-operator", Some(&bob)), Err("session_partition_mismatch"));
-        assert_eq!(after.owner_account("adr0253-bob"), Some(bob.account_id.clone()));
+        assert_eq!(after.owner_account("adr0253-bob"), Some(bob.local_account_id.clone()));
         // Seeing a session id while publishing records no owner, so a member
         // may still claim it afterwards.
         assert_eq!(after.owner_account("adr0253-published"), None);
         after.bind("adr0253-published", Some(&bob)).unwrap();
-        assert_eq!(after.sessions_of(&bob.account_id), vec!["adr0253-bob", "adr0253-published"]);
+        assert_eq!(after.sessions_of(&bob.local_account_id), vec!["adr0253-bob", "adr0253-published"]);
         // A purge removes the person's claims and only theirs.
-        assert_eq!(after.forget_person(&bob.account_id), Ok(2));
+        assert_eq!(after.forget_person(&bob.local_account_id), Ok(2));
         let rejoined = PersonSessions::default();
         rejoined.bind("adr0253-bob", None).unwrap();
         assert_eq!(rejoined.bind("adr0253-operator", Some(&bob)), Err("session_partition_mismatch"));
@@ -335,7 +335,7 @@ mod tests {
         };
         assert_eq!(replay.len(), channels.len(), "one frame per event, not one per device");
         for frame in &replay {
-            assert_eq!(frame.partition_account_id.as_deref(), Some(person.account_id.as_str()));
+            assert_eq!(frame.partition_account_id.as_deref(), Some(person.local_account_id.as_str()));
             assert!(frame.target_device_id.is_none());
             assert!(person_connection_visible(frame, "many-device-0", Some("many-tenant")));
             assert!(person_connection_visible(frame, "many-device-59", Some("many-tenant")));
@@ -347,8 +347,8 @@ mod tests {
             "remoteExecutionContext": {"originDeviceId": "many-device-0"},
         }));
         assert!(request.target_device_id.is_none());
-        let brain = format!("brain-{}", person.account_id);
-        assert!(person_connection_visible(&request, &brain, Some(&person.account_id)));
+        let brain = format!("brain-{}", person.local_account_id);
+        assert!(person_connection_visible(&request, &brain, Some(&person.local_account_id)));
         assert!(person_connection_visible(&request, "many-device-59", Some("many-tenant")));
     }
 
@@ -386,7 +386,7 @@ mod tests {
         }
         crate::security_store::install_security_store(Some(store.clone()));
         let person = PersonPartition::new(owner.org_id.to_string(), owner.user_id.to_string());
-        let brain = format!("brain-{}", person.account_id);
+        let brain = format!("brain-{}", person.local_account_id);
         PERSON_SESSIONS.bind("p6c-audience-session", Some(&person)).unwrap();
         let bus = crate::event_bus::EventBus::new();
         let crate::event_bus::SubscribeResult::Ok { mut receiver, .. } = bus.subscribe(None, 0) else { panic!("live"); };
@@ -396,7 +396,7 @@ mod tests {
         let crate::event_bus::SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(0), 0) else { panic!("replay"); };
         assert_eq!(replay.len(), channels.len(), "one frame per event for the whole partition");
         let audience = |frame: &crate::event_bus::EventFrame| -> Vec<&str> {
-            [(brain.as_str(), Some(person.account_id.as_str())),
+            [(brain.as_str(), Some(person.local_account_id.as_str())),
                 ("p6c-owner-phone", Some("p6c-tenant")), ("p6c-owner-web", None),
                 ("p6c-other-phone", Some("p6c-tenant")), ("__service__", Some("operator")),
                 ("brain-other", Some("other"))].into_iter()
@@ -416,7 +416,7 @@ mod tests {
         assert!(!person_connection_visible(&unmarked, "__service__", Some("operator")));
         let legacy = bus.publish("claude://message".into(), serde_json::json!({"sessionId":"p6c-operator-event"}));
         assert!(person_connection_visible(&legacy, "__service__", Some("operator")));
-        assert!(!person_connection_visible(&legacy, &brain, Some(&person.account_id)));
+        assert!(!person_connection_visible(&legacy, &brain, Some(&person.local_account_id)));
     }
 
     #[tokio::test]
@@ -443,9 +443,9 @@ mod tests {
         person_publish_live(&bus, "transcript://live", &serde_json::json!({"sessionId":"p6e-live","parts":[]}), &person);
         let frame = receiver.try_recv().expect("one frame");
         assert!(receiver.try_recv().is_err(), "one frame for the person, not one per device");
-        let brain = format!("brain-{}", person.account_id);
+        let brain = format!("brain-{}", person.local_account_id);
         let audience = |frame: &crate::event_bus::EventFrame| -> Vec<String> {
-            [(brain.clone(), Some(person.account_id.clone())),
+            [(brain.clone(), Some(person.local_account_id.clone())),
                 ("p6e-owner-phone".to_string(), Some("p6e-tenant".to_string())), ("p6e-owner-web".to_string(), None),
                 ("p6e-other-phone".to_string(), Some("p6e-tenant".to_string())), ("__service__".to_string(), Some("operator".to_string())),
                 ("brain-other".to_string(), Some("other".to_string()))]
@@ -466,7 +466,7 @@ mod tests {
         let crate::event_bus::SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(0), 0) else { panic!("replay"); };
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].seq, invalidation.seq);
-        assert_eq!(audience(&replay[0]), vec![format!("brain-{}", person.account_id), "p6e-owner-phone".to_string()]);
+        assert_eq!(audience(&replay[0]), vec![format!("brain-{}", person.local_account_id), "p6e-owner-phone".to_string()]);
     }
 
     #[test]
@@ -508,7 +508,7 @@ mod tests {
         let crate::event_bus::SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(0), 0) else { panic!("replay"); };
         assert_eq!(replay.len(), 1);
         let frame = &replay[0];
-        assert!(person_connection_visible(frame, &format!("brain-{}", person.account_id), Some(&person.account_id)));
+        assert!(person_connection_visible(frame, &format!("brain-{}", person.local_account_id), Some(&person.local_account_id)));
         assert!(!person_connection_visible(frame, "__service__", Some("operator")));
         assert!(!person_connection_visible(frame, "brain-other", Some("other")));
     }

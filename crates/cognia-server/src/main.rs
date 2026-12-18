@@ -3827,8 +3827,8 @@ mod tests {
     use super::{
         agent_session_store_path, boot_host_update, browser_plane_base_url, color_enabled,
         encode_pair_invitation_payload, encode_running_pair_invitation, format_log_line,
-        lark_entry, plugin_storage_dir, report_lark_env, run_devices_admin, Cli, CliCommand,
-        DevicesCommand, HostUpdateBootState, ProfilesCommand,
+        lark_entry, plugin_storage_dir, report_lark_env, resolve_server_log_level, run_devices_admin,
+        Cli, CliCommand, DevicesCommand, HostUpdateBootState, ProfilesCommand,
     };
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use clap::Parser;

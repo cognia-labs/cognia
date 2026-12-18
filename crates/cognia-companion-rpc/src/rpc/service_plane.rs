@@ -508,7 +508,7 @@ fn person_watchdog_with_interval(
                 break;
             };
             let _partition =
-                cognia_companion::host_surface_gate::person_execution_lock(&person.account_id)
+                cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id)
                     .lock_owned()
                     .await;
             let _run = execution_lifecycle_lock(&id).lock_owned().await;
@@ -564,10 +564,10 @@ fn person_watchdog_with_interval(
                 {
                     cognia_companion::audit::record_async(
                         "person_run_revoked",
-                        &format!("brain-{}", person.account_id),
+                        &format!("brain-{}", person.local_account_id),
                         "person-brain",
                         "deny",
-                        serde_json::json!({"accountId":person.account_id,"agentId":id,
+                        serde_json::json!({"accountId":person.local_account_id,"agentId":id,
                             "kind":"sandboxed","code":code}),
                     )
                     .await;
@@ -666,7 +666,7 @@ pub(super) async fn dispatch(
     };
     let _person_execution = match &person {
         Some(person) => Some(
-            cognia_companion::host_surface_gate::person_execution_lock(&person.account_id)
+            cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id)
                 .lock_owned()
                 .await,
         ),
@@ -3414,7 +3414,7 @@ mod tests {
         let binding = cognia_external_agent::spawn_authority::PlacementBinding {
             org_id: person.org_id.clone(),
             actor_user_id: person.user_id.clone(),
-            workspace_id: format!("person:{}", person.account_id),
+            workspace_id: format!("person:{}", person.local_account_id),
             run_id: "p6d-quota-generation".into(),
         };
         let backend = Arc::new(BoundBackend::default());
@@ -3490,7 +3490,7 @@ mod tests {
         for event in replay {
             assert_eq!(
                 event.partition_account_id.as_deref(),
-                Some(person.account_id.as_str())
+                Some(person.local_account_id.as_str())
             );
             if event.event_type != "external-agent://session-event" {
                 assert_eq!(event.payload["reason"], "person_workspace_quota_exceeded");
@@ -3520,7 +3520,7 @@ mod tests {
         for person in [&a, &b] {
             let (root, _) = cognia_external_agent::person_workspace::person_workspace_prepare(
                 &policy,
-                &person.account_id,
+                &person.local_account_id,
                 None,
                 1024,
             )
@@ -3528,15 +3528,15 @@ mod tests {
             let binding = PlacementBinding {
                 org_id: person.org_id.clone(),
                 actor_user_id: person.user_id.clone(),
-                workspace_id: format!("person:{}", person.account_id),
-                run_id: person.account_id.clone(),
+                workspace_id: format!("person:{}", person.local_account_id),
+                run_id: person.local_account_id.clone(),
             };
-            let config = serde_json::from_value(serde_json::json!({"id":person.account_id,"command":"pi","cwd":root.to_str().unwrap(),
+            let config = serde_json::from_value(serde_json::json!({"id":person.local_account_id,"command":"pi","cwd":root.to_str().unwrap(),
                 "sandbox":{"kind":"container","spec":{},"isolationMandatory":true,"binding":binding}})).unwrap();
             backend
                 .agents
                 .lock()
-                .insert(person.account_id.clone(), config);
+                .insert(person.local_account_id.clone(), config);
             with_execution_admission(
                 Some(ExecutionAdmission {
                     binding,
@@ -3545,7 +3545,7 @@ mod tests {
                 host_surface_gate::persist_execution_binding(
                     &state,
                     "spawn_external_agent",
-                    &serde_json::json!({"config":{"id":person.account_id}}),
+                    &serde_json::json!({"config":{"id":person.local_account_id}}),
                     root.to_str().unwrap(),
                 ),
             )
@@ -3567,7 +3567,7 @@ mod tests {
             Err("person_brain_busy")
         );
         assert!(roots[0].exists());
-        assert!(backend.agents.lock().contains_key(&a.account_id));
+        assert!(backend.agents.lock().contains_key(&a.local_account_id));
         backend
             .person_keep_running_after_kill
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3595,19 +3595,19 @@ mod tests {
             .await,
             Ok(1)
         );
-        cognia_external_agent::person_workspace::person_workspace_remove(&policy, &a.account_id)
+        cognia_external_agent::person_workspace::person_workspace_remove(&policy, &a.local_account_id)
             .unwrap();
         host_surface_gate::person_remove_execution_records(&data, &a).unwrap();
         assert!(!roots[0].exists());
         assert!(roots[1].exists());
-        assert!(backend.agents.lock().contains_key(&b.account_id));
+        assert!(backend.agents.lock().contains_key(&b.local_account_id));
         let records: Value = serde_json::from_slice(
             &std::fs::read(data.join("companion/execution-bindings.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(records.as_object().unwrap().len(), 1);
         assert!(records
-            .get(format!("external-agent:{}", b.account_id))
+            .get(format!("external-agent:{}", b.local_account_id))
             .is_some());
     }
 
@@ -3619,7 +3619,7 @@ mod tests {
         let b = PersonPartition::new(a.org_id.clone(), "usr_p6d_stale_b".into());
         let binding = |person: &PersonPartition| {
             serde_json::json!({"orgId":person.org_id,
-            "workspaceId":format!("person:{}",person.account_id),"actorUserId":person.user_id,"runId":person.account_id})
+            "workspaceId":format!("person:{}",person.local_account_id),"actorUserId":person.user_id,"runId":person.local_account_id})
         };
         let directory = temp.path().join("companion");
         std::fs::create_dir_all(&directory).unwrap();
@@ -3668,7 +3668,7 @@ mod tests {
         .unwrap();
         let lease = gateway
             .person_mint_task_lease(
-                &person.account_id,
+                &person.local_account_id,
                 cognia_gateway::route_ticket::MemberBinding {
                     org_id: person.org_id.clone(),
                     user_id: person.user_id.clone(),
@@ -3715,7 +3715,7 @@ mod tests {
         );
         backend.agents.lock().insert(id.into(), serde_json::from_value(serde_json::json!({"id":id,"command":"pi",
             "sandbox":{"kind":"container","spec":{},"isolationMandatory":true,"binding":{
-                "orgId":person.org_id,"workspaceId":format!("person:{}",person.account_id),"actorUserId":person.user_id,"runId":"generation"}}})).unwrap());
+                "orgId":person.org_id,"workspaceId":format!("person:{}",person.local_account_id),"actorUserId":person.user_id,"runId":"generation"}}})).unwrap());
         drop(run);
         assert_eq!(send.await.unwrap_err().1.code, "host_surface_forbidden");
     }
@@ -3744,7 +3744,7 @@ mod tests {
             let policy = cognia_external_agent::presets::SpawnPolicy::from_env(&data);
             let (workspace, _) = cognia_external_agent::person_workspace::person_workspace_prepare(
                 &policy,
-                &a.account_id,
+                &a.local_account_id,
                 None,
                 1024,
             )
@@ -3758,7 +3758,7 @@ mod tests {
             services.gateway = Arc::new(gateway.clone());
             let binding = PlacementBinding {
                 org_id: a.org_id.clone(),
-                workspace_id: format!("person:{}", a.account_id),
+                workspace_id: format!("person:{}", a.local_account_id),
                 actor_user_id: a.user_id.clone(),
                 run_id: id.clone(),
             };
@@ -3806,7 +3806,7 @@ mod tests {
                 .await
                 .unwrap();
                 scope(Some(a.clone()), with_execution_admission(Some(decision.clone()), dispatch("send_to_external_agent",
-                    serde_json::json!({"agentId":id,"message":"{\"id\":1,\"method\":\"initialize\"}"}), &state,&host,"brain-a",Some(&a.account_id),Some("person-brain")))).await.unwrap();
+                    serde_json::json!({"agentId":id,"message":"{\"id\":1,\"method\":\"initialize\"}"}), &state,&host,"brain-a",Some(&a.local_account_id),Some("person-brain")))).await.unwrap();
                 assert_eq!(
                     dispatch(
                         "send_to_external_agent",
@@ -3825,7 +3825,7 @@ mod tests {
                 );
                 let foreign = ExecutionAdmission {
                     binding: PlacementBinding {
-                        workspace_id: format!("person:{}", b.account_id),
+                        workspace_id: format!("person:{}", b.local_account_id),
                         actor_user_id: b.user_id.clone(),
                         ..binding.clone()
                     },
@@ -3842,7 +3842,7 @@ mod tests {
                                 &state,
                                 &host,
                                 "brain-b",
-                                Some(&b.account_id),
+                                Some(&b.local_account_id),
                                 Some("person-brain")
                             )
                         )
@@ -3867,7 +3867,7 @@ mod tests {
                                         &state,
                                         &host,
                                         "brain-a",
-                                        Some(&a.account_id),
+                                        Some(&a.local_account_id),
                                         Some("person-brain")
                                     )
                                 )
@@ -3904,7 +3904,7 @@ mod tests {
                                     &state,
                                     &host,
                                     "brain-a",
-                                    Some(&a.account_id),
+                                    Some(&a.local_account_id),
                                     Some("person-brain"),
                                 ),
                             ),
@@ -3936,7 +3936,7 @@ mod tests {
                                     &state,
                                     &host,
                                     "brain-a",
-                                    Some(&a.account_id),
+                                    Some(&a.local_account_id),
                                     Some("person-brain"),
                                 ),
                             ),
@@ -3977,7 +3977,7 @@ mod tests {
         let id = "p6e-standing-run";
         let binding = PlacementBinding {
             org_id: person.org_id.clone(),
-            workspace_id: format!("person:{}", person.account_id),
+            workspace_id: format!("person:{}", person.local_account_id),
             actor_user_id: person.user_id.clone(),
             run_id: id.into(),
         };
@@ -4069,7 +4069,7 @@ mod tests {
             assert_eq!(event.payload["reason"], "revoked_during_run");
             assert_eq!(
                 event.partition_account_id.as_deref(),
-                Some(person.account_id.as_str())
+                Some(person.local_account_id.as_str())
             );
         }
     }
@@ -4164,7 +4164,7 @@ mod tests {
         let decision = ExecutionAdmission {
             binding: PlacementBinding {
                 org_id: a.org_id.clone(),
-                workspace_id: format!("person:{}", a.account_id),
+                workspace_id: format!("person:{}", a.local_account_id),
                 actor_user_id: a.user_id.clone(),
                 run_id: "p6d-host-run".into(),
             },
@@ -4221,8 +4221,8 @@ mod tests {
                         args("p6d-no-isolation", &minted),
                         &state,
                         &host,
-                        &format!("brain-{}", a.account_id),
-                        Some(&a.account_id),
+                        &format!("brain-{}", a.local_account_id),
+                        Some(&a.local_account_id),
                         Some("person-brain"),
                     ),
                 ),
@@ -4254,8 +4254,8 @@ mod tests {
                         supplied_args,
                         &state,
                         &host,
-                        &format!("brain-{}", a.account_id),
-                        Some(&a.account_id),
+                        &format!("brain-{}", a.local_account_id),
+                        Some(&a.local_account_id),
                         Some("person-brain"),
                     ),
                 ),
@@ -4276,8 +4276,8 @@ mod tests {
                     disallowed,
                     &state,
                     &host,
-                    &format!("brain-{}", a.account_id),
-                    Some(&a.account_id),
+                    &format!("brain-{}", a.local_account_id),
+                    Some(&a.local_account_id),
                     Some("person-brain"),
                 ),
             ),
@@ -4297,8 +4297,8 @@ mod tests {
                     args("p6d-no-credential", &minted),
                     &state,
                     &host,
-                    &format!("brain-{}", a.account_id),
-                    Some(&a.account_id),
+                    &format!("brain-{}", a.local_account_id),
+                    Some(&a.local_account_id),
                     Some("person-brain"),
                 ),
             ),
@@ -4352,8 +4352,8 @@ mod tests {
                         refused,
                         &state,
                         &host,
-                        &format!("brain-{}", a.account_id),
-                        Some(&a.account_id),
+                        &format!("brain-{}", a.local_account_id),
+                        Some(&a.local_account_id),
                         Some("person-brain"),
                     ),
                 ),
@@ -4380,8 +4380,8 @@ mod tests {
                     args("p6d-agent", &minted),
                     &state,
                     &host,
-                    &format!("brain-{}", a.account_id),
-                    Some(&a.account_id),
+                    &format!("brain-{}", a.local_account_id),
+                    Some(&a.local_account_id),
                     Some("person-brain"),
                 ),
             ),
@@ -4405,12 +4405,12 @@ mod tests {
         let spec: cognia_environment::spec::EnvironmentSpec =
             serde_json::from_value(config.sandbox.as_ref().unwrap().spec().clone()).unwrap();
         spec.validate_with_digest().unwrap();
-        assert_eq!(spec.project_id, format!("person:{}", a.account_id));
+        assert_eq!(spec.project_id, format!("person:{}", a.local_account_id));
         assert_eq!(spec.egress.tier, cognia_environment::spec::EgressTier::Off);
 
         let root = cognia_external_agent::person_workspace::person_workspace_path(
             &host.spawn_policy,
-            &a.account_id,
+            &a.local_account_id,
         )
         .unwrap()
         .canonicalize()
@@ -4435,8 +4435,8 @@ mod tests {
                         serde_json::json!({"agentId":"p6d-agent"}),
                         &state,
                         &host,
-                        &format!("brain-{}", a.account_id),
-                        Some(&a.account_id),
+                        &format!("brain-{}", a.local_account_id),
+                        Some(&a.local_account_id),
                         Some("person-brain")
                     )
                 )
@@ -4464,7 +4464,7 @@ mod tests {
             );
             let mut wrong = decision.clone();
             wrong.binding.actor_user_id = b.user_id.clone();
-            wrong.binding.workspace_id = format!("person:{}", b.account_id);
+            wrong.binding.workspace_id = format!("person:{}", b.local_account_id);
             assert!(person_scope(
                 Some(b.clone()),
                 with_execution_admission(
@@ -4474,8 +4474,8 @@ mod tests {
                         serde_json::json!({"agentId":"p6d-agent"}),
                         &state,
                         &host,
-                        &format!("brain-{}", b.account_id),
-                        Some(&b.account_id),
+                        &format!("brain-{}", b.local_account_id),
+                        Some(&b.local_account_id),
                         Some("person-brain")
                     )
                 )
@@ -4500,7 +4500,7 @@ mod tests {
         for frame in replay {
             assert_eq!(
                 frame.partition_account_id.as_deref(),
-                Some(a.account_id.as_str())
+                Some(a.local_account_id.as_str())
             );
             let visible = |device: String, tenant: &str| {
                 cognia_companion::person_chat::person_connection_visible(
@@ -4509,9 +4509,9 @@ mod tests {
                     Some(tenant),
                 )
             };
-            assert!(visible(format!("brain-{}", a.account_id), &a.account_id));
+            assert!(visible(format!("brain-{}", a.local_account_id), &a.local_account_id));
             assert!(!visible("__service__".into(), "operator"));
-            assert!(!visible(format!("brain-{}", b.account_id), &b.account_id));
+            assert!(!visible(format!("brain-{}", b.local_account_id), &b.local_account_id));
         }
         // ADR-0253 G16: after the run ends its owner reads the end, never a
         // permission refusal; anyone else, or a run the backend forgot, is
@@ -4532,8 +4532,8 @@ mod tests {
                             serde_json::json!({"agentId":"p6d-agent","message":"late"}),
                             &state,
                             &host,
-                            &format!("brain-{}", who.account_id),
-                            Some(&who.account_id),
+                            &format!("brain-{}", who.local_account_id),
+                            Some(&who.local_account_id),
                             Some("person-brain"),
                         ),
                     ),
@@ -4566,7 +4566,7 @@ mod tests {
         );
         let mut other = decision.clone();
         other.binding.actor_user_id = b.user_id.clone();
-        other.binding.workspace_id = format!("person:{}", b.account_id);
+        other.binding.workspace_id = format!("person:{}", b.local_account_id);
         for command in ["get_external_agent_status", "kill_external_agent"] {
             let hidden = control(b.clone(), other.clone(), command)
                 .await

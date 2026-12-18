@@ -117,39 +117,39 @@ impl RemoteNotificationLedger {
                 .iter()
                 .map(|(k, v)| (k.clone(), Arc::clone(v)))
                 .collect();
-            for (account_id, sub) in partitions {
-                let sub_path = partition_file(&root_dir, &account_id);
+            for (local_account_id, sub) in partitions {
+                let sub_path = partition_file(&root_dir, &local_account_id);
                 sub.attach_file(sub_path, None);
             }
         }
     }
 
     /// Resolve the isolated sub-ledger for a multi-tenant person partition.
-    pub fn for_account(self: &Arc<Self>, account_id: &str) -> Arc<Self> {
-        if !is_partition_account_id(account_id) {
+    pub fn for_account(self: &Arc<Self>, local_account_id: &str) -> Arc<Self> {
+        if !is_partition_account_id(local_account_id) {
             return Arc::clone(self);
         }
-        if let Some(existing) = self.partitions.read().get(account_id) {
+        if let Some(existing) = self.partitions.read().get(local_account_id) {
             return Arc::clone(existing);
         }
         let mut partitions = self.partitions.write();
-        if let Some(existing) = partitions.get(account_id) {
+        if let Some(existing) = partitions.get(local_account_id) {
             return Arc::clone(existing);
         }
         let sub = Self::new();
         if let Some(root) = self.root_data_dir.read().clone() {
-            sub.attach_file(partition_file(&root, account_id), None);
+            sub.attach_file(partition_file(&root, local_account_id), None);
         }
-        partitions.insert(account_id.to_owned(), Arc::clone(&sub));
+        partitions.insert(local_account_id.to_owned(), Arc::clone(&sub));
         sub
     }
 
     /// Purge a person partition's retained frames and persisted file (ADR-0253 §6).
-    pub fn forget_partition(&self, account_id: &str) {
-        if !is_partition_account_id(account_id) {
+    pub fn forget_partition(&self, local_account_id: &str) {
+        if !is_partition_account_id(local_account_id) {
             return;
         }
-        let removed = self.partitions.write().remove(account_id);
+        let removed = self.partitions.write().remove(local_account_id);
         if let Some(sub) = removed {
             let _guard = sub.persistence_lock.lock();
             sub.retired.store(true, Ordering::Release);
@@ -158,7 +158,7 @@ impl RemoteNotificationLedger {
                 let _ = std::fs::remove_file(path);
             }
         } else if let Some(root) = self.root_data_dir.read().clone() {
-            let _ = std::fs::remove_file(partition_file(&root, account_id));
+            let _ = std::fs::remove_file(partition_file(&root, local_account_id));
         }
     }
 
@@ -240,10 +240,10 @@ fn companion_root(data_dir: &Path) -> PathBuf {
     data_dir.join("cognia").join("companion")
 }
 
-fn partition_file(data_dir: &Path, account_id: &str) -> PathBuf {
+fn partition_file(data_dir: &Path, local_account_id: &str) -> PathBuf {
     companion_root(data_dir)
         .join("partitions")
-        .join(account_id)
+        .join(local_account_id)
         .join(REMOTE_NOTIFICATIONS_FILE)
 }
 

@@ -260,12 +260,10 @@ mod tests {
             panic!("replay");
         };
         assert!(!replay.is_empty());
-        assert!(
-            replay
-                .iter()
-                .all(|frame| frame.partition_account_id.as_deref()
-                    == Some(person.account_id.as_str()))
-        );
+        assert!(replay
+            .iter()
+            .all(|frame| frame.partition_account_id.as_deref()
+                == Some(person.local_account_id.as_str())));
         assert!(replay.iter().all(|frame| {
             !cognia_companion::person_chat::person_connection_visible(
                 frame,

@@ -1520,11 +1520,11 @@ mod tests {
             assert!(refused.get("result").is_none());
         }
         let person = crate::person_partition::PersonReceiptScope {
-            account_id: crate::person_partition::PersonPartition::new(
+            local_account_id: crate::person_partition::PersonPartition::new(
                 "org_relay".into(),
                 "usr_relay".into(),
             )
-            .account_id,
+            .local_account_id,
             data_generation: uuid::Uuid::new_v4().to_string(),
         };
         let person_operation = begin(&person.key("person-key"));

@@ -1017,21 +1017,21 @@ pub fn render_prometheus() -> String {
         for person in statuses {
             out.push_str(&format!(
                 "cognia_person_brain_running{{account=\"{}\"}} {}\n",
-                person.account_id,
+                person.local_account_id,
                 u8::from(person.running)
             ));
             out.push_str(&format!(
                 "cognia_person_brain_ready{{account=\"{}\"}} {}\n",
-                person.account_id,
+                person.local_account_id,
                 u8::from(person.ready)
             ));
             out.push_str(&format!(
                 "cognia_person_brain_in_flight{{account=\"{}\"}} {}\n",
-                person.account_id, person.in_flight
+                person.local_account_id, person.in_flight
             ));
             out.push_str(&format!(
                 "cognia_person_brain_rss_bytes{{account=\"{}\"}} {}\n",
-                person.account_id, person.rss_bytes
+                person.local_account_id, person.rss_bytes
             ));
         }
     }

@@ -141,7 +141,7 @@ pub fn person_mint(
                 },
                 Some(snapshot),
                 now,
-                Some(person.account_id.clone()),
+                Some(person.local_account_id.clone()),
                 Some(MemberBinding {
                     org_id: person.org_id.clone(),
                     user_id: person.user_id.clone(),
@@ -168,7 +168,7 @@ pub async fn person_model_ticket_mint(
         return Err(person_forbidden());
     }
     let person = cognia_companion::person_partition::current()
-        .filter(|person| Some(person.account_id.as_str()) == tenant)
+        .filter(|person| Some(person.local_account_id.as_str()) == tenant)
         .ok_or_else(person_forbidden)?;
     cognia_companion::org_policy::require_mode(cognia_companion::deployment::deployment_mode())
         .map_err(|problem| {
@@ -202,7 +202,7 @@ pub async fn person_model_ticket_mint(
     let port = person_ensure_listener(state, host, &ticket_id, generation).await?;
     result["endpoint"] = json!(format!("http://127.0.0.1:{port}/v1"));
     result["gatewayPort"] = json!(port);
-    cognia_companion::audit::record_async("person_model_ticket_mint", &format!("brain-{}", audit_person.account_id), "person-brain", "allow",
+    cognia_companion::audit::record_async("person_model_ticket_mint", &format!("brain-{}", audit_person.local_account_id), "person-brain", "allow",
         json!({"orgId":audit_person.org_id,"userId":audit_person.user_id,"provider":provider,"model":model,"ticketId":result["ticketId"]})).await;
     Ok(result)
 }
@@ -279,7 +279,7 @@ pub fn person_send_options(
         .tickets
         .validate(&secret, now)
         .map_err(|_| person_send_refused("ticket invalid or expired"))?;
-    if ticket.owner_account_id.as_deref() != Some(&person.account_id)
+    if ticket.owner_account_id.as_deref() != Some(&person.local_account_id)
         || ticket.session_id != session
         || ticket.member.as_ref()
             != Some(&MemberBinding {
@@ -370,7 +370,7 @@ pub(crate) async fn person_send_turn(
         .data_dir()
         .map_err(RpcError::internal)?
         .join("persons")
-        .join(&person.account_id)
+        .join(&person.local_account_id)
         .join("person-chat-scratch");
     let mut options = person_send_options(
         options.unwrap_or_default(),
@@ -529,7 +529,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ticket.owner_account_id.as_deref(),
-            Some(a.account_id.as_str())
+            Some(a.local_account_id.as_str())
         );
         assert_eq!(
             ticket.member,
@@ -808,7 +808,7 @@ mod tests {
                     crate::person_execution::person_agent_usage_get(
                         json!({"ticketId":ticket}),
                         scope_name,
-                        Some(&caller.account_id),
+                        Some(&caller.local_account_id),
                         &host,
                     ),
                 )
@@ -1029,7 +1029,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             std::fs::canonicalize(root.path())
                 .unwrap()
                 .join("persons")
-                .join(&a.account_id)
+                .join(&a.local_account_id)
                 .join("person-chat-scratch")
                 .to_string_lossy()
                 .as_ref()
@@ -1147,8 +1147,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
                 json!({"sessionId":"p6c-frame-session"}),
                 &state,
                 &host,
-                &format!("brain-{}", b.account_id),
-                Some(&b.account_id),
+                &format!("brain-{}", b.local_account_id),
+                Some(&b.local_account_id),
                 Some("person-brain"),
                 cognia_companion::remote_execution::ExecutionPlane::LoopbackPlaintext,
             ),
@@ -1170,8 +1170,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
                 json!({"sessionId":"p6c-frame-session"}),
                 &state,
                 &host,
-                &format!("brain-{}", a.account_id),
-                Some(&a.account_id),
+                &format!("brain-{}", a.local_account_id),
+                Some(&a.local_account_id),
                 Some("person-brain"),
                 cognia_companion::remote_execution::ExecutionPlane::LoopbackPlaintext,
             ),
@@ -1198,8 +1198,8 @@ readline.createInterface({input:process.stdin}).on('line', line => {
                             json!({"sessionId":session}),
                             &state,
                             &host,
-                            &format!("brain-{}", person.account_id),
-                            Some(&person.account_id),
+                            &format!("brain-{}", person.local_account_id),
+                            Some(&person.local_account_id),
                             Some("person-brain"),
                             cognia_companion::remote_execution::ExecutionPlane::LoopbackPlaintext,
                         ),

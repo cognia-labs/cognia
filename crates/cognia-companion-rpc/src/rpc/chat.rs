@@ -122,7 +122,7 @@ pub(super) async fn dispatch(
             let person = if scope == Some("person-brain") {
                 Some(
                     cognia_companion::person_partition::current()
-                        .filter(|person| Some(person.account_id.as_str()) == tenant_id)
+                        .filter(|person| Some(person.local_account_id.as_str()) == tenant_id)
                         .ok_or_else(crate::person_model::person_forbidden)?,
                 )
             } else {
@@ -301,7 +301,7 @@ pub(super) async fn dispatch(
                 // A first turn closes a session nothing has bound yet; only
                 // another owner's session is refused (check_existing semantics).
                 let person = cognia_companion::person_partition::current()
-                    .filter(|person| Some(person.account_id.as_str()) == tenant_id)
+                    .filter(|person| Some(person.local_account_id.as_str()) == tenant_id)
                     .ok_or_else(crate::person_model::person_forbidden)?;
                 cognia_companion::person_chat::person_check_session_args(&args, Some(&person))
                     .map_err(crate::person_model::person_partition_refusal)?;
@@ -801,7 +801,7 @@ async fn send_arm(
     // P6c returns before task-workspace admission or Host credential fill.
     if caller.scope == Some("person-brain") {
         let person = cognia_companion::person_partition::current()
-            .filter(|person| Some(person.account_id.as_str()) == caller.tenant_id)
+            .filter(|person| Some(person.local_account_id.as_str()) == caller.tenant_id)
             .ok_or_else(crate::person_model::person_forbidden)?;
         let gateway = host
             .gateway()

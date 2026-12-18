@@ -605,7 +605,7 @@ mod tests {
         Arc::get_mut(&mut state).unwrap().runtime = Arc::new(Runtime(person.clone()));
         let router = Router::new().route("/internal/_rpc/{name}", axum::routing::post(crate::api::internal_rpc_handler))
             .layer(from_fn_with_state(state.clone(), require_service_jwt)).with_state(state);
-        let token = crate::jwt::issue_person_brain_jwt(SECRET, &person.account_id, &fleet.generation).unwrap().0;
+        let token = crate::jwt::issue_person_brain_jwt(SECRET, &person.local_account_id, &fleet.generation).unwrap().0;
         let request = |command: &str, token: &str, ip: &str| {
             let mut request = Request::builder().method("POST").uri(format!("/internal/_rpc/{command}"))
                 .header("authorization", format!("Bearer {token}"))
@@ -622,7 +622,7 @@ mod tests {
             assert_eq!(body_json(response).await["code"], "host_surface_forbidden");
         }
         for (token, ip) in [(token.clone(), "192.0.2.1:12345"),
-            (crate::jwt::issue_person_brain_jwt(SECRET, &person.account_id, "stale").unwrap().0, "127.0.0.1:12345")] {
+            (crate::jwt::issue_person_brain_jwt(SECRET, &person.local_account_id, "stale").unwrap().0, "127.0.0.1:12345")] {
             let response = router.clone().oneshot(request("agent_interrupt", &token, ip)).await.unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(body_json(response).await["code"], "wrong_scope");

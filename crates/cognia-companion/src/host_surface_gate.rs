@@ -224,7 +224,7 @@ pub fn person_execution_lease_revoke(id: &str, binding: &PlacementBinding) {
 pub fn person_execution_lease_people() -> Vec<crate::person_partition::PersonPartition> {
     let mut people: Vec<_> = PERSON_EXECUTION_LEASES.lock().values()
         .filter_map(|lease| person_execution_owner(&lease.binding)).collect();
-    people.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    people.sort_by(|a, b| a.local_account_id.cmp(&b.local_account_id));
     people.dedup();
     people
 }
@@ -304,7 +304,7 @@ pub async fn active_workspace_placements(directory: &std::path::Path,
 /// P6d ownership is derived from a Host binding, never from event/request ids.
 pub fn person_execution_owner(binding: &PlacementBinding) -> Option<crate::person_partition::PersonPartition> {
     let person = crate::person_partition::PersonPartition::new(binding.org_id.clone(), binding.actor_user_id.clone());
-    (binding.workspace_id == format!("person:{}", person.account_id)).then_some(person)
+    (binding.workspace_id == format!("person:{}", person.local_account_id)).then_some(person)
 }
 /// Serializes partition execution with purge. Weak slots do not retain accounts.
 pub fn person_execution_lock(account: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -516,7 +516,7 @@ async fn events_audience_with(mode: DeploymentMode, execution: bool, sandboxes: 
         Err(refusal) if refusal.code == "host_surface_forbidden" && mode == DeploymentMode::MultiTenant
             && person_fleet && !crate::jwt::is_service_scope(Some(principal.scope.as_ref())) => {
             let person = person_data_standing(provider, principal).await?;
-            Ok(EventsAudience::Partition(person.partition().account_id))
+            Ok(EventsAudience::Partition(person.partition().local_account_id))
         }
         Err(refusal) => Err(refusal),
     }
@@ -712,11 +712,11 @@ impl WorkspaceMounts {
     fn authorized_root(&self, decision: &ExecutionAdmission, cwd: &str) -> Result<std::path::PathBuf, Refusal> {
         if let Some(person) = person_execution_owner(&decision.binding) {
             let policy = self.person_policy.as_ref().ok_or_else(|| unavailable("execution_isolation_unavailable"))?;
-            let root = cognia_external_agent::person_workspace::person_workspace_path(policy, &person.account_id)
+            let root = cognia_external_agent::person_workspace::person_workspace_path(policy, &person.local_account_id)
                 .map_err(|_| forbidden("workspace_mount_forbidden"))?;
             let canonical = root.canonicalize().map_err(|_| forbidden("workspace_mount_forbidden"))?;
             let base = policy.workspaces_dir().canonicalize().map_err(|_| forbidden("workspace_mount_forbidden"))?;
-            if canonical != base.join("persons").join(&person.account_id) { return Err(forbidden("workspace_mount_forbidden")); }
+            if canonical != base.join("persons").join(&person.local_account_id) { return Err(forbidden("workspace_mount_forbidden")); }
             cognia_external_agent::person_workspace::person_workspace_cwd(&canonical, Some(cwd))
                 .map_err(|_| forbidden("workspace_mount_forbidden"))?;
             return Ok(canonical);
@@ -837,7 +837,7 @@ async fn person_resolve_execution(provider: &dyn StandingProvider, lookup: &dyn 
         return Err(forbidden("host_surface_forbidden"));
     }
     let binding = if command == "spawn_external_agent" {
-        PlacementBinding { org_id: person.org_id.clone(), workspace_id: format!("person:{}", person.account_id),
+        PlacementBinding { org_id: person.org_id.clone(), workspace_id: format!("person:{}", person.local_account_id),
             actor_user_id: person.user_id.clone(), run_id: uuid::Uuid::new_v4().to_string() }
     } else { existing.ok_or_else(|| forbidden("host_surface_forbidden"))? };
     Ok(ExecutionAdmission { binding, actions: vec!["execution.request".into(), "workspace.write".into(), "credential.use".into()] })
@@ -974,7 +974,7 @@ pub async fn retire_runs_after_restart(directory: std::path::PathBuf,
         person_execution_lease_revoke(&run.agent_id, &run.binding);
         let Some(person) = &run.person else { continue };
         crate::audit::record_async("person_run_ended", "host-boot", "service", "deny",
-            json!({ "accountId": person.account_id, "agentId": run.agent_id, "kind": "sandboxed",
+            json!({ "accountId": person.local_account_id, "agentId": run.agent_id, "kind": "sandboxed",
                 "code": HOST_RESTARTED, "stopped": run.stopped })).await;
     }
     Ok(retired)
@@ -1029,7 +1029,7 @@ pub fn person_remove_execution_records(directory: &std::path::Path, person: &cra
     store.write(&records).map_err(|_| "person_storage_failed")?;
     let mounts = WorkspaceMounts::new(directory.join("companion/workspace-mounts.json"), None);
     let mut roots = mounts.read().map_err(|_| "person_storage_failed")?;
-    roots.remove(&serde_json::to_string(&(&person.org_id, format!("person:{}", person.account_id))).map_err(|_| "person_storage_failed")?);
+    roots.remove(&serde_json::to_string(&(&person.org_id, format!("person:{}", person.local_account_id))).map_err(|_| "person_storage_failed")?);
     let parent = mounts.path.parent().ok_or("person_storage_failed")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| "person_storage_failed")?;
     use std::io::Write;
@@ -1183,7 +1183,7 @@ mod tests {
             ("f38-ada-a-again", placed("usr_ada", "ws_a", "2"), ExternalAgentProcessState::Running),
             ("f38-bob-b", placed("usr_bob", "ws_b", "3"), ExternalAgentProcessState::Running),
             ("f38-ada-done", placed("usr_ada", "ws_c", "4"), ExternalAgentProcessState::Stopped),
-            ("f38-member", placed("usr_ada", &format!("person:{}", ada.account_id), "5"), ExternalAgentProcessState::Running),
+            ("f38-member", placed("usr_ada", &format!("person:{}", ada.local_account_id), "5"), ExternalAgentProcessState::Running),
         ];
         let store = ExecutionBindings(temp.path().join("companion/execution-bindings.json"));
         let backend = Runs(Mutex::new(HashMap::new()));
@@ -1200,7 +1200,7 @@ mod tests {
     async fn adr0253_a_restart_retires_every_member_run_and_only_dead_device_runs() {
         let temp = tempfile::tempdir().unwrap();
         let ada = crate::person_partition::PersonPartition::new("org_adr0253_boot".into(), "usr_ada".into());
-        let member = |run: &str| PlacementBinding { org_id: ada.org_id.clone(), workspace_id: format!("person:{}", ada.account_id),
+        let member = |run: &str| PlacementBinding { org_id: ada.org_id.clone(), workspace_id: format!("person:{}", ada.local_account_id),
             actor_user_id: ada.user_id.clone(), run_id: run.into() };
         let device = |run: &str| PlacementBinding { org_id: ada.org_id.clone(), workspace_id: "ws_a".into(),
             actor_user_id: "usr_bob".into(), run_id: run.into() };
@@ -1256,7 +1256,7 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let ada = crate::person_partition::PersonPartition::new("org_adr0253_stuck".into(), "usr_ada".into());
-        let binding = PlacementBinding { org_id: ada.org_id.clone(), workspace_id: format!("person:{}", ada.account_id),
+        let binding = PlacementBinding { org_id: ada.org_id.clone(), workspace_id: format!("person:{}", ada.local_account_id),
             actor_user_id: ada.user_id.clone(), run_id: "1".into() };
         let store = ExecutionBindings(temp.path().join("companion/execution-bindings.json"));
         store.insert("external-agent:adr0253-stuck", &binding).unwrap();
@@ -1267,7 +1267,7 @@ mod tests {
     #[test]
     fn adr0253_lease_people_are_the_owners_of_live_person_runs() {
         let person = crate::person_partition::PersonPartition::new("org_adr0253_lease".into(), "usr_adr0253_lease".into());
-        let binding = PlacementBinding { org_id: person.org_id.clone(), workspace_id: format!("person:{}", person.account_id),
+        let binding = PlacementBinding { org_id: person.org_id.clone(), workspace_id: format!("person:{}", person.local_account_id),
             actor_user_id: person.user_id.clone(), run_id: "adr0253-lease".into() };
         person_execution_lease_bind("adr0253-lease", &binding, Arc::new(|| true), Arc::new(|| {})).unwrap();
         assert!(person_execution_lease_people().contains(&person));
@@ -1331,7 +1331,7 @@ mod tests {
         let decision = person_resolve_execution(&provider, &records, "spawn_external_agent", &args, &a).await.unwrap();
         assert_eq!(decision.binding.org_id, a.org_id);
         assert_eq!(decision.binding.actor_user_id, a.user_id);
-        assert_eq!(decision.binding.workspace_id, format!("person:{}", a.account_id));
+        assert_eq!(decision.binding.workspace_id, format!("person:{}", a.local_account_id));
         assert!(!decision.binding.run_id.is_empty());
         assert_eq!(decision.workspace_read_only(), Ok(false));
         assert!(decision.has("credential.use"));
@@ -1371,12 +1371,12 @@ mod tests {
         let b = crate::person_partition::PersonPartition::new(a.org_id.clone(), "usr_p6d_mount_b".into());
         let mut roots = Vec::new();
         for person in [&a, &b] {
-            let (root, _) = cognia_external_agent::person_workspace::person_workspace_prepare(&policy, &person.account_id, None, 1024).unwrap();
+            let (root, _) = cognia_external_agent::person_workspace::person_workspace_prepare(&policy, &person.local_account_id, None, 1024).unwrap();
             let decision = ExecutionAdmission { binding:PlacementBinding { org_id:person.org_id.clone(), actor_user_id:person.user_id.clone(),
-                workspace_id:format!("person:{}",person.account_id),run_id:person.account_id.clone() },actions:vec!["execution.request".into(),"workspace.write".into(),"credential.use".into()] };
+                workspace_id:format!("person:{}",person.local_account_id),run_id:person.local_account_id.clone() },actions:vec!["execution.request".into(),"workspace.write".into(),"credential.use".into()] };
             assert_eq!(unwired.persist(&decision, root.to_str().unwrap()).unwrap_err().code, "execution_isolation_unavailable");
             mounts.persist(&decision, root.to_str().unwrap()).unwrap();
-            store.insert(&format!("external-agent:{}",person.account_id), &decision.binding).unwrap();
+            store.insert(&format!("external-agent:{}",person.local_account_id), &decision.binding).unwrap();
             roots.push((root, decision));
         }
         assert_eq!(mounts.authorize(&roots[0].1, roots[1].0.to_str().unwrap()).unwrap_err().code, "workspace_mount_forbidden");
@@ -1394,7 +1394,7 @@ mod tests {
         let _slot = crate::ws_bridge::test_support::lock_slot().await;
         let person = crate::person_partition::PersonPartition::new("org_p6c_gate".into(), "usr_p6c_gate".into());
         let (_installed, _) = crate::person_partition::person_test_support::Installed::new(vec![person.clone()]);
-        let mut principal = device("person-brain"); principal.tenant_id = person.account_id;
+        let mut principal = device("person-brain"); principal.tenant_id = person.local_account_id;
         let provider = Fake { result:0, calls:AtomicUsize::new(0), workspaces:Mutex::new(vec![]) };
         for command in ["agent_send", "agent_interrupt", "person_model_ticket_mint"] {
             decide_with_person_fleet(DeploymentMode::MultiTenant, false, false, &provider,
@@ -1756,7 +1756,7 @@ mod tests {
         let member = crate::person_partition::PersonPartition::new("org_a".into(), "usr_a".into());
         assert_eq!(audience(0, DeploymentMode::MultiTenant, true, "device").await.unwrap(), EventsAudience::Host);
         assert_eq!(audience(1, DeploymentMode::MultiTenant, true, "device").await.unwrap(),
-            EventsAudience::Partition(member.account_id.clone()));
+            EventsAudience::Partition(member.local_account_id.clone()));
         // Without partitions there is nothing of a member's own to send.
         assert_eq!(audience(1, DeploymentMode::MultiTenant, false, "device").await.unwrap_err().code, "host_surface_forbidden");
         // A person no longer bound, or no longer in the org, gets no stream.
@@ -1767,8 +1767,8 @@ mod tests {
 
         let frame = |account: Option<&str>| crate::event_bus::EventFrame { event_type: "transcript://live".into(), seq: 1,
             payload: json!({}), ts_ms: 0, target_device_id: None, partition_account_id: account.map(str::to_string) };
-        let narrowed = EventsAudience::Partition(member.account_id.clone());
-        assert!(narrowed.allows(&frame(Some(&member.account_id))));
+        let narrowed = EventsAudience::Partition(member.local_account_id.clone());
+        assert!(narrowed.allows(&frame(Some(&member.local_account_id))));
         assert!(!narrowed.allows(&frame(Some("pb_someone_else"))));
         assert!(!narrowed.allows(&frame(None)), "a Host-wide frame never reaches a member");
         assert!(EventsAudience::Host.allows(&frame(None)));

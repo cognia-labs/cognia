@@ -917,7 +917,7 @@ mod tests {
         let (state, bus) = test_state_with_bus();
         let (token, _) = crate::jwt::issue_person_brain_jwt(
             &state.secret.read(),
-            &person.account_id,
+            &person.local_account_id,
             &fleet.generation,
         )
         .unwrap();
@@ -969,7 +969,7 @@ mod tests {
             let frame = bus.publish_person(
                 "external-agent://stdout".into(),
                 json!({"data":chunk}),
-                person.account_id.clone(),
+                person.local_account_id.clone(),
             );
             expected_seqs.push(frame.seq);
             for _ in 0..600 {
@@ -1023,7 +1023,7 @@ mod tests {
         let (state, bus) = test_state_with_bus();
         let (token, _) = crate::jwt::issue_person_brain_jwt(
             &state.secret.read(),
-            &person.account_id,
+            &person.local_account_id,
             &fleet.generation,
         )
         .unwrap();
@@ -1075,7 +1075,7 @@ mod tests {
         bus.publish_person(
             "gateway://decide".into(),
             json!({"id":"routing"}),
-            person.account_id.clone(),
+            person.local_account_id.clone(),
         );
         for (channel, id) in [
             ("gateway://request-log", "own-log"),
@@ -1083,8 +1083,8 @@ mod tests {
         ] {
             bus.publish_person(
                 channel.into(),
-                json!({"id":id,"ownerAccountId":person.account_id,"accountGeneration":3}),
-                person.account_id.clone(),
+                json!({"id":id,"ownerAccountId":person.local_account_id,"accountGeneration":3}),
+                person.local_account_id.clone(),
             );
         }
         let mut ids = Vec::new();

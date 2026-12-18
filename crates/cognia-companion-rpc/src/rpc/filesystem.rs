@@ -260,27 +260,27 @@ fn confine_host_allowed_roots(
 fn restricted_workspace_roots(
     host: &dyn crate::rpc_host::RpcHost,
     device_id: &str,
-    account_id: Option<&str>,
+    tenant_id: Option<&str>,
 ) -> Result<Option<cognia_files::files::WorkspaceRootsReport>, (StatusCode, Json<RpcError>)> {
-    let (Some(account_id), Some(store)) = (
-        account_id,
+    let (Some(tenant_id), Some(store)) = (
+        tenant_id,
         cognia_companion::security_store::security_store(),
     ) else {
         return Ok(None);
     };
     if !store
-        .is_restricted_device(account_id, device_id)
+        .is_restricted_device(tenant_id, device_id)
         .map_err(|error| RpcError::internal(error.to_string()))?
     {
         return Ok(None);
     }
     let grants = store
-        .list_workspace_grants(account_id, Some(device_id))
+        .list_workspace_grants(tenant_id, Some(device_id))
         .map_err(|error| RpcError::internal(error.to_string()))?;
     let source = super::source_control::GitWorkspaceSource::for_host(host);
     Ok(Some(cognia_files::files::WorkspaceRootsReport {
         roots: Vec::new(),
-        granted_workspaces: Some(granted_workspaces(&source, account_id, &grants)),
+        granted_workspaces: Some(granted_workspaces(&source, tenant_id, &grants)),
     }))
 }
 
@@ -290,7 +290,7 @@ fn restricted_workspace_roots(
 /// left out (the device could only be refused there).
 pub(super) fn granted_workspaces(
     source: &super::source_control::GitWorkspaceSource,
-    account_id: &str,
+    tenant_id: &str,
     grants: &[cognia_companion::security_store::WorkspaceGrantRecord],
 ) -> Vec<cognia_files::files::GrantedWorkspace> {
     use cognia_companion::device_grants::WorkspaceCapability;
@@ -309,7 +309,7 @@ pub(super) fn granted_workspaces(
             .push((capability, grant.resource_key.as_deref()));
     }
     let mut workspaces: Vec<cognia_files::files::GrantedWorkspace> = source
-        .list(account_id)
+        .list(tenant_id)
         .into_iter()
         .filter_map(|workspace| {
             let candidates = held.get(workspace.workspace_id.as_str())?;
@@ -421,7 +421,7 @@ pub(super) fn confirm_grant_binds_root(
 /// `None` when the request names no workspace.
 pub(super) fn workspace_root_for_id(
     source: &super::source_control::GitWorkspaceSource,
-    account_id: Option<&str>,
+    tenant_id: Option<&str>,
     args: &Value,
 ) -> Result<Option<String>, (StatusCode, Json<RpcError>)> {
     let Some(workspace_id) = optional::<String>(args, "workspaceId")? else {
@@ -432,11 +432,11 @@ pub(super) fn workspace_root_for_id(
             "name either `workspaceId` or `root`, not both".into(),
         ));
     }
-    let account_id = account_id.ok_or_else(|| {
+    let tenant_id = tenant_id.ok_or_else(|| {
         RpcError::forbidden("a workspace request needs an account-bound device token")
     })?;
     let (_, root) = source
-        .resolve(account_id, workspace_id.trim(), "")
+        .resolve(tenant_id, workspace_id.trim(), "")
         .map_err(RpcError::forbidden)?;
     root.canonicalize()
         .map(|path| Some(path.to_string_lossy().into_owned()))
@@ -531,13 +531,13 @@ fn scope_integration_for_device(
 fn resolve_device_common_dir_filter(
     raw_common: &str,
     source: &super::source_control::GitWorkspaceSource,
-    account_id: &str,
+    tenant_id: &str,
 ) -> Result<Option<String>, (StatusCode, Json<RpcError>)> {
     let Some((workspace_id, relative_path)) = decode_opaque_git_target(raw_common) else {
         return Ok(None);
     };
     let (ws, resolved) = source
-        .resolve(account_id, &workspace_id, &relative_path)
+        .resolve(tenant_id, &workspace_id, &relative_path)
         .map_err(|_| RpcError::forbidden("Git workspace is not authorized for this account"))?;
     let bounds = cognia_git::read::repository_boundaries(&resolved.to_string_lossy())
         .map_err(|e| RpcError::internal(e.to_string()))?;
@@ -561,10 +561,10 @@ pub(super) async fn dispatch(
     state: &SharedState,
     host: &dyn crate::rpc_host::RpcHost,
     device_id: &str,
-    account_id: Option<&str>,
+    tenant_id: Option<&str>,
     scope: Option<&str>,
 ) -> Result<Value, (StatusCode, Json<RpcError>)> {
-    let _ = (state, host, device_id, account_id, scope);
+    let _ = (state, host, device_id, tenant_id, scope);
     let result = match name {
         // ── Filesystem ───────────────────────────────────────────────────────
         // Raw absolute-path ops have NO sandbox (desktop relied on a file-dialog
@@ -653,7 +653,7 @@ pub(super) async fn dispatch(
                 .map_err(RpcError::internal)
         }
         "fs_search_workspace" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let query: String = optional(&args, "query")?.unwrap_or_default();
             let limit: Option<usize> = optional(&args, "limit")?;
             tokio::task::spawn_blocking(move || {
@@ -665,7 +665,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_search_content_workspace" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let query: String = optional(&args, "query")?.unwrap_or_default();
             let is_regex: Option<bool> = optional(&args, "isRegex")?;
             let case_sensitive: Option<bool> = optional(&args, "caseSensitive")?;
@@ -688,7 +688,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_read_workspace_file" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
             let allow_sensitive = authorize_workspace_read(&root, &rel_path, device_id, scope)?;
@@ -701,7 +701,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_read_workspace_file_versioned" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
             let allow_sensitive = authorize_workspace_read(&root, &rel_path, device_id, scope)?;
@@ -719,7 +719,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_read_workspace_file_base64" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let max_bytes: Option<usize> = optional(&args, "maxBytes")?;
             let allow_sensitive = authorize_workspace_read(&root, &rel_path, device_id, scope)?;
@@ -737,7 +737,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_read_workspace_file_chunk" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let offset: u64 = required(&args, "offset")?;
             let length: usize = required(&args, "length")?;
@@ -757,7 +757,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_write_workspace_file" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let content: String = required(&args, "content")?;
             let encoding: Option<String> = optional(&args, "encoding")?;
@@ -1317,13 +1317,13 @@ pub(super) async fn dispatch(
             if cognia_companion::jwt::is_service_scope(scope) {
                 to_json(found)
             } else {
-                let Some(account_id) = account_id else {
+                let Some(tenant_id) = tenant_id else {
                     return Err(RpcError::forbidden(
                         "paired changeset access requires an account-bound device token",
                     ));
                 };
                 let workspaces =
-                    super::source_control::GitWorkspaceSource::for_host(host).list(account_id);
+                    super::source_control::GitWorkspaceSource::for_host(host).list(tenant_id);
                 let scoped = found.and_then(|item| scope_changeset_for_device(item, &workspaces));
                 to_json(scoped)
             }
@@ -1336,16 +1336,16 @@ pub(super) async fn dispatch(
                     .map_err(scm_command_error)
                     .and_then(to_json)
             } else {
-                let Some(account_id) = account_id else {
+                let Some(tenant_id) = tenant_id else {
                     return Err(RpcError::forbidden(
                         "paired changeset listing requires an account-bound device token",
                     ));
                 };
                 let source = super::source_control::GitWorkspaceSource::for_host(host);
-                let workspaces = source.list(account_id);
+                let workspaces = source.list(tenant_id);
                 if let Some(raw_common) = filter.repo_common_dir.clone() {
                     if let Some(resolved_common) =
-                        resolve_device_common_dir_filter(&raw_common, &source, account_id)?
+                        resolve_device_common_dir_filter(&raw_common, &source, tenant_id)?
                     {
                         filter.repo_common_dir = Some(resolved_common);
                     }
@@ -1391,13 +1391,13 @@ pub(super) async fn dispatch(
             if cognia_companion::jwt::is_service_scope(scope) {
                 to_json(found)
             } else {
-                let Some(account_id) = account_id else {
+                let Some(tenant_id) = tenant_id else {
                     return Err(RpcError::forbidden(
                         "paired integration access requires an account-bound device token",
                     ));
                 };
                 let workspaces =
-                    super::source_control::GitWorkspaceSource::for_host(host).list(account_id);
+                    super::source_control::GitWorkspaceSource::for_host(host).list(tenant_id);
                 let scoped = found.and_then(|run| scope_integration_for_device(run, &workspaces));
                 to_json(scoped)
             }
@@ -1411,16 +1411,16 @@ pub(super) async fn dispatch(
                     .map_err(scm_command_error)
                     .and_then(to_json)
             } else {
-                let Some(account_id) = account_id else {
+                let Some(tenant_id) = tenant_id else {
                     return Err(RpcError::forbidden(
                         "paired integration listing requires an account-bound device token",
                     ));
                 };
                 let source = super::source_control::GitWorkspaceSource::for_host(host);
-                let workspaces = source.list(account_id);
+                let workspaces = source.list(tenant_id);
                 if let Some(raw_common) = filter.repo_common_dir.clone() {
                     if let Some(resolved_common) =
-                        resolve_device_common_dir_filter(&raw_common, &source, account_id)?
+                        resolve_device_common_dir_filter(&raw_common, &source, tenant_id)?
                     {
                         filter.repo_common_dir = Some(resolved_common);
                     }
@@ -1895,7 +1895,7 @@ pub(super) async fn dispatch(
             .await?;
             record_upload_handle_owner(
                 &opened.handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::TaskResource,
             );
@@ -1905,7 +1905,7 @@ pub(super) async fn dispatch(
             let handle_id: String = required(&args, "handleId")?;
             verify_upload_handle_owner(
                 &handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::TaskResource,
             )?;
@@ -1927,7 +1927,7 @@ pub(super) async fn dispatch(
             let handle_id: String = required(&args, "handleId")?;
             verify_upload_handle_owner(
                 &handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::TaskResource,
             )?;
@@ -1945,7 +1945,7 @@ pub(super) async fn dispatch(
             let handle_id: String = required(&args, "handleId")?;
             verify_upload_handle_owner(
                 &handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::TaskResource,
             )?;
@@ -1985,7 +1985,7 @@ pub(super) async fn dispatch(
             .await?;
             record_upload_handle_owner(
                 &opened.handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::Workspace,
             );
@@ -1995,7 +1995,7 @@ pub(super) async fn dispatch(
             let handle_id: String = required(&args, "handleId")?;
             verify_upload_handle_owner(
                 &handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::Workspace,
             )?;
@@ -2017,7 +2017,7 @@ pub(super) async fn dispatch(
             let handle_id: String = required(&args, "handleId")?;
             verify_upload_handle_owner(
                 &handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::Workspace,
             )?;
@@ -2037,7 +2037,7 @@ pub(super) async fn dispatch(
             let handle_id: String = required(&args, "handleId")?;
             verify_upload_handle_owner(
                 &handle_id,
-                account_id,
+                tenant_id,
                 device_id,
                 UploadHandleKind::Workspace,
             )?;
@@ -2220,7 +2220,7 @@ pub(super) async fn dispatch(
         // (`validate_workspace_root` creates and canonicalizes the directory),
         // so the reported root is by construction a root this Host accepts.
         "fs_workspace_roots" => {
-            if let Some(report) = restricted_workspace_roots(host, device_id, account_id)? {
+            if let Some(report) = restricted_workspace_roots(host, device_id, tenant_id)? {
                 return to_json(report);
             }
             if let Some(services) = host.headless() {
@@ -2247,7 +2247,7 @@ pub(super) async fn dispatch(
             }
         }
         "fs_list_workspace_dir" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: Option<String> = optional(&args, "relPath")?;
             let include_ignored: Option<bool> = optional(&args, "includeIgnored")?;
             tokio::task::spawn_blocking(move || {
@@ -2259,7 +2259,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_list_workspace_dir_page" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: Option<String> = optional(&args, "relPath")?;
             let include_ignored: Option<bool> = optional(&args, "includeIgnored")?;
             let page_size: Option<usize> = optional(&args, "pageSize")?;
@@ -2279,7 +2279,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_stat_workspace_file" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_stat_workspace_file(root, rel_path)
@@ -2290,7 +2290,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_create_workspace_dir" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_create_workspace_dir(root, rel_path)
@@ -2301,7 +2301,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_delete_workspace_entry" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             let recursive: Option<bool> = optional(&args, "recursive")?;
             tokio::task::spawn_blocking(move || {
@@ -2313,7 +2313,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_trash_workspace_entry" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let rel_path: String = required(&args, "relPath")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_trash_workspace_entry(root, rel_path)
@@ -2324,7 +2324,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_restore_workspace_trash" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let trash_id: String = required(&args, "trashId")?;
             tokio::task::spawn_blocking(move || {
                 cognia_files::files::fs_restore_workspace_trash(root, trash_id)
@@ -2335,7 +2335,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "fs_rename_workspace_entry" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let from_rel_path: String = required(&args, "fromRelPath")?;
             let to_rel_path: String = required(&args, "toRelPath")?;
             tokio::task::spawn_blocking(move || {
@@ -2347,7 +2347,7 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "fs_copy_workspace_entry" => {
-            let root = workspace_command_root(host, device_id, account_id, name, &args)?;
+            let root = workspace_command_root(host, device_id, tenant_id, name, &args)?;
             let from_rel_path: String = required(&args, "fromRelPath")?;
             let to_rel_path: String = required(&args, "toRelPath")?;
             let recursive: Option<bool> = optional(&args, "recursive")?;

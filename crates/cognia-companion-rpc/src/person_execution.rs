@@ -223,15 +223,16 @@ pub(crate) async fn person_agent_policy_get(
 ) -> PersonResult<Value> {
     let person = person_caller(scope, tenant, "person_agent_policy_get")?;
     person_policy_request(&args)?;
-    let _lock = cognia_companion::host_surface_gate::person_execution_lock(&person.account_id)
-        .lock_owned()
-        .await;
+    let _lock =
+        cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id)
+            .lock_owned()
+            .await;
     let person = person_caller(scope, tenant, "person_agent_policy_get")?;
     cognia_companion::host_surface_gate::person_execution_standing(&person)
         .await
         .map_err(|p| (p.status_code(), Json(RpcError::new(p.code, p.detail))))?;
     let available = cognia_companion::host_surface_gate::person_execution_available().await;
-    let telemetry_owner = person.account_id.clone();
+    let telemetry_owner = person.local_account_id.clone();
     let (policy, usage, keyed) = tokio::task::spawn_blocking(move || {
         (
             cognia_companion::org_agent_policy::get(&person.org_id),
@@ -320,7 +321,7 @@ pub(crate) async fn person_agent_usage_get(
     })?;
     let tokens = gateway
         .tickets
-        .ticket_tokens(&request.ticket_id, &person.account_id)
+        .ticket_tokens(&request.ticket_id, &person.local_account_id)
         .ok_or_else(|| person_refusal(StatusCode::NOT_FOUND, "ticket_not_found"))?;
     serde_json::to_value(tokens)
         .map_err(|_| person_refusal(StatusCode::SERVICE_UNAVAILABLE, "model_access_unavailable"))
@@ -378,7 +379,7 @@ pub(crate) fn person_lease_mint(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let lease = gateway
         .person_mint_task_lease(
-            &person.account_id,
+            &person.local_account_id,
             person_member(person),
             &request.runtime_id,
             &task,
@@ -408,7 +409,7 @@ pub(crate) async fn person_agent_lease_prepare(
         .map_err(|p| (p.status_code(), Json(RpcError::new(p.code, p.detail))))?;
     let person = person_caller(scope, tenant, "person_agent_lease_prepare")?;
     let _person_lock =
-        cognia_companion::host_surface_gate::person_execution_lock(&person.account_id)
+        cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id)
             .lock_owned()
             .await;
     // Recheck the fleet after waiting on purge's partition fence.
@@ -453,10 +454,10 @@ pub(crate) async fn person_agent_lease_prepare(
     result["endpoint"] = json!(format!("http://127.0.0.1:{port}/v1"));
     cognia_companion::audit::record_async(
         "person_agent_lease_prepare",
-        &format!("brain-{}", person.account_id),
+        &format!("brain-{}", person.local_account_id),
         "person-brain",
         "allow",
-        json!({"accountId":person.account_id,"ticketId":result["ticketId"]}),
+        json!({"accountId":person.local_account_id,"ticketId":result["ticketId"]}),
     )
     .await;
     Ok(result)
@@ -552,7 +553,7 @@ pub(crate) async fn person_prepare_spawn(
             "execution_isolation_unavailable",
         )
     })?;
-    let account = person.account_id.clone();
+    let account = person.local_account_id.clone();
     config.sandbox = Some(tokio::task::spawn_blocking(move || {
         let spec = cognia_companion::environment_pool::person_environment_spec(&pool.admission)?;
         let mut spec: cognia_environment::spec::EnvironmentSpec = serde_json::from_value(spec).map_err(|error| error.to_string())?;
@@ -567,7 +568,7 @@ pub(crate) async fn person_prepare_spawn(
     // Once validated, any failed or cancelled spawn retires this ticket,
     // including workspace/cwd/quota failures before backend creation.
     let lease = person_bind_spawn_lease(host, config)?;
-    let account = person.account_id.clone();
+    let account = person.local_account_id.clone();
     let cwd = config.cwd.clone();
     let (root, cwd) = tokio::task::spawn_blocking(move || {
         let max = cognia_external_agent::person_workspace::person_workspace_max_bytes().map_err(
@@ -639,7 +640,7 @@ pub(crate) fn person_authorize_task_spawn(
     }
     let member = person_member(person);
     gateway
-        .person_validate_task_secret(&person.account_id, &member, runtime, &task, &secret)
+        .person_validate_task_secret(&person.local_account_id, &member, runtime, &task, &secret)
         .map_err(|_| refused())?;
     let status = gateway.status();
     let port = status
@@ -653,8 +654,8 @@ pub(crate) fn person_authorize_task_spawn(
         &format!("http://127.0.0.1:{port}/v1"),
     )
     .map_err(|_| refused())?;
-    payload["ownerAccountId"] = json!(person.account_id);
-    payload["originDeviceId"] = json!(format!("brain-{}", person.account_id));
+    payload["ownerAccountId"] = json!(person.local_account_id);
+    payload["originDeviceId"] = json!(format!("brain-{}", person.local_account_id));
     payload["rebind"] = json!(false);
     payload["files"] = json!({});
     let ticket = gateway
@@ -669,13 +670,13 @@ pub(crate) fn person_authorize_task_spawn(
     config
         .env
         .insert("COGNIA_GATEWAY_TASK_CONFIG".into(), payload.to_string());
-    let owner = person.account_id.clone();
+    let owner = person.local_account_id.clone();
     let runtime = runtime.to_owned();
     let task_check = task.clone();
     Ok(GatewayAuthority {
         delivery_source: None,
         port,
-        device_id: Some(format!("brain-{}", person.account_id)),
+        device_id: Some(format!("brain-{}", person.local_account_id)),
         task_id: task,
         authorized: Arc::new(move || {
             gateway
@@ -957,7 +958,7 @@ mod tests {
         let decision = ExecutionAdmission {
             binding: PlacementBinding {
                 org_id: person.org_id.clone(),
-                workspace_id: format!("person:{}", person.account_id),
+                workspace_id: format!("person:{}", person.local_account_id),
                 actor_user_id: person.user_id.clone(),
                 run_id: "p6e-workspace-generation".into(),
             },
@@ -1043,7 +1044,7 @@ mod tests {
         let host = crate::headless::HeadlessServices::stub_for_tests();
         for caller in [None, Some("service"), Some("owner"), Some("device")] {
             assert_eq!(
-                person_agent_policy_get(json!({}), caller, Some(&person.account_id), &host)
+                person_agent_policy_get(json!({}), caller, Some(&person.local_account_id), &host)
                     .await
                     .unwrap_err()
                     .0,
@@ -1055,7 +1056,7 @@ mod tests {
             person_agent_policy_get(
                 json!({}),
                 Some("person-brain"),
-                Some(&person.account_id),
+                Some(&person.local_account_id),
                 &host,
             ),
         )
@@ -1065,7 +1066,7 @@ mod tests {
         assert_eq!(
             view["gatewayTelemetry"],
             json!({
-                "ownerAccountId":person.account_id,
+                "ownerAccountId":person.local_account_id,
                 "accountGeneration":host.gateway.status().account_generation,
                 "accountRequired":true,
             })
@@ -1079,7 +1080,7 @@ mod tests {
             person_agent_lease_prepare(
                 json!({"runtimeId":"pi","provider":"provider","model":"model"}),
                 Some("person-brain"),
-                Some(&person.account_id),
+                Some(&person.local_account_id),
                 &state,
                 &host,
             ),
@@ -1107,7 +1108,7 @@ mod tests {
             person_agent_lease_prepare(
                 json!({"runtimeId":"pi","provider":"provider","model":"model"}),
                 Some("person-brain"),
-                Some(&person.account_id),
+                Some(&person.local_account_id),
                 &state,
                 &host,
             ),
@@ -1140,7 +1141,7 @@ mod tests {
             person_agent_policy_get(
                 json!({}),
                 Some("person-brain"),
-                Some(&person.account_id),
+                Some(&person.local_account_id),
                 &host,
             ),
         )
@@ -1157,7 +1158,7 @@ mod tests {
                 person_agent_policy_get(
                     json!({"orgId":"foreign"}),
                     Some("person-brain"),
-                    Some(&person.account_id),
+                    Some(&person.local_account_id),
                     &host
                 )
             )
@@ -1173,7 +1174,7 @@ mod tests {
                 person_agent_policy_get(
                     json!({}),
                     Some("person-brain"),
-                    Some(&person.account_id),
+                    Some(&person.local_account_id),
                     &host
                 )
             )
@@ -1187,7 +1188,7 @@ mod tests {
             person_agent_lease_prepare(
                 json!({"runtimeId":"pi","provider":"provider","model":"model"}),
                 Some("person-brain"),
-                Some(&person.account_id),
+                Some(&person.local_account_id),
                 &state,
                 &host,
             ),
@@ -1325,14 +1326,26 @@ mod tests {
         let secret = minted["secret"].as_str().unwrap();
         let task = minted["ticketId"].as_str().unwrap();
         assert!(gateway
-            .person_validate_task_secret(&a.account_id, &person_member(&a), "pi", task, secret)
+            .person_validate_task_secret(
+                &a.local_account_id,
+                &person_member(&a),
+                "pi",
+                task,
+                secret
+            )
             .is_ok());
         assert!(gateway
-            .person_validate_task_secret(&b.account_id, &person_member(&b), "pi", task, secret)
+            .person_validate_task_secret(
+                &b.local_account_id,
+                &person_member(&b),
+                "pi",
+                task,
+                secret
+            )
             .is_err());
         assert!(gateway
             .person_validate_task_secret(
-                &a.account_id,
+                &a.local_account_id,
                 &person_member(&a),
                 "codex-acp",
                 task,
@@ -1344,7 +1357,7 @@ mod tests {
         assert_eq!(ticket.member, Some(person_member(&a)));
         assert_eq!(
             ticket.owner_account_id.as_deref(),
-            Some(a.account_id.as_str())
+            Some(a.local_account_id.as_str())
         );
         let overrides = gateway.tickets.provider_overrides(&ticket.ticket_id);
         assert_eq!(overrides[0].api_key.as_deref(), Some("p6d-org-lease-key"));
@@ -1381,7 +1394,13 @@ mod tests {
             1
         );
         assert!(gateway
-            .person_validate_task_secret(&a.account_id, &person_member(&a), "pi", task, secret)
+            .person_validate_task_secret(
+                &a.local_account_id,
+                &person_member(&a),
+                "pi",
+                task,
+                secret
+            )
             .is_err());
         assert_eq!(
             person_lease_mint(&a, request("opencode"), &gateway)

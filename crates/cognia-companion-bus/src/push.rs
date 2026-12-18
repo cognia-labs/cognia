@@ -155,13 +155,13 @@ impl PushDispatcher for NoopDispatcher {
     }
 }
 
-/// Whether `account_id` is a server-derived person partition id (`pb_` and
+/// Whether `local_account_id` is a server-derived person partition id (`pb_` and
 /// 24 lowercase hex digits), the only form [`PushTokenRegistry::for_account`]
 /// takes as a path component.
-pub fn is_partition_account_id(account_id: &str) -> bool {
-    account_id.len() == 27
-        && account_id.starts_with("pb_")
-        && account_id[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+pub fn is_partition_account_id(local_account_id: &str) -> bool {
+    local_account_id.len() == 27
+        && local_account_id.starts_with("pb_")
+        && local_account_id[3..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Per-device push token registry. Whether a device is currently listening
@@ -220,20 +220,20 @@ impl PushTokenRegistry {
 
     /// P5 tuple namespace (partition account, device). The legacy registry
     /// and JSON map remain unchanged; each person persists under their root.
-    pub fn for_account(self: &Arc<Self>, account_id: &str) -> Arc<Self> {
+    pub fn for_account(self: &Arc<Self>, local_account_id: &str) -> Arc<Self> {
         // Only server-derived account ids are accepted as path components.
-        assert!(is_partition_account_id(account_id));
+        assert!(is_partition_account_id(local_account_id));
         let mut partitions = self.partitions.write();
-        partitions.entry(account_id.into()).or_insert_with(|| {
+        partitions.entry(local_account_id.into()).or_insert_with(|| {
             match self.persistence.as_ref().and_then(|path| path.ancestors().nth(3)) {
-                Some(root) => Self::with_persistence(&root.join("persons").join(account_id)),
+                Some(root) => Self::with_persistence(&root.join("persons").join(local_account_id)),
                 None => Self::new(),
             }
         }).clone()
     }
 
-    pub fn forget_account(&self, account_id: &str) {
-        if let Some(registry) = self.partitions.write().remove(account_id) {
+    pub fn forget_account(&self, local_account_id: &str) {
+        if let Some(registry) = self.partitions.write().remove(local_account_id) {
             // Finish any current write before purge removes the root. Old
             // background delivery handles must never recreate that root.
             let _write = registry.persistence_lock.lock();

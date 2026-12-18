@@ -158,7 +158,7 @@ pub struct BrainConfig {
     /// `wss://127.0.0.1:<bound port>/internal/bridge`.
     pub bridge_url: String,
     pub data_dir: PathBuf,
-    pub account_id: String,
+    pub local_account_id: String,
     /// Stable 256-bit DEK from the encrypted server secret store. It is sent
     /// only through the child environment and never argv or logs.
     pub account_content_key: String,
@@ -188,7 +188,7 @@ impl BrainConfig {
         entry: PathBuf,
         port: u16,
         data_dir: PathBuf,
-        account_id: String,
+        local_account_id: String,
         account_content_key: String,
         host_id: String,
         tls_fingerprint: String,
@@ -200,7 +200,7 @@ impl BrainConfig {
             server_url: format!("https://127.0.0.1:{port}"),
             bridge_url: format!("wss://127.0.0.1:{port}/internal/bridge"),
             data_dir,
-            account_id,
+            local_account_id,
             account_content_key,
             host_id,
             tls_fingerprint,
@@ -233,7 +233,7 @@ pub fn build_brain_env(config: &BrainConfig, service_token: &str) -> Vec<(String
         ),
         (
             "COGNIA_LOCAL_ACCOUNT_ID".to_string(),
-            config.account_id.clone(),
+            config.local_account_id.clone(),
         ),
         (
             "COGNIA_ACCOUNT_CONTENT_KEY".to_string(),
@@ -444,7 +444,7 @@ impl BrainSupervisor {
             .then(|| config.recovery_dir.as_ref().map(StartupPolicyRuntime::new))
             .flatten();
         Arc::new(Self {
-            person_authority: person.then(|| cognia_companion::person_partition::PersonBrainAuthority::new(config.account_id.clone())),
+            person_authority: person.then(|| cognia_companion::person_partition::PersonBrainAuthority::new(config.local_account_id.clone())),
             startup,
             decision: parking_lot::Mutex::new(None),
             unhealthy_starts: parking_lot::Mutex::new(Vec::new()),
@@ -471,7 +471,7 @@ impl BrainSupervisor {
             running: self.running.load(Ordering::SeqCst),
             ready: self.ready(),
             restart_count: self.restart_count.load(Ordering::SeqCst),
-            rss_bytes: if self.person { ws_bridge::account_rss_bytes(&self.config.account_id) } else { ws_bridge::brain_rss_bytes() },
+            rss_bytes: if self.person { ws_bridge::account_rss_bytes(&self.config.local_account_id) } else { ws_bridge::brain_rss_bytes() },
             version: if self.person { None } else { ws_bridge::brain_hello().map(|h| h.brain_version) },
             refusal: if self.person { None } else { ws_bridge::brain_refusal() },
             parked: self.parked.load(Ordering::SeqCst),
@@ -660,8 +660,8 @@ impl BrainSupervisor {
         let issued = if self.person {
             let generation = self.person_authority.as_ref().and_then(|authority| authority.current())
                 .ok_or_else(|| "person child is not active".to_string())?;
-            cognia_companion::jwt::issue_person_brain_jwt(&secret, &self.config.account_id, &generation)
-        } else { issue_service_jwt(&secret, &self.config.account_id) };
+            cognia_companion::jwt::issue_person_brain_jwt(&secret, &self.config.local_account_id, &generation)
+        } else { issue_service_jwt(&secret, &self.config.local_account_id) };
         issued
             .map(|(token, _exp)| token)
             .map_err(|e| format!("failed to mint brain service token: {e}"))
@@ -671,7 +671,7 @@ impl BrainSupervisor {
 
     fn runtime_health(&self) -> Option<ws_bridge::BrainRuntimeHealth> {
         if self.person {
-            ws_bridge::connected_person_runtime_health(&self.config.account_id)
+            ws_bridge::connected_person_runtime_health(&self.config.local_account_id)
         } else {
             ws_bridge::connected_brain_runtime_health()
         }
@@ -682,7 +682,7 @@ impl BrainSupervisor {
     }
 
     fn connected(&self) -> bool {
-        if self.person { ws_bridge::account_connected(&self.config.account_id) } else { ws_bridge::bridge_connected() }
+        if self.person { ws_bridge::account_connected(&self.config.local_account_id) } else { ws_bridge::bridge_connected() }
     }
 
     /// Start the supervision loop. Runs until [`BrainSupervisor::shutdown`].
@@ -1222,7 +1222,7 @@ impl BrainSupervisor {
                 _ = refresh_ticker.tick() => {
                     match self.mint_token() {
                         Ok(token) => {
-                            let refreshed = if self.person { ws_bridge::send_account_token_refresh(&self.config.account_id, token) }
+                            let refreshed = if self.person { ws_bridge::send_account_token_refresh(&self.config.local_account_id, token) }
                                 else { ws_bridge::send_token_refresh(token) };
                             if let Err(e) = refreshed {
                                 log::warn!("brain supervisor: token refresh not delivered: {e}");
@@ -1479,7 +1479,7 @@ pub(crate) mod tests {
             server_url: "https://127.0.0.1:7890".into(),
             bridge_url: "wss://127.0.0.1:7890/internal/bridge".into(),
             data_dir: PathBuf::from("/data"),
-            account_id: "local_acct_a".into(),
+            local_account_id: "local_acct_a".into(),
             account_content_key: "11".repeat(32),
             host_id: "host-test".into(),
             tls_fingerprint: "ff00".into(),
@@ -1556,7 +1556,7 @@ pub(crate) mod tests {
         assert_eq!(person.child_env("token").await, expected);
         let token = person.mint_token().unwrap();
         assert!(cognia_companion::jwt::verify(&person.state.secret.read(), &token, "service").is_err());
-        assert_eq!(cognia_companion::jwt::verify(&person.state.secret.read(), &token, "person-brain").unwrap().account_id, Some(config.account_id));
+        assert_eq!(cognia_companion::jwt::verify(&person.state.secret.read(), &token, "person-brain").unwrap().account_id, Some(config.local_account_id));
     }
 
     #[tokio::test]
