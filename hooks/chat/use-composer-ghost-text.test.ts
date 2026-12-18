@@ -521,6 +521,22 @@ describe("useComposerGhostText — session isolation regression", () => {
     expect(mockBuildClient.mock.calls.at(-1)?.[0].override).toEqual({ model: "replacement-model" })
   })
 
+  it("requeries the existing draft after the session's provider account changes", async () => {
+    const complete = jest.fn(async (_prompt: string) => " first account")
+    mockBuildClient.mockReturnValue({ complete })
+    const { result, rerender } = renderHook(
+      ({ bound }) => useComposerGhostText({ session: bound, history: [], commands: COMMANDS }),
+      { initialProps: { bound: { id: "sess-1", accountId: "acct-a" } as never } }
+    )
+    act(() => result.current.feed("Continue"))
+    await waitFor(() => expect(result.current.ghost).toBe(" first account"))
+    complete.mockResolvedValue(" second account")
+    rerender({ bound: { id: "sess-1", accountId: "acct-b" } as never })
+    await waitFor(() => expect(result.current.ghost).toBe(" second account"))
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(mockBuildClient.mock.calls.at(-1)?.[0].session).toMatchObject({ accountId: "acct-b" })
+  })
+
   it("preserves IME/popup suppression when rebuilding for a new branch", async () => {
     mockChatState.sessions["sess-1"] = {
       messages: [{ role: "assistant", parts: [{ type: "text", text: "Old branch" }] }],

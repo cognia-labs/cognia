@@ -43,7 +43,7 @@ function docSearchState(overrides: Partial<RemoteDocSearchState> = {}): RemoteDo
     hostSupported: false,
     reach: { available: false },
     accounts: null,
-    accountId: null,
+    connectorAccountId: null,
     setAccountId: jest.fn(),
     items: [],
     loading: false,
@@ -1507,7 +1507,7 @@ describe("ComposerPopover — remote documents", () => {
         provider,
         hostSupported: true,
         accounts: [{ id: "b", label: "B" }],
-        accountId: "b",
+        connectorAccountId: "b",
         items: [
           {
             providerId: "lark",
@@ -1532,7 +1532,7 @@ describe("ComposerPopover — remote documents", () => {
         provider,
         hostSupported: true,
         accounts: [{ id: "cai_1", label: "Acme" }],
-        accountId: "cai_1",
+        connectorAccountId: "cai_1",
         items: [
           { providerId: "lark", kind: "doc", id: "d1", title: "Spec" },
           { providerId: "lark", kind: "bitable", id: "b1", title: "Roadmap" },
@@ -1552,7 +1552,7 @@ describe("ComposerPopover — remote documents", () => {
         provider,
         hostSupported: true,
         accounts: [{ id: "cai_1", label: "Acme" }],
-        accountId: "cai_1",
+        connectorAccountId: "cai_1",
         items: [{ providerId: "lark", kind: "doc", id: "d1", title: "Spec" }],
       })
     )
@@ -1561,7 +1561,7 @@ describe("ComposerPopover — remote documents", () => {
     expect(onPick).toHaveBeenCalledWith({
       kind: "doc",
       providerId: "lark",
-      accountId: "cai_1",
+      connectorAccountId: "cai_1",
       doc: { providerId: "lark", kind: "doc", id: "d1", title: "Spec" },
     })
   })
@@ -1597,7 +1597,7 @@ describe("ComposerPopover — remote documents", () => {
 
   it("asks the user to connect an account when none is selected", () => {
     useRemoteDocSearchMock.mockReturnValue(
-      docSearchState({ provider, hostSupported: true, accounts: [], accountId: null })
+      docSearchState({ provider, hostSupported: true, accounts: [], connectorAccountId: null })
     )
     setup(docTrigger("spec"))
     expect(screen.getByText("picker.noAccount")).toBeInTheDocument()
@@ -1609,7 +1609,7 @@ describe("ComposerPopover — remote documents", () => {
         provider,
         hostSupported: true,
         accounts: [{ id: "cai_1", label: "Acme" }],
-        accountId: "cai_1",
+        connectorAccountId: "cai_1",
         error: { code: "noPermission" },
       })
     )
@@ -1625,7 +1625,7 @@ describe("ComposerPopover — remote documents", () => {
         provider,
         hostSupported: true,
         accounts: [{ id: "cai_1", label: "Acme" }],
-        accountId: "cai_1",
+        connectorAccountId: "cai_1",
         linkOnly: true,
       })
     )
@@ -1639,7 +1639,7 @@ describe("ComposerPopover — remote documents", () => {
         provider,
         hostSupported: true,
         accounts: [{ id: "cai_1", label: "Acme Feishu" }],
-        accountId: "cai_1",
+        connectorAccountId: "cai_1",
       })
     )
     setup(docTrigger(""))
@@ -1663,7 +1663,7 @@ it("Preview preserves the trigger and pick behavior; Enter/Tab confirmation stil
       provider: { id: "google" } as never,
       hostSupported: true,
       reach: { available: true },
-      accountId: "a",
+      connectorAccountId: "a",
       accounts: [{ id: "a", label: "Alice", authorizationEpoch: "v1" }],
       items: [doc],
     })
@@ -1702,7 +1702,12 @@ it("Preview preserves the trigger and pick behavior; Enter/Tab confirmation stil
     ref.current!.confirm()
   })
   expect(onPick).toHaveBeenCalledTimes(1)
-  expect(onPick).toHaveBeenCalledWith({ kind: "doc", providerId: "google", accountId: "a", doc })
+  expect(onPick).toHaveBeenCalledWith({
+    kind: "doc",
+    providerId: "google",
+    connectorAccountId: "a",
+    doc,
+  })
 })
 
 // ── The active option, for assistive tech (F09) ────────────────────────────

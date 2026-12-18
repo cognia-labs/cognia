@@ -165,7 +165,12 @@ describe("TargetedInviteAccept", () => {
   })
 
   it("says why when shared chat is not offered, and spends the link", async () => {
-    mockAvailability = { state: "unavailable", reason: "turned_off", accountId: "a", checkedAt: 0 }
+    mockAvailability = {
+      state: "unavailable",
+      reason: "turned_off",
+      localAccountId: "a",
+      checkedAt: 0,
+    }
     const user = userEvent.setup()
     const onSettled = renderDialog()
 
@@ -180,7 +185,7 @@ describe("TargetedInviteAccept", () => {
     mockAvailability = {
       state: "unavailable",
       reason: "server_unreachable",
-      accountId: "a",
+      localAccountId: "a",
       checkedAt: 0,
     }
     const user = userEvent.setup()

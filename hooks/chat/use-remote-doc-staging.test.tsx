@@ -172,7 +172,9 @@ describe("useRemoteDocStaging", () => {
         }
       )
       const { stage } = renderStaging(intake)
-      await expect(stage({ providerId: doc.providerId, accountId: "a", doc })).resolves.toBeNull()
+      await expect(
+        stage({ providerId: doc.providerId, connectorAccountId: "a", doc })
+      ).resolves.toBeNull()
       expect(intake).toHaveBeenCalledTimes(1)
       expect(listAccounts).toHaveBeenCalledWith({
         credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
@@ -205,7 +207,7 @@ describe("useRemoteDocStaging", () => {
       try {
         const staged = await stage({
           providerId: "plugin:staging/docs",
-          accountId: "a",
+          connectorAccountId: "a",
           doc: {
             ...REF,
             providerId: "plugin:staging/docs",
@@ -233,7 +235,7 @@ describe("useRemoteDocStaging", () => {
         content({ completeness: { status: "partial", reasons: ["parse-degraded"] } }),
     })
     const { stage, acceptFiles } = renderStaging()
-    await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
     expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("could not be read"))
     expect(await readFile(acceptFiles.mock.calls[0][0][0])).toContain("parse-degraded")
     acceptFiles.mockClear()
@@ -241,7 +243,7 @@ describe("useRemoteDocStaging", () => {
     getProviderMock.mockReturnValue({
       fetch: async () => content({ text: " \n", completeness: { status: "partial", reasons: [] } }),
     })
-    expect(await stage({ providerId: "lark", accountId: "cai_1", doc: REF })).toBeNull()
+    expect(await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })).toBeNull()
     expect(acceptFiles).not.toHaveBeenCalled()
     expect(toast.success).not.toHaveBeenCalled()
     expect(toast.error).toHaveBeenCalledWith(expect.any(String), { id: "toast-1" })
@@ -273,7 +275,7 @@ describe("useRemoteDocStaging", () => {
     const { stage } = renderStaging()
     const pending = stage({
       providerId: "lark",
-      accountId: "a",
+      connectorAccountId: "a",
       doc: { ...REF, accountBinding: { accountId: "a", authorizationEpoch: "same" } },
     })
     await act(async () => {
@@ -291,7 +293,7 @@ describe("useRemoteDocStaging", () => {
     expect(
       await stage({
         providerId: "lark",
-        accountId: "b",
+        connectorAccountId: "b",
         doc: { ...REF, accountBinding: { accountId: "a" } },
       })
     ).toBeNull()
@@ -321,7 +323,7 @@ describe("useRemoteDocStaging", () => {
     const { stage, acceptFiles } = renderStaging()
     const pending = stage({
       providerId: "lark",
-      accountId: "a",
+      connectorAccountId: "a",
       doc: { ...REF, accountBinding: { accountId: "a", authorizationEpoch: "epoch" } },
     })
     await act(async () => {
@@ -345,7 +347,7 @@ describe("useRemoteDocStaging", () => {
     })
     const acceptFiles = stagingEverything()
     const { result, unmount } = renderHook(() => useRemoteDocStaging({ acceptFiles }), { wrapper })
-    const pending = result.current({ providerId: "lark", accountId: "cai_1", doc: REF })
+    const pending = result.current({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
     unmount()
     finish(content())
     expect(await pending).toBeNull()
@@ -357,7 +359,7 @@ describe("useRemoteDocStaging", () => {
     getProviderMock.mockReturnValue({ fetch: fetchDoc })
     const { stage, acceptFiles } = renderStaging()
 
-    const result = await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    const result = await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
 
     expect(fetchDoc).toHaveBeenCalledWith(REF, {
       credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
@@ -381,7 +383,7 @@ describe("useRemoteDocStaging", () => {
     })
     const { stage, acceptFiles } = renderStaging()
 
-    await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
 
     const [[files, options]] = acceptFiles.mock.calls as [
       [File[], { citations: ReadonlyMap<File, unknown> }],
@@ -398,14 +400,14 @@ describe("useRemoteDocStaging", () => {
   it("warns separately when the provider had to truncate", async () => {
     getProviderMock.mockReturnValue({ fetch: async () => content({ truncated: true }) })
     const { stage } = renderStaging()
-    await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
     expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("truncated"))
   })
 
   it("does not warn when nothing was truncated", async () => {
     getProviderMock.mockReturnValue({ fetch: async () => content() })
     const { stage } = renderStaging()
-    await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
     expect(toast.warning).not.toHaveBeenCalled()
   })
 
@@ -416,7 +418,7 @@ describe("useRemoteDocStaging", () => {
     getProviderMock.mockReturnValue({ fetch: async () => content({ truncated: true }) })
     const { stage } = renderStaging(jest.fn(async () => []))
 
-    const result = await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    const result = await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
 
     expect(result).toBeNull()
     expect(toast.success).not.toHaveBeenCalled()
@@ -432,7 +434,7 @@ describe("useRemoteDocStaging", () => {
       })
     )
 
-    const result = await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    const result = await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
 
     expect(result).toBeNull()
     expect(toast.success).not.toHaveBeenCalled()
@@ -446,7 +448,7 @@ describe("useRemoteDocStaging", () => {
       },
     })
     const { stage, acceptFiles } = renderStaging()
-    const result = await stage({ providerId: "lark", accountId: "cai_1", doc: REF })
+    const result = await stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
     expect(result).toBeNull()
     expect(acceptFiles).not.toHaveBeenCalled()
     expect(toast.error).toHaveBeenCalledWith("You do not have access to this document.", {
@@ -461,7 +463,9 @@ describe("useRemoteDocStaging", () => {
       },
     })
     const { stage } = renderStaging()
-    await expect(stage({ providerId: "lark", accountId: "cai_1", doc: REF })).resolves.toBeNull()
+    await expect(
+      stage({ providerId: "lark", connectorAccountId: "cai_1", doc: REF })
+    ).resolves.toBeNull()
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Could not reach"), {
       id: "toast-1",
     })
@@ -470,7 +474,9 @@ describe("useRemoteDocStaging", () => {
   it("reports an unregistered provider instead of throwing", async () => {
     getProviderMock.mockReturnValue(undefined)
     const { stage, acceptFiles } = renderStaging()
-    await expect(stage({ providerId: "ghost", accountId: "x", doc: REF })).resolves.toBeNull()
+    await expect(
+      stage({ providerId: "ghost", connectorAccountId: "x", doc: REF })
+    ).resolves.toBeNull()
     expect(acceptFiles).not.toHaveBeenCalled()
     expect(toast.error).toHaveBeenCalled()
   })
@@ -484,7 +490,7 @@ it("hands the fetched provenance to intake beside the same File's citation", asy
   const { stage, acceptFiles } = renderStaging()
   let file: File | null = null
   await act(async () => {
-    file = await stage({ providerId: "lark", accountId: "a", doc: REF })
+    file = await stage({ providerId: "lark", connectorAccountId: "a", doc: REF })
   })
   const options = acceptFiles.mock.calls[0][1]
   expect(options.provenance.get(file)).toMatchObject({
@@ -525,7 +531,7 @@ it.each(["dispose", "replace"])(
     const { stage, acceptFiles } = renderStaging()
     let pending!: Promise<File | null>
     act(() => {
-      pending = stage({ providerId: doc.providerId, accountId: "account", doc })
+      pending = stage({ providerId: doc.providerId, connectorAccountId: "account", doc })
     })
     await waitFor(() => expect(signal).toBeDefined())
     act(() => {

@@ -90,6 +90,7 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
         | "activeBranchByGroup"
         | "projectThread"
         | "projectId"
+        | "accountId"
       >
     | undefined
   >
@@ -98,7 +99,7 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
   isCostBudgetExhausted?: (input: {
     providerId?: string
     modelId?: string
-    accountId?: string
+    providerAccountId?: string
     usesApiKeyAuth?: boolean
     projectId?: string
   }) => Promise<boolean>
@@ -130,7 +131,8 @@ async function ownerSpendingLimitReason(
     ? await deps.getSession(sessionId)
     : await (await import("@/lib/db/sessions")).getSession(sessionId)
   const projectId = session?.projectId
-  const accountId = (session as { accountId?: string } | undefined)?.accountId
+  // The conversation's pinned provider login (ADR-0028), not the local profile.
+  const providerAccountId = session?.accountId
   const options = payload.options as SendOptions | undefined
   const provider = options?.provider
   const model = options?.model
@@ -139,7 +141,7 @@ async function ownerSpendingLimitReason(
   const scope = {
     ...(provider ? { providerId: provider } : {}),
     ...(model ? { modelId: model } : {}),
-    ...(accountId ? { accountId } : {}),
+    ...(providerAccountId ? { providerAccountId } : {}),
     ...(usesApiKeyAuth ? { usesApiKeyAuth: true } : {}),
     ...(projectId ? { projectId } : {}),
   }

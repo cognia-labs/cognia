@@ -46,11 +46,11 @@ export type SharedChatUnavailableReason = (typeof SHARED_CHAT_UNAVAILABLE_REASON
 export type SharedChatAvailability =
   /** Not asked yet: nothing is offered, and nothing is said to be missing. */
   | { state: "checking" }
-  | { state: "available"; accountId: string; checkedAt: number }
+  | { state: "available"; localAccountId: string; checkedAt: number }
   | {
       state: "unavailable"
       reason: SharedChatUnavailableReason
-      accountId: string
+      localAccountId: string
       checkedAt: number
     }
 
@@ -70,7 +70,7 @@ const TRANSIENT_REASONS: ReadonlySet<SharedChatUnavailableReason> = new Set([
 
 export interface SharedChatAvailabilityDeps {
   /** The account the answer is for: another account's answer is never shown. */
-  accountId: () => string
+  localAccountId: () => string
   clientEnabled: () => boolean
   /** Whether a server is configured for the active account (an e2e context counts). */
   hasServer: () => boolean
@@ -81,7 +81,7 @@ export interface SharedChatAvailabilityDeps {
 
 function defaultDeps(): SharedChatAvailabilityDeps {
   return {
-    accountId: getActiveAccountId,
+    localAccountId: getActiveAccountId,
     clientEnabled: () => isSharedChatClientEnabled(),
     hasServer: () =>
       (process.env.NEXT_PUBLIC_E2E === "1" &&
@@ -100,9 +100,9 @@ function defaultDeps(): SharedChatAvailabilityDeps {
 export async function probeSharedChatAvailability(
   deps: SharedChatAvailabilityDeps
 ): Promise<Exclude<SharedChatAvailability, { state: "checking" }>> {
-  const accountId = deps.accountId()
+  const localAccountId = deps.localAccountId()
   const unavailable = (reason: SharedChatUnavailableReason) =>
-    ({ state: "unavailable", reason, accountId, checkedAt: deps.now() }) as const
+    ({ state: "unavailable", reason, localAccountId, checkedAt: deps.now() }) as const
   if (!deps.clientEnabled()) return unavailable("turned_off")
   if (!deps.hasServer()) return unavailable("no_server")
   let health: CollabHealth | null
@@ -114,7 +114,7 @@ export async function probeSharedChatAvailability(
   if (!health) return unavailable("not_signed_in")
   if (!(health.features ?? []).includes(SHARED_CHAT_HEALTH_FEATURE))
     return unavailable("not_offered")
-  return { state: "available", accountId, checkedAt: deps.now() }
+  return { state: "available", localAccountId, checkedAt: deps.now() }
 }
 
 /**
@@ -161,7 +161,7 @@ function publish(next: SharedChatAvailability): void {
 
 function isStale(current: SharedChatAvailability, now: number): boolean {
   if (current.state === "checking") return true
-  if (current.accountId !== deps.accountId()) return true
+  if (current.localAccountId !== deps.localAccountId()) return true
   const ttl =
     current.state === "unavailable" && TRANSIENT_REASONS.has(current.reason)
       ? SHARED_CHAT_TRANSIENT_TTL_MS
@@ -175,7 +175,8 @@ function isStale(current: SharedChatAvailability, now: number): boolean {
  * account's word.
  */
 export function readSharedChatAvailability(): SharedChatAvailability {
-  if (snapshot.state !== "checking" && snapshot.accountId !== deps.accountId()) return CHECKING
+  if (snapshot.state !== "checking" && snapshot.localAccountId !== deps.localAccountId())
+    return CHECKING
   return snapshot
 }
 
@@ -191,13 +192,13 @@ export function refreshSharedChatAvailability(
     return Promise.resolve(snapshot)
   }
   // A probe for another account answers the wrong question: ask again.
-  if (inFlightAccountId !== null && inFlightAccountId !== deps.accountId()) {
+  if (inFlightAccountId !== null && inFlightAccountId !== deps.localAccountId()) {
     generation += 1
     inFlight = null
   }
   if (inFlight) return inFlight
   const asked = generation
-  inFlightAccountId = deps.accountId()
+  inFlightAccountId = deps.localAccountId()
   const probe = probeSharedChatAvailability(deps).then((result) => {
     if (asked === generation) {
       inFlight = null

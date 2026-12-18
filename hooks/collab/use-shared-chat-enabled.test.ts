@@ -30,7 +30,7 @@ describe("useSharedChatAvailability", () => {
     hasServer = true
     health = jest.fn(async () => SERVING)
     __setSharedChatAvailabilityDepsForTesting({
-      accountId: () => mockAccount,
+      localAccountId: () => mockAccount,
       hasServer: () => hasServer,
       readHealth: () => health(),
     })
@@ -71,7 +71,7 @@ describe("useSharedChatAvailability", () => {
     health.mockResolvedValueOnce({ status: "ok", collabProtocolVersion: 2, features: [] })
     rerender()
     await waitFor(() =>
-      expect(result.current).toMatchObject({ reason: "not_offered", accountId: "other" })
+      expect(result.current).toMatchObject({ reason: "not_offered", localAccountId: "other" })
     )
   })
 })

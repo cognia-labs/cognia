@@ -84,7 +84,6 @@ import {
   captureOutboundQueueScope,
   enqueueOnceInScope,
   enqueueInScope,
-  type EnqueueInput,
   type OutboundQueueScope,
 } from "@/lib/db/mobile-outbound-queue"
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -315,7 +314,8 @@ function ShareTargetPageInner({ params }: { params: ReturnType<typeof useSearchP
    * send again on a replayed share cannot produce a second message.
    */
   const queueShare = async (scope: OutboundQueueScope, session: ChatSession) => {
-    const input: Omit<EnqueueInput, "accountId" | "targetId"> = {
+    // The scope supplies the local account and target; the input carries the rest.
+    const input: Parameters<typeof enqueueInScope>[1] = {
       command: "connector_send",
       payload: { sessionId: session.id, segments: [{ type: "text", text: body }] },
       label: `Share → ${session.title ?? session.id}`,

@@ -341,7 +341,7 @@ export function SessionSettingsSheet({
       : null
   const { plan, keyOk } = useCredentialStatus({
     providerId: credentialProvider,
-    accountId: credentialProvider
+    providerAccountId: credentialProvider
       ? resolveAccountId(credentialProvider, session, character, credentialSettings)
       : undefined,
   })

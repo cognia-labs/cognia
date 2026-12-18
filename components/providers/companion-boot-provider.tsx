@@ -857,8 +857,8 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         subscribeAccount: (listener) => useAccountStore.subscribe(listener),
         book: companionCredentialBook(),
         bootSettled,
-        switchHost: ({ accountId, hostId }) =>
-          switchCompanionHost({ accountId, hostId, platform: "mobile" }),
+        switchHost: ({ localAccountId, hostId }) =>
+          switchCompanionHost({ accountId: localAccountId, hostId, platform: "mobile" }),
         signal: tap.signal,
       }).then((outcome) => {
         if (pendingTap === tap) pendingTap = null

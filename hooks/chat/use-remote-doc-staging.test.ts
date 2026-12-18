@@ -64,7 +64,7 @@ it("resolves a legacy binding before fetching and captures the real connection l
   }
   await act(async () => {
     expect(
-      await result.current({ providerId: "google", accountId: "default", doc })
+      await result.current({ providerId: "google", connectorAccountId: "default", doc })
     ).toBeInstanceOf(File)
   })
   expect(provider.resolveLegacyAccount).toHaveBeenCalledWith(
@@ -96,7 +96,7 @@ it("leaves an ambiguous legacy account unavailable without fetching or attaching
     expect(
       await result.current({
         providerId: "google",
-        accountId: "default",
+        connectorAccountId: "default",
         doc: {
           providerId: "google",
           kind: "doc",

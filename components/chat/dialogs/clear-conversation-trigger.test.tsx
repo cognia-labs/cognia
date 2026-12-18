@@ -24,6 +24,10 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { invalidateTranscriptRuntime } from "@/lib/chat/transcript/revision-events"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
@@ -245,5 +249,19 @@ describe("ClearConversationTrigger", () => {
     expect(useChatStore.getState().activeSessionId).toBe("ses_b")
     expect(useChatStore.getState().messages).toEqual([userMsg("b1")])
     expect(useChatStore.getState().sessions.ses_a?.messages).toEqual([])
+  })
+
+  it("refuses to clear once the runtime target moved to another local profile", async () => {
+    setActiveRuntimeTargetContext("acct_alpha", "local-host")
+    try {
+      const target = captureClearConversationTarget("ses_a")
+      expect(target.localAccountId).toBe("acct_alpha")
+      setActiveRuntimeTargetContext("acct_bravo", "local-host")
+      const clearMessages = jest.fn(async () => {})
+      await expect(executeClearConversation(target, clearMessages)).resolves.toBe("scope-changed")
+      expect(clearMessages).not.toHaveBeenCalled()
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
   })
 })

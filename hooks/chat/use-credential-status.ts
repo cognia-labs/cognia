@@ -46,7 +46,7 @@ import {
 export interface CredentialTarget {
   /** Null: credentials belong to an Agent/Host that this client cannot probe. */
   providerId?: string | null
-  accountId?: string | null
+  providerAccountId?: string | null
   /** Gateway tickets cannot reuse the desktop's Anthropic OAuth bearer. */
   gateway?: boolean
 }
@@ -82,8 +82,8 @@ export function useCredentialStatus(target: CredentialTarget = {}): CredentialSt
   const [keyOk, setKeyOk] = useState<boolean | null>(null)
   const [plan, setPlan] = useState<string | null>(null)
   const [resolvedTarget, setResolvedTarget] = useState<string | null>(null)
-  const { providerId, accountId, gateway = false } = target
-  const targetKey = JSON.stringify({ providerId, accountId, gateway })
+  const { providerId, providerAccountId, gateway = false } = target
+  const targetKey = JSON.stringify({ providerId, providerAccountId, gateway })
   const remoteKeys = useSyncExternalStore(
     subscribeRemoteHostKeyedProviders,
     remoteHostKeyedProviders,
@@ -114,7 +114,7 @@ export function useCredentialStatus(target: CredentialTarget = {}): CredentialSt
         settings.customProviders?.find((entry) => entry.id === providerId) ??
         settings.providerSettings?.[providerId]
       const selectedAccount =
-        accountId ??
+        providerAccountId ??
         (gateway
           ? settings.defaultAccountIds?.[definition?.id ?? providerId]
           : resolveAccountId(providerId, null, null, settings))
@@ -140,9 +140,9 @@ export function useCredentialStatus(target: CredentialTarget = {}): CredentialSt
         }
       }
       // A gateway with no account pin prefers a manual key over account defaults.
-      if (gateway && accountId === undefined && manual) return { keyOk: true, plan: null }
-      // Provider switches retain accountId; non-subscription providers do not consume it.
-      if (definition && selectedAccount && !(gateway && accountId === null)) {
+      if (gateway && providerAccountId === undefined && manual) return { keyOk: true, plan: null }
+      // Provider switches retain the provider login; non-subscription providers do not consume it.
+      if (definition && selectedAccount && !(gateway && providerAccountId === null)) {
         if (!accountAllowed) return { keyOk: false, plan: null }
         const account = await getAccountDetail(definition.id, selectedAccount)
         return {
@@ -153,7 +153,7 @@ export function useCredentialStatus(target: CredentialTarget = {}): CredentialSt
       if (manual || getAllProviders()[providerId]?.apiKeyRequired === false) {
         return { keyOk: true, plan: null }
       }
-      if (accountAllowed && !(gateway && accountId === null)) {
+      if (accountAllowed && !(gateway && providerAccountId === null)) {
         const active = await getActiveAccount(definition.id)
         if (active.activeAccountId) {
           const account = await getAccountDetail(definition.id, active.activeAccountId)
@@ -185,7 +185,7 @@ export function useCredentialStatus(target: CredentialTarget = {}): CredentialSt
         key === true || bearer === true ? true : key === false && bearer === false ? false : null,
       plan: nextPlan,
     }
-  }, [providerId, accountId, gateway, remoteKeys])
+  }, [providerId, providerAccountId, gateway, remoteKeys])
 
   useEffect(() => {
     let cancelled = false

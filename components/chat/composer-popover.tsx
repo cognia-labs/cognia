@@ -221,8 +221,8 @@ export type PopoverItem =
       kind: "doc"
       /** Owning `DocsProvider.id`, so the pick handler can resolve the fetcher. */
       providerId: string
-      /** Account the fetch must run as. */
-      accountId: string
+      /** Connector account the fetch must run as. */
+      connectorAccountId: string
       doc: RemoteDocRef
     }
   /**
@@ -851,25 +851,25 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
             : "",
         }
       }
-      const accountId = docSearch.accountId
-      const items: PopoverItem[] = accountId
+      const connectorAccountId = docSearch.connectorAccountId
+      const items: PopoverItem[] = connectorAccountId
         ? docSearch.items
             .filter(
               (doc) =>
                 !doc.accountBinding ||
-                (doc.accountBinding.accountId === accountId &&
+                (doc.accountBinding.accountId === connectorAccountId &&
                   doc.accountBinding.authorizationEpoch ===
-                    docSearch.accounts?.find((account) => account.id === accountId)
+                    docSearch.accounts?.find((account) => account.id === connectorAccountId)
                       ?.authorizationEpoch)
             )
             .map((doc) => ({
               kind: "doc" as const,
               providerId: docSearch.provider!.id,
-              accountId: doc.accountBinding?.accountId ?? accountId,
+              connectorAccountId: doc.accountBinding?.accountId ?? connectorAccountId,
               doc,
             }))
         : []
-      const empty = !accountId
+      const empty = !connectorAccountId
         ? tDocs("picker.noAccount")
         : docSearch.error
           ? tDocs(`errors.${docSearch.error.code}`, docSearch.error.params ?? {})
@@ -1320,7 +1320,7 @@ const ComposerPopoverPanel = forwardRef<ComposerPopoverHandle, Props>(function C
               </span>
             ) : (
               <Select
-                value={docSearch.accountId ?? undefined}
+                value={docSearch.connectorAccountId ?? undefined}
                 onValueChange={docSearch.setAccountId}
               >
                 <SelectTrigger

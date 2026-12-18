@@ -136,7 +136,7 @@ describe("credential route binding", () => {
     )
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: "openai",
-      accountId: "character-account",
+      providerAccountId: "character-account",
       gateway: false,
     })
   })
@@ -152,7 +152,7 @@ describe("credential route binding", () => {
     renderBadge(<ComposerCredentialBadge session={{ ...session, providerOverride: "deepseek" }} />)
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: "deepseek",
-      accountId: null,
+      providerAccountId: null,
       gateway: false,
     })
   })
@@ -179,7 +179,7 @@ describe("credential route binding", () => {
     )
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: "deepseek",
-      accountId: null,
+      providerAccountId: null,
       gateway: true,
     })
     expect(screen.queryByRole("status")).toBeNull()
@@ -193,7 +193,7 @@ describe("credential route binding", () => {
     expect(screen.getByRole("status", { name: "externalCredentialsRequired" })).toBeInTheDocument()
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: null,
-      accountId: undefined,
+      providerAccountId: undefined,
       gateway: false,
     })
   })
@@ -238,7 +238,7 @@ describe("credential route binding", () => {
     )
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: null,
-      accountId: "host-account",
+      providerAccountId: "host-account",
       gateway: true,
     })
     expect(screen.queryByRole("status")).toBeNull()
@@ -264,7 +264,7 @@ describe("the welcome's draft", () => {
     renderBadge(<ComposerCredentialBadge />)
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: "openai",
-      accountId: "ada-account",
+      providerAccountId: "ada-account",
       gateway: false,
     })
   })

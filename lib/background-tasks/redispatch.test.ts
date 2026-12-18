@@ -229,6 +229,31 @@ describe("verified background recovery", () => {
     expect(startDispatchRun).not.toHaveBeenCalled()
   })
 
+  it("parks recovery when the parent conversation's provider account changed", async () => {
+    const getSession = jest.requireMock<{ getSession: jest.Mock }>("@/lib/db/sessions").getSession
+    getSession.mockResolvedValue({ id: "chat-1", accountId: "codex-a" })
+    try {
+      const recovery = { ...(await recoverable()), phase: "dispatched" as const }
+      // The same pick still matches, so a tool-free run would restart...
+      const unchanged = await captureBackgroundDispatchRecovery({
+        sessionId: "chat-1",
+        executionSessionId: "child-session",
+        caller: recovery.caller,
+        target: { id: "explore" } as never,
+        toolsEnabled: false,
+      })
+      expect(unchanged.contextFingerprint).toBe(recovery.contextFingerprint)
+      // ...but re-pinning the conversation to another login must not replay it.
+      getSession.mockResolvedValue({ id: "chat-1", accountId: "codex-b" })
+      expect(
+        await redispatchBackgroundRun(record({ recovery, resumeAttempt: 1 }), { kind: "auto" })
+      ).toMatchObject({ ok: false, reason: "recovery-required" })
+      expect(startDispatchRun).not.toHaveBeenCalled()
+    } finally {
+      getSession.mockResolvedValue({ id: "chat-1" })
+    }
+  })
+
   it("parks changes to the definition", async () => {
     const recovery = await recoverable()
     getDispatchableSubagentDef

@@ -130,7 +130,7 @@ export function ComposerCredentialBadge({
   const { keyOk } = useCredentialStatus({
     providerId:
       hostOwned || (!agentId && characterId && character === undefined) ? null : providerId,
-    accountId: binding
+    providerAccountId: binding
       ? binding.accountId
       : providerId
         ? resolveAccountId(providerId, session, character, settings)

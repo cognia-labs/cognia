@@ -193,14 +193,14 @@ export async function acceptWorkSubmission(
   if (!validation.ok) throw new WorkSubmissionRejectedError("invalid_intent", validation.errors)
 
   const intent = validation.value
-  const { accountId } = intent.scope
+  const { accountId: localAccountId } = intent.scope
 
   // Idempotency is checked before any work is done so a redelivery is cheap
   // and, critically, cannot re-run `writeTranscript`.
-  const existing = await findWorkSubmissionByIdempotencyKey(accountId, intent.idempotencyKey)
+  const existing = await findWorkSubmissionByIdempotencyKey(localAccountId, intent.idempotencyKey)
   if (existing) return receiptFor(existing)
 
-  if ((await countOpenWorkSubmissions(accountId)) >= MAX_OPEN_WORK_SUBMISSIONS) {
+  if ((await countOpenWorkSubmissions(localAccountId)) >= MAX_OPEN_WORK_SUBMISSIONS) {
     throw new WorkSubmissionRejectedError("backlog_full", [
       `account has ${MAX_OPEN_WORK_SUBMISSIONS} unsettled submissions`,
     ])
@@ -217,13 +217,13 @@ export async function acceptWorkSubmission(
   // transaction auto-committing while we wait.
   const envelope = await sealWorkSubmissionPayload(
     JSON.stringify(input.input),
-    { accountId, submissionId: input.submissionId, kind: "input-batch" },
+    { accountId: localAccountId, submissionId: input.submissionId, kind: "input-batch" },
     deps
   )
 
   const submission: WorkSubmissionRow = {
     id: input.submissionId,
-    accountId,
+    accountId: localAccountId,
     idempotencyKey: intent.idempotencyKey,
     runId: input.runId,
     turnId: input.turnId,
@@ -293,7 +293,7 @@ export async function acceptWorkSubmission(
         // stop the second — after `writeTranscript` had already run.
         const raced = await db.workSubmissions
           .where("[accountId+idempotencyKey]")
-          .equals([accountId, intent.idempotencyKey])
+          .equals([localAccountId, intent.idempotencyKey])
           .first()
         if (raced) return raced
 
@@ -336,12 +336,17 @@ export async function acceptWorkSubmission(
                 runId: input.runId,
                 parent,
                 ...(input.localAuthorization === LOCAL_PERSON_RUN
-                  ? { authorizingPrincipal: { kind: "local-person" as const, accountId } }
+                  ? {
+                      authorizingPrincipal: {
+                        kind: "local-person" as const,
+                        accountId: localAccountId,
+                      },
+                    }
                   : {}),
                 ...(input.localAuthorization === LOCAL_PERSON_RUN
                   ? {
-                      requesters: [{ kind: "local-person", accountId }],
-                      actingPrincipal: { kind: "local-person", accountId },
+                      requesters: [{ kind: "local-person", accountId: localAccountId }],
+                      actingPrincipal: { kind: "local-person", accountId: localAccountId },
                     }
                   : {}),
               }
@@ -410,7 +415,7 @@ export async function acceptWorkSubmission(
 
 export interface BindWorkExecutionContextInput {
   submissionId: string
-  accountId: string
+  localAccountId: string
   contextBundleId: string
   context: FrozenExecutionContext
   executionFingerprint?: string
@@ -433,7 +438,7 @@ export async function bindWorkExecutionContext(
   const now = input.now ?? deps.now?.() ?? Date.now()
   const envelope = await sealWorkSubmissionPayload(
     JSON.stringify(input.context),
-    { accountId: input.accountId, submissionId: input.submissionId, kind: "context-bundle" },
+    { accountId: input.localAccountId, submissionId: input.submissionId, kind: "context-bundle" },
     deps
   )
   const bundle: Omit<ExecutionContextBundleRow, "submissionId"> = {

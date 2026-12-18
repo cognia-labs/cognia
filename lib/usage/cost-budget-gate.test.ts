@@ -424,7 +424,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
 
     const blocked = await enforceCostBudget({
       providerId: "codex",
-      accountId: "acc-1",
+      providerAccountId: "acc-1",
       modelId: "gpt-6.2-sol",
       loadSettings: load,
       now,
@@ -434,7 +434,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
 
     const exempt = await enforceCostBudget({
       providerId: "codex",
-      accountId: "acc-1",
+      providerAccountId: "acc-1",
       modelId: "codex-auto-review",
       loadSettings: load,
       now,
@@ -483,7 +483,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
         },
       }) as AppSettings
 
-    // Without explicit accountId, still resolves real-vault-acc from Dexie (never literal "default").
+    // Without explicit providerAccountId, still resolves real-vault-acc from Dexie (never literal "default").
     await expect(
       isCostBudgetExhausted({
         providerId: "codex",
@@ -545,7 +545,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
     })
   })
 
-  it("R01: maps external Codex/Claude-Code agent presets and respects per-session accountId", async () => {
+  it("R01: maps external Codex/Claude-Code agent presets and respects per-session providerAccountId", async () => {
     expect(resolveQuotaProtectionProvider("cognia:external-agent:codex")).toBe("codex")
     expect(resolveQuotaProtectionProvider("cognia:external-agent:codex-app-server")).toBe("codex")
     expect(resolveQuotaProtectionProvider("cognia:external-agent:claude-code")).toBe("anthropic")
@@ -589,7 +589,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
     // External codex-app-server turn bound to acc-a is paused.
     const blocked = await enforceCostBudget({
       providerId: "cognia:external-agent:codex-app-server",
-      accountId: "acc-a",
+      providerAccountId: "acc-a",
       modelId: "gpt-6.2-sol",
       loadSettings: load,
       now,
@@ -601,7 +601,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
     const allowed = await enforceCostBudget({
       providerId: "cognia:external-agent",
       externalAgentPreset: "codex",
-      accountId: "acc-b",
+      providerAccountId: "acc-b",
       modelId: "gpt-6.2-sol",
       loadSettings: load,
       now,
@@ -642,7 +642,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
     // Official Codex turn is paused even under Router+Fusion.
     const paused = await enforceOfficialQuotaProtection({
       providerId: "codex",
-      accountId: "acc-rf",
+      providerAccountId: "acc-rf",
       modelId: "gpt-6.2-sol",
       loadSettings: load,
       now,
@@ -705,7 +705,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
 
     const sonnet = await enforceCostBudget({
       providerId: "anthropic",
-      accountId: "acc-anth",
+      providerAccountId: "acc-anth",
       modelId: "claude-sonnet-5-5",
       loadSettings: load,
       now,
@@ -748,7 +748,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
 
     const apiKeyTurn = await enforceCostBudget({
       providerId: "anthropic",
-      accountId: "acc-anth",
+      providerAccountId: "acc-anth",
       modelId: "claude-sonnet-5-5",
       usesApiKeyAuth: true,
       loadSettings: load,
@@ -758,7 +758,7 @@ describe("official quota soft-brake in enforceCostBudget", () => {
     expect(
       await checkCostBudgetExhaustedReason({
         providerId: "anthropic",
-        accountId: "acc-anth",
+        providerAccountId: "acc-anth",
         modelId: "claude-sonnet-5-5",
         loadSettings: load,
         now,

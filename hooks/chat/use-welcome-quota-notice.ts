@@ -112,7 +112,7 @@ export function useWelcomeQuotaNotice({
     routeEligible &&
     account.subscriptionProvider !== null &&
     account.effectiveAccountId !== undefined
-  // Empty accountId short-circuits the Dexie live query in `useProviderLimits`.
+  // An empty provider-login id short-circuits the Dexie live query in `useProviderLimits`.
   const { snapshot } = useProviderLimits(
     account.subscriptionProvider ?? "anthropic",
     matched ? (account.effectiveAccountId ?? "") : ""

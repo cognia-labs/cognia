@@ -189,7 +189,7 @@ describe("useRemoteDocSearch — accounts", () => {
       })
     )
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "spec" }))
-    await waitFor(() => expect(result.current.accountId).toBe("a"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("a"))
     await flushDebounce()
     act(() => result.current.setAccountId("b"))
     await flushDebounce()
@@ -211,11 +211,11 @@ describe("useRemoteDocSearch — accounts", () => {
     })
     byPrefixMock.mockReturnValue(p)
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "spec" }))
-    await waitFor(() => expect(result.current.accountId).toBe("a"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("a"))
     await flushDebounce()
     expect(result.current.items[0]?.accountBinding).toEqual({ accountId: "a" })
     act(() => result.current.setAccountId("b"))
-    expect(result.current.accountId).toBe("b")
+    expect(result.current.connectorAccountId).toBe("b")
     expect(result.current.items).toEqual([])
     await flushDebounce()
     expect(result.current.items[0]?.accountBinding).toEqual({ accountId: "b" })
@@ -227,7 +227,7 @@ describe("useRemoteDocSearch — accounts", () => {
       ({ query }) => useRemoteDocSearch({ namespace: "lark:", query }),
       { initialProps: { query: "first" } }
     )
-    await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
     await flushDebounce()
     expect(result.current.items).toHaveLength(1)
     rerender({ query: "second" })
@@ -248,7 +248,7 @@ describe("useRemoteDocSearch — accounts", () => {
     })
     byPrefixMock.mockReturnValue(p)
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "spec" }))
-    await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
     await flushDebounce()
     expect(result.current.items[0]?.accountBinding?.authorizationEpoch).toBe("first")
     await act(async () => {
@@ -273,7 +273,7 @@ describe("useRemoteDocSearch — accounts", () => {
     rerender({ namespace: null })
     await act(async () => resolve([{ id: "stale", label: "Stale" }]))
     expect(result.current.accounts).toBeNull()
-    expect(result.current.accountId).toBeNull()
+    expect(result.current.connectorAccountId).toBeNull()
   })
 
   it("ignores account failures after the provider is closed", async () => {
@@ -311,7 +311,7 @@ describe("useRemoteDocSearch — accounts", () => {
   it("auto-selects the first account", async () => {
     byPrefixMock.mockReturnValue(provider())
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "" }))
-    await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
     expect(result.current.accounts).toEqual([{ id: "cai_1", label: "Acme" }])
   })
 
@@ -325,9 +325,9 @@ describe("useRemoteDocSearch — accounts", () => {
       })
     )
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "" }))
-    await waitFor(() => expect(result.current.accountId).toBe("a"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("a"))
     act(() => result.current.setAccountId("b"))
-    await waitFor(() => expect(result.current.accountId).toBe("b"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("b"))
   })
 
   it("surfaces an account-listing failure instead of showing an empty list", async () => {
@@ -392,7 +392,7 @@ describe("useRemoteDocSearch — keyword search", () => {
         ({ query }) => useRemoteDocSearch({ namespace: "lark:", query }),
         { initialProps: { query: "spec" } }
       )
-      await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+      await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
       await flushDebounce()
       expect(p.search).toHaveBeenCalledTimes(1)
       rerender({ query })
@@ -411,7 +411,7 @@ describe("useRemoteDocSearch — keyword search", () => {
     const { result, rerender } = renderHook(() =>
       useRemoteDocSearch({ namespace: "lark:", query: "spec" })
     )
-    await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
     await flushDebounce()
     hostProfileMock.mockReturnValue("web-standalone")
     rerender()
@@ -425,7 +425,7 @@ describe("useRemoteDocSearch — keyword search", () => {
     const p = provider()
     byPrefixMock.mockReturnValue(p)
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "spec" }))
-    await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
     expect(p.search).not.toHaveBeenCalled()
     await flushDebounce()
     await waitFor(() =>
@@ -455,7 +455,7 @@ describe("useRemoteDocSearch — keyword search", () => {
     })
     byPrefixMock.mockReturnValue(p)
     const { result } = renderHook(() => useRemoteDocSearch({ namespace: "lark:", query: "spec" }))
-    await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+    await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
     await flushDebounce()
     await waitFor(() => expect(result.current.error?.code).toBe("notAuthorized"))
     expect(result.current.error?.params).toEqual({ account: "Acme" })
@@ -486,7 +486,7 @@ it("aborts an in-flight search when its query changes or the hook unmounts", asy
       initialProps: { query: "first" },
     }
   )
-  await waitFor(() => expect(result.current.accountId).toBe("cai_1"))
+  await waitFor(() => expect(result.current.connectorAccountId).toBe("cai_1"))
   await flushDebounce()
   rerender({ query: "second" })
   expect(signals[0]?.aborted).toBe(true)

@@ -247,7 +247,7 @@ describe("selected-route credentials", () => {
   it("uses secret-free detail to check a selected account", async () => {
     mGetDetail.mockResolvedValue({ id: "selected-account", provider: "anthropic" })
     const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "anthropic", accountId: "selected-account" })
+      useCredentialStatus({ providerId: "anthropic", providerAccountId: "selected-account" })
     )
     await waitFor(() => expect(result.current.keyOk).toBe(true))
     expect(mGetDetail).toHaveBeenCalledWith("anthropic", "selected-account")
@@ -282,7 +282,7 @@ describe("selected-route credentials", () => {
       deepseek: { apiKey: "manual-key", enabled: true },
     } as never
     const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "deepseek", accountId: "old-anthropic-account" })
+      useCredentialStatus({ providerId: "deepseek", providerAccountId: "old-anthropic-account" })
     )
     await waitFor(() => expect(result.current.keyOk).toBe(true))
     expect(mGetAccount).not.toHaveBeenCalled()
@@ -319,7 +319,7 @@ describe("selected-route credentials", () => {
       anthropic: { apiKey: "other-account-key", enabled: true },
     } as never
     const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "anthropic", accountId: "missing-account" })
+      useCredentialStatus({ providerId: "anthropic", providerAccountId: "missing-account" })
     )
     await waitFor(() => expect(result.current.keyOk).toBe(false))
     expect(mGetDetail).toHaveBeenCalledWith("anthropic", "missing-account")

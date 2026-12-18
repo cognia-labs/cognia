@@ -68,7 +68,7 @@ async function seedReplayableSubmission(
   await bindWorkExecutionContext(
     {
       submissionId: "submission-1",
-      accountId: "account-1",
+      localAccountId: "account-1",
       contextBundleId: "context-1",
       context: {
         cwd: "/original/workspace",

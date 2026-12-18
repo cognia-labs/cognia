@@ -60,7 +60,7 @@ describe("ModuleRuntimeHost", () => {
     expect(mockStart).toHaveBeenCalledTimes(1)
     const [entries, ctx, options] = mockStart.mock.calls[0]!
     expect(entries).toEqual([squad])
-    expect(ctx).toMatchObject({ host: "desktop", accountId: "acct_a" })
+    expect(ctx).toMatchObject({ host: "desktop", localAccountId: "acct_a" })
     expect(options).toEqual({ after: undefined })
     unmount()
     expect(mockStop).toHaveBeenCalledTimes(1)
@@ -96,7 +96,7 @@ describe("ModuleRuntimeHost", () => {
     expect(mockStop).toHaveBeenCalledTimes(1)
     expect(mockStart).toHaveBeenCalledTimes(2)
     const [, ctx, options] = mockStart.mock.calls[1]!
-    expect(ctx).toMatchObject({ accountId: "acct_b" })
+    expect(ctx).toMatchObject({ localAccountId: "acct_b" })
     expect(options).toEqual({ after: firstStop })
   })
 })

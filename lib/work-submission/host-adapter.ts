@@ -194,7 +194,7 @@ export async function bindHostStateChatTurnContext(
     const result = await bindWorkExecutionContext(
       {
         submissionId: hostStateSubmissionId(action.actionId),
-        accountId: action.accountId,
+        localAccountId: action.accountId,
         contextBundleId: `context:${runId}`,
         context: {
           ...(sendOptions.cwd ? { cwd: sendOptions.cwd } : {}),

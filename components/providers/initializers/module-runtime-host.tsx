@@ -30,23 +30,23 @@ const log: RendererRuntimeContext["log"] = (level, message) => loggers.app[level
 
 export function ModuleRuntimeHost({ boot }: { boot?: ModuleRuntimeBoot }) {
   const accountRevision = useAccountStore((state) => state.accountRevision)
-  const accountId = useAccountStore((state) => state.unlockedAccountId)
+  const localAccountId = useAccountStore((state) => state.unlockedAccountId)
 
   useEffect(() => {
-    if (!accountId) return
+    if (!localAccountId) return
     if (isSecondaryOverlayRole(getWindowRole())) return
     const entries = rendererRuntimes(boot)
     if (!entries.length) return
     const key = boot ?? "main"
     const run = startModuleRuntimes(
       entries,
-      { host: RENDERER_HOST, accountId, log },
+      { host: RENDERER_HOST, localAccountId, log },
       { after: lastStop.get(key) }
     )
     return () => {
       lastStop.set(key, run.stop())
     }
-  }, [boot, accountRevision, accountId])
+  }, [boot, accountRevision, localAccountId])
 
   return null
 }

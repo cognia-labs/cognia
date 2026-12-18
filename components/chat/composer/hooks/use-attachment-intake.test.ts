@@ -202,7 +202,7 @@ describe("acceptFiles — the single gate", () => {
     act(() => {
       pending = view.result.current.stageRemoteDoc({
         providerId: "test",
-        accountId: "a",
+        connectorAccountId: "a",
         doc: { providerId: "test", kind: "doc", id: "id", title: "Doc" },
       })
     })
@@ -244,7 +244,7 @@ describe("acceptFiles — the single gate", () => {
     act(() => {
       pending = view.result.current.stageRemoteDoc({
         providerId: "test",
-        accountId: "a",
+        connectorAccountId: "a",
         doc: {
           providerId: "test",
           kind: "doc",
@@ -978,7 +978,7 @@ it("dock requests rejoin stageRemoteDoc only in the owning composer without edit
   }
   expect(requestComposerDocument({ sessionId: "other", doc })).toBe(false)
   expect(requestComposerDocument({ sessionId: "owner", doc })).toBe(true)
-  expect(stage).toHaveBeenCalledWith({ providerId: "google", accountId: "a", doc })
+  expect(stage).toHaveBeenCalledWith({ providerId: "google", connectorAccountId: "a", doc })
   expect(setInput).not.toHaveBeenCalled()
 })
 

@@ -119,7 +119,7 @@ export type ModuleRuntimeTeardown = () => void | Promise<void>
 export interface RendererRuntimeContext {
   host: Exclude<ModuleHost, "brain">
   /** The unlocked local account; the runtime restarts when it changes. */
-  accountId: string
+  localAccountId: string
   log: (level: "info" | "warn" | "error", message: string) => void
 }
 

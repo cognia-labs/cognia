@@ -388,7 +388,7 @@ describe("bindWorkExecutionContext", () => {
     const result = await bindWorkExecutionContext(
       {
         submissionId: "submission-1",
-        accountId: "account-1",
+        localAccountId: "account-1",
         contextBundleId: "bundle-1",
         context: { cwd: "/srv/project", projectId: "project-1", baseRef: "refs/heads/dev" },
         executionFingerprint: "aexf1-abc",
@@ -412,7 +412,7 @@ describe("bindWorkExecutionContext", () => {
     await bindWorkExecutionContext(
       {
         submissionId: "submission-1",
-        accountId: "account-1",
+        localAccountId: "account-1",
         contextBundleId: "bundle-1",
         context: { cwd: "/Users/me/secret-project", workspaceBindingRef: "workspace-main" },
         now: NOW,
@@ -435,7 +435,7 @@ describe("bindWorkExecutionContext", () => {
     await bindWorkExecutionContext(
       {
         submissionId: "submission-1",
-        accountId: "account-1",
+        localAccountId: "account-1",
         contextBundleId: "bundle-1",
         context: { projectId: "project-1" },
         now: NOW,
@@ -445,7 +445,7 @@ describe("bindWorkExecutionContext", () => {
     const second = await bindWorkExecutionContext(
       {
         submissionId: "submission-1",
-        accountId: "account-1",
+        localAccountId: "account-1",
         contextBundleId: "bundle-2",
         context: { projectId: "project-moved" },
         now: NOW + 1,

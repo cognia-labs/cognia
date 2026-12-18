@@ -25,7 +25,7 @@ const SERVING: CollabHealth = {
 
 function deps(overrides: Partial<SharedChatAvailabilityDeps> = {}): SharedChatAvailabilityDeps {
   return {
-    accountId: () => "acct",
+    localAccountId: () => "acct",
     clientEnabled: () => true,
     hasServer: () => true,
     readHealth: async () => SERVING,
@@ -38,7 +38,7 @@ describe("probeSharedChatAvailability", () => {
   it("is available when the server serves shared chat", async () => {
     await expect(probeSharedChatAvailability(deps())).resolves.toEqual({
       state: "available",
-      accountId: "acct",
+      localAccountId: "acct",
       checkedAt: 1_000,
     })
   })
@@ -65,7 +65,7 @@ describe("probeSharedChatAvailability", () => {
     await expect(probeSharedChatAvailability(deps(overrides))).resolves.toEqual({
       state: "unavailable",
       reason,
-      accountId: "acct",
+      localAccountId: "acct",
       checkedAt: 1_000,
     })
   })
@@ -81,18 +81,20 @@ describe("probeSharedChatAvailability", () => {
 describe("keepsSharedChatRunning", () => {
   it("keeps the plane up while offered or only out of reach", () => {
     expect(keepsSharedChatRunning({ state: "checking" })).toBe(false)
-    expect(keepsSharedChatRunning({ state: "available", accountId: "a", checkedAt: 0 })).toBe(true)
+    expect(keepsSharedChatRunning({ state: "available", localAccountId: "a", checkedAt: 0 })).toBe(
+      true
+    )
     expect(
       keepsSharedChatRunning({
         state: "unavailable",
         reason: "server_unreachable",
-        accountId: "a",
+        localAccountId: "a",
         checkedAt: 0,
       })
     ).toBe(true)
     for (const reason of ["turned_off", "no_server", "not_offered"] as const) {
       expect(
-        keepsSharedChatRunning({ state: "unavailable", reason, accountId: "a", checkedAt: 0 })
+        keepsSharedChatRunning({ state: "unavailable", reason, localAccountId: "a", checkedAt: 0 })
       ).toBe(false)
     }
   })
@@ -100,15 +102,15 @@ describe("keepsSharedChatRunning", () => {
 
 describe("sharedChatInertMessageKey", () => {
   it("names why an entry point is inert, and nothing once offered", () => {
-    expect(sharedChatInertMessageKey({ state: "available", accountId: "a", checkedAt: 0 })).toBe(
-      null
-    )
+    expect(
+      sharedChatInertMessageKey({ state: "available", localAccountId: "a", checkedAt: 0 })
+    ).toBe(null)
     expect(sharedChatInertMessageKey({ state: "checking" })).toBe("availability.checking")
     expect(
       sharedChatInertMessageKey({
         state: "unavailable",
         reason: "not_offered",
-        accountId: "a",
+        localAccountId: "a",
         checkedAt: 0,
       })
     ).toBe("unavailable.not_offered")
@@ -126,7 +128,7 @@ describe("the availability snapshot", () => {
     health = jest.fn(async () => SERVING)
     localStorage.clear()
     __setSharedChatAvailabilityDepsForTesting({
-      accountId: () => account,
+      localAccountId: () => account,
       hasServer: () => true,
       readHealth: () => health(),
       now: () => now,
@@ -182,7 +184,10 @@ describe("the availability snapshot", () => {
     expect(readSharedChatAvailability()).toEqual({ state: "checking" })
     await refreshSharedChatAvailability()
     expect(health).toHaveBeenCalledTimes(2)
-    expect(readSharedChatAvailability()).toMatchObject({ state: "available", accountId: "other" })
+    expect(readSharedChatAvailability()).toMatchObject({
+      state: "available",
+      localAccountId: "other",
+    })
   })
 
   it("asks again when the preference, the connection or the network changes", async () => {

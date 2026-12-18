@@ -182,7 +182,7 @@ describe("built-in handlers", () => {
 const docItem = {
   kind: "doc",
   providerId: "lark",
-  accountId: "acct_1",
+  connectorAccountId: "acct_1",
   doc: { id: "doc_1", kind: "doc", title: "Release plan", url: "https://x.feishu.cn/docx/doc_1" },
 } as unknown as PopoverItem
 

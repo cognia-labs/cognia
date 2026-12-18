@@ -201,7 +201,7 @@ describe("SessionSettingsSheet", () => {
     )
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: "openai",
-      accountId: "character-account",
+      providerAccountId: "character-account",
     })
   })
 
@@ -242,7 +242,7 @@ describe("SessionSettingsSheet", () => {
     )
     expect(mockCredentialStatus).toHaveBeenLastCalledWith({
       providerId: null,
-      accountId: undefined,
+      providerAccountId: undefined,
     })
     runtime.rememberSessionChoices([{ id: "external-sheet" }])
   })

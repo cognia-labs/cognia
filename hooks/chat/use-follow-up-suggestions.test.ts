@@ -431,6 +431,20 @@ describe("useFollowUpSuggestions — ownership and lifecycle regressions", () =>
     expect(mockSuggest).toHaveBeenCalledTimes(2)
   })
 
+  it("invalidates the same turn when the session's provider account changes", async () => {
+    const pinned = (accountId: string) =>
+      ({ ...(session as unknown as { id: string }), accountId }) as never
+    const { result, rerender } = renderHook(({ bound }) => useFollowUpSuggestions(bound), {
+      initialProps: { bound: pinned("acct-a") },
+    })
+    await waitFor(() => expect(result.current.suggestions).toEqual(["Continue B"]))
+    mockSuggest.mockResolvedValue(["Second account"])
+    rerender({ bound: pinned("acct-b") })
+    await waitFor(() => expect(result.current.suggestions).toEqual(["Second account"]))
+    expect(mockSuggest).toHaveBeenCalledTimes(2)
+    expect(mockBuildClient.mock.calls.at(-1)?.[0].session).toMatchObject({ accountId: "acct-b" })
+  })
+
   it("times out hung direct requests and exposes retry", async () => {
     jest.useFakeTimers()
     try {

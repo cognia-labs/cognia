@@ -221,7 +221,7 @@ export async function bindChatTurnContext(
     const result = await bindWorkExecutionContext(
       {
         submissionId: chatSubmissionId(input.runId),
-        accountId: scope.accountId,
+        localAccountId: scope.accountId,
         contextBundleId: `context:${input.runId}`,
         context: input.context,
         ...(input.executionFingerprint ? { executionFingerprint: input.executionFingerprint } : {}),

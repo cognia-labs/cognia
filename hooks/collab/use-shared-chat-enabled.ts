@@ -40,7 +40,7 @@ export function useSharedChatAvailability(): SharedChatAvailability {
     () => CHECKING
   )
   // The answer is per account: a switch asks again.
-  const accountId = useAccountStore((state) => state.unlockedAccountId)
+  const localAccountId = useAccountStore((state) => state.unlockedAccountId)
 
   useEffect(() => {
     void refreshSharedChatAvailability()
@@ -49,7 +49,7 @@ export function useSharedChatAvailability(): SharedChatAvailability {
     }
     document.addEventListener("visibilitychange", foreground)
     return () => document.removeEventListener("visibilitychange", foreground)
-  }, [accountId])
+  }, [localAccountId])
 
   return availability
 }

@@ -65,7 +65,7 @@ export interface RemoteDocSearchState {
   reach: DocsProviderReach
   /** `null` while the account list is loading. */
   accounts: readonly DocsProviderAccount[] | null
-  accountId: string | null
+  connectorAccountId: string | null
   setAccountId: (id: string) => void
   items: readonly RemoteDocRef[]
   loading: boolean
@@ -101,12 +101,12 @@ export function useRemoteDocSearch({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const accounts = provider === accountSnapshot?.provider ? accountSnapshot.accounts : null
   const account = accounts?.find((a) => a.id === selectedId) ?? accounts?.[0] ?? null
-  const accountId = account?.id ?? null
+  const connectorAccountId = account?.id ?? null
   const epoch = account?.authorizationEpoch
   const [result, setResult] = useState<{
     provider: DocsProvider
     query: string
-    accountId: string
+    connectorAccountId: string
     epoch?: string
     items: readonly RemoteDocRef[]
     error: RemoteDocSearchState["error"]
@@ -170,7 +170,7 @@ export function useRemoteDocSearch({
     if (matched) {
       return
     }
-    if (!searchable || !trimmed || !accountId) {
+    if (!searchable || !trimmed || !connectorAccountId) {
       return
     }
     // Cleanup must invalidate searches even when the next render takes a
@@ -180,7 +180,7 @@ export function useRemoteDocSearch({
     const handle = window.setTimeout(() => {
       void provider
         .search?.(trimmed, {
-          accountId,
+          accountId: connectorAccountId,
           credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
           ...(epoch ? { expectedAuthorizationEpoch: epoch } : {}),
           limit: DOC_SEARCH_LIMIT,
@@ -191,11 +191,15 @@ export function useRemoteDocSearch({
           setResult({
             provider,
             query: trimmed,
-            accountId,
+            connectorAccountId,
             epoch,
             items: (hits ?? []).map((ref) => {
               if (ref.providerId !== provider.id) throw new DocsProviderError("invalidRef")
-              return bindRemoteDocRef(ref, { id: accountId, label: "", authorizationEpoch: epoch })
+              return bindRemoteDocRef(ref, {
+                id: connectorAccountId,
+                label: "",
+                authorizationEpoch: epoch,
+              })
             }),
             error: null,
           })
@@ -206,7 +210,14 @@ export function useRemoteDocSearch({
             provider: provider.id,
             err: err instanceof Error ? err.message : String(err),
           })
-          setResult({ provider, query: trimmed, accountId, epoch, items: [], error: toError(err) })
+          setResult({
+            provider,
+            query: trimmed,
+            connectorAccountId,
+            epoch,
+            items: [],
+            error: toError(err),
+          })
         })
     }, DOC_SEARCH_DEBOUNCE_MS)
     return () => {
@@ -214,14 +225,14 @@ export function useRemoteDocSearch({
       controller.abort()
       window.clearTimeout(handle)
     }
-  }, [provider, hostSupported, matched, searchable, trimmed, accountId, epoch])
+  }, [provider, hostSupported, matched, searchable, trimmed, connectorAccountId, epoch])
   /* eslint-enable react-hooks/set-state-in-effect */
 
   const chooseAccount = useCallback((id: string) => setSelectedId(id), [])
   const currentResult =
     result?.provider === provider &&
     result.query === trimmed &&
-    result.accountId === accountId &&
+    result.connectorAccountId === connectorAccountId &&
     result.epoch === epoch
       ? result
       : null
@@ -231,7 +242,13 @@ export function useRemoteDocSearch({
     return currentResult?.items ?? []
   }, [hostSupported, matched, account, currentResult])
   const loading = Boolean(
-    provider && hostSupported && !matched && searchable && trimmed && accountId && !currentResult
+    provider &&
+    hostSupported &&
+    !matched &&
+    searchable &&
+    trimmed &&
+    connectorAccountId &&
+    !currentResult
   )
   const error =
     (provider === accountSnapshot?.provider ? accountSnapshot.error : null) ??
@@ -247,7 +264,7 @@ export function useRemoteDocSearch({
       hostSupported,
       reach,
       accounts,
-      accountId,
+      connectorAccountId,
       setAccountId: chooseAccount,
       items,
       loading,
@@ -259,7 +276,7 @@ export function useRemoteDocSearch({
       hostSupported,
       reach,
       accounts,
-      accountId,
+      connectorAccountId,
       chooseAccount,
       items,
       loading,

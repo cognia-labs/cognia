@@ -94,7 +94,7 @@ export function remoteDocToFile(content: RemoteDocContent): File {
 
 export interface RemoteDocStagingItem {
   providerId: string
-  accountId: string
+  connectorAccountId: string
   doc: RemoteDocRef
 }
 
@@ -160,7 +160,7 @@ export function useRemoteDocStaging({
         destinationCurrent() &&
         getDocsProvider(item.providerId) === provider
       let binding = item.doc.accountBinding
-      let accountId = item.accountId
+      let connectorAccountId = item.connectorAccountId
       let doc = item.doc
       let verified = !binding
       let validationVersion = 0
@@ -200,14 +200,14 @@ export function useRemoteDocStaging({
         let file: File
         try {
           if (item.doc.providerId !== item.providerId) throw new DocsProviderError("invalidRef")
-          assertRemoteDocBinding(item.doc, item.accountId, binding?.authorizationEpoch)
+          assertRemoteDocBinding(item.doc, item.connectorAccountId, binding?.authorizationEpoch)
           if (binding && provider.resolveLegacyAccount) {
             const resolved = await resolveDocsAccountBinding(provider, binding, undefined, {
               credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
             })
             if (!resolved) throw new DocsProviderError("notAuthorized")
             binding = resolved
-            accountId = resolved.accountId
+            connectorAccountId = resolved.accountId
             doc = { ...doc, accountBinding: resolved }
           }
           unsubscribe = provider.subscribeAccounts?.(() => {
@@ -218,7 +218,7 @@ export function useRemoteDocStaging({
             return null
           }
           content = await provider.fetch(doc, {
-            accountId,
+            accountId: connectorAccountId,
             credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
             ...(binding?.authorizationEpoch
               ? { expectedAuthorizationEpoch: binding.authorizationEpoch }
@@ -253,7 +253,7 @@ export function useRemoteDocStaging({
         let staged: readonly File[]
         try {
           provenance = await captureKeptCopyProvenance(content, {
-            accountId,
+            accountId: connectorAccountId,
             authorizationEpoch: binding?.authorizationEpoch,
           })
           staged = await acceptFiles([file], {

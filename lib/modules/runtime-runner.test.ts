@@ -18,7 +18,7 @@ function entry(
 
 function context() {
   const log = jest.fn<void, Parameters<RendererRuntimeContext["log"]>>()
-  const ctx: RendererRuntimeContext = { host: "desktop", accountId: "acct", log }
+  const ctx: RendererRuntimeContext = { host: "desktop", localAccountId: "acct", log }
   return { ctx, log }
 }
 

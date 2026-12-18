@@ -42,6 +42,7 @@ import { providerIdForPreset } from "@/lib/ai/agent/external/config/preset-provi
 import { externalAgentIdFromProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 import { useSettingsStore } from "@/stores/settings"
+import type { ProviderLimits } from "@/types/subscription"
 import {
   evaluateOfficialQuotaProtection,
   recordQuotaWindows,
@@ -82,8 +83,8 @@ export interface EnforceCostBudgetInput {
   externalAgentPreset?: string
   /** Model being called (used for per-model quota limits & free-model exemptions). */
   modelId?: string
-  /** Active subscription account id, if known. */
-  accountId?: string
+  /** Active provider subscription login (ADR-0028), if known. Not the local profile. */
+  providerAccountId?: string
   /** True when the turn explicitly authenticates with a pay-as-you-go API key instead of an OAuth subscription. */
   usesApiKeyAuth?: boolean
   /** Workspace the send belongs to. Scopes the per-project ceilings (ADR-0204). */
@@ -256,11 +257,16 @@ async function resolveActiveSubscriptionAccountId(
   }
 }
 
+/** Persisted quota rows keep their provider login under the contract's indexed key. */
+function rowProviderAccountId(row: ProviderLimits): string | undefined {
+  return row.accountId
+}
+
 async function readStoredQuotaWindows(
   provider: "anthropic" | "codex",
-  accountId: string | null
+  providerAccountId: string | null
 ): Promise<{
-  accountId: string
+  providerAccountId: string
   windows: NormalizedQuotaWindow[]
   priorGoodWindows: NormalizedQuotaWindow[]
   lookupFailed: boolean
@@ -269,14 +275,17 @@ async function readStoredQuotaWindows(
     const { getDb } = await import("@/lib/db/schema")
     const db = getDb()
     const limitRows = await db.providerLimits.where("provider").equals(provider).toArray()
-    const filteredLimits = accountId
-      ? limitRows.filter((row) => row.accountId === accountId)
+    const filteredLimits = providerAccountId
+      ? limitRows.filter((row) => rowProviderAccountId(row) === providerAccountId)
       : limitRows
     const sorted = [...filteredLimits].sort((a, b) => b.fetchedAt - a.fetchedAt)
     const latestLimits = sorted[0] ?? null
     const latestSnap =
       provider === "anthropic" ? await db.subscriptionUsage.orderBy("fetchedAt").last() : undefined
-    const effectiveAccountId = accountId ?? latestLimits?.accountId ?? `${provider}-default`
+    const effectiveAccountId =
+      providerAccountId ??
+      (latestLimits ? rowProviderAccountId(latestLimits) : undefined) ??
+      `${provider}-default`
 
     // For Anthropic, `providerLimits` (OAuth endpoint poll) and `subscriptionUsage`
     // (live chat response headers) both carry 5h/7d windows. Honour newest-wins
@@ -285,12 +294,14 @@ async function readStoredQuotaWindows(
     if (latestSnap && (!latestLimits || latestSnap.fetchedAt > latestLimits.fetchedAt)) {
       const snapWindows = windowsFromAnthropicSnapshot(latestSnap)
       if (snapWindows.length > 0) {
-        const lastGood = sorted.find((row) => row.accountId === effectiveAccountId && !row.error)
+        const lastGood = sorted.find(
+          (row) => rowProviderAccountId(row) === effectiveAccountId && !row.error
+        )
         const perModelWindows = lastGood
           ? windowsFromProviderLimits(lastGood).filter((w) => Boolean(w.modelScope))
           : []
         return {
-          accountId: effectiveAccountId,
+          providerAccountId: effectiveAccountId,
           windows: [...snapWindows, ...perModelWindows],
           priorGoodWindows: [],
           lookupFailed: false,
@@ -299,7 +310,7 @@ async function readStoredQuotaWindows(
     }
 
     if (latestLimits) {
-      const scoped = sorted.filter((row) => row.accountId === effectiveAccountId)
+      const scoped = sorted.filter((row) => rowProviderAccountId(row) === effectiveAccountId)
       if (latestLimits.error) {
         const lastGood = scoped.find((row) => !row.error)
         const lastGoodWindows = lastGood ? windowsFromProviderLimits(lastGood) : []
@@ -310,7 +321,7 @@ async function readStoredQuotaWindows(
           (!lastGood || latestSnap.fetchedAt > lastGood.fetchedAt)
         const perModelFromGood = lastGoodWindows.filter((w) => Boolean(w.modelScope))
         return {
-          accountId: effectiveAccountId,
+          providerAccountId: effectiveAccountId,
           windows: [],
           priorGoodWindows: preferSnap ? [...snapWindows, ...perModelFromGood] : lastGoodWindows,
           lookupFailed: true,
@@ -319,7 +330,7 @@ async function readStoredQuotaWindows(
       const windows = windowsFromProviderLimits(latestLimits)
       if (windows.length > 0) {
         return {
-          accountId: effectiveAccountId,
+          providerAccountId: effectiveAccountId,
           windows,
           priorGoodWindows: [],
           lookupFailed: false,
@@ -329,21 +340,21 @@ async function readStoredQuotaWindows(
 
     if (latestSnap) {
       return {
-        accountId: effectiveAccountId,
+        providerAccountId: effectiveAccountId,
         windows: windowsFromAnthropicSnapshot(latestSnap),
         priorGoodWindows: [],
         lookupFailed: false,
       }
     }
     return {
-      accountId: effectiveAccountId,
+      providerAccountId: effectiveAccountId,
       windows: [],
       priorGoodWindows: [],
       lookupFailed: false,
     }
   } catch {
     return {
-      accountId: accountId ?? `${provider}-default`,
+      providerAccountId: providerAccountId ?? `${provider}-default`,
       windows: [],
       priorGoodWindows: [],
       lookupFailed: true,
@@ -355,7 +366,12 @@ async function checkOfficialQuotaSoftBrake(
   settings: AppSettings | null | undefined,
   input: Pick<
     EnforceCostBudgetInput,
-    "providerId" | "externalAgentPreset" | "modelId" | "accountId" | "usesApiKeyAuth" | "now"
+    | "providerId"
+    | "externalAgentPreset"
+    | "modelId"
+    | "providerAccountId"
+    | "usesApiKeyAuth"
+    | "now"
   >
 ): Promise<QuotaProtectionDecision | null> {
   const provider = resolveQuotaProtectionProvider(input.providerId, input.externalAgentPreset)
@@ -364,15 +380,18 @@ async function checkOfficialQuotaSoftBrake(
   const cfg =
     provider === "anthropic" ? settings?.subscriptionSettings : settings?.codexSubscriptionSettings
   if (!cfg?.quotaProtectionEnabled) return null
-  const resolvedAccountId = await resolveActiveSubscriptionAccountId(provider, input.accountId)
+  const resolvedAccountId = await resolveActiveSubscriptionAccountId(
+    provider,
+    input.providerAccountId
+  )
   const stored = await readStoredQuotaWindows(provider, resolvedAccountId)
   const now = input.now ?? Date.now()
   if (stored.lookupFailed && stored.priorGoodWindows.length > 0) {
-    recordQuotaWindows(provider, stored.accountId, stored.priorGoodWindows, now)
+    recordQuotaWindows(provider, stored.providerAccountId, stored.priorGoodWindows, now)
   }
   const decision = evaluateOfficialQuotaProtection({
     provider,
-    accountId: stored.accountId,
+    providerAccountId: stored.providerAccountId,
     modelId: input.modelId,
     config: {
       enabled: true,
@@ -398,7 +417,7 @@ export async function enforceOfficialQuotaProtection(
     | "providerId"
     | "externalAgentPreset"
     | "modelId"
-    | "accountId"
+    | "providerAccountId"
     | "usesApiKeyAuth"
     | "loadSettings"
     | "now"
@@ -547,7 +566,7 @@ export async function checkCostBudgetExhaustedReason(
     | "providerId"
     | "externalAgentPreset"
     | "modelId"
-    | "accountId"
+    | "providerAccountId"
     | "usesApiKeyAuth"
     | "projectId"
     | "loadSettings"
@@ -589,7 +608,7 @@ export async function isCostBudgetExhausted(
     | "providerId"
     | "externalAgentPreset"
     | "modelId"
-    | "accountId"
+    | "providerAccountId"
     | "usesApiKeyAuth"
     | "projectId"
     | "loadSettings"

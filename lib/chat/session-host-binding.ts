@@ -118,13 +118,13 @@ export async function sessionHostWorkspaceRoots(origin: TaskWorkspaceOrigin): Pr
 }
 
 export function sessionHostOriginForId(hostId: string | null): TaskWorkspaceOrigin {
-  const accountId = getActiveRuntimeTargetContext()?.accountId
+  const localAccountId = getActiveRuntimeTargetContext()?.accountId
   return hostId === null
     ? { kind: "local" }
     : {
         kind: "remote",
         hostId,
-        ...(accountId ? { accountId } : {}),
+        ...(localAccountId ? { accountId: localAccountId } : {}),
       }
 }
 

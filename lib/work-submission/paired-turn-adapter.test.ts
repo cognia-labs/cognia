@@ -282,6 +282,22 @@ describe("admitPairedChatTurn", () => {
     expect(await getDb().messages.count()).toBe(0)
     expect(await getDb().workSubmissions.count()).toBe(0)
 
+    // A conversation pinned to a provider login is checked against that
+    // login's quota, not the local profile the pairing belongs to.
+    exhausted.mockClear()
+    await getDb().sessions.update("session-1", { accountId: "codex-pinned" } as never)
+    await expect(
+      admitPairedChatTurn(
+        request({ options: { provider: "codex" } }),
+        deps({ isCostBudgetExhausted: exhausted })
+      )
+    ).resolves.toMatchObject({ admitted: false, refusal: { code: "cost_budget_exceeded" } })
+    expect(exhausted).toHaveBeenCalledWith({
+      providerId: "codex",
+      providerAccountId: "codex-pinned",
+      projectId: "alpha",
+    })
+
     // A Host without work submissions still holds its owner to the limit.
     clearActiveRuntimeTargetContext()
     await expect(

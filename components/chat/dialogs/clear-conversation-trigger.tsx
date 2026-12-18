@@ -33,20 +33,23 @@ import { loggers } from "@cognia/logging"
 export interface ClearConversationTarget {
   sessionId: string
   runtimeTargetId: string | null
-  accountId: string | null
+  localAccountId: string | null
   dbScope: DatabaseScopeSnapshot | null
 }
 
-function readCurrentRuntimeContext(): { accountId: string | null; runtimeTargetId: string | null } {
+function readCurrentRuntimeContext(): {
+  localAccountId: string | null
+  runtimeTargetId: string | null
+} {
   try {
     const ctx =
       typeof getActiveRuntimeTargetContext === "function" ? getActiveRuntimeTargetContext() : null
     return {
-      accountId: ctx?.accountId ?? null,
+      localAccountId: ctx?.accountId ?? null,
       runtimeTargetId: ctx?.targetId ?? null,
     }
   } catch {
-    return { accountId: null, runtimeTargetId: null }
+    return { localAccountId: null, runtimeTargetId: null }
   }
 }
 
@@ -60,10 +63,10 @@ function tryCaptureDbScope(): DatabaseScopeSnapshot | null {
 
 /** Freeze the target conversation + account/host/DB scope when opening confirmation. */
 export function captureClearConversationTarget(sessionId: string): ClearConversationTarget {
-  const { accountId, runtimeTargetId } = readCurrentRuntimeContext()
+  const { localAccountId, runtimeTargetId } = readCurrentRuntimeContext()
   return {
     sessionId,
-    accountId,
+    localAccountId,
     runtimeTargetId,
     dbScope: tryCaptureDbScope(),
   }
@@ -72,7 +75,7 @@ export function captureClearConversationTarget(sessionId: string): ClearConversa
 function isTargetScopeStillActive(target: ClearConversationTarget): boolean {
   if (target.dbScope && !target.dbScope.isActive()) return false
   const current = readCurrentRuntimeContext()
-  if (current.accountId !== target.accountId) return false
+  if (current.localAccountId !== target.localAccountId) return false
   if (current.runtimeTargetId !== target.runtimeTargetId) return false
   return true
 }

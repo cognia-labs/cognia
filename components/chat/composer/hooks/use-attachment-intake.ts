@@ -353,7 +353,7 @@ export function useAttachmentIntake({
       onComposerDocumentRequest(destinationKey, (doc) => {
         void stageRemoteDoc({
           providerId: doc.providerId,
-          accountId: doc.accountBinding!.accountId,
+          connectorAccountId: doc.accountBinding!.accountId,
           doc,
         })
       }),

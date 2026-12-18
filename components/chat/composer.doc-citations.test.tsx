@@ -61,7 +61,7 @@ const searchState = {
   hostSupported: true,
   reach: { available: true },
   accounts: [{ id: "cai_1", label: "Acme" }],
-  accountId: "cai_1",
+  connectorAccountId: "cai_1",
   setAccountId: () => undefined,
   items: [
     {
