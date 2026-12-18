@@ -39,5 +39,8 @@
   "groupConvert": "From another ecosystem",
   "moreActions": "More plugin actions",
   "syncing": "Syncing registry…",
-  "syncRegistryHint": "Refresh the marketplace catalog and mark installed plugins that have updates."
+  "syncRegistryHint": "Refresh the marketplace catalog and mark installed plugins that have updates.",
+  "installHint": "Install a plugin from a file, URL, Git, a Cogpack or another ecosystem",
+  "checkUpdatesWithCount": "{count, plural, one {# update available} other {# updates available}} — review and install",
+  "checkUpdatesHint": "Check installed plugins for updates"
 }

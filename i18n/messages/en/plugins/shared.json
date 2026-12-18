@@ -11,5 +11,10 @@
   "installing": "Installing…",
   "retry": "Retry",
   "uninstall": "Uninstall",
-  "uninstalling": "Uninstalling…"
+  "uninstalling": "Uninstalling…",
+  "permissionCount": {
+    "aria": "{count, plural, =1 {Declares 1 permission} other {Declares # permissions}}",
+    "ariaSensitive": "{count, plural, =1 {Declares 1 permission} other {Declares # permissions}}, {sensitive, plural, =1 {1 sensitive} other {# sensitive}}",
+    "label": "{count, plural, =1 {1 permission} other {# permissions}}"
+  }
 }

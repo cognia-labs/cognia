@@ -11,5 +11,9 @@
   "missingHint": "Not found on your PATH. Install it to scaffold and hot-reload plugins.",
   "probing": "Checking…",
   "reveal": "Reveal",
-  "title": "cognia CLI"
+  "title": "cognia CLI",
+  "footLine": "Cognia CLI · {detail}",
+  "footMissing": "not installed",
+  "footBridgeDown": "{version} · bridge offline",
+  "footDesktopOnly": "desktop app only"
 }

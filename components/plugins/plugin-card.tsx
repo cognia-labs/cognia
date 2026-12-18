@@ -18,11 +18,10 @@
 import { memo, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
-import { ShieldCheckIcon, AlertTriangleIcon, CircleAlertIcon } from "lucide-react"
+import { CircleAlertIcon } from "lucide-react"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { isPluginRowErrored } from "@/hooks/plugins/use-plugins"
 import { usePluginErrorMessage } from "@/hooks/plugins/use-plugin-error-message"
-import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -30,6 +29,7 @@ import { cn } from "@/lib/utils"
 import { getAllContributions } from "@/lib/plugin/contracts/capability-contributions"
 import { PluginRowActionsMenu } from "./plugin-row-actions-menu"
 import { PluginSignatureBadge, type SignatureState } from "./plugin-signature-badge"
+import { PluginPermissionCount } from "./_shared/plugin-permission-count"
 import { PluginSimulatedBadge } from "./_shared/plugin-simulated-badge"
 import { PluginActivationProgress } from "./plugin-activation-progress"
 import { PluginCompatibilityBadge } from "./_shared/plugin-compatibility-badge"
@@ -40,8 +40,6 @@ import { PluginAvatar } from "./plugin-avatar"
 import { PluginContributionChip } from "./_shared/plugin-contribution-chip"
 import { PluginSourceBadge } from "./plugin-source-badge"
 import { PluginStartupHoldBadge } from "./plugin-startup-hold"
-
-const DANGEROUS = new Set<string>(DANGEROUS_PERMISSIONS)
 
 interface Props {
   plugin: PluginRow
@@ -78,10 +76,6 @@ export const PluginCard = memo(function PluginCard({
   const describePluginError = usePluginErrorMessage()
   const isLoading = status === "loading" || status === "enabling" || status === "updating"
   const permissions = (plugin.manifest as { permissions?: string[] })?.permissions ?? []
-  const permissionCount = permissions.length
-  // The guard's canonical list, not a hand-picked four: network egress, chat
-  // interception, secrets writes and the rest are just as sensitive.
-  const dangerousPermissions = permissions.filter((p) => DANGEROUS.has(p))
   const signatureState: SignatureState = (() => {
     const sig = (plugin.manifest as { signature?: { verified?: boolean; failed?: boolean } })
       ?.signature
@@ -196,21 +190,7 @@ export const PluginCard = memo(function PluginCard({
           <PluginSourceBadge source={plugin.source} />
           <PluginSignatureBadge state={signatureState} compact className="relative z-10" />
           <PluginSimulatedBadge pluginId={plugin.id} />
-          {permissionCount > 0 && (
-            <span className="flex items-center gap-1 whitespace-nowrap">
-              <ShieldCheckIcon className="size-3 shrink-0" />
-              {t("permissionCount", { count: permissionCount })}
-              {dangerousPermissions.length > 0 && (
-                <AlertTriangleIcon
-                  className="size-3 shrink-0 text-destructive"
-                  role="img"
-                  aria-label={t("dangerousPermissionsAria", {
-                    count: dangerousPermissions.length,
-                  })}
-                />
-              )}
-            </span>
-          )}
+          <PluginPermissionCount permissions={permissions} variant="label" />
         </div>
         <PluginStatusPill
           // A lifecycle error never reaches `row.status`; say "Error" here

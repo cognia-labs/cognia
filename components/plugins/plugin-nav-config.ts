@@ -1,7 +1,9 @@
 // Static navigation map for the /plugins 3-pane shell. Mirrors the shape of
 // `components/settings/settings-nav-config.ts` (sections grouped by area,
 // each item carries an i18n label key + lucide icon). The plugin nav is
-// flatter than settings: the rail itself is 4 flat top-level sections.
+// flatter than settings: the rail is the four user workspaces (Library,
+// Discover, Agent packages, Governance) with the one developer entry,
+// Devtools, pinned to its foot beside the Cognia CLI status.
 // Library's status filters and Governance's aggregate views also live here
 // — not because the rail nests them (it no longer does), but because both
 // lists are static navigation maps and the header's `PluginSectionToolbar`
@@ -39,6 +41,14 @@ export interface PluginNavItem {
    * mobile, so the entry is not rendered there rather than rendered broken.
    */
   featureFlag?: "devtools" | "desktop"
+  /**
+   * Where the desktop rail draws the entry. `"top"` (the default) is the
+   * workspace list; `"foot"` is the single developer entry pinned to the
+   * rail's bottom edge with the CLI status, so Devtools is reachable from
+   * exactly one place instead of a rail row plus a toolbar chip. The phone
+   * body has no rail and lists every section in order regardless.
+   */
+  placement?: "top" | "foot"
 }
 
 export interface PluginLibrarySubItem {
@@ -63,7 +73,13 @@ export const PLUGIN_NAV_SECTIONS: ReadonlyArray<PluginNavItem> = [
     featureFlag: "desktop",
   },
   { section: "governance", labelKey: "governance", icon: ShieldCheckIcon },
-  { section: "devtools", labelKey: "devtools", icon: WrenchIcon, featureFlag: "devtools" },
+  {
+    section: "devtools",
+    labelKey: "devtools",
+    icon: WrenchIcon,
+    featureFlag: "devtools",
+    placement: "foot",
+  },
 ]
 
 export const PLUGIN_LIBRARY_SUBFILTERS: ReadonlyArray<PluginLibrarySubItem> = [
@@ -119,6 +135,11 @@ export function visiblePluginSections({
   return PLUGIN_NAV_SECTIONS.filter(
     (item) => item.featureFlag !== "devtools" || devtoolsEnabled
   ).map((item) => ({ ...item, disabled: item.featureFlag === "desktop" && !isDesktop }))
+}
+
+/** Whether the desktop rail pins a section to its foot. */
+export function isFootNavEntry(item: Pick<PluginNavItem, "placement">): boolean {
+  return item.placement === "foot"
 }
 
 /**

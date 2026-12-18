@@ -11,5 +11,9 @@
   "missingHint": "未在 PATH 上找到。安装后即可脚手架和热重载插件。",
   "probing": "检测中…",
   "reveal": "在文件夹中显示",
-  "title": "cognia CLI"
+  "title": "cognia CLI",
+  "footLine": "Cognia CLI · {detail}",
+  "footMissing": "未安装",
+  "footBridgeDown": "{version} · 网桥离线",
+  "footDesktopOnly": "仅桌面端"
 }

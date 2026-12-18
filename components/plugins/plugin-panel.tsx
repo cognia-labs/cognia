@@ -222,9 +222,10 @@ function NewShellLayout({ onCheckUpdates, onSyncRegistry, syncing }: NewShellLay
           }
           // The grouped Install menu (group labels, desktop-only notes) does
           // not fit `primaryAction.menu`, so Library's actions stay one
-          // free-form strip: cogset, CLI chip, Check for updates, and Install
-          // last, in the slot the header keeps for its primary button. A typed
-          // Check for updates would be drawn after Install.
+          // free-form strip: cogset, Check for updates, and Install last, in
+          // the slot the header keeps for its primary button. A typed Check for
+          // updates would be drawn after Install. The CLI status lives at the
+          // foot of the nav, beside Devtools.
           actions={
             isLibrary ? (
               <PluginPanelToolbar layout="header" onCheckUpdates={onCheckUpdates} />

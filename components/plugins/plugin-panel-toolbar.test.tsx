@@ -18,6 +18,21 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
+// Tooltips are presentation; the trigger and its accessible name are what
+// these tests drive. A passthrough keeps them out of Radix's provider rule.
+jest.mock("@/components/ui/tooltip", () => ({
+  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  TooltipContent: ({ children }: { children: React.ReactNode }) => (
+    <span data-testid="tooltip-content">{children}</span>
+  ),
+}))
+
+let updateAvailable = 0
+jest.mock("@/hooks/plugins/use-plugins", () => ({
+  usePlugins: () => ({ totals: { updateAvailable } }),
+}))
+
 const setImportStaging = jest.fn()
 jest.mock("@/stores/plugins", () => ({
   usePluginsStore: (selector: (s: unknown) => unknown) => selector({ setImportStaging }),
@@ -245,7 +260,7 @@ describe("PluginPanelToolbar", () => {
     expect(sync).toHaveTextContent("syncing")
   })
 
-  it("compact layout folds Check for updates into the overflow and drops the CLI chip", () => {
+  it("compact layout folds Check for updates into the overflow", () => {
     const onCheckUpdates = jest.fn()
     render(<PluginPanelToolbar layout="compact" onCheckUpdates={onCheckUpdates} />)
     const items = screen.getAllByTestId("plugin-check-updates")
@@ -457,7 +472,37 @@ describe("PluginPanelToolbar", () => {
     render(<PluginPanelToolbar onCheckUpdates={() => {}} onSyncRegistry={() => {}} />)
     const checkLabel = screen.getByText("checkUpdates")
     expect(checkLabel.className).toContain("hidden")
-    expect(checkLabel.className).toContain("@3xl/feature-header:inline")
+    expect(checkLabel.className).toContain("@2xl/feature-header:inline")
+  })
+
+  it("carries the pending update count on Check for updates", () => {
+    updateAvailable = 3
+    try {
+      render(<PluginPanelToolbar layout="header" onCheckUpdates={() => {}} />)
+      const check = screen.getByTestId("plugin-check-updates")
+      expect(screen.getByTestId("plugin-check-updates-count")).toHaveTextContent("3")
+      expect(check).toHaveAttribute("aria-label", 'checkUpdatesWithCount:{"count":3}')
+    } finally {
+      updateAvailable = 0
+    }
+  })
+
+  it("hides the count and names the action plainly when nothing is waiting", () => {
+    render(<PluginPanelToolbar layout="header" onCheckUpdates={() => {}} />)
+    expect(screen.queryByTestId("plugin-check-updates-count")).toBeNull()
+    expect(screen.getByTestId("plugin-check-updates")).toHaveAttribute("aria-label", "checkUpdates")
+  })
+
+  it("leaves the Cognia CLI status to the rail's Devtools entry", () => {
+    render(<PluginPanelToolbar layout="header" onCheckUpdates={() => {}} />)
+    expect(screen.queryByTestId("cli-status-chip")).toBeNull()
+  })
+
+  it("names the Install menu and marks it as a menu with a chevron", () => {
+    render(<PluginPanelToolbar layout="header" />)
+    const install = screen.getByTestId("plugin-install-trigger")
+    expect(install).toHaveAttribute("aria-label", "installHint")
+    expect(install.querySelector("svg.lucide-chevron-down")).not.toBeNull()
   })
 })
 

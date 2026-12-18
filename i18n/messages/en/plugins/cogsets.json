@@ -19,7 +19,9 @@
     "queued": "Sent to your desktop. It switches to {name} when it is online.",
     "switched": "Switched to {name}",
     "switchFailed": "Could not switch to {name}",
-    "triggerLabel": "Cogset"
+    "triggerLabel": "Cogset",
+    "triggerTooltip": "Running Cogset: {name} ({members}). Switch, manage or share",
+    "triggerTooltipNone": "No Cogset applied. Switch, manage or share"
   },
   "confirmRuns": {
     "title": "Switch while agents are running?",

@@ -44,7 +44,7 @@
 
 import { memo, useEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
-import { CircleAlertIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react"
+import { CircleAlertIcon, TriangleAlertIcon } from "lucide-react"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { isPluginRowErrored } from "@/hooks/plugins/use-plugins"
@@ -56,6 +56,7 @@ import { getAllContributions } from "@/lib/plugin/contracts/capability-contribut
 import { PluginCompatibilityBadge } from "../_shared/plugin-compatibility-badge"
 import { PluginRowActionsMenu } from "../plugin-row-actions-menu"
 import { PluginSignatureBadge, type SignatureState } from "../plugin-signature-badge"
+import { PluginPermissionCount } from "../_shared/plugin-permission-count"
 import { PluginSourceBadge, isDevelopmentSource, parsePluginSource } from "../plugin-source-badge"
 import { PluginActivationProgress } from "../plugin-activation-progress"
 import { PluginRuntimeWarnings, PluginStatusPill } from "../plugin-status-badge"
@@ -94,6 +95,9 @@ function readAuthor(manifest: PluginRow["manifest"]): string | undefined {
 // Memoized: the list re-renders on every store change (search keystrokes,
 // selection, detail focus) while row objects keep their identity across
 // re-filters, so memo limits the work to rows whose own props changed.
+
+const NO_PERMISSIONS: readonly string[] = []
+
 export const PluginLibraryRow = memo(function PluginLibraryRow({
   plugin,
   selected,
@@ -127,7 +131,7 @@ export const PluginLibraryRow = memo(function PluginLibraryRow({
   const updateAvailable = !!(plugin.manifest as { updateAvailable?: boolean })?.updateAvailable
   const parsedSource = parsePluginSource(plugin.source)
   const developmentSource = parsedSource !== null && isDevelopmentSource(parsedSource)
-  const permissionCount = (plugin.manifest as { permissions?: string[] })?.permissions?.length ?? 0
+  const permissions = (plugin.manifest as { permissions?: string[] })?.permissions ?? NO_PERMISSIONS
   const author = readAuthor(plugin.manifest)
   const contributions = useMemo(
     () => getAllContributions(plugin.capabilities, plugin.manifest),
@@ -224,12 +228,10 @@ export const PluginLibraryRow = memo(function PluginLibraryRow({
             </Badge>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {permissionCount > 0 && (
-              <span className="hidden items-center gap-1 text-xs text-muted-foreground @md/plugin-list:flex">
-                <ShieldCheckIcon className="size-3" />
-                {permissionCount}
-              </span>
-            )}
+            <PluginPermissionCount
+              permissions={permissions}
+              className="hidden @md/plugin-list:inline-flex"
+            />
             {/* Icon-only until the list has room: the words are long, they
                 repeat on every row on a browser build, and the tooltip says
                 the same thing. */}

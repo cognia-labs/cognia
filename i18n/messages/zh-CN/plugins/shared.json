@@ -11,5 +11,10 @@
   "installing": "安装中…",
   "retry": "重试",
   "uninstall": "卸载",
-  "uninstalling": "卸载中…"
+  "uninstalling": "卸载中…",
+  "permissionCount": {
+    "aria": "声明了 {count} 项权限",
+    "ariaSensitive": "声明了 {count} 项权限，其中 {sensitive} 项敏感",
+    "label": "{count} 项权限"
+  }
 }

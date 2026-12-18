@@ -56,9 +56,14 @@ jest.mock("@/hooks/plugins/use-cogsets", () => ({
   useInstalledPluginSummaries: () => ({ plugins: [], byId: new Map(), loading: false }),
 }))
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render as rtlRender, screen } from "@testing-library/react"
+import type { ReactElement } from "react"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 import { CogsetSwitcher } from "./cogset-switcher"
+
+// The trigger carries a tooltip; the app mounts one provider at the runtime.
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })
 
 function open() {
   fireEvent.pointerDown(screen.getByTestId("cogset-switcher"), { button: 0, ctrlKey: false })
@@ -85,6 +90,19 @@ describe("CogsetSwitcher", () => {
     expect(trigger.textContent).toContain("Dev")
     expect(trigger.textContent).toContain("partial")
     expect(trigger.getAttribute("aria-label")).toBe('aria:{"name":"Dev"}')
+  })
+
+  it("shows how many plugins the running cogset holds and draws a menu chevron", () => {
+    render(<CogsetSwitcher />)
+    const trigger = screen.getByTestId("cogset-switcher")
+    expect(screen.getByTestId("cogset-switcher-count")).toHaveTextContent(
+      String(view.effective!.cogset.members.length)
+    )
+    expect(trigger.querySelector("svg.lucide-chevron-down")).not.toBeNull()
+    // The noun only shows where the header has room for it.
+    expect(screen.getByTestId("cogset-switcher-noun").className).toContain(
+      "@2xl/feature-header:inline"
+    )
   })
 
   it("marks a session override and a workspace binding", () => {

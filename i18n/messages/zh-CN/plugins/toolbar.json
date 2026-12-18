@@ -39,5 +39,8 @@
   "groupConvert": "从其他生态转换",
   "moreActions": "更多插件操作",
   "syncing": "正在同步注册表…",
-  "syncRegistryHint": "刷新插件市场目录，并标记有可用更新的已安装插件。"
+  "syncRegistryHint": "刷新插件市场目录，并标记有可用更新的已安装插件。",
+  "installHint": "从文件、URL、Git、Cogpack 或其他生态安装插件",
+  "checkUpdatesWithCount": "{count} 个插件可更新，点击查看并安装",
+  "checkUpdatesHint": "检查已安装插件的更新"
 }

@@ -19,7 +19,9 @@
     "queued": "已发送到桌面端，桌面端在线时会切换到{name}。",
     "switched": "已切换到{name}",
     "switchFailed": "无法切换到{name}",
-    "triggerLabel": "Cogset"
+    "triggerLabel": "Cogset",
+    "triggerTooltip": "正在运行的 Cogset：{name}（{members}）。切换、管理或分享",
+    "triggerTooltipNone": "未应用 Cogset。切换、管理或分享"
   },
   "confirmRuns": {
     "title": "在 Agent 运行时切换？",

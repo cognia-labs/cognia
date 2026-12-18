@@ -4,13 +4,17 @@
 // plugin's manifest has a verified publisher signature. Drives off the
 // `signature` blob inside the manifest (set by the marketplace at install).
 //
+// Verified is a green check badge, not a shield: the shield is Governance's
+// mark, and the permission count beside it used to draw one too, so a row read
+// "shield 4, shield" with two different meanings.
+//
 // The explanation is behind a `PluginHint` (focusable button, tooltip on
 // hover, popover on tap). In `compact` mode the badge is a bare icon, so the
 // trigger's accessible name carries the state ("Publisher signature:
 // Unverified") that the icon alone cannot.
 
 import { useTranslations } from "next-intl"
-import { ShieldCheckIcon, ShieldAlertIcon, ShieldOffIcon } from "lucide-react"
+import { BadgeCheckIcon, ShieldAlertIcon, ShieldOffIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { PluginHint } from "./_shared/plugin-hint"
 
@@ -32,8 +36,9 @@ export function PluginSignatureBadge({ state, signer, compact, className }: Prop
     switch (state) {
       case "verified":
         return {
-          Icon: ShieldCheckIcon,
-          variant: "secondary" as const,
+          Icon: BadgeCheckIcon,
+          variant: "outline" as const,
+          className: "border-success/30 bg-success/10 text-success-ink",
           labelKey: "verified",
           tooltipKey: "verifiedTooltip",
         }
@@ -62,6 +67,7 @@ export function PluginSignatureBadge({ state, signer, compact, className }: Prop
   })()
 
   const { Icon, variant, labelKey, tooltipKey } = visual
+  const tone = "className" in visual ? visual.className : undefined
 
   const stateLabel = t(labelKey as never)
 
@@ -77,7 +83,7 @@ export function PluginSignatureBadge({ state, signer, compact, className }: Prop
         </>
       }
     >
-      <Badge variant={variant}>
+      <Badge variant={variant} className={tone} data-state={state}>
         <Icon className="size-3" aria-hidden />
         {!compact && <span className="ml-1 text-xs">{stateLabel}</span>}
       </Badge>

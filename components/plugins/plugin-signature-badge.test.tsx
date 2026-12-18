@@ -55,4 +55,12 @@ describe("PluginSignatureBadge", () => {
     expect(await screen.findByText("failedTooltip")).toBeInTheDocument()
     expect(screen.getByText("Acme")).toBeInTheDocument()
   })
+
+  it("marks a verified publisher with a green check badge, not a shield", () => {
+    const { container } = render(<PluginSignatureBadge state="verified" compact />)
+    expect(container.querySelector("svg.lucide-badge-check")).not.toBeNull()
+    expect(container.querySelector("svg.lucide-shield-check")).toBeNull()
+    const badge = container.querySelector('[data-state="verified"]')
+    expect(badge?.className).toContain("text-success-ink")
+  })
 })

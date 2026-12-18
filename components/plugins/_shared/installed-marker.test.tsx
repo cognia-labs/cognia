@@ -51,9 +51,7 @@ describe("InstalledMarker", () => {
       screen.getByRole("button", { name: enMessages.plugins.shared.installedDesktopOnly })
     )
     expect(
-      await screen.findByText(
-        (enMessages.plugins.shared as Record<string, string>).installedDesktopOnlyHint!
-      )
+      await screen.findByText(enMessages.plugins.shared.installedDesktopOnlyHint)
     ).toBeInTheDocument()
   })
 })

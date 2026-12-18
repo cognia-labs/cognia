@@ -18,12 +18,16 @@
 // buttons in a row, with Convert and Sync competing with Install for the eye.
 // `layout="compact"` (the phone) keeps Install and the cogset visible and
 // folds Check for updates into the overflow menu too. `layout="header"` (the
-// desktop /plugins page) draws the cogset switcher, the CLI chip, Check for
-// updates and then Install, in that order. Install cannot be the header's
-// typed `primaryAction` (its group labels and desktop-only notes do not fit
-// `primaryAction.menu`), so it ends this strip instead, which is where the
-// header draws its primary button; a typed secondary action would have been
-// drawn after it. The registry sync is the header's refresh glyph.
+// desktop /plugins page) follows the header's slot order after its refresh
+// glyph: [Cogset ▾] → [Check for updates N] → [+ Install ▾]. Install cannot be
+// the header's typed `primaryAction` (its group labels and desktop-only notes
+// do not fit `primaryAction.menu`), so it ends this strip instead, which is
+// where the header draws its primary button. The registry sync is the
+// header's refresh glyph.
+//
+// The Cognia CLI status is not here. It belongs to the developer corner and
+// lives on the rail's pinned Devtools entry (`plugin-nav-sidebar.tsx`); a chip
+// in the Library toolbar was a second, unlabelled door to the same place.
 //
 // The desktop-only lanes are RENDERED EVERYWHERE and disabled off the desktop
 // shell, not hidden. Hiding them collapsed three different answers into one
@@ -48,10 +52,12 @@ import {
   FileArchiveIcon,
   GitMergeIcon,
   ArrowRightLeftIcon,
+  ChevronDownIcon,
   MoreHorizontalIcon,
   PackageIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -63,6 +69,7 @@ import {
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { cn } from "@/lib/utils"
 import { usePluginsStore } from "@/stores/plugins"
+import { usePlugins } from "@/hooks/plugins/use-plugins"
 import { PluginInstallFromUrlDialog } from "./dialogs/plugin-install-from-url-dialog"
 import { PluginInstallFromGithubDialog } from "./dialogs/plugin-install-from-github-dialog"
 import { PluginSignedInstallFromUrlDialog } from "./dialogs/plugin-signed-install-from-url-dialog"
@@ -70,7 +77,6 @@ import { PluginWasmFromGitDialog } from "./dialogs/plugin-wasm-from-git-dialog"
 import { useInstallWasmFromLocal } from "./dialogs/install-wasm-plugin-button"
 import { useLoadUnpackedFlow } from "./dialogs/load-unpacked-button"
 import { PluginConversionDialog } from "./dialogs/plugin-conversion-dialog"
-import { CliStatusChip } from "./cli-status-chip"
 import { CogsetSwitcher } from "./cogsets/cogset-switcher"
 import { useCogpackImport } from "./cogpacks/use-cogpack-import"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
@@ -128,6 +134,7 @@ export function PluginPanelToolbar({
   const wasmLocal = useInstallWasmFromLocal()
   const loadUnpacked = useLoadUnpackedFlow()
   const wasmAvailable = canUseTauriInvoke()
+  const updateCount = usePlugins().totals.updateAvailable
 
   const handleInstallFromFile = async () => {
     setBusy(true)
@@ -184,17 +191,24 @@ export function PluginPanelToolbar({
 
   const installMenu = (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="sm"
-          disabled={busy || wasmLocal.busy}
-          className="pointer-coarse:h-10"
-          data-testid="plugin-install-trigger"
-        >
-          <PlusIcon className="size-3.5 mr-1.5" />
-          {t("install")}
-        </Button>
-      </DropdownMenuTrigger>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              size="sm"
+              disabled={busy || wasmLocal.busy}
+              className="gap-1.5 shadow-sm shadow-primary/15 pointer-coarse:h-10"
+              aria-label={t("installHint")}
+              data-testid="plugin-install-trigger"
+            >
+              <PlusIcon className="size-3.5" aria-hidden="true" />
+              {t("install")}
+              <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{t("installHint")}</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end">
         <DropdownMenuLabel>{t("groupManifest")}</DropdownMenuLabel>
         <DropdownMenuItem onClick={() => void handleInstallFromFile()}>
@@ -306,18 +320,40 @@ export function PluginPanelToolbar({
       >
         {header ? null : installMenu}
         <CogsetSwitcher />
-        {header ? <CliStatusChip /> : null}
         {compact ? null : (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onCheckUpdates}
-            aria-label={t("checkUpdates")}
-            data-testid="plugin-check-updates"
-          >
-            <ArrowUpCircleIcon className="size-3.5 @3xl/feature-header:mr-1.5" />
-            <span className="hidden @3xl/feature-header:inline">{t("checkUpdates")}</span>
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onCheckUpdates}
+                aria-label={
+                  updateCount > 0
+                    ? t("checkUpdatesWithCount", { count: updateCount })
+                    : t("checkUpdates")
+                }
+                className="gap-1.5"
+                data-testid="plugin-check-updates"
+              >
+                <ArrowUpCircleIcon className="size-3.5" aria-hidden="true" />
+                <span className="hidden @2xl/feature-header:inline">{t("checkUpdates")}</span>
+                {updateCount > 0 ? (
+                  <span
+                    className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[10px] font-medium tabular-nums text-background"
+                    aria-hidden="true"
+                    data-testid="plugin-check-updates-count"
+                  >
+                    {updateCount}
+                  </span>
+                ) : null}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {updateCount > 0
+                ? t("checkUpdatesWithCount", { count: updateCount })
+                : t("checkUpdatesHint")}
+            </TooltipContent>
+          </Tooltip>
         )}
         {header ? null : (
           <DropdownMenu>
@@ -363,11 +399,6 @@ export function PluginPanelToolbar({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        )}
-        {compact || header ? null : (
-          <div className="ml-auto">
-            <CliStatusChip />
-          </div>
         )}
         {/* In the page header Install closes the strip, the slot the header
             keeps for its primary action, so it still reads as the main one. */}

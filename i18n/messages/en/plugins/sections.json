@@ -21,5 +21,6 @@
     "errored": "Errored",
     "updates": "Updates available"
   },
-  "navAria": "Plugin sections"
+  "navAria": "Plugin sections",
+  "footEntryAria": "{section}: {status}"
 }

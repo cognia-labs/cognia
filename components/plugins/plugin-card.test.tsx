@@ -137,7 +137,7 @@ describe("PluginCard", () => {
   it("renders permission count badge", () => {
     const cb = callbacks()
     render(<PluginCard plugin={baseRow} selected={false} {...cb} />)
-    expect(screen.getByText("permissionCount:2")).toBeInTheDocument()
+    expect(screen.getByText("label:2")).toBeInTheDocument()
   })
 
   it("clicking the title invokes onOpen", () => {
@@ -278,7 +278,9 @@ describe("PluginCard", () => {
         {...cb}
       />
     )
-    expect(screen.getByRole("img", { name: "dangerousPermissionsAria:1" })).toBeInTheDocument()
+    const count = screen.getByTestId("plugin-permission-count")
+    expect(count).toHaveAttribute("data-sensitive", "true")
+    expect(count).toHaveAttribute("aria-label", "ariaSensitive:2")
   })
 
   it("does not flag a plugin holding only standard permissions", () => {
@@ -290,7 +292,7 @@ describe("PluginCard", () => {
         {...cb}
       />
     )
-    expect(screen.queryByRole("img", { name: /dangerousPermissionsAria/ })).toBeNull()
+    expect(screen.getByTestId("plugin-permission-count")).toHaveAttribute("data-sensitive", "false")
   })
 
   // A <button> may only hold phrasing content; the card used to put block

@@ -3,13 +3,11 @@
   "capabilityChipAria": "{capability} 能力——共 {count} 项贡献",
   "capabilityChipLabel": "{name} · {count}",
   "configure": "配置",
-  "dangerousPermissionsAria": "{count} 项敏感权限",
   "disable": "停用",
   "enable": "启用",
   "erroredAria": "插件报告了错误",
   "moreCapabilitiesAria": "另有 {count} 项能力",
   "openDetails": "查看详情",
-  "permissionCount": "{count, plural, =0 {无权限} other {# 项权限}}",
   "reviewPermissions": "审查权限",
   "rollback": "回滚…",
   "runtimeWarnings": {

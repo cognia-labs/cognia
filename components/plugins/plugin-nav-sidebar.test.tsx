@@ -6,7 +6,8 @@ import { render, screen, fireEvent } from "@testing-library/react"
 import { renderToString } from "react-dom/server"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
+    vars ? `${key}(${Object.values(vars).join(",")})` : key,
 }))
 
 let devtoolsEnabled = false
@@ -17,8 +18,32 @@ jest.mock("@/hooks/plugins", () => ({
   usePlugins: () => ({ totals: pluginTotals, countsByCapability }),
 }))
 
+// The rail's "which section am I showing" rule reads the developer-mode flag
+// directly; keep it in step with the gate above.
+jest.mock("@/lib/plugin/devtools/developer-mode", () => ({
+  useDeveloperMode: () => devtoolsEnabled,
+}))
+
 let inDesktopShell = false
 jest.mock("@/lib/tauri", () => ({ isTauri: () => inDesktopShell }))
+
+type CliStatusStub = {
+  supported: boolean
+  loading: boolean
+  installed: boolean
+  version: string | null
+  bridge: { running: boolean } | null
+}
+let cliStatus: CliStatusStub = {
+  supported: false,
+  loading: false,
+  installed: false,
+  version: null,
+  bridge: null,
+}
+jest.mock("@/hooks/plugins/use-cognia-cli-status", () => ({
+  useCogniaCliStatus: () => cliStatus,
+}))
 
 import { PluginNavSidebar } from "./plugin-nav-sidebar"
 import { usePluginsStore } from "@/stores/plugins"
@@ -26,6 +51,7 @@ import { usePluginsStore } from "@/stores/plugins"
 beforeEach(() => {
   devtoolsEnabled = false
   inDesktopShell = false
+  cliStatus = { supported: false, loading: false, installed: false, version: null, bridge: null }
   pluginTotals = { total: 0, enabled: 0, errored: 0, loading: 0, updateAvailable: 0 }
   countsByCapability = {}
   usePluginsStore.setState({
@@ -181,5 +207,75 @@ describe("PluginNavSidebar", () => {
   it("labels the nav by what it is, not by one of its entries", () => {
     render(<PluginNavSidebar />)
     expect(screen.getByRole("navigation")).toHaveAttribute("aria-label", "navAria")
+  })
+
+  describe("pinned Devtools entry", () => {
+    it("sits in the rail's foot, apart from the workspace list", () => {
+      devtoolsEnabled = true
+      render(<PluginNavSidebar />)
+      const entry = screen.getByTestId("plugin-nav-devtools")
+      const list = screen.getByTestId("plugin-nav-library").closest("ul")
+      expect(list).not.toContainElement(entry)
+      // Exactly four workspace rows above it.
+      expect(list?.querySelectorAll("li")).toHaveLength(4)
+    })
+
+    it.each([
+      [
+        "ready",
+        {
+          supported: true,
+          loading: false,
+          installed: true,
+          version: "0.18.2",
+          bridge: { running: true },
+        },
+        "0.18.2",
+      ],
+      [
+        "degraded",
+        {
+          supported: true,
+          loading: false,
+          installed: true,
+          version: "0.18.2",
+          bridge: { running: false },
+        },
+        "footBridgeDown(0.18.2)",
+      ],
+      [
+        "missing",
+        { supported: true, loading: false, installed: false, version: null, bridge: null },
+        "footMissing",
+      ],
+      [
+        "probing",
+        { supported: true, loading: true, installed: false, version: null, bridge: null },
+        "probing",
+      ],
+      [
+        "unsupported",
+        { supported: false, loading: false, installed: false, version: null, bridge: null },
+        "footDesktopOnly",
+      ],
+    ] as const)("reports the CLI as %s", (tone, status, expectedDetail) => {
+      devtoolsEnabled = true
+      cliStatus = { ...status, bridge: status.bridge ? { ...status.bridge } : null }
+      render(<PluginNavSidebar />)
+      const entry = screen.getByTestId("plugin-nav-devtools")
+      expect(entry).toHaveAttribute("data-cli-tone", tone)
+      expect(screen.getByTestId("plugin-nav-cli-status")).toHaveTextContent(
+        `footLine(${expectedDetail})`
+      )
+    })
+
+    it("navigates to Devtools and marks itself current", () => {
+      devtoolsEnabled = true
+      const { rerender } = render(<PluginNavSidebar />)
+      fireEvent.click(screen.getByTestId("plugin-nav-devtools"))
+      expect(usePluginsStore.getState().activeSection).toBe("devtools")
+      rerender(<PluginNavSidebar />)
+      expect(screen.getByTestId("plugin-nav-devtools")).toHaveAttribute("aria-current", "page")
+    })
   })
 })

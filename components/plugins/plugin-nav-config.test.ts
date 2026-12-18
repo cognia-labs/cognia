@@ -3,6 +3,7 @@ import {
   PLUGIN_NAV_SECTIONS,
   PLUGIN_LIBRARY_SUBFILTERS,
   PLUGIN_GOVERNANCE_VIEWS,
+  isFootNavEntry,
   pluginNavItem,
   visiblePluginSections,
 } from "./plugin-nav-config"
@@ -16,6 +17,13 @@ describe("plugin-nav-config", () => {
       "governance",
       "devtools",
     ])
+  })
+
+  it("pins Devtools, and only Devtools, to the rail's foot", () => {
+    const foot = PLUGIN_NAV_SECTIONS.filter(isFootNavEntry).map((item) => item.section)
+    expect(foot).toEqual(["devtools"])
+    expect(isFootNavEntry({ placement: undefined })).toBe(false)
+    expect(isFootNavEntry({ placement: "top" })).toBe(false)
   })
 
   it("gates devtools behind the devtools featureFlag", () => {

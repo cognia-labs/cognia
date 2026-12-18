@@ -21,5 +21,6 @@
     "errored": "出错",
     "updates": "可更新"
   },
-  "navAria": "插件分区"
+  "navAria": "插件分区",
+  "footEntryAria": "{section}：{status}"
 }

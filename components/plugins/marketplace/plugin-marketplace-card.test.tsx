@@ -306,7 +306,7 @@ describe("PluginMarketplaceCard", () => {
       ).not.toBeInTheDocument()
       // ...and `signed: true` still maps to the signature badge exactly as it
       // did for cognia entries — the props are additive, not a rewrite.
-      expect(container.querySelector(".lucide-shield-check")).not.toBeNull()
+      expect(container.querySelector(".lucide-badge-check")).not.toBeNull()
     })
 
     it("an empty unsupportedApis list renders no warning", () => {

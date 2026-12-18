@@ -4,6 +4,7 @@ import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   CheckIcon,
+  ChevronDownIcon,
   CogIcon,
   DownloadIcon,
   HourglassIcon,
@@ -15,6 +16,7 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -67,45 +69,70 @@ export function CogsetSwitcher() {
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            size="sm"
-            variant="outline"
-            aria-label={t("aria", { name: label })}
-            className="pointer-coarse:h-10"
-            data-testid="cogset-switcher"
-            disabled={view.loading}
-          >
-            {pendingCogset ? (
-              <HourglassIcon className="mr-1.5 size-3.5" />
-            ) : (
-              <CogIcon className="mr-1.5 size-3.5" />
-            )}
-            {/* "Default" alone read as a mode of the page, not as which
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t("aria", { name: label })}
+                className="pointer-coarse:h-10"
+                data-testid="cogset-switcher"
+                disabled={view.loading}
+              >
+                {pendingCogset ? (
+                  <HourglassIcon className="mr-1.5 size-3.5" />
+                ) : (
+                  <CogIcon className="mr-1.5 size-3.5" />
+                )}
+                {/* "Default" alone read as a mode of the page, not as which
                 cogset is running; the muted noun says what the name names. */}
-            <span className="mr-1 text-muted-foreground" data-testid="cogset-switcher-noun">
-              {t("triggerLabel")}
-            </span>
-            <span className="max-w-40 truncate">
-              {pendingCogset ? t("pending", { name: displayName(pendingCogset) }) : label}
-            </span>
-            {view.effective?.source === "session" && (
-              <Badge variant="outline" className="ml-1.5">
-                {t("scopeSession")}
-              </Badge>
-            )}
-            {view.effective?.source === "workspace" && (
-              <Badge variant="outline" className="ml-1.5">
-                {t("scopeWorkspace")}
-              </Badge>
-            )}
-            {partial && (
-              <Badge variant="destructive" className="ml-1.5">
-                {t("partial")}
-              </Badge>
-            )}
-          </Button>
-        </DropdownMenuTrigger>
+                <span
+                  className="mr-1 hidden text-muted-foreground @2xl/feature-header:inline"
+                  data-testid="cogset-switcher-noun"
+                >
+                  {t("triggerLabel")}
+                </span>
+                <span className="max-w-40 truncate">
+                  {pendingCogset ? t("pending", { name: displayName(pendingCogset) }) : label}
+                </span>
+                {effective && !pendingCogset ? (
+                  <span
+                    className="ml-1.5 text-xs tabular-nums text-muted-foreground"
+                    aria-hidden="true"
+                    data-testid="cogset-switcher-count"
+                  >
+                    {effective.members.length}
+                  </span>
+                ) : null}
+                {view.effective?.source === "session" && (
+                  <Badge variant="outline" className="ml-1.5">
+                    {t("scopeSession")}
+                  </Badge>
+                )}
+                {view.effective?.source === "workspace" && (
+                  <Badge variant="outline" className="ml-1.5">
+                    {t("scopeWorkspace")}
+                  </Badge>
+                )}
+                {partial && (
+                  <Badge variant="destructive" className="ml-1.5">
+                    {t("partial")}
+                  </Badge>
+                )}
+                <ChevronDownIcon className="ml-1 size-3.5 opacity-60" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent>
+            {effective
+              ? t("triggerTooltip", {
+                  name: label,
+                  members: t("memberCount", { count: effective.members.length }),
+                })
+              : t("triggerTooltipNone")}
+          </TooltipContent>
+        </Tooltip>
         <DropdownMenuContent align="end" className="w-72">
           {pendingCogset && (
             <p className="px-2 py-1.5 text-xs text-muted-foreground" data-testid="cogset-pending">
