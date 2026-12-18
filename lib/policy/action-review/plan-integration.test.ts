@@ -74,7 +74,7 @@ describe("generic integration requests", () => {
     category: "integration" as const,
     targets: [target],
     operation: "DELETE",
-    account: { pluginId: "calendar", accountId: "acct1" },
+    account: { pluginId: "calendar", integrationAccountId: "acct1" },
     request: {
       integrationId: "calendar",
       method: "DELETE",
@@ -539,7 +539,7 @@ describe("planIntegrationWrite", () => {
   })
 
   describe("lists a person wrote for the account", () => {
-    const account = { pluginId: "github-delivery", accountId: "acct_1" }
+    const account = { pluginId: "github-delivery", integrationAccountId: "acct_1" }
     const action = {
       actionId: "commentPr",
       operationId: "github.commentPr",
@@ -579,7 +579,10 @@ describe("planIntegrationWrite", () => {
         },
         deps(shadow, {}, { githubGrants: async () => [] })
       )
-      expect(decision.receipt?.request.subject.input).toEqual({ integrationAccount: account })
+      // The stored receipt keeps the `accountId` key the shadow report reads.
+      expect(decision.receipt?.request.subject.input).toEqual({
+        integrationAccount: { pluginId: "github-delivery", accountId: "acct_1" },
+      })
       // Without an account the receipt names none.
       const bare = await planIntegrationWrite(
         write([OTHER_REPO], { kind: "workflow", workflowId: "wf_1", runId: "wr_1" }),
@@ -876,7 +879,7 @@ describe("generic integration consumerGrant (Fix 3.1)", () => {
         category: "integration",
         targets: [target],
         operation: "POST",
-        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        account: { pluginId: "feishu-vc", integrationAccountId: "acct1" },
         request: {
           integrationId: "feishu-vc",
           method: "POST",
@@ -905,7 +908,7 @@ describe("generic integration consumerGrant (Fix 3.1)", () => {
         category: "integration",
         targets: [target],
         operation: "POST",
-        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        account: { pluginId: "feishu-vc", integrationAccountId: "acct1" },
         request: {
           integrationId: "feishu-vc",
           method: "POST",
@@ -930,7 +933,7 @@ describe("generic integration consumerGrant (Fix 3.1)", () => {
         category: "integration",
         targets: [target],
         operation: "POST",
-        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        account: { pluginId: "feishu-vc", integrationAccountId: "acct1" },
         request: {
           integrationId: "feishu-vc",
           method: "POST",
@@ -948,7 +951,7 @@ describe("generic integration consumerGrant (Fix 3.1)", () => {
         category: "integration",
         targets: [target],
         operation: "POST",
-        account: { pluginId: "feishu-vc", accountId: "acct1" },
+        account: { pluginId: "feishu-vc", integrationAccountId: "acct1" },
         request: {
           integrationId: "feishu-vc",
           method: "POST",

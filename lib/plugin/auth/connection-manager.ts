@@ -1438,7 +1438,7 @@ export interface ProfileAuthCleanupReport {
 
 /** Profile deletion can address inactive accounts without opening their DB. */
 export async function forgetProfileAuthSecrets(
-  accountId: string,
+  localAccountId: string,
   options: {
     secrets?: typeof accountAuthSecrets
     provider?: typeof getProvider
@@ -1450,7 +1450,7 @@ export async function forgetProfileAuthSecrets(
   const report: ProfileAuthCleanupReport = { failures: [], tokensMayRemainLive: false }
   for (const kind of ["auth-connections", "auth-attempts"] as const) {
     try {
-      const secrets = (options.secrets ?? accountAuthSecrets)(kind, accountId)
+      const secrets = (options.secrets ?? accountAuthSecrets)(kind, localAccountId)
       const keys = await secrets.beginDeletion()
       for (const key of keys) {
         try {

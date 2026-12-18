@@ -157,7 +157,7 @@ export interface OutboundToolPlannerOptions {
 /** What a GitHub write's targets depend on outside the call (ADR-0239). */
 export interface GithubCallContext {
   /** The web host of an integration account (`githubWebHost`), or undefined. */
-  accountHost?: (pluginId: string, accountId: string) => Promise<string | undefined>
+  accountHost?: (pluginId: string, integrationAccountId: string) => Promise<string | undefined>
   /** The `origin` remote of the session's checkout, or undefined. */
   localRepository?: (sessionId: string) => Promise<string | undefined>
 }
@@ -187,13 +187,13 @@ async function fallbackMode(
 
 async function defaultAccountHost(
   pluginId: string,
-  accountId: string
+  integrationAccountId: string
 ): Promise<string | undefined> {
   const [{ getIntegrationAccount }, { integrationApiBaseUrl }] = await Promise.all([
     import("@/lib/db/integrations"),
     import("@/lib/integrations/action-runner"),
   ])
-  const account = await getIntegrationAccount(pluginId, accountId)
+  const account = await getIntegrationAccount(pluginId, integrationAccountId)
   return account ? githubWebHost(await integrationApiBaseUrl(account)) : undefined
 }
 
@@ -232,17 +232,20 @@ async function githubCallTargets(
       request.input && typeof request.input === "object"
         ? (request.input as Record<string, unknown>)
         : {}
-    const accountId = typeof args.accountId === "string" && args.accountId ? args.accountId : ""
-    const host = accountId
-      ? await quietly(() => (context.accountHost ?? defaultAccountHost)(action.pluginId, accountId))
+    const integrationAccountId =
+      typeof args.accountId === "string" && args.accountId ? args.accountId : ""
+    const host = integrationAccountId
+      ? await quietly(() =>
+          (context.accountHost ?? defaultAccountHost)(action.pluginId, integrationAccountId)
+        )
       : undefined
     return {
       targets: githubActionTargets(action.action, request.input, host ? { host } : {}),
       // A call with no account cannot run, so it reads no account's list.
-      ...(accountId
+      ...(integrationAccountId
         ? {
             grantContext: {
-              account: { pluginId: action.pluginId, accountId },
+              account: { pluginId: action.pluginId, integrationAccountId },
               operation: {
                 actionId: action.action.id,
                 ...(action.action.operationId ? { operationId: action.action.operationId } : {}),

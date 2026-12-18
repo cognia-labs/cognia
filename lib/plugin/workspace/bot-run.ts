@@ -324,7 +324,7 @@ export async function publishBotWorkspace(
       { method, ...(body ? { body: JSON.stringify(body) } : {}) },
       undefined,
       // The exact operator binding was reverified above; phase 5 owns its migration.
-      { pluginId: owned.binding.account.pluginId, accountId: owned.binding.account.id }
+      { pluginId: owned.binding.account.pluginId, integrationAccountId: owned.binding.account.id }
     )
     if (response.status < 200 || response.status >= 300)
       throw new Error(`GitHub publication failed (${response.status})`)
@@ -380,7 +380,7 @@ export async function publishBotWorkspace(
     `${prefix}${refPath}`,
     undefined,
     undefined,
-    { pluginId: owned.binding.account.pluginId, accountId: owned.binding.account.id }
+    { pluginId: owned.binding.account.pluginId, integrationAccountId: owned.binding.account.id }
   )
   if (remote.status === 404)
     await request("/git/refs", "POST", { ref: `refs/heads/${input.branch}`, sha: commit.sha })

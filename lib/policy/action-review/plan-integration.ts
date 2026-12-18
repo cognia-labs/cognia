@@ -200,7 +200,7 @@ export interface IntegrationWritePlanInput {
   host?: string
   authorization: IntegrationAuthorization
   /** The integration account the write goes through, for its lists. */
-  account?: { pluginId: string; accountId: string }
+  account?: { pluginId: string; integrationAccountId: string }
   /** The broker action the write runs, for a CapabilityGrant. Absent for a raw request. */
   action?: { actionId: string; operationId?: string; risk: IntegrationActionRisk }
 }
@@ -350,7 +350,7 @@ export function integrationReceipt(
                 ? {
                     integrationAccount: {
                       pluginId: args.account.pluginId,
-                      accountId: args.account.accountId,
+                      accountId: args.account.integrationAccountId,
                     },
                   }
                 : {}),

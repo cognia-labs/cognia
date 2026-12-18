@@ -62,7 +62,7 @@ export type ShadowHeldOutcome = Exclude<ActionReviewPlanOutcome, "allow">
 export type ShadowAllowInto =
   | { kind: "bot"; installationId: string }
   | { kind: "adapter"; adapterId: string }
-  | { kind: "integration-account"; pluginId: string; accountId: string }
+  | { kind: "integration-account"; pluginId: string; integrationAccountId: string }
   /** The global site list (`agentPermissions.outboundSites`). */
   | { kind: "sites" }
 
@@ -208,8 +208,10 @@ export function shadowReceiptAccount(
 ): string | undefined {
   const named = receipt.request.subject.input?.integrationAccount
   if (!named || typeof named !== "object") return undefined
-  const accountId = (named as { accountId?: unknown }).accountId
-  return typeof accountId === "string" && accounts?.has(accountId) ? accountId : undefined
+  const integrationAccountId = (named as { accountId?: unknown }).accountId
+  return typeof integrationAccountId === "string" && accounts?.has(integrationAccountId)
+    ? integrationAccountId
+    : undefined
 }
 
 /** `github:<host>/<owner>/<repo>` → its host. */
@@ -220,8 +222,8 @@ function repositoryHost(target: OutboundTarget): string | undefined {
   return slash > 0 ? rest.slice(0, slash) : undefined
 }
 
-function accountInto(accountId: string, account: ShadowGithubAccount): ShadowAllowInto {
-  return { kind: "integration-account", pluginId: account.pluginId, accountId }
+function accountInto(integrationAccountId: string, account: ShadowGithubAccount): ShadowAllowInto {
+  return { kind: "integration-account", pluginId: account.pluginId, integrationAccountId }
 }
 
 interface AllowLists {
@@ -233,7 +235,7 @@ function allowIntoFor(
   sender: ShadowSender,
   target: OutboundTarget,
   input: ShadowReportInput,
-  accountId: string | undefined
+  integrationAccountId: string | undefined
 ): AllowLists {
   if (
     sender.kind === "bot" &&
@@ -248,8 +250,9 @@ function allowIntoFor(
   if (target.kind === "site") return { allowInto: { kind: "sites" } }
   if (target.kind === "repository") {
     const accounts = input.githubAccounts ?? new Map<string, ShadowGithubAccount>()
-    const named = accountId ? accounts.get(accountId) : undefined
-    if (accountId && named) return { allowInto: accountInto(accountId, named) }
+    const named = integrationAccountId ? accounts.get(integrationAccountId) : undefined
+    if (integrationAccountId && named)
+      return { allowInto: accountInto(integrationAccountId, named) }
     // No account named: every account on the repository's host could hold it.
     const host = repositoryHost(target)
     const onHost = [...accounts].filter(([, account]) => (account.host ?? "github.com") === host)
@@ -273,7 +276,7 @@ function coveredNow(
   sender: ShadowSender,
   fingerprint: string,
   channel: string,
-  accountId: string | undefined,
+  integrationAccountId: string | undefined,
   input: ShadowReportInput
 ): boolean {
   if (sender.kind === "bot" && fingerprints(input.botLists.get(sender.id)).has(fingerprint)) {
@@ -283,8 +286,8 @@ function coveredNow(
     // A write through an account reads that account's list; one with no
     // account (`gh`, a stack publish) reads every GitHub account's.
     const accounts = input.githubAccounts ?? new Map<string, ShadowGithubAccount>()
-    const lists = accountId
-      ? [accounts.get(accountId)?.list]
+    const lists = integrationAccountId
+      ? [accounts.get(integrationAccountId)?.list]
       : [...accounts.values()].map((account) => account.list)
     return lists.some((list) => fingerprints(list).has(fingerprint))
   }
@@ -326,12 +329,15 @@ export function buildShadowReport(input: ShadowReportInput): ShadowReport {
     const targets = receipt.request.subject.targets
     if (!outcome || !targets?.length) continue
     const sender = shadowSenderOf(receipt)
-    const accountId = shadowReceiptAccount(receipt, input.githubAccounts)
+    const integrationAccountId = shadowReceiptAccount(receipt, input.githubAccounts)
     const at = receipt.decision.decidedAt
     const held = targets.filter((target) => {
-      const key = `${senderKey(sender)}\u0000${accountId ?? ""}\u0000${target.fingerprint}`
+      const key = `${senderKey(sender)}\u0000${integrationAccountId ?? ""}\u0000${target.fingerprint}`
       if (!coverage.has(key)) {
-        coverage.set(key, coveredNow(sender, target.fingerprint, target.channel, accountId, input))
+        coverage.set(
+          key,
+          coveredNow(sender, target.fingerprint, target.channel, integrationAccountId, input)
+        )
       }
       return !coverage.get(key)
     })
@@ -363,12 +369,12 @@ export function buildShadowReport(input: ShadowReportInput): ShadowReport {
               sends: 0,
               lastAt: 0,
               outcomes: {},
-              ...allowIntoFor(sender, target, input, accountId),
+              ...allowIntoFor(sender, target, input, integrationAccountId),
             }
             group.rows.set(ref.fingerprint, row)
-          } else if (!row.allowInto && accountId) {
+          } else if (!row.allowInto && integrationAccountId) {
             // A later write named the account the earlier ones did not.
-            const lists = allowIntoFor(sender, target, input, accountId)
+            const lists = allowIntoFor(sender, target, input, integrationAccountId)
             if (lists.allowInto) {
               row.allowInto = lists.allowInto
               delete row.allowChoices

@@ -66,7 +66,7 @@ export interface HostAuthSecretOptions {
   native?: boolean
   lock?: typeof withAuthLock
   cas?: typeof compareAndSetSecret
-  accountId?: string
+  localAccountId?: string
 }
 
 /**
@@ -100,12 +100,12 @@ export class HostAuthSecrets {
   private readonly native: boolean
   private readonly lock: typeof withAuthLock
   private readonly cas: typeof compareAndSetSecret
-  private readonly accountId?: string
+  private readonly localAccountId?: string
   constructor(
     readonly namespace: string,
     options: HostAuthSecretOptions = {}
   ) {
-    this.accountId = options.accountId
+    this.localAccountId = options.localAccountId
     this.native = options.native ?? isTauri()
     this.store =
       options.store ??
@@ -130,9 +130,9 @@ export class HostAuthSecrets {
     // write into a different profile after an account switch.
     const vault = getActiveBrowserVault()
     if (
-      this.accountId &&
+      this.localAccountId &&
       vault &&
-      vault.localAccountId !== this.accountId &&
+      vault.localAccountId !== this.localAccountId &&
       !this.native &&
       !isHeadlessHost()
     )
@@ -146,7 +146,7 @@ export class HostAuthSecrets {
   }
   async delete(key: string): Promise<void> {
     this.assertAccount()
-    if (this.accountId) {
+    if (this.localAccountId) {
       await this.inventory(async (record, persist) => {
         await this.store.delete(key)
         record.keys = record.keys.filter((entry) => entry !== key)
@@ -196,7 +196,7 @@ export class HostAuthSecrets {
     value: string,
     requirePersistent = false
   ): Promise<void> {
-    if (this.accountId) {
+    if (this.localAccountId) {
       await this.inventory(async (record, persist) => {
         if (record.deleting) throw new AuthProfileDeleted()
         if (!record.keys.includes(key)) {
@@ -354,7 +354,7 @@ export class ConnectionCredentialStore {
 
 export function accountAuthSecrets(
   kind: "auth-connections" | "auth-attempts",
-  accountId = getActiveAccountId()
+  localAccountId = getActiveAccountId()
 ): HostAuthSecrets {
-  return new HostAuthSecrets(`${kind}:${accountId}`, { accountId })
+  return new HostAuthSecrets(`${kind}:${localAccountId}`, { localAccountId })
 }

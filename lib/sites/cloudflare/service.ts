@@ -1270,13 +1270,13 @@ export class CloudflareSitesService {
     client: CloudflareClient,
     provider: ProviderWrites
   ): Promise<void> {
-    const accountId = site.providerConfig.accountId
+    const cloudflareAccountId = site.providerConfig.accountId
     const worker = await this.readWorker(site, client)
     if (!worker) return
     const workersDevEnabled = worker.subdomain?.enabled === true
     if (workersDevEnabled) {
       await provider.mutate(() =>
-        client.setWorkersDev(accountId, site.providerConfig.workerName, false)
+        client.setWorkersDev(cloudflareAccountId, site.providerConfig.workerName, false)
       )
     }
     await this.recordWorkersDevState(site, workersDevEnabled)
@@ -1284,7 +1284,9 @@ export class CloudflareSitesService {
     const ledger = await listSiteResources(site.id)
     const domains = await this.providerDomains(site, client)
     for (const domain of domains) {
-      await provider.mutate(() => deleteIfPresent(() => client.detachDomain(accountId, domain.id)))
+      await provider.mutate(() =>
+        deleteIfPresent(() => client.detachDomain(cloudflareAccountId, domain.id))
+      )
       const known = ledger.find(
         (row) => row.kind === "custom-domain" && row.providerResourceId === domain.id
       )
@@ -1350,14 +1352,14 @@ export class CloudflareSitesService {
     client: CloudflareClient,
     provider: ProviderWrites
   ): Promise<void> {
-    const accountId = site.providerConfig.accountId
+    const cloudflareAccountId = site.providerConfig.accountId
     const resources = await listSiteResources(site.id)
     // Restore used to switch `workers.dev` on unconditionally, opening an
     // entry the Site never had before it was taken down.
     const worker = resources.find((row) => row.id === workerResourceId(site))
     if (worker?.metadata?.workersDev !== "disabled") {
       await provider.mutate(() =>
-        client.setWorkersDev(accountId, site.providerConfig.workerName, true)
+        client.setWorkersDev(cloudflareAccountId, site.providerConfig.workerName, true)
       )
     }
     for (const domain of resources.filter(
@@ -1368,7 +1370,7 @@ export class CloudflareSitesService {
         row.metadata?.zoneId
     )) {
       const attached = await provider.mutate(() =>
-        client.attachDomain(accountId, {
+        client.attachDomain(cloudflareAccountId, {
           zoneId: domain.metadata!.zoneId,
           hostname: domain.displayName!,
           workerName: site.providerConfig.workerName,
@@ -1605,7 +1607,7 @@ export class CloudflareSitesService {
       environmentRevisionId: environment.id,
       now: this.deps.now(),
     })
-    const accountId = site.providerConfig.accountId
+    const cloudflareAccountId = site.providerConfig.accountId
     const workerName = site.providerConfig.workerName
     return this.runOperation({
       site,
@@ -1642,7 +1644,7 @@ export class CloudflareSitesService {
         const workersDevUrl = await this.workersDevUrl(site, client)
 
         const accepted = await provider.mutate(() =>
-          client.createDeployment(accountId, workerName, {
+          client.createDeployment(cloudflareAccountId, workerName, {
             versionId: versionResource.providerResourceId,
             message: `Cognia Sites version ${version.sequence}`,
           })
@@ -1712,7 +1714,7 @@ export class CloudflareSitesService {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
     const desired = compileCloudflareAccessPolicy(policy)
-    const accountId = site.providerConfig.accountId
+    const cloudflareAccountId = site.providerConfig.accountId
     const epoch = await this.epoch(site.id, "access")
     return this.runOperation({
       site,
@@ -1733,7 +1735,7 @@ export class CloudflareSitesService {
           if (application && application.ownership === "managed") {
             await provider.mutate(() =>
               deleteIfPresent(() =>
-                client.deleteAccessApplication(accountId, application.providerResourceId)
+                client.deleteAccessApplication(cloudflareAccountId, application.providerResourceId)
               )
             )
             for (const policyResource of resources.filter(
@@ -1753,32 +1755,42 @@ export class CloudflareSitesService {
         let appId: string
         if (application) {
           appId = application.providerResourceId
-          await provider.mutate(() => client.updateAccessApplication(accountId, appId, body))
+          await provider.mutate(() =>
+            client.updateAccessApplication(cloudflareAccountId, appId, body)
+          )
         } else {
           appId = objectId(
-            await provider.mutate(() => client.createAccessApplication(accountId, body)),
+            await provider.mutate(() => client.createAccessApplication(cloudflareAccountId, body)),
             "Cloudflare Access application"
           )
         }
         const appResource = await this.recordAccessApplication(site, appId, workerId, application)
-        const actual = (await client.listAccessPolicies(accountId, appId)).map(accessPolicy)
+        const actual = (await client.listAccessPolicies(cloudflareAccountId, appId)).map(
+          accessPolicy
+        )
         const wanted = desired.policies
         for (let index = 0; index < Math.max(actual.length, wanted.length); index += 1) {
           const current = actual[index]
           const next = wanted[index]
           if (current && next) {
             await provider.mutate(() =>
-              client.updateAccessPolicy(accountId, appId, current.id ?? "", { ...next })
+              client.updateAccessPolicy(cloudflareAccountId, appId, current.id ?? "", { ...next })
             )
           } else if (next) {
-            await provider.mutate(() => client.createAccessPolicy(accountId, appId, { ...next }))
+            await provider.mutate(() =>
+              client.createAccessPolicy(cloudflareAccountId, appId, { ...next })
+            )
           } else if (current?.id) {
             const policyId = current.id
-            await provider.mutate(() => client.deleteAccessPolicy(accountId, appId, policyId))
+            await provider.mutate(() =>
+              client.deleteAccessPolicy(cloudflareAccountId, appId, policyId)
+            )
           }
         }
-        const remote = await client.getAccessApplication(accountId, appId)
-        const verified = (await client.listAccessPolicies(accountId, appId)).map(accessPolicy)
+        const remote = await client.getAccessApplication(cloudflareAccountId, appId)
+        const verified = (await client.listAccessPolicies(cloudflareAccountId, appId)).map(
+          accessPolicy
+        )
         if (!coversWorker(remote, workerId) || !cloudflareAccessPolicyMatches(desired, verified)) {
           throw new Error("Cloudflare Access has not converged")
         }
@@ -2090,11 +2102,11 @@ export class CloudflareSitesService {
     provider: ProviderWrites,
     resource: SiteResourceRow
   ): Promise<void> {
-    const accountId = site.providerConfig.accountId
+    const cloudflareAccountId = site.providerConfig.accountId
     const remove = (call: () => Promise<unknown>) => provider.mutate(() => deleteIfPresent(call))
     switch (resource.kind) {
       case "custom-domain":
-        await remove(() => client.detachDomain(accountId, resource.providerResourceId))
+        await remove(() => client.detachDomain(cloudflareAccountId, resource.providerResourceId))
         break
       case "worker-route": {
         const zoneId = resource.metadata?.zoneId
@@ -2108,22 +2120,26 @@ export class CloudflareSitesService {
           : undefined
         if (appId) {
           await remove(() =>
-            client.deleteAccessPolicy(accountId, appId, resource.providerResourceId)
+            client.deleteAccessPolicy(cloudflareAccountId, appId, resource.providerResourceId)
           )
         }
         break
       }
       case "access-application":
-        await remove(() => client.deleteAccessApplication(accountId, resource.providerResourceId))
+        await remove(() =>
+          client.deleteAccessApplication(cloudflareAccountId, resource.providerResourceId)
+        )
         break
       case "worker":
-        await remove(() => client.deleteWorker(accountId, site.providerConfig.workerName))
+        await remove(() => client.deleteWorker(cloudflareAccountId, site.providerConfig.workerName))
         break
       case "d1-database":
-        await remove(() => client.deleteD1Database(accountId, resource.providerResourceId))
+        await remove(() =>
+          client.deleteD1Database(cloudflareAccountId, resource.providerResourceId)
+        )
         break
       case "r2-bucket":
-        await remove(() => client.deleteR2Bucket(accountId, resource.providerResourceId))
+        await remove(() => client.deleteR2Bucket(cloudflareAccountId, resource.providerResourceId))
         break
       case "secret":
       case "worker-version":
@@ -2498,14 +2514,14 @@ export class CloudflareSitesService {
   ): Promise<void> {
     const policy = payload.policy as SiteVisitorPolicy | undefined
     if (!policy) throw new Error("Site access reconciliation payload is invalid")
-    const accountId = site.providerConfig.accountId
+    const cloudflareAccountId = site.providerConfig.accountId
     const application = (await listSiteResources(site.id)).find(
       (row) => row.kind === "access-application" && row.status === "active"
     )
     if (!restrictedPolicy(policy)) {
       if (application) {
         try {
-          await client.getAccessApplication(accountId, application.providerResourceId)
+          await client.getAccessApplication(cloudflareAccountId, application.providerResourceId)
           throw new Error("Cloudflare Access removal has not converged")
         } catch (error) {
           if (!providerNotFound(error)) throw error
@@ -2520,7 +2536,7 @@ export class CloudflareSitesService {
     let appResource = application
     if (!appResource) {
       // The create's response was lost: find the application by what it protects.
-      const created = (await client.listAccessApplications(accountId)).find(
+      const created = (await client.listAccessApplications(cloudflareAccountId)).find(
         (candidate) =>
           coversWorker(candidate, workerId) &&
           (candidate as { name?: unknown }).name === accessApplicationName(site)
@@ -2537,7 +2553,9 @@ export class CloudflareSitesService {
     await this.recordAccessPolicies(
       site,
       appResource.id,
-      (await client.listAccessPolicies(accountId, appResource.providerResourceId)).map(accessPolicy)
+      (await client.listAccessPolicies(cloudflareAccountId, appResource.providerResourceId)).map(
+        accessPolicy
+      )
     )
     await updateSiteVisitorPolicy(site.id, policy, this.deps.now())
   }

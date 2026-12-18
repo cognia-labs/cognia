@@ -72,9 +72,9 @@ function subscribeScopedTable<TRow>(
     }
   }
 
-  const attach = (accountId: string | null) => {
+  const attach = (localAccountId: string | null) => {
     if (disposed || attachedDb) return
-    boundAccountId = accountId
+    boundAccountId = localAccountId
     attachedDb = getDb()
     selectTable(attachedDb).hook("creating", onCreate)
   }
@@ -129,7 +129,7 @@ export function createSubscriptionAPI(pluginId: string): PluginSubscriptionAPI {
       const accounts = await listAccounts(provider)
       return accounts.find((a) => a.id === snapshot.activeAccountId) ?? null
     },
-    getLimits: async (provider, accountId) => {
+    getLimits: async (provider, providerAccountId) => {
       const scopeAccountId = useAccountStore.getState().unlockedAccountId
       const db = getDb()
       const rows = await db.providerLimits.orderBy("fetchedAt").reverse().toArray()
@@ -138,7 +138,8 @@ export function createSubscriptionAPI(pluginId: string): PluginSubscriptionAPI {
       }
       const match = rows.find(
         (row) =>
-          row.provider === provider && (accountId === undefined || row.accountId === accountId)
+          row.provider === provider &&
+          (providerAccountId === undefined || row.accountId === providerAccountId)
       )
       return match ? sanitizeLimits(match) : null
     },

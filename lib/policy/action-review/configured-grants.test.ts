@@ -28,6 +28,13 @@ import {
 } from "./outbound-targets"
 import { botPlanOrigin } from "./plan-context"
 
+const mockListServiceConnections = jest.fn()
+const mockListCapabilityGrants = jest.fn()
+jest.mock("@/lib/db/external-services", () => ({
+  listServiceConnections: (...args: unknown[]) => mockListServiceConnections(...args),
+  listCapabilityGrants: (...args: unknown[]) => mockListCapabilityGrants(...args),
+}))
+
 const CHAT = conversationTarget("lark:bot-a:oc_1")!
 const MEMBER = personTarget("bot-a", "ou_1")!
 const MAIL = mailTarget("ops@example.com")!
@@ -187,7 +194,7 @@ describe("running handler Bots", () => {
 describe("configuredGithubGrants (ADR-0239 phase 2)", () => {
   const WEB = repositoryTarget("acme/web")!
   const ENTERPRISE = repositoryTarget("ghe.example.com/acme/web")!
-  const account = { pluginId: "github-delivery", accountId: "acct_1" }
+  const account = { pluginId: "github-delivery", integrationAccountId: "acct_1" }
   const commentPr = {
     actionId: "commentPr",
     operationId: "github.commentPr",
@@ -278,6 +285,33 @@ describe("configuredGithubGrants (ADR-0239 phase 2)", () => {
     await expect(
       configuredGithubGrants({ account, operation: destructive }, deps(true))
     ).resolves.toHaveLength(1)
+  })
+
+  it("reads the grants of the stored connections whose providerRef names the account", async () => {
+    // Stored ServiceConnection rows keep the integration account under `providerRef.accountId`.
+    mockListServiceConnections.mockResolvedValue([
+      { ...connection, providerRef: { kind: "integration", accountId: "acct_1" } },
+      {
+        id: "conn_2",
+        providerFingerprint: "fp",
+        providerRef: { kind: "integration", accountId: "acct_2" },
+      },
+    ])
+    mockListCapabilityGrants.mockImplementation(async (connectionId: string) =>
+      connectionId === "conn_1"
+        ? [capabilityGrant()]
+        : [capabilityGrant({ id: "grant_2", connectionId: "conn_2" })]
+    )
+    const lists = await configuredGithubGrants(
+      { account, operation: commentPr, host: "ghe.example.com" },
+      { accountRecipients: async () => undefined }
+    )
+    expect(mockListServiceConnections).toHaveBeenCalledWith({ pluginId: "github-delivery" })
+    expect(mockListCapabilityGrants).toHaveBeenCalledTimes(1)
+    expect(mockListCapabilityGrants).toHaveBeenCalledWith("conn_1")
+    expect(lists).toEqual([
+      { policyRef: "capability-grant:grant_1", fingerprints: [outboundFingerprint(ENTERPRISE)] },
+    ])
   })
 
   it("reads no capability grant for a raw request or a gh command", async () => {

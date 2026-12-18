@@ -288,7 +288,7 @@ it("takes one fake public plugin from picker/settings through staging and dock r
     () => useRemoteDocSearch({ namespace: definition.mentionPrefix, query: url }),
     { wrapper }
   )
-  await waitFor(() => expect(search.result.current.accountId).toBe(connection.ref))
+  await waitFor(() => expect(search.result.current.connectorAccountId).toBe(connection.ref))
   const selected = search.result.current.items[0]
   expect(selected.accountBinding).toEqual({ accountId: connection.ref, authorizationEpoch: "7" })
   let provenance!: RemoteDocumentProvenanceV1
@@ -308,7 +308,7 @@ it("takes one fake public plugin from picker/settings through staging and dock r
   await act(async () => {
     file = await staging.result.current({
       providerId: provider.id,
-      accountId: connection.ref,
+      connectorAccountId: connection.ref,
       doc: selected,
     })
   })

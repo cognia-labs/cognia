@@ -182,7 +182,7 @@ export interface GithubGrantContext {
    * command, which names no account: every GitHub account's list counts then,
    * since each says a person accepts unattended writes to those repositories.
    */
-  account?: { pluginId: string; accountId: string }
+  account?: { pluginId: string; integrationAccountId: string }
   /**
    * The broker action the write runs, for a CapabilityGrant. A raw request
    * and a `gh` command run none, so no CapabilityGrant covers them.
@@ -208,23 +208,26 @@ export interface GithubGrantDeps {
   /** An account's list. Default: its `integrationAccounts` row. */
   accountRecipients?: (
     pluginId: string,
-    accountId: string
+    integrationAccountId: string
   ) => Promise<readonly OutboundRecipientGrant[] | undefined>
   /** Every GitHub account's list, for a `gh` command. Default: the GitHub rows. */
   githubAccountRecipients?: () => Promise<
     ReadonlyArray<{ id: string; outboundRecipients?: readonly OutboundRecipientGrant[] }>
   >
   /** The CapabilityGrants on an account's connections. Default: the stored ones. */
-  capabilityGrants?: (pluginId: string, accountId: string) => Promise<AccountCapabilityGrants[]>
+  capabilityGrants?: (
+    pluginId: string,
+    integrationAccountId: string
+  ) => Promise<AccountCapabilityGrants[]>
   now?: number
 }
 
 async function defaultAccountRecipients(
   pluginId: string,
-  accountId: string
+  integrationAccountId: string
 ): Promise<readonly OutboundRecipientGrant[] | undefined> {
   const { getIntegrationAccount } = await import("@/lib/db/integrations")
-  return (await getIntegrationAccount(pluginId, accountId))?.outboundRecipients
+  return (await getIntegrationAccount(pluginId, integrationAccountId))?.outboundRecipients
 }
 
 async function defaultGithubAccountRecipients(): Promise<
@@ -245,14 +248,14 @@ async function defaultGithubAccountRecipients(): Promise<
 
 async function defaultCapabilityGrants(
   pluginId: string,
-  accountId: string
+  integrationAccountId: string
 ): Promise<AccountCapabilityGrants[]> {
   const { listServiceConnections, listCapabilityGrants } =
     await import("@/lib/db/external-services")
   const connections = (await listServiceConnections({ pluginId })).filter(
     (connection) =>
       connection.providerRef.kind === "integration" &&
-      connection.providerRef.accountId === accountId
+      connection.providerRef.accountId === integrationAccountId
   )
   return Promise.all(
     connections.map(async (connection) => ({
@@ -293,10 +296,10 @@ export async function configuredGithubGrants(
   try {
     if (account) {
       const list = recipientGrantList(
-        `integration-account:${account.accountId}`,
+        `integration-account:${account.integrationAccountId}`,
         await (deps.accountRecipients ?? defaultAccountRecipients)(
           account.pluginId,
-          account.accountId
+          account.integrationAccountId
         )
       )
       if (list) lists.push(list)
@@ -322,11 +325,11 @@ export async function configuredGithubGrants(
       }
       for (const { connection, grants } of await (deps.capabilityGrants ?? defaultCapabilityGrants)(
         account.pluginId,
-        account.accountId
+        account.integrationAccountId
       )) {
         for (const grant of grants) {
           const covered = grantCoversOperation(grant, capability, connection, {
-            accountId: account.accountId,
+            integrationAccountId: account.integrationAccountId,
             ...(operation.workflowId ? { workflowId: operation.workflowId } : {}),
             ...(operation.sessionId ? { sessionId: operation.sessionId } : {}),
             now,

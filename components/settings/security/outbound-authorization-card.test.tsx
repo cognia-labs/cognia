@@ -96,7 +96,7 @@ function githubReport(): ShadowReportView["report"]["github"] {
             allowInto: {
               kind: "integration-account",
               pluginId: "github-delivery",
-              accountId: "acct_1",
+              integrationAccountId: "acct_1",
             },
           },
         ],
@@ -114,8 +114,16 @@ function githubReport(): ShadowReportView["report"]["github"] {
             lastAt: 15,
             outcomes: { park: 1 },
             allowChoices: [
-              { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_1" },
-              { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_2" },
+              {
+                kind: "integration-account",
+                pluginId: "github-delivery",
+                integrationAccountId: "acct_1",
+              },
+              {
+                kind: "integration-account",
+                pluginId: "github-delivery",
+                integrationAccountId: "acct_2",
+              },
             ],
           },
         ],
@@ -434,7 +442,11 @@ describe("OutboundAuthorizationCard", () => {
     fireEvent.click(github().getByRole("button", { name: "Allow acme/web" }))
     await waitFor(() =>
       expect(allowShadowRecipient).toHaveBeenCalledWith(
-        { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_1" },
+        {
+          kind: "integration-account",
+          pluginId: "github-delivery",
+          integrationAccountId: "acct_1",
+        },
         WEB
       )
     )
@@ -442,7 +454,11 @@ describe("OutboundAuthorizationCard", () => {
     fireEvent.click(github().getByRole("button", { name: "Allow acme/api on Personal" }))
     await waitFor(() =>
       expect(allowShadowRecipient).toHaveBeenLastCalledWith(
-        { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_2" },
+        {
+          kind: "integration-account",
+          pluginId: "github-delivery",
+          integrationAccountId: "acct_2",
+        },
         API
       )
     )

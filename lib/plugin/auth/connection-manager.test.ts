@@ -1302,8 +1302,8 @@ it.each([
   async ({ failRevoke, personal }) => {
     const f = fixture()
     const namespaces = new Map<string, Map<string, string>>()
-    const secrets = (kind: "auth-connections" | "auth-attempts", accountId = "active") => {
-      const namespace = `${kind}:${accountId}`
+    const secrets = (kind: "auth-connections" | "auth-attempts", localAccountId = "active") => {
+      const namespace = `${kind}:${localAccountId}`
       let values = namespaces.get(namespace)
       if (!values) {
         values = new Map()
@@ -1311,7 +1311,7 @@ it.each([
       }
       const backing = values
       return new HostAuthSecrets(namespace, {
-        accountId,
+        localAccountId,
         native: false,
         lock: (name, task) => withNamedLock(name, task, { mode: "in-process" }),
         store: {

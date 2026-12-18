@@ -61,7 +61,7 @@ function resolveGoogleDocRef(docRef: string, kind?: "doc" | "sheet"): RemoteDocR
 }
 
 async function resolveGoogleAccountOptions(
-  accountId: string | undefined,
+  googleConnectionId: string | undefined,
   ctx: BuiltInSkillContext
 ) {
   const credentialContext = {
@@ -69,10 +69,12 @@ async function resolveGoogleAccountOptions(
     ...(ctx.executionRunId ? { executionRunId: ctx.executionRunId } : {}),
   }
   const accounts = await googleDocsProvider.listAccounts({ credentialContext })
-  if (accountId) {
-    const found = accounts.find((account) => account.id === accountId)
+  if (googleConnectionId) {
+    const found = accounts.find((account) => account.id === googleConnectionId)
     if (!found) {
-      throw new Error(`Google account "${accountId}" is not connected or lacks Docs/Sheets scopes.`)
+      throw new Error(
+        `Google account "${googleConnectionId}" is not connected or lacks Docs/Sheets scopes.`
+      )
     }
     return {
       accountId: found.id,

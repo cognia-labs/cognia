@@ -664,7 +664,7 @@ it("revalidates the exact Bot connection binding before releasing a Host-held us
   const binding = { runId: "bot-run", slotId: "installed-slot" }
   const verified = {
     pluginId: consumer,
-    accountId,
+    integrationAccountId: accountId,
     binding: { pluginId: "bot", ref: binding },
   }
   await expect(

@@ -498,7 +498,7 @@ describe("ctx.integrations", () => {
       credentialContext: undefined,
       verifiedBotAccount: {
         pluginId: account.pluginId,
-        accountId: account.id,
+        integrationAccountId: account.id,
         binding: { pluginId: "bot", ref },
       },
     })
@@ -664,7 +664,7 @@ describe("ctx.integrations", () => {
     expect(resourceRequest).toHaveBeenCalledTimes(2)
     for (const call of resourceRequest.mock.calls) {
       expect(call[3]).toMatchObject({
-        verifiedBotAccount: { pluginId: account.pluginId, accountId: account.id },
+        verifiedBotAccount: { pluginId: account.pluginId, integrationAccountId: account.id },
       })
     }
     setIntegrationAuthenticatedRequestExecutorForTesting()
@@ -749,7 +749,7 @@ it("resolves an API-root-relative path against the bound account's own deploymen
       credentialContext: undefined,
       verifiedBotAccount: {
         pluginId: "github-delivery",
-        accountId: "account",
+        integrationAccountId: "account",
         binding: { pluginId: "bot", ref },
       },
     }
@@ -767,7 +767,7 @@ it("resolves an API-root-relative path against the bound account's own deploymen
       credentialContext: undefined,
       verifiedBotAccount: {
         pluginId: "github-delivery",
-        accountId: "account",
+        integrationAccountId: "account",
         binding: { pluginId: "bot", ref },
       },
     }

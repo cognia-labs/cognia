@@ -241,10 +241,10 @@ export async function purgePluginExternalServices(pluginId: string): Promise<voi
     if (server) await deleteMcpCredentials(server)
     await deleteMcpServer(serverId)
   }
-  for (const accountId of removed.integrationAccountIds) {
+  for (const integrationAccountId of removed.integrationAccountIds) {
     // Keep the account/route identity while a best-effort purger still owes
     // work. A startup retry can then find data beyond the dead-letter window.
-    const account = await getDb().integrationAccounts.get(accountId)
+    const account = await getDb().integrationAccounts.get(integrationAccountId)
     if (
       account?.connectionId &&
       (await getDb()
@@ -263,7 +263,7 @@ export async function purgePluginExternalServices(pluginId: string): Promise<voi
         .count())
     )
       continue
-    await deleteIntegrationAccount(pluginId, accountId)
+    await deleteIntegrationAccount(pluginId, integrationAccountId)
   }
   for (const profileId of removed.browserProfileIds) {
     await deleteBrowserProfile(profileId)

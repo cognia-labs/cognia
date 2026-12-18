@@ -51,6 +51,7 @@ export async function dispatchIntegrationEventToBots(
   options: DispatchIntegrationEventToBotsOptions = {}
 ): Promise<DispatchBotEventResult> {
   const now = Date.now()
+  const integrationAccountId = event.accountId
   const legacySourceId = `${event.pluginId}:${event.deliveryId}`
   const legacy = await getDb()
     .botEventDeliveries.where("eventId")
@@ -62,7 +63,7 @@ export async function dispatchIntegrationEventToBots(
     (row) =>
       row.source === "integration" &&
       row.type === event.eventType &&
-      row.envelope.binding?.integrationAccountId === event.accountId
+      row.envelope.binding?.integrationAccountId === integrationAccountId
   )
   const envelope = buildBotEventEnvelope({
     source: "integration",
@@ -71,7 +72,7 @@ export async function dispatchIntegrationEventToBots(
     // also keeps derived delivery/run IDs within the public RPC contract.
     sourceRecordId: hasLegacy
       ? legacySourceId
-      : `/v2/${await sha256Hex(JSON.stringify([event.pluginId, event.integrationId, event.accountId, event.deliveryId]))}`,
+      : `/v2/${await sha256Hex(JSON.stringify([event.pluginId, event.integrationId, integrationAccountId, event.deliveryId]))}`,
     type: event.eventType,
     // Routing decides the real values. These are placeholders the router
     // overwrites per recipient.
@@ -80,7 +81,7 @@ export async function dispatchIntegrationEventToBots(
     occurredAt: epochMs(event.occurredAt, now),
     receivedAt: epochMs(event.receivedAt, now),
     payload: event.payload,
-    binding: { integrationAccountId: event.accountId },
+    binding: { integrationAccountId },
     provenance: externalProvenance(),
     ...(event.actor
       ? {
@@ -113,7 +114,7 @@ export async function dispatchIntegrationEventToBots(
     query: {
       source: "integration",
       type: event.eventType,
-      integrationAccountId: event.accountId,
+      integrationAccountId,
     },
     ...(options.installationIds ? { installationIds: options.installationIds } : {}),
     ...(options.installedBefore !== undefined ? { installedBefore: options.installedBefore } : {}),

@@ -94,8 +94,9 @@ export class GithubEventIssueRefresher {
   async handle(event: IntegrationEventEnvelope): Promise<void> {
     if (!GithubEventIssueRefresher.relevant(event)) return
     const repoFullName = event.resource!.id
+    const integrationAccountId = event.accountId
     try {
-      const hostId = await this.deps.accountHostId(event.pluginId, event.accountId)
+      const hostId = await this.deps.accountHostId(event.pluginId, integrationAccountId)
       if (hostId !== GITHUB_DOT_COM.id) return
       // crates/cognia-scheduling/src/workflow/triggers/webhook_router.rs:
       // handle_integration_ingress verifies the HMAC before queueing a delivery;
@@ -113,7 +114,7 @@ export class GithubEventIssueRefresher {
           for (const binding of boundImports) {
             const remoteAt = departedRemoteAt(event)
             await this.deps.departImport(binding, [`${binding.key}#${number}`], {
-              eventAccount: { pluginId: event.pluginId, accountId: event.accountId },
+              eventAccount: { pluginId: event.pluginId, integrationAccountId },
               ...(remoteAt !== undefined ? { departedRemoteAt: remoteAt } : {}),
             })
           }

@@ -228,7 +228,7 @@ it("refuses to write when the browser vault switches profiles during the CAS rea
   const secrets = new HostAuthSecrets("auth-connections:acct-a", {
     store,
     native: false,
-    accountId: "acct-a",
+    localAccountId: "acct-a",
     lock: (name, task) => withNamedLock(name, task, { mode: "in-process" }),
   })
   try {
@@ -267,7 +267,7 @@ it("native account inventories fence deletion and retain orphan keys after a fai
   )
   const secrets = new HostAuthSecrets("auth-connections:inactive", {
     native: true,
-    accountId: "inactive",
+    localAccountId: "inactive",
     cas,
     lock: (name, task) => withNamedLock(name, task, { mode: "in-process" }),
     store: {
@@ -306,7 +306,7 @@ it("serializes secret deletion with recreation so the new key remains enumerable
   })
   const secrets = new HostAuthSecrets("auth-connections:recreate", {
     native: false,
-    accountId: "recreate",
+    localAccountId: "recreate",
     lock: (name, task) => withNamedLock(name, task, { mode: "in-process" }),
     store: {
       load: async (key) => rows.get(key) ?? null,

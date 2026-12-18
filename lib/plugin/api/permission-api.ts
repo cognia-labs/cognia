@@ -248,16 +248,16 @@ export function createPermissionAPI(
       permission: PluginAPIPermission,
       reason?: string
     ): Promise<boolean> => {
-      const accountId = getPluginRuntimeAccountId()
+      const localAccountId = getPluginRuntimeAccountId()
       const accountRevision = getPluginRuntimeAccountRevision()
       const accountIsCurrent = () =>
         pluginRuntimeAccountAvailable() &&
-        getPluginRuntimeAccountId() === accountId &&
+        getPluginRuntimeAccountId() === localAccountId &&
         getPluginRuntimeAccountRevision() === accountRevision
       // The native ledger is bound to the same LocalProfile only when this
       // process is the Host; a paired client's profile id names nothing there.
       const hostAccountId = () =>
-        accountId === null || isRemoteHostActive() ? undefined : accountId
+        localAccountId === null || isRemoteHostActive() ? undefined : localAccountId
       if (!accountIsCurrent()) return false
       if (getPermissionGuard().getTier(pluginId, permission as PluginPermission) === "forbid")
         return false

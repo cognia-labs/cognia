@@ -57,22 +57,23 @@ class PluginStorageAccountError extends Error {
 }
 
 interface BrowserStorageScope {
-  accountId: string | null
+  localAccountId: string | null
   revision: number
   purgeRevision: number
   prefix: string
 }
 
-function accountStoragePrefix(accountId: string): string {
-  return `${ACCOUNT_STORAGE_PREFIX}${encodeURIComponent(accountId)}:`
+function accountStoragePrefix(localAccountId: string): string {
+  return `${ACCOUNT_STORAGE_PREFIX}${encodeURIComponent(localAccountId)}:`
 }
 
 function assertBrowserAccount(scope: BrowserStorageScope): void {
   if (
     !pluginRuntimeAccountAvailable() ||
-    getPluginRuntimeAccountId() !== scope.accountId ||
+    getPluginRuntimeAccountId() !== scope.localAccountId ||
     getPluginRuntimeAccountRevision() !== scope.revision ||
-    (scope.accountId !== null && (purgeRevisions.get(scope.accountId) ?? 0) !== scope.purgeRevision)
+    (scope.localAccountId !== null &&
+      (purgeRevisions.get(scope.localAccountId) ?? 0) !== scope.purgeRevision)
   ) {
     throw new PluginStorageAccountError()
   }
@@ -89,15 +90,15 @@ function storageKeys(prefix: string): string[] {
 
 function browserScope(pluginId: string): BrowserStorageScope {
   if (!pluginRuntimeAccountAvailable()) throw new PluginStorageAccountError()
-  const accountId = getPluginRuntimeAccountId()
+  const localAccountId = getPluginRuntimeAccountId()
   return {
-    accountId,
+    localAccountId,
     revision: getPluginRuntimeAccountRevision(),
-    purgeRevision: accountId === null ? 0 : (purgeRevisions.get(accountId) ?? 0),
+    purgeRevision: localAccountId === null ? 0 : (purgeRevisions.get(localAccountId) ?? 0),
     prefix:
-      accountId === null
+      localAccountId === null
         ? getPluginPrefix(pluginId)
-        : `${accountStoragePrefix(accountId)}${encodeURIComponent(pluginId)}:`,
+        : `${accountStoragePrefix(localAccountId)}${encodeURIComponent(pluginId)}:`,
   }
 }
 
@@ -302,7 +303,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
       const scope = durable ? undefined : browserScope(pluginId)
       try {
         const write = async () => {
-          const cryptoKey = await deriveInstallKey(pluginId, scope?.accountId ?? undefined)
+          const cryptoKey = await deriveInstallKey(pluginId, scope?.localAccountId ?? undefined)
           const serialized = JSON.stringify(value)
           if (serialized === undefined) throw new TypeError("Plugin storage requires a JSON value")
           const encrypted = `${ENCRYPTED_PREFIX}${await encrypt(serialized, cryptoKey)}`
@@ -331,7 +332,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
             return undefined
           }
 
-          const cryptoKey = await deriveInstallKey(pluginId, scope?.accountId ?? undefined)
+          const cryptoKey = await deriveInstallKey(pluginId, scope?.localAccountId ?? undefined)
           const decrypted = await decrypt(raw.slice(ENCRYPTED_PREFIX.length), cryptoKey)
           return JSON.parse(decrypted) as T
         }
@@ -369,8 +370,8 @@ export function purgePluginAccountData(localAccountId: string): void {
  */
 export function getAllPluginStorageUsage(): Record<string, number> {
   if (!pluginRuntimeAccountAvailable()) throw new PluginStorageAccountError()
-  const accountId = getPluginRuntimeAccountId()
-  const prefix = accountId === null ? STORAGE_PREFIX : accountStoragePrefix(accountId)
+  const localAccountId = getPluginRuntimeAccountId()
+  const prefix = localAccountId === null ? STORAGE_PREFIX : accountStoragePrefix(localAccountId)
   const usage: Record<string, number> = {}
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i)
@@ -379,7 +380,7 @@ export function getAllPluginStorageUsage(): Record<string, number> {
       const colonIndex = remainder.indexOf(":")
       if (colonIndex > 0) {
         const pluginId =
-          accountId === null
+          localAccountId === null
             ? remainder.slice(0, colonIndex)
             : decodeURIComponent(remainder.slice(0, colonIndex))
         const v = localStorage.getItem(k)

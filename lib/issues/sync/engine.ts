@@ -708,7 +708,7 @@ export async function tombstoneIssueSyncRefs(
     label?: string
     departedRemoteAt?: number
     /** Host event identity; portable repository names alone do not establish ownership. */
-    eventAccount?: { pluginId: string; accountId: string }
+    eventAccount?: { pluginId: string; integrationAccountId: string }
   } = {}
 ): Promise<number> {
   const acceptsSource = async () => {
@@ -718,7 +718,7 @@ export async function tombstoneIssueSyncRefs(
       if (expected && options.eventAccount) {
         const account = await getIntegrationAccount(
           options.eventAccount.pluginId,
-          options.eventAccount.accountId
+          options.eventAccount.integrationAccountId
         )
         if (!account || account.enabled === false || account.connectionId !== expected) return false
       }

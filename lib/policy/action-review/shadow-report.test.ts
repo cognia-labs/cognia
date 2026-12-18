@@ -272,7 +272,11 @@ describe("buildShadowReport for GitHub writes (ADR-0239 phase 2)", () => {
       report.github.groups.map((group) => [group.sender.kind, group.rows[0].allowInto])
     )
     expect(into).toEqual({
-      workflow: { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_2" },
+      workflow: {
+        kind: "integration-account",
+        pluginId: "github-delivery",
+        integrationAccountId: "acct_2",
+      },
       bot: { kind: "bot", installationId: "boti_1" },
     })
   })
@@ -291,15 +295,15 @@ describe("buildShadowReport for GitHub writes (ADR-0239 phase 2)", () => {
     expect(chat.sender).toEqual({ kind: "chat", id: "chat-1" })
     expect(chat.rows[0].allowInto).toBeUndefined()
     expect(chat.rows[0].allowChoices).toEqual([
-      { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_1" },
-      { kind: "integration-account", pluginId: "github-delivery", accountId: "acct_2" },
+      { kind: "integration-account", pluginId: "github-delivery", integrationAccountId: "acct_1" },
+      { kind: "integration-account", pluginId: "github-delivery", integrationAccountId: "acct_2" },
     ])
     // Only one account is on the Enterprise host, so it is the list.
     expect(team.sender).toEqual({ kind: "team", id: "team_1" })
     expect(team.rows[0].allowInto).toEqual({
       kind: "integration-account",
       pluginId: "github-delivery",
-      accountId: "acct_ghe",
+      integrationAccountId: "acct_ghe",
     })
   })
 

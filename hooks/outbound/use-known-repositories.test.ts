@@ -108,7 +108,7 @@ describe("knownRepositoriesOf", () => {
         ],
         teamRepositories: [{ fullName: "acme/tools", updatedAt: 2 }],
       }),
-      { accountId: "b" }
+      { integrationAccountId: "b" }
     )
     expect(known.map((entry) => entry.name).sort()).toEqual(["acme/b", "acme/bot"])
   })

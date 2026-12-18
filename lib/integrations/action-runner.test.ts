@@ -2702,7 +2702,7 @@ describe("Integration action runner", () => {
             "https://api.example.test/issues",
             {
               credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
-              verifiedBotAccount: { pluginId: account.pluginId, accountId: account.id },
+              verifiedBotAccount: { pluginId: account.pluginId, integrationAccountId: account.id },
             } as never
           )
         ).rejects.toThrow("Personal credential")

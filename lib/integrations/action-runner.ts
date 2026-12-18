@@ -246,7 +246,7 @@ async function authorizeAccountConnection(
       grants: await listConsumerGrants(projection.id, account.pluginId),
       context: {
         interactive: false,
-        accountId: account.id,
+        integrationAccountId: account.id,
         consumerPluginId: account.pluginId,
         connectionRevision: connection.revision,
         resourceScopes: scopes.scopes,
@@ -568,7 +568,7 @@ async function resolveExplicitConsumerGrant(
       grants,
       context: {
         interactive: false,
-        accountId: account.id,
+        integrationAccountId: account.id,
         consumerPluginId: account.pluginId,
         connectionRevision: connection.revision,
         ...(scope?.sessionId ? { sessionId: scope.sessionId } : {}),
@@ -708,7 +708,7 @@ async function planAuthenticatedRequest(
         }
       : {}),
     authorization: effectiveAuthorization,
-    account: { pluginId, accountId: account.id },
+    account: { pluginId, integrationAccountId: account.id },
   })
   await recordIntegrationReceipt(decision.receipt)
   if (decision.action === "deny") throw new OutboundPolicyError(OUTBOUND_FENCED_ERROR)
@@ -717,7 +717,7 @@ async function planAuthenticatedRequest(
 
 export type VerifiedBotAccount = {
   pluginId: string
-  accountId: string
+  integrationAccountId: string
   binding?: { pluginId: string; ref: IntegrationBotBindingRef }
 }
 
@@ -974,7 +974,7 @@ async function defaultAuthenticatedRequest<T>(
     // Explicit operator credentialBindings migrate in ADR-0243
     if (
       !personal ||
-      (init.verifiedBotAccount?.accountId === account.id &&
+      (init.verifiedBotAccount?.integrationAccountId === account.id &&
         init.verifiedBotAccount.pluginId === account.pluginId)
     )
       return
@@ -1380,7 +1380,7 @@ export async function executeIntegrationAction(
       operation: { actionId: input.actionId, input: input.input },
       verifiedBotAccount: {
         pluginId: binding.account.pluginId,
-        accountId: binding.account.id,
+        integrationAccountId: binding.account.id,
         binding: { pluginId, ref: input.binding },
       },
     })
@@ -1407,15 +1407,18 @@ export async function executeIntegrationAction(
       ...(binding.repository ? { scopeRepository: binding.repository } : {}),
     }
   }
+  const integrationAccountId = input.accountId
   const registered = getRegisteredIntegration(pluginId, input.integrationId)
   if (!registered) throw new Error(`Integration "${input.integrationId}" is not registered`)
   const action = registered.definition.actions.find((candidate) => candidate.id === input.actionId)
   if (!action) throw new Error(`Integration action "${input.actionId}" is not registered`)
-  const account = await getIntegrationAccount(pluginId, input.accountId)
+  const account = await getIntegrationAccount(pluginId, integrationAccountId)
   if (!account || account.integrationId !== input.integrationId) {
-    throw new Error(`Integration account "${input.accountId}" does not belong to this integration`)
+    throw new Error(
+      `Integration account "${integrationAccountId}" does not belong to this integration`
+    )
   }
-  if (!account.enabled) throw new Error(`Integration account "${input.accountId}" is disabled`)
+  if (!account.enabled) throw new Error(`Integration account "${integrationAccountId}" is disabled`)
   if (action.idempotency === "required" && !input.idempotencyKey) {
     throw new Error(`Integration action "${input.actionId}" requires an idempotency key`)
   }
@@ -1437,7 +1440,7 @@ export async function executeIntegrationAction(
       {
         pluginId,
         integrationId: input.integrationId,
-        accountId: input.accountId,
+        accountId: integrationAccountId,
         actionId: input.actionId,
       }
     )
@@ -1446,7 +1449,7 @@ export async function executeIntegrationAction(
 
   // A replay of an existing job keeps that job's plan.
   const existing = input.idempotencyKey
-    ? await findIntegrationActionJobByIdempotencyKey(input.accountId, input.idempotencyKey)
+    ? await findIntegrationActionJobByIdempotencyKey(integrationAccountId, input.idempotencyKey)
     : undefined
   const buildAuthorization = (): IntegrationAuthorization =>
     botAuthorization ??
@@ -1485,7 +1488,7 @@ export async function executeIntegrationAction(
       operation: `${input.integrationId}.${input.actionId}`,
       host,
       authorization: buildAuthorization(),
-      account: { pluginId, accountId: input.accountId },
+      account: { pluginId, integrationAccountId },
       action: {
         actionId: action.id,
         ...(action.operationId ? { operationId: action.operationId } : {}),
@@ -1514,7 +1517,7 @@ export async function executeIntegrationAction(
             recipient: JSON.stringify([
               pluginId,
               input.integrationId,
-              input.accountId,
+              integrationAccountId,
               "ACTION",
               action.id,
             ]),
@@ -1523,7 +1526,7 @@ export async function executeIntegrationAction(
         operation: `${input.integrationId}.${input.actionId}`,
         consumerGrant: grantedWrite,
         authorization: buildAuthorization(),
-        account: { pluginId, accountId: input.accountId },
+        account: { pluginId, integrationAccountId },
         action: {
           actionId: action.id,
           ...(action.operationId ? { operationId: action.operationId } : {}),
@@ -1551,7 +1554,7 @@ export async function executeIntegrationAction(
       // the key after the planning lookup. Never attach or schedule its job
       // before verifying both its content and identity root.
       const replay = input.idempotencyKey
-        ? await findIntegrationActionJobByIdempotencyKey(input.accountId, input.idempotencyKey)
+        ? await findIntegrationActionJobByIdempotencyKey(integrationAccountId, input.idempotencyKey)
         : undefined
       if (replay) {
         await assertIntegrationJobReplay(replay, pluginId, input, credentialContext, botBinding)
@@ -1560,7 +1563,7 @@ export async function executeIntegrationAction(
       const queued = await enqueueIntegrationActionJob({
         pluginId,
         integrationId: input.integrationId,
-        accountId: input.accountId,
+        accountId: integrationAccountId,
         actionId: input.actionId,
         input: input.input,
         status:
@@ -1612,7 +1615,7 @@ export async function executeIntegrationAction(
     await appendIntegrationAudit({
       pluginId,
       integrationId: input.integrationId,
-      accountId: input.accountId,
+      accountId: integrationAccountId,
       kind: `action.${input.actionId}.fenced`,
       outcome: "denied",
       detail: { jobId: job.id },
@@ -1641,7 +1644,7 @@ export async function executeIntegrationAction(
   await appendIntegrationAudit({
     pluginId,
     integrationId: input.integrationId,
-    accountId: input.accountId,
+    accountId: integrationAccountId,
     kind: `action.${input.actionId}.queued`,
     outcome: "allowed",
   })
@@ -1733,13 +1736,14 @@ export async function runIntegrationActionJob(
   // Existing execution rows are immutable and cannot be reauthorized this way.
   if (!isIntegrationActionJobTerminal(candidate.status))
     await startJobExecutionRun(`integration:${jobId}`, credentialContext)
-  const running = runningPerAccount.get(candidate.accountId) ?? 0
+  const integrationAccountId = candidate.accountId
+  const running = runningPerAccount.get(integrationAccountId) ?? 0
   if (running >= MAX_ACCOUNT_CONCURRENCY) return candidate
-  runningPerAccount.set(candidate.accountId, running + 1)
+  runningPerAccount.set(integrationAccountId, running + 1)
   const releaseSlot = () => {
-    const remaining = (runningPerAccount.get(candidate.accountId) ?? 1) - 1
-    if (remaining > 0) runningPerAccount.set(candidate.accountId, remaining)
-    else runningPerAccount.delete(candidate.accountId)
+    const remaining = (runningPerAccount.get(integrationAccountId) ?? 1) - 1
+    if (remaining > 0) runningPerAccount.set(integrationAccountId, remaining)
+    else runningPerAccount.delete(integrationAccountId)
   }
   const registered = getRegisteredIntegration(candidate.pluginId, candidate.integrationId)
   const action = registered?.definition.actions.find((entry) => entry.id === candidate.actionId)
@@ -1832,7 +1836,7 @@ export async function runIntegrationActionJob(
           ...readRequestInit,
           verifiedBotAccount: {
             pluginId: binding.account.pluginId,
-            accountId: binding.account.id,
+            integrationAccountId: binding.account.id,
             binding: { pluginId: job.botBinding.pluginId, ref: job.botBinding },
           },
         })
@@ -1908,7 +1912,7 @@ export async function runIntegrationActionJob(
             throw new Error("Bot integration binding changed before publication")
           verifiedBotAccount = {
             pluginId: binding.account.pluginId,
-            accountId: binding.account.id,
+            integrationAccountId: binding.account.id,
             binding: { pluginId: job.botBinding.pluginId, ref: job.botBinding },
           }
           await assertApprovedPublicationHead(binding, { ...readRequestInit, verifiedBotAccount })

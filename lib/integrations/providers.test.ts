@@ -21,7 +21,11 @@ describe("Integration resource and health providers", () => {
     ["Host person", { localAuthorization: LOCAL_PERSON_RUN }, undefined],
     ["executing run", { sessionId: "session", executionRunId: "run" }, undefined],
     ["unproven plugin", undefined, undefined],
-    ["verified Bot binding", undefined, { pluginId: "github-delivery", accountId: "bound" }],
+    [
+      "verified Bot binding",
+      undefined,
+      { pluginId: "github-delivery", integrationAccountId: "bound" },
+    ],
   ] as const)(
     "preserves %s admission through discovery and health requests",
     async (_label, context, binding) => {
@@ -64,7 +68,7 @@ describe("Integration resource and health providers", () => {
         remoteAccountId: "owner",
         label: "GitHub",
       })
-      const verified = binding && { ...binding, accountId: account.id }
+      const verified = binding && { ...binding, integrationAccountId: account.id }
       await listIntegrationResources(
         "github-delivery",
         { accountId: account.id, kind: "repository" },

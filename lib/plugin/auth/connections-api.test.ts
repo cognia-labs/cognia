@@ -894,6 +894,8 @@ it("approval creates a bound account and current-revision grant, allowing 3a inj
       expect.objectContaining({
         connectionRevision: 1,
         consumerPluginId: "consumer",
+        // Stored grants bind the integration account under `accountId`.
+        accountId: account.id,
         operationPatterns: ["items.request.GET", "items.list"],
       }),
     ])

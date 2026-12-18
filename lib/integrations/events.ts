@@ -239,6 +239,7 @@ async function projectStoredEvent(
 ): Promise<ProjectionCounts> {
   const event = publicEnvelope(row)
   const pluginId = row.pluginId
+  const integrationAccountId = event.accountId
   const steps: IntegrationEventProjectionV1["steps"] = {
     ...(row.projection?.steps ?? allPendingSteps()),
   }
@@ -254,7 +255,7 @@ async function projectStoredEvent(
     if (steps[step].status === "complete") return
     if (options.syncLease) await options.syncLease.commit([], async () => undefined)
     try {
-      const account = await getIntegrationAccount(pluginId, event.accountId)
+      const account = await getIntegrationAccount(pluginId, integrationAccountId)
       if (!account?.enabled) return
       steps[step] = (await body()) ?? { status: "complete" }
     } catch (error) {
@@ -266,7 +267,7 @@ async function projectStoredEvent(
   await run("lifecycle", () => reconcileGithubLifecycle(event))
 
   const registered = getRegisteredIntegration(pluginId, event.integrationId)
-  const subscriptions = (await listIntegrationSubscriptions(pluginId, event.accountId)).filter(
+  const subscriptions = (await listIntegrationSubscriptions(pluginId, integrationAccountId)).filter(
     (subscription) => subscriptionMatches(subscription, event)
   )
 
@@ -280,7 +281,7 @@ async function projectStoredEvent(
     const matches = findMatchingWorkflows("trigger.integration.event", {
       pluginId,
       integrationId: event.integrationId,
-      accountId: event.accountId,
+      integrationAccountId,
       eventType: event.eventType,
       resourceKind: event.resource?.kind,
       resourceId: event.resource?.id,
@@ -360,13 +361,13 @@ async function projectStoredEvent(
       db.integrationEvents,
       db.integrationAudit,
       async () => {
-        if (!(await getIntegrationAccount(pluginId, event.accountId))?.enabled) return
+        if (!(await getIntegrationAccount(pluginId, integrationAccountId))?.enabled) return
         const recorded = await recordIntegrationEventProjection(row.id, steps)
         if (!recorded) return
         await appendIntegrationAudit({
           pluginId,
           integrationId: event.integrationId,
-          accountId: event.accountId,
+          accountId: integrationAccountId,
           kind: `event.${event.eventType}`,
           outcome: pendingSteps.length === 0 ? "succeeded" : "failed",
           detail: {

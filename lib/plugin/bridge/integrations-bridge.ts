@@ -33,7 +33,7 @@ async function authorizeIntegrationAction(input: {
   pluginId: string
   integrationId: string
   actionId: string
-  accountId: string
+  integrationAccountId: string
   args: Record<string, unknown>
   surface: "chat" | "workflow"
   interactive: boolean
@@ -61,14 +61,14 @@ async function authorizeIntegrationAction(input: {
   const connection = (await listServiceConnections({ pluginId: input.pluginId })).find(
     (candidate) =>
       candidate.providerRef.kind === "integration" &&
-      candidate.providerRef.accountId === input.accountId &&
+      candidate.providerRef.accountId === input.integrationAccountId &&
       candidate.serviceId === service?.definition.id &&
       candidate.providerId === provider?.id
   )
   if (!connection) {
     return { decision: "deny", reason: "connection-unavailable" }
   }
-  const account = await getIntegrationAccount(input.pluginId, input.accountId)
+  const account = await getIntegrationAccount(input.pluginId, input.integrationAccountId)
   const authConnection =
     account?.connectionId !== undefined
       ? await getConnectionManager().getConnection(account.connectionId as AuthConnectionRef)
@@ -93,7 +93,7 @@ async function authorizeIntegrationAction(input: {
         ? { consumerPluginId: input.pluginId, connectionRevision: consumerConnection.revision }
         : {}),
       surface: input.surface,
-      accountId: input.accountId,
+      integrationAccountId: input.integrationAccountId,
       sessionId: input.sessionId,
       workflowId: input.workflowId,
       resourceScopes: extracted.ok ? extracted.scopes : [],
@@ -201,15 +201,15 @@ export async function registerIntegrationsForPlugin(
               parametersSchema: actionParamsSchema(action),
             },
             execute: async (args: Record<string, unknown>, context: PluginToolContext) => {
-              const { accountId, idempotencyKey, ...actionInput } = args
-              if (typeof accountId !== "string" || accountId.length === 0) {
+              const { accountId: integrationAccountId, idempotencyKey, ...actionInput } = args
+              if (typeof integrationAccountId !== "string" || integrationAccountId.length === 0) {
                 throw new Error("Integration chat action requires accountId")
               }
               const authorization = await authorizeIntegrationAction({
                 pluginId,
                 integrationId: definition.id,
                 actionId: action.id,
-                accountId,
+                integrationAccountId,
                 args: actionInput,
                 surface: "chat",
                 interactive: true,
@@ -222,7 +222,7 @@ export async function registerIntegrationsForPlugin(
                 pluginId,
                 {
                   integrationId: definition.id,
-                  accountId,
+                  accountId: integrationAccountId,
                   actionId: action.id,
                   input: actionInput,
                   idempotencyKey:
@@ -259,15 +259,19 @@ export async function registerIntegrationsForPlugin(
           retryable: false,
           timeoutMs: action.timeoutMs,
           execute: async (context) => {
-            const { accountId, idempotencyKey, ...actionInput } = context.params
-            if (typeof accountId !== "string" || accountId.length === 0) {
+            const {
+              accountId: integrationAccountId,
+              idempotencyKey,
+              ...actionInput
+            } = context.params
+            if (typeof integrationAccountId !== "string" || integrationAccountId.length === 0) {
               throw new Error("Integration workflow action requires accountId")
             }
             const authorization = await authorizeIntegrationAction({
               pluginId,
               integrationId: definition.id,
               actionId: action.id,
-              accountId,
+              integrationAccountId,
               args: actionInput,
               surface: "workflow",
               interactive: false,
@@ -280,7 +284,7 @@ export async function registerIntegrationsForPlugin(
               pluginId,
               {
                 integrationId: definition.id,
-                accountId,
+                accountId: integrationAccountId,
                 actionId: action.id,
                 input: actionInput,
                 idempotencyKey:

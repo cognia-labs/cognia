@@ -200,7 +200,7 @@ describe("loadShadowReport", () => {
         allowInto: {
           kind: "integration-account",
           pluginId: "github-delivery",
-          accountId: "acct_ghe",
+          integrationAccountId: "acct_ghe",
         },
       }),
     ])

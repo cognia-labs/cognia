@@ -276,7 +276,7 @@ it.each(["disconnected", "grant-revoked", "foreign", "race-disconnect", "race-gr
     expect((await getIssue(issue.id))?.externalRefs).toEqual(originalRefs)
     expect(
       await tombstoneIssueSyncRefs(binding, ["Acme/App#7"], {
-        eventAccount: { pluginId: "github-delivery", accountId: "account-B" },
+        eventAccount: { pluginId: "github-delivery", integrationAccountId: "account-B" },
       })
     ).toBe(0)
     expect((await getIssue(issue.id))?.externalRefs).toEqual(originalRefs)
@@ -313,7 +313,7 @@ it("an authoritative departure tombstones an import ref once and records externa
   await refresher.handle(event({ eventType: "issues.deleted" }))
   // No payload updated_at: the Host receipt time is never used as a barrier.
   expect(deps.departImport).toHaveBeenCalledWith(imported, ["Acme/App#7"], {
-    eventAccount: { pluginId: "github-delivery", accountId: "acc" },
+    eventAccount: { pluginId: "github-delivery", integrationAccountId: "acc" },
   })
   expect((await getIssue(issue.id))?.externalRefs?.[0].departedAt).toEqual(expect.any(Number))
   expect((await getIssue(issue.id))?.title).toBe("Keep this issue")

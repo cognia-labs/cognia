@@ -25,11 +25,11 @@ export interface AllowRecipientDeps {
   writeAdapterList?: (adapterId: string, next: OutboundRecipientGrant[]) => Promise<unknown>
   readAccountList?: (
     pluginId: string,
-    accountId: string
+    integrationAccountId: string
   ) => Promise<readonly OutboundRecipientGrant[] | undefined>
   writeAccountList?: (
     pluginId: string,
-    accountId: string,
+    integrationAccountId: string,
     next: OutboundRecipientGrant[]
   ) => Promise<unknown>
   readSiteList?: () => Promise<readonly OutboundRecipientGrant[]>
@@ -45,7 +45,7 @@ export class AllowRecipientTargetMissingError extends Error {
         : into.kind === "adapter"
           ? `Connection ${into.adapterId} no longer exists`
           : into.kind === "integration-account"
-            ? `Integration account ${into.accountId} no longer exists`
+            ? `Integration account ${into.integrationAccountId} no longer exists`
             : "The site list is not available"
     )
     this.name = "AllowRecipientTargetMissingError"
@@ -72,13 +72,14 @@ export async function allowShadowRecipient(
 
   if (into.kind === "integration-account") {
     const read = deps.readAccountList ?? defaultReadAccountList
-    const current = await read(into.pluginId, into.accountId)
+    const current = await read(into.pluginId, into.integrationAccountId)
     if (!current) throw new AllowRecipientTargetMissingError(into)
     if (listsRecipient(current, target)) return false
-    await (deps.writeAccountList ?? defaultWriteAccountList)(into.pluginId, into.accountId, [
-      ...current,
-      grant,
-    ])
+    await (deps.writeAccountList ?? defaultWriteAccountList)(
+      into.pluginId,
+      into.integrationAccountId,
+      [...current, grant]
+    )
     return true
   }
 
@@ -131,20 +132,20 @@ async function defaultWriteAdapterList(
 
 async function defaultReadAccountList(
   pluginId: string,
-  accountId: string
+  integrationAccountId: string
 ): Promise<readonly OutboundRecipientGrant[] | undefined> {
   const { getIntegrationAccount } = await import("@/lib/db/integrations")
-  const row = await getIntegrationAccount(pluginId, accountId)
+  const row = await getIntegrationAccount(pluginId, integrationAccountId)
   return row ? (row.outboundRecipients ?? []) : undefined
 }
 
 async function defaultWriteAccountList(
   pluginId: string,
-  accountId: string,
+  integrationAccountId: string,
   next: OutboundRecipientGrant[]
 ): Promise<unknown> {
   const { setIntegrationAccountOutboundRecipients } = await import("@/lib/db/integrations")
-  return setIntegrationAccountOutboundRecipients(pluginId, accountId, next)
+  return setIntegrationAccountOutboundRecipients(pluginId, integrationAccountId, next)
 }
 
 async function defaultReadSiteList(): Promise<readonly OutboundRecipientGrant[]> {

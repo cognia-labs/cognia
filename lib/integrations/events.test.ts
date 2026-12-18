@@ -343,7 +343,7 @@ describe("Integration event publication", () => {
     expect(findMatchingWorkflows).toHaveBeenCalledWith("trigger.integration.event", {
       pluginId: "example-delivery",
       integrationId: "example",
-      accountId: account.id,
+      integrationAccountId: account.id,
       eventType: "issue.updated",
       resourceKind: "issue",
       resourceId: "EX-1",

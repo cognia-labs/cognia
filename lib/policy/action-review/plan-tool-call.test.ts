@@ -603,7 +603,7 @@ describe("GitHub writes (ADR-0239 phase 2)", () => {
       policyRef: "integration-account:acct",
     })
     expect(githubGrants).toHaveBeenCalledWith({
-      account: { pluginId: "github-delivery", accountId: "acct" },
+      account: { pluginId: "github-delivery", integrationAccountId: "acct" },
       operation: { actionId: "commentPr", risk: "write", sessionId: "chat" },
       host: "github.com",
     })

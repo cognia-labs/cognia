@@ -202,7 +202,7 @@ export function createIntegrationsAPI(
           credentialContext,
           {
             pluginId: binding.account.pluginId,
-            accountId: binding.account.id,
+            integrationAccountId: binding.account.id,
             binding: { pluginId, ref: query.accountId },
           }
         )
@@ -230,7 +230,7 @@ export function createIntegrationsAPI(
           credentialContext,
           {
             pluginId: binding.account.pluginId,
-            accountId: binding.account.id,
+            integrationAccountId: binding.account.id,
             binding: { pluginId, ref: connectorAccountId },
           }
         )
@@ -365,7 +365,7 @@ export function createIntegrationsAPI(
           credentialContext,
           {
             pluginId: binding.account.pluginId,
-            accountId: binding.account.id,
+            integrationAccountId: binding.account.id,
             binding: { pluginId, ref: connectorAccountId },
           }
         )

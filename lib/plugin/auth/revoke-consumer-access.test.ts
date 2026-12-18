@@ -70,3 +70,45 @@ it("removes only this consumer's grants and bindings for this Host connection, i
   expect(await db.serviceConnections.count()).toBe(3)
   expect(await db.integrationAudit.where("kind").equals("access.cleanup.pending").count()).toBe(0)
 })
+
+it("also removes grants that reach this connection through its integration accounts", async () => {
+  const ref = "host" as AuthConnectionRef
+  const db = getDb()
+  await db.integrationAccounts.put({
+    id: "acct-1",
+    pluginId: "consumer",
+    connectionId: ref,
+  } as never)
+  // Stored rows name the integration account under `providerRef.accountId` and `accountId`.
+  await db.serviceConnections.put({
+    id: "by-account",
+    pluginId: "consumer",
+    serviceId: "items",
+    providerId: "api",
+    runtimeTargetId: "local",
+    status: "connected",
+    providerFingerprint: "fp",
+    providerRef: { kind: "integration", accountId: "acct-1", authConnectionRef: "earlier" },
+    enabledSurfaces: ["chat"],
+    createdAt: "",
+    updatedAt: "",
+  })
+  const grant = (id: string, connectionId: string, accountId?: string): CapabilityGrant => ({
+    id,
+    connectionId,
+    consumerPluginId: "consumer",
+    providerFingerprint: "fp",
+    connectionRevision: 1,
+    operationPatterns: ["items.list"],
+    ...(accountId ? { accountId } : {}),
+    createdAt: "",
+    updatedAt: "",
+  })
+  await db.capabilityGrants.bulkPut([
+    grant("via-projection", "by-account"),
+    grant("via-account", "elsewhere", "acct-1"),
+    grant("keep-other-account", "elsewhere", "acct-2"),
+  ])
+  await revokeConsumerAccess(ref, "consumer")
+  expect((await db.capabilityGrants.toArray()).map((row) => row.id)).toEqual(["keep-other-account"])
+})

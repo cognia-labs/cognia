@@ -66,23 +66,25 @@ function time(value: string | number | undefined): number {
 }
 
 /**
- * Pure: the repositories in these sources, newest first. `accountId` narrows
- * them to one integration account's (subscriptions, Bots bound to it, its
- * jobs); teams name no account and are left out then.
+ * Pure: the repositories in these sources, newest first.
+ * `integrationAccountId` narrows them to one integration account's
+ * (subscriptions, Bots bound to it, its jobs); teams name no account and are
+ * left out then.
  */
 export function knownRepositoriesOf(
   sources: KnownRepositorySources,
-  options: { accountId?: string } = {}
+  options: { integrationAccountId?: string } = {}
 ): KnownRepository[] {
   const byRecipient = new Map<string, KnownRepository>()
   const add = (
     value: unknown,
     host: string | undefined,
     seenAt: number,
-    accountId: string | undefined
+    integrationAccountId: string | undefined
   ) => {
     if (typeof value !== "string" || !value.trim()) return
-    if (options.accountId && accountId !== options.accountId) return
+    if (options.integrationAccountId && integrationAccountId !== options.integrationAccountId)
+      return
     const target = repositoryOnHost(value, host)
     if (!target) return
     const known = byRecipient.get(target.recipient)
@@ -96,37 +98,39 @@ export function knownRepositoriesOf(
 
   for (const subscription of sources.subscriptions) {
     if (subscription.resourceKind !== "repository") continue
+    const integrationAccountId = subscription.accountId
     add(
       subscription.resourceId,
-      sources.accountHosts.get(subscription.accountId),
+      sources.accountHosts.get(integrationAccountId),
       time(subscription.updatedAt),
-      subscription.accountId
+      integrationAccountId
     )
   }
   for (const installation of sources.installations) {
     const repository = installation.config.repository ?? installation.config.repoFullName
-    const accountIds = Object.values(installation.credentialBindings)
+    const integrationAccountIds = Object.values(installation.credentialBindings)
       .map((binding) => binding.integrationAccountId)
       .filter((id): id is string => typeof id === "string")
-    const accountId = options.accountId
-      ? accountIds.find((id) => id === options.accountId)
-      : accountIds[0]
+    const integrationAccountId = options.integrationAccountId
+      ? integrationAccountIds.find((id) => id === options.integrationAccountId)
+      : integrationAccountIds[0]
     add(
       repository,
-      accountId ? sources.accountHosts.get(accountId) : undefined,
+      integrationAccountId ? sources.accountHosts.get(integrationAccountId) : undefined,
       installation.updatedAt,
-      accountId
+      integrationAccountId
     )
   }
   for (const job of sources.jobs) {
+    const integrationAccountId = job.accountId
     add(
       job.input.repoFullName,
-      sources.accountHosts.get(job.accountId),
+      sources.accountHosts.get(integrationAccountId),
       time(job.updatedAt),
-      job.accountId
+      integrationAccountId
     )
   }
-  if (!options.accountId) {
+  if (!options.integrationAccountId) {
     for (const team of sources.teamRepositories) {
       add(team.fullName, team.host, team.updatedAt, undefined)
     }
@@ -233,7 +237,7 @@ export async function loadKnownRepositories(): Promise<{
 }
 
 /** Live: the repositories this device knows, optionally through one account. */
-export function useKnownRepositories(accountId?: string): KnownRepository[] {
+export function useKnownRepositories(integrationAccountId?: string): KnownRepository[] {
   const stored = useLiveQuery(readStoredSources, [])
   const [accountHosts, setAccountHosts] = useState<ReadonlyMap<string, string>>(new Map())
   const [teamRepositories, setTeamRepositories] = useState<
@@ -283,9 +287,9 @@ export function useKnownRepositories(accountId?: string): KnownRepository[] {
               teamRepositories,
               accountHosts,
             },
-            accountId ? { accountId } : {}
+            integrationAccountId ? { integrationAccountId } : {}
           )
         : [],
-    [accountHosts, accountId, stored, teamRepositories]
+    [accountHosts, integrationAccountId, stored, teamRepositories]
   )
 }

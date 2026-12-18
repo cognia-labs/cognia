@@ -94,7 +94,7 @@ function intoKey(into: ShadowAllowInto, fingerprint: string): string {
       : into.kind === "adapter"
         ? into.adapterId
         : into.kind === "integration-account"
-          ? into.accountId
+          ? into.integrationAccountId
           : ""
   return `${into.kind}:${id}:${fingerprint}`
 }
@@ -179,7 +179,7 @@ export function OutboundAuthorizationCard() {
       case "adapter":
         return names.adapterNames.get(into.adapterId) ?? into.adapterId
       case "integration-account":
-        return names.accountNames.get(into.accountId) ?? into.accountId
+        return names.accountNames.get(into.integrationAccountId) ?? into.integrationAccountId
       case "sites":
         return t("sites.title")
     }

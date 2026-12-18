@@ -87,12 +87,12 @@ export function __setGoogleProviderDepsForTests(next: GoogleProviderDeps): void 
 }
 
 async function assertGoogleEpoch(
-  accountId: string,
+  connectionId: string,
   revision?: number,
   credentialContext?: DocsProviderCallOptions["credentialContext"]
 ) {
   try {
-    const connection = await resolveGoogleConnection(accountId, revision, credentialContext)
+    const connection = await resolveGoogleConnection(connectionId, revision, credentialContext)
     if (connection.status !== "connected" || !hasGoogleDocsReadScopes(connection.scopes))
       throw new DocsProviderError("notAuthorized")
     return connection
@@ -103,7 +103,7 @@ async function assertGoogleEpoch(
 }
 
 type BoundGoogleContext = GoogleApiContext & {
-  accountId: string
+  connectionId: string
   revision: number
   scopes: readonly string[]
 }
@@ -165,7 +165,7 @@ async function context(opts: DocsProviderCallOptions): Promise<BoundGoogleContex
     http: deps.http ?? googleHttp,
     accessToken,
     signal,
-    accountId: connection.id,
+    connectionId: connection.id,
     revision: connection.revision,
     scopes: connection.scopes,
   }
@@ -238,7 +238,7 @@ export const googleDocsProvider: DocsProvider = {
   async search(query: string, opts: DocsProviderSearchOptions): Promise<RemoteDocRef[]> {
     const ctx = await context(opts)
     const refs = await searchGoogleDocs(ctx, query, opts.limit)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return refs
   },
 
@@ -253,7 +253,7 @@ export const googleDocsProvider: DocsProvider = {
     if (ref.accountBinding)
       ref = {
         ...ref,
-        accountBinding: { accountId: ctx.accountId, authorizationEpoch: String(ctx.revision) },
+        accountBinding: { accountId: ctx.connectionId, authorizationEpoch: String(ctx.revision) },
       }
     if (ref.kind === "doc") {
       const [read, name] = await Promise.all([
@@ -264,7 +264,7 @@ export const googleDocsProvider: DocsProvider = {
       ])
       if (!read.text.trim()) throw new DocsProviderError("empty", { title: name })
       const clamped = clampDocText(read.text)
-      await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+      await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
       return {
         ref: { ...ref, title: name },
         title: name,
@@ -280,7 +280,7 @@ export const googleDocsProvider: DocsProvider = {
     const read = await readGoogleSpreadsheet(ctx, ref.id)
     if (!read.text.trim()) throw new DocsProviderError("empty", { title: read.title })
     const clamped = clampDocText(read.text)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return {
       ref: { ...ref, title: read.title },
       title: read.title,
@@ -302,7 +302,7 @@ export const googleDocsProvider: DocsProvider = {
       kind === "doc"
         ? await readGoogleDocComments(ctx, ref.id, readOpts)
         : await readGoogleSheetComments(ctx, ref.id, readOpts)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return result
   },
 
@@ -320,7 +320,7 @@ export const googleDocsProvider: DocsProvider = {
       kind === "doc"
         ? await createGoogleDocComment(ctx, ref.id, input)
         : await createGoogleSheetComment(ctx, ref.id, input)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return receipt
   },
 
@@ -338,7 +338,7 @@ export const googleDocsProvider: DocsProvider = {
       kind === "doc"
         ? await replyGoogleDocComment(ctx, ref.id, input)
         : await replyGoogleSheetComment(ctx, ref.id, input)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return receipt
   },
 
@@ -356,7 +356,7 @@ export const googleDocsProvider: DocsProvider = {
       kind === "doc"
         ? await resolveGoogleDocComment(ctx, ref.id, input)
         : await resolveGoogleSheetComment(ctx, ref.id, input)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return receipt
   },
 
@@ -373,7 +373,7 @@ export const googleDocsProvider: DocsProvider = {
       throw new DocsProviderError("noPermission", { reason: "write_scope_required" })
     }
     const receipt = await suggestGoogleDocEdit(ctx, ref.id, input)
-    await assertGoogleEpoch(ctx.accountId, ctx.revision, opts.credentialContext)
+    await assertGoogleEpoch(ctx.connectionId, ctx.revision, opts.credentialContext)
     return receipt
   },
 }

@@ -21,13 +21,13 @@ export function bindRemoteDocRef(ref: RemoteDocRef, account: DocsProviderAccount
 
 export function assertRemoteDocBinding(
   ref: RemoteDocRef,
-  accountId: string,
+  connectorAccountId: string,
   authorizationEpoch?: string
 ): void {
   const binding = ref.accountBinding
   if (
     binding &&
-    (binding.accountId !== accountId || binding.authorizationEpoch !== authorizationEpoch)
+    (binding.accountId !== connectorAccountId || binding.authorizationEpoch !== authorizationEpoch)
   ) {
     throw new DocsProviderError("notAuthorized")
   }

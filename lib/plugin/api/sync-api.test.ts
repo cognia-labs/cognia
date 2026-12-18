@@ -456,6 +456,12 @@ it("requires a current consumer grant, binds a lease and purges on revocation", 
   await expect(sync.run("calendar:a:b")).rejects.toThrow(/grant/)
   registration.dispose()
   await db.capabilityGrants.update("grant", { connectionRevision: 1 })
+  // A grant bound to another integration account (stored `accountId`) does not cover this one.
+  await db.capabilityGrants.update("grant", { accountId: "other-account" })
+  registration = sync.register("calendar:a:b", driver(), { connectionRef: "ref" as never })
+  await expect(sync.run("calendar:a:b")).rejects.toThrow(/grant/)
+  registration.dispose()
+  await db.capabilityGrants.update("grant", { accountId: "account" })
   const options = { connectionRef: "ref" as never }
   registration = sync.register("calendar:a:b", driver(), options)
   options.connectionRef = "other" as never

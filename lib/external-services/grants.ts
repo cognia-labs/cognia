@@ -16,7 +16,7 @@ import type {
 export interface CapabilityAuthorizationContext {
   interactive: boolean
   surface?: ExternalServiceSurface
-  accountId?: string
+  integrationAccountId?: string
   workflowId?: string
   sessionId?: string
   consumerPluginId?: string
@@ -71,7 +71,12 @@ export function grantCoversOperation(
   connection: Pick<ServiceConnection, "id" | "providerFingerprint">,
   context: Pick<
     CapabilityAuthorizationContext,
-    "accountId" | "workflowId" | "sessionId" | "now" | "consumerPluginId" | "connectionRevision"
+    | "integrationAccountId"
+    | "workflowId"
+    | "sessionId"
+    | "now"
+    | "consumerPluginId"
+    | "connectionRevision"
   >
 ): boolean {
   if (grant.connectionId !== connection.id) return false
@@ -97,7 +102,7 @@ export function grantCoversOperation(
   if (!grant.operationPatterns.some((pattern) => operationMatches(pattern, operationId))) {
     return false
   }
-  if (grant.accountId && grant.accountId !== context.accountId) return false
+  if (grant.accountId && grant.accountId !== context.integrationAccountId) return false
   if (grant.workflowId && grant.workflowId !== context.workflowId) return false
   if (grant.sessionId && grant.sessionId !== context.sessionId) return false
   if (capability.risk === "destructive" && grant.allowDestructive !== true) return false

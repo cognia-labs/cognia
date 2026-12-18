@@ -22,22 +22,22 @@ import {
 async function providerContext(
   pluginId: string,
   integrationId: string,
-  accountId: string,
+  integrationAccountId: string,
   /** ADR-0176: the deployment this account's credential belongs to. */
   apiBaseUrl?: string,
   credentialContext?: PersonalCredentialContext,
   verifiedBotAccount?: VerifiedBotAccount
 ): Promise<IntegrationProviderContext> {
-  const account = await requireAccount(pluginId, accountId)
+  const account = await requireAccount(pluginId, integrationAccountId)
   return {
     connection: await integrationConnectionMetadata(account),
     pluginId,
     integrationId,
-    accountId,
+    accountId: integrationAccountId,
     authenticatedRequest: (input, init) =>
       authenticatedIntegrationRequest(
         pluginId,
-        accountId,
+        integrationAccountId,
         input,
         init,
         credentialContext,
@@ -47,9 +47,9 @@ async function providerContext(
   }
 }
 
-async function requireAccount(pluginId: string, accountId: string) {
-  const account = await getIntegrationAccount(pluginId, accountId)
-  if (!account) throw new Error(`Integration account "${accountId}" was not found`)
+async function requireAccount(pluginId: string, integrationAccountId: string) {
+  const account = await getIntegrationAccount(pluginId, integrationAccountId)
+  if (!account) throw new Error(`Integration account "${integrationAccountId}" was not found`)
   return account
 }
 
@@ -89,11 +89,11 @@ export async function listIntegrationResources(
 
 export async function checkIntegrationAccountHealth(
   pluginId: string,
-  accountId: string,
+  integrationAccountId: string,
   credentialContext?: PersonalCredentialContext,
   verifiedBotAccount?: VerifiedBotAccount
 ): Promise<IntegrationAccountStatus> {
-  const account = await requireAccount(pluginId, accountId)
+  const account = await requireAccount(pluginId, integrationAccountId)
   const provider = getIntegrationAccountStatusProvider(pluginId, account.integrationId)
   if (!provider) {
     throw new Error(`Integration "${account.integrationId}" does not provide health checks`)

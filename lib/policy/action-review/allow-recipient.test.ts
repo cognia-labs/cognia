@@ -98,7 +98,7 @@ describe("allowShadowRecipient into a GitHub account's list (ADR-0239 phase 2)",
   const into = {
     kind: "integration-account",
     pluginId: "github-delivery",
-    accountId: "acct_1",
+    integrationAccountId: "acct_1",
   } as const
 
   it("appends the repository to the account's list as it stands now", async () => {

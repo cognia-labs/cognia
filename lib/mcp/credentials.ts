@@ -41,8 +41,8 @@ function sensitiveArgumentValueIndexes(args: unknown[]): Set<number> {
 
 function createWebMcpCredentialStore(): KeyringStore {
   if (typeof indexedDB !== "undefined" && Boolean(globalThis.crypto?.subtle)) {
-    const accountId = () => getActiveAccountId()
-    const scopedName = (keyId: string) => `mcp-account:${accountId()}:${keyId}`
+    const localAccountId = () => getActiveAccountId()
+    const scopedName = (keyId: string) => `mcp-account:${localAccountId()}:${keyId}`
     const backing = createWebProviderSecretStore(undefined, {
       vaultPrefix: `keyring:${MCP_CREDENTIAL_NAMESPACE}:`,
       accountIdForName: (name) => {
@@ -64,13 +64,13 @@ function createWebMcpCredentialStore(): KeyringStore {
 }
 
 /**
- * Remove every Web-persisted MCP credential belonging to `accountId`.
+ * Remove every Web-persisted MCP credential belonging to `localAccountId`.
  * No-op on desktop/mobile/headless runtimes that store MCP secrets in OS
  * keyrings instead of the Web device-wrapped IndexedDB store.
  */
-export async function purgeWebMcpCredentialsForAccount(accountId: string): Promise<number> {
+export async function purgeWebMcpCredentialsForAccount(localAccountId: string): Promise<number> {
   if (
-    !accountId ||
+    !localAccountId ||
     isTauri() ||
     isHeadlessHost() ||
     (typeof isCapacitor === "function" && isCapacitor())
@@ -78,9 +78,9 @@ export async function purgeWebMcpCredentialsForAccount(accountId: string): Promi
     return 0
   }
   if (typeof indexedDB === "undefined" || !globalThis.crypto?.subtle) return 0
-  return deleteWebSecretsByPrefix(`mcp-account:${accountId}:`, {
+  return deleteWebSecretsByPrefix(`mcp-account:${localAccountId}:`, {
     vaultPrefix: `keyring:${MCP_CREDENTIAL_NAMESPACE}:`,
-    accountId,
+    localAccountId,
   })
 }
 

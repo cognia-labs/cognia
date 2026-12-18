@@ -399,7 +399,7 @@ it("publishes approved files via the bound account and replays without duplicate
   const count = jest.mocked(authenticatedIntegrationRequest).mock.calls.length
   for (const call of jest.mocked(authenticatedIntegrationRequest).mock.calls) {
     expect(call[4]).toBeUndefined()
-    expect(call[5]).toEqual({ pluginId: "github-delivery", accountId: "account" })
+    expect(call[5]).toEqual({ pluginId: "github-delivery", integrationAccountId: "account" })
   }
   await publishBotWorkspace("plugin", handle, input)
   expect(authenticatedIntegrationRequest).toHaveBeenCalledTimes(count)
@@ -409,7 +409,7 @@ it("publishes approved files via the bound account and replays without duplicate
     expect.any(String),
     expect.anything(),
     undefined,
-    { pluginId: "github-delivery", accountId: "account" }
+    { pluginId: "github-delivery", integrationAccountId: "account" }
   )
 })
 

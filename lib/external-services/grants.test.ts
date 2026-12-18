@@ -156,7 +156,7 @@ describe("external capability grants", () => {
       interactive: false,
       consumerPluginId: "consumer",
       connectionRevision: 1,
-      accountId: "account-1",
+      integrationAccountId: "account-1",
       workflowId: "workflow-1",
     }
     const matching = grant({ consumerPluginId: "consumer", connectionRevision: 1 })
@@ -191,7 +191,7 @@ describe("external capability grants", () => {
       interactive: false,
       consumerPluginId: "consumer",
       connectionRevision: 1,
-      accountId: "account-1",
+      integrationAccountId: "account-1",
       workflowId: "workflow-1",
       resourceScopes: [{ kind: "repository", value: "any/repo" }],
     }
@@ -227,7 +227,7 @@ describe("external capability grants", () => {
         grants: [grant()],
         context: {
           interactive: false,
-          accountId: "account-1",
+          integrationAccountId: "account-1",
           workflowId: "workflow-1",
           resourceScopes: [{ kind: "repository", value: "acme/app" }],
         },
@@ -241,7 +241,7 @@ describe("external capability grants", () => {
         grants: [grant({ providerFingerprint: "old" })],
         context: {
           interactive: false,
-          accountId: "account-1",
+          integrationAccountId: "account-1",
           workflowId: "workflow-1",
           resourceScopes: [{ kind: "repository", value: "acme/app" }],
         },
@@ -257,7 +257,7 @@ describe("external capability grants", () => {
         grants: [grant()],
         context: {
           interactive: true,
-          accountId: "account-1",
+          integrationAccountId: "account-1",
           workflowId: "workflow-1",
           resourceScopes: [{ kind: "repository", value: "acme/app" }],
         },
@@ -277,7 +277,7 @@ describe("external capability grants", () => {
 })
 
 describe("grantCoversOperation", () => {
-  const context = { accountId: "account-1", workflowId: "workflow-1" }
+  const context = { integrationAccountId: "account-1", workflowId: "workflow-1" }
 
   it("matches the operation, connection and binding, whatever the resource scopes", () => {
     expect(grantCoversOperation(grant(), capability("write"), connection, context)).toBe(true)
@@ -343,8 +343,8 @@ describe("grantCoversOperation", () => {
     ["another consumer", grant({ consumerPluginId: "consumer" }), context],
     ["another revision", grant({ connectionRevision: 2 }), context],
     ["another operation", grant({ operationPatterns: ["pull.*"] }), context],
-    ["another account", grant(), { ...context, accountId: "account-2" }],
-    ["another workflow", grant(), { accountId: "account-1" }],
+    ["another account", grant(), { ...context, integrationAccountId: "account-2" }],
+    ["another workflow", grant(), { integrationAccountId: "account-1" }],
     ["another session", grant({ sessionId: "s1" }), context],
     ["an expired grant", grant({ expiresAt: "2000-01-01T00:00:00.000Z" }), context],
     ["another fingerprint", grant({ providerFingerprint: "fingerprint-2" }), context],
