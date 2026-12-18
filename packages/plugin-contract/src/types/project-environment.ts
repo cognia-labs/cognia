@@ -38,7 +38,7 @@ export interface ProjectEnvironmentInitialization {
   error?: string
   /**
    * Stable identity of the execution Host this attempt ran on (`local`,
-   * `remote:<hostId>`, `paired:<accountId>:<targetId>`, …). Reuse matches only
+   * `remote:<hostId>`, `paired:<localAccountId>:<targetId>`, …). Reuse matches only
    * records created for the currently bound Host.
    */
   hostKey?: string

@@ -2692,7 +2692,7 @@ export interface ChatSession {
    * (`local`), portable and rich exports, and an inbound copy is ignored while
    * this device's own binding is kept. Branches inherit it. `origin` uses the
    * TaskWorkspaceOrigin shape; hostId is this device's registry id (including
-   * companion:<id>), and accountId is part of its identity. workspaceRoot is
+   * companion:<id>), and its local profile is part of its identity. workspaceRoot is
    * the existing workingDir/projectRoot path reported by that Host.
    */
   hostBinding?: {
@@ -2838,7 +2838,7 @@ export interface ChatSession {
   /**
    * Per-session account override (ADR-0028). Picks which `ProviderVault::accounts[]`
    * entry supplies the OAuth / API key, `CLAUDE_CONFIG_DIR`, base URL, and proxy
-   * for this conversation. Precedence chain: `session.accountId →
+   * for this conversation. Precedence chain: `(this field) →
    * character.accountIdOverride → settings.defaultAccountIds[provider] →
    * ActiveAccountState.get(provider).active_account_id` (today's single-active
    * pointer is the final fallback). Undefined here = inherit from character or
@@ -2969,7 +2969,7 @@ export interface ChatSession {
    * Which models each external agent runs on in THIS conversation, keyed by
    * the local agent id or the Host configuration id.
    *
-   * Separate from `model` / `providerOverride` / `accountId`, which belong to
+   * Separate from `model` / `providerOverride` / the provider account, which belong to
    * the built-in lane alone and survive every switch to and from an agent. An
    * agent absent here runs its configuration's default
    * (`ExternalAgentConfig.cogniaModel`, else its own model). Resolved by
@@ -7190,7 +7190,7 @@ export interface Character {
   /**
    * Per-character account override (ADR-0028). Picks which `ProviderVault::accounts[]`
    * entry supplies credentials for every session bound to this character — unless
-   * the session itself sets `ChatSession.accountId`, which wins. Undefined here
+   * the session sets its own provider account override, which wins. Undefined here
    * falls through to `AppSettings.defaultAccountIds[provider]` and then to the global
    * `ActiveAccountState` pointer (today's behaviour).
    */

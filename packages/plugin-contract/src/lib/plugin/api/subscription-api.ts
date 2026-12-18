@@ -24,7 +24,7 @@ export interface PluginSubscriptionAPI {
   /** Summary of the active account for a provider (plan/email), or `null`. */
   getActiveAccountSummary(provider: ProviderId): Promise<AccountSummary | null>
   /** Latest persisted unified limits snapshot for a provider (and optional account), or `null`. */
-  getLimits(provider: ProviderId, accountId?: string): Promise<PluginProviderLimits | null>
+  getLimits(provider: ProviderId, providerAccountId?: string): Promise<PluginProviderLimits | null>
   /** Subscribe to new unified limits snapshots for the active local account. Returns a disposer. */
   onLimitsUpdate(handler: (snapshot: PluginProviderLimits) => void): () => void
   /** Recent Anthropic usage snapshots (newest first), headers stripped. */

@@ -1,5 +1,10 @@
 import type { ActingIdentityV1, PrincipalRefV1 } from "./acting-identity"
-import { effectivePersonalMarks, personalReaders, withholdForReaders } from "./personal-visibility"
+import {
+  effectivePersonalMarks,
+  personalReaderKey,
+  personalReaders,
+  withholdForReaders,
+} from "./personal-visibility"
 
 const owner: PrincipalRefV1 = { kind: "local-person" }
 const other: PrincipalRefV1 = {
@@ -172,4 +177,15 @@ it("retains structural turn and branch identity while removing content-bearing m
     metadata: { branchGroupId: "group", branchOwnerId: "owner-id", branchIndex: 1 },
   })
   expect(JSON.stringify(filtered)).not.toMatch(/private-title|private-tool-name|secret-snippet/)
+})
+
+it("keys a local person by the stored principal fields, so stored reader digests stay stable", () => {
+  // `PrincipalRefV1` is stored and exchanged with `userId` and `accountId`; the
+  // key, and every digest built on it, must not move across builds.
+  expect(personalReaderKey({ kind: "local-person", userId: "u", accountId: "a" })).toBe(
+    '["local-person","u","a"]'
+  )
+  expect(personalReaderKey({ kind: "local-person", accountId: "a" })).not.toBe(
+    personalReaderKey({ kind: "local-person", accountId: "b" })
+  )
 })
