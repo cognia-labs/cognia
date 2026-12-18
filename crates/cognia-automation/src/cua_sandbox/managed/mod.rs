@@ -5,6 +5,7 @@ pub mod frame_source;
 pub mod evidence;
 pub mod handoff;
 pub mod journal;
+pub mod member_allocation;
 pub mod provider;
 pub mod operations;
 pub mod service;

@@ -85,6 +85,7 @@
       "providerUnknown": "该项目指定在沙箱提供方“{providerId}”上运行，但此主机没有这个提供方。请选择其他运行位置。",
       "providerUnavailable": "此主机目前没有沙箱提供方能以 {tier} 隔离级别运行该项目，而该项目要求必须在沙箱中运行。",
       "taskShellRemoteUnsupported": "容器 shell 层只在此主机的本地沙箱驱动上运行，但{reason, select, remote_target {该项目指定在远程沙箱提供方“{providerId}”上运行。请改选本地驱动或自动目标。} local_tier {本地驱动无法以 {tier} 隔离层运行该项目。} other {该项目的运行环境会落在远程提供方上。}}",
+      "orgHostProcessForbidden": "组织多租户主机禁止回退至未隔离宿主机进程执行（{reason}）。",
       "workspaceRemoteRequired": "远程沙箱会从仓库的远端克隆代码，但当前检出没有可通过 HTTPS 克隆的远端（{reason, select, no_checkout {没有检出} no_remote {没有远端} remote_not_https {远端既不是 HTTPS 也不是 SSH} no_base_branch {远端上没有可作为起点的分支} other {{reason}}}）。"
     }
   },

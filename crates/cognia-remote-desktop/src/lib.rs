@@ -1,4 +1,5 @@
 //! Host-owned remote desktop control primitives (ADR-0234).
+pub mod assistance;
 pub mod audit;
 pub mod bridge;
 pub mod commands;

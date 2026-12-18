@@ -32,16 +32,30 @@ resources:
 configMapGenerator:
   - name: cognia-config
     literals:
+      - deploymentMode=multi-tenant
+      - execution=disabled
+      - runnerExplicitSpecOnly=true
       - publicUrl=https://cognia-CHANGE-ME.example.com
       - signalingUrl=ws://signaling:7892/signaling
       - publicSignalingUrl=wss://cognia-CHANGE-ME.example.com/signaling
+      # - collabOrgId=org_CHANGE_ME
+      # - workspaceRootsDir=/workspace-roots
+      # - personBrainsMax=8
+      # - personWorkspaceMaxBytes=5368709120
+      # - sandboxCpuMillis=8000
+      # - sandboxMemoryMib=16384
+      # - sandboxMaxSessions=16
+      # - sandboxStorageMib=40960
+      # - runnerNamespace=cognia-tenant-CHANGE-ME-exec
+      # - runnerRuntimeClass=gvisor
+      # - runnerImagePullSecrets=exec-registry-pull
       # - logtoIssuer=https://logto.example.com/oidc
       # - logtoAudience=https://cognia-CHANGE-ME.example.com/api
       # - logtoRequiredScopes=brain:rpc
       # - execBackend=kubernetes
-      # - runnerImage=ghcr.io/cognia-labs/cognia-runner:latest
+      # - runnerImage=ghcr.io/cognia-labs/cognia-runner@sha256:<digest>
       # - workspacesPvc=cognia-workspaces
-      # - agentBundleImage=ghcr.io/cognia-labs/cognia-agent-bundle:vX.Y.Z@sha256:<digest>
+      # - agentBundleImage=ghcr.io/cognia-labs/cognia-agent-bundle@sha256:<digest>
 generatorOptions:
   disableNameSuffixHash: true
 # patches:

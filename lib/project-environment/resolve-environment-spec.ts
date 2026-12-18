@@ -163,6 +163,12 @@ export type EnvironmentRefusalCode =
    * the Host refusing the first command.
    */
   | "sandbox_task_shell_remote_unsupported"
+  /**
+   * Multi-tenant organization Hosts forbid unsandboxed host-process opt-out
+   * (`ProjectRuntimeSelection.hostProcess`) and no-project host fallback
+   * (ADR-0272 F09 / §4.2).
+   */
+  | "org_host_process_forbidden"
 
 /** Something the person should see about how their environment was chosen. */
 export interface ResolutionNotice {

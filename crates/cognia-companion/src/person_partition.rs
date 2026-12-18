@@ -28,6 +28,144 @@ impl PersonPartition {
     pub fn of(person: &crate::security_store::VerifiedDevicePerson) -> Self {
         Self::new(person.org_id.to_string(), person.user_id.to_string())
     }
+
+    /// Derive a non-reusable physical partition key combining the deterministic
+    /// logical alias `pb_*` with `membership_epoch` and `data_generation`
+    /// (ADR-0272 §6). Re-entering the same organization allocates a new epoch
+    /// and generation so delayed writes, old backups, or in-flight purge jobs
+    /// can never touch the new generation.
+    pub fn physical_key(&self, membership_epoch: u64, data_generation: u64) -> PhysicalPartitionKey {
+        PhysicalPartitionKey {
+            logical_alias: self.local_account_id.clone(),
+            org_id: self.org_id.clone(),
+            user_id: self.user_id.clone(),
+            membership_epoch: membership_epoch.max(1),
+            data_generation: data_generation.max(1),
+        }
+    }
+}
+
+/// Non-reusable physical partition coordinates (ADR-0272 §6 / Q2).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalPartitionKey {
+    pub logical_alias: String,
+    pub org_id: String,
+    pub user_id: String,
+    pub membership_epoch: u64,
+    pub data_generation: u64,
+}
+
+impl PhysicalPartitionKey {
+    pub fn physical_dir_name(&self) -> String {
+        format!(
+            "{}_ep{}_gen{}",
+            self.logical_alias, self.membership_epoch, self.data_generation
+        )
+    }
+
+    pub fn envelope_key_name(&self) -> String {
+        format!("dek:{}:{}", self.org_id, self.physical_dir_name())
+    }
+
+    pub fn ws_slot_key(&self) -> String {
+        format!("ws:{}:{}", self.org_id, self.physical_dir_name())
+    }
+
+    pub fn index_prefix(&self) -> String {
+        format!("idx/{}/{}/", self.org_id, self.physical_dir_name())
+    }
+}
+
+/// Q2 approved offboarding quarantine duration (30 days in milliseconds).
+pub const Q2_QUARANTINE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Offboarding & disposal lifecycle for one physical member partition (ADR-0272 §6 / Q2).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PartitionLifecycleState {
+    Active,
+    Quarantined {
+        quarantined_at_ms: i64,
+        retention_expires_at_ms: i64,
+        owner_export_requested: bool,
+    },
+    Purging {
+        target_generation: u64,
+        started_at_ms: i64,
+    },
+    Purged {
+        purged_at_ms: i64,
+        receipt_digest: String,
+        /// True while encrypted historical backups inside backup retention still exist.
+        incomplete_until_backup_expiry_ms: Option<i64>,
+    },
+}
+
+impl PartitionLifecycleState {
+    /// Immediately quarantine a departing member's partition for Q2 (30 days).
+    pub fn enter_offboarding_quarantine(now_ms: i64) -> Self {
+        Self::Quarantined {
+            quarantined_at_ms: now_ms,
+            retention_expires_at_ms: now_ms.saturating_add(Q2_QUARANTINE_RETENTION_MS),
+            owner_export_requested: false,
+        }
+    }
+
+    /// Gate irreversible purge: forbids admin-only or premature deletion before
+    /// the Q2 retention window expires and independent disposal confirmation arrives.
+    pub fn begin_purge(
+        &self,
+        target_generation: u64,
+        now_ms: i64,
+        independent_disposal_confirmed: bool,
+    ) -> Result<Self, &'static str> {
+        match self {
+            Self::Quarantined {
+                retention_expires_at_ms,
+                ..
+            } => {
+                if !independent_disposal_confirmed {
+                    return Err("purge_requires_independent_disposal_confirmation");
+                }
+                if now_ms < *retention_expires_at_ms {
+                    return Err("purge_blocked_by_q2_quarantine_retention");
+                }
+                Ok(Self::Purging {
+                    target_generation,
+                    started_at_ms: now_ms,
+                })
+            }
+            Self::Active => Err("must_quarantine_before_purge"),
+            Self::Purging { .. } | Self::Purged { .. } => Err("partition_already_purging_or_purged"),
+        }
+    }
+}
+
+/// Gate applied before any backup restore becomes readable (ADR-0272 §6).
+/// Verifies owner + generation, replays revocations & deletion tombstones so
+/// deleted/revoked data never resurrects, and rotates the partition generation.
+pub fn validate_backup_restore(
+    backup_owner: &str,
+    expected_owner: &str,
+    backup_generation: u64,
+    revoked_generations: &[u64],
+    tombstones_replayed: bool,
+    keys_rotated: bool,
+) -> Result<u64, &'static str> {
+    if backup_owner != expected_owner {
+        return Err("backup_restore_owner_mismatch");
+    }
+    if revoked_generations.contains(&backup_generation) {
+        return Err("backup_generation_revoked_cannot_resurrect");
+    }
+    if !tombstones_replayed {
+        return Err("backup_restore_requires_tombstone_and_revocation_replay");
+    }
+    if !keys_rotated {
+        return Err("backup_restore_requires_key_and_generation_rotation");
+    }
+    Ok(backup_generation.saturating_add(1))
 }
 
 /// When this Host process started, in ms since the epoch. A person brain the
@@ -405,5 +543,55 @@ mod tests {
         let wire = serde_json::to_value(&status).unwrap();
         assert_eq!(wire["accountId"], "pb_693259bd42dbe0fbdd073e21");
         assert!(wire.get("localAccountId").is_none());
+    }
+
+    #[test]
+    fn reentry_generates_disjoint_physical_keys_and_enforces_q2_quarantine_and_restore_replay() {
+        let p = PersonPartition::new("org_acme".into(), "usr_c".into());
+        let first_epoch = p.physical_key(1, 1);
+        let reentered = p.physical_key(2, 1);
+        assert_eq!(first_epoch.logical_alias, reentered.logical_alias);
+        assert_ne!(first_epoch.physical_dir_name(), reentered.physical_dir_name());
+        assert_ne!(first_epoch.envelope_key_name(), reentered.envelope_key_name());
+        assert_ne!(first_epoch.ws_slot_key(), reentered.ws_slot_key());
+        assert_ne!(first_epoch.index_prefix(), reentered.index_prefix());
+
+        let now = 1_700_000_000_000;
+        let q = PartitionLifecycleState::enter_offboarding_quarantine(now);
+        // Unconfirmed or premature purge is blocked by Q2 30-day retention
+        assert_eq!(
+            q.begin_purge(1, now + Q2_QUARANTINE_RETENTION_MS, false),
+            Err("purge_requires_independent_disposal_confirmation")
+        );
+        assert_eq!(
+            q.begin_purge(1, now + 1000, true),
+            Err("purge_blocked_by_q2_quarantine_retention")
+        );
+        assert!(matches!(
+            q.begin_purge(1, now + Q2_QUARANTINE_RETENTION_MS, true),
+            Ok(PartitionLifecycleState::Purging { target_generation: 1, .. })
+        ));
+
+        // Backup restore rejects wrong owner, revoked generation, un-replayed tombstones, un-rotated keys
+        assert_eq!(
+            validate_backup_restore("usr_a", "usr_admin", 1, &[], true, true),
+            Err("backup_restore_owner_mismatch")
+        );
+        assert_eq!(
+            validate_backup_restore("usr_a", "usr_a", 1, &[1], true, true),
+            Err("backup_generation_revoked_cannot_resurrect")
+        );
+        assert_eq!(
+            validate_backup_restore("usr_a", "usr_a", 2, &[1], false, true),
+            Err("backup_restore_requires_tombstone_and_revocation_replay")
+        );
+        assert_eq!(
+            validate_backup_restore("usr_a", "usr_a", 2, &[1], true, false),
+            Err("backup_restore_requires_key_and_generation_rotation")
+        );
+        assert_eq!(
+            validate_backup_restore("usr_a", "usr_a", 2, &[1], true, true),
+            Ok(3)
+        );
     }
 }

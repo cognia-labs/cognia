@@ -1,0 +1,71 @@
+{
+  "$comment": "ADR-0272 W2 organization capability contract v2. Preserves v1 workspace governance while strictly separating private-resource administration (quota.read, quota.write, compute.pause, compute.reclaim) from private content access. Organization owner/admin roles NEVER derive private content read/write/input/credential/backup-read permissions.",
+  "schemaVersion": 2,
+  "extends": "./collab-capabilities-v1.json",
+  "privateGovernanceActions": ["quota.read", "quota.write", "compute.pause", "compute.reclaim"],
+  "privateContentActions": [
+    "private.content.read",
+    "private.run.input",
+    "private.run.stop",
+    "private.run.retry_collab",
+    "private.run.approve",
+    "private.result.export",
+    "desktop.screen.observe",
+    "desktop.screen.input",
+    "desktop.clipboard.write",
+    "desktop.clipboard.read",
+    "desktop.file.upload",
+    "desktop.file.download",
+    "desktop.screen.record",
+    "grant.issue",
+    "grant.revoke",
+    "credential.use",
+    "data.purge",
+    "backup.restore",
+    "provider.credential.manage"
+  ],
+  "rolePrivateMatrix": {
+    "owner_of_resource": [
+      "private.content.read",
+      "private.run.input",
+      "private.run.stop",
+      "private.run.retry_collab",
+      "private.run.approve",
+      "private.result.export",
+      "desktop.screen.observe",
+      "desktop.screen.input",
+      "desktop.clipboard.write",
+      "desktop.clipboard.read",
+      "desktop.file.upload",
+      "desktop.file.download",
+      "grant.issue",
+      "grant.revoke",
+      "credential.use",
+      "quota.read",
+      "compute.pause",
+      "compute.reclaim"
+    ],
+    "org_member_other": [],
+    "org_admin_default": ["quota.read", "quota.write", "compute.pause", "compute.reclaim"],
+    "org_owner_not_resource_owner": [
+      "quota.read",
+      "quota.write",
+      "compute.pause",
+      "compute.reclaim"
+    ],
+    "cleanup_principal": ["private.run.stop", "compute.reclaim", "data.purge"]
+  },
+  "granteeGrantableActions": [
+    "private.content.read",
+    "private.run.stop",
+    "private.run.retry_collab",
+    "private.result.export",
+    "desktop.screen.observe",
+    "desktop.screen.input",
+    "desktop.clipboard.write",
+    "desktop.clipboard.read",
+    "desktop.file.upload",
+    "desktop.file.download"
+  ],
+  "v1DisabledActions": ["desktop.screen.record"]
+}

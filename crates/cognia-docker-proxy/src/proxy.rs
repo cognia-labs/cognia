@@ -25,6 +25,9 @@ use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
+
+use crate::config::DEFAULT_MAX_CONCURRENT;
 
 use crate::compose::{self, ComposeOwnership, ComposeRoute, ComposeServicePolicy, ServiceOp};
 use crate::policy::{
@@ -63,6 +66,7 @@ type Admission = Result<Option<String>, Box<Response<ProxyBody>>>;
 pub struct Proxy {
     role: Arc<Role>,
     upstream: Arc<PathBuf>,
+    concurrency: Arc<Semaphore>,
 }
 
 fn full(bytes: impl Into<Bytes>) -> ProxyBody {
@@ -212,9 +216,14 @@ fn snapshot_container_stopped(policy: &PoolPolicy, info: &Value) -> bool {
 
 impl Proxy {
     pub fn new(role: Role, upstream: PathBuf) -> Self {
+        Self::with_max_concurrent(role, upstream, DEFAULT_MAX_CONCURRENT)
+    }
+
+    pub fn with_max_concurrent(role: Role, upstream: PathBuf, max_concurrent: usize) -> Self {
         Self {
             role: Arc::new(role),
             upstream: Arc::new(upstream),
+            concurrency: Arc::new(Semaphore::new(max_concurrent.max(1))),
         }
     }
 
@@ -597,6 +606,12 @@ impl Proxy {
 
     /// Answer one client request.
     pub async fn handle(&self, mut request: Request<Incoming>) -> Response<ProxyBody> {
+        let Ok(_permit) = self.concurrency.try_acquire() else {
+            return refusal(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Docker proxy concurrency limit reached",
+            );
+        };
         let verb = Verb::parse(request.method().as_str());
         let path = request.uri().path().to_string();
         let routed = match self.role.as_ref() {

@@ -52,6 +52,66 @@ pub const ROLLBACK_RETRY: Duration = Duration::from_secs(5 * 60);
 /// Channels a host may follow (`normalize_channel` on the host).
 const CHANNELS: [&str; 2] = ["stable", "beta"];
 
+/// Env var setting the minimum version automatic rollback may downgrade to (ADR-0272 §4.1).
+pub const MIN_ISOLATION_VERSION_ENV: &str = "COGNIA_HOST_UPDATES_MIN_ISOLATION_VERSION";
+/// Default minimum isolation version floor in multi-tenant deployments.
+pub const DEFAULT_MULTI_TENANT_ISOLATION_FLOOR: &str = "0.20.0";
+/// Opt-in flag required before enabling host-updates on a multi-tenant org Host.
+pub const ALLOW_MULTI_TENANT_UPDATES_ENV: &str = "COGNIA_HOST_UPDATES_ALLOW_MULTI_TENANT";
+
+/// Parse `major.minor.patch` (ignoring leading `v` and prerelease suffix) and check
+/// whether `candidate >= floor`.
+pub fn version_meets_floor(candidate: &str, floor: &str) -> Result<bool, String> {
+    let parse_triple = |raw: &str| -> Result<(u64, u64, u64), String> {
+        let core = raw
+            .trim()
+            .strip_prefix('v')
+            .unwrap_or(raw.trim())
+            .split(['-', '+'])
+            .next()
+            .unwrap_or("");
+        let mut parts = core.split('.');
+        let major = parts
+            .next()
+            .ok_or_else(|| format!("invalid version {raw:?}"))?
+            .parse::<u64>()
+            .map_err(|e| format!("invalid major in {raw:?}: {e}"))?;
+        let minor = parts
+            .next()
+            .ok_or_else(|| format!("invalid version {raw:?}"))?
+            .parse::<u64>()
+            .map_err(|e| format!("invalid minor in {raw:?}: {e}"))?;
+        let patch = parts
+            .next()
+            .ok_or_else(|| format!("invalid version {raw:?}"))?
+            .parse::<u64>()
+            .map_err(|e| format!("invalid patch in {raw:?}: {e}"))?;
+        Ok((major, minor, patch))
+    };
+    Ok(parse_triple(candidate)? >= parse_triple(floor)?)
+}
+
+fn effective_rollback_floor(explicit: Option<&str>) -> Option<String> {
+    if let Some(floor) = explicit.filter(|s| !s.trim().is_empty()) {
+        return Some(floor.trim().to_string());
+    }
+    if let Ok(raw) = std::env::var(MIN_ISOLATION_VERSION_ENV) {
+        if !raw.trim().is_empty() {
+            return Some(raw.trim().to_string());
+        }
+    }
+    let is_multi_tenant = std::env::var("COGNIA_DEPLOYMENT_MODE")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
+            )
+        })
+        .unwrap_or(false);
+    is_multi_tenant.then(|| DEFAULT_MULTI_TENANT_ISOLATION_FLOOR.to_string())
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     pub trial_window: Duration,
@@ -89,6 +149,8 @@ pub struct HostUpdateAgent {
     state: StateFile,
     timing: Timing,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    min_rollback_version: Option<String>,
+    block_multi_tenant: bool,
     inner: Mutex<Inner>,
 }
 
@@ -115,6 +177,19 @@ impl HostUpdateAgent {
         timing: Timing,
         clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Arc<Self> {
+        let is_multi_tenant = std::env::var("COGNIA_DEPLOYMENT_MODE")
+            .ok()
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
+                )
+            })
+            .unwrap_or(false);
+        let allow_multi_tenant = std::env::var(ALLOW_MULTI_TENANT_UPDATES_ENV)
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
         Arc::new(Self {
             compose,
             network,
@@ -124,6 +199,38 @@ impl HostUpdateAgent {
             state,
             timing,
             clock,
+            min_rollback_version: effective_rollback_floor(None),
+            block_multi_tenant: is_multi_tenant && !allow_multi_tenant,
+            inner: Mutex::new(Inner {
+                phase: AgentPhase::Idle,
+                last_error: None,
+            }),
+        })
+    }
+
+    /// Construct an agent with explicit multi-tenant isolation policy (ADR-0272 §4.1).
+    pub fn with_isolation_policy(
+        compose: Arc<dyn ComposeHost>,
+        network: Arc<dyn UpdateNetwork>,
+        provenance: Arc<dyn ProvenanceCheck>,
+        root: Option<RootPayload>,
+        state: StateFile,
+        timing: Timing,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        min_rollback_version: Option<String>,
+        block_multi_tenant: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            compose,
+            network,
+            provenance,
+            root,
+            trust: TrustFile::new(state.trust_path()),
+            state,
+            timing,
+            clock,
+            min_rollback_version: effective_rollback_floor(min_rollback_version.as_deref()),
+            block_multi_tenant,
             inner: Mutex::new(Inner {
                 phase: AgentPhase::Idle,
                 last_error: None,
@@ -224,6 +331,12 @@ impl HostUpdateAgent {
     }
 
     async fn prepare(&self, request: &UpdateRequest) -> Result<AcceptedUpdate, Refusal> {
+        if self.block_multi_tenant {
+            return Err(Refusal {
+                error: "host-updates overlay is disabled by default on multi-tenant organization Hosts (ADR-0272 §4.1)".into(),
+                code: Some("host_updates_disabled_in_multi_tenant"),
+            });
+        }
         let mut state = self.state.load()?;
         match &state.pending {
             Some(pending) if pending.rolling_back.is_some() => {
@@ -627,6 +740,49 @@ impl HostUpdateAgent {
         }
         if let Err(error) = self.save_pending(&pending) {
             tracing::warn!(%error, "could not record the rollback before starting it");
+        }
+        if let Some(floor) = self.min_rollback_version.as_deref() {
+            match version_meets_floor(&pending.from, floor) {
+                Ok(true) => {}
+                Ok(false) => {
+                    let error = format!(
+                        "rollback_below_isolation_floor: refusing downgrade to {} below minimum isolation version {} (halt writes and perform forward repair)",
+                        pending.from, floor
+                    );
+                    tracing::error!(from = %pending.from, floor = %floor, %reason, "host update rollback refused by isolation floor");
+                    pending.rollback_error = Some(error.clone());
+                    let outcome = self.outcome(
+                        &pending,
+                        UpdateResult::RollbackFailed,
+                        format!("{reason}; {error}"),
+                    );
+                    let _ = self.state.load().and_then(|mut state| {
+                        state.pending = Some(pending.clone());
+                        state.last_outcome = Some(outcome.clone());
+                        self.state.save(&state)
+                    });
+                    let mut inner = self.inner.lock();
+                    inner.phase = AgentPhase::Idle;
+                    inner.last_error = Some(error);
+                    return outcome;
+                }
+                Err(parse_err) => {
+                    let error = format!(
+                        "rollback_below_isolation_floor: cannot verify version {} against floor {}: {}",
+                        pending.from, floor, parse_err
+                    );
+                    pending.rollback_error = Some(error.clone());
+                    let outcome = self.outcome(
+                        &pending,
+                        UpdateResult::RollbackFailed,
+                        format!("{reason}; {error}"),
+                    );
+                    let mut inner = self.inner.lock();
+                    inner.phase = AgentPhase::Idle;
+                    inner.last_error = Some(error);
+                    return outcome;
+                }
+            }
         }
         let restore = pending.restore_value().map(str::to_owned);
         let deadline = self.now() + self.timing.trial_window.as_millis() as i64;
@@ -1574,5 +1730,71 @@ pub(crate) mod tests {
         assert_eq!(activate.as_deref(), Some(prepared.attempt_id.as_str()));
         let (response, _) = h.agent.answer(AgentRequest::Cancel(attempt)).await;
         assert!(matches!(response, AgentResponse::Refused { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn multi_tenant_blocks_host_updates_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            "COGNIA_INSTANCE=acme-bj-01\nCOGNIA_SERVER_IMAGE=ghcr.io/x/cognia-server:latest-full\n",
+        )
+        .unwrap();
+        let compose = Arc::new(FakeCompose::new(tmp.path()));
+        let agent = HostUpdateAgent::with_isolation_policy(
+            compose.clone(),
+            Arc::new(worker()),
+            Arc::new(FakeProvenance::default()),
+            Some(test_support::root()),
+            StateFile::new(tmp.path().join("state")),
+            Timing::default(),
+            Arc::new(|| BASE_MS),
+            Some("0.20.0".into()),
+            true,
+        );
+        let err = agent.prepare_coded(&request("1.5.0")).await.unwrap_err();
+        assert_eq!(err.code, Some("host_updates_disabled_in_multi_tenant"));
+        assert!(compose.pulls.lock().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rollback_refuses_downgrade_below_minimum_isolation_version_floor() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            "COGNIA_INSTANCE=acme-bj-01\nCOGNIA_SERVER_IMAGE=ghcr.io/x/cognia-server:latest-full\n",
+        )
+        .unwrap();
+        let compose = Arc::new(FakeCompose::new(tmp.path()));
+        let start = tokio::time::Instant::now();
+        let agent = HostUpdateAgent::with_isolation_policy(
+            compose.clone(),
+            Arc::new(worker()),
+            Arc::new(FakeProvenance::default()),
+            Some(test_support::root()),
+            StateFile::new(tmp.path().join("state")),
+            Timing {
+                trial_window: Duration::from_secs(600),
+                settle: Duration::from_secs(30),
+                poll: Duration::from_secs(5),
+            },
+            Arc::new(move || BASE_MS + start.elapsed().as_millis() as i64),
+            Some("1.4.5".into()),
+            false,
+        );
+        let mut req = request("1.5.0");
+        req.current_version = "1.4.0".into();
+        let prepared = agent.prepare_update(&req).await.unwrap();
+        *compose.readiness.lock() = vec![Readiness::Refused("brain_refused".into())];
+        agent.claim_activation(&prepared.attempt_id).unwrap();
+        let outcome = agent.activate().await.unwrap();
+        assert_eq!(outcome.result, UpdateResult::RollbackFailed);
+        assert!(outcome
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("rollback_below_isolation_floor"));
+        // Must NOT have recreated the old 1.4.0 image below the isolation floor.
+        assert_eq!(*compose.recreates.lock(), vec![Some(digest_ref('b'))]);
     }
 }

@@ -978,6 +978,17 @@ impl BrainSupervisor {
                 cmd.args(runtime.kind.launch_args());
             }
             cognia_exec_sandbox::proc_group::apply_process_group(&mut cmd);
+            if self.person_authority.is_some() {
+                // ADR-0272 F05: person brains never inherit the parent Host environment
+                // (COGNIA_MASTER_KEY, collab service credentials, Docker/SSH/cloud secrets).
+                cmd.env_clear();
+                for (k, v) in minimal_person_brain_env(
+                    &self.config.data_dir,
+                    |key| std::env::var(key).ok(),
+                ) {
+                    cmd.env(k, v);
+                }
+            }
             cmd.arg(&self.config.entry)
                 .arg("serve")
                 .stdin(Stdio::piped())
@@ -1257,6 +1268,31 @@ impl BrainSupervisor {
         outcome
     }
 
+}
+
+/// Minimal allowlisted environment for a multi-tenant person brain (ADR-0272 F05).
+/// Explicitly strips `COGNIA_MASTER_KEY`, collab/cloud/Docker/SSH secrets, and
+/// binds `HOME` + `TMPDIR` to the member's own partition directory.
+pub(crate) fn minimal_person_brain_env(
+    partition_data_dir: &std::path::Path,
+    parent_lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<(String, String)> {
+    const SAFE_PASSTHROUGH: [&str; 5] = ["PATH", "LANG", "LC_ALL", "TZ", "NODE_ENV"];
+    let mut out = Vec::new();
+    for key in SAFE_PASSTHROUGH {
+        if let Some(val) = parent_lookup(key) {
+            if !val.is_empty() {
+                out.push((key.to_string(), val));
+            }
+        }
+    }
+    let home_dir = partition_data_dir.join("home");
+    let tmp_dir = partition_data_dir.join("tmp");
+    let _ = std::fs::create_dir_all(&home_dir);
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    out.push(("HOME".into(), home_dir.to_string_lossy().into_owned()));
+    out.push(("TMPDIR".into(), tmp_dir.to_string_lossy().into_owned()));
+    out
 }
 
 #[cfg(test)]
@@ -2353,5 +2389,39 @@ pub(crate) mod tests {
         assert!(!status.running);
         install_brain(None);
         assert!(brain_status().is_none());
+    }
+
+    #[test]
+    fn f05_person_brain_minimal_env_excludes_all_host_and_cloud_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent: std::collections::HashMap<&str, &str> = [
+            ("PATH", "/usr/local/bin:/usr/bin"),
+            ("LANG", "C.UTF-8"),
+            ("COGNIA_MASTER_KEY", "secret-master-key"),
+            ("COGNIA_COLLAB_SERVICE_CREDENTIAL", "secret-collab"),
+            ("DOCKER_HOST", "unix:///var/run/docker.sock"),
+            ("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock"),
+            ("ANTHROPIC_API_KEY", "sk-ant-host-secret"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+        ]
+        .into_iter()
+        .collect();
+        let env = minimal_person_brain_env(dir.path(), |k| parent.get(k).map(|v| (*v).to_string()));
+        let keys: std::collections::BTreeSet<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains("PATH"));
+        assert!(keys.contains("HOME"));
+        assert!(keys.contains("TMPDIR"));
+        for forbidden in [
+            "COGNIA_MASTER_KEY",
+            "COGNIA_COLLAB_SERVICE_CREDENTIAL",
+            "DOCKER_HOST",
+            "SSH_AUTH_SOCK",
+            "ANTHROPIC_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            assert!(!keys.contains(forbidden), "leaked secret env {forbidden}");
+        }
+        let home = env.iter().find(|(k, _)| k == "HOME").unwrap().1.as_str();
+        assert!(home.starts_with(dir.path().to_str().unwrap()));
     }
 }

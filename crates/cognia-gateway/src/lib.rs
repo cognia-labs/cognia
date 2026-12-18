@@ -42,6 +42,7 @@ pub mod host;
 pub mod keyed_rate_limit;
 pub mod lease;
 pub mod metrics;
+pub mod org_billing_reconcile;
 pub mod passthrough_ledger;
 pub mod route_planner;
 pub mod route_ticket;

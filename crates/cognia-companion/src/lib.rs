@@ -44,6 +44,7 @@ pub mod a2a;
 pub mod acp;
 pub use cognia_companion_security::admin_lease;
 pub mod api;
+pub mod auth_lease;
 pub mod backup;
 pub use cognia_companion_bus::bridge_transport;
 pub use cognia_companion_security::audit;

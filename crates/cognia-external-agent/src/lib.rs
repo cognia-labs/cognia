@@ -18,6 +18,7 @@ pub mod launch_environment;
 pub mod launch_profile;
 pub mod mcp_config_file;
 pub mod native_bridge;
+pub mod opaque_mount;
 pub mod presets;
 pub mod person_workspace;
 pub mod proc_group;

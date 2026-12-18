@@ -24,9 +24,17 @@ pub const ROLE_ENV: &str = "COGNIA_DOCKER_PROXY_ROLE";
 pub const COMPOSE_PROJECT_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_PROJECT";
 /// The compose-service role's one service.
 pub const COMPOSE_SERVICE_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_SERVICE";
+/// Maximum in-flight concurrent requests accepted by the proxy (ADR-0272 F03).
+pub const MAX_CONCURRENT_ENV: &str = "COGNIA_DOCKER_PROXY_MAX_CONCURRENT";
+/// Octal file mode applied to Unix listener sockets (default `0660`).
+pub const SOCKET_MODE_ENV: &str = "COGNIA_DOCKER_PROXY_SOCKET_MODE";
+/// When `true` (or `COGNIA_DEPLOYMENT_MODE=multi-tenant`), TCP listeners are refused.
+pub const REQUIRE_UNIX_ENV: &str = "COGNIA_DOCKER_PROXY_REQUIRE_UNIX";
 
 pub const DEFAULT_LISTEN: &str = "tcp://0.0.0.0:2375";
 pub const DEFAULT_UPSTREAM: &str = "unix:///var/run/docker.sock";
+pub const DEFAULT_MAX_CONCURRENT: usize = 64;
+pub const DEFAULT_SOCKET_MODE: u32 = 0o660;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listen {
@@ -40,6 +48,8 @@ pub struct ProxyConfig {
     /// The daemon's Unix socket.
     pub upstream: PathBuf,
     pub role: Role,
+    pub max_concurrent: usize,
+    pub socket_mode: u32,
 }
 
 fn parse_listen(raw: &str) -> Result<Listen, String> {
@@ -154,10 +164,54 @@ impl ProxyConfig {
                 ))
             }
         };
+        let max_concurrent = match lookup(MAX_CONCURRENT_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let parsed = raw
+                    .parse::<usize>()
+                    .map_err(|e| format!("invalid {MAX_CONCURRENT_ENV}={raw:?}: {e}"))?;
+                if parsed == 0 {
+                    return Err(format!("{MAX_CONCURRENT_ENV} must be greater than zero"));
+                }
+                parsed
+            }
+            None => DEFAULT_MAX_CONCURRENT,
+        };
+        let socket_mode = match lookup(SOCKET_MODE_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let stripped = raw.strip_prefix("0o").unwrap_or(&raw);
+                u32::from_str_radix(stripped, 8)
+                    .map_err(|e| format!("invalid octal {SOCKET_MODE_ENV}={raw:?}: {e}"))?
+            }
+            None => DEFAULT_SOCKET_MODE,
+        };
+        let require_unix = lookup(REQUIRE_UNIX_ENV)
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false)
+            || lookup("COGNIA_DEPLOYMENT_MODE")
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
+                    )
+                })
+                .unwrap_or(false);
+        if require_unix && matches!(listen, Listen::Tcp(_)) {
+            return Err(format!(
+                "{LISTEN_ENV} must be unix:///path in multi-tenant mode (shared-network TCP proxy is forbidden by ADR-0272 F03)"
+            ));
+        }
         Ok(Self {
             listen,
             upstream,
             role,
+            max_concurrent,
+            socket_mode,
         })
     }
 }
@@ -287,6 +341,8 @@ mod tests {
             (LISTEN_ENV, "unix://"),
             (UPSTREAM_ENV, "tcp://127.0.0.1:2375"),
             (RUNTIMES_ENV, ","),
+            (MAX_CONCURRENT_ENV, "0"),
+            (SOCKET_MODE_ENV, "999"),
         ] {
             let mut pairs = base.to_vec();
             pairs.push((key, value));
@@ -295,5 +351,30 @@ mod tests {
                 "{key}={value}"
             );
         }
+    }
+
+    #[test]
+    fn f03_refuses_tcp_listener_in_multi_tenant_mode() {
+        let tcp_multi = lookup(&[
+            (DEPLOYMENT_ENV, "acme-bj-01"),
+            (WORKSPACES_VOLUME_ENV, "acme-bj-01_workspaces"),
+            ("COGNIA_DEPLOYMENT_MODE", "multi-tenant"),
+            (LISTEN_ENV, "tcp://0.0.0.0:2375"),
+        ]);
+        assert!(ProxyConfig::from_lookup(tcp_multi)
+            .unwrap_err()
+            .contains("unix:///path"));
+
+        let unix_multi = lookup(&[
+            (DEPLOYMENT_ENV, "acme-bj-01"),
+            (WORKSPACES_VOLUME_ENV, "acme-bj-01_workspaces"),
+            ("COGNIA_DEPLOYMENT_MODE", "multi-tenant"),
+            (LISTEN_ENV, "unix:///run/cognia-docker-proxy/docker.sock"),
+            (MAX_CONCURRENT_ENV, "32"),
+            (SOCKET_MODE_ENV, "0660"),
+        ]);
+        let cfg = ProxyConfig::from_lookup(unix_multi).unwrap();
+        assert_eq!(cfg.max_concurrent, 32);
+        assert_eq!(cfg.socket_mode, 0o660);
     }
 }

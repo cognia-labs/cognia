@@ -1,0 +1,149 @@
+{
+  "$schema": "./multi-user-desktop-command-policy.schema.json",
+  "adr": "ADR-0272",
+  "defaults": {
+    "q1RunAuthLeaseSeconds": 30,
+    "q1RunAuthRenewSeconds": 10,
+    "q1AssistanceMaxSeconds": 900,
+    "q2OffboardingQuarantineDays": 30,
+    "q2AutoPermanentDeleteBeforeConfirmation": false,
+    "q3MaxDesktopsPerMember": 1,
+    "q3MaxBackgroundTasksPerMember": 2
+  },
+  "groups": {
+    "managed_desktop_": {
+      "expectedCount": 56,
+      "dispositions": {
+        "member-lifecycle": [
+          "managed_desktop_quote",
+          "managed_desktop_create",
+          "managed_desktop_list",
+          "managed_desktop_health",
+          "managed_desktop_monitor",
+          "managed_desktop_delete",
+          "managed_desktop_release_status"
+        ],
+        "scoped-session-channel": [
+          "managed_desktop_authorize",
+          "managed_desktop_connect",
+          "managed_desktop_control_acquire",
+          "managed_desktop_control_frame",
+          "managed_desktop_control_input",
+          "managed_desktop_control_release",
+          "managed_desktop_control_renew",
+          "managed_desktop_control_status",
+          "managed_desktop_clipboard_get",
+          "managed_desktop_clipboard_set",
+          "managed_desktop_files_read",
+          "managed_desktop_files_write"
+        ],
+        "manual-pinned-handoff-and-results": [
+          "managed_desktop_handoff_deliveries",
+          "managed_desktop_handoff_prepare",
+          "managed_desktop_handoff_revoke_source",
+          "managed_desktop_handoff_source_host",
+          "managed_desktop_results_abort_delete",
+          "managed_desktop_results_approve",
+          "managed_desktop_results_capture",
+          "managed_desktop_results_commit_delete",
+          "managed_desktop_results_complete",
+          "managed_desktop_results_get_result",
+          "managed_desktop_results_get_results",
+          "managed_desktop_results_prepare_delete",
+          "managed_desktop_results_read_evidence"
+        ],
+        "org-disabled-auto-acceptance": [
+          "managed_desktop_acceptance_start",
+          "managed_desktop_acceptance_attach",
+          "managed_desktop_acceptance_cancel",
+          "managed_desktop_acceptance_status",
+          "managed_desktop_acceptance_list",
+          "managed_desktop_acceptance_checkpoint",
+          "managed_desktop_acceptance_complete"
+        ],
+        "platform-ops-only": [
+          "managed_desktop_config_save",
+          "managed_desktop_config_delete",
+          "managed_desktop_config_set_credential",
+          "managed_desktop_config_rotate_credential",
+          "managed_desktop_list_configs",
+          "managed_desktop_template_list",
+          "managed_desktop_template_delete",
+          "managed_desktop_prepare_template",
+          "managed_desktop_qualify_start",
+          "managed_desktop_qualify_status",
+          "managed_desktop_qualify_list",
+          "managed_desktop_qualify_approve",
+          "managed_desktop_qualify_cancel"
+        ],
+        "org-forbidden-legacy-delegation": [
+          "managed_desktop_delegate",
+          "managed_desktop_delegation_revoke",
+          "managed_desktop_delegation_list",
+          "managed_desktop_local_call"
+        ]
+      }
+    },
+    "remote_desktop_": {
+      "expectedCount": 11,
+      "dispositions": {
+        "host-brokered-scoped-session": [
+          "remote_desktop_session_open",
+          "remote_desktop_session_renew",
+          "remote_desktop_session_close"
+        ],
+        "personal-owner-boundary-only": [
+          "remote_desktop_binding_launch",
+          "remote_desktop_credential_set",
+          "remote_desktop_local_call",
+          "remote_desktop_open_app",
+          "remote_desktop_target_delete",
+          "remote_desktop_target_list",
+          "remote_desktop_target_probe",
+          "remote_desktop_target_save"
+        ]
+      }
+    },
+    "cua_sandbox_": {
+      "expectedCount": 20,
+      "requiredTarget": "client",
+      "requiredCapability": "client.local",
+      "dispositions": {
+        "client-local-personal-only": [
+          "cua_sandbox_create",
+          "cua_sandbox_delete",
+          "cua_sandbox_desktop_acquire_control",
+          "cua_sandbox_desktop_capture",
+          "cua_sandbox_desktop_input",
+          "cua_sandbox_desktop_release_control",
+          "cua_sandbox_desktop_renew_control",
+          "cua_sandbox_desktop_stream_claim",
+          "cua_sandbox_desktop_stream_close",
+          "cua_sandbox_desktop_stream_open",
+          "cua_sandbox_download_file",
+          "cua_sandbox_exec",
+          "cua_sandbox_health",
+          "cua_sandbox_inspect",
+          "cua_sandbox_read_file",
+          "cua_sandbox_resume",
+          "cua_sandbox_start",
+          "cua_sandbox_stop",
+          "cua_sandbox_suspend",
+          "cua_sandbox_upload_file"
+        ]
+      }
+    },
+    "environment_task_shell_": {
+      "expectedCount": 3,
+      "requiredTarget": "service",
+      "requiredCapability": "service.internal",
+      "dispositions": {
+        "service-internal-only": [
+          "environment_task_shell_exec",
+          "environment_task_shell_release",
+          "environment_task_shell_cancel"
+        ]
+      }
+    }
+  }
+}

@@ -62,6 +62,7 @@
 pub mod actions;
 pub mod ids;
 pub mod membership;
+pub mod private_actions;
 pub mod rls;
 pub mod roles;
 

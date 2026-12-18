@@ -72,9 +72,13 @@ pub const RUNNER_POD_READY_TIMEOUT_ENV: &str = "COGNIA_RUNNER_POD_READY_TIMEOUT_
 /// agent is evicted instead of filling the node's disk.
 pub const RUNNER_EPHEMERAL_STORAGE_MB_ENV: &str = "COGNIA_RUNNER_EPHEMERAL_STORAGE_MB";
 /// The server pod's own name (downward API `metadata.name`), read to inherit
-/// its runtime class and image pull secrets. Falls back to `HOSTNAME`, which
-/// the kubelet sets to the pod name.
+/// its runtime class and image pull secrets in single-user mode. Disabled in
+/// multi-tenant mode (ADR-0272 F13) so control-plane pod specs/secrets are never read.
 pub const SERVER_POD_NAME_ENV: &str = "COGNIA_SERVER_POD_NAME";
+/// Explicit comma-separated imagePullSecrets in the execution namespace (ADR-0272 F13).
+pub const RUNNER_IMAGE_PULL_SECRETS_ENV: &str = "COGNIA_RUNNER_IMAGE_PULL_SECRETS";
+/// Disable reading the control-plane server pod; require explicit runner spec (ADR-0272 F13).
+pub const RUNNER_EXPLICIT_SPEC_ONLY_ENV: &str = "COGNIA_RUNNER_EXPLICIT_SPEC_ONLY";
 
 const DEFAULT_POD_READY_TIMEOUT_SECS: u64 = 120;
 const DEFAULT_EPHEMERAL_STORAGE_MIB: u64 = 10 * 1024;
@@ -90,14 +94,18 @@ pub struct KubeRunnerOptions {
     pub namespace: Option<String>,
     pub node_name: Option<String>,
     /// [`RUNNER_RUNTIME_CLASS_ENV`]; when `None`, the server pod's class is
-    /// filled in before a pod is built (see [`inherit_from_server_pod`]).
+    /// filled in before a pod is built (see [`inherit_from_server_pod`]) in
+    /// single-user mode, or rejected in multi-tenant mode (ADR-0272 F13).
     pub runtime_class: Option<String>,
     pub pod_ready_timeout_secs: u64,
     pub ephemeral_storage_mib: u64,
-    /// The server pod's image pull secrets, which a runner pod needs to pull
-    /// a private Runner image from the same registry.
+    /// Image pull secrets in the execution namespace.
     pub image_pull_secrets: Vec<String>,
     pub server_pod: Option<String>,
+    /// True in multi-tenant mode or when `COGNIA_RUNNER_EXPLICIT_SPEC_ONLY=true`:
+    /// refuses reading the control-plane server Pod and enforces explicit
+    /// execution namespace + RuntimeClass + digest-pinned runner images.
+    pub explicit_spec_only: bool,
 }
 
 impl KubeRunnerOptions {
@@ -122,15 +130,60 @@ impl KubeRunnerOptions {
             },
             None => DEFAULT_EPHEMERAL_STORAGE_MIB,
         };
+        let image_pull_secrets = non_empty(RUNNER_IMAGE_PULL_SECRETS_ENV)
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let is_multi_tenant = non_empty("COGNIA_DEPLOYMENT_MODE")
+            .map(|v| {
+                matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
+                )
+            })
+            .unwrap_or(false);
+        let explicit_spec_only = is_multi_tenant
+            || non_empty(RUNNER_EXPLICIT_SPEC_ONLY_ENV)
+                .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
         Ok(Self {
             namespace: non_empty(RUNNER_NAMESPACE_ENV),
             node_name: non_empty(RUNNER_NODE_NAME_ENV),
             runtime_class: non_empty(RUNNER_RUNTIME_CLASS_ENV),
             pod_ready_timeout_secs,
             ephemeral_storage_mib,
-            image_pull_secrets: Vec::new(),
-            server_pod: non_empty(SERVER_POD_NAME_ENV).or_else(|| non_empty("HOSTNAME")),
+            image_pull_secrets,
+            server_pod: if explicit_spec_only {
+                None
+            } else {
+                non_empty(SERVER_POD_NAME_ENV).or_else(|| non_empty("HOSTNAME"))
+            },
+            explicit_spec_only,
         })
+    }
+
+    /// Verify ADR-0272 F13 control vs execution namespace isolation before
+    /// launching a runner pod in multi-tenant mode.
+    pub fn validate_multi_tenant_isolation(&self, control_namespace: &str) -> Result<(), String> {
+        if !self.explicit_spec_only {
+            return Ok(());
+        }
+        let exec_ns = self.namespace.as_deref().unwrap_or("").trim();
+        if exec_ns.is_empty() || exec_ns == control_namespace.trim() {
+            return Err(format!(
+                "runner_namespace_must_differ_from_control_namespace: {RUNNER_NAMESPACE_ENV} ({exec_ns:?}) must name a dedicated execution namespace distinct from control namespace {control_namespace:?}"
+            ));
+        }
+        if self.runtime_class.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(format!(
+                "runner_runtime_class_required_in_multi_tenant: set explicit {RUNNER_RUNTIME_CLASS_ENV} (e.g. gvisor) instead of inheriting from control pod"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -321,6 +374,20 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
              sandbox pool is ADR-0184"
                 .to_string(),
         );
+    }
+    if opts.explicit_spec_only {
+        if !spec.image.contains("@sha256:") {
+            return Err(format!(
+                "runner_image_digest_required: multi-tenant Kubernetes runner image {:?} must be digest-pinned (@sha256:...)",
+                spec.image
+            ));
+        }
+        if opts.runtime_class.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(
+                "runner_runtime_class_required_in_multi_tenant: explicit runtimeClassName is required"
+                    .to_string(),
+            );
+        }
     }
     if !spec.writable_dirs.is_empty() {
         // `Config.Volumes` anonymous volumes are seeded with the image's
@@ -592,6 +659,11 @@ pub mod kube_api {
         async fn options(&self) -> Result<KubeRunnerOptions, String> {
             self.resolved
                 .get_or_try_init(|| async {
+                    if self.opts.explicit_spec_only {
+                        self.opts
+                            .validate_multi_tenant_isolation(&self.server_namespace)?;
+                        return Ok(self.opts.clone());
+                    }
                     let Some(name) = self.opts.server_pod.as_deref() else {
                         return Ok(self.opts.clone());
                     };
@@ -964,6 +1036,7 @@ mod tests {
             ephemeral_storage_mib: 10 * 1024,
             image_pull_secrets: Vec::new(),
             server_pod: None,
+            explicit_spec_only: false,
         }
     }
 
@@ -1350,5 +1423,47 @@ mod tests {
         std::env::remove_var(RUNNER_NAMESPACE_ENV);
         std::env::remove_var(RUNNER_NODE_NAME_ENV);
         std::env::remove_var(RUNNER_RUNTIME_CLASS_ENV);
+        std::env::remove_var(RUNNER_IMAGE_PULL_SECRETS_ENV);
+        std::env::remove_var(RUNNER_EXPLICIT_SPEC_ONLY_ENV);
+    }
+
+    #[test]
+    fn f13_multi_tenant_enforces_split_namespace_explicit_runtime_and_digest_image() {
+        let mut mt = opts();
+        mt.explicit_spec_only = true;
+        mt.namespace = Some("cognia-ctrl".into());
+        mt.runtime_class = Some("gvisor".into());
+        assert!(mt
+            .validate_multi_tenant_isolation("cognia-ctrl")
+            .unwrap_err()
+            .contains("runner_namespace_must_differ_from_control_namespace"));
+
+        mt.namespace = Some("cognia-exec".into());
+        mt.runtime_class = None;
+        assert!(mt
+            .validate_multi_tenant_isolation("cognia-ctrl")
+            .unwrap_err()
+            .contains("runner_runtime_class_required_in_multi_tenant"));
+
+        mt.runtime_class = Some("gvisor".into());
+        mt.image_pull_secrets = vec!["exec-registry-pull".into()];
+        mt.validate_multi_tenant_isolation("cognia-ctrl").unwrap();
+
+        // Untagged/non-digest image is refused in multi-tenant explicit-spec mode
+        let untagged = spec(RunnerMount::Volume {
+            volume: "v".into(),
+            subpath: Some("ws".into()),
+        });
+        assert!(runner_pod_manifest(&untagged, &mt)
+            .unwrap_err()
+            .contains("runner_image_digest_required"));
+
+        // Digest-pinned image succeeds with explicit pull secret and RuntimeClass
+        let mut pinned = untagged;
+        pinned.image = "ghcr.io/cognia-labs/cognia-runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into();
+        let manifest = runner_pod_manifest(&pinned, &mt).unwrap();
+        assert_eq!(manifest["spec"]["runtimeClassName"], "gvisor");
+        assert_eq!(manifest["spec"]["automountServiceAccountToken"], false);
+        assert_eq!(manifest["spec"]["imagePullSecrets"][0]["name"], "exec-registry-pull");
     }
 }

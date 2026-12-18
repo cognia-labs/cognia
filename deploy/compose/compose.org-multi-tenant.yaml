@@ -1,0 +1,55 @@
+# Organization multi-tenant Host deployment profile (ADR-0272 F01/F02/F03/F04).
+#
+#   docker compose \
+#     -f docker-compose.yml \
+#     -f docker-compose.t2.yml \
+#     -f docker-compose.runtime-environment.yml \
+#     -f compose.org-multi-tenant.yaml \
+#     --profile server up -d --wait
+#
+# Enforces explicit multi-tenant mode, fails closed when COGNIA_INSTANCE,
+# OIDC, collab identity, or dedicated workspace roots are absent, starts with
+# COGNIA_EXECUTION=disabled (P0/P1 safe default), and locks all P0-P4 feature
+# switches off until live F14 proofs and acceptance gates pass.
+name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE to a unique organization host deployment id}
+
+services:
+  docker-proxy:
+    environment:
+      COGNIA_DEPLOYMENT_MODE: multi-tenant
+      COGNIA_DOCKER_PROXY_REQUIRE_UNIX: "true"
+      COGNIA_DOCKER_PROXY_LISTEN: unix:///run/cognia-docker-proxy/docker.sock
+      COGNIA_DOCKER_PROXY_RUNTIMES: ${COGNIA_DOCKER_PROXY_RUNTIMES:-runsc}
+      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
+      COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_workspaces
+
+  cognia-server:
+    environment:
+      COGNIA_DEPLOYMENT_MODE: multi-tenant
+      COGNIA_ORG_DEPLOYMENT_PROFILE: "true"
+      COGNIA_EXECUTION: ${COGNIA_EXECUTION:-disabled}
+      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
+      COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_workspaces
+      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-/workspace-roots}
+      COGNIA_PRIVATE_VOLUMES_DIR: ${COGNIA_PRIVATE_VOLUMES_DIR:-/private-volumes}
+      COGNIA_LOGTO_ISSUER: ${COGNIA_LOGTO_ISSUER:?set COGNIA_LOGTO_ISSUER for multi-tenant OIDC}
+      COGNIA_LOGTO_AUDIENCE: ${COGNIA_LOGTO_AUDIENCE:?set COGNIA_LOGTO_AUDIENCE for multi-tenant OIDC}
+      COGNIA_COLLAB_URL: ${COGNIA_COLLAB_URL:?set COGNIA_COLLAB_URL for organization standing authority}
+      COGNIA_COLLAB_ORG_ID: ${COGNIA_COLLAB_ORG_ID:?set COGNIA_COLLAB_ORG_ID to bind this Host to one org}
+      COGNIA_COLLAB_SERVICE_CREDENTIAL: ${COGNIA_COLLAB_SERVICE_CREDENTIAL:?set single-org Host credential}
+      # ADR-0272 Q1/Q2/Q3 defaults & P0-P4 staged capability switches (default closed).
+      COGNIA_ORG_DATA_ENABLED: ${COGNIA_ORG_DATA_ENABLED:-false}
+      COGNIA_ORG_MODEL_CHAT_ENABLED: ${COGNIA_ORG_MODEL_CHAT_ENABLED:-false}
+      COGNIA_ORG_PERSONAL_EXECUTION_ENABLED: ${COGNIA_ORG_PERSONAL_EXECUTION_ENABLED:-false}
+      COGNIA_ORG_WORKSPACE_EXECUTION_ENABLED: ${COGNIA_ORG_WORKSPACE_EXECUTION_ENABLED:-false}
+      COGNIA_ORG_MEMBER_DESKTOP_ENABLED: ${COGNIA_ORG_MEMBER_DESKTOP_ENABLED:-false}
+      COGNIA_ORG_ASSISTANCE_ENABLED: ${COGNIA_ORG_ASSISTANCE_ENABLED:-false}
+      COGNIA_ORG_ASSISTANCE_INPUT_ENABLED: ${COGNIA_ORG_ASSISTANCE_INPUT_ENABLED:-false}
+      COGNIA_ORG_ASSISTANCE_TRANSFER_ENABLED: ${COGNIA_ORG_ASSISTANCE_TRANSFER_ENABLED:-false}
+      COGNIA_RESUME_AFTER_RESTART: "false"
+    volumes:
+      - cognia_private_volumes:/private-volumes
+
+volumes:
+  cognia_private_volumes:
+    name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_private_volumes

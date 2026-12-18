@@ -98,6 +98,97 @@ spec:
                   optional: true
             - name: COGNIA_REQUIRE_OBJECT_BACKUP
               value: "true"
+            - name: COGNIA_DEPLOYMENT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: deploymentMode
+                  optional: true
+            - name: COGNIA_EXECUTION
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: execution
+                  optional: true
+            - name: COGNIA_ENVIRONMENT_BASELINE_FILE
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: environmentBaselineFile
+                  optional: true
+            - name: COGNIA_COLLAB_ORG_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: collabOrgId
+                  optional: true
+            - name: COGNIA_COLLAB_SERVICE_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: cognia-secrets
+                  key: COGNIA_COLLAB_SERVICE_CREDENTIAL
+                  optional: true
+            # ADR-0272 F04: 7 multi-tenant quota variables.
+            - name: COGNIA_WORKSPACE_ROOTS_DIR
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: workspaceRootsDir
+                  optional: true
+            - name: COGNIA_PERSON_BRAINS_MAX
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: personBrainsMax
+                  optional: true
+            - name: COGNIA_PERSON_WORKSPACE_MAX_BYTES
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: personWorkspaceMaxBytes
+                  optional: true
+            - name: COGNIA_SANDBOX_CPU_MILLIS
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: sandboxCpuMillis
+                  optional: true
+            - name: COGNIA_SANDBOX_MEMORY_MIB
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: sandboxMemoryMib
+                  optional: true
+            - name: COGNIA_SANDBOX_MAX_SESSIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: sandboxMaxSessions
+                  optional: true
+            - name: COGNIA_SANDBOX_STORAGE_MIB
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: sandboxStorageMib
+                  optional: true
+            - name: COGNIA_RUNNER_RUNTIME_CLASS
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: runnerRuntimeClass
+                  optional: true
+            - name: COGNIA_RUNNER_IMAGE_PULL_SECRETS
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: runnerImagePullSecrets
+                  optional: true
+            - name: COGNIA_RUNNER_EXPLICIT_SPEC_ONLY
+              valueFrom:
+                configMapKeyRef:
+                  name: cognia-config
+                  key: runnerExplicitSpecOnly
+                  optional: true
             # REQUIRED (not optional): `cognia-server pair` run via kubectl
             # exec falls back to https://127.0.0.1:<DEFAULT_PORT> when unset,
             # which is never reachable from a paired device — every tenant
@@ -266,16 +357,16 @@ spec:
                   optional: true
             - name: COGNIA_RUNNER_NAMESPACE
               valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
+                configMapKeyRef:
+                  name: cognia-config
+                  key: runnerNamespace
+                  optional: true
             - name: COGNIA_RUNNER_NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            # Runner pods take this pod's runtimeClassName (unless
-            # COGNIA_RUNNER_RUNTIME_CLASS names one) and its image pull
-            # secrets, so the gvisor patch and a private registry reach them
-            # without a second setting. The backend reads this pod once.
+            # Single-user fallback only; disabled automatically in multi-tenant
+            # mode (ADR-0272 F13) so control-plane pod specs/secrets are never read.
             - name: COGNIA_SERVER_POD_NAME
               valueFrom:
                 fieldRef:

@@ -1,0 +1,71 @@
+# Dedicated execution-plane Namespace, default-deny NetworkPolicy (including
+# DNS blocked for Off egress), restricted Pod Security labels, ResourceQuota,
+# and narrow Role/RoleBinding granting only the control-plane ServiceAccount
+# Pod execution verbs inside the execution namespace (ADR-0272 F13).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cognia-exec
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    cognia.dev/plane: execution
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: exec-default-deny-all
+  namespace: cognia-exec
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  # Empty ingress & egress: blocks east-west, metadata, control-plane, internet,
+  # and generic DNS for Off-egress personal execution Pods.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cognia-exec-runner-controller
+  namespace: cognia-exec
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [pods/exec, pods/attach]
+    verbs: [create, get]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cognia-exec-runner-controller
+  namespace: cognia-exec
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cognia-exec-runner-controller
+subjects:
+  - kind: ServiceAccount
+    name: cognia-server
+    namespace: cognia-ctrl
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: exec-namespace-quota
+  namespace: cognia-exec
+spec:
+  hard:
+    pods: "32"
+    requests.cpu: "8"
+    requests.memory: 16Gi
+    limits.cpu: "16"
+    limits.memory: 32Gi
+    requests.ephemeral-storage: 40Gi
+    limits.ephemeral-storage: 80Gi
+    persistentvolumeclaims: "32"
+    requests.storage: 200Gi

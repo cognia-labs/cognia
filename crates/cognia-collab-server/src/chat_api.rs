@@ -1774,6 +1774,11 @@ async fn create_break_glass(
 ) -> Result<(StatusCode, Json<crate::chat_store::BreakGlassGrant>), ChatFailure> {
     let (session, actor) =
         require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
+    // ADR-0272 §3.2: administrators cannot self-approve break-glass reads into
+    // private member partitions or isolated assistance projections.
+    if session.title.starts_with("private:") || session.id.starts_with("priv_") || session.id.starts_with("assist_") {
+        return Err(ChatFailure::Forbidden);
+    }
     let reason = body.reason.trim();
     if reason.len() < 8 || !(60_000..=60 * 60_000).contains(&body.duration_ms) {
         return Err(ChatFailure::BadRequest(

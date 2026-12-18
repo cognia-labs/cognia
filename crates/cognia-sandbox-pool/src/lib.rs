@@ -23,12 +23,14 @@
 pub mod admission;
 pub mod boot;
 pub mod build;
+pub mod capability_proof;
 pub mod capacity;
 pub mod command;
 pub mod desktop;
 pub mod delivery;
 pub mod docker;
 pub mod git_proxy;
+pub mod org_quota;
 pub mod probe_cache;
 pub mod providers;
 pub mod remote;

@@ -45,6 +45,8 @@ export interface HostAgentRunInput {
   projectPath?: string
   /** Defaults to `unattended`: nobody is at the Host to approve a notice. */
   surface?: ResolutionSurface
+  /** ADR-0272 §4.2: multi-tenant organization mode forbids hostProcess & no-project fallback. */
+  multiTenant?: boolean
 }
 
 export type HostAgentPlacement =
@@ -58,6 +60,8 @@ type HostProject = Pick<Project, "id" | "roots"> & { defaultEnvironmentId?: stri
 
 export interface HostAgentPlacementSources {
   isHost(): boolean
+  /** True when this Host runs in multi-tenant organization mode (ADR-0272 F09/§4.2). */
+  isMultiTenant?(): boolean
   projects(): Promise<readonly HostProject[]>
   selection(projectId: string, environmentId?: string): Promise<PlacementProjectInput>
   runEnvironment(): Promise<RunEnvironmentSources>
@@ -88,6 +92,7 @@ export async function placeHostAgentRun(
 ): Promise<HostAgentPlacement> {
   if (!sources.isHost()) return { kind: "not-a-host" }
   const projects = await sources.projects()
+  const isMultiTenant = input.multiTenant === true || sources.isMultiTenant?.() === true
   const project = input.projectId
     ? projects.find((candidate) => candidate.id === input.projectId)
     : (input.projectPath ?? input.cwd)
@@ -95,6 +100,17 @@ export async function placeHostAgentRun(
       : undefined
   const projectId = project?.id ?? input.projectId
   if (!projectId) {
+    if (isMultiTenant) {
+      return {
+        kind: "resolved",
+        outcome: {
+          kind: "refused",
+          code: "org_host_process_forbidden",
+          detail: { reason: "no_project_fallback_forbidden" },
+          notices: [],
+        },
+      }
+    }
     await sources.runOnHost(input.agentId)
     return { kind: "host-process", reason: "no-project" }
   }
@@ -102,6 +118,17 @@ export async function placeHostAgentRun(
   // Unreadable is not an opt-out; placement reads it again and decides.
   const selected = await sources.selection(projectId, environmentId).catch(() => undefined)
   if (selected?.runtime?.hostProcess === true) {
+    if (isMultiTenant) {
+      return {
+        kind: "resolved",
+        outcome: {
+          kind: "refused",
+          code: "org_host_process_forbidden",
+          detail: { reason: "host_process_opt_out_forbidden" },
+          notices: [],
+        },
+      }
+    }
     await sources.runOnHost(input.agentId)
     return { kind: "host-process", reason: "opted-out" }
   }

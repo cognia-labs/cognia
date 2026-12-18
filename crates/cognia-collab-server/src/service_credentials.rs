@@ -66,6 +66,63 @@ pub fn parse_scopes(value: Option<&str>, configured: Option<&str>) -> anyhow::Re
     Ok(Some(scopes))
 }
 
+/// Single-organization, single-Host credential policy for multi-tenant Hosts
+/// (ADR-0272 §3.3). Wildcard `["*"]` and multi-org scopes are refused; every
+/// credential binds to one `org_id`, one `host_id`, an explicit verb allowlist,
+/// and a bounded expiration timestamp.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiTenantHostCredential {
+    pub credential_sha256: String,
+    pub org_id: String,
+    pub host_id: String,
+    pub allowed_verbs: Vec<String>,
+    pub expires_at_ms: i64,
+    pub revoked: bool,
+}
+
+impl MultiTenantHostCredential {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.credential_sha256.len() == 64
+                && self
+                    .credential_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "host credential digest must be 64 lowercase hex chars"
+        );
+        anyhow::ensure!(
+            self.org_id != "*" && cognia_tenant_auth::OrgId::parse(&self.org_id).is_ok(),
+            "multi-tenant host credential must bind to one explicit org_id (wildcard '*' is forbidden)"
+        );
+        anyhow::ensure!(
+            !self.host_id.trim().is_empty() && self.host_id != "*",
+            "multi-tenant host credential must bind to one explicit host_id"
+        );
+        anyhow::ensure!(
+            !self.allowed_verbs.is_empty() && !self.allowed_verbs.iter().any(|v| v == "*"),
+            "multi-tenant host credential must declare an explicit non-wildcard verb allowlist"
+        );
+        Ok(())
+    }
+
+    pub fn authorizes(
+        &self,
+        hash: &str,
+        org_id: &str,
+        host_id: &str,
+        verb: &str,
+        now_ms: i64,
+    ) -> bool {
+        !self.revoked
+            && now_ms < self.expires_at_ms
+            && self.credential_sha256 == hash
+            && self.org_id == org_id
+            && self.host_id == host_id
+            && self.allowed_verbs.iter().any(|allowed| allowed == verb)
+    }
+}
+
 /// Whether the credential with this digest may act for `org` (`None`: a
 /// deployment-wide question). No scopes means no credential is configured,
 /// so nothing is allowed.
@@ -148,5 +205,36 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(scopes.len(), 2);
+    }
+
+    #[test]
+    fn multi_tenant_host_credential_forbids_wildcards_and_enforces_single_org_host_verb_ttl() {
+        let digest = "ab".repeat(32);
+        let valid = MultiTenantHostCredential {
+            credential_sha256: digest.clone(),
+            org_id: "org_alpha".into(),
+            host_id: "host-bj-01".into(),
+            allowed_verbs: vec!["standing.read".into(), "permit.consume".into()],
+            expires_at_ms: 10_000,
+            revoked: false,
+        };
+        valid.validate().unwrap();
+        assert!(valid.authorizes(&digest, "org_alpha", "host-bj-01", "standing.read", 5_000));
+        assert!(!valid.authorizes(&digest, "org_beta", "host-bj-01", "standing.read", 5_000));
+        assert!(!valid.authorizes(&digest, "org_alpha", "host-sh-02", "standing.read", 5_000));
+        assert!(!valid.authorizes(&digest, "org_alpha", "host-bj-01", "admin.write", 5_000));
+        assert!(!valid.authorizes(&digest, "org_alpha", "host-bj-01", "standing.read", 10_000));
+
+        let wildcard_org = MultiTenantHostCredential {
+            org_id: "*".into(),
+            ..valid.clone()
+        };
+        assert!(wildcard_org.validate().is_err());
+
+        let wildcard_verb = MultiTenantHostCredential {
+            allowed_verbs: vec!["*".into()],
+            ..valid
+        };
+        assert!(wildcard_verb.validate().is_err());
     }
 }

@@ -24,6 +24,10 @@ pub(super) mod execution;
 /// The process cap frozen into the container (`--pids-limit`). High enough
 /// for a desktop session's normal fan-out, far below a fork bomb's reach.
 pub const DEFAULT_PIDS_LIMIT: u64 = 512;
+/// ADR-0272 F12: default non-zero CPU cap for local personal Docker CUA containers.
+pub const DEFAULT_CPUS: &str = "2.0";
+/// ADR-0272 F12: default non-zero memory cap (MiB) for local personal Docker CUA containers.
+pub const DEFAULT_MEMORY_MB: u64 = 4096;
 
 /// The user every `docker exec` runs as — the model's command channel. The
 /// container's own entrypoint cannot use it: the cua-xfce supervisord must
@@ -108,8 +112,8 @@ impl Default for ContainerPolicy {
     fn default() -> Self {
         Self {
             network_mode: None,
-            cpus: None,
-            memory_mb: None,
+            cpus: Some(DEFAULT_CPUS.to_string()),
+            memory_mb: Some(DEFAULT_MEMORY_MB),
             pids_limit: Some(DEFAULT_PIDS_LIMIT),
             cap_drop: vec!["ALL".to_string()],
             cap_add: vec![
@@ -1972,6 +1976,8 @@ sys.exit(1)
         // Opting out of a bound and adopting a matching container is honest:
         // the caller asked for the weaker profile and got exactly that.
         let relaxed = ContainerPolicy {
+            cpus: None,
+            memory_mb: None,
             pids_limit: None,
             cap_drop: vec![],
             cap_add: vec![],

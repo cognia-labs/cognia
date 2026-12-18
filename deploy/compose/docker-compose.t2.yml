@@ -40,20 +40,29 @@ services:
       context: ../../
       dockerfile: deploy/docker/Dockerfile.docker-proxy
     environment:
-      COGNIA_DOCKER_PROXY_LISTEN: tcp://0.0.0.0:2375
+      # ADR-0272 F03: control-plane-only Unix socket (no shared-network TCP 2375).
+      COGNIA_DOCKER_PROXY_LISTEN: unix:///run/cognia-docker-proxy/docker.sock
       COGNIA_DOCKER_PROXY_UPSTREAM: unix:///var/run/docker.sock
+      COGNIA_DOCKER_PROXY_SOCKET_MODE: ${COGNIA_DOCKER_PROXY_SOCKET_MODE:-0660}
+      COGNIA_DOCKER_PROXY_MAX_CONCURRENT: ${COGNIA_DOCKER_PROXY_MAX_CONCURRENT:-64}
+      COGNIA_DOCKER_PROXY_REQUIRE_UNIX: ${COGNIA_DOCKER_PROXY_REQUIRE_UNIX:-true}
+      COGNIA_DEPLOYMENT_MODE: ${COGNIA_DEPLOYMENT_MODE:-single-user}
       # Both must match cognia-server's: they are the labels and the volume
       # the proxy admits.
       COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:-cognia}
       COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:-cognia}_workspaces
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - cognia_docker_proxy_socket:/run/cognia-docker-proxy
     # Root only for the socket's owner permission (see deploy/docker/Dockerfile.docker-proxy);
     # everything else a root process could use is taken away.
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    cpus: 1.0
+    mem_limit: 256m
+    pids_limit: 128
     restart: unless-stopped
 
   cognia-server:
@@ -83,7 +92,16 @@ services:
       # above), never in the server process, and a built-in turn's Bash, Edit
       # and Write are refused.
       COGNIA_SANDBOX_POOL_ENABLED: ${COGNIA_SANDBOX_POOL_ENABLED:-true}
-      DOCKER_HOST: tcp://docker-proxy:2375
+      # ADR-0272 F03: control-plane Unix socket mounted solely into cognia-server.
+      DOCKER_HOST: unix:///run/cognia-docker-proxy/docker.sock
+      # ADR-0272 F04: explicit 7-variable quota passthrough.
+      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-/workspace-roots}
+      COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX:-8}
+      COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES:-5368709120}
+      COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS:-8000}
+      COGNIA_SANDBOX_MEMORY_MIB: ${COGNIA_SANDBOX_MEMORY_MIB:-16384}
+      COGNIA_SANDBOX_MAX_SESSIONS: ${COGNIA_SANDBOX_MAX_SESSIONS:-16}
+      COGNIA_SANDBOX_STORAGE_MIB: ${COGNIA_SANDBOX_STORAGE_MIB:-40960}
       # Workspaces live on a named volume shared with the runners. BOTH vars
       # matter: COGNIA_WORKSPACES_DIR is where cognia-server sees the tree;
       # COGNIA_WORKSPACES_VOLUME tells the backend to mount runner workspaces
@@ -110,7 +128,9 @@ services:
       COGNIA_WORKSPACE_RUNTIME_WORKSPACES: ${COGNIA_WORKSPACE_RUNTIME_WORKSPACES:-}
     volumes:
       - cognia_workspaces:/workspaces
+      - cognia_workspace_roots:/workspace-roots
       - cognia_runtime_secrets:/runtime-secrets:ro
+      - cognia_docker_proxy_socket:/run/cognia-docker-proxy:ro
 
   workspace-runtime-default:
     profiles: [remote-browser]
@@ -174,5 +194,8 @@ volumes:
     # gets its own workspaces volume instead of sharing this one. Using
     # `docker compose -p` alone does NOT rename it: set COGNIA_INSTANCE.
     name: ${COGNIA_INSTANCE:-cognia}_workspaces
+  cognia_workspace_roots:
+    name: ${COGNIA_INSTANCE:-cognia}_workspace_roots
+  cognia_docker_proxy_socket:
   cognia_browser_profiles_default:
   cognia_runtime_secrets:

@@ -2393,6 +2393,51 @@ async fn handle_browser_socket(
     gateway().leave_viewer(&session_id);
 }
 
+/// Scoped multi-tenant browser gateway key replacing workspace-wide singleton URLs
+/// and legacy shared secret fallback (ADR-0272 §4.2 #7, A08/A14).
+#[derive(Clone, Debug, Hash, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedBrowserEndpointKey {
+    pub org_id: String,
+    pub member_id: String,
+    pub workspace_id: String,
+    pub run_id: String,
+    pub session_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserTicketAudience {
+    Observe,
+    Control,
+    AgentTurn,
+}
+
+/// Gate multi-tenant browser gateway actions: forbids singleton URL fallback,
+/// cross-member/stale-generation endpoints, observe-to-control escalation,
+/// and `agent.kill-all`.
+pub fn validate_scoped_browser_gateway_call(
+    expected: &ScopedBrowserEndpointKey,
+    presented: &ScopedBrowserEndpointKey,
+    audience: BrowserTicketAudience,
+    action: &str,
+    using_singleton_fallback: bool,
+) -> Result<(), &'static str> {
+    if using_singleton_fallback {
+        return Err("singleton_browser_endpoint_forbidden_in_multi_tenant");
+    }
+    if expected != presented {
+        return Err("browser_endpoint_scope_mismatch");
+    }
+    if action == "agent.kill-all" {
+        return Err("agent_kill_all_forbidden_in_multi_tenant");
+    }
+    if audience == BrowserTicketAudience::Observe && action != "frame.read" && action != "status.read" {
+        return Err("browser_observe_ticket_cannot_control");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3725,5 +3770,40 @@ mod tests {
             let err = parse_proxy_config(&bad, None).unwrap_err();
             assert_eq!(err.code, "browser_proxy_invalid");
         }
+    }
+
+    #[test]
+    fn multi_tenant_browser_gateway_forbids_singleton_fallback_cross_member_and_kill_all() {
+        let key_a = ScopedBrowserEndpointKey {
+            org_id: "org_acme".into(),
+            member_id: "usr_a".into(),
+            workspace_id: "ws_1".into(),
+            run_id: "run_1".into(),
+            session_generation: 2,
+        };
+        let key_b = ScopedBrowserEndpointKey {
+            member_id: "usr_b".into(),
+            ..key_a.clone()
+        };
+        assert_eq!(
+            validate_scoped_browser_gateway_call(&key_a, &key_a, BrowserTicketAudience::Control, "input.send", true),
+            Err("singleton_browser_endpoint_forbidden_in_multi_tenant")
+        );
+        assert_eq!(
+            validate_scoped_browser_gateway_call(&key_a, &key_b, BrowserTicketAudience::Control, "input.send", false),
+            Err("browser_endpoint_scope_mismatch")
+        );
+        assert_eq!(
+            validate_scoped_browser_gateway_call(&key_a, &key_a, BrowserTicketAudience::AgentTurn, "agent.kill-all", false),
+            Err("agent_kill_all_forbidden_in_multi_tenant")
+        );
+        assert_eq!(
+            validate_scoped_browser_gateway_call(&key_a, &key_a, BrowserTicketAudience::Observe, "input.send", false),
+            Err("browser_observe_ticket_cannot_control")
+        );
+        assert_eq!(
+            validate_scoped_browser_gateway_call(&key_a, &key_a, BrowserTicketAudience::Observe, "frame.read", false),
+            Ok(())
+        );
     }
 }

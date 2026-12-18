@@ -19,6 +19,11 @@ import {
 import type { LocalAccountRecord } from "@/lib/accounts/account-types"
 import { withAccountProvisioningLock } from "@/lib/accounts/provisioning-lock"
 import {
+  bumpAccountEpoch,
+  runRegisteredAccountTeardownHooks,
+  withAccountSwitchLock,
+} from "@/lib/accounts/switch-barrier"
+import {
   deviceLocalAccountId,
   isDeviceLocalAccountEnabled,
   isDeviceManagedAccount,
@@ -1717,91 +1722,97 @@ export function createAccountStore(
         }
       },
 
-      switchAccount: async (localAccountId, password) => {
-        set({ error: null })
-        let nativeAccountActivated = false
-        try {
-          if (get().unlockedAccountId === localAccountId) {
-            await activateUnlockedAccount(localAccountId)
-            return
-          }
-          // Work out what the target opens with BEFORE locking anything. A
-          // switch with no password and no stored secret can only fail, and
-          // failing after the lock stranded the owner on the lock screen of
-          // the account they were trying to leave. Nothing here is checked
-          // against the host yet, so resolving it early widens nothing.
-          const account = await findAccount(localAccountId)
-          let credentialFromDevice = false
-          if (
-            !password &&
-            isDeviceManagedAccount(account) &&
-            account.id === deviceLocalAccountId() &&
-            (isTauri() || isCapacitor())
-          ) {
-            if (!(await browserVaultExists(account.id))) {
-              throw new AccountUnlockError(
-                "vault-not-provisioned",
-                "The local workspace vault is missing."
-              )
+      switchAccount: (localAccountId, password) =>
+        withAccountSwitchLock(async () => {
+          set({ error: null })
+          let nativeAccountActivated = false
+          try {
+            if (get().unlockedAccountId === localAccountId) {
+              await activateUnlockedAccount(localAccountId)
+              return
             }
-            password = (await desktopLocalAccountPassword()) ?? undefined
-            if (!password) {
-              throw new AccountUnlockError(
-                "vault-not-provisioned",
-                "The local workspace's device credential is missing from this device's credential store."
-              )
-            }
-          } else if (!password && isDeviceUnlockSupported() && isRememberedOnDevice(account)) {
-            password = (await readDeviceUnlockSecret(account.id).catch(() => null)) ?? undefined
-            credentialFromDevice = password !== undefined
-          }
-          assertPasswordProvided(password)
-          // Switching begins at the security boundary, not after the target
-          // password succeeds. This prevents a surviving plugin runtime from
-          // observing the target account's native permission ledger during the
-          // verification window. A failed target unlock therefore leaves the
-          // application locked, which is the fail-closed state.
-          if (get().unlockedAccountId) {
-            await get().lock()
-          }
-          publishUnlockStage(account.id, "verifying")
-          if (shouldUseBrowserVault()) {
-            await unlockBrowserVault(account.id, password)
-          } else {
-            const ok = await verifyPassword(password, account.passwordVerifier, account.id)
-            if (!ok) {
-              if (credentialFromDevice) await forgetRejectedDeviceSecret(account.id)
-              throw new AccountUnlockError("invalid-password", "Invalid local account password.")
-            }
-            nativeAccountActivated = true
-            if (await browserVaultExists(account.id)) {
-              await unlockBrowserVault(account.id, password)
-            } else {
-              if (await Dexie.exists(encryptedAccountDatabaseName(account.id))) {
+            // Work out what the target opens with BEFORE locking anything. A
+            // switch with no password and no stored secret can only fail, and
+            // failing after the lock stranded the owner on the lock screen of
+            // the account they were trying to leave. Nothing here is checked
+            // against the host yet, so resolving it early widens nothing.
+            const account = await findAccount(localAccountId)
+            let credentialFromDevice = false
+            if (
+              !password &&
+              isDeviceManagedAccount(account) &&
+              account.id === deviceLocalAccountId() &&
+              (isTauri() || isCapacitor())
+            ) {
+              if (!(await browserVaultExists(account.id))) {
                 throw new AccountUnlockError(
                   "vault-not-provisioned",
-                  "This profile's encrypted database exists, but its local vault key record is missing. Restore from backup or reset local data instead of replacing the key."
+                  "The local workspace vault is missing."
                 )
               }
-              const recoveryKey = await provisionBrowserVault(account.id, password)
-              set({ pendingRecoveryKey: recoveryKey, pendingRecoveryKeyAccountId: account.id })
+              password = (await desktopLocalAccountPassword()) ?? undefined
+              if (!password) {
+                throw new AccountUnlockError(
+                  "vault-not-provisioned",
+                  "The local workspace's device credential is missing from this device's credential store."
+                )
+              }
+            } else if (!password && isDeviceUnlockSupported() && isRememberedOnDevice(account)) {
+              password = (await readDeviceUnlockSecret(account.id).catch(() => null)) ?? undefined
+              credentialFromDevice = password !== undefined
             }
-          }
-          await activateUnlockedAccount(account.id, password)
-        } catch (error) {
-          if (nativeAccountActivated) {
-            const rollbackFailures = await rollbackNativeAccountActivation(localAccountId)
-            if (rollbackFailures.length > 0) {
-              error = new AggregateError(
-                [error, ...rollbackFailures],
-                "Account switch failed and native rollback was incomplete."
-              )
+            assertPasswordProvided(password)
+            // ADR-0272 P9-2: bump monotonic accountEpoch at the switch security boundary
+            // so late callbacks from the departing account are discarded.
+            bumpAccountEpoch()
+            // Switching begins at the security boundary, not after the target
+            // password succeeds. This prevents a surviving plugin runtime from
+            // observing the target account's native permission ledger during the
+            // verification window. A failed target unlock therefore leaves the
+            // application locked, which is the fail-closed state.
+            if (get().unlockedAccountId) {
+              await get().lock()
             }
+            publishUnlockStage(account.id, "verifying")
+            if (shouldUseBrowserVault()) {
+              await unlockBrowserVault(account.id, password)
+            } else {
+              const ok = await verifyPassword(password, account.passwordVerifier, account.id)
+              if (!ok) {
+                if (credentialFromDevice) await forgetRejectedDeviceSecret(account.id)
+                throw new AccountUnlockError("invalid-password", "Invalid local account password.")
+              }
+              nativeAccountActivated = true
+              if (await browserVaultExists(account.id)) {
+                await unlockBrowserVault(account.id, password)
+              } else {
+                if (await Dexie.exists(encryptedAccountDatabaseName(account.id))) {
+                  throw new AccountUnlockError(
+                    "vault-not-provisioned",
+                    "This profile's encrypted database exists, but its local vault key record is missing. Restore from backup or reset local data instead of replacing the key."
+                  )
+                }
+                const recoveryKey = await provisionBrowserVault(account.id, password)
+                set({ pendingRecoveryKey: recoveryKey, pendingRecoveryKeyAccountId: account.id })
+              }
+            }
+            await activateUnlockedAccount(account.id, password)
+            bumpAccountEpoch()
+          } catch (error) {
+            bumpAccountEpoch()
+            if (nativeAccountActivated) {
+              const rollbackFailures = await rollbackNativeAccountActivation(localAccountId)
+              if (rollbackFailures.length > 0) {
+                error = new AggregateError(
+                  [error, ...rollbackFailures],
+                  "Account switch failed and native rollback was incomplete."
+                )
+              }
+            }
+            publishUnlockStage(localAccountId, "failed")
+            throw setFailure(asUnlockError(error))
           }
-          publishUnlockStage(localAccountId, "failed")
-          throw setFailure(asUnlockError(error))
-        }
-      },
+        }),
 
       renameAccount: async (localAccountId, displayName) => {
         set({ error: null })
@@ -2093,6 +2104,7 @@ export function createAccountStore(
       lock: () => {
         if (pendingLock) return pendingLock
         authenticationGeneration += 1
+        bumpAccountEpoch()
         const operation = (async () => {
           const failures: unknown[] = []
           const flushing = flushPendingAccountWrites()
@@ -2140,6 +2152,10 @@ export function createAccountStore(
           forgetTabSessionUnlock()
 
           await attempt(() => dependencies.stopRuntimeSubscriptions())
+          await attempt(async () => {
+            const hookErrors = await runRegisteredAccountTeardownHooks()
+            if (hookErrors.length > 0) throw hookErrors[0]
+          })
           if (unlockedAccountId) {
             await attempt(() => dependencies.teardownPluginRuntime(unlockedAccountId))
             await attempt(() => dependencies.clearSubscriptionRuntime(unlockedAccountId))

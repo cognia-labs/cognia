@@ -12,14 +12,25 @@ import {
   deleteManagedDesktopAcceptance,
 } from "./managed-desktop-result-deletion"
 
+const transportChangeListeners = new Set<() => void>()
+function emitTransportChange() {
+  for (const listener of [...transportChangeListeners]) listener()
+}
+
 jest.mock("@/lib/tauri/transport-routing", () => ({
-  getActiveRemoteTransport: () => null,
-  getActiveRemoteEndpoint: () => null,
+  ...jest.requireActual("@/lib/tauri/transport-routing"),
+  getActiveRemoteTransport: jest.fn(() => null),
+  getActiveRemoteEndpoint: jest.fn(() => null),
 }))
 jest.mock("@/lib/tauri/transport-instance", () => ({
   localTransport: { call: jest.fn() },
   transport: { call: jest.fn() },
-  onTransportChange: () => () => undefined,
+  onTransportChange: (listener: () => void) => {
+    transportChangeListeners.add(listener)
+    return () => {
+      transportChangeListeners.delete(listener)
+    }
+  },
 }))
 jest.mock("@/lib/utils", () => ({ ...jest.requireActual("@/lib/utils"), isTauri: () => true }))
 jest.mock("@/stores/account/account-store", () => ({
@@ -328,4 +339,78 @@ it("re-reads Host tasks after revocation to include admissions that raced the fi
   expect(commands.filter((name) => name === "managed_desktop_results_commit_delete")).toHaveLength(
     2
   )
+})
+
+it("A17b: aborts commit when the active Host switches between prepare and commit", async () => {
+  const row = await source()
+  const ordinary = jest.mocked(localTransport.call).getMockImplementation()!
+  let triggeredSwitch = false
+  jest.mocked(localTransport.call).mockImplementation(async (name, input) => {
+    const command = (input as { name?: string }).name
+    if (command === "managed_desktop_results_commit_delete" && !triggeredSwitch) {
+      triggeredSwitch = true
+      emitTransportChange()
+    }
+    return ordinary(name, input)
+  })
+  await deleteSession(row.id)
+  const queued = await listPendingManagedDesktopResultDeletions()
+  expect(queued).toHaveLength(1)
+  expect(queued[0].phase).toBe("committed")
+  expect(commands).not.toContain("managed_desktop_handoff_revoke_source")
+  expect(await isManagedDesktopResultDeletionPending(getDb(), { conversationId: row.id })).toBe(
+    true
+  )
+})
+
+it("A17b: stops renderer polling on standing_revoked while keeping the local non-content fence", async () => {
+  const row = await source()
+  jest
+    .mocked(localTransport.call)
+    .mockRejectedValue(Object.assign(new Error("standing_revoked"), { code: "standing_revoked" }))
+  await deleteSession(row.id)
+  const queued = await listPendingManagedDesktopResultDeletions()
+  expect(queued).toHaveLength(1)
+  expect(queued[0].revokedBlocked).toBe(true)
+  expect(await isManagedDesktopResultDeletionPending(getDb(), { conversationId: row.id })).toBe(
+    true
+  )
+  jest.mocked(localTransport.call).mockClear()
+  const report = { blocked: 0, failed: 0 }
+  expect(await retryManagedDesktopResultDeletions(report)).toBe(0)
+  expect(report).toEqual({ blocked: 1, failed: 0 })
+  expect(localTransport.call).not.toHaveBeenCalled()
+})
+
+it("A17b: rejects a receipt whose operationId does not match the queued intent", async () => {
+  const row = await source()
+  jest.mocked(localTransport.call).mockImplementation(async (_name, input) => {
+    const { name } = input as { name: string }
+    commands.push(name)
+    if (name === "managed_desktop_handoff_source_host") return { hostId: "host-a" } as never
+    return {
+      operationId: "wrong-op-id",
+      state: name.endsWith("commit_delete") ? "committed" : "prepared",
+      cleanupPending: false,
+      taskIds: [],
+    } as never
+  })
+  await deleteSession(row.id)
+  expect(await listPendingManagedDesktopResultDeletions()).toHaveLength(1)
+  expect(commands).not.toContain("managed_desktop_handoff_revoke_source")
+})
+
+it("A17b: crash recovery after DB reopen aborts preparing rows and never promotes them to commit", async () => {
+  const row = await source()
+  const bridge = await prepareManagedDesktopSessionDeletion(getDb(), [row])
+  jest.mocked(localTransport.call).mockRejectedValue(new Error("crashed before abort ack"))
+  await bridge.finish(false)
+  getDb().close()
+  await getDb().open()
+  commands.length = 0
+  online()
+  expect(await retryManagedDesktopResultDeletions()).toBe(1)
+  expect(commands).toContain("managed_desktop_results_abort_delete")
+  expect(commands).not.toContain("managed_desktop_results_commit_delete")
+  expect(await getDb().managedDesktopDeletionOutbox.count()).toBe(0)
 })

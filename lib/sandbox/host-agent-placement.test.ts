@@ -276,4 +276,32 @@ describe("withHostRoots (ADR-0224 A11, A11b)", () => {
     )
     expect(runOnHost).not.toHaveBeenCalled()
   })
+
+  it("ADR-0272 §4.2: refuses hostProcess opt-out and no-project fallback in multi-tenant org mode", async () => {
+    const place = jest.fn()
+    const runOnHost = jest.fn(async () => {})
+    const sources: HostAgentPlacementSources = {
+      isHost: () => true,
+      isMultiTenant: () => true,
+      projects: async () => PROJECTS,
+      selection: async () => ({ runtime: { hostProcess: true } }) as never,
+      runEnvironment: async () => ({ selection: async () => ({}) }) as never,
+      place,
+      runOnHost,
+    }
+
+    const noProject = await placeHostAgentRun({ agentId: "agent-1" }, sources)
+    expect(noProject).toEqual({
+      kind: "resolved",
+      outcome: expect.objectContaining({ kind: "refused", code: "org_host_process_forbidden" }),
+    })
+
+    const optedOut = await placeHostAgentRun({ agentId: "agent-1", projectId: "repo" }, sources)
+    expect(optedOut).toEqual({
+      kind: "resolved",
+      outcome: expect.objectContaining({ kind: "refused", code: "org_host_process_forbidden" }),
+    })
+    expect(runOnHost).not.toHaveBeenCalled()
+    expect(place).not.toHaveBeenCalled()
+  })
 })

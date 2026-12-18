@@ -67,6 +67,10 @@ services:
     command: ["host-updates", "run"]
     environment:
       COGNIA_HOST_UPDATES_PROJECT: ${COGNIA_INSTANCE:-cognia}
+      COGNIA_DEPLOYMENT_MODE: ${COGNIA_DEPLOYMENT_MODE:-single-user}
+      # ADR-0272 §4.1: disabled by default in multi-tenant mode; enforce rollback floor >= v0.20.0.
+      COGNIA_HOST_UPDATES_ALLOW_MULTI_TENANT: ${COGNIA_HOST_UPDATES_ALLOW_MULTI_TENANT:-false}
+      COGNIA_HOST_UPDATES_MIN_ISOLATION_VERSION: ${COGNIA_HOST_UPDATES_MIN_ISOLATION_VERSION:-0.20.0}
       COGNIA_HOST_UPDATES_SOCKET: /run/cognia-host-updates/agent.sock
       COGNIA_HOST_UPDATES_STATE_DIR: /var/lib/cognia-host-updates
       # `docker` and `docker compose` talk to the scoped proxy, not the daemon.

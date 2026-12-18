@@ -1,0 +1,8 @@
+# Dedicated execution-plane namespace component (ADR-0272 F13).
+# Separates runner/sandbox Pods from the control-plane namespace so untrusted
+# member workloads cannot read control Secrets, reach control Services, or
+# inherit control Pod specs.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - exec-namespace-guardrails.yaml

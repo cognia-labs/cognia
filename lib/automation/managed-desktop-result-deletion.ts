@@ -20,9 +20,34 @@ export interface ManagedDesktopDeletionRow {
   taskIds: string[]
   acceptanceIds: string[]
   phase: "preparing" | "committed" | "deleted"
+  /** Set when Host explicitly rejects retry due to revocation; server cleanup principal takes over. */
+  revokedBlocked?: boolean
   createdAt: number
   updatedAt: number
   attempts: number
+}
+
+const REVOCATION_ERROR_CODES = new Set([
+  "standing_revoked",
+  "authorization_revoked",
+  "member_removed",
+  "org_membership_revoked",
+  "permission_denied",
+  "access_revoked",
+])
+
+function isRevocationError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const candidate = error as { code?: unknown; message?: unknown }
+  if (typeof candidate.code === "string" && REVOCATION_ERROR_CODES.has(candidate.code)) {
+    return true
+  }
+  if (typeof candidate.message === "string") {
+    for (const code of REVOCATION_ERROR_CODES) {
+      if (candidate.message.includes(code)) return true
+    }
+  }
+  return false
 }
 interface DeletionReceipt {
   operationId: string
@@ -179,10 +204,11 @@ async function replayRow(
   db: CogniaDB,
   row: ManagedDesktopDeletionRow,
   assertActive: () => void
-): Promise<boolean> {
+): Promise<"completed" | "blocked" | "failed"> {
   try {
     assertActive()
-    if (row.phase === "deleted") return false
+    if (row.phase === "deleted") return "completed"
+    if (row.revokedBlocked) return "blocked"
     if (row.phase === "preparing") {
       const receipt = await call<DeletionReceipt>(
         row,
@@ -248,15 +274,25 @@ async function replayRow(
         updatedAt: Date.now(),
       })
     } else await db.managedDesktopDeletionOutbox.delete(row.id)
-    return true
-  } catch {
+    return "completed"
+  } catch (error) {
     // No backend messages, paths or evidence contents enter the durable queue.
     assertActive()
+    if (isRevocationError(error)) {
+      // Standing/authorization revoked: keep the local non-content fence active,
+      // stop renderer polling, and rely on the Host's bounded cleanup principal.
+      await db.managedDesktopDeletionOutbox.update(row.id, {
+        revokedBlocked: true,
+        attempts: row.attempts + 1,
+        updatedAt: Date.now(),
+      })
+      return "blocked"
+    }
     await db.managedDesktopDeletionOutbox.update(row.id, {
       attempts: row.attempts + 1,
       updatedAt: Date.now(),
     })
-    return false
+    return "failed"
   }
 }
 
@@ -315,8 +351,13 @@ export async function retryManagedDesktopResultDeletions(report?: {
       .toArray()
     let removed = 0
     for (const row of rows) {
-      if (await replayRow(db, row, guard.assert)) removed++
-      else if (report) report.failed++
+      const outcome = await replayRow(db, row, guard.assert)
+      if (outcome === "completed") removed++
+      else if (outcome === "blocked") {
+        if (report) report.blocked++
+      } else if (report) {
+        report.failed++
+      }
     }
     return removed
   } finally {

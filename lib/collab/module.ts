@@ -57,6 +57,7 @@ export default defineHostModule({
     "lib/collab/file-requests.ts",
     "lib/collab/file-sharing-policy.ts",
     "lib/collab/membership-admin.ts",
+    "lib/collab/multi-user-isolation.ts",
     "lib/collab/open-shared-session.ts",
     "lib/collab/publish.ts",
     "lib/collab/refresh-scheduler.ts",

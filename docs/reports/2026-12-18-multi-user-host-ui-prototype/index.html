@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cognia 多人常驻 Host 与云电脑隔离 · v3 全量 12 页 + 6 场景态高保真原型</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="mode-before">
+    <!-- Prototype Review Bar (hidden automatically in screenshot capture) -->
+    <header class="proto-topbar">
+      <div class="proto-brand">
+        <span class="proto-brand-dot"></span>
+        <span>Cognia 隔离方案 · v3 12页全量</span>
+      </div>
+      <span class="proto-div"></span>
+      <select
+        id="proto-page-select"
+        class="proto-select"
+        style="max-width: 190px"
+        aria-label="选择页面"
+      ></select>
+
+      <div class="proto-seg" role="group" aria-label="查看模式">
+        <button type="button" data-set-mode="before" title="快捷键 1">1 现状还原</button>
+        <button type="button" data-set-mode="xray" class="mode-xray" title="快捷键 2">
+          2 透视 X-Ray
+        </button>
+        <button type="button" data-set-mode="after" class="mode-after" title="快捷键 3">
+          3 优化后
+        </button>
+      </div>
+
+      <div id="proto-role-wrap" class="proto-role-wrap">
+        <span>角色：</span>
+        <select
+          id="proto-role-select"
+          class="proto-select"
+          style="padding: 3px 7px; font-size: 11px; max-width: 142px"
+          aria-label="角色视角"
+        >
+          <option value="member-a">成员 A（所有者）</option>
+          <option value="member-b">同组 B（协作成员）</option>
+          <option value="org-admin">组织管理员 M</option>
+          <option value="platform-ops">平台运维 Ops</option>
+        </select>
+      </div>
+
+      <div id="proto-scenario-wrap" class="proto-role-wrap">
+        <span>场景态：</span>
+        <select
+          id="proto-scenario-select"
+          class="proto-select"
+          style="padding: 3px 7px; font-size: 11px; max-width: 172px"
+          aria-label="场景态"
+        ></select>
+      </div>
+
+      <div class="proto-actions">
+        <button type="button" class="proto-btn danger-pill" data-act="open-summary">
+          全量问题 (<span id="proto-issue-count">42</span>)
+        </button>
+        <button type="button" class="proto-btn" data-act="toggle-dark">深/浅色</button>
+      </div>
+    </header>
+
+    <!-- Authentic Cognia DesktopAppShell -->
+    <div class="app-shell">
+      <div class="titlebar">
+        <div class="tb-left">
+          <div class="mac-dots">
+            <span class="d-r"></span><span class="d-y"></span><span class="d-g"></span>
+          </div>
+        </div>
+        <div class="tb-center">
+          <span>Cognia</span>
+          <span>·</span>
+          <strong id="tb-title">对话与个人 Agent</strong>
+          <span class="mono text-2xs" id="tb-route">/</span>
+        </div>
+        <div class="tb-right">
+          <button type="button" class="tb-account-btn" data-act="open-account-page">
+            <span class="tb-avatar" id="tb-avatar">A</span>
+            <span id="tb-account-label">成员 A</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="shell-body">
+        <nav id="guild-rail" class="guild-rail" aria-label="主导航栏"></nav>
+        <main class="workspace-stage">
+          <section id="route-canvas" class="route-canvas"></section>
+          <aside class="xray-drawer" aria-label="源码级问题诊断">
+            <div class="xray-head">
+              <strong id="xray-drawer-title" style="font-size: 12px; color: var(--destructive)"
+                >源码级诊断</strong
+              >
+              <button type="button" class="btn btn-outline btn-xs" data-set-mode="after">
+                对比优化后 →
+              </button>
+            </div>
+            <div id="xray-drawer-body" class="xray-body"></div>
+          </aside>
+        </main>
+      </div>
+
+      <footer class="statusbar">
+        <div class="sb-group">
+          <button type="button" class="sb-btn" id="statusbar-host" data-nav-page="3"></button>
+        </div>
+        <div class="sb-group">
+          <span>←/→ 切 12 页 · 1 还原 · 2 透视 · 3 优化后 · 顶栏切 6 类场景态</span>
+          <span class="mono">cognia-next</span>
+        </div>
+      </footer>
+    </div>
+
+    <div id="modal-root" class="hidden"></div>
+
+    <script src="./data.js"></script>
+    <script src="./pages-1-3.js"></script>
+    <script src="./pages-4-6.js"></script>
+    <script src="./pages-7-9.js"></script>
+    <script src="./pages-10-12.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>
