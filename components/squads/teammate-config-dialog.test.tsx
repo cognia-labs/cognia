@@ -31,6 +31,7 @@ jest.mock("@/lib/plugin/registries/character-pack-registry", () => ({
 }))
 jest.mock("@/lib/db/characters", () => ({
   listCharacters: () => Promise.resolve([]),
+  resolveCharacterById: () => undefined,
 }))
 jest.mock("@/lib/agent/builtin-catalog/projection", () => ({
   resolveAllSubagents: () => ({}),
@@ -74,9 +75,36 @@ jest.mock("@/components/agent/external-agent/cognia-model-picker", () => ({
 }))
 
 const updateTeammateMock = jest.fn()
+// The live rows Save merges onto; empty means "the row the dialog opened with".
+const mockStoreState: { teammates?: Record<string, unknown> } = {}
 jest.mock("@/stores/squads/agent-team-store/store", () => ({
   useAgentTeamStore: (selector: (state: unknown) => unknown) =>
-    selector({ updateTeammate: updateTeammateMock }),
+    selector({ updateTeammate: updateTeammateMock, ...mockStoreState }),
+}))
+
+// The pair field's picker: one button per kind of choice it can report.
+jest.mock("@/components/shared/model-select", () => ({
+  ModelSelect: (props: {
+    model: string
+    provider: string
+    placeholder?: string
+    onSelect: (choice: { providerId: string; modelId: string }) => void
+    onSelectAuto?: () => void
+    onResetToInherited?: () => void
+  }) => (
+    <div>
+      <output data-testid="model-select-value">
+        {`${props.provider}|${props.model}|${props.placeholder ?? ""}`}
+      </output>
+      <button onClick={() => props.onSelect({ providerId: "openai", modelId: "gpt-5.6" })}>
+        Pick OpenAI
+      </button>
+      <button onClick={() => props.onSelectAuto?.()}>Pick Auto</button>
+      {props.onResetToInherited ? (
+        <button onClick={props.onResetToInherited}>Reset model</button>
+      ) : null}
+    </div>
+  ),
 }))
 
 const mockExternalAgents: Record<string, unknown> = {
@@ -104,9 +132,11 @@ const mockSettings: { settings: unknown } = { settings: null }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) => selector(mockSettings),
 }))
+jest.mock("./use-squad-app-settings", () => ({
+  useSquadAppSettings: () => mockSettings.settings,
+}))
 
 import { TeammateConfigDialog } from "./teammate-config-dialog"
-import { getProviderDisplayName } from "@/lib/ai/icons"
 import { listTwins } from "@/lib/db/twins"
 import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
 import type { AgentTeam, AgentTeammate } from "@/types/agent/agent-team"
@@ -123,6 +153,22 @@ function getTwinSelectTrigger() {
   const label = screen.getByText("rosterSection.twin")
   const block = label.closest("div")!
   return within(block).getByRole("combobox")
+}
+
+/** Click Save and return the one write it made. */
+async function save(id = "t1") {
+  fireEvent.click(screen.getByRole("button", { name: "save" }))
+  await waitFor(() => expect(updateTeammateMock).toHaveBeenCalledTimes(1))
+  const [writtenId, updates] = updateTeammateMock.mock.calls[0]
+  expect(writtenId).toBe(id)
+  return updates as Partial<AgentTeammate> & { config: AgentTeammate["config"] }
+}
+
+function pickRuntime(name: string) {
+  fireEvent.click(
+    within(screen.getByText("rosterSection.runtime").parentElement!).getByRole("combobox")
+  )
+  fireEvent.click(screen.getByRole("option", { name }))
 }
 
 const team: AgentTeam = {
@@ -157,101 +203,24 @@ const teammate: AgentTeammate = {
 
 const lead: AgentTeammate = { ...teammate, id: "lead-1", name: "Lead", role: "lead" }
 
+const SETTINGS = {
+  defaultProvider: "anthropic",
+  defaultModel: "claude-sonnet-4-6",
+  providerSettings: {
+    anthropic: { enabled: true, apiKey: "k", defaultModel: "claude-sonnet-4-6" },
+    openai: { enabled: true, apiKey: "k", defaultModel: "gpt-5.6" },
+  },
+}
+
+beforeEach(() => {
+  updateTeammateMock.mockReset()
+  delete mockStoreState.teammates
+  listTwinsMock.mockReset()
+  listTwinsMock.mockReturnValue(TWINS)
+  mockSettings.settings = SETTINGS
+})
+
 describe("TeammateConfigDialog", () => {
-  beforeEach(() => {
-    updateTeammateMock.mockReset()
-    listTwinsMock.mockReset()
-    listTwinsMock.mockReturnValue(TWINS)
-    mockSettings.settings = {
-      defaultProvider: "anthropic",
-      providerSettings: {
-        anthropic: { enabled: true, apiKey: "k" },
-        openai: { enabled: true, apiKey: "k" },
-        disabled_one: { enabled: false, apiKey: "k" },
-      },
-      customProviders: [{ id: "my-gateway", name: "GW", baseURL: "https://x/v1" }],
-    }
-  })
-
-  describe("lead provider selector", () => {
-    // The lead is never dispatched through a runtime — it runs its planning and
-    // review turns on a resolved provider — so it is the one member for which
-    // picking a provider is meaningful.
-    function getProviderTrigger() {
-      return screen.getByTestId("lead-provider-select")
-    }
-
-    it("offers the configured providers to a lead", async () => {
-      render(
-        <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={lead} team={team} />
-      )
-
-      fireEvent.click(getProviderTrigger())
-
-      // Labelled by display name, not the raw id the user never typed.
-      expect(
-        await screen.findByRole("option", { name: getProviderDisplayName("anthropic") })
-      ).toBeInTheDocument()
-      expect(
-        screen.getByRole("option", { name: getProviderDisplayName("openai") })
-      ).toBeInTheDocument()
-      // A custom provider carries its own name; the catalog does not know it.
-      expect(screen.getByRole("option", { name: "GW" })).toBeInTheDocument()
-      // A provider the user turned off cannot run the lead.
-      expect(
-        screen.queryByRole("option", { name: getProviderDisplayName("disabled_one") })
-      ).not.toBeInTheDocument()
-    })
-
-    it("persists the picked provider onto the lead's config", async () => {
-      render(
-        <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={lead} team={team} />
-      )
-
-      fireEvent.click(getProviderTrigger())
-      fireEvent.click(await screen.findByRole("option", { name: getProviderDisplayName("openai") }))
-
-      expect(updateTeammateMock).toHaveBeenCalledWith(
-        "lead-1",
-        expect.objectContaining({ config: expect.objectContaining({ provider: "openai" }) })
-      )
-    })
-
-    it("clears the override back to the app default", async () => {
-      render(
-        <TeammateConfigDialog
-          open={true}
-          onOpenChange={() => {}}
-          teammate={{ ...lead, config: { provider: "openai" } }}
-          team={team}
-        />
-      )
-
-      fireEvent.click(getProviderTrigger())
-      fireEvent.click(await screen.findByRole("option", { name: "rosterSection.providerDefault" }))
-
-      expect(updateTeammateMock).toHaveBeenCalledWith(
-        "lead-1",
-        expect.objectContaining({ config: expect.objectContaining({ provider: undefined }) })
-      )
-    })
-
-    it("is not offered for a non-lead teammate", () => {
-      render(
-        <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={teammate} team={team} />
-      )
-      expect(screen.queryByTestId("lead-provider-select")).not.toBeInTheDocument()
-    })
-
-    it("renders for a lead even before settings have loaded", () => {
-      mockSettings.settings = null
-      render(
-        <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={lead} team={team} />
-      )
-      expect(screen.getByTestId("lead-provider-select")).toBeInTheDocument()
-    })
-  })
-
   it("renders the dialog header keyed by teammate name", () => {
     render(
       <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={teammate} team={team} />
@@ -267,7 +236,8 @@ describe("TeammateConfigDialog", () => {
     expect(screen.getByTestId("teammate-character-hint")).toHaveTextContent("characterHint")
   })
 
-  it("mounts without throwing when team has no capability default pool", () => {
+  it("mounts without throwing when team has no capability default pool or settings", () => {
+    mockSettings.settings = null
     expect(() =>
       render(
         <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={teammate} team={team} />
@@ -275,7 +245,221 @@ describe("TeammateConfigDialog", () => {
     ).not.toThrow()
   })
 
-  it("shows the inherited sandbox ceiling and clamps teammate overrides before saving", () => {
+  it("hides the preset library's decoration and Advanced fields for a member", () => {
+    render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />)
+    expect(screen.queryByLabelText("Icon emoji")).not.toBeInTheDocument()
+    expect(screen.queryByText("Category")).not.toBeInTheDocument()
+    expect(screen.queryByText("Working directory")).not.toBeInTheDocument()
+  })
+
+  describe("one draft, written on Save", () => {
+    it("writes nothing while editing and discards the draft on Cancel", () => {
+      const onOpenChange = jest.fn()
+      render(
+        <TeammateConfigDialog open onOpenChange={onOpenChange} teammate={teammate} team={team} />
+      )
+      fireEvent.click(getTwinSelectTrigger())
+      fireEvent.click(within(screen.getByRole("listbox")).getByText("Bob"))
+      fireEvent.click(screen.getByTestId("teammate-sandbox-enabled"))
+      expect(updateTeammateMock).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(updateTeammateMock).not.toHaveBeenCalled()
+    })
+
+    it("merges only the changed fields onto the live row", async () => {
+      // Opened before another surface pinned a twin and set a temperature.
+      mockStoreState.teammates = {
+        t1: { ...teammate, config: { specialization: "old", twinId: "tw1", temperature: 0.9 } },
+      }
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { specialization: "old" } }}
+          team={team}
+        />
+      )
+      const input = screen.getByLabelText("rosterSection.specialization")
+      fireEvent.change(input, { target: { value: " new " } })
+      fireEvent.blur(input)
+      const updates = await save()
+      expect(updates).toEqual({
+        config: { specialization: "new", twinId: "tw1", temperature: 0.9 },
+      })
+    })
+
+    it("writes the name and description only when they changed", async () => {
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />)
+      fireEvent.change(screen.getByDisplayValue("Alice"), { target: { value: "Alicia" } })
+      const updates = await save()
+      expect(updates.name).toBe("Alicia")
+      expect(updates).not.toHaveProperty("description")
+    })
+  })
+
+  describe("provider/model pair", () => {
+    it("saves the picked pair together for an ordinary member", async () => {
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />)
+      fireEvent.click(screen.getByRole("button", { name: "Pick OpenAI" }))
+      const updates = await save()
+      expect(updates.config).toMatchObject({ provider: "openai", model: "gpt-5.6" })
+    })
+
+    it("saves Auto as a routing target with no pinned provider", async () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { provider: "openai", model: "gpt-5.6" } }}
+          team={team}
+        />
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Pick Auto" }))
+      const updates = await save()
+      expect(updates.config.model).toBe("auto")
+      expect(updates.config).not.toHaveProperty("provider")
+    })
+
+    it("resets both halves back to inherit", async () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { provider: "openai", model: "gpt-5.6" } }}
+          team={team}
+        />
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Reset model" }))
+      const updates = await save()
+      expect(updates.config).toEqual({})
+    })
+
+    it("names the Squad default a member inherits, and the app default for the lead", () => {
+      const squad = {
+        ...team,
+        config: { ...team.config, defaultProvider: "openai" as const, defaultModel: "gpt-5.6" },
+      }
+      const { unmount } = render(
+        <TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={squad} />
+      )
+      expect(screen.getByTestId("teammate-model-hint")).toHaveTextContent(
+        /hint\.inherit.*inheritedTeam.*OpenAI · gpt-5\.6/
+      )
+      unmount()
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={lead} team={squad} />)
+      expect(screen.getByTestId("teammate-model-hint")).toHaveTextContent(
+        /hint\.inherit.*inheritedApp.*claude-sonnet-4-6/
+      )
+    })
+
+    it("lets the lead pick its own pair", async () => {
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={lead} team={team} />)
+      fireEvent.click(screen.getByRole("button", { name: "Pick OpenAI" }))
+      const updates = await save("lead-1")
+      expect(updates.config).toMatchObject({ provider: "openai", model: "gpt-5.6" })
+    })
+
+    it("offers an external member its agent's own model id instead of the provider picker", async () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { runtime: "codex" } }}
+          team={team}
+        />
+      )
+      expect(screen.queryByRole("button", { name: "Pick OpenAI" })).not.toBeInTheDocument()
+      const input = screen.getByTestId("teammate-model-native")
+      fireEvent.change(input, { target: { value: "gpt-5.6-codex" } })
+      fireEvent.blur(input)
+      const updates = await save()
+      expect(updates.config).toMatchObject({ runtime: "codex", model: "gpt-5.6-codex" })
+    })
+  })
+
+  describe("effort and permission cap", () => {
+    it("saves the member's effort and permission cap", async () => {
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />)
+      fireEvent.click(screen.getByTestId("preset-effort"))
+      fireEvent.click(await screen.findByRole("option", { name: "effort.high" }))
+      fireEvent.click(screen.getByTestId("preset-permission-mode"))
+      fireEvent.click(await screen.findByRole("option", { name: "permission.plan" }))
+      const updates = await save()
+      expect(updates.config).toMatchObject({ effort: "high", permissionMode: "plan" })
+      expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
+        "parameterHint.builtIn"
+      )
+    })
+
+    it("offers the lead effort but no permission cap, and says why", () => {
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={lead} team={team} />)
+      expect(screen.getByTestId("preset-effort")).toBeInTheDocument()
+      expect(screen.queryByTestId("preset-permission-mode")).not.toBeInTheDocument()
+      expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
+        "parameterHint.lead"
+      )
+    })
+  })
+
+  describe("temperature", () => {
+    it("inherits until overridden, and keeps an override's value through Save", async () => {
+      const squad = { ...team, config: { ...team.config, defaultTemperature: 0.3 } }
+      render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={squad} />)
+      expect(screen.queryByTestId("teammate-temperature-slider")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("teammate-temperature-override"))
+      expect(screen.getByTestId("teammate-temperature-slider")).toBeInTheDocument()
+      const updates = await save()
+      expect(updates.config.temperature).toBe(0.3)
+    })
+
+    it("clears an override back to inherit", async () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { temperature: 0 } }}
+          team={team}
+        />
+      )
+      fireEvent.click(screen.getByTestId("teammate-temperature-override"))
+      const updates = await save()
+      expect(updates.config).not.toHaveProperty("temperature")
+    })
+
+    it("is disabled with the reason for an external member", () => {
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { runtime: "codex" } }}
+          team={team}
+        />
+      )
+      expect(screen.getByTestId("teammate-temperature-override")).toBeDisabled()
+      expect(screen.getByTestId("teammate-temperature-note")).toHaveTextContent("reach.never")
+    })
+
+    it("says a Claude Code member only takes it on text-only turns, and an AI SDK one always", () => {
+      const { unmount } = render(
+        <TeammateConfigDialog open onOpenChange={() => {}} teammate={teammate} team={team} />
+      )
+      expect(screen.getByTestId("teammate-temperature-note")).toHaveTextContent("reach.textOnly")
+      unmount()
+      render(
+        <TeammateConfigDialog
+          open
+          onOpenChange={() => {}}
+          teammate={{ ...teammate, config: { provider: "openai", model: "gpt-5.6" } }}
+          team={team}
+        />
+      )
+      expect(screen.queryByTestId("teammate-temperature-note")).not.toBeInTheDocument()
+    })
+  })
+
+  it("shows the inherited sandbox ceiling and clamps teammate overrides before saving", async () => {
     const confinedTeam: AgentTeam = {
       ...team,
       config: {
@@ -314,16 +498,12 @@ describe("TeammateConfigDialog", () => {
       target: { value: "90" },
     })
 
-    expect(updateTeammateMock).toHaveBeenCalledWith(
-      "t1",
+    const updates = await save()
+    expect(updates.config.sandboxPolicy).toEqual(
       expect.objectContaining({
-        config: expect.objectContaining({
-          sandboxPolicy: expect.objectContaining({
-            maxCpuSeconds: 30,
-            network: "off",
-            writableRoots: ["/workspace/pkg"],
-          }),
-        }),
+        maxCpuSeconds: 30,
+        network: "off",
+        writableRoots: ["/workspace/pkg"],
       })
     )
   })
@@ -340,16 +520,16 @@ describe("TeammateConfigDialog", () => {
       expect(within(listbox).getByText("Bob")).toBeInTheDocument()
     })
 
-    it("selecting a twin writes it onto config.twinId", () => {
+    it("selecting a twin writes it onto config.twinId", async () => {
       render(
         <TeammateConfigDialog open={true} onOpenChange={() => {}} teammate={teammate} team={team} />
       )
       fireEvent.click(getTwinSelectTrigger())
       fireEvent.click(within(screen.getByRole("listbox")).getByText("Bob"))
-      expect(updateTeammateMock).toHaveBeenCalledWith("t1", { config: { twinId: "tw2" } })
+      expect(await save()).toEqual({ config: { twinId: "tw2" } })
     })
 
-    it('selecting "None" clears an existing twinId', () => {
+    it('selecting "None" clears an existing twinId', async () => {
       const boundTeammate: AgentTeammate = { ...teammate, config: { twinId: "tw1" } }
       render(
         <TeammateConfigDialog
@@ -361,28 +541,27 @@ describe("TeammateConfigDialog", () => {
       )
       fireEvent.click(getTwinSelectTrigger())
       fireEvent.click(within(screen.getByRole("listbox")).getByText("rosterSection.twinNone"))
-      expect(updateTeammateMock).toHaveBeenCalledWith("t1", { config: { twinId: undefined } })
+      expect(await save()).toEqual({ config: {} })
     })
   })
 })
 
 describe("teammate exact external-agent config pin", () => {
-  beforeEach(() => updateTeammateMock.mockClear())
   const pinTrigger = () => screen.getByTestId("teammate-config-pin")
 
-  it("pins an external teammate to one saved config of its runtime family", () => {
+  it("pins an external teammate to one saved config of its runtime family", async () => {
     const member: AgentTeammate = { ...teammate, config: { runtime: "codex", model: "m" } }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
     fireEvent.click(pinTrigger())
     // Both surfaces of the Codex family are offered.
     expect(screen.getByRole("option", { name: "Codex lenient" })).toBeInTheDocument()
     fireEvent.click(screen.getByRole("option", { name: "Codex strict" }))
-    expect(updateTeammateMock).toHaveBeenCalledWith("t1", {
+    expect(await save()).toEqual({
       config: { runtime: "codex", model: "m", externalAgentConfigId: "strict" },
     })
   })
 
-  it("clears the pin back to any config of the preset", () => {
+  it("clears the pin back to any config of the preset", async () => {
     const member: AgentTeammate = {
       ...teammate,
       config: { runtime: "codex", externalAgentConfigId: "strict" },
@@ -390,21 +569,17 @@ describe("teammate exact external-agent config pin", () => {
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
     fireEvent.click(pinTrigger())
     fireEvent.click(screen.getByRole("option", { name: 'any:{"preset":"codex"}' }))
-    const config = updateTeammateMock.mock.calls[0][1].config
-    expect(config).toEqual({ runtime: "codex" })
+    expect((await save()).config).toEqual({ runtime: "codex" })
   })
 
-  it("drops the pin when the runtime changes", () => {
+  it("drops the pin when the runtime changes", async () => {
     const member: AgentTeammate = {
       ...teammate,
       config: { runtime: "codex", externalAgentConfigId: "strict" },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
-    fireEvent.click(
-      within(screen.getByText("rosterSection.runtime").parentElement!).getByRole("combobox")
-    )
-    fireEvent.click(screen.getByRole("option", { name: "geminiCli" }))
-    const config = updateTeammateMock.mock.calls[0][1].config
+    pickRuntime("geminiCli")
+    const { config } = await save()
     expect(config.runtime).toBe("gemini-cli")
     expect(config).not.toHaveProperty("externalAgentConfigId")
   })
@@ -432,40 +607,38 @@ describe("teammate exact external-agent config pin", () => {
       config: { runtime: "codex", externalAgentConfigId: "strict" },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
-    fireEvent.click(screen.getByRole("button", { name: "save" }))
-    await waitFor(() =>
-      expect(updateTeammateMock).toHaveBeenCalledWith(
-        "t1",
-        expect.objectContaining({
-          config: expect.objectContaining({ runtime: "codex", externalAgentConfigId: "strict" }),
-        })
-      )
+    expect((await save()).config).toEqual(
+      expect.objectContaining({ runtime: "codex", externalAgentConfigId: "strict" })
     )
   })
 })
 
 describe("teammate Cognia model binding", () => {
-  beforeEach(() => updateTeammateMock.mockClear())
-  it("persists complete bindings without saving intermediate empty drafts", () => {
+  it("saves a complete binding and never an intermediate empty draft", async () => {
     const member: AgentTeammate = {
       ...teammate,
       config: { runtime: "pi-rpc", specialization: "review" },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
     fireEvent.click(screen.getByRole("button", { name: "Draft Cognia binding" }))
-    expect(updateTeammateMock).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Select Cognia binding" }))
-    expect(updateTeammateMock).toHaveBeenCalledWith("t1", {
-      config: {
-        ...member.config,
-        cogniaModel: { providerId: "kimi", modelId: "coder", accountId: "account-a" },
-      },
-    })
-    fireEvent.click(screen.getByRole("button", { name: "Clear Cognia binding" }))
-    expect(updateTeammateMock).toHaveBeenLastCalledWith("t1", {
-      config: { ...member.config, cogniaModel: null },
+    expect(updateTeammateMock).not.toHaveBeenCalled()
+    expect((await save()).config).toEqual({
+      ...member.config,
+      cogniaModel: { providerId: "kimi", modelId: "coder", accountId: "account-a" },
     })
   })
+
+  it("saves a cleared binding as null", async () => {
+    const member: AgentTeammate = {
+      ...teammate,
+      config: { runtime: "pi-rpc", cogniaModel: { providerId: "kimi", modelId: "coder" } },
+    }
+    render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
+    fireEvent.click(screen.getByRole("button", { name: "Clear Cognia binding" }))
+    expect((await save()).config).toEqual({ runtime: "pi-rpc", cogniaModel: null })
+  })
+
   it("does not offer external gateway configuration for the provider-backed lead", () => {
     render(
       <TeammateConfigDialog
@@ -478,31 +651,24 @@ describe("teammate Cognia model binding", () => {
     expect(screen.queryByRole("button", { name: "Select Cognia binding" })).not.toBeInTheDocument()
   })
 
-  it("keeps an existing binding clearable when its external backing is no longer present", () => {
+  it("keeps an existing binding clearable when its external backing is no longer present", async () => {
     const member: AgentTeammate = {
       ...teammate,
       config: { runtime: "claude", cogniaModel: { providerId: "kimi", modelId: "coder" } },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
     fireEvent.click(screen.getByRole("button", { name: "Clear Cognia binding" }))
-    expect(updateTeammateMock).toHaveBeenLastCalledWith("t1", {
-      config: { ...member.config, cogniaModel: null },
-    })
+    expect((await save()).config).toEqual({ runtime: "claude", cogniaModel: null })
   })
 
-  it("clears the gateway binding when switching back to a builtin runtime without an external preset", () => {
+  it("clears the gateway binding when switching back to a builtin runtime without an external preset", async () => {
     const member: AgentTeammate = {
       ...teammate,
       config: { runtime: "pi-rpc", cogniaModel: { providerId: "kimi", modelId: "coder" } },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
-    fireEvent.click(
-      within(screen.getByText("rosterSection.runtime").parentElement!).getByRole("combobox")
-    )
-    fireEvent.click(screen.getByRole("option", { name: "claude" }))
-    expect(updateTeammateMock).toHaveBeenCalledWith("t1", {
-      config: { runtime: "claude", cogniaModel: null },
-    })
+    pickRuntime("claude")
+    expect((await save()).config).toEqual({ runtime: "claude", cogniaModel: null })
   })
 
   it("clears a stale builtin gateway binding when saving the member", async () => {
@@ -511,14 +677,8 @@ describe("teammate Cognia model binding", () => {
       config: { runtime: "claude", cogniaModel: { providerId: "kimi", modelId: "coder" } },
     }
     render(<TeammateConfigDialog open onOpenChange={() => {}} teammate={member} team={team} />)
-    fireEvent.click(screen.getByRole("button", { name: "save" }))
-    await waitFor(() =>
-      expect(updateTeammateMock).toHaveBeenCalledWith(
-        "t1",
-        expect.objectContaining({
-          config: expect.objectContaining({ runtime: "claude", cogniaModel: null }),
-        })
-      )
+    expect((await save()).config).toEqual(
+      expect.objectContaining({ runtime: "claude", cogniaModel: null })
     )
   })
 })
@@ -531,8 +691,6 @@ describe("teammate Cognia model binding", () => {
  */
 describe("teammate Router + Fusion action", () => {
   beforeEach(() => {
-    updateTeammateMock.mockReset()
-    listTwinsMock.mockReturnValue(TWINS)
     mockSettings.settings = {
       routerFusion: { enabled: true, surfaces: { agentsWorkflows: true } },
     }
@@ -544,10 +702,7 @@ describe("teammate Router + Fusion action", () => {
     fireEvent.click(screen.getByTestId("fusion-action-trigger"))
     fireEvent.click(await screen.findByRole("option", { name: /actions\.cascade/ }))
 
-    expect(updateTeammateMock).toHaveBeenCalledWith(
-      "t1",
-      expect.objectContaining({ config: expect.objectContaining({ fusionAction: "cascade" }) })
-    )
+    expect((await save()).config).toEqual(expect.objectContaining({ fusionAction: "cascade" }))
   })
 
   it("shows the member's stored action and disables delegate for a team with no project", async () => {
@@ -612,11 +767,8 @@ describe("teammate Router + Fusion action", () => {
     fireEvent.click(
       await screen.findByRole("option", { name: /delivery\.values\.workspace_updated/ })
     )
-    expect(updateTeammateMock).toHaveBeenCalledWith(
-      "t1",
-      expect.objectContaining({
-        config: expect.objectContaining({ fusionDelegateDelivery: "workspace_updated" }),
-      })
+    expect((await save()).config).toEqual(
+      expect.objectContaining({ fusionDelegateDelivery: "workspace_updated" })
     )
   })
 

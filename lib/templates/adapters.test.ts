@@ -181,7 +181,8 @@ describe("template domain adapters", () => {
   })
 
   it("strips a credential field whose name the exact-key list never covered", async () => {
-    // `AgentTeamConfig.defaultApiKey` survived projection because
+    // A team config's `defaultApiKey` (since removed from the type; older
+    // stored rows still carry it) survived projection because
     // `NON_PORTABLE_KEYS` held the bare `apiKey` and matched on equality, so a
     // published team template carried a live key to whoever imported it. Both
     // filter sites in this module now go through `isCredentialKey`.

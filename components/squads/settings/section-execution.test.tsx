@@ -13,6 +13,33 @@ jest.mock("@/stores/squads/agent-team-store/store", () => ({
     selector({ updateTeamConfig: (...a: unknown[]) => updateTeamConfigMock(...a) }),
 }))
 jest.mock("./settings-save-indicator", () => ({ markSettingsSaved: jest.fn() }))
+jest.mock("../use-squad-app-settings", () => ({
+  useSquadAppSettings: () => ({
+    defaultProvider: "anthropic",
+    defaultModel: "claude-sonnet-4-6",
+    providerSettings: {
+      anthropic: { enabled: true, apiKey: "k", defaultModel: "claude-sonnet-4-6" },
+      openai: { enabled: true, apiKey: "k", defaultModel: "gpt-5.6" },
+    },
+  }),
+}))
+jest.mock("@/components/shared/model-select", () => ({
+  ModelSelect: (props: {
+    placeholder?: string
+    onSelect: (choice: { providerId: string; modelId: string }) => void
+    onResetToInherited?: () => void
+  }) => (
+    <div>
+      <output data-testid="picker-placeholder">{props.placeholder}</output>
+      <button onClick={() => props.onSelect({ providerId: "openai", modelId: "gpt-5.6" })}>
+        Pick OpenAI
+      </button>
+      {props.onResetToInherited ? (
+        <button onClick={props.onResetToInherited}>Reset model</button>
+      ) : null}
+    </div>
+  ),
+}))
 
 function makeTeam(config: Partial<AgentTeam["config"]> = {}): AgentTeam {
   return {
@@ -75,5 +102,68 @@ describe("ExecutionSection", () => {
       "team-1",
       expect.objectContaining({ maxTeamDelegationDepth: 2 })
     )
+  })
+
+  it("inherits the app default until the Squad names a member default pair", () => {
+    renderSection(makeTeam())
+    expect(screen.getByTestId("picker-placeholder")).toHaveTextContent(
+      "Inherit · app default Anthropic · claude-sonnet-4-6"
+    )
+    expect(screen.getByText(/The lead keeps its own model/)).toBeInTheDocument()
+  })
+
+  it("saves the member default as one pair and resets both halves together", () => {
+    renderSection(makeTeam({ defaultTimeout: 9_000 }))
+    fireEvent.click(screen.getByRole("button", { name: "Pick OpenAI" }))
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
+      "team-1",
+      expect.objectContaining({
+        defaultTimeout: 9_000,
+        defaultProvider: "openai",
+        defaultModel: "gpt-5.6",
+      })
+    )
+  })
+
+  it("clears the member default pair without touching other fields", () => {
+    renderSection(
+      makeTeam({ defaultProvider: "openai", defaultModel: "gpt-5.6", defaultTimeout: 9_000 })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Reset model" }))
+    const saved = updateTeamConfigMock.mock.calls.at(-1)?.[1] as AgentTeam["config"]
+    expect(saved).not.toHaveProperty("defaultProvider")
+    expect(saved).not.toHaveProperty("defaultModel")
+    expect(saved.defaultTimeout).toBe(9_000)
+  })
+
+  it("saves a member default model typed by id on blur", () => {
+    renderSection(makeTeam({ defaultProvider: "openai", defaultModel: "gpt-5.6" }))
+    const input = screen.getByTestId("squad-default-model-manual")
+    fireEvent.change(input, { target: { value: "gpt-5.6-mini" } })
+    expect(updateTeamConfigMock).not.toHaveBeenCalled()
+    fireEvent.blur(input)
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
+      "team-1",
+      expect.objectContaining({ defaultProvider: "openai", defaultModel: "gpt-5.6-mini" })
+    )
+  })
+
+  it("overrides and clears the members' default temperature", () => {
+    renderSection(makeTeam())
+    expect(screen.getByTestId("squad-default-temperature-note")).toHaveTextContent(
+      "the lead keeps its own"
+    )
+    fireEvent.click(screen.getByTestId("squad-default-temperature-override"))
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
+      "team-1",
+      expect.objectContaining({ defaultTemperature: 1 })
+    )
+  })
+
+  it("clears an explicit 0 back to each provider's own temperature", () => {
+    renderSection(makeTeam({ defaultTemperature: 0 }))
+    fireEvent.click(screen.getByTestId("squad-default-temperature-override"))
+    const saved = updateTeamConfigMock.mock.calls.at(-1)?.[1] as AgentTeam["config"]
+    expect(saved).not.toHaveProperty("defaultTemperature")
   })
 })

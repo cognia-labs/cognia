@@ -69,9 +69,10 @@ describe("template contracts", () => {
   })
 
   describe("isCredentialKey", () => {
-    // The set used to hold exact names only, so `AgentTeamConfig.defaultApiKey`
-    // was neither stripped on projection nor flagged on validation and rode a
-    // published template to another device in clear text.
+    // The set used to hold exact names only, so a team config's `defaultApiKey`
+    // (a field since removed; older stored rows still carry it) was neither
+    // stripped on projection nor flagged on validation and rode a published
+    // template to another device in clear text.
     it.each([
       "apiKey",
       "defaultApiKey",

@@ -1,4 +1,9 @@
-import { presetStateToTeammateConfig, teammateToPresetState } from "./teammate-preset-adapter"
+import {
+  applyTeammateConfigPatch,
+  diffTeammateConfig,
+  presetStateToTeammateConfig,
+  teammateToPresetState,
+} from "./teammate-preset-adapter"
 import { emptyEditorState } from "@/components/settings/presets/preset-editor-state"
 import type { AgentTeam, AgentTeammate, TeammateConfig } from "@/types/agent/agent-team"
 import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
@@ -167,6 +172,72 @@ describe("teammate-preset-adapter", () => {
       const state = teammateToPresetState(teammate, team)
       const out = presetStateToTeammateConfig(state, original, team)
       expect(out.capabilities?.skillIds).toEqual({ add: ["s3"], remove: ["s1"] })
+    })
+  })
+
+  describe("provider/model pair, effort and permission cap", () => {
+    it("round-trips the pair, effort and permission cap through the editor", () => {
+      const original: TeammateConfig = {
+        provider: "openai",
+        model: "gpt-5.6",
+        effort: "high",
+        permissionMode: "plan",
+      }
+      const state = teammateToPresetState(makeTeammate(undefined, original))
+      expect(state).toMatchObject({
+        providerId: "openai",
+        model: "gpt-5.6",
+        effort: "high",
+        permissionMode: "plan",
+      })
+      expect(presetStateToTeammateConfig(state, original)).toMatchObject(original)
+    })
+
+    it("clears the provider with the model when the picker returns to inherit", () => {
+      const original: TeammateConfig = { provider: "openai", model: "gpt-5.6", effort: "low" }
+      const state = {
+        ...teammateToPresetState(makeTeammate(undefined, original)),
+        providerId: "",
+        model: "",
+        effort: undefined,
+      }
+      const out = presetStateToTeammateConfig(state, original)
+      expect(out.provider).toBeUndefined()
+      expect(out.model).toBeUndefined()
+      expect(out.effort).toBeUndefined()
+    })
+  })
+
+  describe("diffTeammateConfig / applyTeammateConfigPatch", () => {
+    it("patches only what the session changed onto the live config", () => {
+      const opened: TeammateConfig = { model: "a", temperature: 0.4, specialization: "x" }
+      const edited: TeammateConfig = { model: "b", temperature: 0.4, specialization: "x" }
+      // Something else wrote a twin and a new temperature while the dialog was open.
+      const live: TeammateConfig = { ...opened, twinId: "twin-1", temperature: 0.9 }
+      const patch = diffTeammateConfig(opened, edited)
+      expect(patch).toEqual({ model: "b" })
+      expect(applyTeammateConfigPatch(live, patch)).toEqual({
+        model: "b",
+        temperature: 0.9,
+        specialization: "x",
+        twinId: "twin-1",
+      })
+    })
+
+    it("removes a field the session cleared, including an explicit 0 kept as a value", () => {
+      const opened: TeammateConfig = { temperature: 0.5, specialization: "x" }
+      const edited: TeammateConfig = { temperature: 0 }
+      const patch = diffTeammateConfig(opened, edited)
+      expect(patch).toEqual({ temperature: 0, specialization: undefined })
+      const next = applyTeammateConfigPatch({ ...opened }, patch)
+      expect(next).toEqual({ temperature: 0 })
+      expect("specialization" in next).toBe(false)
+    })
+
+    it("compares nested values by content", () => {
+      const opened: TeammateConfig = { capabilities: { skillIds: { add: ["s1"] } } }
+      const edited: TeammateConfig = { capabilities: { skillIds: { add: ["s1"] } } }
+      expect(diffTeammateConfig(opened, edited)).toEqual({})
     })
   })
 })

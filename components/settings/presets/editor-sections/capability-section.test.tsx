@@ -58,4 +58,29 @@ describe("CapabilitySection", () => {
     render(<CapabilitySection state={state} onPatch={jest.fn()} />)
     expect(screen.getByPlaceholderText("Or paste a model id")).toHaveValue("claude-3-opus")
   })
+
+  it("lets the host replace the model picker and relabel the unset options", () => {
+    render(
+      <CapabilitySection
+        state={emptyEditorState()}
+        onPatch={jest.fn()}
+        modelField={<div data-testid="host-model-field" />}
+        unsetLabel="Inherit"
+        parameterHint="Effort reaches every engine."
+      />
+    )
+    expect(screen.getByTestId("host-model-field")).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText("Or paste a model id")).not.toBeInTheDocument()
+    expect(screen.getByTestId("preset-permission-mode")).toHaveTextContent("Inherit")
+    expect(screen.getByTestId("preset-effort")).toHaveTextContent("Inherit")
+    expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(
+      "Effort reaches every engine."
+    )
+  })
+
+  it("hides the permission cap for a subject that runs no tools", () => {
+    render(<CapabilitySection state={emptyEditorState()} onPatch={jest.fn()} hidePermissionMode />)
+    expect(screen.queryByTestId("preset-permission-mode")).not.toBeInTheDocument()
+    expect(screen.getByTestId("preset-effort")).toBeInTheDocument()
+  })
 })

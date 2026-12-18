@@ -2956,19 +2956,17 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     expect(pauseOutcome).toBeUndefined()
   })
 
-  it("falls back to the run's model hint when the teammate pins no model", async () => {
+  it("keeps the run's Cognia routing alias away from an external member's native model", async () => {
+    // The budget's cheap lane is a Cognia routing alias (`fast`); a native CLI
+    // would reject it as an unknown model, so the agent keeps its own default.
     isTauriMock.mockReturnValue(true)
     resolveExternalMock.mockResolvedValue("agent-1")
     externalExecuteMock.mockResolvedValue({ success: true, finalResponse: "ok" })
-    const { ctx } = makeCtx(makeTeammate({ config: { runtime: "codex" } }), {}, "gpt-5.6-codex")
+    const { ctx } = makeCtx(makeTeammate({ config: { runtime: "codex" } }), {}, "fast")
 
     await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit code" })
 
-    expect(externalExecuteMock).toHaveBeenCalledWith(
-      "agent-1",
-      "edit code",
-      expect.objectContaining({ model: "gpt-5.6-codex" })
-    )
+    expect(externalExecuteMock.mock.calls[0][2]).not.toHaveProperty("model")
   })
 
   it("prefers the teammate's model over the run's hint", async () => {
@@ -3392,6 +3390,117 @@ describe("dispatchTeammate — failures + validation", () => {
     })
     expect(result.text).toBe("")
     expect(pool.recordSuccess).toHaveBeenCalled()
+  })
+})
+
+describe("dispatchTeammate — member model and parameters", () => {
+  it("runs the text rail on the member's pair, temperature (even 0) and effort", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: {
+          provider: "openai",
+          model: "gpt-5.6",
+          temperature: 0,
+          effort: "high",
+          permissionMode: "plan",
+        },
+      }),
+      { defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-6" }
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    const config = executeAgentMock.mock.calls[0][1]
+    expect(config).toMatchObject({ provider: "openai", model: "gpt-5.6", temperature: 0 })
+    expect(config.capabilityGrants).toEqual([
+      {
+        schemaVersion: 1,
+        source: { kind: "agent-team", id: "tm1" },
+        effort: "high",
+        permissionMode: "plan",
+      },
+    ])
+  })
+
+  it("never ships a member's provider with the team default's model", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(makeTeammate({ config: { provider: "openai" } }), {
+      defaultProvider: "anthropic",
+      defaultModel: "claude-sonnet-4-6",
+    })
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    const config = executeAgentMock.mock.calls[0][1]
+    expect(config.provider).toBe("openai")
+    expect(config).not.toHaveProperty("model")
+    expect(resolveSpecMock.mock.calls[0][0].legacy).toMatchObject({ providerId: "openai" })
+    expect(resolveSpecMock.mock.calls[0][0].legacy.modelId).toBeUndefined()
+  })
+
+  it("hands the budget alias over as the whole pair", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(
+      makeTeammate({ config: { provider: "openai", model: "gpt-5.6" } }),
+      {},
+      "fast"
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    const config = executeAgentMock.mock.calls[0][1]
+    expect(config.model).toBe("fast")
+    expect(config).not.toHaveProperty("provider")
+  })
+
+  it("drops the member's effort while the run's budget asks for the cheap lane", async () => {
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(makeTeammate({ config: { effort: "max", permissionMode: "plan" } }))
+    ;(ctx as { modelPref: unknown }).modelPref = { get: () => ({ preferCheap: true }) }
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    expect(executeAgentMock.mock.calls[0][1].capabilityGrants).toEqual([
+      { schemaVersion: 1, source: { kind: "agent-team", id: "tm1" }, permissionMode: "plan" },
+    ])
+  })
+
+  it("gives the tool rail the member's grant and its temperature only on the Cognia engine", async () => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "done" })
+    resolveSendOptionsMock.mockResolvedValue({ provider: "openai", model: "gpt-5.6" })
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: { provider: "openai", model: "gpt-5.6", temperature: 0.2, effort: "low" },
+      })
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })
+    const buildCtx = resolveSendOptionsMock.mock.calls[0][0] as {
+      character: { providerId?: string; model?: string }
+      capabilityGrants?: unknown[]
+    }
+    expect(buildCtx.character).toMatchObject({ providerId: "openai", model: "gpt-5.6" })
+    expect(buildCtx.capabilityGrants).toEqual([
+      { schemaVersion: 1, source: { kind: "agent-team", id: "tm1" }, effort: "low" },
+    ])
+    expect(runAndCaptureMock.mock.calls[0][2].modelParams).toEqual({ temperature: 0.2 })
+
+    // Claude Code takes no sampling temperature: nothing is sent there.
+    runAndCaptureMock.mockClear()
+    resolveSendOptionsMock.mockResolvedValue({ provider: "anthropic", model: "claude-sonnet-4-6" })
+    await dispatchTeammate(ctx, { taskId: "t2", prompt: "x" })
+    expect(runAndCaptureMock.mock.calls[0][2].modelParams).toBeUndefined()
+  })
+
+  it("narrows an external member to its own permission cap and passes its effort", async () => {
+    isTauriMock.mockReturnValue(true)
+    resolveExternalMock.mockResolvedValue("agent-1")
+    externalExecuteMock.mockResolvedValue({ success: true, finalResponse: "ok" })
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: { runtime: "codex-app-server", effort: "high", permissionMode: "plan" },
+      })
+    )
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit code" })
+    expect(externalExecuteMock.mock.calls[0][2]).toMatchObject({
+      reasoningEffort: "high",
+      permissionMode: "plan",
+    })
   })
 })
 

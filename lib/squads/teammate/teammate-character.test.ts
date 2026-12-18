@@ -94,6 +94,42 @@ describe("teammateToCharacter", () => {
       modelHint: "claude-haiku-4-5",
     })
     expect(c.model).toBe("claude-haiku-4-5")
+    // The budget hint is a whole routing target: no pinned provider rides along.
+    expect(c.providerId).toBeUndefined()
+  })
+
+  it("never pairs a member's provider with the team's model", () => {
+    const c = teammateToCharacter({
+      team: makeTeam(),
+      teammate: makeTeammate({ config: { provider: "openai" } }),
+      resolvedCaps: EMPTY_RESOLVED_CAPABILITIES,
+    })
+    expect(c.providerId).toBe("openai")
+    expect(c.model).toBeUndefined()
+  })
+
+  it("moves a model-only member to the provider the catalog says serves it", () => {
+    const catalog = {
+      providersServing: (model: string) => (model === "gpt-5.6" ? ["openai"] : ["anthropic"]),
+    }
+    const c = teammateToCharacter({
+      team: makeTeam(),
+      teammate: makeTeammate({ config: { model: "gpt-5.6" } }),
+      resolvedCaps: EMPTY_RESOLVED_CAPABILITIES,
+      catalog,
+    })
+    expect(c.model).toBe("gpt-5.6")
+    expect(c.providerId).toBe("openai")
+  })
+
+  it("keeps the lead off the team default pair", () => {
+    const c = teammateToCharacter({
+      team: makeTeam(),
+      teammate: makeTeammate({ role: "lead" }),
+      resolvedCaps: EMPTY_RESOLVED_CAPABILITIES,
+    })
+    expect(c.model).toBeUndefined()
+    expect(c.providerId).toBeUndefined()
   })
 
   it("falls back to the canned prompt when no team default", () => {

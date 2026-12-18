@@ -83,6 +83,16 @@ import { runMemberFusionTurn } from "./member-fusion-turn"
 import { externalSessionControl, remoteTurnControl, sidecarSessionControl } from "./child-controls"
 import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
 import {
+  resolveTeammateModelSelection,
+  resolveTeammateTemperature,
+  teammateCeilingPermissionMode,
+  teammateModelCatalog,
+  type TeammateModelCatalog,
+  type TeammateModelSelection,
+} from "./teammate-model-selection"
+import type { SendOptions } from "@cognia/agent-config-types"
+import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
+import {
   normalizeTeammateUsage,
   teammateResponseModel,
   teammateSpanUsage,
@@ -240,6 +250,40 @@ export interface DispatchTeammateResult {
   degradedReason?: "sidecar-unavailable"
 }
 
+/**
+ * A member's own parameters for one turn, resolved once by the dispatch and
+ * applied by whichever rail runs it.
+ */
+interface MemberTurnParams {
+  /** The provider/model pair (`./teammate-model-selection.ts`). */
+  selection: TeammateModelSelection
+  catalog: TeammateModelCatalog
+  /**
+   * The member's effort and narrow-only permission cap, as an `agent-team`
+   * capability grant: an input to the resolver, clamped by the same ceilings
+   * as the profile (ADR-0198). Empty when the member sets neither.
+   */
+  grants: readonly AgentCapabilityGrantV1[]
+  /** Explicit sampling temperature; carried only where the engine takes one. */
+  temperature?: number
+}
+
+/**
+ * Carry the member's temperature on an attempt whose engine takes one. Claude
+ * Code (the Claude Agent SDK) has no sampling temperature; the Cognia loop
+ * reads it from `modelParams`. Applied per attempt because a routing fallback
+ * can move the turn to the other engine.
+ */
+async function withMemberTemperature<T extends SendOptions>(
+  options: T,
+  temperature: number | undefined
+): Promise<T> {
+  if (temperature === undefined) return options
+  const { sidecarEngineOfOptions } = await import("@/lib/chat/engine-session")
+  if (sidecarEngineOfOptions(options) !== "ai-sdk") return options
+  return { ...options, modelParams: { ...options.modelParams, temperature } }
+}
+
 /** Run one teammate turn through the tool-enabled sidecar path. */
 async function runToolEnabled(
   teamCtx: TeamRunContext,
@@ -263,7 +307,8 @@ async function runToolEnabled(
   onExecutorAccepted?: (sessionId: string) => void,
   processOrigin?: { childRunId: string; dispatchEpoch: number },
   additionalRoots: readonly string[] = [],
-  remoteWorkspace?: SessionSshWorkspaceBinding
+  remoteWorkspace?: SessionSshWorkspaceBinding,
+  member?: MemberTurnParams
 ): Promise<TeammateTurnOutcome> {
   // A member of a run in a lightweight SSH workspace works in its worktree on
   // the host: the session carries that binding and no local directory, so it
@@ -276,6 +321,7 @@ async function runToolEnabled(
     cwd,
     modelHint,
     ...(baseAgent ? { baseAgent } : {}),
+    ...(member ? { catalog: member.catalog } : {}),
   })
   // The dispatch's resolved system prompt wins over the bridge's default.
   character.systemPrompt = systemPrompt
@@ -352,6 +398,9 @@ async function runToolEnabled(
         : {}),
       // The team's other repositories, as task copies beside the cwd.
       ...(additionalRoots.length > 0 ? { bundleRoots: additionalRoots } : {}),
+      // The member's effort and permission cap: resolver inputs, never a
+      // post-resolution patch, so the team ceiling still clamps them.
+      ...(member?.grants.length ? { capabilityGrants: member.grants } : {}),
       routingSurface: "agent",
       routingContextHint: {
         promptText: prompt,
@@ -412,7 +461,7 @@ async function runToolEnabled(
         )
       : undefined
     let candidate = controller?.begin()
-    let attemptOptions = sendOptions
+    let attemptOptions = await withMemberTemperature(sendOptions, member?.temperature)
     let result: Awaited<ReturnType<typeof runner.runAndCaptureAssistantReply>> | undefined
     let lastError: unknown
 
@@ -568,10 +617,13 @@ async function runToolEnabled(
               }
             : undefined,
         }
-        attemptOptions = {
-          ...attemptOptions,
-          ...applyProviderAttemptLimits(attemptOptions, appSettings, previousOutputLimit),
-        }
+        attemptOptions = await withMemberTemperature(
+          {
+            ...attemptOptions,
+            ...applyProviderAttemptLimits(attemptOptions, appSettings, previousOutputLimit),
+          },
+          member?.temperature
+        )
         if (plan && spanId) {
           recordEvent(spanId, {
             name: "routing.fallback",
@@ -671,7 +723,9 @@ async function runExternalBacked(
   processOrigin?: { childRunId: string; dispatchEpoch: number },
   retainedVisibilityDigest?: string,
   onVisibilityPrepared?: (digest: string) => void,
-  additionalRoots: readonly string[] = []
+  additionalRoots: readonly string[] = [],
+  /** The member's reasoning effort; dropped while the run's budget asks for cheap. */
+  reasoningEffort?: string
 ): Promise<TeammateTurnOutcome> {
   const [
     { getExternalAgentManager },
@@ -698,6 +752,11 @@ async function runExternalBacked(
   const merged = deriveExternalSessionPermission(inherited, {
     ...(teammate.config?.tools ? { allowedTools: teammate.config.tools } : {}),
     ...(teammate.config?.sandboxPolicy ? { sandboxPolicy: teammate.config.sandboxPolicy } : {}),
+    // The member's own cap narrows the team's; a protocol that cannot enforce
+    // the result is refused below rather than run wider.
+    ...(teammate.config?.permissionMode
+      ? { permissionMode: teammateCeilingPermissionMode(teammate.config.permissionMode) }
+      : {}),
   })
   const { authorityFromPermissionCeiling } = await import("@/lib/execution/acting-authority")
   const { externalAuthorityOptions } = await import("@/lib/ai/agent/external/policy/run-authority")
@@ -836,6 +895,7 @@ async function runExternalBacked(
           // external channel used to drop it on the floor, so an external teammate
           // silently ran on whatever its CLI's own config selected.
           ...(model ? { model } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           ...(merged.permissionMode ? { permissionMode: merged.permissionMode } : {}),
           ...(merged.allowedTools ? { allowedTools: merged.allowedTools } : {}),
           permissionCeiling: Object.keys(inherited).length ? inherited : undefined,
@@ -924,7 +984,8 @@ async function runTextOnly(
   maxSteps?: number,
   knowledgeAccess?: TeamRunContext["knowledgeAccess"],
   onExecutorStopped?: () => void,
-  remoteWorkspace?: SessionSshWorkspaceBinding
+  remoteWorkspace?: SessionSshWorkspaceBinding,
+  member?: MemberTurnParams
 ): Promise<TeammateTurnOutcome> {
   const { executeAgent } = await import("@/lib/ai/agent/agent-executor")
   signal.throwIfAborted()
@@ -932,7 +993,20 @@ async function runTextOnly(
   const result = await executeAgent(visible.prompt, {
     parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
     systemPrompt: visible.systemPrompt,
-    ...(modelHint ? { model: modelHint } : {}),
+    // The same pair the tool rail runs on. A budget alias picks its own
+    // provider; an explicit 0 temperature is a choice and is kept.
+    ...(member
+      ? {
+          ...(member.selection.model ? { model: member.selection.model } : {}),
+          ...(member.selection.provider && !member.selection.alias
+            ? { provider: member.selection.provider }
+            : {}),
+          ...(member.temperature !== undefined ? { temperature: member.temperature } : {}),
+          ...(member.grants.length ? { capabilityGrants: member.grants } : {}),
+        }
+      : modelHint
+        ? { model: modelHint }
+        : {}),
     ...(typeof maxSteps === "number" && maxSteps > 0 ? { maxSteps } : {}),
     abortSignal: signal,
     ...(knowledgeAccess ? { knowledgeAccess } : {}),
@@ -1174,10 +1248,41 @@ export async function dispatchTeammate(
       override: args.systemPrompt,
     })
 
-    const modelHint = teamCtx.modelPref.get().modelHint
+    const { modelHint, preferCheap } = teamCtx.modelPref.get()
+    // The member's provider/model pair, effort, permission cap and
+    // temperature, resolved once and applied by whichever rail runs the turn.
+    // Under budget pressure the cheap lane wins over the member's own effort.
+    const memberEffort = preferCheap ? undefined : teammate.config?.effort
+    const memberPermission = teammate.config?.permissionMode
+    const catalog = teammateModelCatalog(useSettingsStore.getState().settings)
+    const member: MemberTurnParams = {
+      selection: resolveTeammateModelSelection({
+        teammate,
+        team: teamCtx.team,
+        ...(baseAgent ? { baseAgent } : {}),
+        ...(modelHint ? { modelHint } : {}),
+        catalog,
+      }),
+      catalog,
+      grants:
+        memberEffort || memberPermission
+          ? [
+              {
+                schemaVersion: 1,
+                source: { kind: "agent-team", id: teammate.id },
+                ...(memberEffort ? { effort: memberEffort } : {}),
+                ...(memberPermission ? { permissionMode: memberPermission } : {}),
+              },
+            ]
+          : [],
+      ...(() => {
+        const temperature = resolveTeammateTemperature({ teammate, team: teamCtx.team })
+        return temperature !== undefined ? { temperature } : {}
+      })(),
+    }
     // What the dispatch asks for, recorded as the span's request model. It is
     // intent only: the usage and cost below follow what actually answered.
-    const requestedModel = teammate.config?.cogniaModel?.modelId ?? modelHint
+    const requestedModel = teammate.config?.cogniaModel?.modelId ?? member.selection.model
     let promptText = typeof args.prompt === "function" ? args.prompt(teammate) : args.prompt
 
     // Resolved agentic step budget: a teammate's own `maxSteps` overrides the
@@ -1340,7 +1445,11 @@ export async function dispatchTeammate(
           // runtime reached a resolved external agent, so there is no case left
           // where this would have to be rewritten to "claude".
           runtime: effectiveRuntime,
-          modelId: teammate.config?.cogniaModel?.modelId ?? modelHint ?? teammate.config?.model,
+          // The pair every rail runs on, not two independently chosen halves.
+          ...(member.selection.provider && !member.selection.alias
+            ? { providerId: member.selection.provider }
+            : {}),
+          modelId: teammate.config?.cogniaModel?.modelId ?? member.selection.model,
           toolsEnabled: args.preferToolEnabled !== false,
         },
         // ADR-0090 external SSOT: the negotiated capability profile is what the
@@ -1556,6 +1665,9 @@ export async function dispatchTeammate(
           ...(teammate.config?.tools !== undefined ? { allowedTools: teammate.config.tools } : {}),
           ...(teammate.config?.sandboxPolicy
             ? { sandboxPolicy: teammate.config.sandboxPolicy }
+            : {}),
+          ...(teammate.config?.permissionMode
+            ? { permissionMode: teammateCeilingPermissionMode(teammate.config.permissionMode) }
             : {}),
         })
         const { resolveRunAuthority } = await import("@/lib/execution/run-authority")
@@ -2310,7 +2422,10 @@ export async function dispatchTeammate(
           combinedSignal,
           onTurnCapture,
           executionRoot,
-          teammate.config?.model ?? modelHint,
+          // An external agent runs its own models: only the member's native
+          // model id reaches it. A budget alias (`fast`) is a Cognia routing
+          // name the agent cannot resolve.
+          teammate.config?.model,
           retainedSessionId,
           activeDispatch
             ? async (sessionId) => {
@@ -2343,7 +2458,8 @@ export async function dispatchTeammate(
           (digest) => {
             runtimeVisibilityDigest = digest
           },
-          taskWorkspaceAdditionalRoots
+          taskWorkspaceAdditionalRoots,
+          memberEffort
         )
       }
       if (channel === "sidecar") {
@@ -2396,7 +2512,8 @@ export async function dispatchTeammate(
             ? { childRunId: activeDispatch.childRunId, dispatchEpoch: activeDispatch.dispatchEpoch }
             : undefined,
           taskWorkspaceAdditionalRoots,
-          memberRemoteWorkspace
+          memberRemoteWorkspace,
+          member
         )
       }
 
@@ -2427,7 +2544,8 @@ export async function dispatchTeammate(
         maxSteps,
         teamCtx.knowledgeAccess,
         activeDispatch ? () => activeDispatch.trackLocalStop?.(Promise.resolve()) : undefined,
-        memberRemoteWorkspace
+        memberRemoteWorkspace,
+        member
       )
     }
     const turn = durableDispatch

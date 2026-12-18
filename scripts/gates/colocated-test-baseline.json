@@ -34,8 +34,6 @@
     "components/settings/data/data-section.tsx",
     "components/settings/mcp-servers-section.tsx",
     "components/settings/ocr/ocr-result-inline.tsx",
-    "components/settings/presets/preset-editor-state.ts",
-    "components/settings/presets/preset-editor.tsx",
     "components/settings/provider/routing/difficulty-routing-section.tsx",
     "components/settings/sections/sidecar-restart-card.tsx",
     "components/settings/workflows/tabs/audit-tab.tsx",

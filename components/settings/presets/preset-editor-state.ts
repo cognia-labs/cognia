@@ -21,6 +21,12 @@ export interface PresetEditorState {
   category: PresetCategory | ""
   content: string
   model: string
+  /**
+   * Provider paired with {@link model}. Only the member variant edits it (an
+   * Agent Team member pins a provider/model pair); a prompt preset has no
+   * provider and leaves it unset.
+   */
+  providerId?: string
   permissionMode: AppSettings["permissionMode"]
   effort: SendOptions["effort"]
   allowedTools: string[]
@@ -58,6 +64,8 @@ export type PresetEditorOutput = Omit<
   characterPackId?: string
   externalAgentPresetId?: string
   subagentIds?: string[]
+  /** Member variant only: the provider paired with `model`. */
+  providerId?: string
 }
 
 export function emptyEditorState(): PresetEditorState {

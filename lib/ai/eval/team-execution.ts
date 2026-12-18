@@ -18,6 +18,12 @@ import { buildSquadStartInput } from "@/lib/squads/squad/build-start-input"
 import { runTeamWaves } from "@/lib/squads/team-wave-runner"
 import type { TeamRunContext } from "@/lib/squads/team-run-context"
 import { buildLeadExecutionConfig } from "@/lib/squads/squad/lead-execution"
+import {
+  resolveTeammateModelSelection,
+  resolveTeammateTemperature,
+  teammateModelCatalog,
+} from "@/lib/squads/teammate/teammate-model-selection"
+import { resolveDefaultModelForProvider } from "@/lib/ai/model-options"
 import { createPureModelEvalTarget } from "./targets/model"
 import { applyPiiGate } from "@/lib/workflow/nodes/ai/pii-gate"
 
@@ -118,20 +124,41 @@ const defaults: TeamEvalExecutionDeps = {
     return { ...definition, settings }
   },
   async runMember(input) {
+    // One provider/model pair, never a member's provider with the Team's
+    // model: the level that names either half owns both (the same rule the
+    // live dispatch applies), then the app default fills what nothing names.
+    const pair = resolveTeammateModelSelection({
+      teammate: input.member,
+      team: input.team,
+      catalog: teammateModelCatalog(input.settings),
+    })
+    if (pair.alias)
+      throw new Error("Evaluation member requires a concrete model, not a routing alias")
+    const { provider: _provider, model: _model, ...memberConfig } = input.member.config
     const selection = buildLeadExecutionConfig({
       lead: {
         ...input.member,
         config: {
-          ...input.member.config,
-          provider: input.member.config.provider ?? input.team.config.defaultProvider,
-          model: input.member.config.model ?? input.team.config.defaultModel,
+          ...memberConfig,
+          ...(pair.provider
+            ? { provider: pair.provider as AgentTeammate["config"]["provider"] }
+            : {}),
+          ...(pair.model ? { model: pair.model } : {}),
         },
       },
       settings: input.settings,
     })
-    const providerId =
-      selection.provider ?? input.team.config.defaultProvider ?? selection.defaultProvider
-    const modelId = selection.model ?? input.team.config.defaultModel
+    const providerId = selection.provider ?? selection.defaultProvider
+    const modelId =
+      selection.model ??
+      (providerId
+        ? resolveDefaultModelForProvider(
+            providerId,
+            undefined,
+            input.settings?.providerSettings,
+            input.settings?.customProviders
+          )
+        : undefined)
     if (!providerId || !modelId)
       throw new Error("Evaluation member requires an explicit provider and model")
     const gated = applyPiiGate("redact", {
@@ -154,7 +181,7 @@ const defaults: TeamEvalExecutionDeps = {
       reasoningEffort: input.reasoningEffort,
       parameters: {
         maxOutputTokens: input.maxOutputTokens,
-        temperature: input.team.config.defaultTemperature,
+        temperature: resolveTeammateTemperature({ teammate: input.member, team: input.team }),
       },
       ...(input.price ? { price: input.price } : {}),
     })

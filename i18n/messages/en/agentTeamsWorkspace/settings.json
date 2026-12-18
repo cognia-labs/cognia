@@ -59,9 +59,14 @@
   "dispatchDecisionLabel": "Dispatch decision",
   "enableMessaging": "Inter-agent messaging",
   "execution": {
+    "defaultModel": "Member default model",
+    "defaultModelBinding": "On this device the pair picks the provider. A pinned deployment in the execution binding below decides remote placement, so pin one that serves this provider.",
+    "defaultModelInherited": "app default {pair}",
+    "defaultModelScope": "Members without their own model, or their agent's, run on this pair. The lead keeps its own model, else the app default.",
     "description": "Squad-level execution defaults: the binding every inheriting teammate resolves to, and the Squad-to-Squad delegation depth cap.",
     "maxDelegationDepth": "Max Squad delegation depth",
     "maxDelegationDepthHint": "Squad-to-Squad delegations only (default 2). A Squad at the cap has its further delegations refused. Distinct from native subagent nesting depth.",
+    "modelUnset": "not set",
     "title": "Execution"
   },
   "executionMode": "Execution mode",

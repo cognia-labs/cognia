@@ -15,6 +15,7 @@
 import type { ProviderName } from "@cognia/provider-types/provider"
 import type { SubAgentTokenUsage, SubAgentPriority } from "./sub-agent"
 import type { TwinSettings } from "../twin"
+import type { AgentEffortLevel, AgentPermissionMode } from "../agent-config/agent-modes"
 import type {
   ExternalAgentPresetId,
   NonExecutablePresetId,
@@ -446,17 +447,24 @@ export interface AgentTeamConfig {
   preferredExecutionPattern?: TeamExecutionPattern
   /** Display mode for UI */
   displayMode: TeamDisplayMode
-  /** Default provider for teammates */
+  /**
+   * Default provider for ordinary members. Read as a pair with
+   * {@link defaultModel}: a member that names its own provider or model never
+   * inherits half of this pair (`lib/squads/teammate/teammate-model-selection.ts`).
+   * The lead does not inherit it; it runs on its own setting, else the app
+   * default.
+   */
   defaultProvider?: ProviderName
-  /** Default model for teammates */
+  /** Default model for ordinary members; see {@link defaultProvider}. */
   defaultModel?: string
-  /** Default API key */
-  defaultApiKey?: string
-  /** Default base URL */
-  defaultBaseURL?: string
   /** Default system prompt for all teammates */
   defaultSystemPrompt?: string
-  /** Default temperature */
+  /**
+   * Default sampling temperature for members that set none. Absent keeps each
+   * provider's configured value. Applies only where the engine accepts one: the
+   * text rail and the Cognia (AI SDK) tool rail. Claude Code and external
+   * agents take no temperature.
+   */
   defaultTemperature?: number
   /** Default max steps per teammate */
   defaultMaxSteps?: number
@@ -769,7 +777,6 @@ export const DEFAULT_TEAM_CONFIG: AgentTeamConfig = {
   executionMode: "coordinated",
   preferredExecutionPattern: "manager_worker",
   displayMode: "expanded",
-  defaultTemperature: 0.7,
   defaultMaxSteps: 15,
   defaultTimeout: 600000, // 10 minutes
   requirePlanApproval: false,
@@ -909,10 +916,26 @@ export interface TeammateConfig {
    * whose id is this provider id.
    */
   provider?: ProviderName
-  /** Model override */
+  /** Model override; read as a pair with {@link provider}. */
   model?: string
-  /** Temperature override */
+  /**
+   * Sampling temperature. An explicit 0 is kept. Applies where the engine
+   * accepts one (the text rail, the Cognia/AI SDK tool rail); Claude Code and
+   * external agents take none, and the editor says so.
+   */
   temperature?: number
+  /**
+   * Reasoning effort for this member's turns. Beats the backing agent's and
+   * the app default; an external agent receives it as its reasoning effort,
+   * which adapters without one ignore.
+   */
+  effort?: AgentEffortLevel
+  /**
+   * Narrow-only permission cap for this member. The run gets the less
+   * privileged of this and whatever the team and session resolved; an external
+   * agent whose protocol cannot enforce it is refused rather than run wider.
+   */
+  permissionMode?: AgentPermissionMode
   /** Max steps override */
   maxSteps?: number
   /** Timeout override (ms) */

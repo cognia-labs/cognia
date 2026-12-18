@@ -63,6 +63,21 @@ interface Props {
    * on the team-level default system prompt instead of supplying their own.
    */
   requireContent?: boolean
+  /**
+   * `member` edits an Agent Team member: the preset library's decoration
+   * (icon, color, category) and Advanced section (working directory, agent
+   * mode, default and favorite flags) have no member meaning and are hidden,
+   * and the host supplies the provider/model pair field.
+   */
+  variant?: "preset" | "member"
+  /** Member variant: the provider/model pair field, rendered by the host. */
+  modelField?: (props: { state: PresetEditorState; onPatch: PresetEditorOnPatch }) => ReactNode
+  /** Member variant: label of the permission and effort selects' unset option. */
+  unsetLabel?: string
+  /** Member variant: hide the permission cap (a lead runs no tools). */
+  hidePermissionMode?: boolean
+  /** Member variant: where the effort and permission settings apply. */
+  parameterHint?: ReactNode
 }
 
 export function PresetEditor({
@@ -74,7 +89,13 @@ export function PresetEditor({
   onSave,
   extraSections,
   requireContent = true,
+  variant = "preset",
+  modelField,
+  unsetLabel,
+  hidePermissionMode,
+  parameterHint,
 }: Props) {
+  const member = variant === "member"
   const t = useTranslations("presets")
   const safeT = (k: string, fallback: string) => {
     const out = t(k as never)
@@ -113,6 +134,7 @@ export function PresetEditor({
         category: state.category || undefined,
         content: state.content,
         model: state.model.trim() || undefined,
+        ...(state.providerId?.trim() ? { providerId: state.providerId.trim() } : {}),
         permissionMode: state.permissionMode,
         effort: state.effort,
         allowedTools: state.allowedTools.length > 0 ? state.allowedTools : undefined,
@@ -139,15 +161,22 @@ export function PresetEditor({
 
   return (
     <div className="space-y-3">
-      <IdentitySection state={state} onPatch={onPatch} />
-      <CapabilitySection state={state} onPatch={onPatch} />
+      <IdentitySection state={state} onPatch={onPatch} showDecoration={!member} />
+      <CapabilitySection
+        state={state}
+        onPatch={onPatch}
+        {...(member && modelField ? { modelField: modelField({ state, onPatch }) } : {})}
+        {...(member && unsetLabel ? { unsetLabel } : {})}
+        {...(member && hidePermissionMode ? { hidePermissionMode } : {})}
+        {...(member && parameterHint ? { parameterHint } : {})}
+      />
       <ToolsSection
         state={state}
         onPatch={onPatch}
         skillsCatalog={skillsCatalog}
         mcpCatalog={mcpCatalog}
       />
-      <AdvancedSection state={state} onPatch={onPatch} />
+      {!member && <AdvancedSection state={state} onPatch={onPatch} />}
       {extraSections?.({ state, onPatch })}
 
       <div className="flex items-center justify-end gap-2 pt-1">

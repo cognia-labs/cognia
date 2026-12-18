@@ -55,4 +55,15 @@ describe("IdentitySection", () => {
     expect(onPatch.mock.calls[0][0]).toHaveProperty("color")
     expect(typeof onPatch.mock.calls[0][0].color).toBe("string")
   })
+
+  it("hides the icon, color and category when decoration is off", () => {
+    render(
+      <IdentitySection state={emptyEditorState()} onPatch={jest.fn()} showDecoration={false} />
+    )
+    expect(screen.getByText("Name")).toBeInTheDocument()
+    expect(screen.getByText("Description")).toBeInTheDocument()
+    expect(screen.queryByText("Category")).not.toBeInTheDocument()
+    expect(screen.queryByLabelText("Icon emoji")).not.toBeInTheDocument()
+    expect(screen.queryAllByRole("button", { name: /Pick color/ })).toHaveLength(0)
+  })
 })

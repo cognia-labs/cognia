@@ -87,6 +87,25 @@ describe("buildLeadExecutionConfig", () => {
     expect(cfg.model).toBe("claude-opus-4-8")
   })
 
+  it("carries the lead's own effort and temperature, an explicit 0 included", () => {
+    const cfg = buildLeadExecutionConfig({
+      lead: makeLead({ effort: "high", temperature: 0, permissionMode: "plan" }),
+      settings: makeSettings(),
+    })
+
+    expect(cfg.effort).toBe("high")
+    expect(cfg.temperature).toBe(0)
+    // Planning and review run no tools: a permission cap has nothing to narrow.
+    expect(cfg).not.toHaveProperty("permissionMode")
+  })
+
+  it("sends no effort or temperature the lead did not set", () => {
+    const cfg = buildLeadExecutionConfig({ lead: makeLead(), settings: makeSettings() })
+
+    expect(cfg).not.toHaveProperty("effort")
+    expect(cfg).not.toHaveProperty("temperature")
+  })
+
   it("passes custom providers through so a custom-provider lead resolves", () => {
     const customProviders = [
       {

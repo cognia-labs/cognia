@@ -36,13 +36,39 @@
     "runtimePolicy": "Engine",
     "title": "Execution binding"
   },
+  "inherit": "Inherit",
+  "modelField": {
+    "hint": {
+      "alias": "{model} is a routing alias: routing picks the provider.",
+      "external": "Sent to {agent} as its own model id. Cognia providers and routing aliases don't apply.",
+      "inherit": "Inherits {label}.",
+      "mismatch": "{provider} doesn't list {model}; {serving} does. Pick a provider that serves it, or the turn may fail.",
+      "providerDefault": "Runs {provider}'s default model, {model}.",
+      "providerDefaultUnknown": "Runs {provider}'s default model.",
+      "resolvedProvider": "Runs on {provider}, the provider that serves it.",
+      "unresolved": "No configured provider lists {model}. Pick a provider for it, or the turn may fail."
+    },
+    "inheritPlaceholder": "Inherit · {label}",
+    "inheritedAgent": "agent {pair}",
+    "inheritedApp": "app default {pair}",
+    "inheritedTeam": "Squad default {pair}",
+    "label": "Model",
+    "manualLabel": "Model id",
+    "manualPlaceholder": "Or type a model id or routing alias",
+    "nativeLabel": "Agent model id",
+    "nativePlaceholder": "The agent's own default",
+    "unset": "not set",
+    "useServing": "Use {provider}"
+  },
+  "parameterHint": {
+    "builtIn": "Effort reaches every engine; a budget downshift drops it. The permission cap can only narrow the Squad's.",
+    "external": "Effort is passed to the agent where its protocol takes one. The permission cap can only narrow the Squad's; an agent that cannot enforce it is refused.",
+    "lead": "The lead plans and reviews without tools, so only effort applies."
+  },
   "rosterSection": {
     "description": "Fields that live on the teammate row, not on its preset config.",
-    "provider": "Provider",
-    "providerDefault": "Use the app default",
     "runtime": "Engine",
     "specialization": "Specialization",
-    "temperature": "Temperature ({value})",
     "title": "Roster fields",
     "twin": "Digital twin",
     "twinHint": "This teammate acts with the selected digital employee's knowledge and style.",
@@ -57,5 +83,17 @@
     "title": "Sandbox"
   },
   "save": "Save",
+  "temperatureField": {
+    "labelInherited": "Temperature (inherits {value})",
+    "labelProvider": "Temperature (provider default)",
+    "labelValue": "Temperature ({value})",
+    "override": "Override",
+    "reach": {
+      "never": "External agents sample on their own; no temperature is sent.",
+      "squad": "Applies to members on the AI SDK engine and to text-only turns. Claude Code tool turns and external agents don't take it; the lead keeps its own.",
+      "textOnly": "Claude Code tool turns take no temperature; it applies when this member runs without tools."
+    },
+    "slider": "Temperature"
+  },
   "title": "Configure {name}"
 }

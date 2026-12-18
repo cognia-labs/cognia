@@ -180,8 +180,9 @@ const FORBIDDEN_PRIVATE_KEYS = new Set([
 /**
  * Credential-bearing key *stems*, matched against the end of a normalised key.
  *
- * Exact-set matching is what let `defaultApiKey` through: `AgentTeamConfig`
- * carries one, the set held only the bare `apiKey`, and the same bare-key check
+ * Exact-set matching is what let `defaultApiKey` through: a team config
+ * carried one (the field is gone, older stored rows still hold it), the set
+ * held only the bare `apiKey`, and the same bare-key check
  * backs both this validator and `NON_PORTABLE_KEYS` in `adapters.ts` — so the
  * field was neither stripped on projection nor flagged on validation, and rode
  * a published template to another device in clear text.

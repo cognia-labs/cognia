@@ -120,9 +120,10 @@ export interface CrudTemplatePort {
 /**
  * Structurally non-portable keys. Credentials are NOT listed here — they go
  * through `isCredentialKey`, which matches key *stems* rather than exact names.
- * Listing them exactly is what let `AgentTeamConfig.defaultApiKey` survive
- * projection: the set held `apiKey`, the field is `defaultApiKey`, and nothing
- * looked past the first character.
+ * Listing them exactly is what let a team config's `defaultApiKey` (a field
+ * since removed, still present in older stored rows) survive projection: the
+ * set held `apiKey`, the field is `defaultApiKey`, and nothing looked past the
+ * first character.
  */
 const NON_PORTABLE_KEYS = new Set([
   "id",

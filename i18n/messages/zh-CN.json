@@ -4287,9 +4287,14 @@
       "dispatchDecisionLabel": "调度决策",
       "enableMessaging": "Agent 间消息",
       "execution": {
+        "defaultModel": "成员默认模型",
+        "defaultModelBinding": "在本机由这一组合决定 Provider。下方执行绑定中固定的部署决定远端放置，请固定一个提供该 Provider 的部署。",
+        "defaultModelInherited": "应用默认 {pair}",
+        "defaultModelScope": "没有自身模型（或其 Agent 的模型）的成员使用这一组合。Lead 使用自身模型，否则使用应用默认值。",
         "description": "小队级执行默认值：继承模式成员解析到的绑定，以及小队间委派深度上限。",
         "maxDelegationDepth": "小队委派最大深度",
         "maxDelegationDepthHint": "仅计小队间委派（默认 2）。达到上限的小队再委派会被拒绝。与原生 subagent 嵌套深度相互独立。",
+        "modelUnset": "未设置",
         "title": "执行"
       },
       "executionMode": "执行模式",
@@ -4724,13 +4729,39 @@
         "runtimePolicy": "引擎",
         "title": "执行绑定"
       },
+      "inherit": "继承",
+      "modelField": {
+        "hint": {
+          "alias": "{model} 是路由别名：由路由选择 Provider。",
+          "external": "作为 {agent} 自身的模型 ID 发送。Cognia 的 Provider 和路由别名不适用。",
+          "inherit": "继承{label}。",
+          "mismatch": "{provider} 未提供 {model}，{serving} 提供。请选择提供该模型的 Provider，否则本轮可能失败。",
+          "providerDefault": "使用 {provider} 的默认模型 {model}。",
+          "providerDefaultUnknown": "使用 {provider} 的默认模型。",
+          "resolvedProvider": "在提供该模型的 {provider} 上运行。",
+          "unresolved": "没有已配置的 Provider 提供 {model}。请为它选择 Provider，否则本轮可能失败。"
+        },
+        "inheritPlaceholder": "继承 · {label}",
+        "inheritedAgent": "Agent {pair}",
+        "inheritedApp": "应用默认 {pair}",
+        "inheritedTeam": "Squad 默认 {pair}",
+        "label": "模型",
+        "manualLabel": "模型 ID",
+        "manualPlaceholder": "或输入模型 ID 或路由别名",
+        "nativeLabel": "Agent 模型 ID",
+        "nativePlaceholder": "Agent 自身的默认值",
+        "unset": "未设置",
+        "useServing": "改用 {provider}"
+      },
+      "parameterHint": {
+        "builtIn": "推理强度对所有引擎生效；预算降档时会被取消。权限上限只能收紧 Squad 的上限。",
+        "external": "推理强度在 Agent 协议支持时传递。权限上限只能收紧 Squad 的上限；无法执行该上限的 Agent 会被拒绝。",
+        "lead": "Lead 在规划和审阅时不使用工具，因此只有推理强度生效。"
+      },
       "rosterSection": {
         "description": "存在于队员行而非预设配置上的字段。",
-        "provider": "服务商",
-        "providerDefault": "使用应用默认值",
         "runtime": "引擎",
         "specialization": "专长",
-        "temperature": "温度（{value}）",
         "title": "队员字段",
         "twin": "数字孪生",
         "twinHint": "该成员将带着所选数字员工的知识与风格工作。",
@@ -4745,6 +4776,18 @@
         "title": "沙箱"
       },
       "save": "保存",
+      "temperatureField": {
+        "labelInherited": "温度（继承 {value}）",
+        "labelProvider": "温度（Provider 默认值）",
+        "labelValue": "温度（{value}）",
+        "override": "覆盖",
+        "reach": {
+          "never": "外部 Agent 自行采样，不会发送温度。",
+          "squad": "作用于 AI SDK 引擎上的成员和纯文本轮次。Claude Code 工具轮次和外部 Agent 不接受温度；Lead 使用自身设置。",
+          "textOnly": "Claude Code 工具轮次不接受温度；该成员无工具运行时生效。"
+        },
+        "slider": "温度"
+      },
       "title": "配置 {name}"
     },
     "teammatesCount": "{count} 名队员",

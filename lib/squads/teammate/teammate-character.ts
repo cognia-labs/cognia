@@ -28,6 +28,10 @@ import type { AgentTeam, AgentTeammate, ResolvedCapabilities } from "@/types/age
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
+import {
+  resolveTeammateModelSelection,
+  type TeammateModelCatalog,
+} from "./teammate-model-selection"
 
 /**
  * Stable synthetic character id for a teammate. Never looked up in the DB.
@@ -74,6 +78,11 @@ export interface TeammateCharacterInput {
    * a teammate defined only by its own config.
    */
   baseAgent?: Character
+  /**
+   * The configured catalog, so a level that names only a model takes the
+   * provider that serves it (`resolveTeammateModelSelection`).
+   */
+  catalog?: TeammateModelCatalog
 }
 
 /** The id of the saved agent a teammate runs as, if its capabilities name one. */
@@ -138,13 +147,18 @@ function unionIds(
  *    narrows it with a `subagents.only` capability grant (ADR-0198).
  */
 export function teammateToCharacter(input: TeammateCharacterInput): Character {
-  const { team, teammate, resolvedCaps, cwd, modelHint, baseAgent } = input
+  const { team, teammate, resolvedCaps, cwd, modelHint, baseAgent, catalog } = input
 
   const systemPrompt = teammateSystemPrompt({ team, teammate, baseAgent })
 
-  const model = modelHint || teammate.config?.model || baseAgent?.model || team.config?.defaultModel
-  const providerId =
-    teammate.config?.provider || baseAgent?.providerId || team.config?.defaultProvider
+  // One pair, never two independent halves: see teammate-model-selection.ts.
+  const selection = resolveTeammateModelSelection({
+    teammate,
+    team,
+    ...(baseAgent ? { baseAgent } : {}),
+    ...(modelHint ? { modelHint } : {}),
+    ...(catalog ? { catalog } : {}),
+  })
 
   // The team's lists are what the team grants on top of the backing agent's
   // own. With no backing agent an empty list stays unset, which for MCP means
@@ -205,8 +219,9 @@ export function teammateToCharacter(input: TeammateCharacterInput): Character {
     if (value === undefined) delete character[key]
     else character[key] = value
   }
-  set("model", model || undefined)
-  set("providerId", providerId || undefined)
+  set("model", selection.model)
+  // A routing alias (a budget downshift, `fast`) picks its own provider.
+  set("providerId", selection.alias ? undefined : selection.provider)
   set("allowedTools", allowedTools ? [...allowedTools] : undefined)
   set("mcpServerIds", mcpServerIds ? [...mcpServerIds] : undefined)
   set("skillIds", skillIds)

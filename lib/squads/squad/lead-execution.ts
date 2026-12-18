@@ -30,6 +30,10 @@ export interface LeadExecutionConfig {
   providerSettings?: Record<string, ProviderSettingsEntry>
   customProviders?: RichCustomProviderEntry[]
   defaultProvider?: string
+  /** The lead's own reasoning effort; the Team defaults never reach the lead. */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max"
+  /** The lead's own sampling temperature, an explicit 0 included. */
+  temperature?: number
 }
 
 /**
@@ -87,12 +91,20 @@ export function buildLeadExecutionConfig(
   const inheritsDefaultProvider = !provider || provider === appDefault.provider
   const model = lead.config?.model ?? (inheritsDefaultProvider ? appDefault.model : undefined)
 
+  // The lead's turns are text-only planning and review, so its effort and
+  // temperature reach the model directly; it runs no tools, so a permission
+  // cap has nothing to narrow and is not read here.
+  const effort = lead.config?.effort
+  const temperature = lead.config?.temperature
+
   return {
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
     ...(providerSettings ? { providerSettings } : {}),
     ...(customProviders ? { customProviders } : {}),
     ...(appDefault.provider ? { defaultProvider: appDefault.provider } : {}),
+    ...(effort ? { effort } : {}),
+    ...(typeof temperature === "number" ? { temperature } : {}),
   }
 }
 

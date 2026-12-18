@@ -508,6 +508,8 @@ describe("startSquadRun: launching", () => {
       ...baseTeam,
       config: {
         ...baseTeam.config,
+        // No longer a field of the team config, but older stored rows still
+        // carry it: a stray credential must never be frozen into the run.
         defaultApiKey: "private-key",
         defaultPermissionMode: "plan",
         disallowedTools: ["Write"],

@@ -1,6 +1,12 @@
 import { runIsolatedTeamEval, type TeamEvalDefinition } from "./team-execution"
+import { createPureModelEvalTarget } from "./targets/model"
 import { DEFAULT_TEAM_CONFIG } from "@/types/agent/agent-team"
 import type { EvalSample } from "@/types/eval/eval"
+
+jest.mock("./targets/model", () => ({ createPureModelEvalTarget: jest.fn() }))
+const createTargetMock = createPureModelEvalTarget as jest.MockedFunction<
+  typeof createPureModelEvalTarget
+>
 
 function definition(): TeamEvalDefinition {
   return {
@@ -411,3 +417,61 @@ it.each(["external", "tools", "execution", "plugin", "approval", "selfClaim"])(
     expect(runMember).not.toHaveBeenCalled()
   }
 )
+
+describe("default member runner", () => {
+  const settings = {
+    defaultProvider: "anthropic",
+    defaultModel: "claude-sonnet-4-6",
+    providerSettings: {
+      anthropic: { enabled: true, apiKey: "sk-ant", defaultModel: "claude-sonnet-4-6" },
+      openai: { enabled: true, apiKey: "sk-oa", defaultModel: "gpt-5.6" },
+    },
+  } as unknown as TeamEvalDefinition["settings"]
+
+  function oneMember(config: TeamEvalDefinition["members"][number]["config"]) {
+    const source = definition()
+    source.team.config = {
+      ...source.team.config,
+      defaultProvider: "anthropic",
+      defaultModel: "claude-sonnet-4-6",
+      defaultTemperature: 0.3,
+    }
+    source.members = [{ ...source.members[0], config }]
+    source.tasks = [{ ...source.tasks[0], assignedTo: source.members[0].id }]
+    source.settings = settings
+    return source
+  }
+
+  beforeEach(() => {
+    createTargetMock.mockReset()
+    createTargetMock.mockReturnValue({
+      run: async () => result("member output"),
+    } as unknown as ReturnType<typeof createPureModelEvalTarget>)
+  })
+
+  it("never pairs a member's provider with the Team's model", async () => {
+    await runIsolatedTeamEval(
+      { teamId: "source", prompt: "objective", traceId: "pair" },
+      { loadDefinition: async () => oneMember({ provider: "openai" }) }
+    )
+    expect(createTargetMock).toHaveBeenCalledTimes(1)
+    expect(createTargetMock.mock.calls[0][0]).toMatchObject({
+      providerId: "openai",
+      modelId: "gpt-5.6",
+      // The member set none, so the Team default applies.
+      parameters: { temperature: 0.3 },
+    })
+  })
+
+  it("runs the Team pair and the member's own temperature, an explicit 0 included", async () => {
+    await runIsolatedTeamEval(
+      { teamId: "source", prompt: "objective", traceId: "team-pair" },
+      { loadDefinition: async () => oneMember({ temperature: 0 }) }
+    )
+    expect(createTargetMock.mock.calls[0][0]).toMatchObject({
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      parameters: { temperature: 0 },
+    })
+  })
+})

@@ -8,7 +8,8 @@
  *   advanced (workingDir / isDefault / isFavorite)
  *
  * `TeammateConfig` carries a subset:
- *   model / temperature / systemPrompt / tools / specialization / runtime
+ *   provider + model (one pair) / effort / permissionMode / temperature /
+ *   systemPrompt / tools / specialization / runtime
  *   + a `capabilities` overlay (mcp / skill / native-tool / character /
  *     external-agent-preset / subagent / a2ui id lists, each with
  *     add/remove/replace semantics).
@@ -77,7 +78,8 @@ function overlayToFlatList(
  *
  * Fields mapped:
  *   - systemPrompt → content
- *   - model → model
+ *   - provider + model → providerId + model (one pair)
+ *   - effort / permissionMode → effort / permissionMode
  *   - tools (allow/deny) → allowedTools / disallowedTools
  *   - capabilities.mcpServerIds → mcpServerIds
  *   - capabilities.skillIds → skillIds
@@ -119,6 +121,9 @@ export function teammateToPresetState(
     description: teammate.description,
     content: config.systemPrompt ?? "",
     model: config.model ?? "",
+    ...(config.provider ? { providerId: config.provider } : {}),
+    permissionMode: config.permissionMode,
+    effort: config.effort,
     allowedTools,
     disallowedTools,
     mcpServerIds: overlayToFlatList(undefined, overlay.mcpServerIds, teamBundle.mcpServerIds),
@@ -210,6 +215,12 @@ export function presetStateToTeammateConfig(
     ...previous,
     systemPrompt: state.content.trim() || undefined,
     model: state.model.trim() || undefined,
+    // The member picker writes provider and model together; an empty provider
+    // means the pair inherits (or the model is a routing alias that picks its
+    // own provider).
+    provider: (state.providerId?.trim() || undefined) as TeammateConfig["provider"],
+    effort: state.effort,
+    permissionMode: state.permissionMode,
     tools: tools.length > 0 ? tools : undefined,
   }
   if (Object.keys(overlay).length > 0) {
@@ -218,4 +229,45 @@ export function presetStateToTeammateConfig(
     delete next.capabilities
   }
   return next
+}
+
+/** One changed field of a teammate's config; `undefined` clears it. */
+export type TeammateConfigPatch = Partial<Record<keyof TeammateConfig, unknown>>
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * The fields an edit session changed, comparing what the editor opened with
+ * against what it would save. A field the session never touched is absent, so
+ * applying the patch cannot overwrite a value something else wrote meanwhile.
+ */
+export function diffTeammateConfig(
+  opened: TeammateConfig,
+  edited: TeammateConfig
+): TeammateConfigPatch {
+  const patch: TeammateConfigPatch = {}
+  const keys = new Set([...Object.keys(opened), ...Object.keys(edited)]) as Set<
+    keyof TeammateConfig
+  >
+  for (const key of keys) {
+    if (!sameValue(opened[key], edited[key])) patch[key] = edited[key]
+  }
+  return patch
+}
+
+/** Apply {@link diffTeammateConfig}'s patch onto the live config. */
+export function applyTeammateConfigPatch(
+  live: TeammateConfig,
+  patch: TeammateConfigPatch
+): TeammateConfig {
+  const next: Record<string, unknown> = { ...live }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key]
+    else next[key] = value
+  }
+  return next as TeammateConfig
 }
