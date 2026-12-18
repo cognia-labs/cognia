@@ -33,7 +33,21 @@ jest.mock("@/lib/db/mcp-servers", () => ({
     },
   ]),
 }))
-jest.mock("@/lib/db/plugins", () => ({ listPlugins: jest.fn(async () => []) }))
+jest.mock("@/lib/db/plugins", () => ({
+  listPlugins: jest.fn(async () => [
+    {
+      id: "other",
+      manifest: {
+        configSchema: {
+          type: "object",
+          properties: { apiKey: { type: "string", secret: true }, region: { type: "string" } },
+        },
+      },
+      config: { apiKey: "sk-other", region: "eu" },
+    },
+    { id: "bare", manifest: {} },
+  ]),
+}))
 
 import { listCharactersByIds } from "@/lib/db/characters"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security/permission-guard"
@@ -78,6 +92,10 @@ describe("createResourcesAPI", () => {
     expect(instances).toEqual([{ id: "inst-1", type: "feishu" }])
     expect(instances[0]).not.toHaveProperty("credentialsRef")
     expect(instances[0]).not.toHaveProperty("outboundRecipients")
+
+    const plugins = await api.listPlugins()
+    expect(plugins[0].config).toEqual({ region: "eu" })
+    expect(plugins[1]).toEqual({ id: "bare", manifest: {} })
 
     const servers = await api.listMcpServers()
     expect(servers[0].config).toEqual({ command: "npx" })

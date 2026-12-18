@@ -106,6 +106,17 @@ import {
 import { PluginLifecycleHooks, getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isPluginSuspendEligible } from "@/lib/plugin/core/idle-policy"
 import { seedPluginConfigDefaults } from "@/lib/plugin/core/config-defaults"
+import { preparePluginConfig } from "@/lib/plugin/core/apply-plugin-config"
+import {
+  clearPluginConfigSecrets,
+  externalizePluginConfigSecrets,
+  resolvePluginRuntimeConfig,
+} from "@/lib/plugin/core/config-references"
+import {
+  effectivePluginNetworkAccess,
+  forgetPluginUserOverrides,
+  subscribePluginUserOverrides,
+} from "@/lib/plugin/core/plugin-user-overrides"
 import {
   isInherentlyTrustedFrontendSource,
   readPolicy,
@@ -210,6 +221,11 @@ import {
   startPluginApiSpanBridge,
   stopPluginApiSpanBridge,
 } from "@/lib/plugin/observability/plugin-api-spans"
+import { startPluginTelemetry, stopPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
+import {
+  startPluginAuditLogPersistence,
+  stopPluginAuditLogPersistence,
+} from "@/lib/plugin/security/audit-log-store"
 import {
   appendPythonEvent,
   bindPythonLogGeneration,
@@ -1167,6 +1183,9 @@ export class PluginManager {
    * (ADR-0145), set once by subscribePythonHostRequests.
    */
   private pythonHostRequestsUnlisten: (() => void) | null = null
+
+  /** Unsubscribe from the person's override edits (set once in initialize). */
+  private userOverridesUnsubscribe: (() => void) | null = null
 
   constructor(config: PluginManagerConfig) {
     this.config = config
@@ -2777,10 +2796,19 @@ export class PluginManager {
       // Initialize store with plugin directory
       await store.initialize(this.config.pluginDirectory)
 
+      // A running plugin follows the person's override edits (allowlist,
+      // tool switches) without a reload.
+      this.userOverridesUnsubscribe ??= subscribePluginUserOverrides((pluginId) => {
+        void this.applyUserOverridesToRunningPlugin(pluginId)
+      })
+
       // Forward out-of-process plugin API calls onto the trace surface. Not
       // python-specific — wasm and the vscode sidecar cross the same boundary —
       // so it starts with the manager rather than inside the python branch.
       startPluginApiSpanBridge()
+      // The Data tab's telemetry and Governance's persisted audit log.
+      startPluginTelemetry()
+      startPluginAuditLogPersistence()
 
       // Initialize Python runtime concurrently with plugin discovery so slow
       // interpreter/uv probing does not serialize ahead of scanning JS built-ins.
@@ -4034,11 +4062,16 @@ export class PluginManager {
       result.path
     )
     if (!draft) throw new Error("Failed to prepare installed plugin metadata")
+    // Secrets entered before installing go to the keychain like any other save.
+    const savedConfig =
+      initialConfig === undefined
+        ? undefined
+        : await externalizePluginConfigSecrets(result.manifest.id, result.manifest, initialConfig)
     await upsertPlugin({
       ...draft,
-      ...(initialConfig !== undefined ? { config: initialConfig } : {}),
+      ...(savedConfig !== undefined ? { config: savedConfig } : {}),
     })
-    if (initialConfig !== undefined) store.setPluginConfig(result.manifest.id, initialConfig)
+    if (savedConfig !== undefined) store.setPluginConfig(result.manifest.id, savedConfig)
 
     this.recordPluginVerification(result.manifest.id, {
       status: "installed",
@@ -4930,6 +4963,12 @@ export class PluginManager {
       await loadPermissionDecisions(pluginId)
       this.registerPluginPermissions(pluginId, plugin.manifest.permissions || [])
 
+      // The person's overrides (switched-off tools, allowlist edits, `$ENV:`
+      // references) and the keychain-held secrets must be in memory before
+      // the allowlist is pushed below and before the plugin can read its
+      // config; an older row's plaintext secrets move to the keychain here.
+      plugin.config = await preparePluginConfig(pluginId, plugin.manifest)
+
       // Native guests and frontend plugins can call host APIs from activate().
       // Synchronize their silent-tier grants and declarative capability
       // allowlists BEFORE loader.load() runs activation; doing this later in
@@ -4937,14 +4976,7 @@ export class PluginManager {
       // and races Python/frontend activation against their host gates.
       await this.mirrorDeclaredPermissionsToLedger(pluginId, plugin.manifest.permissions || [])
       await this.syncShellAllowlistToHost(pluginId, plugin.manifest.shellCommands || [])
-      if (plugin.manifest.networkAccess?.allowedDomains || plugin.manifest.networkAccess?.rules) {
-        const rules = plugin.manifest.networkAccess.rules ?? []
-        await this.syncNetworkAllowlistToHost(
-          pluginId,
-          plugin.manifest.networkAccess.allowedDomains ?? rules.map((rule) => rule.domain),
-          rules
-        )
-      }
+      await this.syncEffectiveNetworkAllowlistToHost(pluginId, plugin.manifest, false)
 
       // Browser builtins have no native load step. Host APIs invoked during
       // activate() still require their identity in the native status ledger.
@@ -6072,6 +6104,10 @@ export class PluginManager {
             error
           )
         }
+        // Secret config fields kept in the keychain go with it; the overrides
+        // went with the row.
+        await clearPluginConfigSecrets(pluginId, plugin.manifest)
+        forgetPluginUserOverrides(pluginId)
 
         releaseAuthProviderOwnership(pluginId)
         this.freshInstallRollbacks.delete(pluginId)
@@ -6461,7 +6497,11 @@ export class PluginManager {
     this.pythonHostRequestsUnlisten?.()
     this.pythonHostRequestsUnlisten = null
     this.syncedShellAllowlists.clear()
+    this.userOverridesUnsubscribe?.()
+    this.userOverridesUnsubscribe = null
     stopPluginApiSpanBridge()
+    void stopPluginTelemetry()
+    void stopPluginAuditLogPersistence()
     this.initialized = false
     this.disposed = true
   }
@@ -6600,7 +6640,8 @@ export class PluginManager {
    * de-dupes on re-enable). No-op in web mode.
    *
    * A permission the person revoked is never mirrored, and one they revoked,
-   * forbade or moved to "ask" is withdrawn from the ledger if an earlier
+   * forbade or moved to "ask" (by a saved choice, or the strict posture
+   * without a saved "allow") is withdrawn from the ledger if an earlier
    * generation or a consent left it granted: the native gates cannot ask, so
    * they must hold exactly what the guard would allow without asking.
    */
@@ -6615,7 +6656,8 @@ export class PluginManager {
       (permission) =>
         guard.isRevoked(pluginId, permission) ||
         guard.getTier(pluginId, permission) === "forbid" ||
-        durable?.tiers.get(permission) === "confirm"
+        durable?.tiers.get(permission) === "confirm" ||
+        guard.isPostureConfirmed(pluginId, permission)
     )
     if (withdrawn.length > 0) await this.withdrawPermissionsFromLedger(pluginId, withdrawn)
     for (const permission of permissions) {
@@ -6765,6 +6807,43 @@ export class PluginManager {
         error
       )
     }
+  }
+
+  /**
+   * Push the allowlist the person's edits leave (`effectivePluginNetworkAccess`)
+   * into the Rust host. A plugin with no declaration and no edits pushes
+   * nothing at load (the host denies it by default); `clearWhenUndeclared`
+   * pushes an empty list instead, which withdraws a grant the person just
+   * took back from a running plugin.
+   */
+  private async syncEffectiveNetworkAllowlistToHost(
+    pluginId: string,
+    manifest: PluginManifest,
+    clearWhenUndeclared: boolean
+  ): Promise<void> {
+    const network = effectivePluginNetworkAccess(pluginId, manifest.networkAccess)
+    if (network?.allowedDomains || network?.rules) {
+      const rules = network.rules ?? []
+      await this.syncNetworkAllowlistToHost(
+        pluginId,
+        network.allowedDomains ?? rules.map((rule) => rule.domain),
+        rules
+      )
+      return
+    }
+    if (clearWhenUndeclared) await this.syncNetworkAllowlistToHost(pluginId, [], [])
+  }
+
+  /**
+   * A person changed a plugin's overrides in settings. Things decided per call
+   * (agent tool lists, `ctx.network`, host-tool clamps, config reads) follow
+   * on their own; the Rust egress allowlist was pushed at load, so a running
+   * plugin gets the edited one now.
+   */
+  private async applyUserOverridesToRunningPlugin(pluginId: string): Promise<void> {
+    const plugin = usePluginStore.getState().plugins[pluginId]
+    if (!plugin || (plugin.status !== "enabled" && !this.isPluginActivating(pluginId))) return
+    await this.syncEffectiveNetworkAllowlistToHost(pluginId, plugin.manifest, true)
   }
 
   /** Push the manifest's domain/method/path policy into the Rust host. */
@@ -8586,7 +8665,7 @@ export class PluginManager {
           pluginId,
           pluginPath: plugin.path,
           mainModule: plugin.manifest.pythonMain,
-          config: plugin.config ?? null,
+          config: resolvePluginRuntimeConfig(pluginId, plugin.manifest, plugin.config),
           hostSettings: effectiveHostSettings,
         }
       )
@@ -8942,18 +9021,21 @@ export class PluginManager {
     pluginId: string,
     config: Record<string, unknown>
   ): Promise<void> {
-    this.hooksManager.dispatchOnConfigChange(pluginId, config)
+    // `config` is the saved form; the plugin's own hooks and runtimes get what
+    // it reads (keychain secrets and the person's `$ENV:` references resolved).
+    const plugin = usePluginStore.getState().plugins[pluginId]
+    const runtimeConfig = resolvePluginRuntimeConfig(pluginId, plugin?.manifest, config)
+    this.hooksManager.dispatchOnConfigChange(pluginId, runtimeConfig)
     // Fan out to imperative `ctx.configuration.onChange` subscribers (this is
     // the single choke for ALL config changes — settings form or ctx.update).
     emitPluginConfigChange(pluginId, config)
-    const plugin = usePluginStore.getState().plugins[pluginId]
     const type = plugin?.manifest.type
     if (type === "wasm" && plugin?.status === "enabled") {
-      await updateWasmPluginConfig(pluginId, config)
+      await updateWasmPluginConfig(pluginId, runtimeConfig)
     }
     if (type === "python" || type === "hybrid") {
       try {
-        await this.pushPythonConfig(pluginId, config)
+        await this.pushPythonConfig(pluginId, runtimeConfig)
       } catch (error) {
         // Not loaded / web mode — config still lands via import at next load.
         loggers.manager.warn(`[manager] python config push failed for ${pluginId}:`, String(error))

@@ -95,6 +95,7 @@ import {
 } from "../../../contracts/catalog"
 import type { PluginPointGovernanceMode } from "../contracts/plugin-points"
 import {
+  CONFIG_TEST_TIMEOUT_MS,
   isValidPluginId,
   isValidPluginVersion,
   MAX_PLUGIN_ID_LENGTH,
@@ -105,6 +106,7 @@ import {
 } from "./basic-validation"
 
 export {
+  CONFIG_TEST_TIMEOUT_MS,
   isValidPluginId,
   isValidPluginVersion,
   validatePluginConfig,
@@ -339,6 +341,93 @@ function catalogPathDiagnosticCode(field: string, contractPath: string, violatio
     ? `${normalizedField}.${violation}`
     : `${normalizedField}.entry.${violation}`
   return `manifest.${violationPath}`
+}
+
+interface ConfigTestIssue {
+  severity: "error" | "warning"
+  field: string
+  code: string
+  message: string
+}
+
+/**
+ * `manifest.configTest` must name one of the plugin's own declared commands
+ * (by its short id) and may bound the wait. A test with no `configSchema` has
+ * nothing of the plugin's to check, which is legal but almost certainly a
+ * mistake, so it warns.
+ */
+export function validateConfigTestDeclaration(
+  value: unknown,
+  commands: unknown,
+  configSchema: unknown
+): ConfigTestIssue[] {
+  const issues: ConfigTestIssue[] = []
+  if (!isPlainObject(value)) {
+    return [
+      {
+        severity: "error",
+        field: "configTest",
+        code: "manifest.configTest.invalid_type",
+        message: '"configTest" must be an object with a "command" field',
+      },
+    ]
+  }
+  const command = value.command
+  if (typeof command !== "string" || command.trim() === "") {
+    issues.push({
+      severity: "error",
+      field: "configTest.command",
+      code: "manifest.configTest.command.missing",
+      message: '"configTest.command" must name one of the plugin\'s own commands',
+    })
+  } else {
+    const declared = Array.isArray(commands)
+      ? commands.some((entry) => isPlainObject(entry) && entry.id === command)
+      : false
+    if (!declared) {
+      issues.push({
+        severity: "error",
+        field: "configTest.command",
+        code: "manifest.configTest.command.unknown",
+        message: `"configTest.command" names "${command}", which is not one of this plugin's commands[].id`,
+      })
+    }
+  }
+  if (value.timeoutMs !== undefined) {
+    const timeout = value.timeoutMs
+    if (
+      typeof timeout !== "number" ||
+      !Number.isInteger(timeout) ||
+      timeout < CONFIG_TEST_TIMEOUT_MS.min ||
+      timeout > CONFIG_TEST_TIMEOUT_MS.max
+    ) {
+      issues.push({
+        severity: "error",
+        field: "configTest.timeoutMs",
+        code: "manifest.configTest.timeoutMs.invalid",
+        message: `"configTest.timeoutMs" must be a whole number of milliseconds from ${CONFIG_TEST_TIMEOUT_MS.min} to ${CONFIG_TEST_TIMEOUT_MS.max}`,
+      })
+    }
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "command" && key !== "timeoutMs") {
+      issues.push({
+        severity: "error",
+        field: `configTest.${key}`,
+        code: "manifest.configTest.unknown_field",
+        message: `"configTest" has no field "${key}"`,
+      })
+    }
+  }
+  if (!isPlainObject(configSchema)) {
+    issues.push({
+      severity: "warning",
+      field: "configTest",
+      code: "manifest.configTest.no_config_schema",
+      message: '"configTest" is declared but the plugin has no "configSchema" to test',
+    })
+  }
+  return issues
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -2773,6 +2862,13 @@ export function validatePluginManifest(
     }
     for (const warning of schemaResult.warnings) {
       pushWarning("configSchema", "manifest.configSchema.warning", warning)
+    }
+  }
+
+  if (m.configTest !== undefined) {
+    for (const issue of validateConfigTestDeclaration(m.configTest, m.commands, m.configSchema)) {
+      if (issue.severity === "error") pushError(issue.field, issue.code, issue.message)
+      else pushWarning(issue.field, issue.code, issue.message)
     }
   }
 

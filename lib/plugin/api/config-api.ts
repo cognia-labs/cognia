@@ -14,6 +14,7 @@ import { usePluginStore } from "@/stores/plugin-runtime"
 import { applyPluginConfig } from "@/lib/plugin/core/apply-plugin-config"
 import { validatePluginConfig } from "@/lib/plugin/core/validation"
 import { seedPluginConfigDefaults } from "@/lib/plugin/core/config-defaults"
+import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"
 import { loggers } from "../core/logger"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginConfigAPI } from "@/types/plugin/plugin"
@@ -41,7 +42,13 @@ export function subscribeAnyPluginConfigChange(
   }
 }
 
-/** Notify `ctx.configuration.onChange` subscribers for a plugin. */
+/**
+ * Notify config observers. `config` is the SAVED form (`$KEYCHAIN` stand-ins,
+ * the person's `$ENV:` references): host observers get it as it is, so the
+ * cogset write-through copies references rather than their values; the
+ * plugin's own `ctx.configuration.onChange` subscribers get what the plugin
+ * reads (`resolvePluginRuntimeConfig`).
+ */
 export function emitPluginConfigChange(pluginId: string, config: Record<string, unknown>): void {
   for (const listener of anyListeners) {
     try {
@@ -52,9 +59,14 @@ export function emitPluginConfigChange(pluginId: string, config: Record<string, 
   }
   const set = listeners.get(pluginId)
   if (!set) return
+  const resolved = resolvePluginRuntimeConfig(
+    pluginId,
+    usePluginStore.getState().plugins[pluginId]?.manifest,
+    config
+  )
   for (const cb of set) {
     try {
-      cb(config)
+      cb(resolved)
     } catch (error) {
       loggers.manager.warn(`[plugin:${pluginId}] config onChange listener threw (ignored):`, error)
     }
@@ -76,8 +88,13 @@ export function createConfigAPI(pluginId: string, manager: ConfigManager): Plugi
   function liveConfig(): Record<string, unknown> {
     const plugin = usePluginStore.getState().plugins[pluginId]
     if (!plugin) return {}
-    // Seed schema defaults so reads are non-undefined even before persistence.
-    return seedPluginConfigDefaults(plugin.manifest, plugin.config)
+    // Seed schema defaults so reads are non-undefined even before persistence,
+    // then resolve keychain stand-ins and the person's `$ENV:` references.
+    return resolvePluginRuntimeConfig(
+      pluginId,
+      plugin.manifest,
+      seedPluginConfigDefaults(plugin.manifest, plugin.config)
+    )
   }
 
   const api: PluginConfigAPI = {

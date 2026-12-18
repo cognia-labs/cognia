@@ -58,10 +58,6 @@ jest.mock("@/lib/plugin/api/extension-api", () => ({
   },
 }))
 
-jest.mock("@/lib/plugin/utils/analytics", () => ({
-  trackPluginEvent: jest.fn(),
-}))
-
 // Module contributions (ADR-0250 §14) come from the UI registry; none by
 // default, so the plugin-only cases below see the slot as before.
 let mockUiModules: object[] = []

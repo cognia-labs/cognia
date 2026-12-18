@@ -98,6 +98,7 @@ describe("withGovernedPluginContext", () => {
         pluginId: "demo",
         methodId: "session.listSessions",
         outcome: "allowed",
+        timestamp: expect.any(Number),
       })
     )
     expect(audit.mock.calls[0][0]).not.toHaveProperty("args")

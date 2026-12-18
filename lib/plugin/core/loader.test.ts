@@ -4,7 +4,11 @@
  * Plugin Loader
  */
 
-import { PluginLoader } from "./loader"
+import { isNodeTargetFrontend, PluginLoader } from "./loader"
+import {
+  __resetPluginUserOverridesForTesting,
+  __setPluginUserOverridesForTesting,
+} from "./plugin-user-overrides"
 import { createTestPluginContext } from "@cognia/plugin-sdk/testing"
 import type { Plugin, PluginManifest, PluginDefinition } from "@/types/plugin"
 import { getBrowserBuiltinRegistryEntry } from "./browser-builtin-registry"
@@ -407,6 +411,35 @@ describe("PluginLoader", () => {
         })
       )
       expect(loader.getRuntimeGeneration("node-plugin")).toBe("node-generation")
+    })
+
+    it("tells a Node-target frontend plugin apart", () => {
+      const plugin = createMockPlugin("node-kind")
+      expect(isNodeTargetFrontend(plugin.manifest)).toBe(false)
+      plugin.manifest.engines = { node: ">=24" }
+      expect(isNodeTargetFrontend(plugin.manifest)).toBe(true)
+    })
+
+    it("scopes a Node-target plugin's network to the allowlist with the person's edits", async () => {
+      const plugin = createMockPlugin("node-edited")
+      plugin.manifest.engines = { node: ">=24" }
+      plugin.manifest.permissions = ["network:fetch"]
+      plugin.manifest.networkAccess = { allowedDomains: ["api.example.com", "cdn.example.com"] }
+      __setPluginUserOverridesForTesting("node-edited", {
+        network: { added: ["granted.test"], removed: ["cdn.example.com"] },
+      })
+      try {
+        const definition = await loader.load(plugin)
+        await definition.activate({ logger: { info: jest.fn(), warn: jest.fn() } } as never)
+        expect(launcherModule.launchPluginJs).toHaveBeenCalledWith(
+          expect.objectContaining({
+            pluginId: "node-edited",
+            scope: expect.objectContaining({ netHosts: ["api.example.com", "granted.test"] }),
+          })
+        )
+      } finally {
+        __resetPluginUserOverridesForTesting()
+      }
     })
 
     it("forwards the host-neutral invoker to Node-target plugin lifecycle calls", async () => {

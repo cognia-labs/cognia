@@ -3,19 +3,13 @@
  */
 
 export {
-  pluginAnalyticsStore,
   pluginLearningEngine,
-  pluginHealthMonitor,
-  initializeAnalytics,
-  trackPluginEvent,
-  getPluginInsights,
-  getPluginHealth,
   getPluginRecommendations,
-  type PluginUsageEvent,
-  type PluginUsageStats,
-  type LearningInsight,
-  type PluginHealthStatus,
+  type InstalledPluginCapabilities,
   type PluginRecommendation,
+  type PluginRecommendationBasis,
+  type PluginRecommendationCandidate,
+  type PluginRecommendationInput,
 } from "./analytics"
 
 export {

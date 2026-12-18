@@ -30,6 +30,7 @@
 
 import { copyPersonalOperation } from "@/lib/execution/personal-operation"
 import { withPluginExecutionContext, withPluginContentDispatch } from "./invocation-identity"
+import { resolvePluginRuntimeConfig } from "./config-references"
 import { allowsOcrToolCall } from "@/lib/claude/ocr-tool-gate"
 import type {
   PluginPermission,
@@ -46,6 +47,7 @@ import { breakerKey, getOrCreateBreaker } from "@/lib/plugin/resilience/breaker-
 import { resolveResilienceConfig } from "@/lib/plugin/resilience/config"
 import { CircuitOpenError, runResilient } from "@/lib/plugin/resilience/run-resilient"
 import { dispatchAround, dispatchTransform } from "@/lib/plugin/interceptors"
+import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
 import { nanoid } from "nanoid"
 
 /** The value `tool.call.prepare` transforms. */
@@ -223,6 +225,58 @@ export async function resolvePluginToolByName(
   } catch {
     return undefined
   }
+}
+
+/** Map an execution failure to the seam's typed error (never an abort). */
+function executionFailure(err: unknown, pluginId: string, toolName: string) {
+  if (err instanceof PluginToolInvocationError) return err
+  if (err instanceof CircuitOpenError) {
+    return new PluginToolInvocationError(
+      "circuit-open",
+      pluginId,
+      toolName,
+      `circuit breaker open for ${pluginId}/${toolName} — too many recent failures`,
+      { cause: err }
+    )
+  }
+  if (err instanceof TimeoutError) {
+    return new PluginToolInvocationError("timeout", pluginId, toolName, err.message, {
+      cause: err,
+    })
+  }
+  return new PluginToolInvocationError(
+    "execution-failed",
+    pluginId,
+    toolName,
+    err instanceof Error ? err.message : String(err),
+    { cause: err }
+  )
+}
+
+function monotonicNow(): number {
+  return globalThis.performance?.now() ?? Date.now()
+}
+
+/**
+ * Report one execution to plugin telemetry (the Data tab). Measures the
+ * execution only — consent prompts and lazy activation happen before
+ * `startedAt` — and is not called for a cancelled run, which neither
+ * succeeded nor failed.
+ */
+function recordToolExecution(
+  pluginId: string,
+  toolName: string,
+  startedAt: number,
+  errorCode?: InvokePluginToolErrorCode
+): void {
+  recordPluginTelemetry({
+    pluginId,
+    channel: "tool",
+    name: toolName,
+    durationMs: Math.max(0, monotonicNow() - startedAt),
+    ok: errorCode === undefined,
+    ...(errorCode ? { errorCode } : {}),
+  })
 }
 
 function abortedError(pluginId: string, toolName: string, cause?: unknown) {
@@ -478,6 +532,7 @@ async function invokeBoundPluginTool(
     successThreshold: cfg.breaker.successThreshold,
   })
 
+  const startedAt = monotonicNow()
   try {
     // ── The execution, wrapped (`tool.execute`, ADR-0189) ────────────────
     // `fail-closed`: an around interceptor that dies must not leave the tool
@@ -528,7 +583,11 @@ async function invokeBoundPluginTool(
                       }
                       return tool.execute(finalArgs, {
                         ...bound,
-                        config: current.config ?? {},
+                        config: resolvePluginRuntimeConfig(
+                          pluginId,
+                          current.manifest,
+                          current.config
+                        ),
                         signal: attemptSignal,
                       })
                     },
@@ -557,32 +616,14 @@ async function invokeBoundPluginTool(
         }
       )
     )
+    recordToolExecution(pluginId, toolName, startedAt)
     return { result, pluginId, toolName }
   } catch (err) {
     if (options.signal?.aborted) {
       throw abortedError(pluginId, toolName, err)
     }
-    if (err instanceof PluginToolInvocationError) throw err
-    if (err instanceof CircuitOpenError) {
-      throw new PluginToolInvocationError(
-        "circuit-open",
-        pluginId,
-        toolName,
-        `circuit breaker open for ${pluginId}/${toolName} — too many recent failures`,
-        { cause: err }
-      )
-    }
-    if (err instanceof TimeoutError) {
-      throw new PluginToolInvocationError("timeout", pluginId, toolName, err.message, {
-        cause: err,
-      })
-    }
-    throw new PluginToolInvocationError(
-      "execution-failed",
-      pluginId,
-      toolName,
-      err instanceof Error ? err.message : String(err),
-      { cause: err }
-    )
+    const failure = executionFailure(err, pluginId, toolName)
+    recordToolExecution(pluginId, toolName, startedAt, failure.code)
+    throw failure
   }
 }

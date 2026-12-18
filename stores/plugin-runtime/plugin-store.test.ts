@@ -6,6 +6,11 @@ import { invoke } from "@tauri-apps/api/core"
 
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn().mockResolvedValue(undefined) }))
 
+jest.mock("@/lib/plugin/core/plugin-user-overrides", () => ({
+  ...jest.requireActual("@/lib/plugin/core/plugin-user-overrides"),
+  getCachedPluginUserOverrides: jest.fn(() => ({})),
+}))
+
 const applyPolicyMock = jest.fn()
 jest.mock("@/lib/plugin/core/policy-runtime", () => ({
   applyPluginPolicyToRuntime: (...args: unknown[]) => applyPolicyMock(...args),
@@ -229,6 +234,47 @@ describe("usePluginStore", () => {
       signatureRequired: true,
       autoUpdate: false,
     })
+  })
+})
+
+describe("setPluginConfig", () => {
+  it("keeps the saved form in the store and hands the plugin hook the resolved config", async () => {
+    const {
+      __resetPluginConfigReferencesForTesting,
+      __setPluginConfigReferenceBackendsForTesting,
+      refreshPluginConfigEnvironment,
+    } = await import("@/lib/plugin/core/config-references")
+    const { getCachedPluginUserOverrides } = await import("@/lib/plugin/core/plugin-user-overrides")
+    const cached = getCachedPluginUserOverrides as jest.Mock
+    cached.mockReturnValue({ envReferences: [{ path: ["token"], name: "ACME_TOKEN" }] })
+    __setPluginConfigReferenceBackendsForTesting({
+      env: { supported: () => true, read: async () => ({ ACME_TOKEN: "t-123" }) },
+    })
+    await refreshPluginConfigEnvironment(["ACME_TOKEN"])
+    const onConfigChange = jest.fn()
+    usePluginStore.setState((state) => ({
+      plugins: {
+        ...state.plugins,
+        "cfg-plugin": {
+          manifest: { id: "cfg-plugin", name: "Cfg", version: "1.0.0", capabilities: [] },
+          status: "enabled",
+          source: "local",
+          path: "/p",
+          config: {},
+          hooks: { onConfigChange },
+        } as never,
+      },
+    }))
+    try {
+      usePluginStore.getState().setPluginConfig("cfg-plugin", { token: "$ENV:ACME_TOKEN" })
+      expect(usePluginStore.getState().plugins["cfg-plugin"].config).toEqual({
+        token: "$ENV:ACME_TOKEN",
+      })
+      expect(onConfigChange).toHaveBeenCalledWith({ token: "t-123" })
+    } finally {
+      cached.mockReturnValue({})
+      __resetPluginConfigReferencesForTesting()
+    }
   })
 })
 

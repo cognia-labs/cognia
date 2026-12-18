@@ -25,6 +25,7 @@ import {
   setPluginConfig,
   recordPluginUsage,
   deletePlugin,
+  updatePluginUserOverrides,
 } from "./plugins"
 import {
   getAnalytic,
@@ -95,6 +96,47 @@ describe("plugins CRUD", () => {
     expect((await getPlugin("p1"))?.storage).toEqual({ published: '{"number":26}' })
     await upsertPlugins([makeDraft({ version: "3.0.0" })])
     expect((await getPlugin("p1"))?.storage).toEqual({ published: '{"number":26}' })
+  })
+
+  it("keeps every host-owned field through single and batch rediscovery", async () => {
+    await upsertPlugin(makeDraft())
+    const hostOwned = {
+      pythonHostSettings: { callTimeoutMs: 9_000 },
+      installHookFiredAt: 1_700_000_000_000,
+      lastActivatedVersion: "1.0.0",
+      userOverrides: { disabledTools: ["search"], network: { added: ["a.dev"], removed: [] } },
+    }
+    await updatePlugin("p1", hostOwned)
+    // An unchanged rediscovery must not see the fields as a difference either.
+    const unchanged = await upsertPlugin(makeDraft())
+    expect(unchanged).toMatchObject(hostOwned)
+    await upsertPlugin(makeDraft({ version: "2.0.0" }))
+    expect(await getPlugin("p1")).toMatchObject({ version: "2.0.0", ...hostOwned })
+    await upsertPlugins([makeDraft({ version: "3.0.0" })])
+    expect(await getPlugin("p1")).toMatchObject({ version: "3.0.0", ...hostOwned })
+  })
+
+  it("updatePluginUserOverrides edits in one transaction and can clear them", async () => {
+    expect(await updatePluginUserOverrides("missing", () => ({ disabledTools: [] }))).toBeNull()
+    await upsertPlugin(makeDraft())
+    await updatePluginUserOverrides("p1", () => ({ disabledTools: ["a"] }))
+    // Two concurrent edits both land: each change sees the other's result.
+    await Promise.all([
+      updatePluginUserOverrides("p1", (current) => ({
+        ...current,
+        disabledTools: [...(current?.disabledTools ?? []), "b"],
+      })),
+      updatePluginUserOverrides("p1", (current) => ({
+        ...current,
+        network: { added: ["x.dev"], removed: [] },
+      })),
+    ])
+    expect((await getPlugin("p1"))?.userOverrides).toEqual({
+      disabledTools: ["a", "b"],
+      network: { added: ["x.dev"], removed: [] },
+    })
+    expect(await updatePluginUserOverrides("p1", () => undefined)).toBeUndefined()
+    expect((await getPlugin("p1"))?.userOverrides).toBeUndefined()
   })
 
   it("skips the write when re-discovery would change nothing", async () => {

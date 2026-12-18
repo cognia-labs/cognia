@@ -52,6 +52,8 @@ export interface PythonCommandInvocation {
   rawArgs?: string
   sessionId?: string
   characterId?: string
+  /** The unsaved config under test (see `PluginCommandContext.configCandidate`). */
+  configCandidate?: Record<string, unknown>
 }
 
 /**
@@ -148,6 +150,7 @@ export function buildPythonCommandInvocation(
     ...(context?.rawArgs !== undefined ? { rawArgs: context.rawArgs } : {}),
     ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
     ...(context?.characterId ? { characterId: context.characterId } : {}),
+    ...(context?.configCandidate ? { configCandidate: context.configCandidate } : {}),
   }
 }
 

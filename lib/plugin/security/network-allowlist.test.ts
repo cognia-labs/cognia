@@ -1,11 +1,15 @@
 import {
+  applyNetworkAllowlistOverrides,
   assertEgressAllowed,
   assertNetworkRequestAllowed,
+  declaredNetworkDomains,
+  effectiveNetworkDomains,
   evaluateEgress,
   evaluateNetworkRequest,
   hasNetworkAccessWidened,
   hostFromUrl,
   matchHost,
+  normalizeAllowlistDomain,
   PluginEgressError,
   PluginNetworkPolicyError,
   type NetworkAllowlist,
@@ -327,5 +331,121 @@ describe("method and path policy", () => {
     expect(
       evaluateNetworkRequest("http://api.example.com:8080/data", "GET", explicit).allowed
     ).toBe(true)
+  })
+})
+
+describe("normalizeAllowlistDomain", () => {
+  it.each([
+    ["api.example.com", "api.example.com"],
+    ["  API.Example.COM ", "api.example.com"],
+    ["https://api.example.com/v1?x=1", "api.example.com"],
+    [".example.com", "example.com"],
+    ["*", "*"],
+    ["10.0.0.1", "10.0.0.1"],
+  ])("accepts %j as %j", (input, expected) => {
+    expect(normalizeAllowlistDomain(input)).toBe(expected)
+  })
+
+  it.each([
+    "",
+    "none",
+    "*.example.com",
+    "example.com.",
+    "example.com:8080",
+    "https://example.com:8443/",
+    "example.com/path",
+    "-bad.example.com",
+    "bad_label.example.com",
+    "http://",
+    `${"a".repeat(64)}.com`,
+  ])("refuses %j", (input) => {
+    expect(normalizeAllowlistDomain(input)).toBeNull()
+  })
+})
+
+describe("declaredNetworkDomains", () => {
+  it("reads allowedDomains, normalized and deduplicated, without none", () => {
+    expect(
+      declaredNetworkDomains({ allowedDomains: ["A.com", ".a.com", "none", " ", "b.com"] })
+    ).toEqual(["a.com", "b.com"])
+  })
+
+  it("falls back to the rules' domains and is empty without a declaration", () => {
+    expect(
+      declaredNetworkDomains({
+        rules: [{ domain: "api.x.com", methods: ["GET"], paths: ["/*"] }],
+      })
+    ).toEqual(["api.x.com"])
+    expect(declaredNetworkDomains(undefined)).toEqual([])
+  })
+})
+
+describe("applyNetworkAllowlistOverrides", () => {
+  const declared: NetworkAllowlist = {
+    allowedDomains: ["api.a.com", "cdn.b.com"],
+    reasoning: "r",
+  }
+
+  it("returns the declaration itself without edits", () => {
+    expect(applyNetworkAllowlistOverrides(declared, undefined)).toBe(declared)
+    expect(applyNetworkAllowlistOverrides(declared, { added: [], removed: [] })).toBe(declared)
+  })
+
+  it("takes removed domains away and grants added ones", () => {
+    const effective = applyNetworkAllowlistOverrides(declared, {
+      added: ["new.c.com", "https://api.a.com/x", "not a host"],
+      removed: ["CDN.b.com"],
+    })
+    expect(effective).toEqual({ allowedDomains: ["api.a.com", "new.c.com"], reasoning: "r" })
+    expect(evaluateEgress("https://new.c.com/x", effective).allowed).toBe(true)
+    expect(evaluateEgress("https://cdn.b.com/x", effective).allowed).toBe(false)
+    expect(effectiveNetworkDomains(effective)).toEqual(["api.a.com", "new.c.com"])
+  })
+
+  it("denies all egress once every declared domain is removed", () => {
+    const effective = applyNetworkAllowlistOverrides(declared, {
+      added: [],
+      removed: ["api.a.com", "cdn.b.com"],
+    })
+    expect(effective?.allowedDomains).toEqual([])
+    expect(evaluateEgress("https://api.a.com/", effective).allowed).toBe(false)
+  })
+
+  it("gives a plugin that declared nothing exactly the added domains", () => {
+    const effective = applyNetworkAllowlistOverrides(undefined, {
+      added: ["granted.com"],
+      removed: [],
+    })
+    expect(effective).toEqual({ allowedDomains: ["granted.com"] })
+    expect(evaluateEgress("https://granted.com/", effective).allowed).toBe(true)
+    expect(evaluateEgress("https://other.com/", effective).allowed).toBe(false)
+  })
+
+  it("drops a removed domain's rules and grants an added domain a full rule on a rules-only manifest", () => {
+    const rulesOnly: NetworkAllowlist = {
+      rules: [
+        { domain: "api.a.com", methods: ["GET"], paths: ["/v1/*"] },
+        { domain: "old.b.com", methods: ["POST"], paths: ["/*"] },
+      ],
+    }
+    const effective = applyNetworkAllowlistOverrides(rulesOnly, {
+      added: ["new.c.com"],
+      removed: ["old.b.com"],
+    })
+    expect(effective?.allowedDomains).toBeUndefined()
+    expect(effective?.rules).toEqual([
+      { domain: "api.a.com", methods: ["GET"], paths: ["/v1/*"] },
+      {
+        domain: "new.c.com",
+        methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+        paths: ["*"],
+        protocols: ["http", "https"],
+      },
+    ])
+    expect(evaluateNetworkRequest("https://new.c.com/any/path", "DELETE", effective).allowed).toBe(
+      true
+    )
+    expect(evaluateNetworkRequest("https://old.b.com/x", "POST", effective).allowed).toBe(false)
+    expect(effectiveNetworkDomains(effective)).toEqual(["api.a.com", "new.c.com"])
   })
 })

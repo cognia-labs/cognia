@@ -108,8 +108,12 @@ export async function recordRevocation(
 
 /**
  * Record the tier a person chose. Choosing the permission's default tier
- * clears the saved choice instead of pinning it. The caller has already
- * applied the live tier.
+ * clears the saved choice instead of pinning it — but only when it is the
+ * default under both postures. Choosing "allow" for a permission the
+ * `strict` posture would confirm is exactly the decision that exempts it, so
+ * it is saved; so is choosing "ask" for a permission that runs silently under
+ * `balanced`, so it keeps asking after the posture is relaxed. The caller has
+ * already applied the live tier.
  */
 export async function recordTierDecision(
   pluginId: string,
@@ -117,17 +121,21 @@ export async function recordTierDecision(
   tier: PluginPermissionTier
 ): Promise<void> {
   const guard = getPermissionGuard()
-  const chosen = tier === guard.getDefaultTier(permission) ? null : tier
-  guard.updateDurableDecision(pluginId, permission, { tier: chosen })
+  const isDefault =
+    tier === guard.getDefaultTier(permission) &&
+    tier === guard.getEffectiveDefaultTier(pluginId, permission)
+  guard.updateDurableDecision(pluginId, permission, { tier: isDefault ? null : tier })
   await persistDecision(pluginId, permission)
 }
 
 /**
  * Record the outcome of a capability review (the WASM grant sheet or the
  * cogpack review). A ticked capability is allowed outright — the guest cannot
- * be asked per call, so a ticked dangerous capability is recorded as `allow`
- * and its tier set live; an unticked one is recorded as revoked. Live grants
- * and revocations are the caller's.
+ * be asked per call — so every ticked capability is recorded as `allow` and
+ * its tier set live. That includes capabilities that run silently by default:
+ * the tick is an explicit decision, and without it the `strict` posture would
+ * move them to "confirm", which a WASM guest can never answer. An unticked
+ * one is recorded as revoked. Live grants and revocations are the caller's.
  */
 export async function recordCapabilityReview(
   pluginId: string,
@@ -138,12 +146,8 @@ export async function recordCapabilityReview(
   const reviewed = Array.from(new Set(offered))
   for (const permission of reviewed) {
     if (granted.has(permission)) {
-      const allowAboveDefault = guard.getDefaultTier(permission) !== "silent"
-      guard.updateDurableDecision(pluginId, permission, {
-        revoked: false,
-        tier: allowAboveDefault ? "silent" : null,
-      })
-      if (allowAboveDefault) guard.setTier(pluginId, permission, "silent")
+      guard.updateDurableDecision(pluginId, permission, { revoked: false, tier: "silent" })
+      guard.setTier(pluginId, permission, "silent")
     } else {
       guard.updateDurableDecision(pluginId, permission, { revoked: true })
     }

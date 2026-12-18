@@ -331,6 +331,7 @@ export const CORE_TABLE_NAMES = [
   "petSpritePacks",
   "platformIdentities",
   "pluginAnalytics",
+  "pluginAuditLog",
   "pluginCogsetState",
   "pluginCogsets",
   "pluginDataSnapshotRows",
@@ -341,6 +342,7 @@ export const CORE_TABLE_NAMES = [
   "pluginPermissions",
   "pluginReviews",
   "pluginSkillUsage",
+  "pluginTelemetry",
   "plugins",
   "profileStoreMeta",
   "projectChunks",
@@ -1191,6 +1193,8 @@ const QUICK_CLEANUP_TABLES = new Set<CoreTableName>([
 const DEEP_CLEANUP_TABLES = new Set<CoreTableName>([
   "agentTraces",
   "automationAuditLog",
+  "pluginAuditLog",
+  "pluginTelemetry",
   "backupHistory",
   "connectorAudit",
   "gatewayRequestLog",
@@ -1234,6 +1238,9 @@ const AUDIT_TABLES = new Set<CoreTableName>([
   // ADR-0190: one row per actual send, never mutated — the evidence behind
   // "did it send". Its `Attempts` suffix is not one the pattern above knows.
   "notificationDeliveryAttempts",
+  // Hourly rollups of plugin calls (v281): measurements, never edited by a
+  // person, rebuilt by nothing. The name carries none of the suffixes above.
+  "pluginTelemetry",
   // The pet's append-only interaction ledger. The regex above keys on
   // `Events$` / `History$` and friends, and this one ends in `Log`, so it
   // needed naming explicitly rather than being left an "authoritative" table
@@ -1799,6 +1806,21 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     mode: "cap",
     enforcement: "domain",
     reason: "Deleted with their snapshot by `lib/plugin/dexie/data-snapshots.ts`.",
+  },
+  pluginTelemetry: {
+    mode: "ttl",
+    days: 30,
+    enforcement: "domain",
+    reason:
+      "`lib/plugin/telemetry/recorder.ts` deletes rollups whose hour started more than 30 days ago, at most once a day after a flush and once after start; uninstalling a plugin with its data deletes its rows.",
+  },
+  pluginAuditLog: {
+    mode: "ttl",
+    days: 90,
+    maxRows: 50_000,
+    enforcement: "domain",
+    reason:
+      "`lib/plugin/security/audit-log-store.ts` deletes entries older than 90 days and then the oldest past 50,000 rows, at most hourly after a write; uninstalling a plugin with its data deletes its rows.",
   },
   sandboxRunReceipts: {
     mode: "cap",
@@ -2402,6 +2424,11 @@ function retentionFor(name: CoreTableName, role: DataTableRole): DataRetentionPo
  * than inferred.
  */
 const CONTENT_PROTECTION_OVERRIDES: Partial<Record<CoreTableName, DataContentProtection>> = {
+  // v281. An audit entry's `context` is the Host's description of what the
+  // plugin was doing, so the log is encrypted (hence its minted `&id`). The
+  // telemetry rollups hold plugin ids, handler names, counts and error codes.
+  pluginAuditLog: "encrypted-content",
+  pluginTelemetry: "metadata-only",
   // Item names and host errors are the user's words; only the ids, states and
   // timestamps the journal is queried by stay readable (ADR-0224).
   itemMigrations: "encrypted-content",

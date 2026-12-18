@@ -111,6 +111,62 @@ it("indexes sync deletions by stable page key and runs by revision", () => {
   expect(CURRENT_SCHEMA.executionRuns).toContain("[syncRevision+id]")
 })
 
+it("v281 adds plugin telemetry rollups and the persisted plugin audit log", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(281)
+  expect(CURRENT_SCHEMA.pluginTelemetry).toBe("&id, pluginId, hourStart, [pluginId+hourStart]")
+  expect(CURRENT_SCHEMA.pluginAuditLog).toBe(
+    "&id, pluginId, timestamp, [pluginId+timestamp], permission"
+  )
+  const name = "plugin-telemetry-audit-v281"
+  const previous = new Dexie(name)
+  const { pluginTelemetry: _telemetry, pluginAuditLog: _audit, ...before } = CURRENT_SCHEMA
+  previous.version(280).stores(before)
+  await previous.open()
+  await previous.table("plugins").put({ id: "p1", name: "P1" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    expect(await current.plugins.get("p1")).toMatchObject({ name: "P1" })
+    await current.pluginTelemetry.put({
+      id: "p1|3600000|tool|run",
+      pluginId: "p1",
+      hourStart: 3_600_000,
+      channel: "tool",
+      name: "run",
+      calls: 2,
+      failures: 1,
+      totalMs: 30,
+      latencyBuckets: [0, 2],
+      updatedAt: 1,
+    })
+    await current.pluginAuditLog.put({
+      id: "a1",
+      pluginId: "p1",
+      timestamp: 5,
+      permission: "clipboard:read",
+      action: "check",
+      allowed: true,
+    })
+    expect(
+      await current.pluginTelemetry
+        .where("[pluginId+hourStart]")
+        .between(["p1", 0], ["p1", 7_200_000])
+        .primaryKeys()
+    ).toEqual(["p1|3600000|tool|run"])
+    expect(
+      await current.pluginAuditLog.where("[pluginId+timestamp]").equals(["p1", 5]).primaryKeys()
+    ).toEqual(["a1"])
+    expect(await current.pluginAuditLog.where("permission").equals("clipboard:read").count()).toBe(
+      1
+    )
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v280 indexes existing shared issue previews by workspace and update time", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(280)
   const name = "shared-issue-preview-v280"

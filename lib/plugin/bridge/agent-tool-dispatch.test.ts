@@ -228,6 +228,10 @@ jest.mock("@/lib/workflow/publish/run-workflow-typed-tool", () => ({
 const mockRunWorkingSetTool = jest.fn()
 // Module-contributed tools (ADR-0250 §14 amendment): none unless a test adds one.
 jest.mock("@/lib/modules/generated/tools", () => ({ MODULE_TOOLS: [] }))
+jest.mock("@/lib/plugin/core/plugin-user-overrides", () => ({
+  ...jest.requireActual("@/lib/plugin/core/plugin-user-overrides"),
+  isPluginToolDisabled: jest.fn(() => false),
+}))
 jest.mock("@/lib/chat/working-set-agent-tool", () => ({
   isWorkingSetTool: (name: string) => name === "working_set",
   runWorkingSetTool: (...args: unknown[]) => mockRunWorkingSetTool(...args),
@@ -938,6 +942,28 @@ describe("handlePluginToolExec — unified invokePluginTool path", () => {
     expect(Object.values(context)).not.toContainEqual(
       expect.objectContaining({ chat: expect.anything() })
     )
+  })
+
+  it("refuses a tool the person switched off without running it", async () => {
+    const { __setInvokePluginToolDepsForTesting } =
+      await import("@/lib/plugin/core/invoke-plugin-tool")
+    const { isPluginToolDisabled } = await import("@/lib/plugin/core/plugin-user-overrides")
+    const disabled = isPluginToolDisabled as jest.Mock
+    disabled.mockImplementation(
+      (pluginId: string, name: string) => pluginId === "plug-a" && name === "demo_tool"
+    )
+    try {
+      const { execute, deps } = makeSeamDeps()
+      __setInvokePluginToolDepsForTesting(deps as never)
+
+      const response = await handlePluginToolExec(makeRequest())
+
+      expect(response.result).toBeUndefined()
+      expect(response.error).toBe("plugin tool demo_tool is turned off in the settings of plug-a")
+      expect(execute).not.toHaveBeenCalled()
+    } finally {
+      disabled.mockImplementation(() => false)
+    }
   })
 
   it("collapses a plugin-disabled seam error onto the error field", async () => {

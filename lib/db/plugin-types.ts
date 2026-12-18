@@ -15,7 +15,7 @@
 //   * keeps `lib/db/schema.ts` from depending on `types/plugin/*` until
 //     those types are ported in Task #9
 
-export type { PluginRow } from "@cognia/plugin-contract/lib/db/plugin-types"
+export type { PluginRow, PluginUserOverrides } from "@cognia/plugin-contract/lib/db/plugin-types"
 
 /**
  * One row per added GitHub "marketplace repo" (Claude-Code-style plugin

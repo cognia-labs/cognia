@@ -103,6 +103,46 @@ export interface PluginRow {
    * decide whether to fire `onUpdate`. Non-indexed.
    */
   lastActivatedVersion?: string
+  /**
+   * A person's adjustments to how the host runs this plugin. Host-owned and
+   * non-indexed; rediscovery keeps it (see `PluginUserOverrides`).
+   */
+  userOverrides?: PluginUserOverrides
   createdAt: number
   updatedAt: number
+}
+
+/**
+ * What a person changed about how the host runs one plugin, as opposed to the
+ * plugin's own configuration. It lives on the plugin row because that is the
+ * record discovery, backup and sync already carry; it is not indexed, so it
+ * needed no Dexie version bump, and rediscovery copies it forward like every
+ * other host-owned field.
+ */
+export interface PluginUserOverrides {
+  /**
+   * Agent tools, by registered tool name, the person switched off. The host
+   * leaves them out of every agent's tool list and refuses to run them for an
+   * agent; the plugin keeps registering them.
+   */
+  disabledTools?: string[]
+  /**
+   * The person's edits to the manifest's declared network allowlist. Adding a
+   * domain is an explicit grant beyond the declaration; removing one takes a
+   * declared domain away. Both are normalized host names (or `*`).
+   */
+  network?: {
+    added: string[]
+    removed: string[]
+  }
+  /**
+   * `$ENV:NAME` references the person typed into this plugin's configuration,
+   * each at its config path (the keys from the top level down). Only these
+   * resolve: a reference the plugin wrote itself, shipped as a default, or
+   * that arrived in an imported config stays an unresolved string, so a
+   * plugin can never choose which environment variables it gets to read.
+   */
+  envReferences?: Array<{ path: string[]; name: string }>
+  /** Wall-clock ms of the last change. */
+  updatedAt?: number
 }

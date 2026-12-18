@@ -26,10 +26,6 @@ jest.mock("@/lib/plugin/contracts/diagnostics-store", () => ({
   recordPluginPointDiagnostic: jest.fn(),
 }))
 
-jest.mock("@/lib/plugin/utils/analytics", () => ({
-  trackPluginEvent: jest.fn(),
-}))
-
 const POINT = "chat.input.actions" as CanonicalExtensionPoint
 
 interface FakeExt {

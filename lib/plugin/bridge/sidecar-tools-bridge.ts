@@ -15,6 +15,7 @@
  */
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { resolveResilienceConfig } from "@/lib/plugin/resilience/config"
+import { isPluginToolDisabled } from "@/lib/plugin/core/plugin-user-overrides"
 
 import { buildAskUserManifestEntry } from "@/lib/ai/agent/execution/ask-user-tool"
 import {
@@ -120,8 +121,9 @@ export async function prepareVscodeLanguageModelTools(): Promise<void> {
 /**
  * Build the plugin-tools manifest from the live plugin store.
  *
- * Only `enabled` plugins contribute tools; plugins without a `tools` array
- * are skipped silently. Tools with no `parametersSchema` fall through to
+ * Only `enabled` plugins contribute tools, minus the tools the person
+ * switched off (`userOverrides.disabledTools`); plugins without a `tools`
+ * array are skipped silently. Tools with no `parametersSchema` fall through to
  * an empty object so the sidecar can build a permissive zod object that
  * still passes the raw args through.
  */
@@ -134,6 +136,10 @@ export function buildPluginToolsManifest(
     if (plugin.status !== "enabled") continue
     if (!plugin.tools?.length) continue
     for (const tool of plugin.tools) {
+      // A tool the person switched off in the plugin's settings never reaches
+      // an agent; the plugin keeps it registered, so switching it back on
+      // takes effect on the next turn without a reload.
+      if (isPluginToolDisabled(plugin.manifest.id, tool.name)) continue
       // A tool with a declared timeoutMs gets a relay ceiling sized to the
       // resolved resilience budget (attempts + slack) instead of the 120s
       // sidecar default — a 60s cliTool would otherwise be severed by the

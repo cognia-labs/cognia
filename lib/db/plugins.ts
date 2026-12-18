@@ -7,7 +7,7 @@
 // the existing extension points described in §A of the plan, not through
 // this table.
 
-import type { PluginRow } from "./plugin-types"
+import type { PluginRow, PluginUserOverrides } from "./plugin-types"
 import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 
@@ -71,9 +71,16 @@ export type PluginDraft = Pick<
 /**
  * Merge a draft over the persisted row. Pure — the write decision is made by
  * the callers below, which is what lets discovery skip a `put` entirely.
+ *
+ * The row is rebuilt field by field, so a field the host owns and a draft
+ * never carries has to be copied forward here. Discovery re-upserts every
+ * plugin on every launch; a field left out of this list was dropped from the
+ * row each time, which reset `onInstall` bookkeeping, the python host
+ * settings and the person's overrides at every start.
  */
 function mergeDraft(draft: PluginDraft, existing: PluginRow | undefined, now: number): PluginRow {
   return {
+    ...hostOwnedFields(existing),
     id: draft.id || newId(),
     name: draft.name.trim() || "Unnamed plugin",
     version: draft.version,
@@ -94,6 +101,28 @@ function mergeDraft(draft: PluginDraft, existing: PluginRow | undefined, now: nu
     lastUsedAt: draft.lastUsedAt ?? existing?.lastUsedAt,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
+  }
+}
+
+/** The fields of a row only the host writes, never a discovery or install draft. */
+function hostOwnedFields(
+  existing: PluginRow | undefined
+): Pick<
+  PluginRow,
+  "pythonHostSettings" | "installHookFiredAt" | "lastActivatedVersion" | "userOverrides"
+> {
+  if (!existing) return {}
+  return {
+    ...(existing.pythonHostSettings !== undefined
+      ? { pythonHostSettings: existing.pythonHostSettings }
+      : {}),
+    ...(existing.installHookFiredAt !== undefined
+      ? { installHookFiredAt: existing.installHookFiredAt }
+      : {}),
+    ...(existing.lastActivatedVersion !== undefined
+      ? { lastActivatedVersion: existing.lastActivatedVersion }
+      : {}),
+    ...(existing.userOverrides !== undefined ? { userOverrides: existing.userOverrides } : {}),
   }
 }
 
@@ -298,6 +327,29 @@ export async function setPluginError(id: string, error: string | undefined): Pro
 
 export async function setPluginConfig(id: string, config: Record<string, unknown>): Promise<void> {
   await updatePlugin(id, { config })
+}
+
+/**
+ * Read-modify-write a plugin's `userOverrides` in one transaction, so two
+ * edits made at once (a tool toggle and an allowlist change) cannot drop each
+ * other. `change` returns the next overrides, or undefined to remove them.
+ * Resolves to what was stored, or null when the plugin has no row.
+ */
+export async function updatePluginUserOverrides(
+  id: string,
+  change: (current: PluginUserOverrides | undefined) => PluginUserOverrides | undefined
+): Promise<PluginUserOverrides | undefined | null> {
+  const db = getDb()
+  return db.transaction("rw", db.plugins, async () => {
+    const row = await db.plugins.get(id)
+    if (!row) return null
+    const next = change(row.userOverrides)
+    const updated: PluginRow = { ...row, updatedAt: Date.now() }
+    if (next === undefined) delete updated.userOverrides
+    else updated.userOverrides = next
+    await db.plugins.put(updated)
+    return next
+  })
 }
 
 /** Host-level python runtime settings (python/hybrid plugins only). */

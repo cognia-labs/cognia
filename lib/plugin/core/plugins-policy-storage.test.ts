@@ -3,6 +3,7 @@ import {
   DEFAULT_POLICY,
   POLICY_STORAGE_KEY,
   isInherentlyTrustedFrontendSource,
+  policyStorage,
   readPolicy,
   writePolicy,
   type PluginsPolicy,
@@ -11,6 +12,10 @@ import {
 describe("plugins-policy-storage", () => {
   beforeEach(() => {
     window.localStorage.clear()
+  })
+
+  it("shares the window's localStorage with other plugin-policy keys", () => {
+    expect(policyStorage()).toBe(window.localStorage)
   })
 
   it("returns defaults when nothing is persisted", () => {

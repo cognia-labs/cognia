@@ -63,6 +63,13 @@ export interface PluginApiAuditEvent {
   durationMs: number
   dataClassification: PluginApiNamespaceContract["dataClassification"] | "unknown"
   errorCode?: string
+  /**
+   * When the call finished (epoch ms). The governed context stamps it; a
+   * caller that omits it gets one from `recordPluginApiAudit`, so every
+   * recorded and delivered event carries it. Optional only so events built
+   * by older callers still type-check.
+   */
+  timestamp?: number
 }
 
 const methods = new Map<string, EffectivePluginApiMethodContract>()
@@ -136,7 +143,8 @@ export function clearPluginApiAuditEvents(): void {
 }
 
 /** Records metadata only. Call arguments and return values are never accepted. */
-export function recordPluginApiAudit(event: PluginApiAuditEvent): void {
+export function recordPluginApiAudit(input: PluginApiAuditEvent): void {
+  const event: PluginApiAuditEvent = { ...input, timestamp: input.timestamp ?? Date.now() }
   recentAuditEvents.push({ ...event })
   if (recentAuditEvents.length > MAX_RECENT_AUDIT_EVENTS) recentAuditEvents.shift()
   for (const listener of auditListeners) {

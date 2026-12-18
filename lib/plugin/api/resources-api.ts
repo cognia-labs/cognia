@@ -6,6 +6,7 @@ import { listSkills } from "@/lib/db/skills"
 import { listTeams } from "@/lib/db/teams"
 import { listTwins } from "@/lib/db/twins"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
+import { stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import type { PluginResourcesAPI } from "@cognia/plugin-contract/lib/plugin/api/resources-api"
 export type { PluginResourcesAPI } from "@cognia/plugin-contract/lib/plugin/api/resources-api"
 
@@ -35,6 +36,7 @@ function sanitizeMcpServerRow<T extends { config?: unknown }>(row: T): T {
  *   (matching `ctx.connectors` boundary redaction).
  * - `listMcpServers` strips `env`, `headers`, and auth/secret fields from
  *   each server config so credentials never cross the plugin boundary.
+ * - `listPlugins` drops every plugin's `secret: true` config fields.
  */
 export function createResourcesAPI(pluginId: string): PluginResourcesAPI {
   const api: PluginResourcesAPI = {
@@ -56,7 +58,15 @@ export function createResourcesAPI(pluginId: string): PluginResourcesAPI {
       const rows = await listMcpServers()
       return rows.map((row) => sanitizeMcpServerRow(row))
     },
-    listPlugins,
+    // Another plugin's secret config fields stay with it: on builds without
+    // a keychain they are still plaintext in the row, and the keychain
+    // stand-in is nobody else's business either.
+    listPlugins: async () => {
+      const rows = await listPlugins()
+      return rows.map((row) =>
+        row.config ? { ...row, config: stripSecretConfig(row.config, row.manifest) } : row
+      )
+    },
   }
 
   return createGuardedAPI(pluginId, api, {

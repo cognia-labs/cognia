@@ -45,6 +45,8 @@ import { getDb } from "@/lib/db/schema"
 import { unregisterScheduledTasksForPlugin } from "@/lib/plugin/bridge/scheduled-task-bridge"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { isMirroredPluginClient } from "@/lib/plugin/core/set-plugin-enabled-for-host"
+import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
+import { deletePluginTelemetryData } from "@/lib/plugin/telemetry/recorder"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { usePluginsStore } from "@/stores/plugins"
 
@@ -72,7 +74,7 @@ export class PluginUninstallBlockedError extends Error {
 }
 
 export interface UninstallPluginOptions {
-  /** Also drop the plugin's stored data, permissions and analytics rows. */
+  /** Also drop the plugin's stored data, permissions, analytics, telemetry and audit rows. */
   cascade?: boolean
   /** CLI requests may arrive before startup discovery, or retry after an interrupted purge. */
   fromCli?: boolean
@@ -124,6 +126,10 @@ export async function uninstallPluginForHost(
     await Promise.all([
       db.pluginPermissions.where("pluginId").equals(pluginId).delete(),
       db.pluginAnalytics.where("pluginId").equals(pluginId).delete(),
+      // Each also drops what its writer has not flushed yet, which would
+      // otherwise land after the delete.
+      deletePluginTelemetryData(pluginId),
+      deletePluginAuditLog(pluginId),
     ])
   }
 }

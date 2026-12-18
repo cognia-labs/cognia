@@ -235,6 +235,125 @@ export function hasNetworkAccessWidened(
   })
 }
 
+// =============================================================================
+// The person's edits to a declared allowlist
+// =============================================================================
+
+const ALL_METHODS: NetworkHttpMethod[] = [
+  "GET",
+  "POST",
+  "PUT",
+  "DELETE",
+  "PATCH",
+  "HEAD",
+  "OPTIONS",
+]
+
+/** One DNS label: letters, digits and inner hyphens, at most 63 characters. */
+const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/
+
+/**
+ * Normalize an allowlist entry a person typed, or null when it is not one.
+ *
+ * Accepted: `*` (any host), a host name (`api.example.com`, which also covers
+ * its subdomains, as `matchHost` does), or a URL whose host is taken
+ * (`https://api.example.com/v1` becomes `api.example.com`). Refused: ports,
+ * paths without a scheme, wildcards inside a name (`*.example.com` matches
+ * nothing in `matchHost`), `none`, trailing dots and anything that is not a
+ * DNS name or an IPv4 address. Case and surrounding spaces are ignored.
+ */
+export function normalizeAllowlistDomain(input: string): string | null {
+  const trimmed = input.trim()
+  if (trimmed === "*") return "*"
+  let host = trimmed.toLowerCase()
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(host)) {
+    try {
+      const url = new URL(host)
+      if (url.port) return null
+      host = url.hostname
+    } catch {
+      return null
+    }
+  }
+  host = host.replace(/^\.+/, "")
+  if (!host || host.length > 253 || host === "none" || host.endsWith(".")) return null
+  const labels = host.split(".")
+  if (!labels.every((label) => HOST_LABEL.test(label))) return null
+  return host
+}
+
+/**
+ * The domains a manifest declares, normalized as `matchHost` reads them:
+ * `allowedDomains`, or the rules' domains when only rules are declared.
+ * Blank and `none` entries are dropped; order is kept, duplicates removed.
+ */
+export function declaredNetworkDomains(networkAccess: NetworkAllowlist | undefined): string[] {
+  const raw =
+    networkAccess?.allowedDomains ?? networkAccess?.rules?.map((rule) => rule.domain) ?? []
+  const out: string[] = []
+  for (const entry of raw) {
+    const domain = normalizeNetworkDomain(entry)
+    if (domain && domain !== "none" && !out.includes(domain)) out.push(domain)
+  }
+  return out
+}
+
+/** The person's edits: domains granted beyond the declaration, declared domains taken away. */
+export interface NetworkAllowlistOverrides {
+  added: readonly string[]
+  removed: readonly string[]
+}
+
+/**
+ * The allowlist the host enforces once the person's edits apply. Every gate
+ * reads this one result, so `ctx.network`, the Rust egress gate, the webview
+ * CSP and promoted host tools agree:
+ *
+ *   - a removed domain leaves `allowedDomains` and takes its rules with it;
+ *   - an added domain joins `allowedDomains` (or, for a manifest that declares
+ *     only rules, becomes a rule) admitting every method and path over http
+ *     and https: it is the person's explicit grant;
+ *   - a plugin that declared nothing gets exactly the added domains;
+ *   - removing every domain leaves an empty list, which denies all egress.
+ *
+ * The security posture is applied to the result by the gates as before.
+ * Returns `networkAccess` itself when there are no edits.
+ */
+export function applyNetworkAllowlistOverrides(
+  networkAccess: NetworkAllowlist | undefined,
+  overrides: NetworkAllowlistOverrides | undefined
+): NetworkAllowlist | undefined {
+  const removed = new Set(
+    (overrides?.removed ?? []).map(normalizeNetworkDomain).filter((domain) => domain)
+  )
+  const added = (overrides?.added ?? [])
+    .map((entry) => normalizeAllowlistDomain(entry))
+    .filter((domain): domain is string => domain !== null)
+  if (removed.size === 0 && added.length === 0) return networkAccess
+  const kept = declaredNetworkDomains(networkAccess).filter((domain) => !removed.has(domain))
+  const granted = added.filter((domain) => !kept.includes(domain))
+  const grantRules: NetworkAccessRule[] = granted.map((domain) => ({
+    domain,
+    methods: [...ALL_METHODS],
+    paths: ["*"],
+    protocols: ["http", "https"],
+  }))
+  const rules = networkAccess?.rules
+    ?.filter((rule) => !removed.has(normalizeNetworkDomain(rule.domain)))
+    .concat(grantRules)
+  const declaresDomains = networkAccess?.allowedDomains !== undefined || rules === undefined
+  return {
+    ...networkAccess,
+    ...(declaresDomains ? { allowedDomains: [...kept, ...granted] } : {}),
+    ...(rules ? { rules } : {}),
+  }
+}
+
+/** The domain list an allowlist admits, normalized (what the settings UI shows as effective). */
+export function effectiveNetworkDomains(networkAccess: NetworkAllowlist | undefined): string[] {
+  return declaredNetworkDomains(networkAccess)
+}
+
 /** Extract a hostname from a URL string; `null` when it cannot be parsed. */
 export function hostFromUrl(url: string): string | null {
   try {

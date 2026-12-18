@@ -1,0 +1,8 @@
+{
+  "file": "scripts/gates/modules-baseline.json",
+  "measure": "size:unclaimedTables",
+  "allowGrowth": 2,
+  "owner": "lib/plugin",
+  "repaymentPhase": "2",
+  "reason": "The /plugins workspace redesign (plan 2026-12-17) adds pluginTelemetry (hourly per-handler call, failure and latency rollups for the plugin Data tab) and pluginAuditLog (the persisted governance audit log, exportable as CSV/JSON) in schema v281. The plugin subsystem is an ownership-table row without a module manifest, so nothing can claim the tables yet; they are claimed when lib/plugin gets its manifest."
+}

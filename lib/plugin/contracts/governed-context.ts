@@ -151,6 +151,7 @@ export function withGovernedPluginContext<T extends object>(
               durationMs: Math.max(0, finishedAt - startedAt),
               dataClassification: decision.descriptor?.namespace.dataClassification ?? "unknown",
               errorCode,
+              timestamp: Date.now(),
             })
           }
 

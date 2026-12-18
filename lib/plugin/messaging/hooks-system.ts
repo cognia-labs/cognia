@@ -43,6 +43,7 @@ import type {
 import type { A2UISurfaceType } from "@/types/artifact/a2ui"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { getSlashCommand, listSlashCommands } from "@/lib/slash-commands/registry"
+import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
 import {
   dispatchPythonCommand,
   isPythonCommandPlugin,
@@ -895,6 +896,10 @@ export class PluginLifecycleHooks {
    * lets a command answer with its own content instead of a toast plus a
    * placeholder. Declining (`false` / `{ handled: false }`) keeps the search
    * going, so a plugin can inspect the arguments and pass.
+   *
+   * Each acceptance and each handler that threw is reported to plugin
+   * telemetry as one `command` call of that plugin; a decline is not a call,
+   * and a cancelled command is neither a success nor a failure.
    */
   async dispatchOnCommand(
     command: string,
@@ -906,6 +911,20 @@ export class PluginLifecycleHooks {
       const registered = this.registered(pluginId)
       const onCommand = registered?.hooks.onCommand
       if (onCommand) {
+        const startedAt = globalThis.performance?.now() ?? Date.now()
+        const report = (error?: unknown) => {
+          if (context?.signal?.aborted) return
+          recordPluginTelemetry({
+            pluginId,
+            channel: "command",
+            name: command,
+            durationMs: Math.max(0, (globalThis.performance?.now() ?? Date.now()) - startedAt),
+            ok: error === undefined,
+            ...(error === undefined
+              ? {}
+              : { errorCode: error instanceof Error ? error.name : "UNKNOWN" }),
+          })
+        }
         try {
           // A python plugin's `onCommand` is the bridged `@hook("onCommand")`,
           // which carries one payload value. The commands bridge hands it a
@@ -922,13 +941,80 @@ export class PluginLifecycleHooks {
               : await onCommand(command, args, context)
           const outcome = await withPluginCommandExecution(pluginId, context, invoke)
           context?.signal?.throwIfAborted()
-          if (outcome === true) return { handled: true }
-          if (outcome && typeof outcome === "object" && outcome.handled) return outcome
+          if (outcome === true) {
+            report()
+            return { handled: true }
+          }
+          if (outcome && typeof outcome === "object" && outcome.handled) {
+            report()
+            return outcome
+          }
         } catch (error) {
           context?.signal?.throwIfAborted()
+          report(error)
           loggers.hooks.error(`Error in plugin ${pluginId} onCommand:`, error)
         }
       }
+    }
+    return null
+  }
+
+  /**
+   * Run `command` on one plugin's `onCommand` only, for a host feature that
+   * addresses a specific plugin (the settings page's config test). Unlike
+   * {@link dispatchOnCommand} nobody else is asked and a handler's error
+   * reaches the caller instead of being logged and skipped. Resolves to null
+   * when the plugin has no `onCommand` registered (it is not running) or it
+   * declined.
+   */
+  async invokePluginCommand(
+    pluginId: string,
+    command: string,
+    args: string[],
+    context?: PluginCommandContext
+  ): Promise<PluginCommandResult | null> {
+    context?.signal?.throwIfAborted()
+    const onCommand = this.registered(pluginId)?.hooks.onCommand
+    if (!onCommand) return null
+    const startedAt = globalThis.performance?.now() ?? Date.now()
+    const report = (error?: unknown) => {
+      if (context?.signal?.aborted) return
+      recordPluginTelemetry({
+        pluginId,
+        channel: "command",
+        name: command,
+        durationMs: Math.max(0, (globalThis.performance?.now() ?? Date.now()) - startedAt),
+        ok: error === undefined,
+        ...(error === undefined
+          ? {}
+          : { errorCode: error instanceof Error ? error.name : "UNKNOWN" }),
+      })
+    }
+    const invoke = async () =>
+      isPythonCommandPlugin(pluginId)
+        ? await dispatchPythonCommand(
+            pluginId,
+            onCommand as unknown as PythonCommandHook,
+            command,
+            args,
+            context
+          )
+        : await onCommand(command, args, context)
+    let outcome: Awaited<ReturnType<typeof invoke>>
+    try {
+      outcome = await withPluginCommandExecution(pluginId, context, invoke)
+    } catch (error) {
+      report(error)
+      throw error
+    }
+    context?.signal?.throwIfAborted()
+    if (outcome === true) {
+      report()
+      return { handled: true }
+    }
+    if (outcome && typeof outcome === "object" && outcome.handled) {
+      report()
+      return outcome
     }
     return null
   }

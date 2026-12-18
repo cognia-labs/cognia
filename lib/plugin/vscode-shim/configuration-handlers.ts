@@ -19,6 +19,7 @@
 
 import { subscribeAnyPluginConfigChange } from "@/lib/plugin/api/config-api"
 import { applyPluginConfig } from "@/lib/plugin/core/apply-plugin-config"
+import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"
 import { validatePluginConfig } from "@/lib/plugin/core/validation"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { PluginConfigSchema } from "@/types/plugin/plugin"
@@ -63,7 +64,13 @@ export const VSCODE_CORE_DEFAULTS: Readonly<Record<string, unknown>> = {
 export interface VscodeSettingsPlugin {
   id: string
   schema?: PluginConfigSchema
+  /** The saved config; updates are written against it so references survive. */
   config: Record<string, unknown>
+  /**
+   * What the extension reads (`resolvePluginRuntimeConfig`: keychain secrets
+   * and the person's `$ENV:` references resolved). Defaults to `config`.
+   */
+  resolvedConfig?: Record<string, unknown>
 }
 
 export interface VscodeConfigurationDependencies {
@@ -89,6 +96,11 @@ export function createVscodeConfigurationDependencies(input: {
           id: plugin.manifest.id,
           ...(plugin.manifest.configSchema ? { schema: plugin.manifest.configSchema } : {}),
           config: plugin.config ?? {},
+          resolvedConfig: resolvePluginRuntimeConfig(
+            plugin.manifest.id,
+            plugin.manifest,
+            plugin.config
+          ),
         })),
     subscribe: (listener) => {
       const unsubscribeStore = usePluginStore.subscribe((state, previous) => {
@@ -126,7 +138,7 @@ function snapshot(): Snapshot {
     for (const [key, property] of Object.entries(plugin.schema?.properties ?? {})) {
       if (property.default !== undefined && !(key in defaults)) defaults[key] = property.default
     }
-    for (const [key, value] of Object.entries(plugin.config)) {
+    for (const [key, value] of Object.entries(plugin.resolvedConfig ?? plugin.config)) {
       if (value !== undefined) values[key] = value
     }
   }

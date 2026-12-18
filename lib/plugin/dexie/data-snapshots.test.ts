@@ -13,7 +13,9 @@ import {
   capturePluginDataSnapshot,
   deletePluginDataSnapshots,
   estimatePluginDataBytes,
+  estimatePluginTableBytes,
   estimateValueBytes,
+  extrapolateRowBytes,
   isQuotaExceeded,
   pluginDataVersionOf,
   prunePluginDataSnapshots,
@@ -168,6 +170,24 @@ describe("snapshot storage", () => {
     await db.table("p:items").bulkAdd(Array.from({ length: 3 }, () => ({ name: "abcd" })))
     const perRow = estimateValueBytes({ id: 1, name: "abcd" })
     await expect(estimatePluginDataBytes(db, ["p:items", "p:kv"])).resolves.toBe(perRow * 3)
+    await expect(estimatePluginTableBytes(db, "p:items")).resolves.toEqual({
+      rows: 3,
+      estimatedBytes: perRow * 3,
+    })
+    await expect(estimatePluginTableBytes(db, "p:kv")).resolves.toEqual({
+      rows: 0,
+      estimatedBytes: 0,
+    })
+  })
+
+  it("extrapolates a sample's mean size to the row count", () => {
+    expect(extrapolateRowBytes([], 10)).toBe(0)
+    expect(extrapolateRowBytes([{ a: "x" }], 0)).toBe(0)
+    const small = estimateValueBytes({ a: "x" })
+    const large = estimateValueBytes({ a: "xxx" })
+    expect(extrapolateRowBytes([{ a: "x" }, { a: "xxx" }], 4)).toBe(
+      Math.ceil(((small + large) / 2) * 4)
+    )
   })
 
   it("copies rows in chunks and records the schema each store had", async () => {

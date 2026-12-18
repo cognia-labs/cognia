@@ -2,8 +2,18 @@ import {
   clearPluginConfigListeners,
   createConfigAPI,
   emitPluginConfigChange,
+  subscribeAnyPluginConfigChange,
   __resetConfigListenersForTesting,
 } from "./config-api"
+import {
+  __resetPluginConfigReferencesForTesting,
+  __setPluginConfigReferenceBackendsForTesting,
+  refreshPluginConfigEnvironment,
+} from "@/lib/plugin/core/config-references"
+import {
+  __resetPluginUserOverridesForTesting,
+  loadPluginUserOverrides,
+} from "@/lib/plugin/core/plugin-user-overrides"
 import {
   getPermissionGuard,
   PermissionError,
@@ -13,10 +23,13 @@ import {
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: { getState: jest.fn() },
 }))
-jest.mock("@/lib/db/plugins", () => ({ setPluginConfig: jest.fn(async () => undefined) }))
+jest.mock("@/lib/db/plugins", () => ({
+  setPluginConfig: jest.fn(async () => undefined),
+  getPlugin: jest.fn(async () => undefined),
+}))
 
 import { usePluginStore } from "@/stores/plugin-runtime"
-import { setPluginConfig } from "@/lib/db/plugins"
+import { getPlugin, setPluginConfig } from "@/lib/db/plugins"
 
 const mockGetState = usePluginStore.getState as unknown as jest.Mock
 const mockSetPluginConfig = setPluginConfig as jest.MockedFunction<typeof setPluginConfig>
@@ -131,5 +144,49 @@ describe("createConfigAPI", () => {
     dispose()
     emitPluginConfigChange("p", { a: 3 })
     expect(seen).toEqual([{ a: 1 }])
+  })
+})
+
+describe("resolved config reads", () => {
+  const manager = { notifyPluginConfigChanged: jest.fn(async () => undefined) }
+
+  beforeEach(async () => {
+    __resetConfigListenersForTesting()
+    __resetPluginConfigReferencesForTesting()
+    __resetPluginUserOverridesForTesting()
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin("p", ["settings:read"])
+    ;(getPlugin as jest.Mock).mockResolvedValue({
+      userOverrides: { envReferences: [{ path: ["endpoint"], name: "ACME_URL" }] },
+    })
+    await loadPluginUserOverrides("p")
+    __setPluginConfigReferenceBackendsForTesting({
+      env: {
+        supported: () => true,
+        read: async (names) =>
+          Object.fromEntries(names.map((name) => [name, name === "ACME_URL" ? "https://a" : null])),
+      },
+    })
+    await refreshPluginConfigEnvironment(["ACME_URL"])
+  })
+
+  it("reads the person's $ENV reference resolved and a plugin-written one literally", () => {
+    mockGetState.mockReturnValue(storeWith({ endpoint: "$ENV:ACME_URL", other: "$ENV:ACME_URL" }))
+    const api = createConfigAPI("p", manager)
+    expect(api.get("endpoint")).toBe("https://a")
+    expect(api.get("other")).toBe("$ENV:ACME_URL")
+    expect(api.getAll()).toEqual({ endpoint: "https://a", other: "$ENV:ACME_URL" })
+  })
+
+  it("gives host observers the saved form and plugin subscribers the resolved one", () => {
+    mockGetState.mockReturnValue(storeWith({}))
+    const api = createConfigAPI("p", manager)
+    const plugin: unknown[] = []
+    const host: unknown[] = []
+    api.onChange((config) => plugin.push(config))
+    subscribeAnyPluginConfigChange((_id, config) => host.push(config))
+    emitPluginConfigChange("p", { endpoint: "$ENV:ACME_URL" })
+    expect(host).toEqual([{ endpoint: "$ENV:ACME_URL" }])
+    expect(plugin).toEqual([{ endpoint: "https://a" }])
   })
 })

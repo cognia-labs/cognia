@@ -111,6 +111,12 @@ describe("buildPythonCommandInvocation", () => {
     ).toEqual({ command: "hello", args: [], sessionId: "s1", characterId: "c1" })
   })
 
+  it("carries the unsaved config a config test checks", () => {
+    expect(
+      buildPythonCommandInvocation("check", [], { configCandidate: { apiKey: "sk-1" } })
+    ).toEqual({ command: "check", args: [], configCandidate: { apiKey: "sk-1" } })
+  })
+
   it("carries the text as typed for commands whose argument is a body", () => {
     expect(buildPythonCommandInvocation("add", ["a", "b"], { rawArgs: "a\n  b" })).toEqual({
       command: "add",

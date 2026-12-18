@@ -19,6 +19,7 @@ import {
 import type { PluginPermission as _PluginPermission } from "@/types/plugin"
 import { activatePluginRuntimeAccount, clearPluginRuntimeAccount } from "./account-runtime-gate"
 import { getPluginConsentBroker } from "./consent-broker"
+import { __setPluginSecurityPostureForTesting } from "./security-posture"
 
 beforeEach(() => {
   activatePluginRuntimeAccount("acct-permission-guard-test")
@@ -921,5 +922,146 @@ describe("standing decisions (A12)", () => {
     expect(
       createPermissionGuard({ confirmDangerousByDefault: false }).getDefaultTier("shell:execute")
     ).toBe("silent")
+  })
+})
+
+describe("strict security posture", () => {
+  afterEach(() => __setPluginSecurityPostureForTesting(null))
+
+  function guardWith(permissions: _PluginPermission[]) {
+    const guard = createPermissionGuard()
+    guard.registerPlugin("p", permissions)
+    return guard
+  }
+
+  // [posture, explicit live tier, saved durable tier, expected getTier]
+  it.each([
+    ["balanced", undefined, undefined, "silent"],
+    ["strict", undefined, undefined, "confirm"],
+    ["strict", "silent", undefined, "confirm"],
+    ["strict", "silent", "silent", "silent"],
+    ["strict", "confirm", undefined, "confirm"],
+    ["strict", "forbid", undefined, "forbid"],
+    ["strict", "forbid", "forbid", "forbid"],
+    ["balanced", "silent", "silent", "silent"],
+    ["balanced", "confirm", "confirm", "confirm"],
+  ] as const)(
+    "posture %s, live tier %s, saved tier %s → %s for a declared non-dangerous permission",
+    (posture, live, saved, expected) => {
+      __setPluginSecurityPostureForTesting(posture)
+      const guard = guardWith(["clipboard:read"])
+      if (saved) {
+        guard.setDurableDecisions("p", {
+          revoked: new Set(),
+          tiers: new Map([["clipboard:read", saved]]),
+        })
+      }
+      if (live) guard.setTier("p", "clipboard:read", live)
+      expect(guard.getTier("p", "clipboard:read")).toBe(expected)
+      expect(guard.isPostureConfirmed("p", "clipboard:read")).toBe(
+        posture === "strict" && expected === "confirm" && live !== "confirm"
+      )
+    }
+  )
+
+  it("leaves undeclared permissions and dangerous defaults alone", () => {
+    __setPluginSecurityPostureForTesting("strict")
+    const guard = guardWith(["shell:execute"])
+    expect(guard.getTier("p", "shell:execute")).toBe("confirm")
+    expect(guard.isPostureConfirmed("p", "shell:execute")).toBe(false)
+    // Granted at runtime, never declared.
+    guard.grant("p", "clipboard:write", { grantedBy: "user" })
+    expect(guard.getTier("p", "clipboard:write")).toBe("silent")
+    expect(guard.getTier("other", "clipboard:read")).toBe("silent")
+  })
+
+  it("treats legacy permission names as declared once expanded", () => {
+    __setPluginSecurityPostureForTesting("strict")
+    const guard = createPermissionGuard()
+    guard.registerPlugin("p", ["session:write"])
+    expect(guard.isDeclared("p", "session:delete")).toBe(true)
+    expect(guard.getTier("p", "session:delete")).toBe("confirm")
+    guard.unregisterPlugin("p")
+    expect(guard.isDeclared("p", "session:delete")).toBe(false)
+    expect(guard.getTier("p", "session:delete")).toBe("silent")
+  })
+
+  it("takes effect on the next check when the posture changes", () => {
+    const guard = guardWith(["clipboard:read"])
+    expect(guard.getTier("p", "clipboard:read")).toBe("silent")
+    __setPluginSecurityPostureForTesting("strict")
+    expect(guard.getTier("p", "clipboard:read")).toBe("confirm")
+    __setPluginSecurityPostureForTesting("balanced")
+    expect(guard.getTier("p", "clipboard:read")).toBe("silent")
+  })
+
+  it("reports the posture-aware default tier", () => {
+    const guard = guardWith(["clipboard:read", "shell:execute"])
+    expect(guard.getEffectiveDefaultTier("p", "clipboard:read")).toBe("silent")
+    __setPluginSecurityPostureForTesting("strict")
+    expect(guard.getEffectiveDefaultTier("p", "clipboard:read")).toBe("confirm")
+    expect(guard.getEffectiveDefaultTier("p", "shell:execute")).toBe("confirm")
+    expect(guard.getEffectiveDefaultTier("other", "clipboard:read")).toBe("silent")
+  })
+
+  it("routes a guarded call through consent under strict", async () => {
+    __setPluginSecurityPostureForTesting("strict")
+    resetPermissionGuard()
+    getPermissionGuard().registerPlugin("p", ["clipboard:read"])
+    const broker = getPluginConsentBroker()
+    const request = jest.spyOn(broker, "request").mockResolvedValue(true)
+    const api = createGuardedAPI("p", { read: async () => "text" }, { read: "clipboard:read" })
+    await expect(api.read()).resolves.toBe("text")
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginId: "p", permission: "clipboard:read" })
+    )
+    request.mockRestore()
+    resetPermissionGuard()
+  })
+})
+
+describe("audit sink", () => {
+  it("hands every recorded entry to the sink as well as the ring", () => {
+    const guard = createPermissionGuard()
+    const sink = jest.fn()
+    guard.setAuditSink(sink)
+    guard.registerPlugin("p", ["clipboard:read"])
+    guard.check("p", "clipboard:read", "API call: read")
+    expect(sink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginId: "p",
+        permission: "clipboard:read",
+        action: "check",
+        allowed: true,
+        context: "API call: read",
+        timestamp: expect.any(Number),
+      })
+    )
+    expect(guard.getAuditLog()).toHaveLength(1)
+  })
+
+  it("keeps enforcing and logging when the sink throws, and stops after detach", () => {
+    const guard = createPermissionGuard()
+    const sink = jest.fn(() => {
+      throw new Error("db closed")
+    })
+    guard.setAuditSink(sink)
+    guard.registerPlugin("p", ["clipboard:read"])
+    expect(guard.check("p", "clipboard:read")).toBe(true)
+    expect(guard.getAuditLog()).toHaveLength(1)
+    guard.setAuditSink(null)
+    guard.check("p", "clipboard:read")
+    expect(sink).toHaveBeenCalledTimes(1)
+    expect(guard.getAuditLog()).toHaveLength(2)
+  })
+
+  it("is detached by clear()", () => {
+    const guard = createPermissionGuard()
+    const sink = jest.fn()
+    guard.setAuditSink(sink)
+    guard.clear()
+    guard.registerPlugin("p", ["clipboard:read"])
+    guard.check("p", "clipboard:read")
+    expect(sink).not.toHaveBeenCalled()
   })
 })

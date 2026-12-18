@@ -6,8 +6,6 @@ import { render, screen } from "@testing-library/react"
 import { PluginCustomViewHost } from "./plugin-custom-view-host"
 import type { PluginViewProps } from "@/types/plugin/plugin-view"
 
-jest.mock("@/lib/plugin/utils/analytics", () => ({ trackPluginEvent: jest.fn() }))
-
 describe("PluginCustomViewHost", () => {
   it("renders the plugin's component with its props", () => {
     const View = ({ pluginId, viewId }: PluginViewProps) => (

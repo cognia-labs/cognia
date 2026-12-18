@@ -30,6 +30,7 @@ import type {
 import type { AgentModeConfig } from "@/types/agent/agent-mode"
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
 import { buildExtensionDescriptor } from "@/lib/plugin/core/descriptor"
+import { resolvePluginRuntimeConfig } from "@/lib/plugin/core/config-references"
 import { grantPluginPermission } from "@/lib/plugin/core/transport"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { loggers } from "@cognia/logging"
@@ -870,7 +871,9 @@ export const usePluginStore = create<PluginState>()(
 
         const plugin = get().plugins[pluginId]
         if (plugin?.hooks?.onConfigChange) {
-          plugin.hooks.onConfigChange(config)
+          // The store holds the saved form; the plugin reads secrets and its
+          // person-typed `$ENV:` references resolved.
+          plugin.hooks.onConfigChange(resolvePluginRuntimeConfig(pluginId, plugin.manifest, config))
         }
 
         get().emitEvent({ type: "plugin:config-changed", pluginId, config })

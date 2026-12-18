@@ -435,7 +435,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 280
+export const CURRENT_SCHEMA_VERSION = 281
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1277,6 +1277,16 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   evalRuns:
     "&runId, datasetId, [datasetId+createdAt], createdAt, reproducibility, [config.targetKind+config.targetId+config.targetVersionId]",
   evalExperiments: "&id, projectId, state, [projectId+createdAt], updatedAt, *promptEvidenceKeys",
+  // v281 — what the plugin detail Data tab and Governance read. Hourly
+  // telemetry rollups per (plugin, hour, channel, name), written by the
+  // recorder's batched flush (`lib/db/plugin-telemetry.ts`,
+  // `lib/plugin/telemetry/recorder.ts`), and the permission guard's audit
+  // entries written through from its in-memory ring
+  // (`lib/db/plugin-audit-log.ts`, `lib/plugin/security/audit-log-store.ts`).
+  // The audit log is keyed by a minted `&id`, not `++id`: its rows are
+  // encrypted at rest and the middleware binds the key before the write.
+  pluginTelemetry: "&id, pluginId, hourStart, [pluginId+hourStart]",
+  pluginAuditLog: "&id, pluginId, timestamp, [pluginId+timestamp], permission",
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
@@ -1946,6 +1956,9 @@ export class CogniaDB extends Dexie {
   // v256 — a usage row whose write failed, kept until it is written
   // (`lib/usage/usage-write-outbox.ts`, ADR-0253 §10).
   usageWriteOutbox!: Table<import("@/lib/usage/usage-write-outbox").UsageWriteOutboxRow, string>
+  // v281 — plugin telemetry rollups and the persisted permission audit log.
+  pluginTelemetry!: Table<import("./plugin-telemetry").PluginTelemetryRow, string>
+  pluginAuditLog!: Table<import("./plugin-audit-log").PluginAuditLogRow, string>
   // v257 — pre-migration snapshots of a plugin's Dexie tables (ADR-0258).
   pluginDataSnapshots!: Table<import("./plugin-data-snapshots").PluginDataSnapshotRecord, string>
   pluginDataSnapshotRows!: Table<

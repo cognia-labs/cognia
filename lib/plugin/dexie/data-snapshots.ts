@@ -90,6 +90,25 @@ export function estimateValueBytes(value: unknown, seen = new WeakSet<object>())
   return total
 }
 
+/** Estimated bytes of `rows` rows from a sample of them: the sample's mean times the count. */
+export function extrapolateRowBytes(sample: readonly unknown[], rows: number): number {
+  if (rows === 0 || sample.length === 0) return 0
+  const sampled = sample.reduce<number>((sum, row) => sum + estimateValueBytes(row), 0)
+  return Math.ceil((sampled / sample.length) * rows)
+}
+
+/** Row count and estimated bytes of one table, from a count and a sample. */
+export async function estimatePluginTableBytes(
+  db: Dexie,
+  tableName: string
+): Promise<{ rows: number; estimatedBytes: number }> {
+  const table = db.table(tableName)
+  const rows = await table.count()
+  if (rows === 0) return { rows, estimatedBytes: 0 }
+  const sample = await table.limit(SIZE_SAMPLE_ROWS).toArray()
+  return { rows, estimatedBytes: extrapolateRowBytes(sample, rows) }
+}
+
 /** Estimated bytes of every row in `tableNames`, from a count and a sample per table. */
 export async function estimatePluginDataBytes(
   db: Dexie,
@@ -97,12 +116,7 @@ export async function estimatePluginDataBytes(
 ): Promise<number> {
   let total = 0
   for (const name of tableNames) {
-    const table = db.table(name)
-    const count = await table.count()
-    if (count === 0) continue
-    const sample = await table.limit(SIZE_SAMPLE_ROWS).toArray()
-    const sampled = sample.reduce((sum, row) => sum + estimateValueBytes(row), 0)
-    total += sample.length === 0 ? 0 : Math.ceil((sampled / sample.length) * count)
+    total += (await estimatePluginTableBytes(db, name)).estimatedBytes
   }
   return total
 }

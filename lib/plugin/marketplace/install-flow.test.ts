@@ -24,6 +24,12 @@ jest.mock("@/lib/db/plugins", () => ({
   setPluginConfig: jest.fn(),
 }))
 
+jest.mock("@/lib/plugin/core/config-references", () => ({
+  externalizePluginConfigSecrets: jest.fn(
+    async (_id: string, _manifest: unknown, config: Record<string, unknown>) => config
+  ),
+}))
+
 const mockRuntimeConfig = jest.fn()
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: {
@@ -1185,6 +1191,39 @@ describe("runMarketplaceInstall", () => {
     const installOrder = client.installPlugin.mock.invocationCallOrder[0]
     const configOrder = setPluginConfig.mock.invocationCallOrder[0]
     expect(configOrder).toBeGreaterThan(installOrder)
+  })
+
+  it("saves the keychain stand-in, not the secret, in both views", async () => {
+    const { externalizePluginConfigSecrets } = jest.requireMock(
+      "@/lib/plugin/core/config-references"
+    ) as { externalizePluginConfigSecrets: jest.Mock }
+    externalizePluginConfigSecrets.mockImplementationOnce(async () => ({ token: "$KEYCHAIN" }))
+    const client = {
+      getPlugin: jest.fn().mockResolvedValue({
+        manifest: makeManifest({
+          configSchema: {
+            type: "object",
+            properties: { token: { type: "string", secret: true } },
+          },
+        } as never),
+        name: "Demo",
+      }),
+      installPlugin: jest.fn().mockResolvedValue({ success: true }),
+    }
+    const opts = makeOpts({
+      client,
+      requestConfig: jest.fn().mockResolvedValue({ result: "save", value: { token: "sk-1" } }),
+    })
+
+    expect(await runMarketplaceInstall(opts)).toEqual({
+      status: "installed",
+      pluginId: "demo-plugin",
+    })
+    expect(externalizePluginConfigSecrets).toHaveBeenCalledWith("demo-plugin", undefined, {
+      token: "sk-1",
+    })
+    expect(setPluginConfig).toHaveBeenCalledWith("demo-plugin", { token: "$KEYCHAIN" })
+    expect(mockRuntimeConfig).toHaveBeenCalledWith("demo-plugin", { token: "$KEYCHAIN" })
   })
 
   it("does NOT call setPluginConfig when the config step was skipped", async () => {

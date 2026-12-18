@@ -31,9 +31,15 @@ interface NetworkAccess {
   allowedDomains?: string[]
 }
 
+/**
+ * `readNetworkAccess` is read at each `create`, so a webview made after the
+ * person edited the plugin's allowlist gets the edited list in its CSP. A
+ * webview already open keeps the CSP it was created with until the plugin
+ * reloads (the settings API reports that as `reloadRequired`).
+ */
 export function createWebviewAPI(
   pluginId: string,
-  networkAccess: NetworkAccess | undefined
+  readNetworkAccess: () => NetworkAccess | undefined
 ): PluginWebviewAPI {
   const api: PluginWebviewAPI = {
     create(input) {
@@ -46,7 +52,9 @@ export function createWebviewAPI(
         title: input.title,
         when: input.when,
         surface: "panel",
-        srcDoc: wrapWebviewHtml(input.html, { allowedDomains: networkAccess?.allowedDomains }),
+        srcDoc: wrapWebviewHtml(input.html, {
+          allowedDomains: readNetworkAccess()?.allowedDomains,
+        }),
       }
       const dispose = registerWebview(resolved)
       return {

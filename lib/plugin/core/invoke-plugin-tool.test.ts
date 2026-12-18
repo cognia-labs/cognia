@@ -10,6 +10,8 @@ import { pluginExecutionContext } from "./invocation-identity"
 import { allowsOcrToolCall } from "@/lib/claude/ocr-tool-gate"
 
 jest.mock("@/lib/claude/ocr-tool-gate", () => ({ allowsOcrToolCall: jest.fn(async () => true) }))
+jest.mock("@/lib/plugin/telemetry/recorder", () => ({ recordPluginTelemetry: jest.fn() }))
+import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
 /**
  * Tests for the unified plugin-tool invocation seam.
  *
@@ -580,6 +582,46 @@ describe("invokePluginTool", () => {
     )
     expect(err.message).toBe("tool blew up")
     expect(err.cause).toBe(boom)
+    expect(recordPluginTelemetry).toHaveBeenLastCalledWith({
+      pluginId: "plug-a",
+      channel: "tool",
+      name: "demo_tool",
+      durationMs: expect.any(Number),
+      ok: false,
+      errorCode: "execution-failed",
+    })
+  })
+
+  it("records a successful execution in plugin telemetry", async () => {
+    jest.mocked(recordPluginTelemetry).mockClear()
+    const execute = jest.fn().mockResolvedValue({ ok: true })
+    __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+    await invokePluginTool("plug-a", "demo_tool", {})
+    expect(recordPluginTelemetry).toHaveBeenCalledTimes(1)
+    expect(recordPluginTelemetry).toHaveBeenCalledWith({
+      pluginId: "plug-a",
+      channel: "tool",
+      name: "demo_tool",
+      durationMs: expect.any(Number),
+      ok: true,
+    })
+  })
+
+  it("records nothing for a run that never executed or was cancelled", async () => {
+    jest.mocked(recordPluginTelemetry).mockClear()
+    __setInvokePluginToolDepsForTesting(makeDeps())
+    await expectInvocationError(invokePluginTool("plug-a", "missing_tool", {}), "tool-not-found")
+    const controller = new AbortController()
+    const execute = jest.fn().mockImplementation(async () => {
+      controller.abort()
+      throw new Error("cancelled")
+    })
+    __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+    await expectInvocationError(
+      invokePluginTool("plug-a", "demo_tool", {}, { signal: controller.signal }),
+      "aborted"
+    )
+    expect(recordPluginTelemetry).not.toHaveBeenCalled()
   })
 
   it("maps an execute() rejection to aborted when the signal aborted mid-flight", async () => {

@@ -151,12 +151,14 @@ describe("PluginConfigFormContent", () => {
     expect(maxItemsInput.value).toBe("25")
   })
 
-  it("save calls setPluginConfig with current values", () => {
+  it("save calls setPluginConfig with current values", async () => {
     renderForm()
     fireEvent.click(screen.getByText("save"))
-    expect(setPluginConfigMock).toHaveBeenCalledWith(
-      "p_conf",
-      expect.objectContaining({ token: "abc", maxItems: 25 })
+    await waitFor(() =>
+      expect(setPluginConfigMock).toHaveBeenCalledWith(
+        "p_conf",
+        expect.objectContaining({ token: "abc", maxItems: 25 })
+      )
     )
   })
 
@@ -555,8 +557,9 @@ describe("PluginConfigFormContent", () => {
     )
     renderForm()
     fireEvent.click(await screen.findByText("save-custom"))
-    await Promise.resolve()
-    expect(setPluginConfigMock).toHaveBeenCalledWith("p_conf", { greeting: "bye" })
+    await waitFor(() =>
+      expect(setPluginConfigMock).toHaveBeenCalledWith("p_conf", { greeting: "bye" })
+    )
   })
 
   it("falls back to the schema form when configComponent fails to load", async () => {
@@ -602,13 +605,14 @@ describe("PluginConfigFormContent", () => {
     }
     renderForm()
     fireEvent.click(screen.getByText("save"))
-    await Promise.resolve()
-    expect(setPluginConfigMock).toHaveBeenCalledWith(
-      "p_conf",
-      expect.objectContaining({
-        db: expect.objectContaining({ host: "x" }),
-        servers: expect.arrayContaining([expect.objectContaining({ url: "a" })]),
-      })
+    await waitFor(() =>
+      expect(setPluginConfigMock).toHaveBeenCalledWith(
+        "p_conf",
+        expect.objectContaining({
+          db: expect.objectContaining({ host: "x" }),
+          servers: expect.arrayContaining([expect.objectContaining({ url: "a" })]),
+        })
+      )
     )
   })
 

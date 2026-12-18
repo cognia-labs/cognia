@@ -55,7 +55,13 @@ export const DEFAULT_POLICY: PluginsPolicy = {
   trustedFrontendPlugins: [],
 }
 
-function policyStorage(): Storage | undefined {
+/**
+ * The Storage that holds plugin policy on this host: the window's
+ * localStorage, or the value-backed Storage the CLI and headless host
+ * install. Shared by every plugin-policy key (`./plugins-policy-storage`,
+ * the rate-limit overrides in `lib/plugin/security/rate-limiter.ts`).
+ */
+export function policyStorage(): Storage | undefined {
   if (typeof window !== "undefined") return window.localStorage
   if (!isHeadlessHost() && !isCliHost()) return undefined
   // The CLI and headless host install value-backed Storage. Avoid invoking Node's

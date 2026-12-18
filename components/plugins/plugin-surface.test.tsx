@@ -6,14 +6,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PluginSurface } from "./plugin-surface"
 import type { PluginSurfaceFormFactor } from "@/types/plugin/plugin-surface"
 import { recordPluginPointDiagnostic } from "@/lib/plugin/contracts/diagnostics-store"
-import { trackPluginEvent } from "@/lib/plugin/utils/analytics"
 
 jest.mock("@/lib/plugin/contracts/diagnostics-store", () => ({
   recordPluginPointDiagnostic: jest.fn(),
-}))
-
-jest.mock("@/lib/plugin/utils/analytics", () => ({
-  trackPluginEvent: jest.fn(),
 }))
 
 jest.mock("@/stores/plugin-runtime", () => ({
@@ -119,13 +114,6 @@ describe("PluginSurface", () => {
             pointId: `surface-${formFactor}`,
             message: `Plugin surface "surface-${formFactor}" crashed while rendering: reference crash`,
             hint: "The failed compact contribution was removed without affecting the surrounding UI.",
-          })
-        )
-        expect(trackPluginEvent).toHaveBeenCalledWith(
-          expect.objectContaining({
-            pluginId: "acme.reference",
-            eventType: "error",
-            success: false,
           })
         )
       })

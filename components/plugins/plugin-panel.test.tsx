@@ -63,20 +63,6 @@ const baseRow: PluginRow = {
   updatedAt: 1,
 }
 
-/** A VS Code extension row — installed from Open VSX, not cognia's registry. */
-const vscodeRow: PluginRow = {
-  ...baseRow,
-  id: "esbenp.prettier-vscode",
-  name: "Prettier",
-  source: "marketplace",
-  type: "vscode-extension",
-  path: "/ext/esbenp.prettier-vscode",
-  manifest: {
-    id: "esbenp.prettier-vscode",
-    vscodeExtension: { identifier: "esbenp.prettier-vscode", source: "openvsx" },
-  },
-}
-
 const mockRows: PluginRow[] = [baseRow]
 
 jest.mock("dexie-react-hooks", () => ({
@@ -114,6 +100,31 @@ jest.mock("@/lib/plugin/devtools/developer-mode", () => ({
 // The cascade-uninstall spies live inside the factory (jest.mock factories
 // hit the TDZ for outer consts) and are re-exported so the test can assert
 // the two table deletes actually fired.
+// The registry sync's own behavior (catalog refresh, canonical updater
+// routing, badge stamping, failure toast) is pinned by
+// `hooks/plugins/use-plugin-registry-sync.test.ts`; here only the panel's
+// wiring of it to the header refresh is under test.
+const mockRegistrySync = { syncing: false, sync: jest.fn(async () => undefined) }
+jest.mock("@/hooks/plugins/use-plugin-registry-sync", () => ({
+  usePluginRegistrySync: () => mockRegistrySync,
+}))
+
+// A cascade uninstall of a row with no runtime record purges the plugin's
+// own Dexie tables first (a prior uninstall may have removed the package).
+const mockRemovePluginTables = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/plugin/dexie/bridge", () => ({
+  removePluginTables: (...args: unknown[]) => mockRemovePluginTables(...args),
+}))
+
+const mockDeleteTelemetry = jest.fn(async (_pluginId: string) => undefined)
+jest.mock("@/lib/plugin/telemetry/recorder", () => ({
+  deletePluginTelemetryData: (pluginId: string) => mockDeleteTelemetry(pluginId),
+}))
+const mockDeleteAuditLog = jest.fn(async (_pluginId: string) => 0)
+jest.mock("@/lib/plugin/security/audit-log-store", () => ({
+  deletePluginAuditLog: (pluginId: string) => mockDeleteAuditLog(pluginId),
+}))
+
 jest.mock("@/lib/db/schema", () => {
   const deletePermissions = jest.fn(async () => undefined)
   const deleteAnalytics = jest.fn(async () => undefined)
@@ -136,6 +147,8 @@ jest.mock("@/lib/db/schema", () => {
   }
   return {
     getDb: () => db,
+    // lib/storage/storage-manager.ts subscribes at import time.
+    onActiveDatabaseChange: () => () => undefined,
     __deletePermissions: deletePermissions,
     __deleteAnalytics: deleteAnalytics,
   }
@@ -231,7 +244,7 @@ jest.mock("@/hooks/ui", () => ({
 
 import { PluginPanel } from "./plugin-panel"
 import { getPluginMarketplace } from "@/lib/plugin/package/marketplace"
-import { deletePlugin, updatePlugin } from "@/lib/db/plugins"
+import { deletePlugin } from "@/lib/db/plugins"
 import { unregisterScheduledTasksForPlugin } from "@/lib/plugin/bridge/scheduled-task-bridge"
 import { usePluginsStore, DEFAULT_PLUGIN_FILTERS } from "@/stores/plugins"
 import { toast } from "sonner"
@@ -249,12 +262,16 @@ beforeEach(() => {
   mockSearchCacheValue = new URLSearchParams("")
   mockReplace.mockClear()
   jest.mocked(deletePlugin).mockClear()
-  jest.mocked(updatePlugin).mockClear()
   jest.mocked(unregisterScheduledTasksForPlugin).mockClear()
   jest.mocked(toast.success).mockClear()
   jest.mocked(toast.error).mockClear()
   deletePermissionsMock.mockClear()
   deleteAnalyticsMock.mockClear()
+  mockDeleteTelemetry.mockClear()
+  mockDeleteAuditLog.mockClear()
+  mockRemovePluginTables.mockClear()
+  mockRegistrySync.syncing = false
+  mockRegistrySync.sync.mockClear()
   getPluginMarketplaceMock.mockReturnValue({ checkForUpdates: jest.fn(async () => []) })
   useDeveloperModeMock.mockReset()
   useDeveloperModeMock.mockReturnValue(true)
@@ -303,10 +320,11 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(screen.getAllByText("v1.2.3").length).toBeGreaterThan(0)
   })
 
-  it("swaps the center pane to Discover when activeSection=discover", () => {
+  // The section panes load on demand (next/dynamic), so they arrive async.
+  it("swaps the center pane to Discover when activeSection=discover", async () => {
     usePluginsStore.setState({ activeSection: "discover" })
     render(<PluginPanel />, { wrapper: TooltipProvider })
-    expect(screen.getByTestId("plugin-discover-pane")).toBeInTheDocument()
+    expect(await screen.findByTestId("plugin-discover-pane")).toBeInTheDocument()
   })
 
   // The active section rides beside the title as a badge (`status` slot), not
@@ -408,11 +426,11 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(usePluginsStore.getState().governanceView).toBe("audit")
   })
 
-  it("uses the full workspace and hides plugin detail when activeSection=devtools", () => {
+  it("uses the full workspace and hides plugin detail when activeSection=devtools", async () => {
     usePluginsStore.setState({ activeSection: "devtools", detailPluginId: "plugin_x" })
     render(<PluginPanel />, { wrapper: TooltipProvider })
 
-    expect(screen.getByTestId("plugin-devtools-pane")).toBeInTheDocument()
+    expect(await screen.findByTestId("plugin-devtools-pane")).toBeInTheDocument()
     expect(screen.getByTestId("shell-right")).toBeEmptyDOMElement()
   })
 
@@ -508,78 +526,19 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(mockReplace).toHaveBeenCalledWith("/plugins", { scroll: false })
   })
 
-  it("Sync Registry never sends VS Code extension ids to the cognia registry", async () => {
-    // Same leak as the one fixed in lifecycle/updater.ts, on a second path:
-    // this button hands every installed row to the *marketplace's* own
-    // checkForUpdates, which loops getPlugin(id) against cognia's registry.
-    // An Open VSX id there tells cognia's registry what the user has
-    // installed, and can never return an answer.
-    // The parameter is typed so `mock.calls[0][0]` is reachable — an untyped
-    // `jest.fn(async () => [])` infers a zero-length tuple and won't compile.
-    const checkForUpdates = jest.fn(
-      async (_installed: Array<{ id: string; version: string }>) => []
-    )
-    getPluginMarketplaceMock.mockReturnValue({ checkForUpdates })
-    mockRows.push(vscodeRow)
-
+  it("the header refresh runs the registry sync", async () => {
     render(<PluginPanel />, { wrapper: TooltipProvider })
     await runSyncRegistry()
-
-    await waitFor(() => expect(checkForUpdates).toHaveBeenCalled())
-    const sentIds = checkForUpdates.mock.calls[0][0].map((p) => p.id)
-    expect(sentIds).not.toContain("esbenp.prettier-vscode")
-    // ...while ordinary cognia plugins are still checked as before.
-    expect(sentIds).toEqual(["plugin_x"])
+    expect(mockRegistrySync.sync).toHaveBeenCalledTimes(1)
   })
 
-  it("Sync Registry stamps manifest.updateAvailable on rows the catalog reports as stale", async () => {
-    getPluginMarketplaceMock.mockReturnValue({
-      checkForUpdates: jest.fn(async () => [{ id: "plugin_x", latestVersion: "2.0.0" }]),
-    })
-
+  it("the header refresh reads busy while the registry sync runs", () => {
+    mockRegistrySync.syncing = true
     render(<PluginPanel />, { wrapper: TooltipProvider })
-    await runSyncRegistry()
-
-    await waitFor(() => expect(jest.mocked(updatePlugin)).toHaveBeenCalled())
-    expect(jest.mocked(updatePlugin)).toHaveBeenCalledWith("plugin_x", {
-      manifest: { ...baseRow.manifest, updateAvailable: true },
-    })
+    expect(screen.getByTestId("plugin-sync-registry")).toHaveAttribute("aria-busy", "true")
   })
 
-  it("Sync Registry leaves rows alone when the flag already matches the catalog", async () => {
-    // wantsFlag === currentFlag → no write. Without this branch every sync
-    // would rewrite all 40 manifests and churn the Dexie table.
-    getPluginMarketplaceMock.mockReturnValue({ checkForUpdates: jest.fn(async () => []) })
-
-    render(<PluginPanel />, { wrapper: TooltipProvider })
-    await runSyncRegistry()
-
-    await waitFor(() => expect(toast.success).toHaveBeenCalled())
-    expect(jest.mocked(updatePlugin)).not.toHaveBeenCalled()
-  })
-
-  it("Sync Registry surfaces a toast when the registry throws", async () => {
-    // The toolbar fires this handler with `void`, so a rejection here would
-    // otherwise be an unhandled promise plus a spinner stuck on forever.
-    getPluginMarketplaceMock.mockReturnValue({
-      checkForUpdates: jest.fn(async () => {
-        throw new Error("registry down")
-      }),
-    })
-
-    render(<PluginPanel />, { wrapper: TooltipProvider })
-    await runSyncRegistry()
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(jest.mocked(toast.error).mock.calls[0][0]).toContain("registry down")
-    // The spinner has to clear even on the failure path.
-    await waitFor(() =>
-      expect(screen.getByTestId("plugin-sync-registry")).not.toHaveAttribute("aria-busy")
-    )
-    expect(screen.getByTestId("plugin-sync-registry")).not.toBeDisabled()
-  })
-
-  it("cascade uninstall also drops the plugin's permissions and analytics rows", async () => {
+  it("cascade uninstall also drops the plugin's permissions, analytics, telemetry and audit rows", async () => {
     usePluginsStore.setState({
       deleteTarget: { pluginId: "plugin_x", name: "Test Plugin" },
     })
@@ -588,11 +547,14 @@ describe("PluginPanel (3-pane shell)", () => {
     fireEvent.click(screen.getByRole("button", { name: "confirm" }))
 
     await waitFor(() => expect(jest.mocked(deletePlugin)).toHaveBeenCalledWith("plugin_x"))
-    expect(deletePermissionsMock).toHaveBeenCalled()
+    await waitFor(() => expect(deletePermissionsMock).toHaveBeenCalled())
     expect(deleteAnalyticsMock).toHaveBeenCalled()
+    expect(mockDeleteTelemetry).toHaveBeenCalledWith("plugin_x")
+    expect(mockDeleteAuditLog).toHaveBeenCalledWith("plugin_x")
+    expect(mockRemovePluginTables).toHaveBeenCalledWith(expect.any(Function), "plugin_x", "purge")
   })
 
-  it("plain uninstall leaves permissions and analytics rows in place", async () => {
+  it("plain uninstall leaves permissions, analytics, telemetry and audit rows in place", async () => {
     usePluginsStore.setState({
       deleteTarget: { pluginId: "plugin_x", name: "Test Plugin" },
     })
@@ -602,6 +564,9 @@ describe("PluginPanel (3-pane shell)", () => {
     await waitFor(() => expect(jest.mocked(deletePlugin)).toHaveBeenCalledWith("plugin_x"))
     expect(deletePermissionsMock).not.toHaveBeenCalled()
     expect(deleteAnalyticsMock).not.toHaveBeenCalled()
+    expect(mockDeleteTelemetry).not.toHaveBeenCalled()
+    expect(mockDeleteAuditLog).not.toHaveBeenCalled()
+    expect(mockRemovePluginTables).not.toHaveBeenCalled()
   })
 })
 

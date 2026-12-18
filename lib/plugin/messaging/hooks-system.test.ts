@@ -44,6 +44,9 @@ import type {
   PostChatReceiveResult,
 } from "@/types/plugin/plugin-hooks"
 
+jest.mock("@/lib/plugin/telemetry/recorder", () => ({ recordPluginTelemetry: jest.fn() }))
+import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
+
 // Mock the plugin store
 jest.mock("@/stores/plugin-runtime", () => ({
   usePluginStore: {
@@ -1753,6 +1756,49 @@ describe("executeHook timer hygiene", () => {
   })
 })
 
+describe("PluginLifecycleHooks.invokePluginCommand", () => {
+  let lifecycleHooks: PluginLifecycleHooks
+
+  beforeEach(() => {
+    lifecycleHooks = new PluginLifecycleHooks()
+    seedPlugins({ plugins: {} })
+  })
+
+  it("asks only the addressed plugin and hands it the context", async () => {
+    const other = jest.fn(() => true)
+    const target = jest.fn(() => ({ handled: true, payload: { ok: false }, message: "denied" }))
+    lifecycleHooks.registerHooks("other", { onCommand: other })
+    lifecycleHooks.registerHooks("target", { onCommand: target })
+    const context = { configCandidate: { apiKey: "sk-1" } }
+    await expect(
+      lifecycleHooks.invokePluginCommand("target", "check", [], context)
+    ).resolves.toEqual({ handled: true, payload: { ok: false }, message: "denied" })
+    expect(target).toHaveBeenCalledWith("check", [], context)
+    expect(other).not.toHaveBeenCalled()
+  })
+
+  it("lets a handler's error reach the caller", async () => {
+    lifecycleHooks.registerHooks("target", {
+      onCommand: () => {
+        throw new Error("401 from upstream")
+      },
+    })
+    await expect(lifecycleHooks.invokePluginCommand("target", "check", [])).rejects.toThrow(
+      "401 from upstream"
+    )
+  })
+
+  it("answers null for a plugin that is not running or declines", async () => {
+    await expect(lifecycleHooks.invokePluginCommand("absent", "check", [])).resolves.toBeNull()
+    lifecycleHooks.registerHooks("decliner", { onCommand: () => false })
+    await expect(lifecycleHooks.invokePluginCommand("decliner", "check", [])).resolves.toBeNull()
+    lifecycleHooks.registerHooks("legacy", { onCommand: () => true })
+    await expect(lifecycleHooks.invokePluginCommand("legacy", "check", [])).resolves.toEqual({
+      handled: true,
+    })
+  })
+})
+
 describe("PluginLifecycleHooks.dispatchOnCommand", () => {
   let lifecycleHooks: PluginLifecycleHooks
 
@@ -1877,6 +1923,46 @@ describe("PluginLifecycleHooks.dispatchOnCommand", () => {
       handled: true,
       message: "mine",
     })
+  })
+
+  it("reports acceptances and failures to telemetry, not declines", async () => {
+    jest.mocked(recordPluginTelemetry).mockClear()
+    lifecycleHooks.registerHooks("decliner", { onCommand: () => false })
+    lifecycleHooks.registerHooks("boom", {
+      onCommand: () => {
+        throw new TypeError("nope")
+      },
+    })
+    lifecycleHooks.registerHooks("ok", { onCommand: () => true })
+    await lifecycleHooks.dispatchOnCommand("run", [])
+
+    const calls = jest.mocked(recordPluginTelemetry).mock.calls.map(([event]) => event)
+    expect(calls).toEqual([
+      {
+        pluginId: "boom",
+        channel: "command",
+        name: "run",
+        durationMs: expect.any(Number),
+        ok: false,
+        errorCode: "TypeError",
+      },
+      { pluginId: "ok", channel: "command", name: "run", durationMs: expect.any(Number), ok: true },
+    ])
+  })
+
+  it("does not report a cancelled command to telemetry", async () => {
+    jest.mocked(recordPluginTelemetry).mockClear()
+    const controller = new AbortController()
+    lifecycleHooks.registerHooks("first", {
+      onCommand: () => {
+        controller.abort()
+        throw controller.signal.reason
+      },
+    })
+    await expect(
+      lifecycleHooks.dispatchOnCommand("run", [], { signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(recordPluginTelemetry).not.toHaveBeenCalled()
   })
 
   describe("python-backed plugins", () => {

@@ -45,6 +45,7 @@ import {
   toolOwnerBeforePlugin,
 } from "@/lib/ai/agent/execution/contributions/tool-contributions"
 import type { DeclaredModuleTool } from "@/lib/modules/tool-declarations"
+import { isPluginToolDisabled } from "@/lib/plugin/core/plugin-user-overrides"
 import { ASK_USER_TOOL_NAME } from "@/lib/ai/agent/execution/ask-user-tool"
 import {
   DISPATCH_AGENT_TOOL_NAME,
@@ -705,6 +706,14 @@ async function runPluginToolExec(
       const { resolvePluginToolByName, invokePluginTool } =
         await import("@/lib/plugin/core/invoke-plugin-tool")
       const resolved = await resolvePluginToolByName(request.name)
+      // A tool the person switched off is not in any agent's list; a turn that
+      // still names it (a stale plan, a replay) is refused here too.
+      if (resolved && isPluginToolDisabled(resolved.pluginId, request.name)) {
+        return {
+          ...baseResponse,
+          error: `plugin tool ${request.name} is turned off in the settings of ${resolved.pluginId}`,
+        }
+      }
       if (resolved) {
         // No per-plugin special case here on purpose. A plugin that needs the
         // host's search, page reader or model reaches them through the public

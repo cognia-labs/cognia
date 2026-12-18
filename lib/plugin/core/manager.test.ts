@@ -92,6 +92,11 @@ import {
   snapshotPermissionDecisions,
 } from "@/lib/plugin/security/permission-decisions"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
+import { startPluginTelemetry, stopPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
+import {
+  startPluginAuditLogPersistence,
+  stopPluginAuditLogPersistence,
+} from "@/lib/plugin/security/audit-log-store"
 import {
   initializePluginPermissions,
   revokePluginPermissions,
@@ -198,6 +203,17 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
     .expandLegacyPermissions,
   getPermissionGuard: jest.fn(),
   createGuardedAPI: jest.fn((_pluginId, api) => api),
+}))
+// Telemetry and the persisted audit log write to the account database; the
+// manager only starts and stops them.
+jest.mock("@/lib/plugin/telemetry/recorder", () => ({
+  startPluginTelemetry: jest.fn(),
+  stopPluginTelemetry: jest.fn(async () => undefined),
+  recordPluginTelemetry: jest.fn(),
+}))
+jest.mock("@/lib/plugin/security/audit-log-store", () => ({
+  startPluginAuditLogPersistence: jest.fn(),
+  stopPluginAuditLogPersistence: jest.fn(async () => undefined),
 }))
 // Saved permission decisions live in the account database; the stubbed guard
 // has no durable layer, so the manager's reads and writes are stubbed too.
@@ -332,6 +348,18 @@ jest.mock("@/lib/plugin/security/wasm-grant", () => {
 })
 
 import { usePluginStore } from "@/stores/plugin-runtime"
+import {
+  __resetPluginConfigReferencesForTesting,
+  __setPluginConfigReferenceBackendsForTesting,
+  refreshPluginConfigEnvironment,
+  type PluginConfigSecretBackend,
+} from "@/lib/plugin/core/config-references"
+import {
+  __resetPluginUserOverridesForTesting,
+  getCachedPluginUserOverrides,
+  loadPluginUserOverrides,
+} from "@/lib/plugin/core/plugin-user-overrides"
+import { subscribeAnyPluginConfigChange } from "@/lib/plugin/api/config-api"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
 import { DEFAULT_POLICY, readPolicy, writePolicy } from "@/lib/plugin/core/plugins-policy-storage"
 import {
@@ -386,6 +414,7 @@ describe("PluginManager", () => {
     getDurableDecisions: jest.fn(
       (_id: string) => undefined as { revoked: Set<string>; tiers: Map<string, string> } | undefined
     ),
+    isPostureConfirmed: jest.fn((_id: string, _perm: string) => false),
   }
   const mockGetSlashCommand = getSlashCommand as jest.MockedFunction<typeof getSlashCommand>
   const mockRegisterSlashCommand = registerSlashCommand as jest.MockedFunction<
@@ -460,6 +489,7 @@ describe("PluginManager", () => {
     mockGuard.getTier.mockReturnValue("silent")
     mockGuard.isRevoked.mockReset().mockReturnValue(false)
     mockGuard.getDurableDecisions.mockReset().mockReturnValue(undefined)
+    mockGuard.isPostureConfirmed.mockReset().mockReturnValue(false)
     mockGetSlashCommand.mockReset()
     mockGetSlashCommand.mockReturnValue(undefined)
     mockRegisterSlashCommand.mockReset()
@@ -776,6 +806,34 @@ describe("PluginManager", () => {
       expect(calls).not.toContainEqual(["plugin_permission_revoke", "notification"])
     })
 
+    it("withdraws a permission the strict posture moved to confirm", async () => {
+      mockGuard.getTier.mockImplementation((_id: string, perm: string) =>
+        perm === "clipboard:read" ? "confirm" : "silent"
+      )
+      mockGuard.isPostureConfirmed.mockImplementation(
+        (_id: string, perm: string) => perm === "clipboard:read"
+      )
+      mockCanUseTauriInvoke.mockReturnValue(true)
+      mockTransportCall.mockImplementation(async (command: string) =>
+        command === "plugin_permission_list" ? ["clipboard:read", "notification"] : undefined
+      )
+
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      await (
+        manager as unknown as {
+          mirrorDeclaredPermissionsToLedger: (id: string, perms: string[]) => Promise<void>
+        }
+      ).mirrorDeclaredPermissionsToLedger("perm-plugin", ["clipboard:read", "notification"])
+
+      const calls = mockTransportCall.mock.calls.map(([command, args]) => [
+        command,
+        (args as { permission?: string }).permission,
+      ])
+      expect(calls).toContainEqual(["plugin_permission_revoke", "clipboard:read"])
+      expect(calls).not.toContainEqual(["plugin_permission_grant", "clipboard:read"])
+      expect(calls).toContainEqual(["plugin_permission_grant", "notification"])
+    })
+
     it("does not turn a failed ledger mirror into runtime dirt", async () => {
       // A failed `plugin_permission_grant` used to land in
       // `runtimeCleanupFailures`, which is the "teardown unconfirmed" map. That
@@ -902,6 +960,122 @@ describe("PluginManager", () => {
         domains: ["api.example.com"],
         rules,
       })
+    })
+
+    describe("the person's allowlist edits", () => {
+      type Internals = {
+        syncEffectiveNetworkAllowlistToHost(
+          id: string,
+          manifest: PluginManifest,
+          clearWhenUndeclared: boolean
+        ): Promise<void>
+        applyUserOverridesToRunningPlugin(id: string): Promise<void>
+      }
+
+      afterEach(() => __resetPluginUserOverridesForTesting())
+
+      it("pushes the declaration with the edits applied", async () => {
+        mockInvoke.mockResolvedValue(undefined)
+        ;(getPlugin as jest.Mock).mockResolvedValue({
+          userOverrides: { network: { added: ["granted.test"], removed: ["cdn.test"] } },
+        })
+        await loadPluginUserOverrides("net-plugin")
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        await (manager as unknown as Internals).syncEffectiveNetworkAllowlistToHost(
+          "net-plugin",
+          {
+            ...createManifest("net-plugin"),
+            networkAccess: { allowedDomains: ["api.test", "cdn.test"], reasoning: "r" },
+          },
+          false
+        )
+        expect(mockInvoke).toHaveBeenCalledWith("plugin_set_network_allowlist", {
+          pluginId: "net-plugin",
+          domains: ["api.test", "granted.test"],
+          rules: [],
+        })
+      })
+
+      it("pushes nothing for an undeclared plugin at load, and an empty list to withdraw", async () => {
+        mockInvoke.mockResolvedValue(undefined)
+        const manager = new PluginManager({ pluginDirectory: "/plugins" }) as unknown as Internals
+        await manager.syncEffectiveNetworkAllowlistToHost(
+          "net-plugin",
+          createManifest("net-plugin"),
+          false
+        )
+        expect(mockInvoke).not.toHaveBeenCalledWith(
+          "plugin_set_network_allowlist",
+          expect.anything()
+        )
+        await manager.syncEffectiveNetworkAllowlistToHost(
+          "net-plugin",
+          createManifest("net-plugin"),
+          true
+        )
+        expect(mockInvoke).toHaveBeenCalledWith("plugin_set_network_allowlist", {
+          pluginId: "net-plugin",
+          domains: [],
+          rules: [],
+        })
+      })
+
+      it("re-pushes a running plugin's allowlist after an edit, and skips one that is not running", async () => {
+        mockInvoke.mockResolvedValue(undefined)
+        const manifest = {
+          ...createManifest("net-plugin"),
+          networkAccess: { allowedDomains: ["api.test"], reasoning: "r" },
+        }
+        const plugins = { "net-plugin": { manifest, status: "disabled" } }
+        mockGetState.mockReturnValue({ plugins })
+        const manager = new PluginManager({ pluginDirectory: "/plugins" }) as unknown as Internals
+        await manager.applyUserOverridesToRunningPlugin("net-plugin")
+        expect(mockInvoke).not.toHaveBeenCalledWith(
+          "plugin_set_network_allowlist",
+          expect.anything()
+        )
+        plugins["net-plugin"].status = "enabled"
+        await manager.applyUserOverridesToRunningPlugin("net-plugin")
+        await manager.applyUserOverridesToRunningPlugin("missing")
+        expect(mockInvoke).toHaveBeenCalledTimes(1)
+        expect(mockInvoke).toHaveBeenCalledWith("plugin_set_network_allowlist", {
+          pluginId: "net-plugin",
+          domains: ["api.test"],
+          rules: [],
+        })
+      })
+    })
+
+    it("gives the plugin's hooks its resolved config and subscribers the saved form", async () => {
+      ;(getPlugin as jest.Mock).mockResolvedValue({
+        userOverrides: { envReferences: [{ path: ["url"], name: "MANAGER_TEST_URL" }] },
+      })
+      await loadPluginUserOverrides("cfg-plugin")
+      __setPluginConfigReferenceBackendsForTesting({
+        env: {
+          supported: () => true,
+          read: async (names) =>
+            Object.fromEntries(names.map((name) => [name, "https://resolved.test"])),
+        },
+      })
+      await refreshPluginConfigEnvironment(["MANAGER_TEST_URL"])
+      mockGetState.mockReturnValue({
+        plugins: { "cfg-plugin": { manifest: createManifest("cfg-plugin"), status: "enabled" } },
+      })
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      const dispatch = jest.spyOn(manager.getHooksManager(), "dispatchOnConfigChange")
+      const seen: unknown[] = []
+      const off = subscribeAnyPluginConfigChange((_id, config) => seen.push(config))
+      try {
+        await manager.notifyPluginConfigChanged("cfg-plugin", { url: "$ENV:MANAGER_TEST_URL" })
+        expect(dispatch).toHaveBeenCalledWith("cfg-plugin", { url: "https://resolved.test" })
+        expect(seen).toEqual([{ url: "$ENV:MANAGER_TEST_URL" }])
+      } finally {
+        off()
+        dispatch.mockRestore()
+        __resetPluginConfigReferencesForTesting()
+        __resetPluginUserOverridesForTesting()
+      }
     })
   })
 
@@ -4157,6 +4331,54 @@ describe("PluginManager", () => {
   })
 
   describe("uninstallPlugin", () => {
+    it("purges the plugin's keychain config secrets and forgets its overrides", async () => {
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      const unload = jest
+        .spyOn(
+          manager as unknown as { unloadPluginInner(pluginId: string): Promise<void> },
+          "unloadPluginInner"
+        )
+        .mockImplementation(async () => undefined)
+      const removed: string[] = []
+      const keychain: PluginConfigSecretBackend = {
+        read: async () => null,
+        write: async () => undefined,
+        remove: async (ref) => void removed.push(`${ref.pluginId}/${ref.field}`),
+      }
+      __setPluginConfigReferenceBackendsForTesting({ secrets: keychain })
+      ;(getPlugin as jest.Mock).mockResolvedValue({ userOverrides: { disabledTools: ["t"] } })
+      await loadPluginUserOverrides("to-remove")
+      mockGetState.mockReturnValue({
+        plugins: {
+          "to-remove": {
+            manifest: {
+              ...createManifest("to-remove"),
+              configSchema: {
+                type: "object",
+                properties: { apiKey: { type: "string", secret: true } },
+              },
+            },
+            status: "enabled",
+            source: "local",
+            path: "/plugins/to-remove",
+            config: { apiKey: "$KEYCHAIN" },
+          },
+        },
+        uninstallPlugin: jest.fn(async () => undefined),
+        setPluginError: jest.fn(),
+        setPluginStatus: jest.fn(),
+      })
+      mockInvoke.mockResolvedValue(undefined)
+      try {
+        await manager.uninstallPlugin("to-remove")
+        expect(removed).toEqual(["to-remove/apiKey"])
+        expect(getCachedPluginUserOverrides("to-remove")).toEqual({})
+      } finally {
+        unload.mockRestore()
+        __resetPluginConfigReferencesForTesting()
+        __resetPluginUserOverridesForTesting()
+      }
+    })
     it("revokes provider connections while registered, before deactivating the plugin", async () => {
       const manager = new PluginManager({ pluginDirectory: "/plugins" })
       const order: string[] = []
@@ -7139,6 +7361,12 @@ describe("PluginManager", () => {
       await manager.initialize()
 
       expect(restore).toHaveBeenCalledTimes(1)
+      // Telemetry and the persisted audit log start with the manager and stop with it.
+      expect(startPluginTelemetry).toHaveBeenCalled()
+      expect(startPluginAuditLogPersistence).toHaveBeenCalled()
+      manager.dispose()
+      expect(stopPluginTelemetry).toHaveBeenCalled()
+      expect(stopPluginAuditLogPersistence).toHaveBeenCalled()
     })
 
     it("retires a native dirty record left by a previous host epoch", async () => {
@@ -9390,8 +9618,10 @@ describe("PluginManager", () => {
             expect((await db.table("pluginDexieMeta").get(id)).appliedMigrationVersion).toBe(2)
             store.plugins[id].manifest = { ...plugin.manifest, version: "3.0.0" }
           }
+          // Every row read sees it: the load also reads the row for the
+          // plugin's config and overrides before the migration baseline.
           if (mode === "known")
-            (getPlugin as jest.Mock).mockResolvedValueOnce({ lastActivatedVersion: "2.0.0" })
+            (getPlugin as jest.Mock).mockResolvedValue({ lastActivatedVersion: "2.0.0" })
           await manager.enablePlugin(id)
           expect(v2).not.toHaveBeenCalled()
           expect(v3).toHaveBeenCalledTimes(mode === "boot" || mode === "known" ? 1 : 0)

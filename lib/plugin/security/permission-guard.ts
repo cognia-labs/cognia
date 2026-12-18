@@ -15,6 +15,7 @@ import { CANONICAL_PLUGIN_PERMISSION_IDS } from "@cognia/plugin-contract/contrac
 
 import { getPluginConsentBroker } from "./consent-broker"
 import { pluginRuntimeAccountAvailable } from "./account-runtime-gate"
+import { getPluginSecurityPosture } from "./security-posture"
 
 // =============================================================================
 // Types
@@ -25,7 +26,10 @@ import { pluginRuntimeAccountAvailable } from "./account-runtime-gate"
  * Computer Use 3-tier model.
  *
  *   - `silent`  — allow as long as the manifest declared the permission.
- *                 Backward-compat default for every existing grant.
+ *                 Backward-compat default for every existing grant under the
+ *                 `balanced` posture. Under `strict`, a declared permission
+ *                 that would be silent confirms instead, unless the person
+ *                 saved an `allow` decision for it (see `getTier`).
  *   - `confirm` — require an interactive consent overlay each call,
  *                 unless the user has chosen "Always allow this session"
  *                 in the ConsentBroker.
@@ -93,6 +97,9 @@ export interface PermissionGuardConfig {
 }
 
 type PermissionRequestHandler = (request: PermissionRequest) => Promise<boolean>
+
+/** Receives every audit entry as it is recorded (the persisted audit log). */
+export type PermissionAuditSink = (entry: PermissionAuditEntry) => void
 
 // =============================================================================
 // Permission Definitions
@@ -466,6 +473,9 @@ export class PermissionGuard {
   private denials: Map<string, PermissionDenial[]> = new Map()
   private auditLog: PermissionAuditEntry[] = []
   private auditListeners = new Set<() => void>()
+  private auditSink: PermissionAuditSink | null = null
+  /** What each registered plugin's manifest declared (legacy names expanded). */
+  private declared = new Map<string, ReadonlySet<PluginPermission>>()
   private requestHandler: PermissionRequestHandler | null = null
   private pendingRequests: Map<string, Promise<boolean>> = new Map()
   private permissionListeners = new Set<() => void>()
@@ -515,6 +525,7 @@ export class PermissionGuard {
     }
 
     this.grants.set(pluginId, grantMap)
+    this.declared.set(pluginId, new Set(effective))
     this.denials.set(pluginId, [])
 
     // Hardened posture (opt-in): force declared dangerous permissions to the
@@ -586,6 +597,38 @@ export class PermissionGuard {
   }
 
   /**
+   * The tier a plugin's permission has when nobody chose one, under the
+   * active posture: {@link getDefaultTier}, except that under `strict` a
+   * permission the plugin declared confirms instead of running silently.
+   */
+  getEffectiveDefaultTier(pluginId: string, permission: PluginPermission): PluginPermissionTier {
+    const tier = this.getDefaultTier(permission)
+    if (tier !== "silent") return tier
+    return getPluginSecurityPosture() === "strict" && this.isDeclared(pluginId, permission)
+      ? "confirm"
+      : tier
+  }
+
+  /** Whether the plugin's manifest declared `permission` (legacy names expanded). */
+  isDeclared(pluginId: string, permission: PluginPermission): boolean {
+    return this.declared.get(pluginId)?.has(permission) ?? false
+  }
+
+  /**
+   * Whether the `strict` posture is what makes this permission confirm: the
+   * plugin declared it, its own tier is silent, and the person did not save
+   * an `allow` decision for it. A silent tier set live without a saved
+   * decision (a choice under `balanced` that matched the default and so was
+   * not pinned) does not exempt it.
+   */
+  isPostureConfirmed(pluginId: string, permission: PluginPermission): boolean {
+    if (getPluginSecurityPosture() !== "strict") return false
+    if (!this.isDeclared(pluginId, permission)) return false
+    if ((this.tiers.get(pluginId)?.get(permission) ?? "silent") !== "silent") return false
+    return this.durable.get(pluginId)?.tiers.get(permission) !== "silent"
+  }
+
+  /**
    * Update one permission in a plugin's standing decisions (in memory; the
    * caller persists it). `revoked` and `tier` are each left alone when
    * omitted; `tier: null` returns the permission to its default tier.
@@ -608,6 +651,7 @@ export class PermissionGuard {
   unregisterPlugin(pluginId: string): void {
     this.revokedPermissions.set(pluginId, new Set(CANONICAL_PLUGIN_PERMISSION_IDS))
     this.grants.delete(pluginId)
+    this.declared.delete(pluginId)
     this.denials.delete(pluginId)
     this.tiers.delete(pluginId)
     this.notifyPermissionChanges()
@@ -636,12 +680,17 @@ export class PermissionGuard {
   // ===========================================================================
 
   /**
-   * Read the tier configured for (pluginId, permission). Returns "silent"
-   * for any (plugin, permission) that has not been explicitly tiered —
-   * the historical implicit-grant behavior.
+   * The tier in force for (pluginId, permission). An untiered permission is
+   * "silent" — the historical implicit-grant behavior — except under the
+   * `strict` posture, where a declared permission that would be silent
+   * confirms each call unless the person saved an `allow` decision for it
+   * ({@link isPostureConfirmed}). Read on every check, so a posture change
+   * takes effect on the next call.
    */
   getTier(pluginId: string, permission: PluginPermission): PluginPermissionTier {
-    return this.tiers.get(pluginId)?.get(permission) ?? "silent"
+    const tier = this.tiers.get(pluginId)?.get(permission) ?? "silent"
+    if (tier === "silent" && this.isPostureConfirmed(pluginId, permission)) return "confirm"
+    return tier
   }
 
   /**
@@ -665,8 +714,9 @@ export class PermissionGuard {
   }
 
   /**
-   * Return every non-default tier row for `pluginId`. Empty array if the
-   * plugin has no overrides (everything defaults to "silent").
+   * Return every explicitly set tier row for `pluginId` (manifest defaults
+   * and saved decisions). Empty array if the plugin has none. The posture's
+   * effect is not listed here; read it per permission with `getTier`.
    */
   getTiersForPlugin(pluginId: string): Array<{
     permission: PluginPermission
@@ -970,19 +1020,36 @@ export class PermissionGuard {
   ): void {
     if (!this.config.auditEnabled) return
 
-    this.auditLog.push({
+    const entry: PermissionAuditEntry = {
       pluginId,
       permission,
       action,
       allowed,
       timestamp: Date.now(),
       context,
-    })
+    }
+    this.auditLog.push(entry)
 
     if (this.auditLog.length > this.config.maxAuditEntries + 256) {
       this.auditLog = this.auditLog.slice(-this.config.maxAuditEntries)
     }
+    if (this.auditSink) {
+      try {
+        this.auditSink({ ...entry })
+      } catch {
+        // Persisting the log must never disrupt permission enforcement; the
+        // in-memory ring above already holds the entry.
+      }
+    }
     this.notifyAuditListeners()
+  }
+
+  /**
+   * Hand every future audit entry to `sink` as well as the in-memory ring
+   * (`lib/plugin/security/audit-log-store.ts` persists them). `null` detaches.
+   */
+  setAuditSink(sink: PermissionAuditSink | null): void {
+    this.auditSink = sink
   }
 
   subscribeAuditLog(listener: () => void): () => void {
@@ -1096,8 +1163,10 @@ export class PermissionGuard {
     this.durable.clear()
     this.revokedPermissions.clear()
     this.grants.clear()
+    this.declared.clear()
     this.denials.clear()
     this.auditLog = []
+    this.auditSink = null
     this.pendingRequests.clear()
     this.tiers.clear()
     this.tierListeners.clear()

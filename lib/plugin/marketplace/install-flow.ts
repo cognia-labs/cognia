@@ -18,6 +18,7 @@ import type { PluginBinaryRequirement, PluginManifest, PluginPermission } from "
 import type { PluginIntentPauseLease } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginManager } from "@/lib/plugin/core/manager"
 import { listPlugins, getPlugin, setPluginConfig } from "@/lib/db/plugins"
+import { externalizePluginConfigSecrets } from "@/lib/plugin/core/config-references"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { pluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 import { ConflictDetector, createPluginRegistration } from "@/lib/plugin/package/conflict-detector"
@@ -940,14 +941,22 @@ async function runReviewedInstall(
 
   if (configValue !== undefined && !client.supportsTransactionalConfig) {
     try {
-      if (!(await getPlugin(pluginId))) {
+      const installed = await getPlugin(pluginId)
+      if (!installed) {
         throw new Error(`Installed plugin metadata is missing: ${pluginId}`)
       }
-      await setPluginConfig(pluginId, configValue)
+      // Secret fields go to the keychain on the desktop; both views keep the
+      // stand-in, exactly as a later settings save would leave them.
+      const savedConfig = await externalizePluginConfigSecrets(
+        pluginId,
+        installed.manifest,
+        configValue
+      )
+      await setPluginConfig(pluginId, savedConfig)
       // The first activation reads the runtime store as well as Dexie. Keep
       // both views aligned only after the durable write succeeds.
       const store = usePluginStore.getState()
-      if (store.plugins[pluginId]) store.setPluginConfig(pluginId, configValue)
+      if (store.plugins[pluginId]) store.setPluginConfig(pluginId, savedConfig)
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
       // The manager finished a successful install — the user's intent

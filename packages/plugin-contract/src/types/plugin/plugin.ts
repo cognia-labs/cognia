@@ -770,6 +770,13 @@ export interface PluginManifest {
   /** Default configuration values */
   defaultConfig?: Record<string, unknown>
 
+  /**
+   * A credential / connection check the person can run from the plugin's
+   * settings before saving. Names one of the plugin's own `commands[]`; the
+   * host runs it with the unsaved values as `PluginCommandContext.configCandidate`.
+   */
+  configTest?: PluginConfigTestDeclaration
+
   // Permissions
   /** Required permissions */
   permissions?: PluginPermission[]
@@ -1680,6 +1687,38 @@ export interface PluginConfigSchema {
 }
 
 /**
+ * `manifest.configTest`: how the settings page checks a configuration before
+ * the person saves it ("Test connection").
+ *
+ * The host dispatches `command` like any other manifest command, to this
+ * plugin only, with the unsaved configuration in
+ * `PluginCommandContext.configCandidate` and an abort signal that fires at
+ * `timeoutMs`. Secret fields arrive with their real values (a secret the
+ * person did not retype is read back from where the host keeps it), and
+ * `$ENV:NAME` references the person typed arrive resolved. The handler
+ * answers with a `PluginCommandResult`:
+ *
+ *   - `{ handled: true, payload: { ok: true }, message }`: the check passed;
+ *   - `{ handled: true, payload: { ok: false }, message }`: it ran and failed,
+ *     `message` says why (shown to the person, so keep secrets out of it);
+ *   - a thrown error is reported as a failure carrying its message;
+ *   - `true` or `{ handled: true }` without a boolean `payload.ok` counts as
+ *     passed, because the handler finished without objecting.
+ *
+ * The command must not persist the candidate: it is not the saved config.
+ */
+export interface PluginConfigTestDeclaration {
+  /** One of this plugin's own `commands[].id`, without the plugin prefix. */
+  command: string
+  /**
+   * How long the host waits, in milliseconds, before reporting a timeout and
+   * aborting the handler's signal. Whole milliseconds from 1000 to 120000;
+   * the host uses 15000 when absent.
+   */
+  timeoutMs?: number
+}
+
+/**
  * VS Code-style configuration scope. Advisory today (cognia has a single
  * config store per plugin); persisted + validated so a future per-resource
  * override layer can honour it without a schema change.
@@ -1701,12 +1740,14 @@ export interface PluginConfigProperty {
   default?: unknown
   enum?: unknown[]
   /**
-   * When `true`, the field's value is stored in the OS keyring under the
-   * plugin's `plugin:<id>` namespace instead of the plaintext plugin-config
-   * store, and is exposed to the plugin only via
-   * `ctx.configuration.getSecret(path)` / `hasSecret(path)` (gated by the
-   * `secrets:read` permission). Constraints, enforced by
-   * `validateConfigSchema` / `validatePluginConfig`:
+   * When `true`, the value is a credential. On the desktop the host keeps it
+   * in the OS keychain and stores only the `$KEYCHAIN` stand-in in the
+   * plugin's saved config, so it never reaches the database, sync, backups,
+   * cogsets or cogpacks; builds without a keychain keep it in the saved
+   * config. Either way the plugin reads the real value through
+   * `ctx.configuration` and `ctx.config` as before. The person may enter
+   * `$ENV:NAME` instead of a value to use an environment variable. Constraints,
+   * enforced by `validateConfigSchema` / `validatePluginConfig`:
    *   - Only valid on `type: "string"` fields (Phase 1).
    *   - Incompatible with `default` — a secret must not travel with the
    *     manifest.
@@ -2232,6 +2273,12 @@ export interface PluginCommandContext {
    * prompt template, a snippet of code). Present on the slash-command path.
    */
   rawArgs?: string
+  /**
+   * The unsaved configuration to check, present only when the host runs this
+   * command as the manifest's `configTest`. Secrets and the person's
+   * `$ENV:NAME` references are resolved to real values. Never persist it.
+   */
+  configCandidate?: Record<string, unknown>
 }
 
 /**

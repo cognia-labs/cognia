@@ -30,6 +30,12 @@ jest.mock("@/stores/plugin-runtime/plugin-store", () => ({
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }))
+jest.mock("@/lib/plugin/telemetry/recorder", () => ({
+  deletePluginTelemetryData: jest.fn(async () => 0),
+}))
+jest.mock("@/lib/plugin/security/audit-log-store", () => ({
+  deletePluginAuditLog: jest.fn(async () => 0),
+}))
 
 import { toast } from "sonner"
 import { deletePlugin } from "@/lib/db/plugins"
@@ -39,6 +45,8 @@ import { getPluginManager } from "@/lib/plugin/core/manager"
 import { isMirroredPluginClient } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { usePluginsStore } from "@/stores/plugins"
+import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
+import { deletePluginTelemetryData } from "@/lib/plugin/telemetry/recorder"
 
 import {
   PluginUninstallBlockedError,
@@ -118,6 +126,8 @@ describe("uninstallPluginForHost", () => {
     expect(uninstallPlugin).toHaveBeenCalledWith("p1", { purgeData: false })
     expect(order).toEqual(["manager", "scheduled", "row"])
     expect(permissionsDelete).not.toHaveBeenCalled()
+    expect(deletePluginTelemetryData).not.toHaveBeenCalled()
+    expect(deletePluginAuditLog).not.toHaveBeenCalled()
   })
 
   it("purges plugin data and cascades the host rows when asked", async () => {
@@ -125,6 +135,8 @@ describe("uninstallPluginForHost", () => {
     expect(uninstallPlugin).toHaveBeenCalledWith("p1", { purgeData: true })
     expect(permissionsDelete).toHaveBeenCalled()
     expect(analyticsDelete).toHaveBeenCalled()
+    expect(deletePluginTelemetryData).toHaveBeenCalledWith("p1")
+    expect(deletePluginAuditLog).toHaveBeenCalledWith("p1")
   })
 
   it("keeps the row when the manager refuses", async () => {

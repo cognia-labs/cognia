@@ -39,6 +39,42 @@ export function isValidPluginVersion(version: string): boolean {
   return /^\d/.test(version) && version === version.trim() && valid(version) !== null
 }
 
+/** Bounds for `manifest.configTest.timeoutMs`, in milliseconds. */
+export const CONFIG_TEST_TIMEOUT_MS = { min: 1000, max: 120_000, default: 15_000 } as const
+
+/**
+ * The value a saved config holds in place of a secret the host keeps in the OS
+ * keychain. It means "set, stored elsewhere", never the secret itself, and is
+ * only meaningful on a `secret: true` field.
+ */
+export const PLUGIN_CONFIG_KEYCHAIN_REFERENCE = "$KEYCHAIN"
+
+/** `$ENV:NAME`, with `NAME` a portable environment variable name. */
+const PLUGIN_CONFIG_ENV_REFERENCE = /^\$ENV:([A-Za-z_][A-Za-z0-9_]*)$/
+
+/**
+ * The environment variable a `$ENV:NAME` config value refers to, or null when
+ * `value` is not such a reference. Whether the host resolves it is the host's
+ * decision (only references the person typed, on the desktop); this only
+ * reads the syntax.
+ */
+export function parsePluginConfigEnvReference(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const match = PLUGIN_CONFIG_ENV_REFERENCE.exec(value)
+  return match ? match[1] : null
+}
+
+/**
+ * True when a saved string stands for a value kept elsewhere: an environment
+ * reference anywhere, or the keychain stand-in on a secret field. Format
+ * checks (length, pattern, enum) describe the real value, so they do not
+ * apply to the reference.
+ */
+function isConfigReference(value: string, schema: PluginConfigProperty): boolean {
+  if (parsePluginConfigEnvReference(value) !== null) return true
+  return schema.secret === true && value === PLUGIN_CONFIG_KEYCHAIN_REFERENCE
+}
+
 export function validatePluginConfig(
   config: Record<string, unknown>,
   schema?: PluginConfigSchema
@@ -104,6 +140,10 @@ function validateConfigValueWithErrors(
       code: "invalid_type",
       message: `Config field "${name}" must be an integer`,
     })
+  }
+
+  if (schema.type === "string" && typeof value === "string" && isConfigReference(value, schema)) {
+    return errors
   }
 
   // Enum check

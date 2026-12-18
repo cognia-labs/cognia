@@ -91,6 +91,15 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import * as pluginPiiGate from "@/lib/plugin/api/plugin-pii-gate"
 import { getSecret } from "@/lib/keyring"
+import {
+  __resetPluginConfigReferencesForTesting,
+  __setPluginConfigReferenceBackendsForTesting,
+  refreshPluginConfigEnvironment,
+} from "./config-references"
+import {
+  __resetPluginUserOverridesForTesting,
+  __setPluginUserOverridesForTesting,
+} from "./plugin-user-overrides"
 import { readSharedMemory, queryTwinMemory } from "@/lib/plugin/agent-sdk/context-providers"
 jest.mock("@/lib/plugin/agent-sdk/context-providers", () => ({
   ...jest.requireActual("@/lib/plugin/agent-sdk/context-providers"),
@@ -3783,6 +3792,22 @@ describe("agent imperative API", () => {
         },
       })
 
+    it("follows an allowlist edit on the next request, without a new context", async () => {
+      const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
+      try {
+        await expect(ctx.network.fetch("https://granted.test/x")).rejects.toThrow()
+        expect(fetchMock).not.toHaveBeenCalled()
+        __setPluginUserOverridesForTesting(PLUGIN_ID, {
+          network: { added: ["granted.test"], removed: ["api.example.com"] },
+        })
+        await ctx.network.fetch("https://granted.test/x")
+        expect(fetchMock).toHaveBeenCalledWith("https://granted.test/x", expect.anything())
+        await expect(ctx.network.fetch("https://api.example.com/x")).rejects.toThrow()
+      } finally {
+        __resetPluginUserOverridesForTesting()
+      }
+    })
+
     it.each([
       ["fetch", 8],
       ["download", 20],
@@ -4966,6 +4991,30 @@ describe("ctx.config", () => {
     // The store replaces the config object on every settings change.
     mockStorePlugins["test-plugin"] = { config: { privacyMode: true } }
     expect(context.config).toEqual({ privacyMode: true })
+  })
+
+  it("reads the person's environment references and keychain secrets resolved", async () => {
+    __setPluginUserOverridesForTesting("test-plugin", {
+      envReferences: [{ path: ["endpoint"], name: "CONTEXT_TEST_ENDPOINT" }],
+    })
+    __setPluginConfigReferenceBackendsForTesting({
+      env: {
+        supported: () => true,
+        read: async (names) => Object.fromEntries(names.map((name) => [name, "https://env.test"])),
+      },
+    })
+    try {
+      await refreshPluginConfigEnvironment(["CONTEXT_TEST_ENDPOINT"])
+      const context = createFullPluginContext(createMockPlugin(), mockManager)
+      mockStorePlugins["test-plugin"] = {
+        config: { endpoint: "$ENV:CONTEXT_TEST_ENDPOINT", picked: "$ENV:HOME" },
+      }
+      // Only the reference the person typed resolves; one the plugin wrote stays literal.
+      expect(context.config).toEqual({ endpoint: "https://env.test", picked: "$ENV:HOME" })
+    } finally {
+      __resetPluginConfigReferencesForTesting()
+      __resetPluginUserOverridesForTesting()
+    }
   })
 })
 

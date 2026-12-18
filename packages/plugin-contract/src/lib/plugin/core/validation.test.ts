@@ -5489,3 +5489,69 @@ describe("validatePluginManifest configSchema label keys", () => {
     expect(codesOf(validatePluginManifest(manifest))).toContain("manifest.i18n.key.missing")
   })
 })
+
+describe("manifest.configTest", () => {
+  const manifestWith = (configTest: unknown, extra: Record<string, unknown> = {}) =>
+    ({
+      id: "acme-search",
+      name: "Acme Search",
+      version: "1.0.0",
+      description: "Search Acme",
+      type: "frontend",
+      capabilities: ["tools"],
+      main: "index.js",
+      commands: [{ id: "check-credentials", name: "Check credentials" }],
+      configSchema: {
+        type: "object",
+        properties: { apiKey: { type: "string", secret: true } },
+      },
+      configTest,
+      ...extra,
+    }) as unknown as PluginManifest
+  const diagnosticsOf = (manifest: PluginManifest) =>
+    (validatePluginManifest(manifest).diagnostics ?? []).filter((d) =>
+      d.field.startsWith("configTest")
+    )
+
+  it("accepts a declared command with an in-range timeout", () => {
+    const result = validatePluginManifest(
+      manifestWith({ command: "check-credentials", timeoutMs: 20_000 })
+    )
+    expect(result.valid).toBe(true)
+    expect(diagnosticsOf(manifestWith({ command: "check-credentials" }))).toEqual([])
+  })
+
+  it("refuses a command the plugin does not declare", () => {
+    const manifest = manifestWith({ command: "acme-search.check-credentials" })
+    expect(validatePluginManifest(manifest).valid).toBe(false)
+    expect(diagnosticsOf(manifest).map((d) => d.code)).toEqual([
+      "manifest.configTest.command.unknown",
+    ])
+  })
+
+  it.each([
+    [{}, "manifest.configTest.command.missing"],
+    [{ command: "  " }, "manifest.configTest.command.missing"],
+    ["check-credentials", "manifest.configTest.invalid_type"],
+    [{ command: "check-credentials", timeoutMs: 999 }, "manifest.configTest.timeoutMs.invalid"],
+    [{ command: "check-credentials", timeoutMs: 120_001 }, "manifest.configTest.timeoutMs.invalid"],
+    [{ command: "check-credentials", timeoutMs: 1500.5 }, "manifest.configTest.timeoutMs.invalid"],
+    [{ command: "check-credentials", retries: 2 }, "manifest.configTest.unknown_field"],
+  ])("refuses %j with %s", (configTest, code) => {
+    const manifest = manifestWith(configTest)
+    expect(validatePluginManifest(manifest).valid).toBe(false)
+    expect(diagnosticsOf(manifest).map((d) => d.code)).toContain(code)
+  })
+
+  it("warns, without failing, when there is no configSchema to test", () => {
+    const manifest = manifestWith({ command: "check-credentials" }, { configSchema: undefined })
+    const result = validatePluginManifest(manifest)
+    expect(result.valid).toBe(true)
+    expect(diagnosticsOf(manifest)).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        code: "manifest.configTest.no_config_schema",
+      }),
+    ])
+  })
+})

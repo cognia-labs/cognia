@@ -19,6 +19,11 @@ jest.mock("@/stores/plugin-runtime", () => ({
     getState: jest.fn(),
   },
 }))
+jest.mock("@/lib/plugin/core/plugin-user-overrides", () => ({
+  isPluginToolDisabled: jest.fn(() => false),
+}))
+
+import { isPluginToolDisabled } from "@/lib/plugin/core/plugin-user-overrides"
 
 const mockedUsePluginStore = usePluginStore as jest.Mocked<typeof usePluginStore>
 
@@ -112,6 +117,19 @@ describe("buildPluginToolsManifest", () => {
     })
     const result = buildPluginToolsManifest()
     expect(pluginsOnly(result).map((t) => t.name)).toEqual(["a"])
+  })
+
+  it("leaves out the tools the person switched off, and only those", () => {
+    ;(isPluginToolDisabled as jest.Mock).mockImplementation(
+      (pluginId: string, tool: string) => pluginId === "alpha" && tool === "t_a2"
+    )
+    setStore({
+      alpha: makePlugin("alpha", { tools: [makeTool("t_a1"), makeTool("t_a2")] }),
+      beta: makePlugin("beta", { tools: [makeTool("t_a2")] }),
+    })
+    const result = pluginsOnly(buildPluginToolsManifest())
+    expect(result.map((t) => `${t.pluginId}/${t.name}`)).toEqual(["alpha/t_a1", "beta/t_a2"])
+    ;(isPluginToolDisabled as jest.Mock).mockImplementation(() => false)
   })
 
   it("flattens multiple tools across multiple enabled plugins", () => {

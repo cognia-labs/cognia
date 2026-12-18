@@ -154,6 +154,22 @@ it("stores an update with the extension that owns the setting, validated, before
   )
 })
 
+it("sends hosts the resolved config but writes updates against the saved one", async () => {
+  const h = setup()
+  h.setPlugins([
+    {
+      id: "ext.a",
+      schema: schemaA,
+      config: { "a.size": 5, "a.mode": "$ENV:MODE" },
+      resolvedConfig: { "a.size": 5, "a.mode": "y" },
+    },
+  ])
+  await pushVscodeConfiguration("ext.a")
+  expect(h.sent.at(-1)?.[2]).toMatchObject({ values: { "a.size": 5, "a.mode": "y" } })
+  await h.call({ extensionId: "ext.a", key: "a.size", value: 7, target: 1 })
+  expect(h.deps.apply).toHaveBeenCalledWith("ext.a", { "a.size": 7, "a.mode": "$ENV:MODE" })
+})
+
 it("keeps a setting nobody contributes with the extension that writes it", async () => {
   const h = setup()
   await h.call({ key: "editor.formatOnSave", value: true }, "ext.b")
@@ -177,7 +193,14 @@ describe("createVscodeConfigurationDependencies", () => {
       } as never,
     })
     const deps = createVscodeConfigurationDependencies({ sendToHost: jest.fn(), hosts: () => [] })
-    expect(deps.plugins()).toEqual([{ id: "ext.a", schema: schemaA, config: { "a.size": 3 } }])
+    expect(deps.plugins()).toEqual([
+      {
+        id: "ext.a",
+        schema: schemaA,
+        config: { "a.size": 3 },
+        resolvedConfig: { "a.size": 3 },
+      },
+    ])
 
     const listener = jest.fn()
     const stop = deps.subscribe(listener)

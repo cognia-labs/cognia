@@ -27,6 +27,7 @@ import {
   type PluginJsHostInvoker,
 } from "../launcher/launchPluginJs"
 import { resolvePluginPath, normalizePluginRelativePath } from "./plugin-path"
+import { effectivePluginNetworkAccess } from "./plugin-user-overrides"
 import {
   primeSharedModules,
   primeSharedModulesFor,
@@ -79,7 +80,8 @@ export interface DirtyTeardownRecord {
   runtimeGeneration?: string
 }
 
-function isNodeTargetFrontend(manifest: PluginManifest): boolean {
+/** A frontend plugin that runs in its own Node process rather than the webview. */
+export function isNodeTargetFrontend(manifest: PluginManifest): boolean {
   return Boolean(
     manifest.engines?.node || manifest.runtimeCompatibility?.tauri?.entrypoint === "node"
   )
@@ -114,7 +116,11 @@ function deriveNodePermissionScope(manifest: PluginManifest) {
   return deriveScopeFromManifest(permissions, {
     readPaths: hasPermission(manifest, "filesystem:read") ? (fileScope.readPaths ?? []) : [],
     writePaths: hasPermission(manifest, "filesystem:write") ? (fileScope.writePaths ?? []) : [],
-    netHosts: hasNetwork ? (manifest.networkAccess?.allowedDomains ?? []) : [],
+    // The person's allowlist edits apply here too; the scope is fixed when the
+    // Node process starts, so an edit reaches it at the next load.
+    netHosts: hasNetwork
+      ? (effectivePluginNetworkAccess(manifest.id, manifest.networkAccess)?.allowedDomains ?? [])
+      : [],
     subprocesses: canSpawn ? (manifest.shellCommands ?? []) : [],
   })
 }

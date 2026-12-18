@@ -17,6 +17,7 @@ import { attachEditorWebviewRpc } from "@/lib/plugin/bridge/editor-webview-rpc"
 import { attachProjectWebviewRpc } from "@/lib/plugin/bridge/project-webview-rpc"
 import { loggers } from "@/lib/plugin/core/logger"
 import { resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { effectivePluginNetworkAccess } from "@/lib/plugin/core/plugin-user-overrides"
 import { wrapWebviewHtml } from "@/lib/plugin/security/webview-csp"
 import {
   registerWebview,
@@ -74,7 +75,11 @@ export async function registerWebviewsForPlugin(
   releaseEditorRpc(pluginId)
 
   const importer = options.importer ?? DEFAULT_IMPORTER
-  const allowedDomains = manifest.networkAccess?.allowedDomains
+  // The allowlist with the person's edits applied, the same list `ctx.network` enforces.
+  const allowedDomains = effectivePluginNetworkAccess(
+    pluginId,
+    manifest.networkAccess
+  )?.allowedDomains
   const errors: WebviewBridgeError[] = []
   let registered = 0
 

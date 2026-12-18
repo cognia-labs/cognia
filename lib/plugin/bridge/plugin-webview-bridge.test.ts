@@ -3,6 +3,10 @@ import {
   getWebviewSnapshot,
   __resetWebviewsForTesting,
 } from "@/lib/plugin/registries/webview-registry"
+import {
+  __resetPluginUserOverridesForTesting,
+  __setPluginUserOverridesForTesting,
+} from "@/lib/plugin/core/plugin-user-overrides"
 import type { PluginManifest } from "@/types/plugin/plugin"
 
 function manifest(webviews: PluginManifest["webviews"], allowedDomains?: string[]): PluginManifest {
@@ -30,6 +34,23 @@ describe("plugin-webview-bridge", () => {
     expect(w.srcDoc).toContain("<h1>Hi</h1>")
     expect(w.srcDoc).toContain("Content-Security-Policy")
     expect(w.srcDoc).toContain("connect-src https://api.example.com")
+  })
+
+  it("writes the allowlist with the person's edits into the CSP", async () => {
+    __setPluginUserOverridesForTesting("p", {
+      network: { added: ["granted.test"], removed: ["api.example.com"] },
+    })
+    try {
+      await registerWebviewsForPlugin(
+        manifest([{ id: "dash", html: "<h1>Hi</h1>" }], ["api.example.com"]),
+        "/root"
+      )
+      const [w] = getWebviewSnapshot()
+      expect(w.srcDoc).toContain("https://granted.test")
+      expect(w.srcDoc).not.toContain("https://api.example.com")
+    } finally {
+      __resetPluginUserOverridesForTesting()
+    }
   })
 
   it("attaches the project document bridge to permission-declaring webviews and cleans it up", async () => {

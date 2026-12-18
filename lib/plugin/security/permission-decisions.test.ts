@@ -13,6 +13,7 @@ import {
   snapshotPermissionDecisions,
 } from "./permission-decisions"
 import { getPermissionGuard, resetPermissionGuard } from "./permission-guard"
+import { __setPluginSecurityPostureForTesting } from "./security-posture"
 import type { PluginPermission } from "@/types/plugin"
 
 const dbFixture = createDbTestFixture()
@@ -21,6 +22,7 @@ beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
   resetPermissionGuard()
+  __setPluginSecurityPostureForTesting(null)
 })
 afterAll(dbFixture.dispose)
 
@@ -88,6 +90,8 @@ describe("permission decisions", () => {
     expect(await listPermissionDecisions(PLUGIN)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ permission: "shell:execute", decision: "allow" }),
+        // A ticked capability that is silent by default is still an explicit allow.
+        expect.objectContaining({ permission: "filesystem:read", decision: "allow" }),
         expect.objectContaining({ permission: "clipboard:read", revoked: true }),
       ])
     )
@@ -99,6 +103,60 @@ describe("permission decisions", () => {
       "filesystem:read",
       "shell:execute",
     ])
+  })
+
+  it("keeps reviewed capabilities silent under the strict posture after a restart", async () => {
+    getPermissionGuard().registerPlugin(PLUGIN, DECLARED)
+    await recordCapabilityReview(PLUGIN, DECLARED, new Set(["filesystem:read"]))
+    __setPluginSecurityPostureForTesting("strict")
+
+    await restartAndRegister()
+
+    expect(getPermissionGuard().getTier(PLUGIN, "filesystem:read")).toBe("silent")
+  })
+
+  it("under strict, saves an allow choice for a permission the posture would confirm", async () => {
+    __setPluginSecurityPostureForTesting("strict")
+    const guard = getPermissionGuard()
+    guard.registerPlugin(PLUGIN, DECLARED)
+    expect(guard.getTier(PLUGIN, "filesystem:read")).toBe("confirm")
+
+    guard.setTier(PLUGIN, "filesystem:read", "silent")
+    await recordTierDecision(PLUGIN, "filesystem:read", "silent")
+
+    expect(await listPermissionDecisions(PLUGIN)).toEqual([
+      expect.objectContaining({ permission: "filesystem:read", decision: "allow" }),
+    ])
+    expect(guard.getTier(PLUGIN, "filesystem:read")).toBe("silent")
+    await restartAndRegister()
+    expect(getPermissionGuard().getTier(PLUGIN, "filesystem:read")).toBe("silent")
+    expect(getPermissionGuard().getTier(PLUGIN, "clipboard:read")).toBe("confirm")
+  })
+
+  it("a silent choice under balanced is not saved, so strict still confirms it", async () => {
+    const guard = getPermissionGuard()
+    guard.registerPlugin(PLUGIN, DECLARED)
+    guard.setTier(PLUGIN, "clipboard:read", "silent")
+    await recordTierDecision(PLUGIN, "clipboard:read", "silent")
+    expect(await listPermissionDecisions(PLUGIN)).toEqual([])
+
+    __setPluginSecurityPostureForTesting("strict")
+    expect(guard.getTier(PLUGIN, "clipboard:read")).toBe("confirm")
+  })
+
+  it("an ask choice under strict is saved and keeps asking under balanced", async () => {
+    __setPluginSecurityPostureForTesting("strict")
+    const guard = getPermissionGuard()
+    guard.registerPlugin(PLUGIN, DECLARED)
+    guard.setTier(PLUGIN, "clipboard:read", "confirm")
+    await recordTierDecision(PLUGIN, "clipboard:read", "confirm")
+
+    expect(await listPermissionDecisions(PLUGIN)).toEqual([
+      expect.objectContaining({ permission: "clipboard:read", decision: "ask" }),
+    ])
+    __setPluginSecurityPostureForTesting("balanced")
+    await restartAndRegister()
+    expect(getPermissionGuard().getTier(PLUGIN, "clipboard:read")).toBe("confirm")
   })
 
   it("restores a snapshot over decisions a failed replacement wrote", async () => {

@@ -40,6 +40,8 @@ import {
   type NetworkHttpMethod,
 } from "@/lib/plugin/security/network-allowlist"
 import { sanitizePluginNetworkEgress } from "@/lib/plugin/api/plugin-pii-gate"
+import { resolvePluginRuntimeConfig } from "./config-references"
+import { effectivePluginNetworkAccess } from "./plugin-user-overrides"
 import { resolveNetworkCredentials } from "@/lib/plugin/api/network-credentials"
 import { proxyFetch, readBrowserResponseBytes } from "@/lib/network/proxy-fetch"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
@@ -320,7 +322,11 @@ export function createPluginContext(
         : undefined,
     network: guardNativeApi(
       pluginId,
-      createNetworkAPI(pluginId, plugin.manifest.networkAccess, plugin.source === "builtin"),
+      createNetworkAPI(
+        pluginId,
+        () => effectivePluginNetworkAccess(pluginId, plugin.manifest.networkAccess),
+        plugin.source === "builtin"
+      ),
       NETWORK_GUARD_MAP
     ),
     fs: guardNativeApi(pluginId, createFileSystemAPI(pluginId), FS_GUARD_MAP, [
@@ -814,7 +820,9 @@ export function createFullPluginContext(
     agentConfig: createAgentConfigAPI(pluginId),
     workspace: createWorkspaceAPI(pluginId, plugin.manifest),
     modal: createModalAPI(pluginId),
-    webview: createWebviewAPI(pluginId, plugin.manifest.networkAccess),
+    webview: createWebviewAPI(pluginId, () =>
+      effectivePluginNetworkAccess(pluginId, plugin.manifest.networkAccess)
+    ),
     auth: createAuthAPI(pluginId, {
       hasPermission: (permission) =>
         permissionsAPI.hasPermission(permission as IntrospectablePluginPermission),
@@ -873,7 +881,14 @@ export function createFullPluginContext(
   Object.defineProperty(fullContext, "config", {
     enumerable: true,
     configurable: true,
-    get: () => usePluginStore.getState().plugins[pluginId]?.config ?? plugin.config,
+    get: () => {
+      const live = usePluginStore.getState().plugins[pluginId]
+      return resolvePluginRuntimeConfig(
+        pluginId,
+        live?.manifest ?? plugin.manifest,
+        live?.config ?? plugin.config
+      )
+    },
   })
   const governedContext = withGovernedPluginContext(
     withPluginPersonalReads(fullContext, () => pluginExecutionContext(pluginId) ?? {}),
@@ -1304,7 +1319,10 @@ function deniedHostToolEgress(
   // Unparseable target: not a domain question. `runWebBuiltinTool`'s guard
   // rejects it with the accurate reason.
   if (!host) return null
-  const networkAccess = manager.getPlugin(pluginId)?.manifest.networkAccess
+  const networkAccess = effectivePluginNetworkAccess(
+    pluginId,
+    manager.getPlugin(pluginId)?.manifest.networkAccess
+  )
   const domains = networkAccess?.allowedDomains ?? networkAccess?.rules?.map((rule) => rule.domain)
   if (domains && matchHost(host, domains)) return null
   return {
@@ -2082,7 +2100,8 @@ export function __resetLiteralCredentialWarningsForTesting(): void {
 
 function createNetworkAPI(
   pluginId: string,
-  networkAccess?: PluginManifest["networkAccess"],
+  /** Read per request: the person may edit the allowlist while the plugin runs. */
+  readNetworkAccess: () => PluginManifest["networkAccess"],
   isBuiltin = false
 ): PluginNetworkAPI {
   const rateLimiter = getPluginRateLimiter()
@@ -2095,6 +2114,7 @@ function createNetworkAPI(
     fileContentPolicy?: UploadOptions["fileContentPolicy"]
   ) => {
     const literals = new Set<string>()
+    const networkAccess = readNetworkAccess()
     const egress = sanitizePluginNetworkEgress(
       pluginId,
       {

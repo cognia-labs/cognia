@@ -291,6 +291,25 @@ describe("plugin interface catalog", () => {
     )
   })
 
+  it("stamps the finish time when the caller omits it and keeps one it was given", () => {
+    const listener = jest.fn()
+    const unsubscribe = subscribePluginApiAudit(listener)
+    const base = {
+      pluginId: "example",
+      methodId: "session.listSessions",
+      runtime: "frontend" as const,
+      outcome: "allowed" as const,
+      durationMs: 2,
+      dataClassification: "sensitive" as const,
+    }
+    const before = Date.now()
+    recordPluginApiAudit(base)
+    recordPluginApiAudit({ ...base, timestamp: 42 })
+    unsubscribe()
+    expect(listener.mock.calls[0][0].timestamp).toBeGreaterThanOrEqual(before)
+    expect(listener.mock.calls[1][0].timestamp).toBe(42)
+  })
+
   it("isolates API behavior from failing audit subscribers", () => {
     const healthyListener = jest.fn()
     const unsubscribeFailing = subscribePluginApiAudit(() => {
@@ -307,7 +326,7 @@ describe("plugin interface catalog", () => {
     }
 
     expect(() => recordPluginApiAudit(event)).not.toThrow()
-    expect(healthyListener).toHaveBeenCalledWith(event)
+    expect(healthyListener).toHaveBeenCalledWith({ ...event, timestamp: expect.any(Number) })
     unsubscribeFailing()
     unsubscribeHealthy()
   })
@@ -326,6 +345,7 @@ describe("plugin interface catalog", () => {
 
     const events = getRecentPluginApiAuditEvents()
     expect(events).toHaveLength(500)
+    expect(events.every((event) => typeof event.timestamp === "number")).toBe(true)
     expect(events[0].methodId).toBe("session.listSessions.1")
     expect(events.at(-1)).not.toEqual(
       expect.objectContaining({ args: expect.anything(), data: expect.anything() })

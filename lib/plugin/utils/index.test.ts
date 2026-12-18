@@ -3,13 +3,7 @@ import * as utils from "./index"
 describe("lib/plugin/utils re-exports", () => {
   test("exposes the documented public surface", () => {
     const expected = [
-      "pluginAnalyticsStore",
       "pluginLearningEngine",
-      "pluginHealthMonitor",
-      "initializeAnalytics",
-      "trackPluginEvent",
-      "getPluginInsights",
-      "getPluginHealth",
       "getPluginRecommendations",
       "PluginI18nLoader",
       "getPluginI18nLoader",
@@ -21,7 +15,18 @@ describe("lib/plugin/utils re-exports", () => {
       expect((utils as Record<string, unknown>)[name]).toBeDefined()
     }
 
-    for (const removed of ["PLUGIN_TEMPLATES", "scaffoldPlugin", "scaffoldPluginChecked"]) {
+    for (const removed of [
+      "PLUGIN_TEMPLATES",
+      "scaffoldPlugin",
+      "scaffoldPluginChecked",
+      // The unread localStorage analytics store and everything only it fed.
+      "pluginAnalyticsStore",
+      "pluginHealthMonitor",
+      "initializeAnalytics",
+      "trackPluginEvent",
+      "getPluginInsights",
+      "getPluginHealth",
+    ]) {
       expect(utils).not.toHaveProperty(removed)
     }
   })
