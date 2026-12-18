@@ -325,6 +325,36 @@ describe("required external agent gateway leases", () => {
     expect(request.strictSelectors).toBe(true)
   })
 
+  it("lets a bridge alias on the primary provider inherit the task's pinned account", async () => {
+    configMock.mockResolvedValue({
+      middlewareEnabled: false,
+      bridgeModels: { search: "lookup-model" },
+    })
+    enrichedMock.mockResolvedValue({
+      ...snapshot(),
+      aliases: [
+        { alias: "lookup-model", entries: [{ providerId: "anthropic", modelId: input.modelId }] },
+      ],
+      providers: [{ ...snapshot().providers[0], apiKey: "default-key" }],
+    })
+    credentialMock.mockImplementation(async (_provider, _settings, account) => ({
+      apiKey: `key-${account}`,
+      baseURL: "https://gateway.example/v1",
+      protocol: "anthropic",
+    }))
+    await prepareExternalAgentGatewayRoute({ ...input, accountId: "pinned" })
+    const request = mintMock.mock.calls[0][0]
+    // Without the inherited pick the alias would fall back to the manual key
+    // and land on a second deployment.
+    expect(credentialMock).toHaveBeenCalledTimes(2)
+    for (const call of credentialMock.mock.calls) expect(call[2]).toBe("pinned")
+    expect(request.selectorDeployments["lookup-model"]).toBe(
+      request.selectorDeployments[input.modelId]
+    )
+    expect(request.providerOverrides).toHaveLength(1)
+    expect(request.providerOverrides[0].apiKey).toBe("key-pinned")
+  })
+
   it("pins identical models to separately resolved provider accounts before mint", async () => {
     const same = input.modelId
     const other = {
@@ -977,6 +1007,36 @@ describe("headless Host task route", () => {
       })
     ).rejects.toThrow("no selectable accounts")
     expect(hostLeaseMock).not.toHaveBeenCalled()
+  })
+
+  it("refuses a model-plan binding that pins an account the Host profile cannot select", async () => {
+    await expect(
+      prepareExternalAgentGatewayRoute({
+        providerId: "p",
+        modelId: "m",
+        sessionId: "t",
+        modelPlan: {
+          additionalModels: ["review"],
+          modelBindings: { review: "m" },
+          bindings: { review: { providerId: "p", modelId: "m", accountId: "vault-account" } },
+        },
+      })
+    ).rejects.toThrow("no selectable accounts")
+    expect(hostLeaseMock).not.toHaveBeenCalled()
+    // An empty or manual (`null`) pick selects nothing, so the lease proceeds.
+    hostLeaseMock.mockResolvedValueOnce({ modelMetadata: { id: "m" } })
+    await prepareExternalAgentGatewayRoute({
+      providerId: "p",
+      modelId: "m",
+      sessionId: "t",
+      accountId: null,
+      modelPlan: {
+        additionalModels: ["review"],
+        modelBindings: { review: "m" },
+        bindings: { review: { providerId: "p", modelId: "m", accountId: null } },
+      },
+    })
+    expect(hostLeaseMock).toHaveBeenCalledTimes(1)
   })
 
   it("surfaces the server's refusal instead of degrading", async () => {

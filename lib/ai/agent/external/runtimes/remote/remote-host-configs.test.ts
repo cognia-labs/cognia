@@ -12,6 +12,7 @@ import {
   hostSupportsSessionResetTurns,
   admitRemoteExternalRun,
   callApprovedHostConfigCommand,
+  callHostConfigCommandAtOrigin,
   createRemoteHostConfig,
   deleteRemoteHostConfig,
   duplicateRemoteHostConfig,
@@ -27,6 +28,10 @@ import {
 } from "./remote-host-configs"
 import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import type { TaskWorkspaceOrigin } from "@/lib/task-workspace/types"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 
 const ALL_OPS = Object.values(HOST_CONFIG_COMMANDS)
 
@@ -690,5 +695,22 @@ describe("Host role models capability", () => {
     })
     expect(calls[0].payload).toMatchObject({ config: { modelRoles } })
     expect(calls[1].payload).toMatchObject({ patch: { modelRoles: null } })
+  })
+})
+
+describe("a run origin's local profile", () => {
+  it("refuses an origin recorded under another local profile before reaching its Host", async () => {
+    setActiveRuntimeTargetContext("acct_bravo", "local-host")
+    try {
+      await expect(
+        callHostConfigCommandAtOrigin(
+          { kind: "remote", hostId: "host-a", accountId: "acct_alpha" },
+          HOST_CONFIG_COMMANDS.list,
+          {}
+        )
+      ).rejects.toMatchObject({ reason: "host-changed" })
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
   })
 })

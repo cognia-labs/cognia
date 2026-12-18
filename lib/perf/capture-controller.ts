@@ -53,7 +53,7 @@ interface CaptureControllerDependencies {
   getDb(): CogniaDB
   getScope(): ReturnType<typeof getActiveRuntimeTargetContext>
   getAccountId(): string | null
-  loadKey(accountId: string): Promise<Uint8Array>
+  loadKey(localAccountId: string): Promise<Uint8Array>
   createQuota(): PerformanceQuotaManager
   coordinator(): Pick<ReturnType<typeof getActivePerformanceCaptureCoordinator>, "start" | "stop">
   now(): number
@@ -82,7 +82,7 @@ export class PerformanceCaptureController {
   private writeQueue: Promise<void> = Promise.resolve()
   private lastSamplingSessionId: string | null = null
   private lastSequence: number | null = null
-  private accountId: string | null = null
+  private localAccountId: string | null = null
   private expectedSourceId: string | null = null
   private expectedHostInstanceId: string | null = null
   /** Merges source frames into capture-cadence frames (audit F02). */
@@ -97,14 +97,14 @@ export class PerformanceCaptureController {
       getDb,
       getScope: getActiveRuntimeTargetContext,
       getAccountId: () => useAccountStore.getState().unlockedAccountId,
-      loadKey: (accountId) => loadOrCreateAccountArtifactKey(accountId, "performance"),
+      loadKey: (localAccountId) => loadOrCreateAccountArtifactKey(localAccountId, "performance"),
       createQuota: () => new PerformanceQuotaManager(),
       coordinator: getActivePerformanceCaptureCoordinator,
       now: Date.now,
     }
   ) {
     this.unsubscribeSecurity = subscribePerformanceSecurityBarrier((event) => {
-      if (!this.state.active || event.accountId !== this.accountId) return
+      if (!this.state.active || event.accountId !== this.localAccountId) return
       this.completeSession(`account-locked:${event.accountId}`)
     })
   }
@@ -130,7 +130,7 @@ export class PerformanceCaptureController {
       this.teardownDemand()
       this.quota?.close()
       this.quota = null
-      this.accountId = null
+      this.localAccountId = null
       throw error
     } finally {
       this.starting = false
@@ -143,9 +143,9 @@ export class PerformanceCaptureController {
       throw new Error("performance-capture-cadence-invalid")
     }
     const scope = this.dependencies.getScope()
-    const accountId = scope?.accountId ?? this.dependencies.getAccountId()
-    if (!accountId) throw new Error("performance-capture-account-locked")
-    if (this.dependencies.getAccountId() !== accountId) {
+    const localAccountId = scope?.accountId ?? this.dependencies.getAccountId()
+    if (!localAccountId) throw new Error("performance-capture-account-locked")
+    if (this.dependencies.getAccountId() !== localAccountId) {
       throw new Error("performance-capture-account-locked")
     }
     const targetId = scope?.targetId ?? "web-standalone"
@@ -156,8 +156,8 @@ export class PerformanceCaptureController {
       assertPerformanceSecurityGeneration(securityGeneration)
       const currentScope = this.dependencies.getScope()
       if (
-        this.dependencies.getAccountId() !== accountId ||
-        (currentScope?.accountId ?? accountId) !== accountId
+        this.dependencies.getAccountId() !== localAccountId ||
+        (currentScope?.accountId ?? localAccountId) !== localAccountId
       )
         throw new Error("performance-capture-account-locked")
       if (
@@ -173,11 +173,11 @@ export class PerformanceCaptureController {
     assertStartScope()
     if (input.execution && !execution?.active)
       throw new Error("performance-capture-execution-inactive")
-    const key = await this.dependencies.loadKey(accountId)
+    const key = await this.dependencies.loadKey(localAccountId)
     assertStartScope()
     const quota = this.dependencies.createQuota()
     this.quota = quota
-    this.accountId = accountId
+    this.localAccountId = localAccountId
     let source = getRendererPerformanceCollector().source
     let environmentSnapshot: unknown = null
     const bufferedFrames: PerfFrame[] = []
@@ -236,7 +236,7 @@ export class PerformanceCaptureController {
     try {
       assertStartScope()
       this.session = await this.dependencies.coordinator().start({
-        accountId,
+        accountId: localAccountId,
         targetDatabase: db.name,
         targetId,
         routingGeneration,
@@ -438,7 +438,7 @@ export class PerformanceCaptureController {
     this.endDemand(error)
     this.quota?.close()
     this.quota = null
-    this.accountId = null
+    this.localAccountId = null
     this.expectedSourceId = null
     this.expectedHostInstanceId = null
     this.aggregator = null

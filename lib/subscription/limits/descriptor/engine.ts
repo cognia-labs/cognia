@@ -44,7 +44,8 @@ export interface DescriptorRunOptions {
 export interface DescriptorVars {
   token: string
   baseUrl: string
-  accountId: string
+  /** Fills the descriptor template's account token. */
+  providerAccountId: string
 }
 
 /** Replace `{{token}}`/`{{baseUrl}}`/`{{accountId}}` occurrences in a template. */
@@ -52,7 +53,7 @@ export function substitute(template: string, vars: DescriptorVars): string {
   return template.replace(/\{\{\s*(token|baseUrl|accountId)\s*\}\}/g, (_m, key: string) => {
     if (key === "token") return vars.token
     if (key === "baseUrl") return vars.baseUrl
-    return vars.accountId
+    return vars.providerAccountId
   })
 }
 
@@ -180,7 +181,7 @@ function buildWindows(
 function buildBalance(
   root: unknown,
   spec: BalanceExtract,
-  ctx: { providerKey: string; accountId: string; now: number }
+  ctx: { providerKey: string; providerAccountId: string; now: number }
 ): LimitsMeter | null {
   const scale = typeof spec.scale === "number" && Number.isFinite(spec.scale) ? spec.scale : 1
   const scaled = (n: number | null): number | undefined => (n == null ? undefined : n * scale)
@@ -192,7 +193,7 @@ function buildBalance(
   const snap: BalanceSnapshot = {
     fetchedAt: ctx.now,
     providerKey: ctx.providerKey,
-    accountId: ctx.accountId,
+    accountId: ctx.providerAccountId,
     kind: "credit",
     currency: spec.currency,
     unit: spec.unit ?? spec.currency,
@@ -210,7 +211,7 @@ function buildBalance(
 function extractMeters(
   root: unknown,
   extract: DescriptorExtract,
-  ctx: { providerKey: string; accountId: string; now: number; pluginId?: string }
+  ctx: { providerKey: string; providerAccountId: string; now: number; pluginId?: string }
 ): LimitsMeter[] {
   if (extract.kind === "window") return buildWindows(root, extract.windows, ctx.now, ctx.pluginId)
   const meter = buildBalance(root, extract, ctx)
@@ -250,7 +251,7 @@ export async function runDescriptor(
   const vars: DescriptorVars = {
     token: ctx.token,
     baseUrl: requestOrigin,
-    accountId: ctx.accountId,
+    providerAccountId: ctx.accountId,
   }
   const url = `${requestOrigin}${substitute(descriptor.request.path, vars)}`
   const extra = descriptor.request.headers ?? {}
@@ -281,7 +282,7 @@ export async function runDescriptor(
           },
           {
             provider: descriptor.id,
-            accountId: ctx.accountId,
+            providerAccountId: ctx.accountId,
             accountLabel: ctx.accountLabel,
             pluginId: options.pluginId,
           }
@@ -308,7 +309,7 @@ export async function runDescriptor(
       },
       {
         provider: descriptor.id,
-        accountId: ctx.accountId,
+        providerAccountId: ctx.accountId,
         accountLabel: ctx.accountLabel,
         pluginId: options.pluginId,
       }
@@ -327,7 +328,7 @@ export async function runDescriptor(
 
   const meters = extractMeters(parsed, descriptor.extract, {
     providerKey: descriptor.id,
-    accountId: ctx.accountId,
+    providerAccountId: ctx.accountId,
     now: ctx.now,
     pluginId: options?.pluginId,
   })

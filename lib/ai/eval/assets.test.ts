@@ -20,7 +20,7 @@ describe("evaluation asset ingestion", () => {
     const save = jest.fn(async () => undefined)
     const clear = jest.fn(async () => undefined)
     const part = await ingestEvalAsset(
-      { accountId: "account-1", file: file([1, 2, 3]), retentionDays: 7 },
+      { localAccountId: "account-1", file: file([1, 2, 3]), retentionDays: 7 },
       {
         loadKey: async () => new Uint8Array(32),
         encrypt: jest.fn(async () => ({
@@ -58,7 +58,7 @@ describe("evaluation asset ingestion", () => {
     const clear = jest.fn(async () => undefined)
     const part = await ingestEvalAsset(
       {
-        accountId: "account-1",
+        localAccountId: "account-1",
         file: file([4]),
         clearance: { method: "manual", actorId: "reviewer-1" },
       },
@@ -88,18 +88,18 @@ describe("evaluation asset ingestion", () => {
     await expect(
       ingestEvalAsset(
         {
-          accountId: "account-1",
+          localAccountId: "account-1",
           file: file([1]),
           clearance: { method: "scan", scannerId: "", evidenceDigest: "" },
         },
         {}
       )
     ).rejects.toThrow(/scanner identity and evidence/i)
-    await expect(ingestEvalAsset({ accountId: "account-1", file: file([]) })).rejects.toThrow(
+    await expect(ingestEvalAsset({ localAccountId: "account-1", file: file([]) })).rejects.toThrow(
       /cannot be empty/i
     )
     await expect(
-      ingestEvalAsset({ accountId: "account-1", file: file([1], { size: 2 }) })
+      ingestEvalAsset({ localAccountId: "account-1", file: file([1], { size: 2 }) })
     ).rejects.toThrow(/size changed/i)
   })
 })

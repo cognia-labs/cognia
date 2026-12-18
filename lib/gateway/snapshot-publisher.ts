@@ -726,8 +726,11 @@ export interface SubscriptionPoolSource {
 
 export interface SubscriptionPoolDependencies {
   listAccounts: (providerId: string) => Promise<AccountSummary[]>
-  readLimits: (providerId: string, accountId: string) => Promise<ProviderLimits | null>
-  resolveCredential: (providerId: string, accountId: string) => ReturnType<VaultCredentialResolver>
+  readLimits: (providerId: string, providerAccountId: string) => Promise<ProviderLimits | null>
+  resolveCredential: (
+    providerId: string,
+    providerAccountId: string
+  ) => ReturnType<VaultCredentialResolver>
 }
 
 function allowanceWindows(
@@ -898,8 +901,8 @@ export async function buildEnrichedGatewaySnapshot(
         .map((provider) => provider.id),
     ]),
   ]
-  const credentialFor = async (id: string, accountId?: string) => {
-    const credential = await resolveSubscriptionProviderCredential(id, settings, accountId)
+  const credentialFor = async (id: string, providerAccountId?: string) => {
+    const credential = await resolveSubscriptionProviderCredential(id, settings, providerAccountId)
     return id === "codex" && credential
       ? { ...credential, protocol: "openai", apiFlavor: "responses" as const }
       : credential

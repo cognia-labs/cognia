@@ -198,3 +198,23 @@ it("includes model-role selections in model differences", () => {
     { key: "model", value: "p/m; subagent.default: inherit-primary" },
   ])
 })
+
+it("names a model-role selection's pinned provider login in model differences", () => {
+  const base = config({ id: "a", cogniaModel: { providerId: "p", modelId: "m" } })
+  const other = {
+    ...base,
+    id: "b",
+    modelRoles: {
+      version: 1 as const,
+      slots: {
+        "subagent.default": {
+          kind: "cognia" as const,
+          binding: { providerId: "p", modelId: "fast", accountId: "login-2" },
+        },
+      },
+    },
+  }
+  expect(instanceDifferences(base, other)).toEqual([
+    { key: "model", value: "p/m", otherValue: "p/m; subagent.default: p/fast@login-2" },
+  ])
+})

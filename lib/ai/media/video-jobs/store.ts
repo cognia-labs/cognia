@@ -13,7 +13,7 @@ import type { MediaGenerationJobRow, VideoJobStatus } from "./types"
 export interface MediaJobWriteScope {
   databaseName: string
   databaseEpoch: number
-  accountId?: string
+  localAccountId?: string
 }
 
 export interface MediaJobTransitionOptions {

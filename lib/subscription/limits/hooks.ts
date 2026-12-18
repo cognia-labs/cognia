@@ -49,12 +49,12 @@ export interface UseProviderLimitsResult {
  */
 export function useProviderLimits(
   provider: ProviderId,
-  accountId: string
+  providerAccountId: string
 ): UseProviderLimitsResult {
   const enabledAccounts = useSettingsStore((state) => state.settings?.limitsQueryEnabledAccounts)
   const saveSettings = useSettingsStore((state) => state.save)
-  const queryEnabled = isLimitsQueryEnabled(enabledAccounts, provider, accountId)
-  const scopeKey = `${provider}:${accountId}`
+  const queryEnabled = isLimitsQueryEnabled(enabledAccounts, provider, providerAccountId)
+  const scopeKey = `${provider}:${providerAccountId}`
   const [refreshingFor, setRefreshingFor] = useState<string | null>(null)
   const [unavailableFor, setUnavailableFor] = useState<string | null>(null)
   const activeSeqRef = useRef(0)
@@ -71,14 +71,14 @@ export function useProviderLimits(
 
   const snapshot =
     useLiveQuery(async () => {
-      if (!accountId) return null
+      if (!providerAccountId) return null
       const rows = await getDb()
         .providerLimits.where("[provider+accountId]")
-        .equals([provider, accountId])
+        .equals([provider, providerAccountId])
         .toArray()
       if (rows.length === 0) return null
       return rows.reduce((newest, r) => (r.fetchedAt > newest.fetchedAt ? r : newest))
-    }, [provider, accountId]) ?? null
+    }, [provider, providerAccountId]) ?? null
 
   const refresh = useCallback(
     async (options?: { force?: boolean }) => {
@@ -86,7 +86,7 @@ export function useProviderLimits(
       const seq = ++activeSeqRef.current
       setRefreshingFor(scopeKey)
       try {
-        const result = await queryAccountLimitsCoalesced(provider, accountId, {
+        const result = await queryAccountLimitsCoalesced(provider, providerAccountId, {
           force: options?.force,
         })
         if (result === null) {
@@ -101,22 +101,22 @@ export function useProviderLimits(
         setRefreshingFor((cur) => (cur === scopeKey ? null : cur))
       }
     },
-    [provider, accountId, queryEnabled, scopeKey]
+    [provider, providerAccountId, queryEnabled, scopeKey]
   )
 
   const setQueryEnabledForAccount = useCallback(
     async (enabled: boolean) => {
-      if (!accountId) return
+      if (!providerAccountId) return
       await saveSettings({
         limitsQueryEnabledAccounts: setLimitsQueryEnabled(
           enabledAccounts,
           provider,
-          accountId,
+          providerAccountId,
           enabled
         ),
       })
     },
-    [accountId, enabledAccounts, provider, saveSettings]
+    [providerAccountId, enabledAccounts, provider, saveSettings]
   )
 
   return {
@@ -158,9 +158,9 @@ export function useAllConfiguredLimits(activeProvider?: ProviderId): UseAllConfi
         // status bar + tray + settings tabs don't stampede the rate-limited
         // usage endpoints (they all fire refresh on mount and on every
         // subscription-changed event).
-        runAccount: (provider, accountId) =>
-          isLimitsQueryEnabled(enabledAccounts, provider, accountId)
-            ? queryAccountLimitsCoalesced(provider, accountId)
+        runAccount: (provider, providerAccountId) =>
+          isLimitsQueryEnabled(enabledAccounts, provider, providerAccountId)
+            ? queryAccountLimitsCoalesced(provider, providerAccountId)
             : Promise.resolve(null),
       })
       setSnapshots(all)

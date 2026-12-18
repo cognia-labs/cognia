@@ -120,7 +120,7 @@ describe("CaseList", () => {
     })
     await waitFor(() => expect(ingestEvalAsset).toHaveBeenCalled())
     expect(ingestEvalAsset).toHaveBeenCalledWith(
-      expect.objectContaining({ accountId: "account-1", file: expect.any(File) })
+      expect.objectContaining({ localAccountId: "account-1", file: expect.any(File) })
     )
     fireEvent.click(screen.getByText("case.save"))
     await waitFor(() =>

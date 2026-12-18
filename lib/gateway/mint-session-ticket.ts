@@ -424,26 +424,26 @@ export async function prepareExternalAgentGatewayRoute(
         configured?.apiKeys?.some((key) => key.trim()) ||
         (!definition && (provider.apiKey?.trim() || provider.apiKeys?.some((key) => key.trim())))
       )
-      let accountId = selected.accountId
-      if (accountId === undefined) {
-        if (hasManualCredential) accountId = null
+      let selectedProviderAccountId = selected.accountId
+      if (selectedProviderAccountId === undefined) {
+        if (hasManualCredential) selectedProviderAccountId = null
         else if (definition && definition.authMode !== "anthropic-oauth") {
           const { getActiveAccount } = await import("@/lib/subscription/core/transport")
-          accountId =
+          selectedProviderAccountId =
             settings.defaultAccountIds?.[definition.id] ??
             (await getActiveAccount(definition.id)).activeAccountId
-        } else accountId = null
+        } else selectedProviderAccountId = null
       }
       assertCurrent()
-      if (!accountId && !hasManualCredential && !allowsUnauthenticated)
+      if (!selectedProviderAccountId && !hasManualCredential && !allowsUnauthenticated)
         throw new Error(`The selected Cognia model ${selector} has no usable gateway credential`)
-      if (selector === input.modelId) providerAccountId = accountId
+      if (selector === input.modelId) providerAccountId = selectedProviderAccountId
       let upstream = { ...provider }
-      if (accountId) {
+      if (selectedProviderAccountId) {
         const credential = await resolveSubscriptionProviderCredential(
           selected.providerId,
           settings,
-          accountId
+          selectedProviderAccountId
         )
         assertCurrent()
         if (!credential)
@@ -455,7 +455,7 @@ export async function prepareExternalAgentGatewayRoute(
           apiKeys: undefined,
           rotationEnabled: false,
           subscriptionPool: undefined,
-          selectedSubscriptionAccountId: accountId,
+          selectedSubscriptionAccountId: selectedProviderAccountId,
           rotationStrategy: undefined,
           baseUrl: credential.baseURL,
           protocol,
@@ -500,7 +500,7 @@ export async function prepareExternalAgentGatewayRoute(
         )
       let modelAvailable = upstream.models.includes(selected.modelId)
       let metadataSettings = settings
-      if (accountId) {
+      if (selectedProviderAccountId) {
         metadataSettings = {
           ...settings,
           providerSettings: {
@@ -521,7 +521,7 @@ export async function prepareExternalAgentGatewayRoute(
           const { getSubscriptionModel } = await import("@/lib/subscription/core/model-discovery")
           const detail = await getSubscriptionModel({
             definition,
-            providerAccountId: accountId,
+            providerAccountId: selectedProviderAccountId,
             model: selected.modelId,
             signal: input.signal,
           })
@@ -560,7 +560,7 @@ export async function prepareExternalAgentGatewayRoute(
           `The selected model ${selected.modelId} does not support the tools and streaming this agent requires`
         )
       modelMetadataById[selector] = { ...metadata, id: selector }
-      const deploymentId = `cognia-task-${encodeURIComponent(JSON.stringify([input.sessionId, selected.providerId, accountId ?? null, upstream.protocol]))}`
+      const deploymentId = `cognia-task-${encodeURIComponent(JSON.stringify([input.sessionId, selected.providerId, selectedProviderAccountId ?? null, upstream.protocol]))}`
       selectorDeployments[selector] = deploymentId
       const existing = taskProviders.get(deploymentId)
       if (existing) {

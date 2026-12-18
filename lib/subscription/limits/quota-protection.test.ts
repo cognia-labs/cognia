@@ -17,7 +17,7 @@ describe("evaluateOfficialQuotaProtection", () => {
   it("allows requests when protection is disabled", () => {
     const decision = evaluateOfficialQuotaProtection({
       provider: "codex",
-      accountId: "acc-1",
+      providerAccountId: "acc-1",
       modelId: "gpt-6.2-sol",
       config: { enabled: false, fiveHourPct: 95, sevenDayPct: 98 },
       windows: [{ windowId: "five_hour", utilizationPct: 99, resetAt: RESET_5H }],
@@ -29,7 +29,7 @@ describe("evaluateOfficialQuotaProtection", () => {
   it("blocks once 5h or 7d reaches threshold and stays monotonic on stale lower readings", () => {
     const first = evaluateOfficialQuotaProtection({
       provider: "codex",
-      accountId: "acc-1",
+      providerAccountId: "acc-1",
       modelId: "gpt-6.2-sol",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       windows: [{ windowId: "five_hour", utilizationPct: 96, resetAt: RESET_5H }],
@@ -46,7 +46,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     // A stale concurrent response reporting 91% in the SAME reset window must not lift the pause.
     const stale = evaluateOfficialQuotaProtection({
       provider: "codex",
-      accountId: "acc-1",
+      providerAccountId: "acc-1",
       modelId: "gpt-6.2-sol",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       windows: [{ windowId: "five_hour", utilizationPct: 91, resetAt: RESET_5H }],
@@ -59,7 +59,7 @@ describe("evaluateOfficialQuotaProtection", () => {
   it("retains the brake on lookup failure and lifts once the window resets", () => {
     evaluateOfficialQuotaProtection({
       provider: "anthropic",
-      accountId: "acc-a",
+      providerAccountId: "acc-a",
       modelId: "claude-sonnet-5-5",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       windows: [{ windowId: "seven_day", utilizationPct: 99, resetAt: RESET_7D }],
@@ -68,7 +68,7 @@ describe("evaluateOfficialQuotaProtection", () => {
 
     const failedLookup = evaluateOfficialQuotaProtection({
       provider: "anthropic",
-      accountId: "acc-a",
+      providerAccountId: "acc-a",
       modelId: "claude-sonnet-5-5",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       lookupFailed: true,
@@ -78,7 +78,7 @@ describe("evaluateOfficialQuotaProtection", () => {
 
     const afterReset = evaluateOfficialQuotaProtection({
       provider: "anthropic",
-      accountId: "acc-a",
+      providerAccountId: "acc-a",
       modelId: "claude-sonnet-5-5",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       lookupFailed: true,
@@ -108,7 +108,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     expect(
       evaluateOfficialQuotaProtection({
         provider: "anthropic",
-        accountId: "acc-a",
+        providerAccountId: "acc-a",
         modelId: "claude-opus-5-5",
         config: { enabled: true, sevenDayPct: 98 },
         windows,
@@ -120,7 +120,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     expect(
       evaluateOfficialQuotaProtection({
         provider: "anthropic",
-        accountId: "acc-a",
+        providerAccountId: "acc-a",
         modelId: "claude-sonnet-5-5",
         config: { enabled: true, sevenDayPct: 98 },
         now: NOW,
@@ -131,7 +131,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     expect(
       evaluateOfficialQuotaProtection({
         provider: "codex",
-        accountId: "acc-1",
+        providerAccountId: "acc-1",
         modelId: "codex-auto-review",
         config: { enabled: true, fiveHourPct: 95 },
         windows: [{ windowId: "five_hour", utilizationPct: 100, resetAt: RESET_5H }],
@@ -143,7 +143,7 @@ describe("evaluateOfficialQuotaProtection", () => {
   it("uses a bounded fallback TTL when resetAt is null so monotonicity holds without permanent lock", () => {
     const first = evaluateOfficialQuotaProtection({
       provider: "codex",
-      accountId: "acc-null-reset",
+      providerAccountId: "acc-null-reset",
       modelId: "gpt-6.2-sol",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       windows: [{ windowId: "five_hour", utilizationPct: 97, resetAt: null }],
@@ -154,7 +154,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     // Still monotonic within the 5h fallback TTL on a lower reading or lookup failure.
     const withinTtl = evaluateOfficialQuotaProtection({
       provider: "codex",
-      accountId: "acc-null-reset",
+      providerAccountId: "acc-null-reset",
       modelId: "gpt-6.2-sol",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       windows: [{ windowId: "five_hour", utilizationPct: 60, resetAt: null }],
@@ -166,7 +166,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     // Once the 5h fallback TTL elapses, stale state expires instead of locking forever.
     const afterTtl = evaluateOfficialQuotaProtection({
       provider: "codex",
-      accountId: "acc-null-reset",
+      providerAccountId: "acc-null-reset",
       modelId: "gpt-6.2-sol",
       config: { enabled: true, fiveHourPct: 95, sevenDayPct: 98 },
       lookupFailed: true,
@@ -270,7 +270,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     expect(
       evaluateOfficialQuotaProtection({
         provider: "codex",
-        accountId: "acc-persisted",
+        providerAccountId: "acc-persisted",
         modelId: "gpt-6.2-sol",
         config: { enabled: true, fiveHourPct: 95 },
         windows: persisted,
@@ -283,7 +283,7 @@ describe("evaluateOfficialQuotaProtection", () => {
     expect(
       evaluateOfficialQuotaProtection({
         provider: "codex",
-        accountId: "acc-persisted",
+        providerAccountId: "acc-persisted",
         modelId: "gpt-6.2-sol",
         config: { enabled: true, fiveHourPct: 95 },
         windows: persisted,

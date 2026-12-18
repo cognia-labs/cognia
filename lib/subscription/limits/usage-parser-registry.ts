@@ -213,7 +213,7 @@ export function runUsageParser(
   input: SubscriptionUsageParserInput,
   meta: {
     provider: string
-    accountId: string
+    providerAccountId: string
     accountLabel?: string
     pluginId?: string
   }
@@ -237,7 +237,7 @@ export function runUsageParser(
   const errorMessage = sanitizeText(output.error, 512)
   if (errorMessage) {
     return errorLimits(
-      { accountId: meta.accountId, accountLabel: meta.accountLabel, now: input.now },
+      { accountId: meta.providerAccountId, accountLabel: meta.accountLabel, now: input.now },
       meta.provider,
       errorMessage
     )
@@ -259,7 +259,7 @@ export function runUsageParser(
 
   return {
     provider: meta.provider,
-    accountId: meta.accountId,
+    accountId: meta.providerAccountId,
     accountLabel: meta.accountLabel,
     fetchedAt: input.now,
     meters,

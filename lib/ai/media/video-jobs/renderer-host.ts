@@ -216,7 +216,7 @@ async function assertWriteLease(
     scope &&
     (activeDatabaseName() !== scope.databaseName ||
       activeDatabaseEpoch() !== scope.databaseEpoch ||
-      (scope.accountId !== undefined && getActiveAccountId() !== scope.accountId))
+      (scope.localAccountId !== undefined && getActiveAccountId() !== scope.localAccountId))
   ) {
     throw new VideoJobLeaseLostError()
   }
@@ -247,7 +247,7 @@ async function storeVideo(
     const dir = context?.scope
       ? databaseAppDataDir(
           GENERATED_VIDEO_APP_DATA_DIR,
-          context.scope.accountId ?? getActiveAccountId(),
+          context.scope.localAccountId ?? getActiveAccountId(),
           context.scope.databaseName
         )
       : activeDatabaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR)

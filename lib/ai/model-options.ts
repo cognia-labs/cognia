@@ -406,10 +406,10 @@ export function resolveDefaultModelForProvider(
 }
 
 /**
- * Build a coherent `(model, providerOverride, accountId)` patch when a writer
- * sets a bare `model` id (prompt preset, session settings sheet, etc.).
- * Prevents stale `providerOverride` / legacy external-agent markers / wrong-family
- * subscription `accountId` from surviving a model change.
+ * Build a coherent model / `providerOverride` / provider-login patch when a
+ * writer sets a bare `model` id (prompt preset, session settings sheet, etc.).
+ * Prevents stale `providerOverride` / legacy external-agent markers / a
+ * wrong-family subscription login from surviving a model change.
  */
 export function buildCoherentSessionModelPatch(input: {
   nextModel: string | undefined

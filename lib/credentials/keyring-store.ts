@@ -139,7 +139,7 @@ type SessionFallbackEntry = { op: "set"; value: string } | { op: "delete" }
 
 /**
  * Shared in-process fallback entries for Web mode while the active account's
- * Browser Vault is locked, partitioned by `(namespace, accountId)` so:
+ * Browser Vault is locked, partitioned by `(namespace, localAccountId)` so:
  *   1. Independent instances of the same namespace within one account session
  *      see each other's writes instead of failing readback.
  *   2. Values written while locked are bound to the active account and can
@@ -206,10 +206,10 @@ async function currentAccountId(): Promise<string> {
 
 function fallbackBucket(
   namespace: string,
-  accountId: string,
+  localAccountId: string,
   create: boolean
 ): Map<string, SessionFallbackEntry> | undefined {
-  const bucketKey = `${namespace}\0${accountId}`
+  const bucketKey = `${namespace}\0${localAccountId}`
   let bucket = sharedSessionFallbacks.get(bucketKey)
   if (!bucket && create) {
     bucket = new Map()
@@ -218,10 +218,10 @@ function fallbackBucket(
   return bucket
 }
 
-function resolveMatchingBrowserVault(accountId: string) {
+function resolveMatchingBrowserVault(localAccountId: string) {
   const vault = getActiveBrowserVault()
   if (!vault) return null
-  if (vault.localAccountId && vault.localAccountId !== accountId) return null
+  if (vault.localAccountId && vault.localAccountId !== localAccountId) return null
   return vault
 }
 
@@ -243,22 +243,22 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   async save(keyId: string, value: string): Promise<void> {
-    const accountId = await currentAccountId()
-    const vault = resolveMatchingBrowserVault(accountId)
+    const localAccountId = await currentAccountId()
+    const vault = resolveMatchingBrowserVault(localAccountId)
     if (vault) {
       await vault.storeSecret(this.name(keyId), value)
-      fallbackBucket(this.namespace, accountId, false)?.delete(keyId)
+      fallbackBucket(this.namespace, localAccountId, false)?.delete(keyId)
       return
     }
     warnSessionFallbackOnce()
-    fallbackBucket(this.namespace, accountId, true)!.set(keyId, { op: "set", value })
+    fallbackBucket(this.namespace, localAccountId, true)!.set(keyId, { op: "set", value })
   }
 
   async load(keyId: string): Promise<string | null> {
-    const accountId = await currentAccountId()
-    const bucket = fallbackBucket(this.namespace, accountId, false)
+    const localAccountId = await currentAccountId()
+    const bucket = fallbackBucket(this.namespace, localAccountId, false)
     const pending = bucket?.get(keyId)
-    const vault = resolveMatchingBrowserVault(accountId)
+    const vault = resolveMatchingBrowserVault(localAccountId)
     if (vault) {
       if (pending) {
         if (pending.op === "delete") {
@@ -280,16 +280,16 @@ class BrowserVaultStore implements KeyringStore {
   }
 
   async delete(keyId: string): Promise<void> {
-    const accountId = await currentAccountId()
-    const vault = resolveMatchingBrowserVault(accountId)
+    const localAccountId = await currentAccountId()
+    const vault = resolveMatchingBrowserVault(localAccountId)
     if (vault) {
       await vault.deleteSecret(this.name(keyId))
-      fallbackBucket(this.namespace, accountId, false)?.delete(keyId)
+      fallbackBucket(this.namespace, localAccountId, false)?.delete(keyId)
       return
     }
     // Record a session-level tombstone for this account so unlocking its vault
     // later purges any older persisted copy rather than resurrecting it.
-    fallbackBucket(this.namespace, accountId, true)!.set(keyId, { op: "delete" })
+    fallbackBucket(this.namespace, localAccountId, true)!.set(keyId, { op: "delete" })
   }
 
   isPersistent(): boolean {

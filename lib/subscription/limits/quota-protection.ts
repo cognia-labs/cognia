@@ -7,7 +7,7 @@
  * usable.
  *
  * Invariants:
- *  - Monotonic high-water per `(provider, accountId, windowId, resetAt)` within
+ *  - Monotonic high-water per `(provider, providerAccountId, windowId, resetAt)` within
  *    a window so stale / out-of-order concurrent lower readings cannot lift an
  *    active pause prematurely.
  *  - Failed lookups (`error` snapshot or absent reading) retain the last known
@@ -71,7 +71,7 @@ interface HighWaterRecord {
 
 /**
  * In-memory monotonic high-water ledger keyed by
- * `${provider}:${accountId}:${scopeKey}`. Survives failed refreshes inside the
+ * `${provider}:${providerAccountId}:${scopeKey}`. Survives failed refreshes inside the
  * same reset window and clears automatically once `now >= resetAt`.
  */
 const highWaterLedger = new Map<string, HighWaterRecord>()
@@ -99,8 +99,8 @@ function scopeKey(windowId: "five_hour" | "seven_day", modelScope?: string): str
   return modelScope ? `${windowId}:${modelScope}` : windowId
 }
 
-function ledgerKey(provider: string, accountId: string, scope: string): string {
-  return `${provider}:${accountId}:${scope}`
+function ledgerKey(provider: string, providerAccountId: string, scope: string): string {
+  return `${provider}:${providerAccountId}:${scope}`
 }
 
 function modelMatchesScope(modelId: string | undefined, modelScope: string | undefined): boolean {
@@ -190,7 +190,7 @@ function mapMeterToWindow(meter: LimitsMeter): NormalizedQuotaWindow | null {
  */
 export function recordQuotaWindows(
   provider: string,
-  accountId: string,
+  providerAccountId: string,
   windows: readonly NormalizedQuotaWindow[],
   now: number = Date.now()
 ): void {
@@ -206,7 +206,7 @@ export function recordQuotaWindows(
     if (w.resetAt == null && now - sampleAt >= ttl) continue
 
     const scope = scopeKey(w.windowId, w.modelScope)
-    const key = ledgerKey(provider, accountId, scope)
+    const key = ledgerKey(provider, providerAccountId, scope)
     const prev = highWaterLedger.get(key)
     const sameReset =
       prev != null &&
@@ -234,7 +234,7 @@ export function recordQuotaWindows(
 
 export interface EvaluateQuotaProtectionInput {
   provider: string
-  accountId: string
+  providerAccountId: string
   modelId?: string
   config: QuotaProtectionConfig
   /** Fresh successful windows from the latest snapshot, if any. Omit or pass empty on lookup failure. */
@@ -252,12 +252,12 @@ export function evaluateOfficialQuotaProtection(
 
   const now = input.now ?? Date.now()
   if (!input.lookupFailed && input.windows && input.windows.length > 0) {
-    recordQuotaWindows(input.provider, input.accountId, input.windows, now)
+    recordQuotaWindows(input.provider, input.providerAccountId, input.windows, now)
   }
 
   const threshold5h = clampThreshold(input.config.fiveHourPct, DEFAULT_QUOTA_PROTECTION_5H_PCT)
   const threshold7d = clampThreshold(input.config.sevenDayPct, DEFAULT_QUOTA_PROTECTION_7D_PCT)
-  const prefix = `${input.provider}:${input.accountId}:`
+  const prefix = `${input.provider}:${input.providerAccountId}:`
 
   for (const [key, record] of [...highWaterLedger.entries()]) {
     if (!key.startsWith(prefix)) continue

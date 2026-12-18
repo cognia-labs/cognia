@@ -287,11 +287,11 @@ export async function unwrapEvalDataKey(
 }
 
 export async function loadOrCreateDesktopEvalKey(
-  accountId: string,
+  localAccountId: string,
   store: KeyringStore
 ): Promise<Uint8Array> {
-  if (!accountId) throw new Error("An account id is required for evaluation encryption")
-  const keyId = `account:${accountId}:data-key`
+  if (!localAccountId) throw new Error("An account id is required for evaluation encryption")
+  const keyId = `account:${localAccountId}:data-key`
   const existing = await store.load(keyId)
   if (existing) return decodeBase64(existing)
   const created = randomBytes(AES_KEY_BYTES)
@@ -312,20 +312,21 @@ export interface EvalArtifactKeyDependencies {
 }
 
 export async function loadOrCreateAccountArtifactKey(
-  accountId: string,
+  localAccountId: string,
   domain: AccountArtifactDomain,
   dependencies: EvalArtifactKeyDependencies = {}
 ): Promise<Uint8Array> {
-  if (!accountId) throw new Error("An account id is required for artifact encryption")
+  if (!localAccountId) throw new Error("An account id is required for artifact encryption")
   // A person brain derives every artifact key from its own partition base:
   // the Host keyring is shared by every partition (lib/accounts/partition-artifact-keys.ts).
-  if (hasPartitionArtifactKeys(accountId)) return derivePartitionArtifactKey(accountId, domain)
-  if (domain === "evaluation") return loadOrCreateEvalArtifactKey(accountId, dependencies)
+  if (hasPartitionArtifactKeys(localAccountId))
+    return derivePartitionArtifactKey(localAccountId, domain)
+  if (domain === "evaluation") return loadOrCreateEvalArtifactKey(localAccountId, dependencies)
   const location = ARTIFACT_KEY_LOCATIONS[domain]
   const platform = dependencies.platform ?? resolveArtifactPlatform()
   if (platform === "desktop") {
     const store = dependencies.keyringStore ?? createKeyringStore(location.keyringNamespace)
-    const keyId = `account:${accountId}:${location.keyIdSuffix}`
+    const keyId = `account:${localAccountId}:${location.keyIdSuffix}`
     const existing = await store.load(keyId)
     if (existing) return decodeBase64(existing)
     const created = randomBytes(AES_KEY_BYTES)
@@ -333,7 +334,7 @@ export async function loadOrCreateAccountArtifactKey(
     return created
   }
   const vault = (dependencies.getBrowserVault ?? getActiveBrowserVault)()
-  if (!vault || vault.localAccountId !== accountId) {
+  if (!vault || vault.localAccountId !== localAccountId) {
     throw new Error(`An unlocked account vault is required for ${domain} encryption`)
   }
   const existing = await vault.loadSecret(location.vaultSecretName)
@@ -350,22 +351,22 @@ export async function loadOrCreateAccountArtifactKey(
  * vault master key and never rewrites retained evaluation artifacts.
  */
 export async function loadOrCreateEvalArtifactKey(
-  accountId: string,
+  localAccountId: string,
   dependencies: EvalArtifactKeyDependencies = {}
 ): Promise<Uint8Array> {
-  if (!accountId) throw new Error("An account id is required for evaluation encryption")
-  if (hasPartitionArtifactKeys(accountId))
-    return derivePartitionArtifactKey(accountId, "evaluation")
+  if (!localAccountId) throw new Error("An account id is required for evaluation encryption")
+  if (hasPartitionArtifactKeys(localAccountId))
+    return derivePartitionArtifactKey(localAccountId, "evaluation")
   const platform = dependencies.platform ?? resolveArtifactPlatform()
   if (platform === "desktop") {
     return loadOrCreateDesktopEvalKey(
-      accountId,
+      localAccountId,
       dependencies.keyringStore ?? createKeyringStore("eval-artifacts")
     )
   }
 
   const vault = (dependencies.getBrowserVault ?? getActiveBrowserVault)()
-  if (!vault || vault.localAccountId !== accountId) {
+  if (!vault || vault.localAccountId !== localAccountId) {
     throw new Error("An unlocked account vault is required for evaluation encryption")
   }
   const existing = await vault.loadSecret(WEB_DATA_KEY_SECRET)

@@ -54,13 +54,13 @@ describe("substitute", () => {
       substitute("{{baseUrl}}/u/{{ accountId }}?t={{token}}", {
         token: "T",
         baseUrl: "B",
-        accountId: "A",
+        providerAccountId: "A",
       })
     ).toBe("B/u/A?t=T")
   })
 
   it("leaves unknown placeholders untouched", () => {
-    expect(substitute("{{unknown}}", { token: "T", baseUrl: "B", accountId: "A" })).toBe(
+    expect(substitute("{{unknown}}", { token: "T", baseUrl: "B", providerAccountId: "A" })).toBe(
       "{{unknown}}"
     )
   })

@@ -908,10 +908,14 @@ async function modelBridge(
       ],
     }
   } else if (payload.accountId != null) {
-    const accountId = requiredString(payload.accountId)
+    const providerAccountId = requiredString(payload.accountId)
     const { resolveSubscriptionProviderCredential } =
       await import("@/lib/ai/providers/provider-attempt-options")
-    const credential = await resolveSubscriptionProviderCredential(providerId, settings, accountId)
+    const credential = await resolveSubscriptionProviderCredential(
+      providerId,
+      settings,
+      providerAccountId
+    )
     if (!credential) throw new Error("gateway_bridge_credentials_unavailable")
     transientSettings = {
       ...settings,

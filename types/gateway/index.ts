@@ -519,7 +519,8 @@ export interface GatewayPushSnapshotResult {
 }
 
 /** Inference-plane operations a route ticket may perform. */
-export type GatewayTicketOperation = "chat" | "count-tokens" | "models" | "embeddings" | "responses"
+export type GatewayTicketOperation =
+  "chat" | "count-tokens" | "models" | "embeddings" | "responses" | "decisions"
 
 /**
  * Optional consumption ceiling on a route ticket. `spent*` are registry-owned

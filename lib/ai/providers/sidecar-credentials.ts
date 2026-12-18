@@ -43,7 +43,7 @@ export async function hasApiKey(): Promise<boolean> {
 // `setOauthBearer` was removed in ADR-0025 — the unified subscription module
 // pushes the bearer into `ApiKeyState` server-side via `subscription_set_active`.
 // Renderers that previously called `setOauthBearer(token)` + `restartSidecar()`
-// now call `subscription_set_active("anthropic", accountId)` (see
+// now call `subscription_set_active("anthropic", providerAccountId)` (see
 // `lib/subscription/anthropic/sidecar-sync.ts`). The Rust-side
 // `claude_set_oauth_bearer` command continues to exist for the diagnostics
 // `hasOauthBearer()` read below and as a transitional surface during the

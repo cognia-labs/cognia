@@ -124,7 +124,12 @@ describe("usage-parser-registry", () => {
     const limits = runUsageParser(
       parser,
       { status: 200, body: "{}", now: 1_000, locale: "en", providerId: "acme-sub:cn" },
-      { provider: "acme-sub:cn", accountId: "acc-1", accountLabel: "Work", pluginId: "acme-sub" }
+      {
+        provider: "acme-sub:cn",
+        providerAccountId: "acc-1",
+        accountLabel: "Work",
+        pluginId: "acme-sub",
+      }
     )
 
     expect(limits).toEqual({
@@ -166,7 +171,7 @@ describe("usage-parser-registry", () => {
           throw new Error("boom")
         },
         { status: 200, body: "", now: 1, locale: "en", providerId: "a:b" },
-        { provider: "a:b", accountId: "acc" }
+        { provider: "a:b", providerAccountId: "acc" }
       )
     ).toBeNull()
 
@@ -174,7 +179,7 @@ describe("usage-parser-registry", () => {
       runUsageParser(
         () => ({ meters: [], error: "Plan expired\r\nrenew" }),
         { status: 403, body: "", now: 1, locale: "en", providerId: "a:b" },
-        { provider: "a:b", accountId: "acc" }
+        { provider: "a:b", providerAccountId: "acc" }
       )
     ).toMatchObject({ error: "Plan expired renew", meters: [] })
   })

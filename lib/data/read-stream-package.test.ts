@@ -759,7 +759,7 @@ describe("streamed restore of conversations with their parents", () => {
       const ingest = () =>
         ingestEvalAsset(
           {
-            accountId: "test",
+            localAccountId: "test",
             file: {
               name: "fixture.png",
               type: "image/png",

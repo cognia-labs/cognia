@@ -24,14 +24,14 @@ export interface EvalAssetFile {
 }
 
 export interface IngestEvalAssetInput {
-  accountId: string
+  localAccountId: string
   file: EvalAssetFile
   clearance?: EvalAssetClearance
   retentionDays?: number
 }
 
 export interface IngestEvalAssetDependencies {
-  loadKey(accountId: string, dependencies?: EvalArtifactKeyDependencies): Promise<Uint8Array>
+  loadKey(localAccountId: string, dependencies?: EvalArtifactKeyDependencies): Promise<Uint8Array>
   encrypt: typeof encryptEvalArtifact
   save: typeof saveEvalAsset
   clear: typeof markEvalAssetCleared
@@ -81,7 +81,7 @@ export async function ingestEvalAsset(
   input: IngestEvalAssetInput,
   overrides: Partial<IngestEvalAssetDependencies> = {}
 ): Promise<Extract<EvalInputPart, { type: "asset" }>> {
-  if (!input.accountId.trim()) throw new Error("An unlocked account is required")
+  if (!input.localAccountId.trim()) throw new Error("An unlocked account is required")
   if (input.file.size <= 0) throw new Error("Evaluation attachments cannot be empty")
   const retentionDays = input.retentionDays ?? DEFAULT_RETENTION_DAYS
   if (!Number.isInteger(retentionDays) || retentionDays < 1) {
@@ -96,7 +96,7 @@ export async function ingestEvalAsset(
   }
   const digest = await contentDigest(bytes)
   const mediaType = input.file.type.trim() || "application/octet-stream"
-  const key = await dependencies.loadKey(input.accountId)
+  const key = await dependencies.loadKey(input.localAccountId)
   const now = dependencies.now()
   await dependencies.save({
     digest,
@@ -153,11 +153,12 @@ export async function resolveEvalAsset(
 /** Chat and prompt slots may forward to a cloud provider. Require the stored clearance. */
 export async function resolveCurrentEvalAsset(assetId: string, scope?: EvalPersistenceScope) {
   const { useAccountStore } = await import("@/stores/account/account-store")
-  const accountId = useAccountStore.getState().unlockedAccountId
-  if (!accountId) throw new Error("An unlocked account is required to read evaluation attachments")
-  const key = await loadOrCreateEvalArtifactKey(accountId)
+  const localAccountId = useAccountStore.getState().unlockedAccountId
+  if (!localAccountId)
+    throw new Error("An unlocked account is required to read evaluation attachments")
+  const key = await loadOrCreateEvalArtifactKey(localAccountId)
   const asset = await resolveEvalAsset(key, assetId, true, scope)
-  if (useAccountStore.getState().unlockedAccountId !== accountId)
+  if (useAccountStore.getState().unlockedAccountId !== localAccountId)
     throw new Error("Evaluation account changed")
   return asset
 }

@@ -169,14 +169,18 @@ export async function sweepVideoAppData(
     return { databaseDirectories: 0, orphanVideos: 0, staleStagingCopies: 0 }
   }
   const db = getDb()
-  const accountId = getActiveAccountId()
+  const localAccountId = getActiveAccountId()
   const targetKey = getRuntimeTargetScopeKey()
   const assertActive = () => {
     if (getDb() !== db || getRuntimeTargetScopeKey() !== targetKey)
       throw new Error("video_sweep_owner_changed")
   }
-  const videosDir = databaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR, accountId, db.name)
-  const stagingDir = databaseAppDataDir(COMPOSER_VIDEO_STAGING_APP_DATA_DIR, accountId, db.name)
+  const videosDir = databaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR, localAccountId, db.name)
+  const stagingDir = databaseAppDataDir(
+    COMPOSER_VIDEO_STAGING_APP_DATA_DIR,
+    localAccountId,
+    db.name
+  )
   const directories = await droppedDirectories(deps, assertActive)
   const videos = await orphanVideos(deps, db, videosDir, assertActive)
   const staging = await staleStagingCopies(deps, stagingDir, assertActive, report)

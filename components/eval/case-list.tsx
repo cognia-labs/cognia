@@ -40,7 +40,7 @@ export function CaseList({ datasetId }: { datasetId: string }) {
   const handleAttach = useCallback(
     async (file: File, clearance?: EvalAssetClearance) => {
       if (!accountId) throw new Error(t("case.accountRequired"))
-      return ingestEvalAsset({ accountId, file, clearance })
+      return ingestEvalAsset({ localAccountId: accountId, file, clearance })
     },
     [accountId, t]
   )

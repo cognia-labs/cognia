@@ -93,6 +93,20 @@ describe("provider diagnostics refresh clock", () => {
     expect((await table.get("provider-reachability:stepfun"))?.status).toBe("paused-auth")
     await table.clear()
   })
+  it("keeps the primary balance schedule paused when the verified source is a provider login", async () => {
+    const table = getDb().providerDiagnosticsRefreshState
+    await table.clear()
+    await table.put({ ...STATE, status: "paused-auth", nextDueAt: Number.MAX_SAFE_INTEGER })
+    await resumeProviderBalanceRefresh({
+      id: "stepfun:login-1:adapter",
+      providerId: "stepfun",
+      credentialId: "primary",
+      accountId: "login-1",
+      kind: "official",
+    } as never)
+    expect((await table.get(STATE.sourceId))?.status).toBe("paused-auth")
+    await table.clear()
+  })
   it("reports source outcomes separately from orchestration attempts and ignores observer errors", async () => {
     const putState = jest.fn(async () => undefined)
     const outcomes = [

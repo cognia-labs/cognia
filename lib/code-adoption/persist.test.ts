@@ -163,6 +163,30 @@ it("does not project a same-named run from a different originating Host", async 
   ).toBeUndefined()
 })
 
+it("does not project a same-named run owned by another local account on the same Host", async () => {
+  await persistCodeAdoptionTurn({
+    ...turn("s1", 1, 10),
+    taskWorkspaceRunId: "native-run",
+    origin: { kind: "remote", hostId: "host-a", accountId: "acct-a" },
+  })
+  expect(
+    (
+      await getCodeAdoptionTurnByTaskWorkspaceRun("native-run", {
+        kind: "remote",
+        hostId: "host-a",
+        accountId: "acct-a",
+      })
+    )?.id
+  ).toBe("s1:1")
+  expect(
+    await getCodeAdoptionTurnByTaskWorkspaceRun("native-run", {
+      kind: "remote",
+      hostId: "host-a",
+      accountId: "acct-b",
+    })
+  ).toBeUndefined()
+})
+
 it("returns every row in an explicit inclusive time window", async () => {
   await persistCodeAdoptionTurn(turn("s1", 1, 100))
   await persistCodeAdoptionTurn(turn("s1", 2, 200))

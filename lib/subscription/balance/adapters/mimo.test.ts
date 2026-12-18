@@ -58,6 +58,8 @@ describe("mimoBalanceAdapter", () => {
       Q
     )
     expect(snap.error).toBeUndefined()
+    // The snapshot is stored per provider login under the balance contract's key.
+    expect(snap.accountId).toBe("acc-mimo")
     expect(snap.remaining).toBe(11.5)
     expect(snap.total).toBe(12.5)
     expect(snap.currency).toBe("CNY")
