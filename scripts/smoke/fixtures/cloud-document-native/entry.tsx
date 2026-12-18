@@ -70,9 +70,13 @@ function Harness() {
     tAttach: (key) => key,
   })
   const stage = async (doc: RemoteDocRef | null | undefined = search.items[0]) => {
-    if (!doc || !search.accountId) return
+    if (!doc || !search.connectorAccountId) return
     setStatus("Fetching")
-    const file = await intake.stageRemoteDoc({ providerId: "p0", accountId: search.accountId, doc })
+    const file = await intake.stageRemoteDoc({
+      providerId: "p0",
+      connectorAccountId: search.connectorAccountId,
+      doc,
+    })
     setStatus(file ? "Attached" : "Discarded")
   }
   return (
@@ -86,7 +90,7 @@ function Harness() {
         Account
         <select
           aria-label="Account"
-          value={search.accountId ?? ""}
+          value={search.connectorAccountId ?? ""}
           onChange={(e) => search.setAccountId(e.target.value)}
         >
           {search.accounts?.map((a) => (
@@ -151,7 +155,7 @@ function Harness() {
       </button>
       <button
         onClick={() => {
-          fixture().accounts = fixture().accounts.filter((a) => a.id !== search.accountId)
+          fixture().accounts = fixture().accounts.filter((a) => a.id !== search.connectorAccountId)
           fixture().notify()
           setStatus("Disconnected")
         }}

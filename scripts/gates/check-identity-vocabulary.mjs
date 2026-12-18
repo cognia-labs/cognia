@@ -77,6 +77,13 @@ export const RULES = [
   },
 ]
 
+/**
+ * `plugins/` is not scanned: it is a frozen copy of the first-party plugins
+ * owned by cognia-labs/cognia-plugins (`integrations/cognia-plugins.json`),
+ * which `pnpm cognia-plugins:check` refuses to let anyone edit here. A count
+ * there could never be paid down in this repository, so the vocabulary is
+ * fixed in that repository and arrives with its next pinned release.
+ */
 export const SCAN_ROOTS = [
   "app",
   "cli/src",
@@ -85,7 +92,6 @@ export const SCAN_ROOTS = [
   "hooks",
   "lib",
   "packages",
-  "plugins",
   "src-tauri/src",
   "stores",
   "types",

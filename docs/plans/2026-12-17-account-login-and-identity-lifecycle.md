@@ -2,7 +2,7 @@
 
 | 项目       | 内容                                                                                                                                                                                                                                                              |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 状态       | 待评审，2026-12-17。已完成现状调查与状态机重放，尚未实施修复                                                                                                                                                                                                      |
+| 状态       | 实施中，2026-12-18。Q1–Q4 已决定（见第 6 节），G1–G17 已实施，服务端能力声明待升级锁定版本（见第 7 节）                                                                                                                                                           |
 | 编写与评审 | Codex 整理。建议由账户产品、客户端身份、同步、移动端、身份服务和测试负责人共同评审                                                                                                                                                                                |
 | 基线       | `dev` 的 `f0fd0feb49` 加走查时工作区修改。身份服务锁定 `8dccf4d841`，对照为 `7e48c82` 加本地改动                                                                                                                                                                  |
 | 依据       | 登录与账户管理全景排查 G1–G12 · 第 11 节状态机与 G13–G17（评审稿，未随仓库发布）                                                                                                                                                                                  |
@@ -259,11 +259,36 @@ pnpm test:e2e:static
 | Q3   | 旧服务允许继续发起注销会保留期限不一致的风险。暂缓新申请会降低旧版本可用性       | 身份服务负责人建议能力确认前暂缓新申请，保留读取、撤回和可用的替代办理路径                        |
 | Q4   | 全部验证合并为一次会模糊主机与外部授权。集中展示但保留独立确认会保留必要步骤     | 账户产品负责人建议共用总览与作用域提示，每次验证明确对象、原因和有效范围                          |
 
+**2026-12-18 决定**　Q1–Q4 均采用表中建议。Q1：资料写入失败时保留有效登录，显示资料待补写，由同一主体的后续核对补写。Q2：已验证的撤销停止同步、撤回本机自动解锁，只锁定拥有该同步空间且仍在前台打开的档案；设备托管档案没有密码，只停同步并说明。Q3：服务在注销路由声明 `confirmsCoolingOffDays` 后才允许新申请；未声明时保留读取与撤回。Q4：共用总览，每项验证单独确认对象、原因和范围。
+
 ### 评审记录与证据
 
 | 日期       | 范围                                         | 状态                                                     |
 | ---------- | -------------------------------------------- | -------------------------------------------------------- |
 | 2026-12-17 | 客户端调用链、两版服务、状态机反例及并发对照 | 已核对。复查图与最短路径见评审稿第 11 节（未随仓库发布） |
-| 2026-12-18 | Q1–Q4 与阶段 0 测试清单                      | 建议评审节点，尚未批准或排期                             |
+| 2026-12-18 | Q1–Q4 与阶段 0 测试清单                      | 已决定，按建议实施（见第 7 节）                          |
 
 其他依据包括 [客户端子系统表](../development/SUBSYSTEMS.md)、[服务端锁定版本的注销路由](https://github.com/cognia-labs/cognia-services/blob/8dccf4d8415ac3d1ed416e136fed605e46dd2c4c/services/identity-server/src/deletion/routes.ts)、[飞书身份边界](../content/docs/en/adr/0091-lark-unified-identity-dual-entry.md) 和 [仓库验证流程](../development/WORKFLOW.md)。
+
+## 7. 实施记录（2026-12-18）
+
+| 编号        | 实施                                                                                                                                                                                                                                                                                                                               | 回归测试                                                                                                                          |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 共用结果    | [操作结果](../../lib/identity/auth-operation.ts) 按步骤报告 `completed`、`partial`、`failed`、`cancelled`、`superseded`，并附重读状态。凭据提交后的失败报告为档案此时的状态，不再抛出与复读矛盾的错误                                                                                                                              | `auth-operation.test.ts`                                                                                                          |
+| G13         | [登录收尾](../../lib/identity/sign-in.ts) 资料写失败时保留登录并标记 `projectionPending`。[核对](../../lib/identity/identity-reconcile.ts) 在启动、回到前台和联网时为同一主体补写                                                                                                                                                  | `auth-lifecycle.integration.test.ts`「a failed profile cache write…」                                                             |
+| G14         | [会话退出](../../lib/logto/app-session.ts) 清理失败仍通知并撤销令牌。[云退出](../../lib/identity/cloud-sign-out.ts) 报告未完成步骤，核对在凭据确已清空且绑定未变时补完。身份页、部署卡片与登录入口共用 [退出 Hook](../../hooks/account/use-cloud-sign-out.ts)                                                                      | `auth-lifecycle.integration.test.ts`「a failed binding deactivation…」「reconcile never deactivates…」                            |
+| G1、G9、G10 | [账户总览](../../components/settings/account/account-overview-section.tsx) 按对象分块，[云账号](../../components/settings/account/cloud-account-block.tsx) 读取真实会话状态，官方部署经 `requestCloudSignIn` 登录。[空闲锁定策略](../../lib/accounts/idle-lock-policy.ts) 同时驱动计时与说明；姓名标注来源，切换档案不再闪现旧资料 | `account-overview-section.test.tsx`、`cloud-account-block.test.tsx`、`idle-lock-policy.test.ts`、`follow-stored-settings.test.ts` |
+| G2          | [登录入口](../../components/account/cloud-sign-in-gate.tsx) 对归属不符显示独立视图：以原用户登录、打开档案管理切换或新建，不再建议原用户退出                                                                                                                                                                                       | `cloud-sign-in-gate.test.tsx`、`cloud-sign-in-screen.test.tsx`                                                                    |
+| G3、G17     | [断开按钮](../../components/mobile/me/sign-out-button.tsx) 显示「断开 {主机}」。[Hook](../../hooks/companion/use-companion-sign-out.ts) 对无配对单独返回，提交后禁用取消，部分失败复读配对簿并允许明确重试原主机                                                                                                                   | `use-companion-sign-out.test.tsx`、`sign-out-button.test.tsx`                                                                     |
+| G4、G5、G6  | 账户服务调用统一超时并区分离线、未确认与不支持。新注销申请仅在服务声明 `confirmsCoolingOffDays` 时开放，未声明时保留读取与撤回                                                                                                                                                                                                     | `official-account-*.test.ts(x)`                                                                                                   |
+| G7、G11     | [撤销处理](../../lib/account-sync/enrollment/revoked.ts) 在证据核验后停止同步、撤回自动解锁，仅锁定仍在前台的所属档案，结果写入移除记录。能力说明由 `TABLE_POLICIES` 生成                                                                                                                                                          | `revoked.test.ts`、`sync-capability-description.test.tsx`                                                                         |
+| G8          | [个人登录](../../lib/identity/personal-sign-in.ts) 汇总已连接、需批准、冲突与不可用；登录入口提示，身份页显示主机关联并仅对原主体重试                                                                                                                                                                                              | `personal-sign-in.test.ts`、`host-link.test.ts`                                                                                   |
+| G15、G16    | 有邀请且会话离线时显示等待视图，联网或回到前台合并为一次重读，兑换沿用邀请记录中的操作 ID。已取消或被替换的登录尝试，其迟到的结果与错误不再影响当前页面                                                                                                                                                                            | `cloud-sign-in-gate.test.tsx`                                                                                                     |
+| G12         | 内部标识按含义改名：`localAccountId`、`providerAccountId`、`integrationAccountId`、`connectorAccountId` 等，Rust 侧改为 `local_account_id` 等，并用 `serde(rename)` 保留线上键。持久化键和协议键不改名，逐行登记到例外清单，每条附契约与测试。基线只缩小（2912 → 2573）。插件镜像不再扫描，命名已在 cognia-plugins 上游修正        | `pnpm audit:identity-vocabulary` 只剩下文所列的一项                                                                               |
+
+**尚未完成**
+
+- 服务端注销路由的能力声明已在 cognia-services 实现，尚未发布。应用锁定版本未升级：`8dccf4d` 之后的提交还包含同步协议标签改名等不相关的破坏性变更，需单独评估。升级前，官方服务上的新注销申请保持暂缓。
+- 术语检查仍报告一项：`lib/plugin/core/config-references.ts` 由另一项插件工作在 2026-12-18 提交，带有 11 处未注明账户类型的 `accountId`。它不在本计划范围内，留给该工作处理。
+- 第 5.2 节要求的真实服务与多端证据尚未采集。
+- 模型订阅的凭据读取尚未按档案隔离，切换档案后订阅区块可能短暂显示上一档案的邮箱。

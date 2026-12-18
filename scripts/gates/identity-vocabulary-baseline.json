@@ -1,7 +1,7 @@
 {
   "version": 1,
   "note": "ADR-0149: pre-existing bare `accountId` / `account_id` occurrences, recorded when the identity-vocabulary gate landed. These counts may only shrink — rename when you touch the file, never add a new bare one. Regenerate with `pnpm audit:identity-vocabulary:baseline` after paying debt down.",
-  "total": 2912,
+  "total": 2573,
   "entries": {
     "app/(app)/servers/detail/page.tsx": {
       "bareAccountId": 1
@@ -76,7 +76,7 @@
       "bareAccountId": 13
     },
     "components/chat/composer-popover.tsx": {
-      "bareAccountId": 7
+      "bareAccountId": 2
     },
     "components/chat/header-account-switcher.tsx": {
       "bareAccountId": 9
@@ -97,13 +97,13 @@
       "bareAccountId": 2
     },
     "components/mobile/connection-state-sheets/mobile-paired-servers-sheet.tsx": {
-      "bareAccountId": 2
+      "bareAccountId": 1
     },
     "components/mobile/pair-onboarding-client.tsx": {
       "bareAccountId": 13
     },
     "components/connectivity/pair/paired-step.tsx": {
-      "bareAccountId": 6
+      "bareAccountId": 1
     },
     "components/onboarding/express-sign-in.tsx": {
       "bareAccountId": 1
@@ -118,7 +118,7 @@
       "bareAccountId": 2
     },
     "components/providers/companion-boot-provider.tsx": {
-      "bareAccountId": 2
+      "bareAccountId": 1
     },
     "components/providers/companion-outbound-runner-provider.tsx": {
       "bareAccountId": 11
@@ -190,7 +190,7 @@
       "bareAccountIdRust": 1
     },
     "crates/cognia-companion-security/src/jwt.rs": {
-      "bareAccountIdRust": 17
+      "bareAccountIdRust": 9
     },
     "crates/cognia-files/src/files.rs": {
       "bareAccountIdRust": 10
@@ -220,7 +220,7 @@
       "bareAccountIdRust": 7
     },
     "hooks/chat/use-remote-doc-search.ts": {
-      "bareAccountId": 7
+      "bareAccountId": 1
     },
     "hooks/chat/use-remote-doc-staging.ts": {
       "bareAccountId": 3
@@ -238,16 +238,10 @@
       "bareAccountId": 3
     },
     "lib/accounts/password-client.ts": {
-      "bareAccountId": 5
+      "bareAccountId": 3
     },
     "lib/ai/agent/external/config/env-builder.ts": {
       "bareAccountId": 2
-    },
-    "lib/ai/eval/artifact-crypto.ts": {
-      "bareAccountId": 15
-    },
-    "lib/ai/eval/assets.ts": {
-      "bareAccountId": 4
     },
     "lib/chat/branch-session.ts": {
       "bareAccountId": 2
@@ -274,7 +268,7 @@
       "bareAccountId": 3
     },
     "lib/companion/desktop-write-source.ts": {
-      "bareAccountId": 8
+      "bareAccountId": 5
     },
     "lib/companion/event-bridge.ts": {
       "bareAccountId": 1
@@ -283,7 +277,7 @@
       "bareAccountId": 26
     },
     "lib/companion/host-removal.ts": {
-      "bareAccountId": 25
+      "bareAccountId": 3
     },
     "lib/companion/mobile-host-adoption.ts": {
       "bareAccountId": 3
@@ -295,13 +289,13 @@
       "bareAccountId": 2
     },
     "lib/connectors/adapters/lark/plus-create.ts": {
-      "bareAccountId": 2
+      "bareAccountId": 1
     },
     "lib/connectors/adapters/wechat-personal/index.ts": {
       "bareAccountId": 1
     },
     "lib/connectors/bus.ts": {
-      "bareAccountId": 6
+      "bareAccountId": 5
     },
     "lib/connectors/adapters/lark/entry/tokens.ts": {
       "bareAccountId": 5
@@ -321,9 +315,6 @@
     "lib/data/destinations/config.ts": {
       "bareAccountId": 1
     },
-    "lib/db/connector-conversation-state.ts": {
-      "bareAccountId": 3
-    },
     "lib/db/connector-inbound-jobs.ts": {
       "bareAccountId": 3
     },
@@ -337,7 +328,7 @@
       "bareAccountId": 14
     },
     "lib/db/integrations.ts": {
-      "bareAccountId": 42
+      "bareAccountId": 20
     },
     "lib/db/lark-entry.ts": {
       "bareAccountId": 3
@@ -358,9 +349,6 @@
       "bareAccountId": 55
     },
     "lib/db/sessions.ts": {
-      "bareAccountId": 3
-    },
-    "lib/db/sites.ts": {
       "bareAccountId": 3
     },
     "lib/db/work-submissions.ts": {
@@ -397,12 +385,9 @@
       "bareAccountId": 1
     },
     "lib/external-bridge/handlers/workflow.ts": {
-      "bareAccountId": 9
+      "bareAccountId": 6
     },
     "lib/external-services/grants.ts": {
-      "bareAccountId": 4
-    },
-    "lib/external-services/lifecycle.ts": {
       "bareAccountId": 2
     },
     "lib/external-services/openapi/importer.ts": {
@@ -424,10 +409,10 @@
       "bareAccountId": 2
     },
     "lib/integrations/action-runner.ts": {
-      "bareAccountId": 34
+      "bareAccountId": 31
     },
     "lib/integrations/events.ts": {
-      "bareAccountId": 11
+      "bareAccountId": 9
     },
     "lib/integrations/github-auth.ts": {
       "bareAccountId": 2
@@ -445,7 +430,7 @@
       "bareAccountId": 15
     },
     "lib/integrations/providers.ts": {
-      "bareAccountId": 9
+      "bareAccountId": 2
     },
     "lib/issues/github-writeback.ts": {
       "bareAccountId": 1
@@ -460,7 +445,7 @@
       "bareAccountId": 15
     },
     "lib/perf/capture-controller.ts": {
-      "bareAccountId": 16
+      "bareAccountId": 5
     },
     "lib/perf/capture-crypto.ts": {
       "bareAccountId": 2
@@ -493,13 +478,13 @@
       "bareAccountId": 1
     },
     "lib/plugin/api/integrations-api.ts": {
-      "bareAccountId": 19
+      "bareAccountId": 8
     },
     "lib/plugin/auth/auth-provider-registry.ts": {
       "bareAccountId": 1
     },
     "lib/plugin/bridge/integrations-bridge.ts": {
-      "bareAccountId": 19
+      "bareAccountId": 9
     },
     "lib/provider-diagnostics/balance.ts": {
       "bareAccountId": 28
@@ -511,7 +496,7 @@
       "bareAccountId": 64
     },
     "lib/runtime/browser-vault.ts": {
-      "bareAccountId": 55
+      "bareAccountId": 28
     },
     "lib/runtime/runtime-target-context.ts": {
       "bareAccountId": 5
@@ -535,7 +520,7 @@
       "bareAccountId": 54
     },
     "lib/sites/cloudflare/service.ts": {
-      "bareAccountId": 47
+      "bareAccountId": 29
     },
     "lib/sites/cloudflare/version-uploader.ts": {
       "bareAccountId": 4
@@ -631,10 +616,10 @@
       "bareAccountId": 2
     },
     "lib/subscription/limits/descriptor/engine.ts": {
-      "bareAccountId": 15
+      "bareAccountId": 10
     },
     "lib/subscription/limits/hooks.ts": {
-      "bareAccountId": 13
+      "bareAccountId": 1
     },
     "lib/subscription/limits/meters.ts": {
       "bareAccountId": 3
@@ -667,7 +652,7 @@
       "bareAccountId": 1
     },
     "lib/sync/host-state-service.ts": {
-      "bareAccountId": 17
+      "bareAccountId": 11
     },
     "lib/tauri/companion-auth.ts": {
       "bareAccountId": 1
@@ -691,28 +676,28 @@
       "bareAccountId": 2
     },
     "lib/work-submission/chat-adapter.ts": {
-      "bareAccountId": 7
+      "bareAccountId": 6
     },
     "lib/work-submission/crypto.ts": {
       "bareAccountId": 8
     },
     "lib/work-submission/host-adapter.ts": {
-      "bareAccountId": 4
+      "bareAccountId": 3
     },
     "lib/work-submission/service.ts": {
-      "bareAccountId": 11
+      "bareAccountId": 9
     },
     "lib/work-submission/stored-chat-dispatch.ts": {
       "bareAccountId": 4
     },
     "lib/workflow/api/workflow-api-service.ts": {
-      "bareAccountId": 22
+      "bareAccountId": 14
     },
     "lib/workflow/apps/api-key-service.ts": {
       "bareAccountId": 13
     },
     "lib/workflow/apps/app-api-service.ts": {
-      "bareAccountId": 15
+      "bareAccountId": 12
     },
     "lib/workflow/apps/app-execution.ts": {
       "bareAccountId": 2
@@ -745,7 +730,7 @@
       "bareAccountId": 16
     },
     "lib/workflow/apps/quota-service.ts": {
-      "bareAccountId": 3
+      "bareAccountId": 1
     },
     "lib/workflow/apps/result-sharing-service.ts": {
       "bareAccountId": 6
@@ -763,7 +748,7 @@
       "bareAccountId": 1
     },
     "lib/workflow/publish/publication-lifecycle.ts": {
-      "bareAccountId": 17
+      "bareAccountId": 14
     },
     "lib/workflow/quality/quality-service.ts": {
       "bareAccountId": 48
@@ -772,7 +757,7 @@
       "bareAccountId": 32
     },
     "lib/workflow/runtime/execution-authority.ts": {
-      "bareAccountId": 9
+      "bareAccountId": 8
     },
     "lib/workflow/runtime/human-input-crypto.ts": {
       "bareAccountId": 8
@@ -784,13 +769,13 @@
       "bareAccountId": 5
     },
     "lib/workflow/runtime/trigger-subscriptions.ts": {
-      "bareAccountId": 5
+      "bareAccountId": 4
     },
     "lib/workflow/versioning/version-snapshot.ts": {
       "bareAccountId": 5
     },
     "lib/workflow/versioning/version-workbench.ts": {
-      "bareAccountId": 7
+      "bareAccountId": 3
     },
     "packages/agent-config-types/src/host-state.ts": {
       "bareAccountId": 5
@@ -803,18 +788,6 @@
     },
     "packages/provider-types/src/provider-diagnostics.ts": {
       "bareAccountId": 2
-    },
-    "plugins/agent-team-examples/src/demo-balance-adapter.ts": {
-      "bareAccountId": 6
-    },
-    "plugins/eval/src/index.ts": {
-      "bareAccountId": 7
-    },
-    "plugins/github-delivery/src/index.ts": {
-      "bareAccountId": 1
-    },
-    "plugins/workflow-ai/src/tools/run-by-name-tools.ts": {
-      "bareAccountId": 3
     },
     "src-tauri/src/account_auth.rs": {
       "bareAccountIdRust": 9
@@ -829,7 +802,7 @@
       "bareAccountIdRust": 33
     },
     "crates/cognia-companion/src/api.rs": {
-      "bareAccountIdRust": 21
+      "bareAccountIdRust": 8
     },
     "crates/cognia-companion/src/browser_gateway.rs": {
       "bareAccountIdRust": 34
@@ -838,27 +811,12 @@
       "bareAccountIdRust": 4
     },
     "crates/cognia-companion/src/middleware.rs": {
-      "bareAccountIdRust": 23
-    },
-    "crates/cognia-companion/src/remote_execution.rs": {
-      "bareAccountIdRust": 10
+      "bareAccountIdRust": 17
     },
     "crates/cognia-companion-rpc/src/rpc.rs": {
       "bareAccountIdRust": 18
     },
-    "crates/cognia-companion-rpc/src/rpc/chat.rs": {
-      "bareAccountIdRust": 2
-    },
-    "crates/cognia-companion-rpc/src/rpc/data_sync.rs": {
-      "bareAccountIdRust": 8
-    },
     "crates/cognia-companion-rpc/src/rpc/diagnostics.rs": {
-      "bareAccountIdRust": 10
-    },
-    "crates/cognia-companion-rpc/src/rpc/filesystem.rs": {
-      "bareAccountIdRust": 2
-    },
-    "crates/cognia-companion-rpc/src/rpc/host_state.rs": {
       "bareAccountIdRust": 10
     },
     "crates/cognia-companion-rpc/src/rpc/native_tools.rs": {
@@ -866,9 +824,6 @@
     },
     "crates/cognia-companion-rpc/src/rpc/plugins.rs": {
       "bareAccountIdRust": 7
-    },
-    "crates/cognia-companion-rpc/src/rpc/service_plane.rs": {
-      "bareAccountIdRust": 2
     },
     "crates/cognia-companion-rpc/src/rpc/source_control.rs": {
       "bareAccountIdRust": 18
@@ -879,9 +834,6 @@
     "crates/cognia-companion-rpc/src/rpc/tests.rs": {
       "bareAccountIdRust": 1
     },
-    "crates/cognia-companion/src/signaling/dispatch.rs": {
-      "bareAccountIdRust": 1
-    },
     "crates/cognia-companion/src/workflow_api.rs": {
       "bareAccountIdRust": 5
     },
@@ -889,13 +841,10 @@
       "bareAccountIdRust": 23
     },
     "crates/cognia-companion/src/ws_bridge.rs": {
-      "bareAccountIdRust": 18
-    },
-    "crates/cognia-companion/src/ws.rs": {
-      "bareAccountIdRust": 1
+      "bareAccountIdRust": 3
     },
     "crates/cognia-server/src/brain.rs": {
-      "bareAccountIdRust": 6
+      "bareAccountIdRust": 1
     },
     "crates/cognia-companion-rpc/src/mcp_oauth/headless_store.rs": {
       "bareAccountIdRust": 33

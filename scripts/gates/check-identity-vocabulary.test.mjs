@@ -6,6 +6,7 @@ import {
   applyWireExceptions,
   BASELINE_FILE,
   RULES,
+  SCAN_ROOTS,
   countOffenders,
   diffAgainstBaseline,
   isExempt,
@@ -30,6 +31,16 @@ test("each rule only applies to its own extensions", () => {
   // `account_id` inside TypeScript is somebody else's wire format, not our name.
   assert.equal(countOffenders("lib/x.ts", "const a = row.account_id"), null)
   assert.equal(countOffenders("crates/x.rs", "let accountId = 1;"), null)
+})
+
+test("the frozen plugins mirror is not scanned: its vocabulary is fixed upstream", () => {
+  // `plugins/` is a copy of cognia-labs/cognia-plugins that this repository may not edit
+  // (`pnpm cognia-plugins:check`), so a count there could never be paid down here.
+  assert.ok(!SCAN_ROOTS.includes("plugins"))
+  assert.ok(!SCAN_ROOTS.some((root) => root.startsWith("plugins/")))
+  for (const root of ["app", "components", "crates", "hooks", "lib", "packages", "stores"]) {
+    assert.ok(SCAN_ROOTS.includes(root), `${root} must stay scanned`)
+  }
 })
 
 test("tests, stories, typings and generated mirrors are exempt", () => {
