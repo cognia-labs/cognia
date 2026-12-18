@@ -89,6 +89,11 @@ describe("environment host identity and scope", () => {
       hostKey: "remote-endpoint:https://host-a.example:27890:dev-a:",
       cacheable: true,
     })
+    setActiveRemoteEndpoint(remoteEndpoint({ remoteHost: undefined, accountId: "acct-r" }))
+    expect(currentEnvironmentHostIdentity()).toEqual({
+      hostKey: "remote-endpoint:https://host-a.example:27890:dev-a:acct-r",
+      cacheable: true,
+    })
 
     setActiveRemoteEndpoint(remoteEndpoint())
     expect(currentEnvironmentHostIdentity()).toEqual({

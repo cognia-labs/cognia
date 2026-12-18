@@ -1189,6 +1189,8 @@ export async function installHostStateSync(options: {
   channels: () => Promise<string[]>
   onState?: (state: HostStateChannelState) => void
 }): Promise<InstalledHostStateSync> {
+  /** The local profile every request of this sync is scoped to. */
+  const localAccountId = options.accountId
   let stopped = false
   let ready = false
   let lastHostSeq = 0
@@ -1290,7 +1292,7 @@ export async function installHostStateSync(options: {
   const takeChannelSnapshot = async (channel: string): Promise<HostStateSnapshot> => {
     assertCurrent()
     const snapshot = await options.transport.call<HostStateSnapshot>("host_state_snapshot", {
-      accountId: options.accountId,
+      accountId: localAccountId,
       runtimeTargetId: options.runtimeTargetId,
       channel,
     })
@@ -1357,7 +1359,7 @@ export async function installHostStateSync(options: {
 
   const readStatus = async (): Promise<HostStateStatus> => {
     const value = await options.transport.call<unknown>("host_state_status", {
-      accountId: options.accountId,
+      accountId: localAccountId,
       runtimeTargetId: options.runtimeTargetId,
     })
     if (!isHostStateStatus(value)) throw new Error("host_state_status_malformed")
@@ -1893,6 +1895,8 @@ async function materializeOptimisticMessages(
 }
 
 export function createHostStateService(options: HostStateServiceOptions): HostStateService {
+  /** The local profile this Host state is scoped to. */
+  const localAccountId = options.accountId
   const now = options.now ?? Date.now
   const maxSnapshotBytes = options.maxSnapshotBytes ?? MAX_HOST_STATE_SNAPSHOT_BYTES
   const maxActionBatch = options.maxActionBatch ?? MAX_HOST_STATE_ACTION_BATCH
@@ -1913,8 +1917,8 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
   /** The turns a Host restart interrupted, being ended or sent again. */
   let restartWork: Promise<void> = Promise.resolve()
 
-  const assertRequestScope = (accountId: string, runtimeTargetId: string): void => {
-    if (accountId !== options.accountId || runtimeTargetId !== options.runtimeTargetId) {
+  const assertRequestScope = (requestedLocalAccountId: string, runtimeTargetId: string): void => {
+    if (requestedLocalAccountId !== localAccountId || runtimeTargetId !== options.runtimeTargetId) {
       throw new Error("host_state_scope_mismatch")
     }
   }
@@ -3130,7 +3134,7 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     if (!options.dispatchRuntime) return giveUp()
     const action: HostStateAction = {
       channel: channel.channel,
-      accountId: options.accountId,
+      accountId: localAccountId,
       runtimeTargetId: options.runtimeTargetId,
       hostId: options.hostId,
       hostGeneration: generation,

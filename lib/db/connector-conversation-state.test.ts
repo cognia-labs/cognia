@@ -125,7 +125,7 @@ describe("connector conversation state", () => {
   it("stamps account/principal on existing rows and no-ops on missing rows", async () => {
     // Missing row: silently no-op (the delivery-target refresh owns creation).
     await stampConnectorConversationPrincipal(TARGET.address.conversationKey, {
-      accountId: "acct_a",
+      localAccountId: "acct_a",
       principalId: "fp_1",
     })
     expect(await getConnectorConversationState(TARGET.address.conversationKey)).toBeUndefined()
@@ -137,7 +137,7 @@ describe("connector conversation state", () => {
     })
     await stampConnectorConversationPrincipal(
       TARGET.address.conversationKey,
-      { accountId: "acct_a", principalId: "fp_1" },
+      { localAccountId: "acct_a", principalId: "fp_1" },
       { now: 2_000 }
     )
     expect(await getConnectorConversationState(TARGET.address.conversationKey)).toEqual(

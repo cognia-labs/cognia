@@ -1,7 +1,12 @@
 jest.mock("@/lib/runtime/runtime-snapshot-store", () => ({
   getRuntimeSnapshot: jest.fn(() => ({ target: null })),
 }))
-jest.mock("@/lib/tauri/transport-routing", () => ({ isRemoteHostActive: () => false }))
+jest.mock("@/lib/tauri/transport-routing", () => ({
+  isRemoteHostActive: () => false,
+  // Registered at module load by lib/automation/background-window.ts, which the
+  // workflow seed reaches while the test database opens.
+  onBeforeRemoteTransportChange: () => () => undefined,
+}))
 jest.mock("@/lib/sync/session-history", () => ({ getSessionHistoryMode: jest.fn(() => null) }))
 // Coverage for the per-session unread tracker (session-state.ts).
 

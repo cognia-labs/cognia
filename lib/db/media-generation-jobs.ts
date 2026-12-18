@@ -40,7 +40,7 @@ function scopeMatches(
   activeAccountId: DexieMediaJobStoreDeps["activeAccountId"]
 ): boolean {
   if (!scope) return true
-  if (scope.accountId !== undefined && activeAccountId() !== scope.accountId) return false
+  if (scope.localAccountId !== undefined && activeAccountId() !== scope.localAccountId) return false
   return (
     activeDatabaseName() === scope.databaseName && activeDatabaseEpoch() === scope.databaseEpoch
   )
@@ -90,7 +90,7 @@ export function createDexieMediaJobStore({
       return {
         databaseName: activeDatabaseName(),
         databaseEpoch: activeDatabaseEpoch(),
-        accountId: activeAccountId(),
+        localAccountId: activeAccountId(),
       }
     },
     isScopeActive(scope) {

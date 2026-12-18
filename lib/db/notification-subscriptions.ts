@@ -21,7 +21,7 @@ import { deleteOutboundJob } from "./outbound-jobs"
 export type { NotificationSubscription }
 
 /**
- * Exact scope inheritance chain within the SAME (namespaceId, accountId):
+ * Exact scope inheritance chain within the SAME namespace and local account:
  *   1. Exact scope (e.g. account + workspace + businessProject)
  *   2. Workspace scope (account + workspace, when businessProject was present)
  *   3. Account scope (account-wide Settings subscriptions, workspaceId absent)
@@ -209,7 +209,7 @@ export async function getNotificationSubscription(
 /**
  * Enabled, non-deleted subscriptions matching a scope or its owning account
  * scope — the planner's route set. Account-wide Settings subscriptions cover
- * workspace runs within the same (namespaceId, accountId).
+ * workspace runs within the same namespace and local account.
  */
 export async function listEnabledNotificationSubscriptions(
   scopeKey: string

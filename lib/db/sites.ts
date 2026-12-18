@@ -126,13 +126,13 @@ export async function createSiteProject(input: CreateSiteProjectInput): Promise<
   // ones marked `managed`. Two Sites naming the same account + Worker both
   // recorded it as their own, so purging one deleted the other's production.
   const workerName = input.providerConfig.workerName.trim()
-  const accountId = input.providerConfig.accountId.trim()
+  const cloudflareAccountId = input.providerConfig.accountId.trim()
   const sameWorker = await db.siteProjects
     .filter(
       (site) =>
         site.lifecycle !== "deleted" &&
         site.provider === input.provider &&
-        site.providerConfig.accountId.trim() === accountId &&
+        site.providerConfig.accountId.trim() === cloudflareAccountId &&
         site.providerConfig.workerName.trim().toLowerCase() === workerName.toLowerCase()
     )
     .first()
@@ -1318,8 +1318,8 @@ export async function updateSiteAuthoringPolicy(
 /**
  * Edit the provider fields that were unreachable after creation.
  *
- * Deliberately narrow: `zoneId` and `accessTeamName` only. `accountId` and
- * `workerName` identify every row already recorded in `siteResources`, so
+ * Deliberately narrow: `zoneId` and `accessTeamName` only. The Cloudflare
+ * account id and `workerName` identify every row already recorded in `siteResources`, so
  * rewriting them would silently orphan the Worker, its versions, its domains,
  * and its Access application while Cognia went on reporting them as managed.
  * Those two stay set-at-creation.

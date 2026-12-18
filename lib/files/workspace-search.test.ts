@@ -18,6 +18,14 @@ import {
   setActiveRemoteTransport,
 } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
+import {
+  __setCompanionConfigCacheForTests,
+  type CompanionConfig,
+} from "@/lib/tauri/transport-companion"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 import { detectPlatform } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import {
@@ -133,6 +141,58 @@ describe("searchWorkspace", () => {
     const remoteBRes = await searchWorkspace("/workspace", "ts", 10)
     expect(remoteBRes.map((e) => e.relPath)).toEqual(["remote-b.ts"])
     expect(callSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it("never shares cached entries between local accounts on the same Host", async () => {
+    const entry = (name: string) => ({
+      rel_path: name,
+      absolute_path: `/workspace/${name}`,
+      is_dir: false,
+      size: 1,
+    })
+    const callSpy = jest.spyOn(transport, "call")
+    for (const name of ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"]) {
+      callSpy.mockResolvedValueOnce([entry(name)])
+    }
+    const search = async () => (await searchWorkspace("/workspace", "ts", 10)).map((e) => e.relPath)
+
+    // A remote endpoint without a registry id, keyed by its local account.
+    const endpoint = {
+      baseUrl: "https://host-a.example",
+      deviceId: "dev-1",
+      devicePrivateKeyJwk: {},
+      deviceKeyThumbprint: "tp",
+      serverVersion: "1.0.0",
+    }
+    setActiveRemoteTransport({ call: jest.fn(), subscribe: () => () => {} } as unknown as Transport)
+    setActiveRemoteEndpoint({ ...endpoint, accountId: "acct_alpha1" })
+    expect(await search()).toEqual(["a.ts"])
+    setActiveRemoteEndpoint({ ...endpoint, accountId: "acct_beta01" })
+    expect(await search()).toEqual(["b.ts"])
+    setActiveRemoteTransport(null)
+    setActiveRemoteEndpoint(null)
+
+    // The routed runtime target scope.
+    try {
+      setActiveRuntimeTargetContext("acct_alpha1", "host-one", 1)
+      expect(await search()).toEqual(["c.ts"])
+      setActiveRuntimeTargetContext("acct_beta01", "host-one", 1)
+      expect(await search()).toEqual(["d.ts"])
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
+
+    // A persisted companion pairing with no routed scope yet.
+    const config = { baseUrl: "https://paired.example", deviceId: "dev-p", targetId: "tgt-p" }
+    try {
+      __setCompanionConfigCacheForTests({ ...config, accountId: "acct_alpha1" } as CompanionConfig)
+      expect(await search()).toEqual(["e.ts"])
+      __setCompanionConfigCacheForTests({ ...config, accountId: "acct_beta01" } as CompanionConfig)
+      expect(await search()).toEqual(["f.ts"])
+    } finally {
+      __setCompanionConfigCacheForTests(null)
+    }
+    expect(callSpy).toHaveBeenCalledTimes(6)
   })
 })
 

@@ -164,13 +164,13 @@ export async function closeConnectorConversation(
  */
 export async function stampConnectorConversationPrincipal(
   conversationKey: string,
-  stamp: { accountId: string; principalId: string },
+  stamp: { localAccountId: string; principalId: string },
   options: { now?: number } = {}
 ): Promise<void> {
   const existing = await getConnectorConversationState(conversationKey)
   if (!existing) return
   await getDb().connectorConversationStates.update(conversationKey, {
-    accountId: stamp.accountId,
+    accountId: stamp.localAccountId,
     lastPrincipalId: stamp.principalId,
     updatedAt: options.now ?? Date.now(),
   })

@@ -230,15 +230,15 @@ export async function listAllIntegrationAccounts(
 
 export async function getIntegrationAccount(
   pluginId: string,
-  accountId: string
+  integrationAccountId: string
 ): Promise<IntegrationAccountRow | undefined> {
-  const row = await getDb().integrationAccounts.get(accountId)
+  const row = await getDb().integrationAccounts.get(integrationAccountId)
   return row?.pluginId === pluginId ? row : undefined
 }
 
 export async function updateIntegrationAccount(
   pluginId: string,
-  accountId: string,
+  integrationAccountId: string,
   patch: Partial<
     Pick<
       IntegrationAccount,
@@ -248,8 +248,8 @@ export async function updateIntegrationAccount(
 ): Promise<IntegrationAccountRow> {
   const db = getDb()
   const row = await db.transaction("rw", db.integrationAccounts, db.integrationAudit, async () => {
-    const existing = await getIntegrationAccount(pluginId, accountId)
-    if (!existing) throw new Error(`Integration account "${accountId}" was not found`)
+    const existing = await getIntegrationAccount(pluginId, integrationAccountId)
+    if (!existing) throw new Error(`Integration account "${integrationAccountId}" was not found`)
     if (
       patch.enabled === true &&
       existing.connectionId &&
@@ -275,15 +275,15 @@ export async function updateIntegrationAccount(
 /** Host migration writer; ordinary account patches cannot change the connection binding. */
 export async function bindIntegrationAccountConnection(
   pluginId: string,
-  accountId: string,
+  integrationAccountId: string,
   connectionId: string
 ): Promise<IntegrationAccountRow> {
   if (typeof connectionId !== "string" || !connectionId.trim())
     throw new Error("Integration account connection reference is required")
   const db = getDb()
   const row = await db.transaction("rw", db.integrationAccounts, async () => {
-    const existing = await getIntegrationAccount(pluginId, accountId)
-    if (!existing) throw new Error(`Integration account "${accountId}" was not found`)
+    const existing = await getIntegrationAccount(pluginId, integrationAccountId)
+    if (!existing) throw new Error(`Integration account "${integrationAccountId}" was not found`)
     const row = { ...existing, connectionId, updatedAt: nowIso() }
     await db.integrationAccounts.put(row)
     return row
@@ -312,7 +312,7 @@ function withoutRecipientList<T extends object>(patch: T): T {
  */
 export async function setIntegrationAccountOutboundRecipients(
   pluginId: string,
-  accountId: string,
+  integrationAccountId: string,
   recipients: readonly OutboundRecipientGrant[]
 ): Promise<IntegrationAccountRow> {
   const errors = validateOutboundRecipientGrants(recipients)
@@ -326,8 +326,8 @@ export async function setIntegrationAccountOutboundRecipients(
   }
   const db = getDb()
   return db.transaction("rw", db.integrationAccounts, async () => {
-    const existing = await getIntegrationAccount(pluginId, accountId)
-    if (!existing) throw new Error(`Integration account "${accountId}" was not found`)
+    const existing = await getIntegrationAccount(pluginId, integrationAccountId)
+    if (!existing) throw new Error(`Integration account "${integrationAccountId}" was not found`)
     const row: IntegrationAccountRow = {
       ...existing,
       outboundRecipients: recipients.map((grant) => ({
@@ -341,14 +341,17 @@ export async function setIntegrationAccountOutboundRecipients(
   })
 }
 
-export async function removeIntegrationAccount(pluginId: string, accountId: string): Promise<void> {
-  const existing = await getIntegrationAccount(pluginId, accountId)
+export async function removeIntegrationAccount(
+  pluginId: string,
+  integrationAccountId: string
+): Promise<void> {
+  const existing = await getIntegrationAccount(pluginId, integrationAccountId)
   if (!existing) return
   const db = getDb()
   const connections = (await listServiceConnections({ pluginId })).filter(
     (connection) =>
       connection.providerRef.kind === "integration" &&
-      connection.providerRef.accountId === accountId
+      connection.providerRef.accountId === integrationAccountId
   )
   await db.transaction(
     "rw",
@@ -360,18 +363,21 @@ export async function removeIntegrationAccount(pluginId: string, accountId: stri
       ...jobExecutionTables(db),
     ],
     async () => {
-      await db.integrationAccounts.delete(accountId)
-      await db.integrationSubscriptions.where("accountId").equals(accountId).delete()
-      await db.integrationEvents.where("accountId").equals(accountId).delete()
+      await db.integrationAccounts.delete(integrationAccountId)
+      await db.integrationSubscriptions.where("accountId").equals(integrationAccountId).delete()
+      await db.integrationEvents.where("accountId").equals(integrationAccountId).delete()
       // Bound-account cancellations and unknown outcomes are security records;
       // keep their idempotency evidence after the account is removed.
       if (!existing.connectionId) {
-        const jobs = await db.integrationActionJobs.where("accountId").equals(accountId).toArray()
+        const jobs = await db.integrationActionJobs
+          .where("accountId")
+          .equals(integrationAccountId)
+          .toArray()
         for (const job of jobs) {
           await settleIntegrationJobExecution(db, job.id)
           await settleJobExecutionInsideTransaction(db, `integration:${job.id}`, "cancelled")
         }
-        await db.integrationActionJobs.where("accountId").equals(accountId).delete()
+        await db.integrationActionJobs.where("accountId").equals(integrationAccountId).delete()
       }
     }
   )
@@ -380,31 +386,31 @@ export async function removeIntegrationAccount(pluginId: string, accountId: stri
 
 export async function getIntegrationIngressEndpoint(
   pluginId: string,
-  accountId: string
+  integrationAccountId: string
 ): Promise<IntegrationIngressEndpoint | undefined> {
-  return (await getIntegrationAccount(pluginId, accountId))?.ingressEndpoint
+  return (await getIntegrationAccount(pluginId, integrationAccountId))?.ingressEndpoint
 }
 
 export async function ensureIntegrationIngressEndpoint(
   pluginId: string,
-  accountId: string,
+  integrationAccountId: string,
   secretHandle: string
 ): Promise<IntegrationIngressEndpoint> {
-  const existing = await getIntegrationIngressEndpoint(pluginId, accountId)
+  const existing = await getIntegrationIngressEndpoint(pluginId, integrationAccountId)
   if (existing) return existing
-  const account = await getIntegrationAccount(pluginId, accountId)
-  if (!account) throw new Error(`Integration account "${accountId}" was not found`)
+  const account = await getIntegrationAccount(pluginId, integrationAccountId)
+  if (!account) throw new Error(`Integration account "${integrationAccountId}" was not found`)
   const now = nowIso()
   const endpoint: IntegrationIngressEndpoint = {
     id: crypto.randomUUID(),
-    accountId,
+    accountId: integrationAccountId,
     routeId: crypto.randomUUID(),
     secretHandle,
     enabled: true,
     createdAt: now,
     updatedAt: now,
   }
-  await updateIntegrationAccount(pluginId, accountId, { ingressEndpoint: endpoint })
+  await updateIntegrationAccount(pluginId, integrationAccountId, { ingressEndpoint: endpoint })
   return endpoint
 }
 
@@ -441,10 +447,13 @@ export async function createIntegrationSubscription(
 
 export async function listIntegrationSubscriptions(
   pluginId: string,
-  accountId?: string
+  integrationAccountId?: string
 ): Promise<IntegrationSubscription[]> {
-  const rows = accountId
-    ? await getDb().integrationSubscriptions.where("accountId").equals(accountId).toArray()
+  const rows = integrationAccountId
+    ? await getDb()
+        .integrationSubscriptions.where("accountId")
+        .equals(integrationAccountId)
+        .toArray()
     : await getDb().integrationSubscriptions.where("pluginId").equals(pluginId).toArray()
   return rows
     .filter((row) => row.pluginId === pluginId)
@@ -641,12 +650,12 @@ export async function reconcileIntegrationJobExecutions(): Promise<void> {
 
 /** The job an account already has for this idempotency key, if any. */
 export async function findIntegrationActionJobByIdempotencyKey(
-  accountId: string,
+  integrationAccountId: string,
   idempotencyKey: string
 ): Promise<IntegrationActionJob | undefined> {
   return getDb()
     .integrationActionJobs.where("[accountId+idempotencyKey]")
-    .equals([accountId, idempotencyKey])
+    .equals([integrationAccountId, idempotencyKey])
     .first()
 }
 

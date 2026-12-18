@@ -125,13 +125,13 @@ export function useExecutionHostTargets(): SwitcherState {
     getRuntimeSnapshot,
     getServerRuntimeSnapshot
   )
-  const accountId = getActiveRuntimeTargetContext()?.accountId
+  const localAccountId = getActiveRuntimeTargetContext()?.accountId
   const baseOrigin: TaskWorkspaceOrigin =
     snapshot.target?.kind === "companion"
       ? {
           kind: "remote",
           hostId: `companion:${snapshot.target.id}`,
-          ...(accountId ? { accountId } : {}),
+          ...(localAccountId ? { accountId: localAccountId } : {}),
         }
       : { kind: "local" }
   const baseTone: SiteTone =

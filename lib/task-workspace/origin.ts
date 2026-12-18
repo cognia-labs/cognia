@@ -38,24 +38,28 @@ export async function openTaskWorkspaceOrigin(
     if (!isTauri() && !isHeadlessHost()) throw new Error("Local workspace Host is unavailable")
     return { origin, transport: taskWorkspaceHostTransport(), assertCurrent() {}, close() {} }
   }
+  // The run's persisted local profile, and the routed one (RuntimeTargetScope).
+  const originLocalAccountId = origin.accountId
   const initial = getActiveRuntimeTargetContext()
-  if (origin.accountId && initial?.accountId !== origin.accountId)
+  const initialLocalAccountId = initial?.accountId
+  if (originLocalAccountId && initialLocalAccountId !== originLocalAccountId)
     throw new Error("Workspace run belongs to another account")
   const paired = origin.hostId.startsWith("companion:")
   const authorization =
     options.retainedRun && !paired
-      ? retainRunAccountAuthority(origin.accountId, () => closeManagementChannel(origin.hostId))
+      ? retainRunAccountAuthority(originLocalAccountId, () => closeManagementChannel(origin.hostId))
       : undefined
   const assertCurrent = () => {
     const current = getActiveRuntimeTargetContext()
-    if (origin.accountId && current?.accountId !== origin.accountId)
+    const currentLocalAccountId = current?.accountId
+    if (originLocalAccountId && currentLocalAccountId !== originLocalAccountId)
       throw new Error("Workspace run belongs to another account")
     authorization?.assertCurrent()
     if (
       paired &&
       !options.retainedRun &&
       (current?.targetId !== origin.hostId.slice("companion:".length) ||
-        current?.accountId !== initial?.accountId ||
+        currentLocalAccountId !== initialLocalAccountId ||
         current?.routingGeneration !== initial?.routingGeneration)
     ) {
       throw new Error("Workspace Host connection changed")
@@ -104,15 +108,19 @@ export async function openTaskWorkspaceOrigin(
 export function captureTaskWorkspaceOrigin(): TaskWorkspaceOrigin {
   if (isHeadlessHost()) return { kind: "local" }
   const remoteId = useRemoteHostStore.getState().activeHostId
-  const account = getActiveRuntimeTargetContext()?.accountId
+  const localAccountId = getActiveRuntimeTargetContext()?.accountId
   if (remoteId)
-    return { kind: "remote", hostId: remoteId, ...(account ? { accountId: account } : {}) }
+    return {
+      kind: "remote",
+      hostId: remoteId,
+      ...(localAccountId ? { accountId: localAccountId } : {}),
+    }
   const target = getRuntimeSnapshot().target
   if (target?.kind === "companion") {
     return {
       kind: "remote",
       hostId: `companion:${target.id}`,
-      ...(account ? { accountId: account } : {}),
+      ...(localAccountId ? { accountId: localAccountId } : {}),
     }
   }
   return { kind: "local" }

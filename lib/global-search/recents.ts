@@ -17,27 +17,27 @@ export const MAX_RECENT_QUERIES = 8
 export const MAX_RECENT_ITEMS = 12
 
 type AccountScopeState =
-  { kind: "uninitialized" } | { kind: "active"; accountId: string } | { kind: "cleared" }
+  { kind: "uninitialized" } | { kind: "active"; localAccountId: string } | { kind: "cleared" }
 
 let accountScope: AccountScopeState = { kind: "uninitialized" }
 
-function accountQueriesKey(accountId: string): string {
-  return `cognia-account-${accountId}:globalSearch.recentQueries`
+function accountQueriesKey(localAccountId: string): string {
+  return `cognia-account-${localAccountId}:globalSearch.recentQueries`
 }
 
-function accountItemsKey(accountId: string): string {
-  return `cognia-account-${accountId}:globalSearch.recentItems`
+function accountItemsKey(localAccountId: string): string {
+  return `cognia-account-${localAccountId}:globalSearch.recentItems`
 }
 
 function activeQueriesKey(): string | null {
   if (accountScope.kind === "cleared") return null
-  if (accountScope.kind === "active") return accountQueriesKey(accountScope.accountId)
+  if (accountScope.kind === "active") return accountQueriesKey(accountScope.localAccountId)
   return RECENT_QUERIES_KEY
 }
 
 function activeItemsKey(): string | null {
   if (accountScope.kind === "cleared") return null
-  if (accountScope.kind === "active") return accountItemsKey(accountScope.accountId)
+  if (accountScope.kind === "active") return accountItemsKey(accountScope.localAccountId)
   return RECENT_ITEMS_KEY
 }
 
@@ -251,7 +251,7 @@ export function clearAllGlobalSearchRecents(): void {
 }
 
 export function activateGlobalSearchRecentsAccount(localAccountId: string): void {
-  accountScope = { kind: "active", accountId: localAccountId }
+  accountScope = { kind: "active", localAccountId }
   removeLegacyUnscopedKeys()
   notify()
 }
@@ -274,7 +274,7 @@ export function purgeGlobalSearchRecentsAccount(localAccountId: string): void {
       // Best effort.
     }
   }
-  if (accountScope.kind === "active" && accountScope.accountId === localAccountId) {
+  if (accountScope.kind === "active" && accountScope.localAccountId === localAccountId) {
     accountScope = { kind: "cleared" }
   }
   notify()

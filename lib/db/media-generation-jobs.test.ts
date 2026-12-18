@@ -77,7 +77,7 @@ describe("Dexie media job store", () => {
     const store = createDexieMediaJobStore({ activeAccountId })
     await store.insert(row("a"))
     const scope = store.captureScope!()
-    expect(scope.accountId).toBe("acct-a")
+    expect(scope.localAccountId).toBe("acct-a")
     expect(activeAccountId).toHaveBeenCalled()
     expect(store.isScopeActive!(scope)).toBe(true)
 

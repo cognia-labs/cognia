@@ -169,16 +169,16 @@ export function LedgerRunActions({
 
   const originKind = run.origin?.kind
   const originHostId = run.origin?.kind === "remote" ? run.origin.hostId : undefined
-  const originAccountId = run.origin?.kind === "remote" ? run.origin.accountId : undefined
+  const originLocalAccountId = run.origin?.kind === "remote" ? run.origin.accountId : undefined
   const origin = useMemo<TaskWorkspaceOrigin | undefined>(() => {
     if (originKind === "local") return { kind: "local" }
     if (originKind === "remote" && originHostId !== undefined) {
-      return originAccountId === undefined
+      return originLocalAccountId === undefined
         ? { kind: "remote", hostId: originHostId }
-        : { kind: "remote", hostId: originHostId, accountId: originAccountId }
+        : { kind: "remote", hostId: originHostId, accountId: originLocalAccountId }
     }
     return undefined
-  }, [originKind, originHostId, originAccountId])
+  }, [originKind, originHostId, originLocalAccountId])
 
   useEffect(() => {
     if (!run.taskId) return

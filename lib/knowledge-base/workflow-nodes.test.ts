@@ -113,6 +113,10 @@ it("embeds every protected chunk in one gated batch", async () => {
       }),
     })
   )
+  // Artifacts are sealed for, and stored under, the active local profile and run.
+  expect(storeWorkflowKnowledgeArtifact).toHaveBeenCalledWith(
+    expect.objectContaining({ accountId: "acct_a", runId: "run_a" })
+  )
 })
 
 it("passes chunks through unembedded while no embedding is configured", async () => {
