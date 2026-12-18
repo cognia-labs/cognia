@@ -81,7 +81,7 @@ pub struct LeaseSummary {
 pub struct LeaseGrant {
     pub install_id: InstallId,
     pub publication_id: PublicationId,
-    pub account_id: AccountId,
+    pub local_account_id: AccountId,
     pub session_generation: String,
     /// Opaque to Rust; handed to the shell once.
     pub bootstrap: Value,
@@ -99,7 +99,7 @@ pub struct Lease {
     label: AppWindowLabel,
     install_id: InstallId,
     publication_id: PublicationId,
-    account_id: AccountId,
+    local_account_id: AccountId,
     session_generation: String,
     generation: u64,
     stage: LeaseStage,
@@ -131,8 +131,8 @@ impl Lease {
         &self.publication_id
     }
 
-    pub fn account_id(&self) -> &AccountId {
-        &self.account_id
+    pub fn local_account_id(&self) -> &AccountId {
+        &self.local_account_id
     }
 
     pub fn session_generation(&self) -> &str {
@@ -242,7 +242,7 @@ impl LeaseTable {
             label: AppWindowLabel::generate(),
             install_id: grant.install_id,
             publication_id: grant.publication_id,
-            account_id: grant.account_id,
+            local_account_id: grant.local_account_id,
             session_generation: grant.session_generation,
             generation: self.next_generation,
             stage: LeaseStage::Opening,
@@ -309,7 +309,7 @@ impl LeaseTable {
 
     /// Every lease of `account` (its data is being purged).
     pub fn end_account(&mut self, account: &AccountId) -> Vec<LeaseSummary> {
-        self.end_where(|lease| &lease.account_id == account)
+        self.end_where(|lease| &lease.local_account_id == account)
     }
 
     /// Every lease not granted under `session_generation` (a lock, a switch
@@ -346,7 +346,7 @@ mod tests {
         LeaseGrant {
             install_id: install(n),
             publication_id: PublicationId::parse(&format!("pub-{n}")).unwrap(),
-            account_id: AccountId::parse("acct").unwrap(),
+            local_account_id: AccountId::parse("acct").unwrap(),
             session_generation: session.into(),
             bootstrap: json!({ "content": n }),
         }

@@ -556,6 +556,43 @@ mod tests {
         );
     }
 
+    /// Tauri reads each argument from the camelCase form of its parameter
+    /// name, so a parameter name is an IPC key.
+    fn ipc_parameter_keys(command: &str) -> Vec<String> {
+        let source = include_str!("commands.rs");
+        let start = source
+            .find(&format!("pub async fn {command}("))
+            .expect("command is declared");
+        let end = start + source[start..].find(") ->").expect("signature ends");
+        source[start..end]
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.trim().split_once(": "))
+            .map(|(name, _)| {
+                let mut words = name.split('_');
+                let first = words.next().unwrap_or_default().to_owned();
+                words.fold(first, |mut key, word| {
+                    let mut chars = word.chars();
+                    if let Some(head) = chars.next() {
+                        key.extend(head.to_uppercase());
+                        key.push_str(chars.as_str());
+                    }
+                    key
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn purge_reads_the_profile_from_the_account_id_ipc_key() {
+        // The main window sends the local profile as `accountId`, the key the
+        // entry create and remove requests carry it under too.
+        assert_eq!(
+            ipc_parameter_keys("artifact_app_entries_purge_account"),
+            ["app", "webview", "state", "accountId"]
+        );
+    }
+
     #[test]
     fn command_errors_are_bare_codes() {
         assert_eq!(

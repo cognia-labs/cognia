@@ -206,7 +206,9 @@ pub struct SubscriptionWindow {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionAccountSnapshot {
-    pub account_id: String,
+    /// The provider login this pool entry is. The snapshot key stays `accountId`.
+    #[serde(rename = "accountId")]
+    pub provider_account_id: String,
     pub api_key: String,
     pub base_url: String,
     #[serde(default)]
@@ -396,9 +398,9 @@ impl RoutingSnapshot {
                     let base = reqwest::Url::parse(&account.base_url).map_err(|_| {
                         format!("provider {}: invalid subscription endpoint", provider.id)
                     })?;
-                    if account.account_id.trim().is_empty()
-                        || account.account_id.len() > 256
-                        || !accounts.insert(&account.account_id)
+                    if account.provider_account_id.trim().is_empty()
+                        || account.provider_account_id.len() > 256
+                        || !accounts.insert(&account.provider_account_id)
                         || account.api_key.trim().is_empty()
                         || account.api_key.len() > 65_536
                         || account.base_url.len() > 8192
@@ -454,7 +456,7 @@ impl RoutingSnapshot {
                         !pool
                             .accounts
                             .iter()
-                            .any(|account| &account.account_id == selected)
+                            .any(|account| &account.provider_account_id == selected)
                     })
                 {
                     return Err(format!(

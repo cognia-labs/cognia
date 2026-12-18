@@ -215,13 +215,13 @@ opaque_id!(
 /// lock, switch and re-unlock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountSession {
-    pub account_id: AccountId,
+    pub local_account_id: AccountId,
     pub generation: String,
 }
 
 impl AccountSession {
-    pub fn new(account_id: &str, generation: &str) -> Result<Self> {
-        let account_id = AccountId::parse(account_id)?;
+    pub fn new(local_account_id: &str, generation: &str) -> Result<Self> {
+        let local_account_id = AccountId::parse(local_account_id)?;
         if generation.is_empty()
             || generation.len() > SESSION_GENERATION_MAX_LEN
             || generation.chars().any(char::is_control)
@@ -229,7 +229,7 @@ impl AccountSession {
             return Err(ArtifactAppError::InvalidRequest("session generation"));
         }
         Ok(Self {
-            account_id,
+            local_account_id,
             generation: generation.to_owned(),
         })
     }
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn account_sessions_validate_both_parts() {
         let session = AccountSession::new("acct_1", "gen-1").unwrap();
-        assert_eq!(session.account_id.as_str(), "acct_1");
+        assert_eq!(session.local_account_id.as_str(), "acct_1");
         assert!(AccountSession::new("", "gen").is_err());
         assert!(AccountSession::new("acct", "").is_err());
         assert!(AccountSession::new("acct", "a\u{7}b").is_err());

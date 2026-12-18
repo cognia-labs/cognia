@@ -66,7 +66,10 @@ pub struct Pending {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Receipt {
     pub entry_id: EntryId,
-    pub account_id: AccountId,
+    /// The local profile that created the entry. Stored as `accountId` in
+    /// receipts already on disk.
+    #[serde(rename = "accountId")]
+    pub local_account_id: AccountId,
     /// Which writer made the entry (`macos-app-bundle`).
     pub writer: String,
     /// The bundle id of the published entry; `None` before the first publish
@@ -353,7 +356,7 @@ mod tests {
         });
         Receipt {
             entry_id,
-            account_id: AccountId::parse("acct_one").unwrap(),
+            local_account_id: AccountId::parse("acct_one").unwrap(),
             writer: "macos-app-bundle".into(),
             bundle_id: Some(BundleId::parse("com.example.todo").unwrap()),
             owner_token: OwnerToken::generate(),
@@ -378,7 +381,13 @@ mod tests {
         let loaded = store.load(&receipt.entry_id).unwrap().unwrap();
         assert_eq!(loaded.stage, Stage::Installed);
         assert_eq!(loaded.owner_token, receipt.owner_token);
+        assert_eq!(loaded.local_account_id, receipt.local_account_id);
         assert!(loaded.updated_at_ms > 0);
+        // Receipts already on disk name the profile `accountId`.
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.dir.join(format!("{ID}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(stored["accountId"], "acct_one");
         let names: Vec<_> = fs::read_dir(&store.dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())

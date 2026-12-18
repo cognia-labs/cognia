@@ -38,8 +38,9 @@ pub struct HostMissingAlertInput {
 pub struct CreateEntryRequest {
     pub install_id: String,
     /// The unlocked account's local id, the same one the host's account
-    /// session holds (plan C6).
-    pub account_id: String,
+    /// session holds (plan C6). The IPC key stays `accountId`.
+    #[serde(rename = "accountId")]
+    pub local_account_id: String,
     pub display_name: String,
     /// The icon as base64 PNG.
     pub icon_png_base64: String,
@@ -61,7 +62,7 @@ impl CreateEntryRequest {
         }
         Ok(CreateEntry {
             install_id: InstallId::parse(&self.install_id)?,
-            account_id: AccountId::parse(&self.account_id)?,
+            local_account_id: AccountId::parse(&self.local_account_id)?,
             display_name: self.display_name,
             icon_png,
             generation: self.operation_generation,
@@ -79,7 +80,8 @@ impl CreateEntryRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RemoveEntryRequest {
     pub install_id: String,
-    pub account_id: String,
+    #[serde(rename = "accountId")]
+    pub local_account_id: String,
     pub operation_generation: u64,
 }
 
@@ -87,7 +89,7 @@ impl RemoveEntryRequest {
     pub fn parse(self) -> Result<(InstallId, AccountId, u64)> {
         Ok((
             InstallId::parse(&self.install_id)?,
-            AccountId::parse(&self.account_id)?,
+            AccountId::parse(&self.local_account_id)?,
             self.operation_generation,
         ))
     }
@@ -174,7 +176,7 @@ mod tests {
         let request: CreateEntryRequest = serde_json::from_value(create_json(&encoded)).unwrap();
         let entry = request.into_entry().unwrap();
         assert_eq!(entry.install_id.as_str(), ID);
-        assert_eq!(entry.account_id.as_str(), "acct");
+        assert_eq!(entry.local_account_id.as_str(), "acct");
         assert_eq!(entry.icon_png, png);
         assert_eq!(entry.generation, 3);
         assert_eq!(entry.alert.button, "OK");

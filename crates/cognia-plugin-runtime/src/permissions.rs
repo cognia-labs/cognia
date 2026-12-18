@@ -177,12 +177,12 @@ pub fn grant_permission_for_state(
     // Keep account selection stable through the ledger write and cache commit.
     // Use the same lock order as activate_account: account, then permissions.
     let active_account = state.active_account.read();
-    let account_id = active_account
+    let local_account_id = active_account
         .as_deref()
         .ok_or_else(|| PluginError::Internal("plugin account is locked or unbound".into()))?;
     if expected_account_id
         .as_deref()
-        .is_some_and(|expected| expected != account_id)
+        .is_some_and(|expected| expected != local_account_id)
     {
         return Err(PluginError::InvalidArgument(
             "plugin permission account changed".into(),
@@ -198,7 +198,7 @@ pub fn grant_permission_for_state(
     let mut all = state.permissions.write();
     let mut next = match all.get(&plugin_id) {
         Some(grants) => grants.clone(),
-        None => read_ledger_for_account(state, &plugin_id, account_id)?,
+        None => read_ledger_for_account(state, &plugin_id, local_account_id)?,
     };
     // Re-granting what is already recorded changes nothing, so it writes
     // nothing: the renderer re-mirrors every declared permission each time a
@@ -215,7 +215,7 @@ pub fn grant_permission_for_state(
     }
     next.retain(|existing| existing.permission != permission);
     next.push(grant.clone());
-    write_ledger(state, &plugin_id, &next, account_id)?;
+    write_ledger(state, &plugin_id, &next, local_account_id)?;
     if permission == "process:spawn" {
         crate::process_ops::release_shell_processes(state, &plugin_id);
     }
@@ -232,12 +232,12 @@ pub fn revoke_permission_for_state(
     crate::validate_plugin_id_path_component(&plugin_id)?;
     crate::contract::validate_permission_name(&permission).map_err(PluginError::InvalidArgument)?;
     let active_account = state.active_account.read();
-    let account_id = active_account
+    let local_account_id = active_account
         .as_deref()
         .ok_or_else(|| PluginError::Internal("plugin account is locked or unbound".into()))?;
     if expected_account_id
         .as_deref()
-        .is_some_and(|expected| expected != account_id)
+        .is_some_and(|expected| expected != local_account_id)
     {
         return Err(PluginError::InvalidArgument(
             "plugin permission account changed".into(),
@@ -246,10 +246,10 @@ pub fn revoke_permission_for_state(
     let mut all = state.permissions.write();
     let mut next = match all.get(&plugin_id) {
         Some(grants) => grants.clone(),
-        None => read_ledger_for_account(state, &plugin_id, account_id)?,
+        None => read_ledger_for_account(state, &plugin_id, local_account_id)?,
     };
     next.retain(|grant| grant.permission != permission);
-    write_ledger(state, &plugin_id, &next, account_id)?;
+    write_ledger(state, &plugin_id, &next, local_account_id)?;
     if permission == "process:spawn" {
         crate::process_ops::release_shell_processes(state, &plugin_id);
     }

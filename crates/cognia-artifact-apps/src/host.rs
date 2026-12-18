@@ -591,7 +591,7 @@ impl ArtifactApps {
     fn require_session_account(state: &HostState, account: &AccountId) -> Result<()> {
         match &state.session {
             None => Err(ArtifactAppError::AccountLocked),
-            Some(session) if &session.account_id != account => {
+            Some(session) if &session.local_account_id != account => {
                 Err(ArtifactAppError::AccountMismatch)
             }
             Some(_) => Ok(()),
@@ -603,7 +603,7 @@ impl ArtifactApps {
         require_main(caller)?;
         {
             let state = self.state.lock();
-            Self::require_session_account(&state, &input.account_id)?;
+            Self::require_session_account(&state, &input.local_account_id)?;
             if state.revoked.contains(&input.install_id) {
                 return Err(ArtifactAppError::InstallRevoked);
             }
@@ -764,7 +764,7 @@ impl ArtifactApps {
         };
         let receipt = self
             .locator()
-            .and_then(|locator| locator.launch_check(&install, &session.account_id));
+            .and_then(|locator| locator.launch_check(&install, &session.local_account_id));
         let mut state = self.state.lock();
         state
             .queue
@@ -778,7 +778,7 @@ impl ArtifactApps {
             LeaseGrant {
                 install_id: install,
                 publication_id,
-                account_id: session.account_id,
+                local_account_id: session.local_account_id,
                 session_generation: session.generation,
                 bootstrap,
             },

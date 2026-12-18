@@ -196,7 +196,8 @@ impl Service {
                 .read()
                 .clone()
                 .filter(|principal| {
-                    &principal.account_id == account && !principal.revoked.load(Ordering::SeqCst)
+                    &principal.local_account_id == account
+                        && !principal.revoked.load(Ordering::SeqCst)
                 })
                 .ok_or("lume_account_locked")?;
             Ok(Some(principal))

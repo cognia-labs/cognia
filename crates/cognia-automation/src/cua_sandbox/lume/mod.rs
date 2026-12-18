@@ -27,7 +27,7 @@ pub(crate) fn validate_transfer_reference(
 
 #[derive(Clone)]
 pub(crate) struct NativePrincipal {
-    pub account_id: String,
+    pub local_account_id: String,
     pub generation: String,
     pub revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub cancellations:
@@ -79,7 +79,7 @@ impl super::CuaSandboxRegistry {
             .lume_principal
             .read()
             .as_ref()
-            .map(|principal| principal.account_id.clone())?;
+            .map(|principal| principal.local_account_id.clone())?;
         self.lume.lock().await.get(&account).cloned()
     }
     /// Called only by the native account security session, never IPC payloads.
@@ -98,7 +98,7 @@ impl super::CuaSandboxRegistry {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             let registry = self.clone();
-            let owner = previous.account_id;
+            let owner = previous.local_account_id;
             let generation = previous.generation;
             let cleanup = async move {
                 let service = registry.lume.lock().await.get(&owner).cloned();
@@ -113,12 +113,13 @@ impl super::CuaSandboxRegistry {
                 runtime.spawn(cleanup);
             }
         }
-        *self.lume_principal.write() = account.map(|(account_id, generation)| NativePrincipal {
-            account_id,
-            generation,
-            revoked: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            cancellations: Default::default(),
-        });
+        *self.lume_principal.write() =
+            account.map(|(local_account_id, generation)| NativePrincipal {
+                local_account_id,
+                generation,
+                revoked: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancellations: Default::default(),
+            });
     }
 
     pub async fn lume_service(&self) -> Result<std::sync::Arc<service::Service>, String> {
@@ -131,7 +132,7 @@ impl super::CuaSandboxRegistry {
         if principal.revoked.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("lume_account_changed".into());
         }
-        let service = if let Some(service) = services.get(&principal.account_id) {
+        let service = if let Some(service) = services.get(&principal.local_account_id) {
             service.clone()
         } else {
             let root = dirs::data_local_dir()
@@ -139,14 +140,14 @@ impl super::CuaSandboxRegistry {
                 .join("cognia")
                 .join("lume")
                 .join(cognia_desktop_guest::lume::content_hash(
-                    principal.account_id.as_bytes(),
+                    principal.local_account_id.as_bytes(),
                 ));
             let service = service::Service::open_owned(
                 root,
-                principal.account_id.clone(),
+                principal.local_account_id.clone(),
                 self.lume_principal.clone(),
             )?;
-            services.insert(principal.account_id.clone(), service.clone());
+            services.insert(principal.local_account_id.clone(), service.clone());
             service
         };
         drop(services);

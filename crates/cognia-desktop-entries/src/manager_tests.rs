@@ -66,7 +66,7 @@ impl Fixture {
     fn request_for(&self, id: &str, account: &str, name: &str, generation: u64) -> InstallRequest {
         InstallRequest {
             entry_id: EntryId::parse(id).unwrap(),
-            account_id: AccountId::parse(account).unwrap(),
+            local_account_id: AccountId::parse(account).unwrap(),
             display_name: name.into(),
             bundle_id: BundleId::parse(&format!("com.example.app{}", &id[..8])).unwrap(),
             icon_png: self.png.clone(),
@@ -94,7 +94,7 @@ impl Fixture {
     fn remove_for(&self, id: &str, account: &str, generation: u64) -> Result<RemoveReport> {
         self.manager.remove(&RemoveRequest {
             entry_id: EntryId::parse(id).unwrap(),
-            account_id: AccountId::parse(account).unwrap(),
+            local_account_id: AccountId::parse(account).unwrap(),
             generation,
         })
     }
@@ -709,7 +709,7 @@ fn hand_written_intermediate_states_recover() {
     fs::create_dir_all(root.join(&staging_b).join("Contents")).unwrap();
     let prepare = Receipt {
         entry_id: entry(B),
-        account_id: AccountId::parse("acct_one").unwrap(),
+        local_account_id: AccountId::parse("acct_one").unwrap(),
         writer: "macos-app-bundle".into(),
         bundle_id: None,
         owner_token: OwnerToken::generate(),
@@ -1013,7 +1013,7 @@ fn macos_smoke_builds_signs_and_removes_a_real_entry() {
     let id = uuid::Uuid::new_v4().hyphenated().to_string();
     let mut request = InstallRequest {
         entry_id: EntryId::parse(&id).unwrap(),
-        account_id: AccountId::parse("acct_smoke").unwrap(),
+        local_account_id: AccountId::parse("acct_smoke").unwrap(),
         display_name: "Smoke 待办".into(),
         bundle_id: BundleId::parse(&format!("com.cognia.desktop-entries.smoke.{}", &id[..8]))
             .unwrap(),
@@ -1086,7 +1086,7 @@ fn macos_smoke_builds_signs_and_removes_a_real_entry() {
     let removed = manager
         .remove(&RemoveRequest {
             entry_id: request.entry_id.clone(),
-            account_id: request.account_id.clone(),
+            local_account_id: request.local_account_id.clone(),
             generation: 3,
         })
         .unwrap();

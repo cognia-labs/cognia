@@ -36,7 +36,7 @@ struct VideoRoute {
     provider_id: String,
     deployment_id: Option<String>,
     model_id: String,
-    account_id: Option<String>,
+    provider_account_id: Option<String>,
     credential_identity: String,
     upstream_id: String,
     created: Instant,
@@ -761,7 +761,10 @@ async fn dispatch_create(
                         provider_id: candidate.provider.id.clone(),
                         deployment_id: candidate.provider.deployment_id.clone(),
                         model_id: candidate.model_id.clone(),
-                        account_id: candidate.provider.selected_subscription_account_id.clone(),
+                        provider_account_id: candidate
+                            .provider
+                            .selected_subscription_account_id
+                            .clone(),
                         credential_identity: video_credential_identity(candidate),
                         upstream_id,
                         created: Instant::now(),
@@ -1371,7 +1374,7 @@ fn video_original_candidate(
     route: &VideoRoute,
     cfg: &GatewayConfig,
 ) -> Option<Candidate> {
-    let candidates = if let Some(account_id) = &route.account_id {
+    let candidates = if let Some(provider_account_id) = &route.provider_account_id {
         if let Some(pool) = &provider.subscription_pool {
             let source = provider
                 .source_provider_id
@@ -1387,7 +1390,7 @@ fn video_original_candidate(
             pool.accounts
                 .iter()
                 .filter(|account| {
-                    &account.account_id == account_id
+                    &account.provider_account_id == provider_account_id
                         && account
                             .expires_at_ms
                             .is_none_or(|expiry| expiry > chrono::Utc::now().timestamp_millis())
@@ -1400,7 +1403,7 @@ fn video_original_candidate(
                     )
                 })
                 .collect::<Vec<_>>()
-        } else if provider.selected_subscription_account_id.as_ref() == Some(account_id) {
+        } else if provider.selected_subscription_account_id.as_ref() == Some(provider_account_id) {
             vec![Candidate::new(provider, &route.model_id)]
         } else {
             Vec::new()
@@ -2116,7 +2119,7 @@ mod tests {
             provider_id: "provider".into(),
             deployment_id: Some("deployment".into()),
             model_id: "video-model".into(),
-            account_id: None,
+            provider_account_id: None,
             credential_identity: "opaque".into(),
             upstream_id: "vendor-job".into(),
             created: Instant::now(),

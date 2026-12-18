@@ -86,7 +86,7 @@ impl HostMissingAlert {
 #[derive(Clone, Debug)]
 pub struct CreateEntry {
     pub install_id: InstallId,
-    pub account_id: AccountId,
+    pub local_account_id: AccountId,
     pub display_name: String,
     pub icon_png: Vec<u8>,
     pub generation: u64,
@@ -150,7 +150,7 @@ impl Locator {
             .into_iter()
             .filter(|listed| match listed {
                 ListedReceipt::Readable(receipt) => {
-                    &receipt.account_id == account
+                    &receipt.local_account_id == account
                         && receipt.stage != Stage::Removed
                         && &receipt.entry_id != except.entry_id()
                 }
@@ -161,7 +161,9 @@ impl Locator {
 
     pub fn create(&self, request: &CreateEntry) -> Result<InstallReport> {
         let _guard = self.create_lock.lock();
-        if self.active_installs(&request.account_id, &request.install_id)? >= self.max_installs {
+        if self.active_installs(&request.local_account_id, &request.install_id)?
+            >= self.max_installs
+        {
             return Err(ArtifactAppError::InstallLimit {
                 limit: self.max_installs,
             });
@@ -186,7 +188,7 @@ impl Locator {
         ]);
         Ok(self.manager.install(&InstallRequest {
             entry_id: request.install_id.entry_id().clone(),
-            account_id: request.account_id.clone(),
+            local_account_id: request.local_account_id.clone(),
             display_name: request.display_name.clone(),
             bundle_id: entry_bundle_id(&request.install_id),
             icon_png: request.icon_png.clone(),
@@ -204,7 +206,7 @@ impl Locator {
     ) -> Result<RemoveReport> {
         Ok(self.manager.remove(&RemoveRequest {
             entry_id: install.entry_id().clone(),
-            account_id: account.clone(),
+            local_account_id: account.clone(),
             generation,
         })?)
     }
@@ -232,7 +234,7 @@ impl Locator {
             }
             _ => {}
         }
-        if status.account_id.as_ref() != Some(account) {
+        if status.local_account_id.as_ref() != Some(account) {
             return Err(ArtifactAppError::EntryOtherAccount);
         }
         if !status.launchable {
@@ -354,7 +356,7 @@ pub(crate) mod tests {
     pub(crate) fn create(id: &str, account: &str, generation: u64) -> CreateEntry {
         CreateEntry {
             install_id: InstallId::parse(id).unwrap(),
-            account_id: AccountId::parse(account).unwrap(),
+            local_account_id: AccountId::parse(account).unwrap(),
             display_name: "待办".into(),
             icon_png: icon(),
             generation,

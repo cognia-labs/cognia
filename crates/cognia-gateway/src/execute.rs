@@ -129,7 +129,7 @@ pub fn subscription_account_candidate(
     provider.api_keys.clear();
     provider.rotation_enabled = false;
     provider.subscription_pool = None;
-    provider.selected_subscription_account_id = Some(account.account_id.clone());
+    provider.selected_subscription_account_id = Some(account.provider_account_id.clone());
     Candidate::new(&provider, model)
 }
 
@@ -151,7 +151,7 @@ fn expand_subscription_pool(
             .provider
             .selected_subscription_account_id
             .as_ref()
-            .is_some_and(|selected| selected != &account.account_id)
+            .is_some_and(|selected| selected != &account.provider_account_id)
             || account.expires_at_ms.is_some_and(|expiry| expiry <= now_ms)
         {
             continue;

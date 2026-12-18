@@ -26,8 +26,9 @@ pub struct TaskModelPlan {
 pub struct TaskModelBinding {
     pub provider_id: String,
     pub model_id: String,
-    #[serde(default)]
-    pub account_id: Option<String>,
+    /// A pinned provider login. The plan key stays `accountId`.
+    #[serde(default, rename = "accountId")]
+    pub provider_account_id: Option<String>,
 }
 
 impl TaskModelPlan {
@@ -610,7 +611,7 @@ impl GatewayState {
                     let snapshot = snapshot?;
                     crate::route_planner::candidates_for_model(snapshot, &selector).into_iter().find_map(|candidate| {
                         let provider = snapshot.provider_by_deployment(&candidate.deployment_id).or_else(|| snapshot.provider(&candidate.deployment_id))?;
-                        (provider.enabled && provider.models.contains(&candidate.model_id)).then_some(TaskModelBinding { provider_id:provider.id.clone(), model_id:candidate.model_id, account_id:None })
+                        (provider.enabled && provider.models.contains(&candidate.model_id)).then_some(TaskModelBinding { provider_id:provider.id.clone(), model_id:candidate.model_id, provider_account_id:None })
                     })
                 }).ok_or("the configured gateway bridge model is unavailable")?;
                 let plan = model_plan.get_or_insert_with(TaskModelPlan::default);
@@ -631,7 +632,7 @@ impl GatewayState {
         let mut selector_deployments = BTreeMap::new();
         for selector in &selectors {
             let selected = model_plan.as_ref().and_then(|plan| plan.bindings.get(selector));
-            if selected.is_some_and(|binding| binding.account_id.is_some()) {
+            if selected.is_some_and(|binding| binding.provider_account_id.is_some()) {
                 return Err("this Host's providers have no selectable accounts".into());
             }
             let provider_id = selected.map(|binding| binding.provider_id.as_str()).unwrap_or(&input.provider_id);

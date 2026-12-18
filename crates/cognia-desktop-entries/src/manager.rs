@@ -54,7 +54,7 @@ pub struct EntryManagerConfig {
 #[derive(Clone, Debug)]
 pub struct InstallRequest {
     pub entry_id: EntryId,
-    pub account_id: AccountId,
+    pub local_account_id: AccountId,
     pub display_name: String,
     pub bundle_id: BundleId,
     /// The icon as PNG.
@@ -84,7 +84,7 @@ pub struct InstallReport {
 #[derive(Clone, Debug)]
 pub struct RemoveRequest {
     pub entry_id: EntryId,
-    pub account_id: AccountId,
+    pub local_account_id: AccountId,
     pub generation: u64,
 }
 
@@ -130,7 +130,7 @@ pub enum EntryState {
 pub struct EntryStatus {
     pub entry_id: EntryId,
     pub state: EntryState,
-    pub account_id: Option<AccountId>,
+    pub local_account_id: Option<AccountId>,
     pub generation: Option<u64>,
     /// The receipt allows a launch: a build is published (or still
     /// published while its replacement is staged) and no removal began.
@@ -348,7 +348,7 @@ impl EntryManager {
 
         let mut receipt = Receipt {
             entry_id: request.entry_id.clone(),
-            account_id: request.account_id.clone(),
+            local_account_id: request.local_account_id.clone(),
             writer: self.writer.kind().as_str().to_owned(),
             bundle_id: existing
                 .as_ref()
@@ -407,7 +407,7 @@ impl EntryManager {
         if receipt.stage == Stage::Removed {
             return Err(EntryError::Tombstoned(receipt.entry_id.to_string()));
         }
-        if receipt.account_id != request.account_id {
+        if receipt.local_account_id != request.local_account_id {
             return Err(EntryError::AccountMismatch(receipt.entry_id.to_string()));
         }
         if request.generation < receipt.generation {
@@ -674,7 +674,7 @@ impl EntryManager {
             return Ok(RemoveReport::default());
         };
         self.check_writer(&receipt)?;
-        if receipt.account_id != request.account_id {
+        if receipt.local_account_id != request.local_account_id {
             return Err(EntryError::AccountMismatch(receipt.entry_id.to_string()));
         }
         if request.generation < receipt.generation {
@@ -706,7 +706,7 @@ impl EntryManager {
     fn tombstone_for(&self, request: &RemoveRequest) -> Receipt {
         Receipt {
             entry_id: request.entry_id.clone(),
-            account_id: request.account_id.clone(),
+            local_account_id: request.local_account_id.clone(),
             writer: self.writer.kind().as_str().to_owned(),
             bundle_id: None,
             owner_token: OwnerToken::generate(),
@@ -799,12 +799,12 @@ impl EntryManager {
         for listed in self.receipts.list()? {
             match listed {
                 ListedReceipt::Readable(receipt) => {
-                    if &receipt.account_id != account || receipt.stage == Stage::Removed {
+                    if &receipt.local_account_id != account || receipt.stage == Stage::Removed {
                         continue;
                     }
                     let request = RemoveRequest {
                         entry_id: receipt.entry_id.clone(),
-                        account_id: account.clone(),
+                        local_account_id: account.clone(),
                         generation: receipt.generation.saturating_add(1),
                     };
                     match self.remove_locked(&request) {
@@ -841,7 +841,7 @@ impl EntryManager {
             entry_id: entry.clone(),
             state,
             launchable: receipt.launchable() && receipt.path.is_some(),
-            account_id: Some(receipt.account_id),
+            local_account_id: Some(receipt.local_account_id),
             generation: Some(receipt.generation),
             signing: receipt.signing,
             registration: receipt.registration,
@@ -1005,7 +1005,7 @@ fn blank_status(entry: &EntryId, state: EntryState) -> EntryStatus {
     EntryStatus {
         entry_id: entry.clone(),
         state,
-        account_id: None,
+        local_account_id: None,
         generation: None,
         launchable: false,
         signing: None,
