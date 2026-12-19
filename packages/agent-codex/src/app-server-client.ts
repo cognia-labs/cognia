@@ -36,7 +36,7 @@ import {
 } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
 import { withCodexMcpServers } from "./mcp-config"
-import type { CodexConfigRequirements } from "./config-requirements"
+import type { CodexApprovalPolicyWire, CodexConfigRequirements } from "./config-requirements"
 import { assertCodexRequestAllowed, mapCodexConfigRequirements } from "./config-requirements"
 import { CODEX_APP_SERVER_EXECUTION_SEMANTICS } from "./manifest"
 import { JsonRpcPeer } from "@cognia/agent-runtime-kit/json-rpc-peer"
@@ -297,6 +297,8 @@ export interface CodexSessionOptions {
   serviceTier?: string
   /** Analytics source classification (`threadSource` on start/fork). ≥0.151. */
   threadSource?: string
+  /** Approval reviewer (`"user"` | `"auto_review"`). */
+  approvalsReviewer?: "user" | "auto_review"
 }
 
 /** `model/list` entry (v2 `Model`). */
@@ -313,6 +315,12 @@ export interface CodexModelInfo {
   supportsPersonality?: boolean
   /** v2 `inputModalities` (`text` / `image` / `audio`), when the build sends it. */
   inputModalities?: string[]
+  /** Speed / service tiers advertised for this model (e.g. `{ id: "priority", name: "Fast" }`). */
+  serviceTiers?: Array<{ id: string; name?: string; description?: string }>
+  additionalSpeedTiers?: string[]
+  defaultServiceTier?: string | null
+  upgrade?: string | null
+  upgradeInfo?: Record<string, unknown> | null
 }
 
 /** `account/read` result (v2 `Account` union, flattened for the status card). */
@@ -431,6 +439,23 @@ interface CodexThreadItem {
   savedPath?: string | null
   fileId?: string | null
   failure?: unknown
+  // subAgentActivity (`0.178+` multi-agent v2)
+  agentPath?: string
+  agentThreadId?: string
+  kind?: string
+  model?: string | null
+  reasoningEffort?: string | null
+  // sleep (`0.178+` persistent mode)
+  durationMs?: number
+  // hookPrompt
+  fragments?: unknown[]
+  // functionCallOutput
+  name?: string
+  namespace?: string | null
+  output?: unknown
+  // agentMessage metadata
+  memoryCitation?: unknown
+  moderation?: unknown
 }
 
 function humanizeToolAction(value: string): string {
@@ -481,10 +506,36 @@ interface CodexSkill {
   [key: string]: unknown
 }
 
+export interface CodexPluginSummary {
+  id: string
+  name: string
+  enabled: boolean
+  marketplace?: string
+  availability?: string
+  disabledReason?: string | null
+}
+
+export interface CodexHookSummary {
+  event: string
+  handlerType?: string
+  command?: string
+  server?: string
+  tool?: string
+  trusted?: boolean
+  managed?: boolean
+  source?: string
+}
+
 /** Status snapshot surfaced to the optional read-only UI panel (WS5). */
 export interface CodexAppServerStatus {
   mcpServers: CodexMcpServerStatus[]
   skills: CodexSkill[]
+  /** Installed native Codex plugins (`plugin/installed` / `plugin/list`). */
+  plugins?: CodexPluginSummary[]
+  /** Discovered native Codex hooks (`hooks/list`). */
+  hooks?: CodexHookSummary[]
+  /** Warnings reported by `hooks/list` (e.g. untrusted hooks needing `/hooks` review). */
+  hookWarnings?: string[]
   /** `account/read` — null means signed out; undefined means not yet fetched. */
   account?: CodexAccountInfo | null
   requiresOpenaiAuth?: boolean
@@ -563,6 +614,7 @@ interface PendingMcpElicitation {
   }) => void
   sessionId?: string
   rpcId: number | string
+  mode: "form" | "url"
   fields: Map<string, McpElicitationField>
 }
 
@@ -587,6 +639,11 @@ export interface CodexAppServerAdapterOptions {
   logger?: AgentLogger
   /** Completed `fileChange` items, for host-side tool evidence. Best effort. */
   onFileChanges?: (sessionId: string, toolUseId: string, changes: unknown) => void
+  /**
+   * Optional host callback for Codex external-auth `account/chatgptAuthTokens/refresh`
+   * server requests. When omitted, the server receives JSON-RPC method-not-found.
+   */
+  onRefreshChatgptAuthTokens?: (params: Record<string, unknown>) => Promise<Record<string, unknown>>
 }
 
 export class CodexAppServerAdapter extends BaseProtocolAdapter {
@@ -604,6 +661,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   private readonly outboundGate: AgentOutboundGate
   private readonly log: AgentLogger
   private readonly onFileChanges?: CodexAppServerAdapterOptions["onFileChanges"]
+  private readonly onRefreshChatgptAuthTokens?: CodexAppServerAdapterOptions["onRefreshChatgptAuthTokens"]
 
   constructor(options: CodexAppServerAdapterOptions) {
     super()
@@ -613,6 +671,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.outboundGate = options.outboundGate
     this.log = options.logger ?? SILENT_AGENT_LOGGER
     this.onFileChanges = options.onFileChanges
+    this.onRefreshChatgptAuthTokens = options.onRefreshChatgptAuthTokens
   }
 
   private peer?: JsonRpcPeer
@@ -1094,20 +1153,19 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       ...this.buildSessionMetadata(options),
       ...(options?.nativePolicy ? { nativePolicy: options.nativePolicy } : {}),
     }
+    if (this.configRequirementsRead) await this.awaitConfigRequirements()
+    const permissionMode = (options?.permissionMode || "default") as AcpPermissionMode
+    const approvalsReviewer = this.approvalsReviewerFor(metadata)
+    const approvalPolicy = this.approvalPolicyFor(permissionMode)
     const params: Record<string, unknown> = {
-      approvalsReviewer: "user",
-      approvalPolicy: this.approvalPolicyFor(
-        (options?.permissionMode || "default") as AcpPermissionMode
-      ),
+      approvalsReviewer,
+      approvalPolicy,
     }
     const cwd = readString(metadata.cwd) || this._config?.process?.cwd
     if (cwd) params.cwd = cwd
     const model = readString(metadata.selectedModel)
     if (model) params.model = model
-    const sandbox = this.sandboxModeParam(
-      metadata,
-      (options?.permissionMode || "default") as AcpPermissionMode
-    )
+    const sandbox = this.sandboxModeParam(metadata, permissionMode)
     if (sandbox) params.sandbox = sandbox
     // `developerInstructions` is the native system-prompt channel (verified in
     // the 0.149.0 schema) — carrying it here supersedes the first-turn text
@@ -1130,18 +1188,11 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     const threadSource = readString(metadata.threadSource)
     if (threadSource && this.emit0151Param("threadSource")) params.threadSource = threadSource
 
-    // A managed Codex can forbid the sandbox mode or approval policy this
-    // request carries. Checked HERE rather than on the way back: 0.150.1 has no
-    // typed refusal (`CodexErrorInfo` offers only `badRequest`/`sandboxError`),
-    // so once the rejection arrives the reason no longer exists.
-    // Guarded rather than awaited unconditionally: an `await` on an
-    // already-settled read still costs a microtask, which reorders the send
-    // relative to callers that drive this synchronously.
-    if (this.configRequirementsRead) await this.awaitConfigRequirements()
     assertCodexRequestAllowed(
       {
         sandbox: readString(params.sandbox),
-        approvalPolicy: readString(params.approvalPolicy),
+        approvalPolicy,
+        approvalsReviewer,
       },
       this.status.configRequirements
     )
@@ -1244,6 +1295,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
     if (defaults?.threadSource && metadata.threadSource === undefined) {
       metadata.threadSource = defaults.threadSource
+    }
+    if (defaults?.approvalsReviewer && metadata.approvalsReviewer === undefined) {
+      metadata.approvalsReviewer = defaults.approvalsReviewer
     }
     return metadata
   }
@@ -1456,7 +1510,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
   }
 
-  async listSessions(): Promise<
+  async listSessions(options?: { currentAccountOnly?: boolean }): Promise<
     Array<{
       sessionId: string
       title?: string
@@ -1478,6 +1532,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           modelProviders: [],
           sortKey: "updated_at",
           sortDirection: "desc",
+          ...(options?.currentAccountOnly ? { currentAccountOnly: true } : {}),
           ...(archived ? { archived: true } : {}),
           ...(cursor ? { cursor } : {}),
         })
@@ -1534,21 +1589,20 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       ...this.buildSessionMetadata(options),
       ...(options?.nativePolicy ? { nativePolicy: options.nativePolicy } : {}),
     }
+    if (this.configRequirementsRead) await this.awaitConfigRequirements()
+    const permissionMode = (options?.permissionMode || "default") as AcpPermissionMode
+    const approvalsReviewer = this.approvalsReviewerFor(metadata)
+    const approvalPolicy = this.approvalPolicyFor(permissionMode)
     const params: Record<string, unknown> = {
       threadId: sessionId,
-      approvalsReviewer: "user",
-      approvalPolicy: this.approvalPolicyFor(
-        (options?.permissionMode || "default") as AcpPermissionMode
-      ),
+      approvalsReviewer,
+      approvalPolicy,
     }
     const cwd = readString(metadata.cwd) || this._config?.process?.cwd
     if (cwd) params.cwd = cwd
     const model = readString(metadata.selectedModel)
     if (model) params.model = model
-    const sandbox = this.sandboxModeParam(
-      metadata,
-      (options?.permissionMode || "default") as AcpPermissionMode
-    )
+    const sandbox = this.sandboxModeParam(metadata, permissionMode)
     if (sandbox) params.sandbox = sandbox
     const systemPrompt = resolveSystemPromptText(metadata)
     if (systemPrompt) params.developerInstructions = systemPrompt
@@ -1563,9 +1617,8 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       params.excludeTurns = true
     }
 
-    if (this.configRequirementsRead) await this.awaitConfigRequirements()
     assertCodexRequestAllowed(
-      { sandbox, approvalPolicy: readString(params.approvalPolicy) },
+      { sandbox, approvalPolicy, approvalsReviewer },
       this.status.configRequirements
     )
 
@@ -1634,13 +1687,16 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       ...this.buildSessionMetadata(options),
     }
     const mode = options?.permissionMode ?? source?.permissionMode ?? "default"
+    if (this.configRequirementsRead) await this.awaitConfigRequirements()
+    const approvalsReviewer = this.approvalsReviewerFor(metadata)
+    const approvalPolicy = this.approvalPolicyFor(mode)
     const params: Record<string, unknown> = {
       threadId: sessionId,
       ...(forkAt
         ? { [forkAt.boundary === "before" ? "beforeTurnId" : "lastTurnId"]: forkAt.id }
         : {}),
-      approvalsReviewer: "user",
-      approvalPolicy: this.approvalPolicyFor(mode),
+      approvalsReviewer,
+      approvalPolicy,
       sandbox: this.sandboxModeParam(metadata, mode),
       ...(metadata.cwd ? { cwd: metadata.cwd } : {}),
       ...(metadata.selectedModel ? { model: metadata.selectedModel } : {}),
@@ -1657,9 +1713,8 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     if (options?.includeHistory === false && this.emit0151Param("excludeTurns")) {
       params.excludeTurns = true
     }
-    if (this.configRequirementsRead) await this.awaitConfigRequirements()
     assertCodexRequestAllowed(
-      { sandbox: readString(params.sandbox), approvalPolicy: readString(params.approvalPolicy) },
+      { sandbox: readString(params.sandbox), approvalPolicy, approvalsReviewer },
       this.status.configRequirements
     )
     const result = await this.callSessionExtension<{
@@ -1777,9 +1832,59 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     return this.undoWithAdvertisedCommand(sessionId)
   }
 
-  /** Remove the last `numTurns` turns from the thread's context. */
+  /**
+   * Revert a paginated thread's durable history to the prefix before `beforeTurnId`
+   * (`thread/revert`, Codex 0.178+). Only changes persisted conversation history;
+   * does not revert local files.
+   */
+  async revertSession(sessionId: string, beforeTurnId: string): Promise<void> {
+    if (!this.peer) throw new Error("Not connected to Codex app-server")
+    if (!beforeTurnId.trim()) throw new Error("Codex revert requires a non-empty beforeTurnId")
+    await this.peer.sendRequest("thread/revert", { threadId: sessionId, beforeTurnId })
+    if (this._sessions.has(sessionId)) {
+      const read = await this.callOptional<{
+        thread?: { turns?: Array<{ items?: CodexThreadItem[] }> }
+      }>("thread/read", { threadId: sessionId, includeTurns: true })
+      if (read?.thread?.turns) {
+        this.updateSession(sessionId, { messages: hydrateMessagesFromTurns(read.thread.turns) })
+      }
+    }
+  }
+
+  /**
+   * Remove the last `numTurns` turns from the thread's context.
+   * Codex 0.178+ removed `thread/rollback` in favour of `thread/revert`; this
+   * resolves `beforeTurnId` from `thread/read` and calls `thread/revert`, falling
+   * back to legacy `thread/rollback` only on older CLIs that predate `thread/revert`.
+   */
   async rollbackSession(sessionId: string, numTurns: number): Promise<void> {
     if (!this.peer) throw new Error("Not connected to Codex app-server")
+    if (numTurns <= 0) return
+    const preferLegacy =
+      this.unsupportedMethods.has("thread/revert") ||
+      this.codexVersionAtLeast([0, 178, 0]) === false
+    if (!preferLegacy) {
+      const read = await this.callOptional<{
+        thread?: { turns?: Array<{ id?: string; items?: CodexThreadItem[] }> }
+      }>("thread/read", { threadId: sessionId, includeTurns: true })
+      const turns = (read?.thread?.turns ?? []).filter((t): t is { id: string } => Boolean(t.id))
+      if (turns.length > 0) {
+        const idx = Math.max(0, turns.length - numTurns)
+        const beforeTurnId = turns[idx]?.id
+        if (beforeTurnId) {
+          try {
+            await this.revertSession(sessionId, beforeTurnId)
+            return
+          } catch (error) {
+            if (isExternalAgentMethodNotFoundError(error)) {
+              this.unsupportedMethods.add("thread/revert")
+            } else {
+              throw error
+            }
+          }
+        }
+      }
+    }
     const result = await this.peer.sendRequest<{
       thread?: { turns?: Array<{ items?: CodexThreadItem[] }> }
     }>("thread/rollback", { threadId: sessionId, numTurns })
@@ -2059,11 +2164,14 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     this.startingTurns.set(sessionId, starting)
     try {
       const session = this._sessions.get(sessionId)
+      if (this.configRequirementsRead) await this.awaitConfigRequirements()
+      const approvalsReviewer = this.approvalsReviewerFor(session?.metadata)
+      const approvalPolicy = this.approvalPolicyFor(session?.permissionMode)
       const params: Record<string, unknown> = {
         threadId: sessionId,
         input,
-        approvalsReviewer: "user",
-        approvalPolicy: this.approvalPolicyFor(session?.permissionMode),
+        approvalsReviewer,
+        approvalPolicy,
       }
       // Honor per-turn `options.workingDirectory` on reused sessions so
       // `turn/start.cwd` matches the active worktree instead of a stale session cwd.
@@ -2092,6 +2200,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       if (effort) params.effort = effort
       const summary = readString(session?.metadata?.reasoningSummary)
       if (summary) params.summary = summary
+      if (options?.outputSchema && typeof options.outputSchema === "object") {
+        params.outputSchema = options.outputSchema
+      }
       if (toolOutput) params.toolOutput = toolOutput
       // 0.151+ surface: sticky `serviceTier` comes from session metadata;
       // `serviceTierForTurn` is the per-execution override (SDK
@@ -2122,14 +2233,11 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
 
       // Same managed-policy gate as `thread/start`. The sandbox arrives here as
       // the tagged `SandboxPolicy` union, so compare on its wire mode.
-      // Guarded rather than awaited unconditionally: an `await` on an
-      // already-settled read still costs a microtask, which reorders the send
-      // relative to callers that drive this synchronously.
-      if (this.configRequirementsRead) await this.awaitConfigRequirements()
       assertCodexRequestAllowed(
         {
           sandbox: toWireSandboxMode(sandboxPolicy?.type),
-          approvalPolicy: readString(params.approvalPolicy),
+          approvalPolicy,
+          approvalsReviewer,
         },
         this.status.configRequirements
       )
@@ -2245,15 +2353,53 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   }
 
   /**
+   * Resolve the approval reviewer for this session. Defaults to `"user"` so
+   * Cognia owns interactive prompts unless the configuration opted into
+   * Codex's `"auto_review"` reviewer.
+   */
+  private approvalsReviewerFor(
+    metadata: Record<string, unknown> | undefined
+  ): "user" | "auto_review" {
+    return metadata?.approvalsReviewer === "auto_review" ? "auto_review" : "user"
+  }
+
+  /**
    * `on-request` lets the model choose whether to ask; it is not a command gate.
    * `untrusted` asks for commands outside Codex's trusted read set. Read-only
    * additionally prevents default-mode edits before approval. Plan/dontAsk
    * forbid escalation; native safe reads can still run without a callback.
+   *
+   * When an enterprise `requirements.toml` omits retired `"untrusted"` from
+   * `allowedApprovalPolicies`, negotiate down to the strictest permitted
+   * interactive policy (`{ granular }` with all interactive gates enabled, or
+   * `"on-request"`) rather than locking out every `default`/`acceptEdits` turn.
+   * Never weaken an unconstrained or `"untrusted"`-permitting Codex.
    */
-  private approvalPolicyFor(mode: AcpPermissionMode | undefined): string {
-    return mode === "bypassPermissions" || mode === "plan" || mode === "dontAsk"
-      ? "never"
-      : "untrusted"
+  private approvalPolicyFor(mode: AcpPermissionMode | undefined): CodexApprovalPolicyWire {
+    if (mode === "bypassPermissions" || mode === "plan" || mode === "dontAsk") {
+      return "never"
+    }
+    const allowed = this.status.configRequirements?.allowedApprovalPolicies
+    if (!allowed || allowed.includes("untrusted")) {
+      return "untrusted"
+    }
+    const granularOptions = allowed.filter(
+      (entry): entry is Exclude<CodexApprovalPolicyWire, string> => typeof entry !== "string"
+    )
+    if (granularOptions.length > 0) {
+      return (
+        granularOptions.find(
+          (entry) =>
+            entry.granular.sandbox_approval &&
+            entry.granular.rules &&
+            entry.granular.mcp_elicitations
+        ) ?? granularOptions[0]
+      )
+    }
+    if (allowed.includes("on-request")) {
+      return "on-request"
+    }
+    return "untrusted"
   }
 
   // --------------------------------------------------------------------------
@@ -2578,7 +2724,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         this.handleItemStarted(sessionId, readObject(p.item))
         return
       case "item/completed":
-        this.handleItemCompleted(sessionId, readObject(p.item))
+        this.handleItemCompleted(sessionId, readObject(p.item), readString(p.turnId))
         return
       case "item/agentMessage/delta": {
         const itemId = readString(p.itemId) ?? "agent"
@@ -2723,6 +2869,132 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       }
       case "thread/deleted": {
         void this.revokeSessionAdmission(sessionId)
+        return
+      }
+      case "item/fileChange/patchUpdated":
+      case "item/fileChange/outputDelta": {
+        const itemId = readString(p.itemId)
+        const delta =
+          readString(p.delta) ?? (Array.isArray(p.changes) ? JSON.stringify(p.changes) : undefined)
+        if (itemId && delta) {
+          this.emit(sessionId, {
+            type: "tool_use_delta",
+            sessionId,
+            timestamp: new Date(),
+            toolUseId: itemId,
+            delta,
+          })
+        }
+        return
+      }
+      case "item/mcpToolCall/progress": {
+        const message = readString(p.message) ?? "mcp_tool_progress"
+        this.emit(sessionId, {
+          type: "progress",
+          sessionId,
+          timestamp: new Date(),
+          progress: 0.5,
+          message,
+        })
+        return
+      }
+      case "hook/completed": {
+        const run = readObject(p.run)
+        const eventName = formatCodexHookEventName(readString(run?.eventName))
+        const status = readString(run?.status)
+        const entries = Array.isArray(run?.entries) ? run.entries : []
+        const warnings: string[] = []
+        const contexts: string[] = []
+        let blockMessage: string | undefined
+        for (const rawEntry of entries) {
+          const entry = readObject(rawEntry)
+          const kind = readString(entry?.kind)
+          const text = readString(entry?.text)?.trim()
+          if (!text) continue
+          if (kind === "warning" || kind === "error") warnings.push(text)
+          else if (kind === "context" || kind === "feedback") contexts.push(text)
+          else if (kind === "stop") blockMessage = text
+        }
+        const blocked = status === "blocked" || status === "stopped"
+        const hasSignal = blocked || contexts.length > 0 || warnings.length > 0
+        if (eventName && hasSignal) {
+          const outcome: "blocked" | "context" | "warning" = blocked
+            ? "blocked"
+            : contexts.length > 0
+              ? "context"
+              : "warning"
+          this.emit(sessionId, {
+            type: "hook_fire",
+            sessionId,
+            timestamp: new Date(),
+            event: eventName,
+            outcome,
+            ...(blocked ? { block: blockMessage ?? warnings[0] ?? "Blocked by Codex hook" } : {}),
+            ...(contexts.length > 0 ? { additionalContext: contexts.join("\n") } : {}),
+            warnings,
+          })
+        }
+        return
+      }
+      case "hook/started":
+        return
+      case "item/autoApprovalReview/started":
+      case "item/autoApprovalReview/completed":
+      case "autoApprovalReview/strictReviewRequired":
+      case "guardianWarning": {
+        const review = readObject(p.review)
+        const status = readString(review?.status) ?? readString(p.decision) ?? method
+        const summary =
+          readString(review?.rationale) ?? readString(p.message) ?? `auto_approval_review:${status}`
+        this.emit(sessionId, {
+          type: "progress",
+          sessionId,
+          timestamp: new Date(),
+          progress: method.endsWith("/completed") ? 1 : 0.5,
+          message: summary,
+        })
+        return
+      }
+      case "model/rerouted": {
+        const fromModel = readString(p.fromModel)
+        const toModel = readString(p.toModel)
+        const reason = readString(p.reason)
+        const s = this._sessions.get(sessionId)
+        if (s && toModel) {
+          s.metadata = { ...s.metadata, reroutedModel: toModel, rerouteReason: reason }
+        }
+        this.emit(sessionId, {
+          type: "progress",
+          sessionId,
+          timestamp: new Date(),
+          progress: 0.5,
+          message:
+            fromModel && toModel ? `model_rerouted:${fromModel}->${toModel}` : "model_rerouted",
+        })
+        return
+      }
+      case "model/safetyBuffering/updated": {
+        if (p.showBufferingUi === true) {
+          this.emit(sessionId, {
+            type: "progress",
+            sessionId,
+            timestamp: new Date(),
+            progress: 0.5,
+            message: "model_safety_buffering",
+          })
+        }
+        return
+      }
+      case "turn/moderationMetadata": {
+        const s = this._sessions.get(sessionId)
+        if (s && p.metadata !== undefined) {
+          s.metadata = { ...s.metadata, moderationMetadata: p.metadata }
+        }
+        return
+      }
+      case "thread/reverted": {
+        const s = this._sessions.get(sessionId)
+        if (s) s.metadata = { ...s.metadata, revertedAt: Date.now() }
         return
       }
       case "thread/started":
@@ -2896,6 +3168,54 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           rawInput: { path: readString(item.path) ?? "" },
         })
         return
+      case "subAgentActivity": {
+        const agentThreadId = readString(item.agentThreadId)
+        if (agentThreadId && agentThreadId !== sessionId) {
+          this.captureNativeThread({
+            id: agentThreadId,
+            parentThreadId: sessionId,
+            ...(readString(item.model) ? { model: readString(item.model) } : {}),
+            ...(readString(item.reasoningEffort)
+              ? { reasoningEffort: readString(item.reasoningEffort) }
+              : {}),
+          })
+        }
+        this.startedToolItems.add(id)
+        this.emit(sessionId, {
+          type: "tool_use_start",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          toolName: "subagent",
+          title: readString(item.agentPath) || "Subagent",
+          kind: "other",
+          rawInput: {
+            agentPath: readString(item.agentPath),
+            agentThreadId,
+            kind: readString(item.kind),
+            ...(readString(item.model) ? { model: readString(item.model) } : {}),
+            ...(readString(item.reasoningEffort)
+              ? { reasoningEffort: readString(item.reasoningEffort) }
+              : {}),
+          },
+        })
+        return
+      }
+      case "sleep": {
+        this.startedToolItems.add(id)
+        this.emit(sessionId, {
+          type: "tool_use_start",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          toolName: "sleep",
+          kind: "other",
+          rawInput: {
+            ...(typeof item.durationMs === "number" ? { durationMs: item.durationMs } : {}),
+          },
+        })
+        return
+      }
       case "enteredReviewMode":
         this.emit(sessionId, {
           type: "mode_update",
@@ -2923,7 +3243,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
   }
 
-  private handleItemCompleted(sessionId: string, item?: CodexThreadItem): void {
+  private handleItemCompleted(sessionId: string, item?: CodexThreadItem, turnId?: string): void {
     if (!item?.id) return
     const id = item.id
     switch (item.type) {
@@ -3229,8 +3549,10 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
               complete: true,
               blocks: [{ type: "image", mimeType: inlineImage.mimeType, data: inlineImage.data }],
             })
+          } else if (fileId && turnId && !this.unsupportedMethods.has("thread/images/read")) {
+            void this.hydrateGeneratedImage(sessionId, turnId, id, savedPath, fileId)
           } else if (savedPath || fileId) {
-            const uri = savedPath ? `file://${savedPath}` : `codex-file://${fileId}`
+            const uri = savedPath ? toFileUri(savedPath) : `codex-file://${fileId}`
             const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId!
             this.emit(sessionId, {
               type: "artifact_update",
@@ -3243,6 +3565,141 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
             })
           }
         }
+        return
+      }
+      case "subAgentActivity": {
+        const agentThreadId = readString(item.agentThreadId)
+        const agentPath = readString(item.agentPath)
+        const activityKind = readString(item.kind)
+        if (agentThreadId && agentThreadId !== sessionId) {
+          this.captureNativeThread({
+            id: agentThreadId,
+            parentThreadId: sessionId,
+            ...(readString(item.model) ? { model: readString(item.model) } : {}),
+            ...(readString(item.reasoningEffort)
+              ? { reasoningEffort: readString(item.reasoningEffort) }
+              : {}),
+          })
+        }
+        const input: Record<string, unknown> = {
+          ...(agentPath ? { agentPath } : {}),
+          ...(agentThreadId ? { agentThreadId } : {}),
+          ...(activityKind ? { kind: activityKind } : {}),
+          ...(readString(item.model) ? { model: readString(item.model) } : {}),
+          ...(readString(item.reasoningEffort)
+            ? { reasoningEffort: readString(item.reasoningEffort) }
+            : {}),
+        }
+        if (!this.startedToolItems.delete(id)) {
+          this.emit(sessionId, {
+            type: "tool_use_start",
+            sessionId,
+            timestamp: new Date(),
+            toolUseId: id,
+            toolName: "subagent",
+            title: agentPath || "Subagent",
+            kind: "other",
+            rawInput: input,
+          })
+        }
+        this.emit(sessionId, {
+          type: "tool_use_end",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          input,
+        })
+        this.emit(sessionId, {
+          type: "tool_result",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          result: input,
+          isError: activityKind?.toLowerCase().includes("fail") === true,
+        })
+        return
+      }
+      case "sleep": {
+        const durationMs = readNumber(item.durationMs) ?? 0
+        const input = { durationMs }
+        if (!this.startedToolItems.delete(id)) {
+          this.emit(sessionId, {
+            type: "tool_use_start",
+            sessionId,
+            timestamp: new Date(),
+            toolUseId: id,
+            toolName: "sleep",
+            kind: "other",
+            rawInput: input,
+          })
+        }
+        this.emit(sessionId, {
+          type: "tool_use_end",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          input,
+        })
+        this.emit(sessionId, {
+          type: "tool_result",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          result: { durationMs },
+          isError: false,
+        })
+        return
+      }
+      case "hookPrompt": {
+        const fragments = Array.isArray(item.fragments) ? item.fragments : []
+        const text = fragments
+          .map((fragment) => readString(readObject(fragment)?.text) ?? "")
+          .filter(Boolean)
+          .join("\n")
+        if (text) {
+          this.emit(sessionId, {
+            type: "hook_fire",
+            sessionId,
+            timestamp: new Date(),
+            event: "HookPrompt",
+            outcome: "context",
+            additionalContext: text,
+            warnings: [],
+          })
+        }
+        return
+      }
+      case "functionCallOutput": {
+        const name = readString(item.name) ?? "tool"
+        if (!this.startedToolItems.delete(id)) {
+          this.emit(sessionId, {
+            type: "tool_use_start",
+            sessionId,
+            timestamp: new Date(),
+            toolUseId: id,
+            toolName: name,
+            kind: "other",
+            rawInput: item.namespace ? { namespace: item.namespace } : {},
+          })
+        }
+        this.emit(sessionId, {
+          type: "tool_use_end",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          input: item.namespace ? { namespace: item.namespace } : {},
+        })
+        this.emit(sessionId, {
+          type: "tool_result",
+          sessionId,
+          timestamp: new Date(),
+          toolUseId: id,
+          result:
+            typeof item.output === "string"
+              ? item.output
+              : ((asRecord(item.output) ?? { output: item.output }) as Record<string, unknown>),
+          isError: false,
+        })
         return
       }
       case "exitedReviewMode": {
@@ -3324,6 +3781,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
     if (method === "mcpServer/elicitation/request") {
       return this.handleMcpElicitation(p, rpcId)
+    }
+    if (method === "account/chatgptAuthTokens/refresh" && this.onRefreshChatgptAuthTokens) {
+      return this.onRefreshChatgptAuthTokens(p)
     }
     if (method === "currentTime/read") {
       return { currentTimeAt: Math.floor(Date.now() / 1000) }
@@ -3487,9 +3947,13 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
 
     // Forward protocol context the approval dialog can use (ordered decision
-    // list, parsed command actions, network approval context).
+    // list — including structured policy-amendment objects — parsed command
+    // actions, network approval context).
     const availableDecisions = Array.isArray(params.availableDecisions)
-      ? params.availableDecisions.filter((d): d is string => typeof d === "string")
+      ? params.availableDecisions.filter(
+          (d): d is string | Record<string, unknown> =>
+            typeof d === "string" || (Boolean(d) && typeof d === "object" && !Array.isArray(d))
+        )
       : undefined
     if (availableDecisions || params.commandActions || params.networkApprovalContext) {
       request.metadata = {
@@ -3664,12 +4128,56 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   ): Promise<{ action: "accept" | "decline" | "cancel"; content: unknown; _meta: null }> {
     const sessionId = this.resolveSessionId(params)
     const mode = readString(params.mode)
+    if (!sessionId) {
+      return Promise.resolve({ action: "decline", content: null, _meta: null })
+    }
+
+    if (mode === "url") {
+      const url = readString(params.url)
+      if (!url || !/^https?:\/\//i.test(url)) {
+        return Promise.resolve({ action: "decline", content: null, _meta: null })
+      }
+      const requestId = `mcp_elicitation_${String(rpcId)}`
+      const serverName = readString(params.serverName) ?? "server"
+      const request: AcpPermissionRequest = {
+        id: requestId,
+        requestId,
+        sessionId,
+        title: readString(params.message) ?? `Open ${serverName} authorization link`,
+        kind: "other",
+        toolInfo: {
+          id: requestId,
+          name: `mcp:${serverName}:elicitation`,
+          category: "other",
+        },
+        rawInput: { url, serverName, elicitationId: readString(params.elicitationId) },
+        metadata: {
+          codexMcpUrlElicitation: {
+            serverName,
+            url,
+            elicitationId: readString(params.elicitationId),
+          },
+        },
+      }
+      return new Promise((resolve) => {
+        this.pendingMcpElicitations.set(requestId, {
+          resolve,
+          sessionId,
+          rpcId,
+          mode: "url",
+          fields: new Map(),
+        })
+        this.emit(sessionId, {
+          type: "permission_request",
+          sessionId,
+          timestamp: new Date(),
+          request,
+        })
+      })
+    }
+
     const parsed = parseMcpElicitationSchema(params.requestedSchema)
-    if (
-      !sessionId ||
-      (mode !== "form" && mode !== "openai/form" && mode !== "openaiForm") ||
-      !parsed
-    ) {
+    if ((mode !== "form" && mode !== "openai/form" && mode !== "openaiForm") || !parsed) {
       return Promise.resolve({ action: "decline", content: null, _meta: null })
     }
 
@@ -3700,6 +4208,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         resolve,
         sessionId,
         rpcId,
+        mode: "form",
         fields: parsed.fields,
       })
       this.emit(sessionId, {
@@ -3768,14 +4277,22 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
         throw new Error("Permission response belongs to a different session")
       }
       this.pendingMcpElicitations.delete(response.requestId)
-      const content = response.granted
-        ? buildMcpElicitationContent(elicitation.fields, response.answers)
-        : null
-      elicitation.resolve({
-        action: response.granted && content ? "accept" : "decline",
-        content,
-        _meta: null,
-      })
+      if (elicitation.mode === "url") {
+        elicitation.resolve({
+          action: response.granted ? "accept" : "decline",
+          content: null,
+          _meta: null,
+        })
+      } else {
+        const content = response.granted
+          ? buildMcpElicitationContent(elicitation.fields, response.answers)
+          : null
+        elicitation.resolve({
+          action: response.granted && content ? "accept" : "decline",
+          content,
+          _meta: null,
+        })
+      }
       const sessionId = elicitation.sessionId || _sessionId
       this.emit(sessionId, {
         type: "permission_response",
@@ -3792,7 +4309,13 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       throw new Error("Permission response belongs to a different session")
     }
     if (pending.kind === "humanCommand") {
-      response = { ...response, scope: "once", rememberChoice: false, optionId: undefined }
+      response = {
+        ...response,
+        scope: "once",
+        rememberChoice: false,
+        optionId: undefined,
+        codexDecision: undefined,
+      }
     }
     this.pendingApprovals.delete(response.requestId)
     pending.resolve(
@@ -3806,13 +4329,15 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
                   : "approved"
                 : "denied",
             }
-          : {
-              decision: response.granted
-                ? response.scope === "session" || response.rememberChoice
-                  ? "acceptForSession"
-                  : "accept"
-                : "decline",
-            }
+          : response.codexDecision && pending.kind === "command"
+            ? { decision: response.codexDecision }
+            : {
+                decision: response.granted
+                  ? response.scope === "session" || response.rememberChoice
+                    ? "acceptForSession"
+                    : "accept"
+                  : "decline",
+              }
     )
     this.emit(pending.request.sessionId || _sessionId, {
       type: "permission_response",
@@ -4160,7 +4685,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     // A child's direct-input permission governs control of that child, and
     // does not prove its parent's backend (role configs may differ).
     // Historical child sources alone cannot certify a resumed parent's state.
-    if (this.serverVersion?.join(".") === "0.159.2") {
+    if (this.codexVersionAtLeast([0, 159, 2]) === true) {
       const child = children.find(
         (child) =>
           child.parentThreadId === sessionId &&
@@ -4412,8 +4937,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     if (names.includes(requested)) return requested
     // Rank against the app's own ordering so "deepest supported at or below"
     // is meaningful even when the two vocabularies only partly overlap.
-    // `ultra` (0.154+: proactive multi-agent effort) ranks above `max`.
-    const order = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+    // `ultra` (0.154+: proactive multi-agent) and `persistent` (0.177+: long-running
+    // GPT-6.3 Astra goals) sit above `max`.
+    const order = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
     const wanted = order.indexOf(requested)
     if (wanted < 0) return names[names.length - 1]
     // Pick by rank, not by report order — the server lists efforts in whatever
@@ -4504,6 +5030,27 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           option.value
       ),
     })
+
+    const advertisedTiers = model?.serviceTiers ?? []
+    if (advertisedTiers.length > 0) {
+      const currentTier =
+        readString(session.metadata?.serviceTier) ?? model?.defaultServiceTier ?? "default"
+      options.push({
+        id: "serviceTier",
+        name: "Speed",
+        category: "mode",
+        type: "select",
+        currentValue: currentTier || "default",
+        options: [
+          { value: "default", name: "Standard" },
+          ...advertisedTiers.map((tier) => ({
+            value: tier.id,
+            name: tier.name ?? tier.id,
+            ...(tier.description ? { description: tier.description } : {}),
+          })),
+        ],
+      })
+    }
     return options
   }
 
@@ -4520,6 +5067,18 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     if (configId === "reasoningEffort") {
       this.updateSession(sessionId, {
         metadata: { ...session.metadata, reasoningEffort: value },
+      })
+    } else if (configId === "serviceTier") {
+      const nextMeta = { ...session.metadata }
+      if (!value || value === "default") delete nextMeta.serviceTier
+      else nextMeta.serviceTier = value
+      this.updateSession(sessionId, { metadata: nextMeta })
+    } else if (configId === "approvalsReviewer") {
+      if (value !== "user" && value !== "auto_review") {
+        throw new Error(`Invalid value for approvalsReviewer: ${value}`)
+      }
+      this.updateSession(sessionId, {
+        metadata: { ...session.metadata, approvalsReviewer: value },
       })
     } else if (configId === "sandboxMode") {
       if (!Object.hasOwn(SANDBOX_MODE_WIRE, value)) {
@@ -4825,6 +5384,156 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
   }
 
   /**
+   * Fetch installed native Codex plugins (`plugin/installed`, falling back to
+   * `plugin/list`). Best-effort: older CLIs without plugin RPCs degrade via `callOptional`.
+   */
+  async refreshPlugins(): Promise<CodexPluginSummary[]> {
+    if (!this.peer) return []
+    try {
+      const result =
+        (await this.callOptional<{ marketplaces?: Array<Record<string, unknown>> }>(
+          "plugin/installed",
+          {}
+        )) ??
+        (await this.callOptional<{ marketplaces?: Array<Record<string, unknown>> }>(
+          "plugin/list",
+          {}
+        ))
+      if (result === undefined) return this.status.plugins ?? []
+      const plugins: CodexPluginSummary[] = []
+      const seen = new Set<string>()
+      for (const marketplace of result.marketplaces ?? []) {
+        const marketplaceName = readString(marketplace.name)
+        const entries = Array.isArray(marketplace.plugins) ? marketplace.plugins : []
+        for (const raw of entries) {
+          const plugin = readObject(raw)
+          const id = readString(plugin?.id)
+          if (!plugin || !id || seen.has(id)) continue
+          seen.add(id)
+          plugins.push({
+            id,
+            name:
+              readString(plugin.name) ??
+              readString(readObject(plugin.interface)?.displayName) ??
+              id,
+            enabled: plugin.enabled === true,
+            ...(marketplaceName ? { marketplace: marketplaceName } : {}),
+            ...(readString(plugin.availability)
+              ? { availability: readString(plugin.availability) }
+              : {}),
+            ...(plugin.disabledReason !== undefined
+              ? { disabledReason: readString(plugin.disabledReason) ?? null }
+              : {}),
+          })
+        }
+      }
+      this.status = { ...this.status, plugins }
+      this.notifyStatus()
+      return plugins
+    } catch (error) {
+      this.log.warn("plugin/installed failed", { error })
+      return this.status.plugins ?? []
+    }
+  }
+
+  /**
+   * Fetch discovered native Codex lifecycle hooks (`hooks/list`), including
+   * untrusted-hook warnings so the status card can guide users to `/hooks`.
+   */
+  async refreshHooks(cwds?: string[]): Promise<CodexHookSummary[]> {
+    if (!this.peer) return []
+    try {
+      const roots = cwds ?? (this._config?.process?.cwd ? [this._config.process.cwd] : [])
+      const result = await this.callOptional<{
+        data?: Array<{
+          cwd?: string
+          hooks?: Array<Record<string, unknown>>
+          warnings?: unknown[]
+        }>
+      }>("hooks/list", roots.length > 0 ? { cwds: roots } : {})
+      if (result === undefined) return this.status.hooks ?? []
+      const hooks: CodexHookSummary[] = []
+      const warnings: string[] = []
+      for (const entry of result.data ?? []) {
+        for (const w of entry.warnings ?? []) {
+          if (typeof w === "string" && w.trim()) warnings.push(w.trim())
+        }
+        for (const raw of entry.hooks ?? []) {
+          const event = formatCodexHookEventName(readString(raw.eventName) ?? readString(raw.event))
+          if (!event) continue
+          hooks.push({
+            event,
+            handlerType: readString(raw.handlerType) ?? readString(raw.type),
+            command: readString(raw.command),
+            server: readString(raw.server),
+            tool: readString(raw.tool),
+            ...(typeof raw.trusted === "boolean" ? { trusted: raw.trusted } : {}),
+            ...(typeof raw.managed === "boolean" ? { managed: raw.managed } : {}),
+            source: readString(raw.source) ?? readString(raw.sourcePath),
+          })
+        }
+      }
+      this.status = { ...this.status, hooks, hookWarnings: warnings }
+      this.notifyStatus()
+      return hooks
+    } catch (error) {
+      this.log.warn("hooks/list failed", { error })
+      return this.status.hooks ?? []
+    }
+  }
+
+  /**
+   * On-demand generated-image hydration (`thread/images/read`, Codex 0.178+).
+   * Falls back to a `resource_link` when the server does not expose the method
+   * or returns no inline image payload.
+   */
+  private async hydrateGeneratedImage(
+    sessionId: string,
+    turnId: string,
+    itemId: string,
+    savedPath: string | undefined,
+    fileId: string
+  ): Promise<void> {
+    try {
+      const response = await this.callOptional<{ result?: string; url?: string }>(
+        "thread/images/read",
+        { threadId: sessionId, turnId, itemId, index: 0 }
+      )
+      const inline =
+        (response?.result ? parseInlineImageResult(response.result) : null) ??
+        (response?.url ? parseInlineImageResult(response.url) : null)
+      if (inline) {
+        const filename = savedPath
+          ? savedPath.split(/[\\/]/).pop() || `generated-image.${imageExtOf(inline.mimeType)}`
+          : `generated-image.${imageExtOf(inline.mimeType)}`
+        this.emit(sessionId, {
+          type: "artifact_update",
+          sessionId,
+          timestamp: new Date(),
+          artifactId: `codex-image:${itemId}`,
+          name: filename,
+          complete: true,
+          blocks: [{ type: "image", mimeType: inline.mimeType, data: inline.data }],
+        })
+        return
+      }
+    } catch (error) {
+      this.log.debug("thread/images/read failed; falling back to resource_link", { error })
+    }
+    const uri = savedPath ? toFileUri(savedPath) : `codex-file://${fileId}`
+    const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId
+    this.emit(sessionId, {
+      type: "artifact_update",
+      sessionId,
+      timestamp: new Date(),
+      artifactId: `codex-image:${itemId}`,
+      name,
+      complete: true,
+      blocks: [{ type: "resource_link", uri, name, mimeType: "image/png" }],
+    })
+  }
+
+  /**
    * Register absolute folder paths as extra Codex skill roots for this
    * app-server process (`skills/extraRoots/set`). Codex then discovers every
    * `SKILL.md` under them, on top of the default `.agents/skills` locations.
@@ -4862,6 +5571,9 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
       ...this.status,
       mcpServers: [...this.status.mcpServers],
       skills: [...this.status.skills],
+      ...(this.status.plugins ? { plugins: [...this.status.plugins] } : {}),
+      ...(this.status.hooks ? { hooks: [...this.status.hooks] } : {}),
+      ...(this.status.hookWarnings ? { hookWarnings: [...this.status.hookWarnings] } : {}),
     }
   }
 
@@ -5508,6 +6220,19 @@ function mapModelInfo(raw: Record<string, unknown>): CodexModelInfo {
       )
     }
   }
+  const serviceTiers: Array<{ id: string; name?: string; description?: string }> = []
+  if (Array.isArray(raw.serviceTiers)) {
+    for (const rawTier of raw.serviceTiers) {
+      const obj = readObject(rawTier)
+      const tierId = readString(obj?.id)
+      if (!tierId) continue
+      serviceTiers.push({
+        id: tierId,
+        ...(readString(obj?.name) ? { name: readString(obj?.name) } : {}),
+        ...(readString(obj?.description) ? { description: readString(obj?.description) } : {}),
+      })
+    }
+  }
   return {
     id: readString(raw.id) ?? readString(raw.model) ?? "",
     ...(raw.multiAgentVersion === "v1" ||
@@ -5530,6 +6255,19 @@ function mapModelInfo(raw: Record<string, unknown>): CodexModelInfo {
           ),
         }
       : {}),
+    ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
+    ...(Array.isArray(raw.additionalSpeedTiers)
+      ? {
+          additionalSpeedTiers: raw.additionalSpeedTiers.filter(
+            (value): value is string => typeof value === "string"
+          ),
+        }
+      : {}),
+    ...(raw.defaultServiceTier !== undefined
+      ? { defaultServiceTier: readString(raw.defaultServiceTier) ?? null }
+      : {}),
+    ...(raw.upgrade !== undefined ? { upgrade: readString(raw.upgrade) ?? null } : {}),
+    ...(raw.upgradeInfo !== undefined ? { upgradeInfo: readObject(raw.upgradeInfo) ?? null } : {}),
   }
 }
 
@@ -5681,6 +6419,21 @@ function imageExtOf(mimeType: string): string {
   return "png"
 }
 
+/** Format a local filesystem path as a standards-compliant `file://` URI (POSIX & Windows). */
+function toFileUri(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/")
+  if (/^[a-z]:\//i.test(normalized)) return `file:///${normalized}`
+  return normalized.startsWith("/") ? `file://${normalized}` : `file:///${normalized}`
+}
+
+/** Convert camelCase app-server `HookEventName` (e.g. `preToolUse`) to PascalCase (`PreToolUse`). */
+function formatCodexHookEventName(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+}
+
 function extractMediaContents(raw: unknown): ExternalAgentMessage["content"] {
   if (!Array.isArray(raw)) return []
   const out: ExternalAgentMessage["content"] = []
@@ -5717,7 +6470,7 @@ function extractMediaContents(raw: unknown): ExternalAgentMessage["content"] {
       if (filePath) {
         out.push({
           type: "resource_link",
-          uri: `file://${filePath}`,
+          uri: toFileUri(filePath),
           name: filePath.split(/[\\/]/).pop() || filePath,
           mimeType: "image/png",
         })
@@ -5809,7 +6562,7 @@ function hydrateMessagesFromTurns(
           }
         }
         if (!isError && content.length === 0 && (savedPath || fileId)) {
-          const uri = savedPath ? `file://${savedPath}` : `codex-file://${fileId}`
+          const uri = savedPath ? toFileUri(savedPath) : `codex-file://${fileId}`
           const name = savedPath ? savedPath.split(/[\\/]/).pop() || savedPath : fileId!
           content.push({ type: "resource_link", uri, name, mimeType: "image/png" })
         }
@@ -5830,7 +6583,7 @@ function hydrateMessagesFromTurns(
             content: [
               {
                 type: "resource_link",
-                uri: `file://${filePath}`,
+                uri: toFileUri(filePath),
                 name: filePath.split(/[\\/]/).pop() || filePath,
                 mimeType: "image/png",
               },

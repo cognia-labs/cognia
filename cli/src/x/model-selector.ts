@@ -24,7 +24,7 @@ const DEFAULT_MODELS: Record<SupportedAgent, string[]> = {
     "claude-haiku-4-20250414",
     "claude-3.5-sonnet-20241022",
   ],
-  codex: ["o3", "o4-mini", "gpt-4.1", "codex-mini-latest"],
+  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
 }
 
 /** Friendly labels shown in the picker. Falls back to the raw model id. */
@@ -33,10 +33,10 @@ const MODEL_LABELS: Record<string, string> = {
   "claude-opus-4-20250514": "Claude Opus 4",
   "claude-haiku-4-20250414": "Claude Haiku 4",
   "claude-3.5-sonnet-20241022": "Claude 3.5 Sonnet",
-  o3: "o3 (recommended)",
-  "o4-mini": "o4-mini",
-  "gpt-4.1": "GPT-4.1",
-  "codex-mini-latest": "Codex Mini",
+  "gpt-6.3-astra": "GPT-6.3 Astra (recommended)",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6.1-terra": "GPT-6.1 Terra",
+  "gpt-6-luna": "GPT-6 Luna",
 }
 
 export interface ModelSelectorDeps {

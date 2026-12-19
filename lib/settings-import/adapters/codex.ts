@@ -54,7 +54,97 @@ export function settingsFromCodex(
         "approvalPolicy",
         "permissionMode",
         current.permissionMode,
-        mode
+        mode,
+        source.approval_policy === "untrusted"
+          ? {
+              warnings: [
+                'Codex retired approval_policy = "untrusted"; remove it from config.toml and use "on-request" or "never".',
+              ],
+            }
+          : undefined
+      )
+    )
+  }
+  if (typeof source.approvals_reviewer === "string") {
+    drafts.push(
+      settingsDraft(
+        "codex",
+        "permissions",
+        "approvalsReviewer",
+        "unsupported",
+        undefined,
+        source.approvals_reviewer,
+        {
+          supported: false,
+          warnings: [
+            `Codex approvals_reviewer = "${source.approvals_reviewer}" can be configured per Codex external agent in Settings → Agents.`,
+          ],
+        }
+      )
+    )
+  }
+  if (typeof source.web_search === "string") {
+    drafts.push(
+      settingsDraft("codex", "tools", "webSearch", "unsupported", undefined, source.web_search, {
+        supported: false,
+        warnings: [
+          `Codex web_search = "${source.web_search}" stays managed in ~/.codex/config.toml.`,
+        ],
+      })
+    )
+  }
+  const agents = record(source.agents)
+  if (Object.keys(agents).length > 0) {
+    drafts.push(
+      settingsDraft("codex", "subagents", "agents", "unsupported", undefined, agents, {
+        supported: false,
+        warnings: [
+          "Codex [agents] subagent defaults stay in ~/.codex/config.toml (custom agents live in .codex/agents/*.toml).",
+        ],
+      })
+    )
+  }
+  const profiles = record(source.profiles)
+  if (Object.keys(profiles).length > 0) {
+    drafts.push(
+      settingsDraft("codex", "profiles", "profiles", "unsupported", undefined, profiles, {
+        supported: false,
+        warnings: [
+          "Legacy [profiles.<name>] tables were retired in Codex; migrate each profile to ~/.codex/<name>.config.toml and pass --profile <name>.",
+        ],
+      })
+    )
+  }
+  const modelProviders = record(source.model_providers)
+  const chatWireProviders = Object.entries(modelProviders)
+    .filter(([, entry]) => record(entry).wire_api === "chat")
+    .map(([name]) => name)
+  if (chatWireProviders.length > 0) {
+    drafts.push(
+      settingsDraft("codex", "model", "wireApiChat", "unsupported", undefined, chatWireProviders, {
+        supported: false,
+        warnings: [
+          `Codex retired wire_api = "chat" (found in model_providers: ${chatWireProviders.join(", ")}); switch to wire_api = "responses".`,
+        ],
+      })
+    )
+  }
+  const features = record(source.features)
+  if (features.network_proxy !== undefined) {
+    drafts.push(
+      settingsDraft(
+        "codex",
+        "sandbox",
+        "networkProxy",
+        "unsupported",
+        undefined,
+        features.network_proxy,
+        {
+          supported: false,
+          warnings: [
+            "Codex features.network_proxy domain rules stay enforced by Codex; configure Cognia outer sandbox allowlists separately if needed.",
+          ],
+        }
       )
     )
   }

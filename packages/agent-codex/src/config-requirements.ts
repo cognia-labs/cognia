@@ -43,12 +43,31 @@ export interface CodexNetworkRequirements {
   allowLocalBinding?: boolean
 }
 
-/** The subset of `ConfigRequirements` that bears on what Cognia sends. */
+/** Wire shape of one `AskForApproval` entry in Codex 0.178+. */
+export type CodexApprovalPolicyWire =
+  | string
+  | {
+      granular: {
+        sandbox_approval: boolean
+        rules: boolean
+        mcp_elicitations: boolean
+        request_permissions?: boolean
+        skill_approval?: boolean
+      }
+    }
+
+/** The subset of `ConfigRequirements` that bears on what Cognia sends or displays. */
 export interface CodexConfigRequirements {
   /** `SandboxMode` values this Codex may be asked for. */
   allowedSandboxModes?: CodexSandboxModeWire[]
-  /** `AskForApproval` string variants this Codex may be asked for. */
-  allowedApprovalPolicies?: string[]
+  /** `AskForApproval` variants (strings or `{ granular }` objects) this Codex permits. */
+  allowedApprovalPolicies?: CodexApprovalPolicyWire[]
+  /** `ApprovalsReviewer` values (`"user"` | `"auto_review"` | `"guardian_subagent"`) permitted. */
+  allowedApprovalsReviewers?: string[]
+  /** `WebSearchMode` values (`"cached"` | `"indexed"` | `"live"` | `"disabled"`) permitted. */
+  allowedWebSearchModes?: string[]
+  /** When `true`, only managed enterprise hooks run; local/user/project/plugin hooks are ignored. */
+  allowManagedHooksOnly?: boolean
   /**
    * Permission-profile ids, as an object MAP `{[id]: boolean}` — not an array.
    * A profile mapped to `false` is present but forbidden.
@@ -105,6 +124,70 @@ function stringArray(value: unknown): string[] | undefined {
   return value.filter((entry): entry is string => typeof entry === "string")
 }
 
+function approvalPoliciesArray(value: unknown): CodexApprovalPolicyWire[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: CodexApprovalPolicyWire[] = []
+  for (const entry of value) {
+    if (typeof entry === "string") {
+      out.push(entry)
+      continue
+    }
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const granular = (entry as { granular?: unknown }).granular
+      if (granular && typeof granular === "object" && !Array.isArray(granular)) {
+        const g = granular as Record<string, unknown>
+        if (
+          typeof g.sandbox_approval === "boolean" &&
+          typeof g.rules === "boolean" &&
+          typeof g.mcp_elicitations === "boolean"
+        ) {
+          out.push({
+            granular: {
+              sandbox_approval: g.sandbox_approval,
+              rules: g.rules,
+              mcp_elicitations: g.mcp_elicitations,
+              ...(typeof g.request_permissions === "boolean"
+                ? { request_permissions: g.request_permissions }
+                : {}),
+              ...(typeof g.skill_approval === "boolean"
+                ? { skill_approval: g.skill_approval }
+                : {}),
+            },
+          })
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** Stable human-readable label for a wire `AskForApproval` value. */
+export function formatCodexApprovalPolicy(policy: CodexApprovalPolicyWire): string {
+  if (typeof policy === "string") return policy
+  const g = policy.granular
+  const enabled = [
+    g.sandbox_approval ? "sandbox" : null,
+    g.rules ? "rules" : null,
+    g.mcp_elicitations ? "mcp" : null,
+    g.request_permissions ? "permissions" : null,
+    g.skill_approval ? "skills" : null,
+  ].filter(Boolean)
+  return `granular(${enabled.join(",") || "none"})`
+}
+
+function approvalPoliciesEqual(a: CodexApprovalPolicyWire, b: CodexApprovalPolicyWire): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b
+  const ga = a.granular
+  const gb = b.granular
+  return (
+    ga.sandbox_approval === gb.sandbox_approval &&
+    ga.rules === gb.rules &&
+    ga.mcp_elicitations === gb.mcp_elicitations &&
+    (ga.request_permissions ?? false) === (gb.request_permissions ?? false) &&
+    (ga.skill_approval ?? false) === (gb.skill_approval ?? false)
+  )
+}
+
 function booleanMap(value: unknown): Record<string, boolean> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const out: Record<string, boolean> = {}
@@ -131,8 +214,15 @@ export function mapCodexConfigRequirements(raw: unknown): CodexConfigRequirement
   const mapped: CodexConfigRequirements = {}
   const sandboxModes = stringArray(record.allowedSandboxModes)
   if (sandboxModes) mapped.allowedSandboxModes = sandboxModes as CodexSandboxModeWire[]
-  const approvalPolicies = stringArray(record.allowedApprovalPolicies)
+  const approvalPolicies = approvalPoliciesArray(record.allowedApprovalPolicies)
   if (approvalPolicies) mapped.allowedApprovalPolicies = approvalPolicies
+  const approvalsReviewers = stringArray(record.allowedApprovalsReviewers)
+  if (approvalsReviewers) mapped.allowedApprovalsReviewers = approvalsReviewers
+  const webSearchModes = stringArray(record.allowedWebSearchModes)
+  if (webSearchModes) mapped.allowedWebSearchModes = webSearchModes
+  if (typeof record.allowManagedHooksOnly === "boolean") {
+    mapped.allowManagedHooksOnly = record.allowManagedHooksOnly
+  }
   const profiles = booleanMap(record.allowedPermissionProfiles)
   if (profiles) mapped.allowedPermissionProfiles = profiles
   const network = mapNetworkRequirements(record.network)
@@ -142,7 +232,8 @@ export function mapCodexConfigRequirements(raw: unknown): CodexConfigRequirement
 }
 
 /** Which axis of a request a managed policy refused. */
-export type CodexRequirementAxis = "sandbox" | "approvalPolicy" | "permissionProfile"
+export type CodexRequirementAxis =
+  "sandbox" | "approvalPolicy" | "approvalsReviewer" | "permissionProfile"
 
 export interface CodexRequirementRefusal {
   axis: CodexRequirementAxis
@@ -192,7 +283,8 @@ export function isCodexManagedPolicyError(error: unknown): error is CodexManaged
 export function checkCodexRequestAgainstRequirements(
   request: {
     sandbox?: string
-    approvalPolicy?: string
+    approvalPolicy?: CodexApprovalPolicyWire
+    approvalsReviewer?: string
     permissionProfile?: string
   },
   requirements: CodexConfigRequirements | null | undefined
@@ -211,11 +303,22 @@ export function checkCodexRequestAgainstRequirements(
   }
 
   if (request.approvalPolicy !== undefined && requirements.allowedApprovalPolicies) {
-    if (!requirements.allowedApprovalPolicies.includes(request.approvalPolicy)) {
+    const requested = request.approvalPolicy
+    if (!requirements.allowedApprovalPolicies.some((p) => approvalPoliciesEqual(p, requested))) {
       refusals.push({
         axis: "approvalPolicy",
-        requested: request.approvalPolicy,
-        allowed: [...requirements.allowedApprovalPolicies],
+        requested: formatCodexApprovalPolicy(requested),
+        allowed: requirements.allowedApprovalPolicies.map(formatCodexApprovalPolicy),
+      })
+    }
+  }
+
+  if (request.approvalsReviewer !== undefined && requirements.allowedApprovalsReviewers) {
+    if (!requirements.allowedApprovalsReviewers.includes(request.approvalsReviewer)) {
+      refusals.push({
+        axis: "approvalsReviewer",
+        requested: request.approvalsReviewer,
+        allowed: [...requirements.allowedApprovalsReviewers],
       })
     }
   }
@@ -238,7 +341,12 @@ export function checkCodexRequestAgainstRequirements(
 
 /** Throw {@link CodexManagedPolicyError} when the managed config forbids the request. */
 export function assertCodexRequestAllowed(
-  request: { sandbox?: string; approvalPolicy?: string; permissionProfile?: string },
+  request: {
+    sandbox?: string
+    approvalPolicy?: CodexApprovalPolicyWire
+    approvalsReviewer?: string
+    permissionProfile?: string
+  },
   requirements: CodexConfigRequirements | null | undefined
 ): void {
   const refusals = checkCodexRequestAgainstRequirements(request, requirements)

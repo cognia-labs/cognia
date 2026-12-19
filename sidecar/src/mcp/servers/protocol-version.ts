@@ -12,7 +12,13 @@
 // recognised revision.
 
 /** Base MCP revisions whose envelope this server is compatible with. */
-export const A2UI_MCP_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"]
+export const A2UI_MCP_PROTOCOL_VERSIONS = [
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+  "2025-11-25",
+  "2026-07-28",
+]
 
 /** Version answered when the client requests one we don't recognise / sends none. */
 export const A2UI_MCP_PREFERRED_PROTOCOL_VERSION = "2025-06-18"

@@ -58,7 +58,9 @@ export function toAcpMcpServers(servers: McpServer[]): AcpMcpServerConfig[] {
  * equivalent; only its effort survives, which is why the capability gate
  * describes this as partial rather than as parity.
  */
-export function toCodexReasoningEffort(level: ThinkingLevel | undefined): string | undefined {
+export function toCodexReasoningEffort(
+  level: ThinkingLevel | "ultra" | "persistent" | undefined
+): string | undefined {
   if (!level || level === "off") return undefined
   return level === "ultracode" ? "xhigh" : level
 }

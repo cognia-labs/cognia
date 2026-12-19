@@ -170,7 +170,8 @@ describe("codex adapter — TOML-shaped JSON tree", () => {
     const byName = Object.fromEntries(drafts.map((d) => [d.name, d]))
     expect(byName.docs.transport).toBe("stdio")
     expect(byName.remote.transport).toBe("http")
-    expect(byName.remote.config.http_headers).toEqual({ "X-K": "v" })
+    expect(byName.remote.config.headers).toEqual({ "X-K": "v" })
+    expect(byName.remote.config.http_headers).toBeUndefined()
   })
 
   it("tolerates the typo'd `mcp.servers` key on read", () => {

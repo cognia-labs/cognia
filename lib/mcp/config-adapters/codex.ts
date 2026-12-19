@@ -49,7 +49,22 @@ function parse(value: unknown): McpImportDraft[] {
   for (const [name, raw] of Object.entries(map)) {
     const norm = normalizeMcpEntry(raw)
     if (!norm) continue
-    out.push({ name, transport: norm.transport, config: norm.config })
+    // Codex stores static HTTP headers under `http_headers`; normalize to
+    // Cognia's canonical `headers` so credential vaulting & OAuth injection see them.
+    const cfg = { ...norm.config }
+    if (
+      cfg.http_headers &&
+      typeof cfg.http_headers === "object" &&
+      !Array.isArray(cfg.http_headers)
+    ) {
+      const existing =
+        cfg.headers && typeof cfg.headers === "object" && !Array.isArray(cfg.headers)
+          ? (cfg.headers as Record<string, unknown>)
+          : {}
+      cfg.headers = { ...(cfg.http_headers as Record<string, unknown>), ...existing }
+      delete cfg.http_headers
+    }
+    out.push({ name, transport: norm.transport, config: cfg })
   }
   return dropInvalidDrafts(out)
 }
@@ -88,9 +103,22 @@ function project(
   for (const name of managedSet) delete merged[name]
 
   for (const server of servers) {
-    merged[server.name] = denormalizeMcpEntry(server.transport, server.config, {
+    const entry = denormalizeMcpEntry(server.transport, server.config, {
       typeKey: null,
     })
+    // Codex expects `http_headers` on streamable HTTP entries (`--strict-config`
+    // rejects `headers`). Translate canonical `headers` back to `http_headers`.
+    if (entry.headers && typeof entry.headers === "object" && !Array.isArray(entry.headers)) {
+      const existing =
+        entry.http_headers &&
+        typeof entry.http_headers === "object" &&
+        !Array.isArray(entry.http_headers)
+          ? (entry.http_headers as Record<string, unknown>)
+          : {}
+      entry.http_headers = { ...existing, ...(entry.headers as Record<string, unknown>) }
+      delete entry.headers
+    }
+    merged[server.name] = entry
   }
 
   return { ...nextRoot, mcp_servers: merged }

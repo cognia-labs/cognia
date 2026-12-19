@@ -52,7 +52,20 @@ describe("mapCodexConfigRequirements", () => {
       mapCodexConfigRequirements({
         requirements: {
           allowedSandboxModes: ["read-only", "workspace-write"],
-          allowedApprovalPolicies: ["on-request"],
+          allowedApprovalPolicies: [
+            "on-request",
+            {
+              granular: {
+                sandbox_approval: true,
+                rules: true,
+                mcp_elicitations: true,
+                request_permissions: true,
+                skill_approval: false,
+              },
+            },
+          ],
+          allowedApprovalsReviewers: ["user", "auto_review"],
+          allowedWebSearchModes: ["cached", "disabled"],
           // An object MAP, not an array — the shape the 0.150.1 schema declares.
           allowedPermissionProfiles: { ":workspace": true, ":full": false },
           allowManagedHooksOnly: true,
@@ -60,9 +73,58 @@ describe("mapCodexConfigRequirements", () => {
       })
     ).toEqual({
       allowedSandboxModes: ["read-only", "workspace-write"],
-      allowedApprovalPolicies: ["on-request"],
+      allowedApprovalPolicies: [
+        "on-request",
+        {
+          granular: {
+            sandbox_approval: true,
+            rules: true,
+            mcp_elicitations: true,
+            request_permissions: true,
+            skill_approval: false,
+          },
+        },
+      ],
+      allowedApprovalsReviewers: ["user", "auto_review"],
+      allowedWebSearchModes: ["cached", "disabled"],
       allowedPermissionProfiles: { ":workspace": true, ":full": false },
+      allowManagedHooksOnly: true,
     })
+  })
+
+  it("matches granular approval policies and enforces approvalsReviewer", () => {
+    const granular = {
+      granular: {
+        sandbox_approval: true,
+        rules: true,
+        mcp_elicitations: true,
+        request_permissions: true,
+      },
+    }
+    expect(
+      checkCodexRequestAgainstRequirements(
+        { approvalPolicy: granular, approvalsReviewer: "auto_review" },
+        {
+          allowedApprovalPolicies: [granular],
+          allowedApprovalsReviewers: ["user"],
+        }
+      )
+    ).toEqual([
+      {
+        axis: "approvalsReviewer",
+        requested: "auto_review",
+        allowed: ["user"],
+      },
+    ])
+    expect(
+      checkCodexRequestAgainstRequirements(
+        { approvalPolicy: granular, approvalsReviewer: "user" },
+        {
+          allowedApprovalPolicies: [granular],
+          allowedApprovalsReviewers: ["user", "auto_review"],
+        }
+      )
+    ).toEqual([])
   })
 
   it("accepts a bare payload without the envelope", () => {

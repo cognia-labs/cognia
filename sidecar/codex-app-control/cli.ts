@@ -133,12 +133,13 @@ export function taskAsThread(task: TaskLike, turns: RolloutEvent[] = []) {
 }
 
 async function listTasks(request: ControlRequest) {
+  const cwd = typeof request.cwd === "string" && request.cwd.trim() ? request.cwd.trim() : null
   const result = await listCodexTasks({
     limit: request.limit ?? 50,
     query: request.searchTerm ?? "",
     archived: request.archived == null ? "active" : request.archived ? "archived" : "active",
-    scope: "workspace",
-    workspace: requiredString(request.cwd, "cwd", 4_096),
+    scope: cwd ? "workspace" : "all",
+    ...(cwd ? { workspace: requiredString(cwd, "cwd", 4_096) } : {}),
     cursor: request.cursor ?? null,
   })
   return { data: result.tasks.map((task) => taskAsThread(task)), nextCursor: result.nextCursor }
@@ -213,6 +214,17 @@ async function createTask(request: ControlRequest) {
 }
 
 async function sendTask(request: ControlRequest) {
+  const unsupportedOverrides = (["model", "effort", "approvalPolicy", "cwd"] as const).filter(
+    (field) => {
+      const value = (request as Record<string, unknown>)[field]
+      return value !== undefined && value !== null && String(value).trim() !== ""
+    }
+  )
+  if (unsupportedOverrides.length > 0) {
+    throw new Error(
+      `Codex App composer dispatch does not support per-send overrides (${unsupportedOverrides.join(", ")}); adjust them inside the Codex App thread or use the native app-server runtime.`
+    )
+  }
   await ensureRuntime(true)
   const id = threadId(request.threadId)
   const input = normalizedInput(request.input)
@@ -281,15 +293,33 @@ async function skillFiles(root: string, depth = 0): Promise<SkillEntry[]> {
   return found
 }
 
+async function readConfiguredMcpServers(codexHome: string): Promise<Array<{ name: string }>> {
+  const text = await readFile(join(codexHome, "config.toml"), "utf8").catch(() => "")
+  if (!text) return []
+  const names = new Set<string>()
+  for (const line of text.split("\n")) {
+    const match = /^\s*\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\]/.exec(line)
+    const name = match?.[1] ?? match?.[2] ?? match?.[3]
+    if (name) names.add(name)
+  }
+  return [...names].map((name) => ({ name }))
+}
+
 async function inventory(request: ControlRequest) {
-  const cwd = requiredString(request.cwd, "cwd", 4_096)
-  const codexHome = process.env.CODEX_HOME || join(homedir(), ".codex")
+  const cwd =
+    typeof request.cwd === "string" && request.cwd.trim()
+      ? requiredString(request.cwd, "cwd", 4_096)
+      : null
+  const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex")
   const roots = [
+    join(homedir(), ".agents", "skills"),
     join(codexHome, "skills"),
     join(codexHome, "plugins", "cache"),
-    join(cwd, ".agents", "skills"),
+    ...(cwd ? [join(cwd, ".agents", "skills"), join(cwd, ".codex", "skills")] : []),
   ]
-  const skills = (await Promise.all(roots.map((root) => skillFiles(root)))).flat()
+  const rawSkills = (await Promise.all(roots.map((root) => skillFiles(root)))).flat()
+  const skills = [...new Map(rawSkills.map((skill) => [skill.path, skill])).values()]
+  const mcpServers = await readConfiguredMcpServers(codexHome)
   let composerContexts: unknown = []
   if (request.threadId) {
     await ensureRuntime(false)
@@ -306,8 +336,8 @@ async function inventory(request: ControlRequest) {
   }
   return {
     plugins: { composerContexts },
-    skills: { data: [{ cwd, skills }] },
-    mcpServers: { data: [] },
+    skills: { data: [{ cwd: cwd ?? codexHome, skills }] },
+    mcpServers: { data: mcpServers },
   }
 }
 

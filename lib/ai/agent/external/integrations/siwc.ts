@@ -110,10 +110,15 @@ export function createSiwcAppServerAdapterFactory(
       approvalPolicy: configuredApprovalPolicy,
       outboundGate: hasNoLeakingPiiDeep,
       logger: createAgentLogger(loggers.agent),
-      onFileChanges: (sessionId, toolUseId, changes) => {
-        void import("@/lib/task-workspace/tool-evidence")
-          .then(({ recordToolFileChanges }) => recordToolFileChanges(sessionId, toolUseId, changes))
-          .catch(() => undefined)
+      onFileChanges: (nativeSessionId, toolUseId, changes) => {
+        const conversationId = delegate.getSession(nativeSessionId)?.metadata?.cogniaSessionId
+        if (typeof conversationId === "string" && conversationId.trim()) {
+          void import("@/lib/task-workspace/tool-evidence")
+            .then(({ recordToolFileChanges }) =>
+              recordToolFileChanges(conversationId, toolUseId, changes)
+            )
+            .catch(() => undefined)
+        }
       },
     })
     const bound = new Map<PropertyKey, unknown>()

@@ -126,13 +126,27 @@ async function scanSubagents(
   const base = rootKey ? (Object.entries(roots).find(([key]) => key === rootKey)?.[1] ?? "") : ""
   const dirs: string[] = []
   if (base) dirs.push(joinPath(base, "agents"))
+  if (vendor === "codex" && cwd?.trim()) dirs.push(joinPath(cwd, ".codex/agents"))
   if (vendor === "pi" && cwd?.trim()) dirs.push(joinPath(cwd, ".pi/agents"))
   if (dirs.length === 0) return { drafts: [], warnings: ["Source root is unavailable."] }
+  // Codex's importer is registered as `codex-cli`. Resolve the adapter before
+  // walking so every vendor scans its own accepted extensions (e.g. Codex `.toml`).
+  const sourceId = subagentSourceIdForMigrationVendor(vendor)
+  if (!sourceId) {
+    return { drafts: [], warnings: [`No subagent importer is registered for ${vendor}.`] }
+  }
+  const adapter = importers.getSubagentAdapter(
+    sourceId as Parameters<typeof importers.getSubagentAdapter>[0]
+  )
+  const exts = adapter.acceptedExtensions.map((ext) => ext.toLowerCase())
   const fs = realSessionFs()
   const seen = new Set<string>()
   const paths: string[] = []
   for (const dir of dirs) {
-    for (const candidate of await walkFiles(fs, dir, (name) => /\.(md|markdown)$/i.test(name))) {
+    for (const candidate of await walkFiles(fs, dir, (name) => {
+      const lower = name.toLowerCase()
+      return exts.some((ext) => lower.endsWith(ext))
+    })) {
       if (seen.has(candidate)) continue
       seen.add(candidate)
       paths.push(candidate)
@@ -151,15 +165,6 @@ async function scanSubagents(
       warnings.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  // Codex's importer is registered as `codex-cli`. That one-character
-  // difference used to live in a ternary here.
-  const sourceId = subagentSourceIdForMigrationVendor(vendor)
-  if (!sourceId) {
-    return { drafts: [], warnings: [`No subagent importer is registered for ${vendor}.`] }
-  }
-  const adapter = importers.getSubagentAdapter(
-    sourceId as Parameters<typeof importers.getSubagentAdapter>[0]
-  )
   const parsed = adapter.parse({ files, rootDir: dirs[0] })
   return {
     drafts: parsed.drafts,
@@ -225,8 +230,26 @@ async function defaultPreviewDeps(): Promise<ArtifactPreviewDeps> {
       switch (vendor) {
         case "claude-code":
           return hostSkills.skillsScanNative()
-        case "codex":
-          return hostSkills.skillsScanCodex()
+        case "codex": {
+          const globalSkills = await hostSkills.skillsScanCodex()
+          if (!cwd?.trim()) return globalSkills
+          const { joinPath } = await import("@/lib/agents/instructions/paths")
+          const projectSkills = await Promise.all([
+            hostSkills.skillsScanDir(joinPath(cwd, ".agents/skills")).catch(() => []),
+            hostSkills.skillsScanDir(joinPath(cwd, ".codex/skills")).catch(() => []),
+          ])
+          const seen = new Set(globalSkills.map((skill) => skill.filePath))
+          const merged = [...globalSkills]
+          for (const list of projectSkills) {
+            for (const skill of list) {
+              if (!seen.has(skill.filePath)) {
+                seen.add(skill.filePath)
+                merged.push(skill)
+              }
+            }
+          }
+          return merged
+        }
         case "opencode":
           return hostSkills.skillsScanOpencode()
         case "pi": {

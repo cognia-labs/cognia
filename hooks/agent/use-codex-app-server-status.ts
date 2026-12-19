@@ -46,6 +46,8 @@ export function useCodexAppServerStatus(
         adapter.refreshSkills(),
         adapter.refreshAccount(),
         adapter.refreshConfigRequirements(),
+        adapter.refreshPlugins?.(),
+        adapter.refreshHooks?.(),
       ])
       if (generation.current === requestGeneration) setStatus(adapter.getStatus())
     } finally {
@@ -81,7 +83,12 @@ export function useCodexAppServerStatus(
       // discovering tools remains an explicit refresh action.
       setLoading(true)
       try {
-        await Promise.all([adapter.refreshAccount(), adapter.refreshSkills()])
+        await Promise.all([
+          adapter.refreshAccount(),
+          adapter.refreshSkills(),
+          adapter.refreshPlugins?.(),
+          adapter.refreshHooks?.(),
+        ])
         if (active) setStatus(adapter.getStatus())
       } finally {
         if (active) setLoading(false)

@@ -64,7 +64,7 @@ describe("codex adapter — parse", () => {
     expect(drafts.map((d) => d.name)).toEqual(["ok"])
   })
 
-  it("parses remote entries as http", () => {
+  it("parses remote entries as http and normalizes http_headers to headers", () => {
     const drafts = CODEX_AGENT.parse({
       mcp_servers: {
         api: { url: "https://api.example/mcp", http_headers: { K: "v" } },
@@ -73,12 +73,28 @@ describe("codex adapter — parse", () => {
     expect(drafts[0]).toMatchObject({
       name: "api",
       transport: "http",
-      config: { url: "https://api.example/mcp", http_headers: { K: "v" } },
+      config: { url: "https://api.example/mcp", headers: { K: "v" } },
     })
+    expect(drafts[0].config).not.toHaveProperty("http_headers")
   })
 })
 
 describe("codex adapter — project", () => {
+  it("projects canonical headers back into Codex http_headers", () => {
+    const out = CODEX_AGENT.project(null, [
+      mkServer({
+        name: "api",
+        transport: "http",
+        config: { url: "https://api.example/mcp", headers: { Authorization: "Bearer tok" } },
+      }),
+    ]) as { mcp_servers: Record<string, Record<string, unknown>> }
+    expect(out.mcp_servers.api).toEqual({
+      url: "https://api.example/mcp",
+      http_headers: { Authorization: "Bearer tok" },
+    })
+    expect(out.mcp_servers.api).not.toHaveProperty("headers")
+  })
+
   it("creates a fresh tree from null", () => {
     const out = CODEX_AGENT.project(null, [
       mkServer({ name: "fs", transport: "stdio", config: { command: "npx" } }),

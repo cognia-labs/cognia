@@ -18,6 +18,7 @@ import {
   type PollOutcome,
   type TokenResponse,
 } from "../core/transport"
+import { accessTokenExpiryMs } from "./discovery"
 import {
   CODEX_CREDENTIAL_FRESH_GRACE_MS,
   CODEX_DEVICE_CODE_DEFAULT_INTERVAL_MS,
@@ -63,7 +64,11 @@ export function tokenResponseToCredential(
   const authMode: CodexCredentialData["authMode"] =
     options.authMode ?? options.previous?.authMode ?? "chatgpt"
   const expiresAtMs =
-    response.expires_in && response.expires_in > 0 ? now + response.expires_in * 1000 : 0
+    response.expires_in && response.expires_in > 0
+      ? now + response.expires_in * 1000
+      : authMode === "chatgpt"
+        ? (accessTokenExpiryMs(response.access_token) ?? 0)
+        : 0
   return {
     accessToken: response.access_token,
     refreshToken: response.refresh_token ?? options.previous?.refreshToken ?? "",

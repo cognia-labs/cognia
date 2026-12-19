@@ -127,9 +127,20 @@ describe("tokenResponseToCredential", () => {
     expect(got.originalSource).toBe("file")
   })
 
-  it("uses 0 expiry when expires_in is missing", () => {
+  it("uses 0 expiry when expires_in is missing on an opaque token", () => {
     const got = tokenResponseToCredential({ access_token: "x" }, { nowMs: now })
     expect(got.expiresAtMs).toBe(0)
+  })
+
+  it("decodes JWT exp when expires_in is missing on a chatgpt OAuth token", () => {
+    const expSec = Math.floor(now / 1000) + 1800
+    const payload = Buffer.from(JSON.stringify({ exp: expSec })).toString("base64url")
+    const jwt = `eyJhbGciOiJSUzI1NiJ9.${payload}.sig`
+    const got = tokenResponseToCredential(
+      { access_token: jwt, refresh_token: "rt-1" },
+      { authMode: "chatgpt", nowMs: now }
+    )
+    expect(got.expiresAtMs).toBe(expSec * 1000)
   })
 
   it("respects the explicit authMode override", () => {

@@ -23,7 +23,6 @@ pub fn provider_args(base_url: &str) -> Vec<String> {
         "model_providers.cognia_siwc.stream_max_retries=0".into(),
         "cli_auth_credentials_store=\"file\"".into(),
         "web_search=\"disabled\"".into(),
-        "features.tool_search=false".into(),
     ] {
         args.push("-c".into());
         args.push(setting);
@@ -76,16 +75,37 @@ pub fn validate_message(message: &str) -> Result<(), String> {
             if method == "account/read" && params.get("refreshToken") == Some(&Value::Bool(true)) {
                 return Err("siwc_auth_rpc_forbidden".into());
             }
-            for key in ["modelProvider", "model_provider", "path", "history"] {
+            for key in ["modelProvider", "model_provider", "history"] {
                 if params.get(key).is_some_and(|v| !v.is_null()) {
                     return Err("siwc_provider_override_forbidden".into());
                 }
             }
+            // Only thread lifecycle methods load foreign history via `path`;
+            // skill toggles (`skills/config/write`) legitimately identify a skill by `path`.
+            if method.starts_with("thread/") && params.get("path").is_some_and(|v| !v.is_null()) {
+                return Err("siwc_provider_override_forbidden".into());
+            }
             if let Some(config) = params.get("config").and_then(Value::as_object) {
-                for key in config.keys() {
-                    if !(key == "mcp_servers" || key.starts_with("mcp_servers.")) {
-                        return Err("siwc_provider_override_forbidden".into());
+                for (key, config_val) in config {
+                    if key == "mcp_servers" || key.starts_with("mcp_servers.") {
+                        continue;
                     }
+                    // Allow ADR-0198 capability narrowing (disabling native tools/subagents only).
+                    if key == "features" {
+                        let Some(features) = config_val.as_object() else {
+                            return Err("siwc_provider_override_forbidden".into());
+                        };
+                        let narrowing_only = features.iter().all(|(feat, enabled)| {
+                            matches!(
+                                feat.as_str(),
+                                "shell_tool" | "unified_exec" | "multi_agent" | "multi_agent_v2"
+                            ) && enabled == &Value::Bool(false)
+                        });
+                        if narrowing_only {
+                            continue;
+                        }
+                    }
+                    return Err("siwc_provider_override_forbidden".into());
                 }
             }
         }
@@ -134,6 +154,9 @@ mod tests {
             json!({"method":"thread/resume","params":{"path":"other-history"}}),
             json!({"method":"thread/start","params":{"modelProvider":"openai"}}),
             json!({"method":"thread/start","params":{"config":{"model_provider":"openai"}}}),
+            json!({"method":"thread/start","params":{"config":{"features":{"shell_tool":true}}}}),
+            json!({"method":"thread/start","params":{"config":{"features":{"network_proxy":false}}}}),
+            json!({"method":"thread/fork","params":{"path":"other-history"}}),
             json!({"method":"initialize","params":{"clientInfo":{"name":"other"}}}),
         ] {
             assert!(validate_message(&request.to_string()).is_err());
@@ -142,6 +165,8 @@ mod tests {
             json!({"method":"initialize","params":{"clientInfo":{"name":"cognia"}}}),
             json!({"method":"thread/resume","params":{"threadId":"thread-test"}}),
             json!({"method":"thread/start","params":{"config":{"mcp_servers":{}}}}),
+            json!({"method":"thread/start","params":{"config":{"features":{"shell_tool":false,"unified_exec":false,"multi_agent":false,"multi_agent_v2":false}}}}),
+            json!({"method":"skills/config/write","params":{"path":"/tmp/skill/SKILL.md","enabled":false}}),
             json!({"method":"account/read","params":{"refreshToken":false}}),
         ] {
             assert!(validate_message(&request.to_string()).is_ok());

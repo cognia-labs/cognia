@@ -1463,7 +1463,7 @@ fn validate_approval_policy(value: Option<String>) -> Result<Option<String>> {
     let value = normalize_optional_text(value, "approval policy")?;
     if value
         .as_deref()
-        .is_some_and(|value| !matches!(value, "untrusted" | "on-request" | "never"))
+        .is_some_and(|value| !matches!(value, "on-request" | "never"))
     {
         bail!("unsupported Codex approval policy")
     }
@@ -1599,10 +1599,15 @@ pub async fn codex_app_task_send_impl(
 
 pub async fn codex_app_task_interrupt_impl(
     host: &dyn CodexAppHost,
-    request: CodexAppTaskInterruptRequest,
+    mut request: CodexAppTaskInterruptRequest,
 ) -> Result<Value> {
-    validate_thread_id(&request.thread_id)?;
-    validate_thread_id(&request.turn_id)?;
+    request.thread_id = validate_thread_id(&request.thread_id)?;
+    let trimmed_turn = request.turn_id.trim();
+    if trimmed_turn.is_empty() || trimmed_turn.len() > 160 || trimmed_turn.chars().any(char::is_control)
+    {
+        bail!("invalid Codex turn id")
+    }
+    request.turn_id = trimmed_turn.to_string();
     run_cdp_control(host, "task-interrupt", serde_json::to_value(request)?).await
 }
 
@@ -2461,6 +2466,11 @@ mod tests {
         .to_string()
         .contains("absolute"));
         assert!(validate_approval_policy(Some("sometimes".into())).is_err());
+        assert!(validate_approval_policy(Some("untrusted".into())).is_err());
+        assert_eq!(
+            validate_approval_policy(Some("on-request".into())).unwrap().as_deref(),
+            Some("on-request")
+        );
     }
 
     #[test]

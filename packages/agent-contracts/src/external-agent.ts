@@ -1483,6 +1483,11 @@ export interface AcpPermissionResponse {
    * Absent for plain approval decisions.
    */
   answers?: Record<string, string[]>
+  /**
+   * Structured native decision payload when the user chooses a policy amendment
+   * (e.g. Codex `acceptWithExecpolicyAmendment` or `applyNetworkPolicyAmendment`).
+   */
+  codexDecision?: Record<string, unknown>
 }
 
 export type AcpElicitationValue = string | number | boolean | string[]
@@ -2121,6 +2126,13 @@ export interface CodexAgentOptions {
    * `thread/start` / `thread/fork`). Requires Codex CLI ≥ 0.151.
    */
   threadSource?: string
+  /**
+   * Who reviews interactive approval prompts (`approvalsReviewer` on
+   * `thread/start`, `thread/resume`, `thread/fork`, `turn/start`).
+   * Defaults to `"user"`; `"auto_review"` routes eligible requests through
+   * Codex's built-in automatic reviewer when permitted by managed policy.
+   */
+  approvalsReviewer?: "user" | "auto_review"
   /**
    * The mode chat threads on this configuration run in unless a thread picks
    * its own (ADR-0268 §2). Enhanced sends Codex a short note about the app
@@ -3181,6 +3193,8 @@ export interface ExternalAgentExecutionOptions {
    * best-effort fallback rather than fail the connect).
    */
   briefMode?: boolean
+  /** Optional JSON Schema constraining the final assistant output (e.g. Codex `turn/start.outputSchema`). */
+  outputSchema?: Record<string, unknown>
   /** Execution timeout (ms) */
   timeout?: number
   /** Maximum steps */

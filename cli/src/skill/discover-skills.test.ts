@@ -326,11 +326,14 @@ describe("skillScanDirs", () => {
     expect(dirs).toEqual([
       { dir: "/work/.cognia/skills", source: "project" },
       { dir: "/work/.claude/skills", source: "claude-project" },
+      { dir: "/work/.agents/skills", source: "codex" },
+      { dir: "/work/.codex/skills", source: "codex" },
       { dir: "/work/.opencode/skills", source: "opencode" },
       { dir: "/work/.cursor/skills", source: "cursor-project" },
       { dir: "/home/u/.cognia/skills", source: "global" },
       { dir: "/home/u/.claude/skills", source: "claude" },
       { dir: "/home/u/.agents/skills", source: "codex" },
+      { dir: "/home/u/.codex/skills", source: "codex" },
       { dir: "/home/u/.opencode/skills", source: "opencode" },
       { dir: "/home/u/.cursor/skills", source: "cursor" },
     ])
@@ -372,6 +375,8 @@ describe("skillScanDirs", () => {
     expect(dirs.map((d) => d.source)).toEqual([
       "project",
       "claude-project",
+      "codex",
+      "codex",
       "opencode",
       "cursor-project",
       "global",

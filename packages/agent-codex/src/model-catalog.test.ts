@@ -130,7 +130,7 @@ describe("buildCodexModelCatalog", () => {
         models: [{ ...request.models[0], [key]: value }],
       }))
     ),
-    ...[[], ["audio"], null, "text"].map((inputModalities) => ({
+    ...[[], ["video"], null, "text"].map((inputModalities) => ({
       models: [{ ...request.models[0], inputModalities }],
     })),
     ...[["High"], ["a".repeat(33)], ["a b"], Array(17).fill("low"), null].map(
@@ -140,6 +140,27 @@ describe("buildCodexModelCatalog", () => {
   ])("rejects invalid requests %#", (invalid) => {
     expect(() => buildCodexModelCatalog(invalid)).toThrow("Invalid gateway task configuration")
   })
+  it("accepts audio input modality for multimodal models like gpt-6.3-astra", () => {
+    const [entry] = JSON.parse(
+      buildCodexModelCatalog({
+        models: [
+          {
+            slug: "custom-audio",
+            inputModalities: ["text", "image", "audio"],
+            reasoningEfforts: ["low", "high", "ultra", "persistent"],
+          },
+        ],
+      })
+    ).models
+    expect(entry.input_modalities).toEqual(["text", "image", "audio"])
+    expect(entry.supported_reasoning_levels.map((e: { effort: string }) => e.effort)).toEqual([
+      "low",
+      "high",
+      "ultra",
+      "persistent",
+    ])
+  })
+
   it("adds the efforts the routed provider accepts to a bundled entry, after its own", () => {
     const bundled = vendored.models.find((model) => model.slug === "gpt-5.5")!
     const [entry] = JSON.parse(

@@ -95,5 +95,12 @@ test("runControlCli writes one JSON line and maps failures to exit code 1", asyn
       { ok: false, error: "operation is required" },
     ]
   )
-  await assert.rejects(dispatch("task-list", {}), /cwd is required/)
+  await assert.rejects(
+    dispatch("task-send", {
+      threadId: "019ff111-1111-7111-8111-111111111111",
+      input: [{ type: "text", text: "hi" }],
+      model: "gpt-6.3-astra",
+    }),
+    /does not support per-send overrides \(model\)/
+  )
 })

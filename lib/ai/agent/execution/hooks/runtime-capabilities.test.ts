@@ -47,12 +47,12 @@ describe("hook runtime capabilities", () => {
     expect([...knownHookRuntimeCapabilities("claude").events].sort()).toEqual(firing.sort())
   })
 
-  it("publishes the eleven events proven by the current Codex runtime", () => {
+  it("publishes the eleven events and command/mcp_tool handlers proven by the current Codex runtime", () => {
     const capabilities = knownHookRuntimeCapabilities("codex")
 
     expect(capabilities.events).toEqual(CODEX_HOOK_EVENTS)
     expect(capabilities.events).toHaveLength(11)
-    expect(capabilities.handlerTypes).toEqual(["command"])
+    expect(capabilities.handlerTypes).toEqual(["command", "mcp_tool"])
   })
 
   it("intersects a runtime probe with the safe provider manifest", () => {

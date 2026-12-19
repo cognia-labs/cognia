@@ -275,19 +275,33 @@ pub fn skills_scan_dir(path: String) -> Result<Vec<NativeSkill>, String> {
     Ok(out)
 }
 
-/// Resolve `~/.agents/skills/` (the Codex CLI default) and scan it. Empty
-/// Vec when the directory doesn't exist — Codex CLI may simply not be
-/// installed.
+/// Resolve `~/.agents/skills/` (the Codex CLI default) plus `$CODEX_HOME/skills/`
+/// (legacy `~/.codex/skills/`) and scan both, deduplicating by `dir_name` with
+/// `~/.agents/skills/` taking precedence. Empty Vec when neither directory exists.
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn skills_scan_codex() -> Result<Vec<NativeSkill>, String> {
     let Some(home) = dirs::home_dir() else {
         return Err("could not resolve home directory".into());
     };
-    let dir = home.join(".agents").join("skills");
-    if !dir.is_dir() {
-        return Ok(Vec::new());
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    let roots = [home.join(".agents").join("skills"), codex_home.join("skills")];
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    for dir in roots {
+        if !dir.is_dir() {
+            continue;
+        }
+        for skill in skills_scan_dir(dir.to_string_lossy().to_string())? {
+            if seen.insert(skill.dir_name.clone()) {
+                merged.push(skill);
+            }
+        }
     }
-    skills_scan_dir(dir.to_string_lossy().to_string())
+    merged.sort_by(|a, b| a.dir_name.cmp(&b.dir_name));
+    Ok(merged)
 }
 
 /// Move a cognia-owned skill directory at

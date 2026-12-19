@@ -19,6 +19,8 @@ const fakeAdapter = {
   refreshSkills: jest.fn(async () => [{ name: "deploy", path: "/s" }]),
   refreshAccount: jest.fn(async () => {}),
   refreshConfigRequirements: jest.fn(async () => {}),
+  refreshPlugins: jest.fn(async () => []),
+  refreshHooks: jest.fn(async () => []),
 }
 let statusListener: ((s: unknown) => void) | undefined
 let adapterForAgent: typeof fakeAdapter | null = fakeAdapter
@@ -51,6 +53,8 @@ describe("useCodexAppServerStatus", () => {
     expect(result.current.status.skills[0]).toMatchObject({ name: "deploy" })
     expect(result.current.status.account).toMatchObject({ email: "dev@example.com" })
     expect(fakeAdapter.refreshAccount).toHaveBeenCalled()
+    expect(fakeAdapter.refreshPlugins).toHaveBeenCalled()
+    expect(fakeAdapter.refreshHooks).toHaveBeenCalled()
     expect(fakeAdapter.onStatusUpdate).toHaveBeenCalled()
     expect(fakeAdapter.refreshMcpServers).not.toHaveBeenCalled()
     await act(async () => {

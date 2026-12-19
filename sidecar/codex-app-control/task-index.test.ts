@@ -183,3 +183,18 @@ test("task index falls back to session_index.jsonl", async () => {
   assert.equal(result.degraded, true)
   assert.equal(result.tasks[0]?.title, "Fallback title")
 })
+
+test("task index honors CODEX_HOME and picks the highest state_<N>.sqlite", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cognia-task-index-env-"))
+  seedDatabase(join(root, "state_6.sqlite"))
+  const prev = process.env.CODEX_HOME
+  process.env.CODEX_HOME = root
+  try {
+    const result = await listCodexTasks({ scope: "all", limit: 10 })
+    assert.equal(result.source, "state-db")
+    assert.equal(result.tasks.length, 3)
+  } finally {
+    if (prev === undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME = prev
+  }
+})

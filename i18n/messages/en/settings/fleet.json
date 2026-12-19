@@ -11,7 +11,7 @@
   "codex": {
     "desc": "Register the forwarder in ~/.codex/hooks.json. Merged into the file, so hooks other tools registered keep working; uninstall removes only ours.",
     "label": "Codex hooks",
-    "trustHint": "Codex only runs hooks you have trusted, and it keys that trust to the hook's exact command — approve the prompt in the Codex TUI after installing. A modified entry loses its trust and will not fire until reinstalled."
+    "trustHint": "Codex only runs hooks you have trusted, and it keys that trust to the hook's exact command — open /hooks in the Codex TUI to review and approve after installing. A modified entry loses its trust and will not fire until re-approved."
   },
   "description": "Watch and control coding agents launched anywhere on this machine (terminals, editors) — not just ones started by Cognia.",
   "error": "Fleet action failed: {detail}",

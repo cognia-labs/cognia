@@ -206,13 +206,13 @@ const EXTERNAL_AGENT_SOURCES: ExternalAgentSource[] = [
     files: [],
     exts: [".md", ".markdown"],
   },
-  // Codex CLI: `~/.codex/agents/<name>.md` (per-agent) + `~/.codex/agents.md`
-  // (single-file YAML array). Both ride in when a project keeps a local `.codex`.
+  // Codex CLI: `~/.codex/agents/<name>.toml` (native custom agents) plus
+  // legacy `.md`/`.yaml` files and `~/.codex/agents.md`.
   {
     adapter: codexCliAdapter,
     dirs: [path.join(".codex", "agents")],
     files: [path.join(".codex", "agents.md")],
-    exts: [".md", ".markdown", ".yaml", ".yml"],
+    exts: [".toml", ".md", ".markdown", ".yaml", ".yml"],
   },
 ]
 

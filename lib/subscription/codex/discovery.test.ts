@@ -177,7 +177,7 @@ describe("discoveredToCredential", () => {
     })
   })
 
-  it.each(["ApiKey", "apikey"])(
+  it.each(["ApiKey", "apikey", "api_key"])(
     "respects explicit %s mode despite retained OAuth tokens",
     (authMode) => {
       const got = discoveredToCredential(

@@ -58,7 +58,8 @@ export function discoveredToCredential(
     storedAtMs: nowMs,
   } satisfies Pick<CodexCredentialData, "originalSource" | "storedAtMs">
 
-  const authMode = discovered.authMode?.toLowerCase()
+  const rawMode = discovered.authMode?.toLowerCase()
+  const authMode = rawMode === "api_key" ? "apikey" : rawMode
   if (authMode != null && authMode !== "chatgpt" && authMode !== "apikey") return null
 
   if (authMode !== "apikey" && discovered.tokens?.accessToken) {
@@ -114,7 +115,7 @@ function chatGptCredentialFrom(
  * token) — the caller then treats it as already-expired and refreshes on first
  * use.
  */
-function accessTokenExpiryMs(accessToken: string): number | null {
+export function accessTokenExpiryMs(accessToken: string): number | null {
   const parts = accessToken.split(".")
   if (parts.length < 2) return null
   try {

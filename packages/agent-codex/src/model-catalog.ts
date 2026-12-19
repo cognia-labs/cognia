@@ -68,7 +68,9 @@ function validateRequest(
     if (
       !Array.isArray(entry.inputModalities) ||
       !entry.inputModalities.length ||
-      entry.inputModalities.some((value) => value !== "text" && value !== "image")
+      entry.inputModalities.some(
+        (value) => value !== "text" && value !== "image" && value !== "audio"
+      )
     )
       invalid()
     if (

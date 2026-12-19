@@ -117,8 +117,46 @@ describe("parseWhamUsage", () => {
       }),
       now
     )
-    // now + 300 minutes
     expect(meters[0].resetAt).toBe(now + 300 * 60_000)
+  })
+
+  it("parses additional_rate_limits buckets and credits balance alongside primary windows", () => {
+    const meters = parseWhamUsage(
+      JSON.stringify({
+        rate_limit: {
+          primary_window: { used_percent: 20, resets_at: 1700 },
+          secondary_window: { used_percent: 5, resets_at: 9000 },
+        },
+        additional_rate_limits: [
+          {
+            limit_name: "GPT-6.3 Astra",
+            rate_limit: {
+              primary_window: { used_percent: 65, resets_at: 2000 },
+              secondary_window: { used_percent: 40, resets_at: 10000 },
+            },
+          },
+        ],
+        credits: { has_credits: true, unlimited: false, balance: "12.5" },
+      }),
+      1000
+    )
+    expect(meters.map((m) => m.id)).toEqual([
+      "session",
+      "weekly",
+      "codex-gpt-6-3-astra-session",
+      "codex-gpt-6-3-astra-weekly",
+      "credits",
+    ])
+    expect(meters[2]).toMatchObject({
+      label: "GPT-6.3 Astra · 5h",
+      usedPct: 65,
+      resetAt: 2_000_000,
+    })
+    expect(meters[4]).toMatchObject({
+      kind: "balance",
+      remaining: 12.5,
+      unit: "credits",
+    })
   })
 })
 

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { readdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -297,18 +297,38 @@ async function listFromSessionIndex(
   }
 }
 
+async function resolveLatestStateDatabasePath(codexHome: string): Promise<string> {
+  try {
+    const names = await readdir(codexHome)
+    let bestVersion = -1
+    let bestName: string | null = null
+    for (const name of names) {
+      const match = /^state_(\d+)\.sqlite$/.exec(name)
+      if (!match) continue
+      const version = Number(match[1])
+      if (Number.isSafeInteger(version) && version > bestVersion) {
+        bestVersion = version
+        bestName = name
+      }
+    }
+    if (bestName) return join(codexHome, bestName)
+  } catch {
+    // Fall back to state_5.sqlite below.
+  }
+  return join(codexHome, "state_5.sqlite")
+}
+
 export async function listCodexTasks(
   options: ListCodexTasksOptions = {},
   dependencies: ListCodexTasksDependencies = {}
 ): Promise<CodexTaskList> {
   const normalized = normalizeOptions(options)
-  const codexHome = dependencies.codexHome ?? join(homedir(), ".codex")
+  const codexHome =
+    dependencies.codexHome ?? (process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"))
   try {
-    return listFromDatabase(
-      dependencies.databasePath ?? join(codexHome, "state_5.sqlite"),
-      normalized,
-      dependencies.DatabaseSync ?? DatabaseSync
-    )
+    const databasePath =
+      dependencies.databasePath ?? (await resolveLatestStateDatabasePath(codexHome))
+    return listFromDatabase(databasePath, normalized, dependencies.DatabaseSync ?? DatabaseSync)
   } catch (databaseError) {
     if (normalized.cursor) throw databaseError
     const fallback = await listFromSessionIndex(

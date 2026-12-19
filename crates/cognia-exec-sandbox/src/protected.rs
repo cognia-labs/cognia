@@ -66,6 +66,16 @@ pub const PROTECTED: &[Protected] = &[
         secret: false,
     },
     Protected {
+        rel: ".codex",
+        kind: ProtKind::Dir,
+        secret: false,
+    },
+    Protected {
+        rel: ".agents",
+        kind: ProtKind::Dir,
+        secret: false,
+    },
+    Protected {
         rel: ".gitconfig",
         kind: ProtKind::File,
         secret: false,
@@ -442,6 +452,8 @@ mod tests {
     #[test]
     fn protected_list_is_non_empty_and_includes_git_and_ssh() {
         assert!(PROTECTED.iter().any(|p| p.rel == ".git" && !p.secret));
+        assert!(PROTECTED.iter().any(|p| p.rel == ".codex" && !p.secret));
+        assert!(PROTECTED.iter().any(|p| p.rel == ".agents" && !p.secret));
         assert!(PROTECTED.iter().any(|p| p.rel == ".ssh" && p.secret));
         assert!(PROTECTED.iter().any(|p| p.rel == ".cognia" && p.secret));
         // `.env` is intentionally NOT protected (project files get edited).

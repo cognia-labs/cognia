@@ -99,12 +99,9 @@ describe("getDefaultModels", () => {
     expect(models.every((m) => m.includes("claude"))).toBe(true)
   })
 
-  it("returns openai models for codex agent", () => {
+  it("returns current Codex models for codex agent", () => {
     const models = getDefaultModels("codex")
-    expect(models.length).toBeGreaterThan(0)
-    expect(models.some((m) => m.includes("o3") || m.includes("gpt") || m.includes("codex"))).toBe(
-      true
-    )
+    expect(models).toEqual(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])
   })
 
   it("returns a copy (not a reference) of the internal list", () => {

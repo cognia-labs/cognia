@@ -82,7 +82,7 @@ const MANIFESTS: Record<HookProvider, Omit<HookRuntimeCapabilities, "runtimeVers
     contractVersion: HOOK_CAPABILITY_CONTRACT_VERSION,
     provider: "codex",
     events: CODEX_HOOK_EVENTS,
-    handlerTypes: ["command"],
+    handlerTypes: ["command", "mcp_tool"],
     executionOwner: "provider",
     probed: false,
     degraded: false,

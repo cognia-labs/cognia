@@ -11,7 +11,7 @@
   "codex": {
     "desc": "把转发脚本注册进 ~/.codex/hooks.json。采用合并写入，其它工具已注册的 hook 照常工作；卸载只移除我们自己的条目。",
     "label": "Codex hooks",
-    "trustHint": "Codex 只运行你信任过的 hook，且信任与 hook 的命令原文绑定——安装后请在 Codex TUI 里确认信任提示。条目一旦被改动就会失去信任，重新安装前不会触发。"
+    "trustHint": "Codex 只运行你信任过的 hook，且信任与 hook 的命令原文绑定——安装后请在 Codex TUI 中执行 /hooks 审阅并确认信任。条目一旦被改动就会失去信任，重新审阅前不会触发。"
   },
   "description": "监控并控制本机任意位置启动的编码 Agent（终端、编辑器）——不限于 Cognia 启动的实例。",
   "error": "舰队操作失败：{detail}",

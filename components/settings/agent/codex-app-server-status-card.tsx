@@ -1,7 +1,17 @@
 "use client"
 
 import { useTranslations, useFormatter } from "next-intl"
-import { Gauge, RefreshCw, Server, ShieldCheck, Sparkles, UserRound } from "lucide-react"
+import {
+  Gauge,
+  Puzzle,
+  RefreshCw,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  UserRound,
+  Webhook,
+} from "lucide-react"
+import { formatCodexApprovalPolicy } from "@cognia/agent-codex/config-requirements"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -35,6 +45,7 @@ export function CodexAppServerStatusCard({ agentId, connected }: CodexAppServerS
   const hasManagedAllowlists =
     requirements?.allowedSandboxModes !== undefined ||
     requirements?.allowedApprovalPolicies !== undefined ||
+    requirements?.allowedApprovalsReviewers !== undefined ||
     requirements?.allowedPermissionProfiles !== undefined
   const network = requirements?.network
   const networkDetails = [
@@ -119,9 +130,16 @@ export function CodexAppServerStatusCard({ agentId, connected }: CodexAppServerS
       key: `sandbox-${mode}`,
       label: t("managedPolicySandbox", { value: mode }),
     })),
-    ...(requirements?.allowedApprovalPolicies ?? []).map((policy) => ({
-      key: `approval-${policy}`,
-      label: t("managedPolicyApproval", { value: policy }),
+    ...(requirements?.allowedApprovalPolicies ?? []).map((policy, idx) => {
+      const formatted = formatCodexApprovalPolicy(policy)
+      return {
+        key: `approval-${idx}-${formatted}`,
+        label: t("managedPolicyApproval", { value: formatted }),
+      }
+    }),
+    ...(requirements?.allowedApprovalsReviewers ?? []).map((reviewer) => ({
+      key: `reviewer-${reviewer}`,
+      label: t("managedPolicyReviewer", { value: reviewer }),
     })),
     ...Object.entries(requirements?.allowedPermissionProfiles ?? {})
       .filter(([, allowed]) => allowed)
@@ -370,6 +388,68 @@ export function CodexAppServerStatusCard({ agentId, connected }: CodexAppServerS
             )}
           </dd>
         </div>
+
+        {status.plugins !== undefined && (
+          <div className={STATUS_ROW_CLASS_NAME} data-testid="codex-plugins-section">
+            <dt className="flex items-start gap-1.5 text-xs font-medium text-muted-foreground">
+              <Puzzle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              {t("plugins")}
+            </dt>
+            <dd className="flex min-w-0 flex-col gap-1.5">
+              {status.plugins.length === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("noPlugins")}</p>
+              ) : (
+                <div className="flex flex-wrap gap-1">
+                  {status.plugins.map((plugin) => (
+                    <Badge
+                      key={plugin.id}
+                      variant={plugin.enabled ? "outline" : "secondary"}
+                      className="max-w-full whitespace-normal break-all text-[10px]"
+                      data-testid="codex-plugin"
+                    >
+                      {plugin.name}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </dd>
+          </div>
+        )}
+
+        {(status.hooks !== undefined || (status.hookWarnings?.length ?? 0) > 0) && (
+          <div className={STATUS_ROW_CLASS_NAME} data-testid="codex-hooks-section">
+            <dt className="flex items-start gap-1.5 text-xs font-medium text-muted-foreground">
+              <Webhook className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              {t("hooks")}
+            </dt>
+            <dd className="flex min-w-0 flex-col gap-1.5">
+              {(status.hooks?.length ?? 0) === 0 ? (
+                <p className="text-xs text-muted-foreground">{t("noHooks")}</p>
+              ) : (
+                <div className="flex flex-wrap gap-1">
+                  {status.hooks!.map((hook, i) => (
+                    <Badge
+                      key={`${hook.event}-${hook.command ?? hook.tool ?? i}`}
+                      variant={hook.trusted === false ? "secondary" : "outline"}
+                      className="max-w-full whitespace-normal break-all text-[10px]"
+                      data-testid="codex-hook"
+                    >
+                      {hook.event}
+                      {hook.trusted === false ? ` · ${t("hookUntrusted")}` : ""}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {(status.hookWarnings?.length ?? 0) > 0 && (
+                <ul className="space-y-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {status.hookWarnings!.map((warning, i) => (
+                    <li key={i}>{warning}</li>
+                  ))}
+                </ul>
+              )}
+            </dd>
+          </div>
+        )}
       </dl>
     </SettingsBlock>
   )

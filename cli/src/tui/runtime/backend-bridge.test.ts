@@ -86,9 +86,12 @@ describe("toCodexReasoningEffort", () => {
     expect(toCodexReasoningEffort(undefined)).toBeUndefined()
   })
 
-  it.each(["low", "medium", "high", "xhigh", "max"] as const)("passes %s through", (level) => {
-    expect(toCodexReasoningEffort(level)).toBe(level)
-  })
+  it.each(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const)(
+    "passes %s through",
+    (level) => {
+      expect(toCodexReasoningEffort(level)).toBe(level)
+    }
+  )
 
   it("keeps only the effort half of the composite ultracode tier", () => {
     // Its other half enables in-tree plugin tools, which have no external peer.

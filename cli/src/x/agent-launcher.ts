@@ -195,7 +195,9 @@ function buildCodexConfig(config: AgentLaunchConfig): AgentEnvConfig {
     args.push("--model", config.model)
   }
   if (config.bypass) {
-    args.push("--full-auto")
+    // `--full-auto` was removed in Codex CLI (exits 2 on 0.178+); use the
+    // explicit bypass flag matching Claude Code's `--dangerously-skip-permissions`.
+    args.push("--dangerously-bypass-approvals-and-sandbox")
   }
   if (config.resume) {
     args.push("resume", config.resume)

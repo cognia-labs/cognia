@@ -56,8 +56,8 @@ import { CODEX_SESSION_SOURCE_ID } from "./manifest"
 /** The rollout format version this reader was last verified against. */
 export const CODEX_HISTORY_FORMAT: HistoryFormatInfo = Object.freeze({
   sourceId: CODEX_SESSION_SOURCE_ID,
-  verifiedVersion: "0.150.1",
-  verifiedAt: "2026-08-29",
+  verifiedVersion: "0.178.0",
+  verifiedAt: "2026-12-19",
   acceptedExtensions: Object.freeze([".jsonl", ".jsonl.zst"]),
 })
 
@@ -680,22 +680,44 @@ function createCodexRolloutReducer(locator: string, host: HistoryReaderHost): Co
     if (kind === "imagegeneration") {
       const callId = itemId || `image-${messages.length}`
       const result = asString(item.result)
+      const fileId = asString(item.file_id) || asString(item.fileId)
+      const savedPath = asString(item.saved_path) || asString(item.savedPath)
       const status = asString(item.status) || "completed"
       const output = {
         ...(result ? { base64: result } : {}),
-        ...(item.saved_path ? { saved_path: item.saved_path } : {}),
+        ...(savedPath ? { saved_path: savedPath } : {}),
+        ...(fileId ? { file_id: fileId } : {}),
         status,
       }
       pushTool(
         historyTool({
           name: "image_generation",
           toolCallId: callId,
-          input: { revisedPrompt: asString(item.revised_prompt) || undefined },
+          input: {
+            revisedPrompt:
+              asString(item.revised_prompt) || asString(item.revisedPrompt) || undefined,
+          },
           result:
             status === "failed"
               ? { ok: false, errorText: stringifyToolResult(output) }
               : { ok: true, output },
           status,
+        }),
+        ms,
+        itemId
+      )
+      return
+    }
+    if (kind === "sleep") {
+      const durationMs = numOf(item.duration_ms ?? item.durationMs)
+      const callId = itemId || `sleep-${messages.length}`
+      pushTool(
+        historyTool({
+          name: "sleep",
+          toolCallId: callId,
+          input: { durationMs },
+          result: { ok: true, output: { durationMs } },
+          status: "completed",
         }),
         ms,
         itemId
@@ -1123,6 +1145,23 @@ function createCodexRolloutReducer(locator: string, host: HistoryReaderHost): Co
         })
         return
       }
+      if (eventType === "thread_reverted") {
+        const beforeTurnId = asString(payload.before_turn_id) || asString(payload.beforeTurnId)
+        history.push({
+          historyId: `revert-${history.length + 1}`,
+          kind: "rollback",
+          at: rec.timestamp,
+          summary: beforeTurnId
+            ? `Reverted history before turn ${beforeTurnId}`
+            : "Thread history reverted",
+        })
+        return
+      }
+      if (eventType === "thread_settings_applied") {
+        model = asString(payload.model) || model
+        if (model) modelsByTurn.set(currentTurnId, model)
+        return
+      }
       if (eventType === "collab_agent_spawn_begin" || eventType === "collab_agent_spawn_end") {
         const taskId = asString(payload.call_id) || `collab-${tasks.length + 1}`
         const existing = tasks.findIndex((task) => task.taskId === taskId)
@@ -1202,6 +1241,12 @@ function createCodexRolloutReducer(locator: string, host: HistoryReaderHost): Co
         at: rec.timestamp,
         summary: note,
       })
+      return
+    }
+    // Codex 0.178+ records runtime world-state snapshots as top-level rollout
+    // lines (command sessions / deferred tool state); internal runtime state,
+    // not lost conversation content.
+    if (rec.type === "world_state") {
       return
     }
     if (rec.type !== "response_item") {
@@ -1345,24 +1390,41 @@ function createCodexRolloutReducer(locator: string, host: HistoryReaderHost): Co
       return
     }
 
+    if (itemType === "additional_tools") {
+      // GPT-6.3 Astra code-mode/namespace tool declarations; runtime schema
+      // envelope rather than conversational output.
+      return
+    }
+
     if (itemType === "image_generation_call") {
       const callId = asString(payload.id) || `image-${messages.length}`
       const result = asString(payload.result)
-      const output = { base64: result, status: asString(payload.status) }
+      const savedPath = asString(payload.saved_path) || asString(payload.savedPath)
+      const fileId = asString(payload.file_id) || asString(payload.fileId)
+      const status = asString(payload.status) || "completed"
+      const output = {
+        ...(result ? { base64: result } : {}),
+        ...(savedPath ? { saved_path: savedPath } : {}),
+        ...(fileId ? { file_id: fileId } : {}),
+        status,
+      }
       pushTool(
         historyTool({
           name: "image_generation",
           toolCallId: callId,
-          input: { revisedPrompt: asString(payload.revised_prompt) || undefined },
-          ...(result
+          input: {
+            revisedPrompt:
+              asString(payload.revised_prompt) || asString(payload.revisedPrompt) || undefined,
+          },
+          ...(result || savedPath || fileId
             ? {
                 result:
-                  asString(payload.status) === "failed"
+                  status === "failed"
                     ? { ok: false as const, errorText: stringifyToolResult(output) }
                     : { ok: true as const, output },
               }
             : {}),
-          status: asString(payload.status) || "completed",
+          status,
         }),
         ms
       )
@@ -1670,6 +1732,7 @@ const SUMMARY_TURN_ITEM_KINDS = new Set([
   "websearch",
   "imagegeneration",
   "imageview",
+  "sleep",
   "plan",
   "contextcompaction",
   "collabagenttoolcall",

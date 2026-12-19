@@ -298,6 +298,27 @@ pub async fn subscription_delete_account(
         None => return Ok(()),
     };
     let changed_active = vault.active_account_id.as_deref() == Some(provider_account_id.as_str());
+    // Capture Cognia-owned OAuth refresh token before deletion so we can issue
+    // a best-effort upstream revocation after local removal succeeds. Adopted
+    // CLI credentials (`file` / `keyring`) are never revoked.
+    let revoke_codex_refresh_token = if id == ProviderId::Codex {
+        vault
+            .accounts
+            .iter()
+            .find(|a| a.id == provider_account_id)
+            .and_then(|a| match &a.credential {
+                vault::ProviderCredential::Codex(c)
+                    if c.auth_mode == "chatgpt"
+                        && !matches!(c.original_source.as_deref(), Some("file" | "keyring"))
+                        && !c.refresh_token.trim().is_empty() =>
+                {
+                    Some(c.refresh_token.clone())
+                }
+                _ => None,
+            })
+    } else {
+        None
+    };
     let removed = remove_account_with_replacement(
         &mut vault,
         &provider_account_id,
@@ -322,6 +343,11 @@ pub async fn subscription_delete_account(
     // Dropping a watcher joins its callback, which may be waiting for this
     // same mutation lock. The deletion is already persisted and projected.
     drop(_mutation_guard);
+    if let Some(refresh_token) = revoke_codex_refresh_token {
+        tauri::async_runtime::spawn(async move {
+            let _ = super::codex::oauth::revoke_token(&refresh_token).await;
+        });
+    }
     // ADR-0028 Phase 14 — stop the credential watcher so the deleted
     // account's file watch doesn't leak forever.
     if id == ProviderId::Anthropic {

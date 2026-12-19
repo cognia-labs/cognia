@@ -22776,6 +22776,8 @@
       "clineSetupHint": "安装 npm install -g cline@3.0.67，运行 cline auth 登录 Cline/ClinePass/ChatGPT，或在本地设置 CLINE_PROVIDER、CLINE_MODEL 和 CLINE_API_KEY。独立 ACP 状态请用 --config 或 CLINE_DIR；ACP 不支持 --data-dir。托管运行关闭自动更新。删除配置会保留系统安装与 Cline 数据。Cline 3.0.67 ACP 未转发图片和会话 MCP；原生 MCP 使用 cline mcp 配置。",
       "codexAppServer": {
         "account": "账号",
+        "hookUntrusted": "需在 /hooks 信任",
+        "hooks": "Hooks",
         "managedNetwork": "托管网络策略",
         "managedNetworkAllUnixSockets": "允许所有 Unix Socket：{value}",
         "managedNetworkAllowUpstreamProxy": "允许上游代理：{value}",
@@ -22800,13 +22802,17 @@
         "managedPolicyNetworkOnly": "仅声明了网络要求。",
         "managedPolicyNone": "此 Codex 未声明任何受管限制。",
         "managedPolicyProfile": "配置档：{value}",
+        "managedPolicyReviewer": "审阅者：{value}",
         "managedPolicySandbox": "沙盒：{value}",
         "managedPolicyUnread": "尚未读取受管限制。点击刷新重新询问。",
         "managedPolicyUnsupported": "此 Codex 没有受管策略接口，无法读取限制。这与「没有限制」并不是一回事。",
         "mcpServers": "MCP 服务器",
+        "noHooks": "未配置 Hook。",
         "noMcpServers": "未配置 MCP 服务器。",
+        "noPlugins": "未安装插件。",
         "noSkills": "未发现技能。",
         "notConnected": "连接该 Agent 以查看其 Codex app-server 状态。",
+        "plugins": "插件",
         "rateLimitReached": "已达到用量上限",
         "refresh": "刷新状态",
         "resetsAt": "{time} 重置",
@@ -23282,7 +23288,14 @@
       "transportHttpLabel": "HTTP (远程)",
       "transportStdioLabel": "Stdio (本地进程)",
       "useThisPreset": "使用该预设",
-      "workingDirectory": "工作目录"
+      "workingDirectory": "工作目录",
+      "codexApprovalsReviewer": "审批审阅方式",
+      "codexApprovalsReviewerAutoReview": "自动审阅（Auto-review）",
+      "codexApprovalsReviewerUser": "人工审批（询问我）",
+      "codexServiceTier": "速度模式",
+      "codexServiceTierFast": "极速（Fast / priority）",
+      "codexServiceTierFlex": "弹性（Flex）",
+      "codexServiceTierStandard": "标准"
     },
     "stateIsolationField": {
       "isolatedHint": "拥有自己的登录、设置和历史记录，与此引擎的其他配置互不影响。",
@@ -58812,7 +58825,7 @@
       "codex": {
         "desc": "把转发脚本注册进 ~/.codex/hooks.json。采用合并写入，其它工具已注册的 hook 照常工作；卸载只移除我们自己的条目。",
         "label": "Codex hooks",
-        "trustHint": "Codex 只运行你信任过的 hook，且信任与 hook 的命令原文绑定——安装后请在 Codex TUI 里确认信任提示。条目一旦被改动就会失去信任，重新安装前不会触发。"
+        "trustHint": "Codex 只运行你信任过的 hook，且信任与 hook 的命令原文绑定——安装后请在 Codex TUI 中执行 /hooks 审阅并确认信任。条目一旦被改动就会失去信任，重新审阅前不会触发。"
       },
       "description": "监控并控制本机任意位置启动的编码 Agent（终端、编辑器）——不限于 Cognia 启动的实例。",
       "error": "舰队操作失败：{detail}",

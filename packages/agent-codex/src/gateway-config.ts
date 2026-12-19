@@ -31,8 +31,13 @@ function codexCustomization(config: ExternalAgentConfig): Record<string, string>
     throw new Error("Invalid Cognia model customization CODEX_CONFIG")
   const result: Record<string, string> = {}
   for (const [key, value] of Object.entries(parsed)) {
-    if (CODEX_CUSTOM_CONFIG_KEYS.has(key) && typeof value === "string") result[key] = value
-    else if (
+    if (CODEX_CUSTOM_CONFIG_KEYS.has(key) && typeof value === "string") {
+      if (key === "approval_policy" && value.trim() === "untrusted")
+        throw new Error(
+          'Codex retired approval_policy = "untrusted"; use "on-request" or "never" instead'
+        )
+      result[key] = value
+    } else if (
       [
         "model",
         "review_model",
@@ -62,7 +67,16 @@ function codexAutoCompactTokenLimit(
 }
 const CODEX_EVIDENCE =
   "codex >= 0.145 ([agents] keys); task-owned model_catalog_json (rust-v0.178.0)"
-const CODEX_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const
+const CODEX_REASONING_EFFORTS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const
 const CODEX_SLOTS: readonly AgentModelSlotDescriptor[] = [
   {
     id: "subagent.default",
@@ -79,11 +93,17 @@ function validateAssignment(value: string | undefined) {
       "Cognia model customization cannot override provider, credentials or runtime configuration"
     )
   let valid = false
+  let parsedValue: string | undefined
   try {
     const parsed = parseToml(value)
     valid = Object.keys(parsed).length === 1 && typeof parsed[key] === "string"
+    if (valid) parsedValue = parsed[key] as string
   } catch {}
   if (!valid) throw new Error("Invalid Cognia model customization configuration value")
+  if (key === "approval_policy" && parsedValue?.trim() === "untrusted")
+    throw new Error(
+      'Codex retired approval_policy = "untrusted"; use "on-request" or "never" instead'
+    )
 }
 
 export const codexGatewayProfile: GatewayRuntimeProfile = {
@@ -129,11 +149,14 @@ export const codexGatewayProfile: GatewayRuntimeProfile = {
           const facts =
             ctx.modelMetadataById?.[id] ?? (id === model ? meta : ctx.modelMetadataFor(id))
           const autoCompactTokenLimit = codexAutoCompactTokenLimit(facts)
+          const inputModalities: ("text" | "image" | "audio")[] = ["text"]
+          if (facts.supportsVision) inputModalities.push("image")
+          if (facts.supportsAudio) inputModalities.push("audio")
           return {
             slug: id,
             ...(facts.contextLength !== undefined ? { contextWindow: facts.contextLength } : {}),
             ...(autoCompactTokenLimit !== undefined ? { autoCompactTokenLimit } : {}),
-            inputModalities: facts.supportsVision ? ["text", "image"] : ["text"],
+            inputModalities,
             ...(facts.supportsReasoning === true
               ? {
                   reasoningEfforts: [...localFacts.modelEffortValues(id)],

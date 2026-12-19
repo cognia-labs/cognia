@@ -635,9 +635,24 @@ pub fn validate_body(body: &str) -> Result<(), String> {
         "prompt_cache_key",
         "stream_options",
         "service_tier",
+        "client_metadata",
     ];
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
         return Err("siwc_unsupported_option".into());
+    }
+    if let Some(client_metadata) = object.get("client_metadata").filter(|v| !v.is_null()) {
+        let map = client_metadata
+            .as_object()
+            .ok_or("siwc_unsupported_option")?;
+        if map.len() > 64
+            || map.iter().any(|(key, value)| {
+                key.is_empty()
+                    || key.len() > 128
+                    || !value.as_str().is_some_and(|s| s.len() <= 4096)
+            })
+        {
+            return Err("siwc_unsupported_option".into());
+        }
     }
     if object
         .get("service_tier")
@@ -950,6 +965,30 @@ mod tests {
         assert!(validate_body(&request.to_string()).is_err());
         request["input"] = serde_json::json!([{"role":"user","content":[{"type":"input_image","image_url":"https://invalid.example/private-image"}]}]);
         assert!(validate_body(&request.to_string()).is_err());
+    }
+
+    #[test]
+    fn accepts_codex_client_metadata_and_still_gates_pii_and_shape() {
+        let mut request = body();
+        request["client_metadata"] = serde_json::json!({
+            "session_id": "019a0000-0000-7000-8000-000000000001",
+            "turn_id": "019a0000-0000-7000-8000-000000000002",
+            "thread_id": "019a0000-0000-7000-8000-000000000001",
+            "x-codex-installation-id": "inst-1"
+        });
+        assert!(validate_body(&request.to_string()).is_ok());
+
+        request["client_metadata"]["session_id"] = Value::String("person@example.com".into());
+        assert_eq!(
+            validate_body(&request.to_string()).unwrap_err(),
+            "siwc_pii_blocked"
+        );
+
+        request["client_metadata"] = serde_json::json!({"nested": {"bad": true}});
+        assert_eq!(
+            validate_body(&request.to_string()).unwrap_err(),
+            "siwc_unsupported_option"
+        );
     }
 
     #[test]

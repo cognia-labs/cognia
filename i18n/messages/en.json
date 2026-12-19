@@ -22776,6 +22776,8 @@
       "clineSetupHint": "Install npm install -g cline@3.0.67, then run cline auth for Cline/ClinePass/ChatGPT login, or supply CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally. Use --config or CLINE_DIR for separate ACP state; --data-dir is unsupported in ACP. Hosted auto-update is disabled. Removing this configuration preserves your system installation and Cline data. Cline 3.0.67 ACP does not forward images or session MCP servers; native MCP uses cline mcp.",
       "codexAppServer": {
         "account": "Account",
+        "hookUntrusted": "needs /hooks review",
+        "hooks": "Hooks",
         "managedNetwork": "Managed network",
         "managedNetworkAllUnixSockets": "All Unix sockets allowed: {value}",
         "managedNetworkAllowUpstreamProxy": "Upstream proxy allowed: {value}",
@@ -22800,13 +22802,17 @@
         "managedPolicyNetworkOnly": "Only network requirements are declared.",
         "managedPolicyNone": "This Codex declares no managed limits.",
         "managedPolicyProfile": "profile: {value}",
+        "managedPolicyReviewer": "reviewer: {value}",
         "managedPolicySandbox": "sandbox: {value}",
         "managedPolicyUnread": "The managed limits have not been read yet. Refresh to ask again.",
         "managedPolicyUnsupported": "This Codex has no managed-policy surface, so no limits can be read. That is not the same as having none.",
         "mcpServers": "MCP servers",
+        "noHooks": "No hooks configured.",
         "noMcpServers": "No MCP servers configured.",
+        "noPlugins": "No plugins installed.",
         "noSkills": "No skills found.",
         "notConnected": "Connect the agent to view its Codex app-server status.",
+        "plugins": "Plugins",
         "rateLimitReached": "Rate limit reached",
         "refresh": "Refresh status",
         "resetsAt": "Resets {time}",
@@ -23282,7 +23288,14 @@
       "transportHttpLabel": "HTTP (remote)",
       "transportStdioLabel": "Stdio (local process)",
       "useThisPreset": "Use this preset",
-      "workingDirectory": "Working Directory"
+      "workingDirectory": "Working Directory",
+      "codexApprovalsReviewer": "Approval reviewer",
+      "codexApprovalsReviewerAutoReview": "Auto-review (AI reviewer)",
+      "codexApprovalsReviewerUser": "Ask me (user)",
+      "codexServiceTier": "Speed mode",
+      "codexServiceTierFast": "Fast (priority)",
+      "codexServiceTierFlex": "Flex",
+      "codexServiceTierStandard": "Standard"
     },
     "stateIsolationField": {
       "isolatedHint": "Its own sign-in, settings and history, kept apart from this engine's other configurations.",
@@ -58812,7 +58825,7 @@
       "codex": {
         "desc": "Register the forwarder in ~/.codex/hooks.json. Merged into the file, so hooks other tools registered keep working; uninstall removes only ours.",
         "label": "Codex hooks",
-        "trustHint": "Codex only runs hooks you have trusted, and it keys that trust to the hook's exact command — approve the prompt in the Codex TUI after installing. A modified entry loses its trust and will not fire until reinstalled."
+        "trustHint": "Codex only runs hooks you have trusted, and it keys that trust to the hook's exact command — open /hooks in the Codex TUI to review and approve after installing. A modified entry loses its trust and will not fire until re-approved."
       },
       "description": "Watch and control coding agents launched anywhere on this machine (terminals, editors) — not just ones started by Cognia.",
       "error": "Fleet action failed: {detail}",

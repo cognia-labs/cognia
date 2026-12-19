@@ -182,12 +182,19 @@ pub struct OpencodeAuthWriteResult {
 /// are preserved verbatim. Atomic write with mtime drift detection — the
 /// special error string `"drift_detected"` is returned when codex-cli (or
 /// another writer) touched the file between read and write.
+fn resolve_codex_home_dir() -> Result<std::path::PathBuf, String> {
+    if let Some(env_home) = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+        return Ok(std::path::PathBuf::from(env_home));
+    }
+    let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
+    Ok(home.join(".codex"))
+}
+
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn write_codex_auth_env(
     env_updates: HashMap<String, Option<String>>,
 ) -> Result<CodexAuthWriteResult, String> {
-    let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
-    let dir = home.join(".codex");
+    let dir = resolve_codex_home_dir()?;
     let path = dir.join("auth.json");
 
     // The agent must already be installed — we don't auto-create the

@@ -63,4 +63,26 @@ describe("settingsFromCodex", () => {
       }),
     ])
   })
+
+  it("warns on retired untrusted approval_policy, legacy [profiles.*], and wire_api=chat, and surfaces agents/web_search/approvals_reviewer", () => {
+    const drafts = settingsFromCodex(
+      {},
+      {
+        approval_policy: "untrusted",
+        approvals_reviewer: "auto_review",
+        web_search: "indexed",
+        agents: { default_subagent_model: "gpt-6-luna" },
+        profiles: { fast: { model: "gpt-6-luna" } },
+        model_providers: { legacy: { wire_api: "chat" } },
+        features: { network_proxy: { enabled: true } },
+      }
+    )
+    expect(drafts.find((d) => d.key === "approvalPolicy")?.warnings.join(" ")).toMatch(/retired/i)
+    expect(drafts.find((d) => d.key === "profiles")?.warnings.join(" ")).toMatch(/--profile/i)
+    expect(drafts.find((d) => d.key === "wireApiChat")?.warnings.join(" ")).toMatch(/responses/i)
+    expect(drafts.find((d) => d.key === "approvalsReviewer")).toBeDefined()
+    expect(drafts.find((d) => d.key === "webSearch")).toBeDefined()
+    expect(drafts.find((d) => d.key === "agents")).toBeDefined()
+    expect(drafts.find((d) => d.key === "networkProxy")).toBeDefined()
+  })
 })

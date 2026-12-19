@@ -32,7 +32,7 @@
 // bugs above was invisible for years. `subscription_authed_get` already throws a
 // well-formed `"{status}: {body}"` — we keep it. Mirrors `sources/anthropic.ts`.
 
-import { errorLimits, windowMeter } from "../meters"
+import { balanceMeter, errorLimits, windowMeter } from "../meters"
 
 import type {
   CodexCredentialData,
@@ -169,18 +169,38 @@ function whamReset(w: WhamWindow, now: number): number | null {
 function whamWindowFrom(
   w: WhamWindow | undefined,
   id: string,
-  labelKey: string,
-  now: number
+  labelKey: string | undefined,
+  now: number,
+  label?: string
 ): LimitsMeter | null {
   if (!w || typeof w !== "object") return null
   const pct = num(w.used_percent)
   if (pct == null) return null
-  return windowMeter(id, labelKey, { utilization: pct, resetAt: whamReset(w, now) })
+  return windowMeter(
+    id,
+    labelKey,
+    { utilization: pct, resetAt: whamReset(w, now) },
+    undefined,
+    label
+  )
+}
+
+function slugId(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "bucket"
+  )
 }
 
 /**
  * Parse the real `wham/usage` shape (Codex `RateLimitSnapshot`):
- *   { rate_limit: { primary_window, secondary_window } }
+ *   {
+ *     rate_limit: { primary_window, secondary_window },
+ *     additional_rate_limits?: [{ limit_name, metered_feature, rate_limit: { primary_window, secondary_window } }],
+ *     credits?: { has_credits, unlimited, balance }
+ *   }
  * each window `{ used_percent, window_minutes, resets_at(unix s) }`.
  * primary → 5h session, secondary → weekly.
  */
@@ -193,25 +213,92 @@ export function parseWhamUsage(body: string, now: number): LimitsMeter[] {
   }
   if (!parsed || typeof parsed !== "object") return []
   const root = parsed as Record<string, unknown>
-  const rl = root.rate_limit
-  if (!rl || typeof rl !== "object") return []
-  const limits = rl as { primary_window?: WhamWindow; secondary_window?: WhamWindow }
-
   const meters: LimitsMeter[] = []
-  const primary = whamWindowFrom(
-    limits.primary_window,
-    "session",
-    "subscription.limits.meter.session",
-    now
-  )
-  if (primary) meters.push(primary)
-  const secondary = whamWindowFrom(
-    limits.secondary_window,
-    "weekly",
-    "subscription.limits.meter.weekly",
-    now
-  )
-  if (secondary) meters.push(secondary)
+
+  const rl = root.rate_limit
+  if (rl && typeof rl === "object") {
+    const limits = rl as { primary_window?: WhamWindow; secondary_window?: WhamWindow }
+    const primary = whamWindowFrom(
+      limits.primary_window,
+      "session",
+      "subscription.limits.meter.session",
+      now
+    )
+    if (primary) meters.push(primary)
+    const secondary = whamWindowFrom(
+      limits.secondary_window,
+      "weekly",
+      "subscription.limits.meter.weekly",
+      now
+    )
+    if (secondary) meters.push(secondary)
+  }
+
+  // Model-specific / additional quota buckets reported alongside the primary plan window.
+  if (Array.isArray(root.additional_rate_limits)) {
+    const seenIds = new Set(meters.map((m) => m.id))
+    for (const entry of root.additional_rate_limits) {
+      if (!entry || typeof entry !== "object") continue
+      const bucket = entry as {
+        limit_name?: unknown
+        metered_feature?: unknown
+        rate_limit?: { primary_window?: WhamWindow; secondary_window?: WhamWindow }
+      }
+      const rawName =
+        (typeof bucket.limit_name === "string" && bucket.limit_name.trim()) ||
+        (typeof bucket.metered_feature === "string" && bucket.metered_feature.trim()) ||
+        ""
+      if (!rawName || !bucket.rate_limit || typeof bucket.rate_limit !== "object") continue
+      const baseId = `codex-${slugId(rawName)}`
+      const primary = whamWindowFrom(
+        bucket.rate_limit.primary_window,
+        `${baseId}-session`,
+        undefined,
+        now,
+        `${rawName} · 5h`
+      )
+      if (primary && !seenIds.has(primary.id)) {
+        seenIds.add(primary.id)
+        meters.push(primary)
+      }
+      const secondary = whamWindowFrom(
+        bucket.rate_limit.secondary_window,
+        `${baseId}-weekly`,
+        undefined,
+        now,
+        `${rawName} · 7d`
+      )
+      if (secondary && !seenIds.has(secondary.id)) {
+        seenIds.add(secondary.id)
+        meters.push(secondary)
+      }
+    }
+  }
+
+  // Credit balance (extra usage credits on ChatGPT plans).
+  if (root.credits && typeof root.credits === "object") {
+    const credits = root.credits as {
+      has_credits?: unknown
+      unlimited?: unknown
+      balance?: unknown
+    }
+    const remaining = num(credits.balance)
+    if (credits.has_credits === true && remaining != null) {
+      meters.push(
+        balanceMeter(
+          {
+            provider: "codex",
+            source: "api",
+            remaining,
+            unit: "credits",
+            fetchedAt: now,
+          },
+          { id: "credits", labelKey: "subscription.limits.meter.credit" }
+        )
+      )
+    }
+  }
+
   return meters
 }
 

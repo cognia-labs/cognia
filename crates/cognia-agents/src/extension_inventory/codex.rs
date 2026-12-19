@@ -45,7 +45,10 @@ const CODEX_LAYOUT: BundleLayout = BundleLayout {
     rule_dirs: &[],
 };
 
-const AGENT_PLUGINS_SCHEMA: &str = "agent-plugins.org/schemas/1.0.0";
+const AGENT_PLUGINS_SCHEMAS: &[&str] = &[
+    "agent-plugins.org/schemas/1.0.0",
+    "agent-plugins.org/schemas/1.1.0",
+];
 
 fn parse_config(reader: &ScopedReader, path: &Path) -> Result<Value, String> {
     match reader.read_optional(path, REGISTRY_CAP) {
@@ -102,7 +105,7 @@ fn read_manifest(reader: &ScopedReader, dir: &Path, id: &str, warnings: &mut Vec
                 Ok(value) => {
                     if candidate == "plugin.json"
                         && !text_field(&value, "$schema")
-                            .map(|s| s.contains(AGENT_PLUGINS_SCHEMA))
+                            .map(|s| AGENT_PLUGINS_SCHEMAS.iter().any(|ver| s.contains(ver)))
                             .unwrap_or(false)
                     {
                         continue;

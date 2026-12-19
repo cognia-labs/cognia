@@ -783,4 +783,103 @@ describe("paginated Codex rollout format (A03) & async parsing (A22)", () => {
     expect(asyncParsed.messages.length).toBe(syncParsed.messages.length)
     expect(asyncParsed.title).toBe(syncParsed.title)
   })
+
+  it("handles codex 0.178+ rollout records (world_state, thread_settings_applied, additional_tools, sleep, thread_reverted, file_id) without false losses", () => {
+    const content = jsonl([
+      {
+        timestamp: "2026-12-19T00:00:00Z",
+        ordinal: 0,
+        type: "session_meta",
+        payload: {
+          id: "codex-0178",
+          cwd: "/repo",
+          cli_version: "0.178.0",
+          history_mode: "paginated",
+        },
+      },
+      {
+        timestamp: "2026-12-19T00:00:01Z",
+        ordinal: 1,
+        type: "world_state",
+        payload: { command_sessions: [] },
+      },
+      {
+        timestamp: "2026-12-19T00:00:02Z",
+        ordinal: 2,
+        type: "event_msg",
+        payload: { type: "thread_settings_applied", model: "gpt-6.3-astra" },
+      },
+      {
+        timestamp: "2026-12-19T00:00:03Z",
+        ordinal: 3,
+        type: "response_item",
+        payload: { type: "additional_tools", tools: [{ type: "namespace", name: "functions" }] },
+      },
+      {
+        timestamp: "2026-12-19T00:00:04Z",
+        ordinal: 4,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: "t1",
+          item: { id: "u1", type: "UserMessage", content: [{ type: "Text", text: "Monitor job" }] },
+        },
+      },
+      {
+        timestamp: "2026-12-19T00:00:05Z",
+        ordinal: 5,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: "t1",
+          item: { id: "s1", type: "Sleep", duration_ms: 15000 },
+        },
+      },
+      {
+        timestamp: "2026-12-19T00:00:06Z",
+        ordinal: 6,
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          turn_id: "t1",
+          item: {
+            id: "img1",
+            type: "ImageGeneration",
+            status: "completed",
+            file_id: "file-abc",
+            saved_path: "/tmp/out.png",
+          },
+        },
+      },
+      {
+        timestamp: "2026-12-19T00:00:07Z",
+        ordinal: 7,
+        type: "event_msg",
+        payload: { type: "thread_reverted", before_turn_id: "t2" },
+      },
+    ])
+
+    const parsed = parseCodexRollout(content, "0178.jsonl", host)
+    expect(parsed.losses).toEqual([])
+    expect(parsed.model).toBe("gpt-6.3-astra")
+    expect(parsed.messages).toHaveLength(3)
+    expect(parsed.messages[1].parts[0]).toMatchObject({
+      type: "tool",
+      name: "sleep",
+      input: { durationMs: 15000 },
+    })
+    expect(parsed.messages[2].parts[0]).toMatchObject({
+      type: "tool",
+      name: "image_generation",
+      result: {
+        ok: true,
+        output: { file_id: "file-abc", saved_path: "/tmp/out.png", status: "completed" },
+      },
+    })
+    expect(parsed.history).toEqual([
+      expect.objectContaining({ kind: "rollback", summary: "Reverted history before turn t2" }),
+    ])
+    const summary = summarizeCodexRollout(content, "0178.jsonl")
+    expect(summary).toMatchObject({ originalSessionId: "codex-0178", messageCount: 3 })
+  })
 })

@@ -90,7 +90,7 @@ describe("buildAgentConfig", () => {
     expect(config.args).toContain("--dangerously-skip-permissions")
   })
 
-  it("adds bypass flag for codex (--full-auto)", () => {
+  it("adds bypass flag for codex (--dangerously-bypass-approvals-and-sandbox)", () => {
     const config = buildAgentConfig({
       agent: "codex",
       gatewayBaseUrl: "http://localhost",
@@ -98,7 +98,8 @@ describe("buildAgentConfig", () => {
       cwd: "/tmp",
       bypass: true,
     })
-    expect(config.args).toContain("--full-auto")
+    expect(config.args).toContain("--dangerously-bypass-approvals-and-sandbox")
+    expect(config.args).not.toContain("--full-auto")
   })
 
   it("includes resume flag for claude", () => {

@@ -5,6 +5,10 @@ import { createSiwcAppServerAdapterFactory, isCodexAppServerProtocol } from "./s
 import { transport } from "@/lib/tauri"
 import { useAccountStore } from "@/stores/account/account-store"
 
+const mockRecordToolFileChanges = jest.fn()
+jest.mock("@/lib/task-workspace/tool-evidence", () => ({
+  recordToolFileChanges: (...args: unknown[]) => mockRecordToolFileChanges(...args),
+}))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true, transport: { call: jest.fn() } }))
 jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: { getState: jest.fn(), subscribe: jest.fn() },
@@ -157,4 +161,54 @@ it("handshakes and stops only through SIWC-owned native process commands", async
   })
   expect(processHost.send).not.toHaveBeenCalled()
   expect(processHost.kill).not.toHaveBeenCalled()
+})
+
+it("records completed fileChange evidence under cogniaSessionId rather than native threadId", async () => {
+  const processHost = host()
+  let stdout!: Parameters<AgentProcessHost["onStdoutLine"]>[0]
+  processHost.onStdoutLine = jest.fn(async (listener) => {
+    stdout = listener
+    return () => {}
+  })
+  jest.mocked(transport.call).mockImplementation((command, args) => {
+    if (command === "siwc_spawn_app_server") return Promise.resolve("native-child") as never
+    if (command === "siwc_send_app_server") {
+      const request = JSON.parse((args as { message: string }).message) as {
+        id?: number
+        method?: string
+      }
+      if (request.id !== undefined) {
+        const result =
+          request.method === "initialize"
+            ? { userAgent: "codex/0.178.0" }
+            : request.method === "thread/start"
+              ? { thread: { id: "codex-native-thread-1" } }
+              : {}
+        queueMicrotask(() =>
+          stdout({
+            processId: "native-child",
+            data: JSON.stringify({ id: request.id, result }),
+          })
+        )
+      }
+    }
+    return Promise.resolve(undefined) as never
+  })
+  const adapter = createSiwcAppServerAdapterFactory(processHost)()
+  await adapter.connect(config())
+  await adapter.createSession({ metadata: { cogniaSessionId: "cognia-conv-42" } })
+  const changes = [{ path: "src/app.ts", kind: "update" }]
+  stdout({
+    processId: "native-child",
+    data: JSON.stringify({
+      method: "item/completed",
+      params: {
+        threadId: "codex-native-thread-1",
+        item: { id: "fc-1", type: "fileChange", status: "completed", changes },
+      },
+    }),
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(mockRecordToolFileChanges).toHaveBeenCalledWith("cognia-conv-42", "fc-1", changes)
+  await adapter.disconnect()
 })

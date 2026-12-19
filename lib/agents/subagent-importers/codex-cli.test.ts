@@ -162,6 +162,31 @@ body
     })
     expect(r.drafts).toEqual([])
   })
+
+  it("parses native standalone .codex/agents/*.toml custom agent files", () => {
+    const toml = `
+name = "pr_explorer"
+description = "Read-only codebase explorer"
+model = "gpt-6-luna"
+model_reasoning_effort = "high"
+developer_instructions = """
+Stay in exploration mode.
+Do not edit files.
+"""
+`
+    const r = codexCliAdapter.parse({
+      files: [file(".codex/agents/pr-explorer.toml", toml)],
+    })
+    expect(r.errors).toEqual([])
+    expect(r.drafts).toHaveLength(1)
+    expect(r.drafts[0]).toMatchObject({
+      name: "pr_explorer",
+      description: "Read-only codebase explorer",
+      model: "gpt-6-luna",
+      providerHint: "openai",
+      systemPrompt: "Stay in exploration mode.\nDo not edit files.",
+    })
+  })
 })
 
 describe("codexCliAdapter.parse — multi-agent YAML array form", () => {

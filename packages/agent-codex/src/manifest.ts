@@ -152,7 +152,7 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
     "codex-app-server": {
       label: "OpenAI Codex app-server (thread/turn/item JSON-RPC)",
       hooks: hostBridgeHookEffects({ toolEvents: true, toolGate: "approval-requests" }),
-      note: "Rows describe the Cognia core subset revalidated against the codex-cli 0.149.0 generated app-server schema; optional methods remain probed at runtime.",
+      note: "Rows describe the Cognia adapter surface revalidated against the codex-cli 0.178.0 generated app-server schema; optional methods remain probed at runtime.",
       capabilities: {
         streaming: {
           level: "native",
@@ -235,8 +235,8 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
           evidence: "protocol-spec",
         },
         "subagents.native": {
-          level: "unknown",
-          evidence: "none",
+          level: "native",
+          evidence: "adapter-code",
         },
         steer: {
           level: "native",
@@ -256,9 +256,8 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
           evidence: "adapter-code",
         },
         "output.structured": {
-          level: "unsupported",
-          evidence: "protocol-spec",
-          reasonKey: "noProtocolSlot",
+          level: "native",
+          evidence: "adapter-code",
         },
         "session.store": {
           level: "unsupported",
@@ -275,8 +274,8 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
           reasonKey: "noProtocolSlot",
         },
         "hooks.lifecycle": {
-          level: "unknown",
-          evidence: "none",
+          level: "native",
+          evidence: "adapter-code",
         },
         "input.elicitation": {
           level: "native",
@@ -287,9 +286,8 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
           evidence: "adapter-code",
         },
         "plugins.native": {
-          level: "unsupported",
-          evidence: "protocol-spec",
-          reasonKey: "agentOwned",
+          level: "native",
+          evidence: "adapter-code",
         },
         "skills.native": {
           level: "native",
@@ -335,13 +333,12 @@ export const CODEX_CAPABILITIES: AgentCapabilityContribution = {
           reasonKey: "agentOwned",
         },
         "rate-limit-reporting": {
-          level: "unsupported",
-          evidence: "protocol-spec",
-          reasonKey: "sidecarOnly",
+          level: "native",
+          evidence: "adapter-code",
         },
         "subagents.model-selection": {
-          level: "unknown",
-          evidence: "none",
+          level: "native",
+          evidence: "adapter-code",
         },
         "models.list": {
           level: "native",

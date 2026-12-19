@@ -35,7 +35,13 @@ const messages = {
         managedPolicy: "Managed policy",
         managedPolicySandbox: "sandbox: {value}",
         managedPolicyApproval: "approval: {value}",
+        managedPolicyReviewer: "reviewer: {value}",
         managedPolicyProfile: "profile: {value}",
+        plugins: "Plugins",
+        noPlugins: "No plugins installed.",
+        hooks: "Hooks",
+        noHooks: "No hooks configured.",
+        hookUntrusted: "needs /hooks review",
         managedPolicyNone: "This Codex declares no managed limits.",
         managedPolicyUnsupported: "This Codex has no managed-policy surface.",
         managedPolicyUnread: "The managed limits have not been read yet.",
@@ -333,6 +339,34 @@ describe("CodexAppServerStatusCard", () => {
       expect(screen.queryByText(/declares no managed limits/i)).not.toBeInTheDocument()
     })
   })
+})
+
+it("renders granular approval policies, reviewer allowlists, plugins, and hooks with untrusted warnings", () => {
+  hookValue.status = {
+    mcpServers: [],
+    skills: [],
+    configRequirements: {
+      allowedApprovalPolicies: [
+        {
+          granular: {
+            sandbox_approval: true,
+            rules: true,
+            mcp_elicitations: true,
+          },
+        },
+      ],
+      allowedApprovalsReviewers: ["user", "auto_review"],
+    },
+    plugins: [{ id: "sec@openai", name: "Codex Security", enabled: true }],
+    hooks: [{ event: "PreToolUse", handlerType: "command", trusted: false }],
+    hookWarnings: ["Review hooks via /hooks"],
+  }
+  renderCard()
+  expect(screen.getByText("approval: granular(sandbox,rules,mcp)")).toBeVisible()
+  expect(screen.getByText("reviewer: auto_review")).toBeVisible()
+  expect(screen.getByTestId("codex-plugin")).toHaveTextContent("Codex Security")
+  expect(screen.getByTestId("codex-hook")).toHaveTextContent("PreToolUse · needs /hooks review")
+  expect(screen.getByText("Review hooks via /hooks")).toBeVisible()
 })
 
 it("renders a flat section with a semantic heading", () => {

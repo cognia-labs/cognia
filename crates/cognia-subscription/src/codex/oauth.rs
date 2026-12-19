@@ -37,6 +37,9 @@ pub const DEVICE_TOKEN_URL: &str = "https://auth.openai.com/api/accounts/devicea
 /// Standard OAuth token endpoint — used for the code exchange (step 3) and for
 /// `grant_type=refresh_token`.
 pub const OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+/// Standard OAuth revocation endpoint — used on explicit Sign Out for
+/// Cognia-owned OAuth accounts (never for externally adopted CLI credentials).
+pub const OAUTH_REVOKE_URL: &str = "https://auth.openai.com/oauth/revoke";
 /// Redirect URI the device-code exchange must echo back — codex uses the
 /// deviceauth callback path on the accounts service.
 pub const DEVICE_REDIRECT_URI: &str = "https://auth.openai.com/api/accounts/deviceauth/callback";
@@ -287,6 +290,37 @@ pub async fn refresh_token(refresh_token: &str) -> Result<TokenResponse, String>
         .map_err(|e| format!("refresh_token parse: {e}"))
 }
 
+/// Best-effort OAuth token revocation at `/oauth/revoke` (RFC 7009).
+/// Callers must only revoke Cognia-owned OAuth refresh tokens, never tokens
+/// adopted read-only from `~/.codex/auth.json` or the CLI keyring.
+pub async fn revoke_token(refresh_token: &str) -> Result<(), String> {
+    if refresh_token.trim().is_empty() {
+        return Ok(());
+    }
+    let client = http_client()?;
+    let body = revoke_form_body(refresh_token);
+    let res = client
+        .post(OAUTH_REVOKE_URL)
+        .form(&body)
+        .send()
+        .await
+        .map_err(|e| format!("revoke_token transport: {e}"))?;
+    if !res.status().is_success() {
+        let status = res.status();
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("revoke_token {status}: {body}"));
+    }
+    Ok(())
+}
+
+fn revoke_form_body(refresh_token: &str) -> [(&'static str, &str); 3] {
+    [
+        ("client_id", CLIENT_ID),
+        ("token", refresh_token),
+        ("token_type_hint", "refresh_token"),
+    ]
+}
+
 fn http_client() -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder().user_agent(CODEX_USER_AGENT);
     cognia_net::proxy_config::managed_client(builder, DEVICE_USERCODE_URL)
@@ -439,5 +473,19 @@ mod tests {
         let raw = r#"{"error":"authorization_pending"}"#;
         let parsed: PollErrorPayload = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed.error, "authorization_pending");
+    }
+
+    #[test]
+    fn revoke_form_body_uses_rfc7009_refresh_token_hint() {
+        let body = revoke_form_body("rt-secret");
+        assert_eq!(OAUTH_REVOKE_URL, "https://auth.openai.com/oauth/revoke");
+        assert_eq!(
+            body,
+            [
+                ("client_id", CLIENT_ID),
+                ("token", "rt-secret"),
+                ("token_type_hint", "refresh_token"),
+            ]
+        );
     }
 }

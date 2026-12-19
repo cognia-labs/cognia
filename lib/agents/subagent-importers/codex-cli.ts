@@ -15,6 +15,7 @@
 //   ---
 //   System prompt body...
 
+import { parse as parseToml } from "smol-toml"
 import { parse as parseYaml } from "yaml"
 
 import type {
@@ -34,7 +35,7 @@ import {
   stringOrUndef,
 } from "./_parse-helpers"
 
-const ACCEPTED = [".md", ".markdown", ".yaml", ".yml"]
+const ACCEPTED = [".toml", ".md", ".markdown", ".yaml", ".yml"]
 const PATH_HINTS = [".codex/agents", "agents.md"]
 
 const PROVIDER_VALUES = new Set<SubagentImportDraft["providerHint"]>([
@@ -104,10 +105,89 @@ function parseYamlEntry(
   }
 }
 
+/** Parse Codex CLI's native standalone custom agent TOML file (`.codex/agents/*.toml`). */
+function parseTomlFile(file: ImportFile): {
+  drafts: SubagentImportDraft[]
+  errors: ParseResult["errors"]
+} {
+  let parsed: Record<string, unknown>
+  try {
+    const raw = parseToml(file.content)
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {
+        drafts: [],
+        errors: [
+          { filename: file.filename, error: `TOML root in ${file.filename} must be a table` },
+        ],
+      }
+    }
+    parsed = raw as Record<string, unknown>
+  } catch (err) {
+    return {
+      drafts: [],
+      errors: [
+        {
+          filename: file.filename,
+          error: `Failed to parse ${file.filename}: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      ],
+    }
+  }
+
+  const warnings: string[] = []
+  let name = stringOrUndef(parsed.name)
+  if (!name) {
+    const fallback = nameFromFilename(file.filename)
+    if (fallback) {
+      name = fallback
+      warnings.push(`No 'name' in TOML — using "${name}".`)
+    }
+  }
+  const body =
+    stringOrUndef(parsed.developer_instructions) ??
+    stringOrUndef(parsed.system_prompt) ??
+    stringOrUndef(parsed.instructions) ??
+    ""
+
+  const minErr = ensureMinimum(file, name, body)
+  if (minErr) return { drafts: [], errors: [minErr] }
+
+  if (
+    parsed.sandbox_mode !== undefined ||
+    parsed.approval_policy !== undefined ||
+    parsed.mcp_servers !== undefined
+  ) {
+    warnings.push(
+      "Codex custom agent TOML files inherit sandbox_mode, approval_policy, and mcp_servers from the parent session."
+    )
+  }
+
+  return {
+    drafts: [
+      buildDraft({
+        source: "codex-cli",
+        file,
+        name: name as string,
+        description: stringOrUndef(parsed.description),
+        systemPrompt: body,
+        tools: parseList(parsed.tools),
+        model: stringOrUndef(parsed.model),
+        providerHint: normalizeProvider(parsed.provider),
+        rawFrontmatter: parsed,
+        warnings,
+      }),
+    ],
+    errors: [],
+  }
+}
+
 function parseSingleFile(file: ImportFile): {
   drafts: SubagentImportDraft[]
   errors: ParseResult["errors"]
 } {
+  if (file.filename.toLowerCase().endsWith(".toml")) {
+    return parseTomlFile(file)
+  }
   // Try YAML-array form first (top-level array of agents).
   const trimmed = file.content.trimStart()
   if (trimmed.startsWith("- ") || trimmed.startsWith("[")) {

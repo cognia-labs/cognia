@@ -5731,10 +5731,17 @@ describe("native 0.154.0 request regressions", () => {
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const message = JSON.parse(line);
         if (message.id === undefined) return;
-        const result = message.method === 'initialize'
-          ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
-          : message.method === 'tools/list' ? { tools: [] } : { resources: [], resourceTemplates: [] };
-        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n');
+        if (message.method === 'initialize') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } } }) + '\\n');
+        } else if (message.method === 'tools/list') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }) + '\\n');
+        } else if (message.method === 'resources/list') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { resources: [] } }) + '\\n');
+        } else if (message.method === 'resources/templates/list') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { resourceTemplates: [] } }) + '\\n');
+        } else {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not found: ' + message.method } }) + '\\n');
+        }
       });
     `
           )
@@ -6277,4 +6284,341 @@ it("sends the new per-turn workingDirectory in turn/start.cwd on a reused sessio
   } finally {
     await adapter.disconnect()
   }
+})
+
+describe("codex 0.178+ protocol upgrades", () => {
+  it("uses thread/revert in rollbackSession on 0.178+ and supports direct revertSession", async () => {
+    responders["initialize"] = () => ({ userAgent: "codex/0.178.0 (Darwin; arm64)" })
+    responders["thread/start"] = () => ({ thread: { id: "thr_rev" } })
+    let turns = [
+      { id: "turn_1", items: [{ id: "u1", type: "userMessage", text: "one" }] },
+      { id: "turn_2", items: [{ id: "u2", type: "userMessage", text: "two" }] },
+    ]
+    responders["thread/read"] = () => ({ thread: { id: "thr_rev", turns } })
+    responders["thread/revert"] = ({ params }) => {
+      const before = (params as { beforeTurnId: string }).beforeTurnId
+      const idx = turns.findIndex((t) => t.id === before)
+      if (idx >= 0) turns = turns.slice(0, idx)
+      return { thread: { id: "thr_rev", turns: [] } }
+    }
+    const adapter = await connectedAdapter()
+    try {
+      const session = await adapter.createSession()
+      await adapter.rollbackSession(session.id, 1)
+      expect(lastWritten((m) => m.method === "thread/revert")?.params).toEqual({
+        threadId: "thr_rev",
+        beforeTurnId: "turn_2",
+      })
+      expect(lastWritten((m) => m.method === "thread/rollback")).toBeUndefined()
+      expect(adapter.getSession(session.id)?.messages).toHaveLength(1)
+    } finally {
+      await adapter.disconnect()
+    }
+  })
+
+  it("negotiates managed approvalPolicy to granular or on-request when untrusted is disallowed, without weakening unconstrained Codex", async () => {
+    const granular = {
+      granular: {
+        sandbox_approval: true,
+        rules: true,
+        mcp_elicitations: true,
+        request_permissions: true,
+      },
+    }
+    responders["configRequirements/read"] = () => ({
+      requirements: {
+        allowedApprovalPolicies: ["on-request", granular, "never"],
+        allowedApprovalsReviewers: ["user", "auto_review"],
+      },
+    })
+    responders["thread/start"] = () => ({ thread: { id: "thr_managed" } })
+    const adapter = await connectedAdapter({
+      codexOptions: { approvalsReviewer: "auto_review" },
+    })
+    try {
+      await adapter.createSession({ permissionMode: "default" })
+      expect(lastWritten((m) => m.method === "thread/start")?.params).toMatchObject({
+        approvalPolicy: granular,
+        approvalsReviewer: "auto_review",
+      })
+    } finally {
+      await adapter.disconnect()
+    }
+  })
+
+  it("forwards outputSchema on turn/start, clamps persistent effort, and exposes Fast Mode serviceTier", async () => {
+    responders["model/list"] = () => ({
+      data: [
+        {
+          id: "gpt-6.3-astra",
+          displayName: "GPT-6.3-Astra",
+          isDefault: true,
+          defaultReasoningEffort: "low",
+          supportedReasoningEfforts: [
+            { reasoningEffort: "low" },
+            { reasoningEffort: "high" },
+            { reasoningEffort: "ultra" },
+            { reasoningEffort: "persistent" },
+          ],
+          serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed" }],
+          additionalSpeedTiers: ["fast"],
+        },
+      ],
+    })
+    responders["thread/start"] = () => ({ thread: { id: "thr_astra" } })
+    responders["turn/start"] = ({ params }) => {
+      setTimeout(() => {
+        feed("turn/completed", {
+          threadId: (params as { threadId: string }).threadId,
+          turn: { id: "t1", status: "completed" },
+        })
+      }, 0)
+      return { turn: { id: "t1" } }
+    }
+    const adapter = await connectedAdapter()
+    try {
+      await adapter.listModels()
+      const session = await adapter.createSession()
+      const opts = adapter.getConfigOptions(session.id)
+      const tierOpt = opts?.find((o) => o.id === "serviceTier")
+      expect(tierOpt && tierOpt.type === "select" ? tierOpt.options : []).toEqual(
+        expect.arrayContaining([expect.objectContaining({ value: "priority", name: "Fast" })])
+      )
+      await adapter.setConfigOption(session.id, "serviceTier", "priority")
+      await adapter.setConfigOption(session.id, "reasoningEffort", "persistent")
+      const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }
+      await adapter.execute(session.id, userMessage("check"), { outputSchema: schema })
+      expect(lastWritten((m) => m.method === "turn/start")?.params).toMatchObject({
+        effort: "persistent",
+        serviceTier: "priority",
+        outputSchema: schema,
+      })
+    } finally {
+      await adapter.disconnect()
+    }
+  })
+
+  it("projects subAgentActivity, sleep, hookPrompt, hook/completed, patchUpdated, model/rerouted, and hydrates fileId images via thread/images/read", async () => {
+    responders["thread/start"] = () => ({ thread: { id: "thr_stream" } })
+    responders["thread/images/read"] = () => ({ result: "data:image/png;base64,iVBORw0KGgo=" })
+    responders["turn/start"] = ({ params }) => {
+      const threadId = (params as { threadId: string }).threadId
+      setTimeout(() => {
+        feed("item/started", {
+          threadId,
+          turnId: "t1",
+          item: {
+            id: "sub_1",
+            type: "subAgentActivity",
+            agentPath: "explorer",
+            agentThreadId: "child_1",
+            kind: "started",
+            model: "gpt-6-luna",
+          },
+        })
+        feed("item/completed", {
+          threadId,
+          turnId: "t1",
+          item: {
+            id: "sub_1",
+            type: "subAgentActivity",
+            agentPath: "explorer",
+            agentThreadId: "child_1",
+            kind: "completed",
+          },
+        })
+        feed("item/completed", {
+          threadId,
+          turnId: "t1",
+          item: { id: "slp_1", type: "sleep", durationMs: 5000 },
+        })
+        feed("item/completed", {
+          threadId,
+          turnId: "t1",
+          item: { id: "hp_1", type: "hookPrompt", fragments: [{ text: "Injected rule" }] },
+        })
+        feed("hook/completed", {
+          threadId,
+          turnId: "t1",
+          run: {
+            eventName: "preToolUse",
+            status: "blocked",
+            entries: [{ kind: "stop", text: "Secret blocked" }],
+          },
+        })
+        feed("item/fileChange/patchUpdated", {
+          threadId,
+          turnId: "t1",
+          itemId: "fc_1",
+          changes: [{ path: "a.ts" }],
+        })
+        feed("model/rerouted", {
+          threadId,
+          turnId: "t1",
+          fromModel: "gpt-6.3-astra",
+          toModel: "gpt-6.2-sol",
+          reason: "capacity",
+        })
+        feed("item/completed", {
+          threadId,
+          turnId: "t1",
+          item: { id: "img_1", type: "imageGeneration", status: "completed", fileId: "file_1" },
+        })
+        setTimeout(() => {
+          feed("turn/completed", { threadId, turn: { id: "t1", status: "completed" } })
+        }, 15)
+      }, 0)
+      return { turn: { id: "t1" } }
+    }
+    const adapter = await connectedAdapter()
+    const events: import("@cognia/agent-contracts/external-agent").ExternalAgentEvent[] = []
+    try {
+      const session = await adapter.createSession()
+      await adapter.execute(session.id, userMessage("run"), {
+        onEvent: (event) => events.push(event),
+      })
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "tool_use_start",
+            toolName: "subagent",
+            toolUseId: "sub_1",
+          }),
+          expect.objectContaining({
+            type: "tool_use_start",
+            toolName: "sleep",
+            toolUseId: "slp_1",
+          }),
+          expect.objectContaining({
+            type: "hook_fire",
+            event: "HookPrompt",
+            additionalContext: "Injected rule",
+          }),
+          expect.objectContaining({
+            type: "hook_fire",
+            event: "PreToolUse",
+            outcome: "blocked",
+            block: "Secret blocked",
+          }),
+          expect.objectContaining({ type: "tool_use_delta", toolUseId: "fc_1" }),
+          expect.objectContaining({
+            type: "progress",
+            message: "model_rerouted:gpt-6.3-astra->gpt-6.2-sol",
+          }),
+          expect.objectContaining({
+            type: "artifact_update",
+            artifactId: "codex-image:img_1",
+            blocks: [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }],
+          }),
+        ])
+      )
+    } finally {
+      await adapter.disconnect()
+    }
+  })
+
+  it("preserves structured approval decisions, handles MCP url elicitation, refreshes plugins/hooks, and forwards currentAccountOnly", async () => {
+    responders["thread/start"] = () => ({ thread: { id: "thr_misc" } })
+    responders["thread/list"] = () => ({ data: [] })
+    responders["plugin/installed"] = () => ({
+      marketplaces: [
+        { name: "openai", plugins: [{ id: "sec@openai", name: "Security", enabled: true }] },
+      ],
+    })
+    responders["hooks/list"] = () => ({
+      data: [
+        {
+          cwd: "/repo",
+          hooks: [
+            {
+              eventName: "preToolUse",
+              handlerType: "mcpTool",
+              server: "scan",
+              tool: "check",
+              trusted: false,
+            },
+          ],
+          warnings: ["Review hooks in /hooks"],
+        },
+      ],
+    })
+    const adapter = await connectedAdapter()
+    try {
+      const session = await adapter.createSession()
+      await adapter.listSessions({ currentAccountOnly: true })
+      expect(lastWritten((m) => m.method === "thread/list")?.params).toMatchObject({
+        currentAccountOnly: true,
+      })
+
+      const plugins = await adapter.refreshPlugins()
+      expect(plugins).toEqual([
+        expect.objectContaining({ id: "sec@openai", name: "Security", enabled: true }),
+      ])
+      const hooks = await adapter.refreshHooks(["/repo"])
+      expect(hooks).toEqual([
+        expect.objectContaining({ event: "PreToolUse", handlerType: "mcpTool", trusted: false }),
+      ])
+      expect(adapter.getStatus().hookWarnings).toEqual(["Review hooks in /hooks"])
+
+      // Structured command approval decision (acceptWithExecpolicyAmendment)
+      const amendment = {
+        acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] },
+      }
+      responders["turn/start"] = () => {
+        setTimeout(() => {
+          feedServerRequest(901, "item/commandExecution/requestApproval", {
+            threadId: session.id,
+            itemId: "cmd_1",
+            command: "git status",
+            availableDecisions: ["accept", amendment, "decline"],
+          })
+          feedServerRequest(902, "mcpServer/elicitation/request", {
+            threadId: session.id,
+            serverName: "github",
+            mode: "url",
+            url: "https://github.com/login/oauth/authorize",
+            message: "Authorize GitHub",
+          })
+          setTimeout(() => {
+            feed("turn/completed", {
+              threadId: session.id,
+              turn: { id: "t1", status: "completed" },
+            })
+          }, 15)
+        }, 0)
+        return { turn: { id: "t1" } }
+      }
+      const pendingEvents: import("@cognia/agent-contracts/external-agent").ExternalAgentEvent[] =
+        []
+      const execPromise = adapter.execute(session.id, userMessage("go"), {
+        onEvent: (event) => {
+          pendingEvents.push(event)
+          if (event.type === "permission_request") {
+            const reqId = event.request.requestId ?? event.request.id
+            if (event.request.metadata?.codexMcpUrlElicitation) {
+              void adapter.respondToPermission(session.id, {
+                requestId: reqId,
+                granted: true,
+              })
+            } else {
+              void adapter.respondToPermission(session.id, {
+                requestId: reqId,
+                granted: true,
+                codexDecision: amendment,
+              })
+            }
+          }
+        },
+      })
+      await execPromise
+      expect(lastWritten((m) => m.id === 901)?.result).toEqual({ decision: amendment })
+      expect(lastWritten((m) => m.id === 902)?.result).toEqual({
+        action: "accept",
+        content: null,
+        _meta: null,
+      })
+    } finally {
+      await adapter.disconnect()
+    }
+  })
 })

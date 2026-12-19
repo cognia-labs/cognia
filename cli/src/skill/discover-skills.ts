@@ -342,14 +342,18 @@ export function skillScanDirs(opts: SkillScanOptions): SkillScanDir[] {
   const dirs: SkillScanDir[] = [{ dir: path.join(cwd, ".cognia", "skills"), source: "project" }]
   if (external) {
     dirs.push({ dir: path.join(cwd, ".claude", "skills"), source: "claude-project" })
+    dirs.push({ dir: path.join(cwd, ".agents", "skills"), source: "codex" })
+    dirs.push({ dir: path.join(cwd, ".codex", "skills"), source: "codex" })
     dirs.push({ dir: path.join(cwd, ".opencode", "skills"), source: "opencode" })
     dirs.push({ dir: path.join(cwd, ".cursor", "skills"), source: "cursor-project" })
   }
   dirs.push({ dir: path.join(home, "skills"), source: "global" })
   if (external) {
     if (osHome) {
+      const codexHome = process.env.CODEX_HOME?.trim() || path.join(osHome, ".codex")
       dirs.push({ dir: path.join(osHome, ".claude", "skills"), source: "claude" })
       dirs.push({ dir: path.join(osHome, ".agents", "skills"), source: "codex" })
+      dirs.push({ dir: path.join(codexHome, "skills"), source: "codex" })
       dirs.push({ dir: path.join(osHome, ".opencode", "skills"), source: "opencode" })
       dirs.push({ dir: path.join(osHome, ".cursor", "skills"), source: "cursor" })
     }

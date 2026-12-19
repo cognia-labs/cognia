@@ -202,6 +202,10 @@ interface AgentFormData {
   codexDefaultEffort: string
   /** Empty string = server default */
   codexReasoningSummary: "" | "auto" | "concise" | "detailed" | "none"
+  /** Empty string = standard speed; "priority" = Fast mode */
+  codexServiceTier: "" | "priority" | "flex"
+  /** Who reviews Codex approval prompts ("user" | "auto_review") */
+  codexApprovalsReviewer: "user" | "auto_review"
   /** Newline-separated absolute folders registered as extra Codex skill roots */
   codexExtraSkillRoots: string
   /** How chat threads run on this Codex configuration (ADR-0268 §2). */
@@ -328,6 +332,8 @@ const DEFAULT_FORM_DATA: AgentFormData = {
   codexWritableRoots: "",
   codexDefaultEffort: "",
   codexReasoningSummary: "",
+  codexServiceTier: "",
+  codexApprovalsReviewer: "user",
   codexExtraSkillRoots: "",
   codexEngineMode: DEFAULT_ENGINE_MODE,
   opencodeAutoSpawn: false,
@@ -381,7 +387,16 @@ function opencodeFieldsFromMetadata(
 
 /** Static effort choices offered as per-agent defaults; the true per-model
  * list is session-level (from `model/list` supportedReasoningEfforts). */
-const CODEX_EFFORT_CHOICES = ["minimal", "low", "medium", "high", "xhigh"] as const
+const CODEX_EFFORT_CHOICES = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const
 
 /** Does this configuration run the Codex runtime (and so sign in with a Codex account)? */
 function isCodexFamily(presetId: string, protocol: ExternalAgentProtocol): boolean {
@@ -721,6 +736,12 @@ export function AgentEditorDialog({
       codexWritableRoots: agent.codexOptions?.writableRoots?.join("\n") ?? "",
       codexDefaultEffort: agent.codexOptions?.defaultReasoningEffort ?? "",
       codexReasoningSummary: agent.codexOptions?.reasoningSummary ?? "",
+      codexServiceTier:
+        agent.codexOptions?.serviceTier === "priority" || agent.codexOptions?.serviceTier === "flex"
+          ? agent.codexOptions.serviceTier
+          : "",
+      codexApprovalsReviewer:
+        agent.codexOptions?.approvalsReviewer === "auto_review" ? "auto_review" : "user",
       codexExtraSkillRoots: agent.codexOptions?.extraSkillRoots?.join("\n") ?? "",
       codexEngineMode: resolveEngineModeForLane(
         "codex-app-server",
@@ -1047,6 +1068,11 @@ export function AgentEditorDialog({
           : {}),
         ...(formData.codexReasoningSummary
           ? { reasoningSummary: formData.codexReasoningSummary }
+          : {}),
+        ...(formData.codexServiceTier ? { serviceTier: formData.codexServiceTier } : {}),
+        ...(formData.codexApprovalsReviewer === "auto_review" ||
+        editingAgent?.codexOptions?.approvalsReviewer !== undefined
+          ? { approvalsReviewer: formData.codexApprovalsReviewer }
           : {}),
         ...(parseSkillRootLines(formData.codexExtraSkillRoots).length
           ? { extraSkillRoots: parseSkillRootLines(formData.codexExtraSkillRoots) }
@@ -2298,6 +2324,58 @@ export function AgentEditorDialog({
                     <SelectItem value="concise">{t("codexSummaryConcise")}</SelectItem>
                     <SelectItem value="detailed">{t("codexSummaryDetailed")}</SelectItem>
                     <SelectItem value="none">{t("codexSummaryNone")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-4">
+              <div className="grid min-w-[10rem] flex-1 gap-2">
+                <Label htmlFor={fid("codex-service-tier")}>{t("codexServiceTier")}</Label>
+                <Select
+                  value={formData.codexServiceTier || "standard"}
+                  onValueChange={(v) =>
+                    setFormData({
+                      ...formData,
+                      codexServiceTier: (v === "standard"
+                        ? ""
+                        : v) as AgentFormData["codexServiceTier"],
+                    })
+                  }
+                >
+                  <SelectTrigger id={fid("codex-service-tier")} data-testid="codex-service-tier">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="standard">{t("codexServiceTierStandard")}</SelectItem>
+                    <SelectItem value="priority">{t("codexServiceTierFast")}</SelectItem>
+                    <SelectItem value="flex">{t("codexServiceTierFlex")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid min-w-[10rem] flex-1 gap-2">
+                <Label htmlFor={fid("codex-approvals-reviewer")}>
+                  {t("codexApprovalsReviewer")}
+                </Label>
+                <Select
+                  value={formData.codexApprovalsReviewer}
+                  onValueChange={(v) =>
+                    setFormData({
+                      ...formData,
+                      codexApprovalsReviewer: v as AgentFormData["codexApprovalsReviewer"],
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    id={fid("codex-approvals-reviewer")}
+                    data-testid="codex-approvals-reviewer"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="user">{t("codexApprovalsReviewerUser")}</SelectItem>
+                    <SelectItem value="auto_review">
+                      {t("codexApprovalsReviewerAutoReview")}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>

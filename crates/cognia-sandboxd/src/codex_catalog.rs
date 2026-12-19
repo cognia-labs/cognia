@@ -54,7 +54,7 @@ impl CodexCatalogRequest {
                 || model
                     .input_modalities
                     .iter()
-                    .any(|m| m != "text" && m != "image")
+                    .any(|m| m != "text" && m != "image" && m != "audio")
                 || model.reasoning_efforts.as_ref().is_some_and(|efforts| {
                     efforts.len() > 16
                         || efforts.iter().any(|effort| {
@@ -242,7 +242,7 @@ mod tests {
             ),
             (
                 "inputModalities",
-                vec![json!([]), json!(["audio"]), Value::Null, json!("text")],
+                vec![json!([]), json!(["video"]), Value::Null, json!("text")],
             ),
             (
                 "reasoningEfforts",
@@ -326,6 +326,21 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn codex_catalog_accepts_audio_modality_for_gpt_6_3_astra() {
+        let output = build(json!({"models": [{
+            "slug": "custom-audio",
+            "inputModalities": ["text", "image", "audio"],
+            "reasoningEfforts": ["low", "high", "ultra", "persistent"]
+        }]}))
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            parsed["models"][0]["input_modalities"],
+            json!(["text", "image", "audio"])
+        );
+    }
+
     #[test]
     fn codex_catalog_adds_routed_efforts_after_a_bundled_entrys_own() {
         let output = build(json!({"models": [{
