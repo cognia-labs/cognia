@@ -10,6 +10,7 @@ import {
   SearchIcon,
   ServerIcon,
   SlidersHorizontalIcon,
+  XIcon,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -157,7 +158,20 @@ export function McpServerListPane({
     (trustFilter === "attention" || trustFilter === "needs-review" || trustFilter === "pending")
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="mcp-server-list-pane">
+    <div
+      className="flex h-full min-h-0 flex-col"
+      data-testid="mcp-server-list-pane"
+      onKeyDown={(event) => {
+        if (
+          event.key === "Escape" &&
+          showCheckboxes &&
+          onSetMultiSelectMode &&
+          !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)
+        ) {
+          onSetMultiSelectMode(false)
+        }
+      }}
+    >
       {/* Row 1: Single slim search & utility toolbar */}
       <div className="flex shrink-0 items-center gap-1 border-b px-2 py-2">
         <div className="relative min-w-0 flex-1">
@@ -165,10 +179,27 @@ export function McpServerListPane({
           <Input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && search) {
+                event.preventDefault()
+                setSearch("")
+              }
+            }}
             placeholder={tList("searchPlaceholder")}
-            className="h-8 pl-8 text-xs"
+            className={cn("h-8 pl-8 text-xs", search && "pr-7")}
             aria-label={tList("searchPlaceholder")}
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label={tList("clearSearch")}
+              data-testid="mcp-rail-clear-search"
+              className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <XIcon className="size-3" />
+            </button>
+          )}
         </div>
         <Button
           variant="outline"

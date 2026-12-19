@@ -1,7 +1,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 
-import { loadMcpOperationsSnapshot } from "./operations"
+import { loadMcpOperationsSnapshot, loadMcpServerOperations } from "./operations"
 
 const dbFixture = createDbTestFixture()
 
@@ -86,6 +86,11 @@ describe("MCP persisted operations snapshot", () => {
         capabilityExpiresAt: 550,
       }),
     ])
+
+    // Single-server projection matches snapshot without scanning sync jobs or peers.
+    const single = await loadMcpServerOperations("srv-1")
+    expect(single).toEqual(snapshot.servers[0])
+    expect(await loadMcpServerOperations("missing-id")).toBeNull()
   })
 
   it("reports active sync lag without exposing persisted error text", async () => {

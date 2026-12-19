@@ -75,7 +75,10 @@ export function McpServerList({
 }: Props) {
   const t = useTranslations("mcp.group")
   const containerRef = useRef<HTMLDivElement>(null)
-  const groups = groupServers(servers, groupBy, isFavorite)
+  const groups = useMemo(
+    () => groupServers(servers, groupBy, isFavorite),
+    [servers, groupBy, isFavorite]
+  )
 
   /** Rendered order, flattened across groups — the order the arrows follow. */
   const order = useMemo(() => groups.flatMap((group) => group.servers.map((s) => s.id)), [groups])
@@ -157,7 +160,7 @@ export function McpServerList({
                 onOpen={onOpen}
                 onToggleSelect={onToggleSelect}
                 onToggleFavorite={onToggleFavorite}
-                onToggle={(enabled) => onToggle(server, enabled)}
+                onToggle={onToggle}
                 onEdit={onEdit}
                 onClone={onClone}
                 onExport={onExport}

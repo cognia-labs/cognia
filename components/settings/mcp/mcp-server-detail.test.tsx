@@ -46,33 +46,29 @@ jest.mock("@/lib/tauri/clipboard", () => ({
 
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => ({
-    generatedAt: 1000,
-    servers: [
-      {
-        serverId: "mcp_1",
-        displayName: "filesystem",
-        events: 12,
-        failures: 1,
-        failureRate: 0.083,
-        connectP95Ms: 95,
-        lastErrorCode: "needs-auth",
-      },
-    ],
-    sync: [],
+    serverId: "mcp_1",
+    displayName: "filesystem",
+    events: 12,
+    failures: 1,
+    failureRate: 0.083,
+    connectP95Ms: 95,
+    lastErrorCode: "needs-auth",
   }),
 }))
 
-jest.mock("@/lib/mcp/operations", () => ({ loadMcpOperationsSnapshot: jest.fn() }))
+jest.mock("@/lib/mcp/operations", () => ({ loadMcpServerOperations: jest.fn() }))
 
+const useMcpServerLogsMock = jest.fn((_server?: string, _opts?: { autoRefresh?: boolean }) => ({
+  logs: [{ timestamp: "2026-01-01T00:00:00.000Z", level: "error", message: "boom" }],
+  lastEntry: null,
+  lastError: null,
+  errorCount: 1,
+  isLoading: false,
+}))
 jest.mock("@/hooks/mcp/use-mcp-server-logs", () => ({
   mcpServerLogsHref: (s: string) => `/logs?src=mcp&module=mcp:${s}`,
-  useMcpServerLogs: () => ({
-    logs: [{ timestamp: "2026-01-01T00:00:00.000Z", level: "error", message: "boom" }],
-    lastEntry: null,
-    lastError: null,
-    errorCount: 1,
-    isLoading: false,
-  }),
+  useMcpServerLogs: (server: string, opts?: { autoRefresh?: boolean }) =>
+    useMcpServerLogsMock(server, opts),
 }))
 
 const mockToolsState = {
@@ -119,6 +115,7 @@ jest.mock("./mcp-tool-rules-card", () => ({
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { McpServerDetail } from "./mcp-server-detail"
+import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { isTauri } from "@/lib/tauri"
 import type { McpServer } from "@cognia/agent-config-types"
 
@@ -141,6 +138,8 @@ const server = (patch: Partial<McpServer> = {}): McpServer =>
   }) as McpServer
 
 const handlers = {
+  onProbeResult: jest.fn(),
+  onClearProbeError: jest.fn(),
   onManageAgents: jest.fn(),
   onToggle: jest.fn(),
   onToggleFavorite: jest.fn(),
@@ -165,9 +164,11 @@ function renderDetail(overrides: Partial<React.ComponentProps<typeof McpServerDe
 
 beforeEach(() => {
   mockIsTauri.mockReturnValue(true)
+  useMcpPanelStore.setState({ detailSubTab: "overview" })
   reachRef.current = { available: true }
   mockOAuthRef.status = "none"
   mockOAuthRef.refetch.mockClear()
+  useMcpServerLogsMock.mockClear()
   for (const fn of Object.values(handlers)) fn.mockReset()
   discoverMcpServerViaSidecar.mockReset()
   recordMcpCapabilities.mockClear()
@@ -208,11 +209,20 @@ describe("McpServerDetail", () => {
       expect(writeClipboardText).toHaveBeenCalledWith("/mcp__filesystem__summarize")
     )
 
-    // Logs & Metrics sub-tab
+    // Logs & Metrics sub-tab enables autoRefresh only while active
+    expect(useMcpServerLogsMock).toHaveBeenLastCalledWith(
+      "filesystem",
+      expect.objectContaining({ autoRefresh: false })
+    )
     await user.click(screen.getByTestId("mcp-subtab-logs"))
     expect(await screen.findByText("boom")).toBeInTheDocument()
+    expect(useMcpServerLogsMock).toHaveBeenLastCalledWith(
+      "filesystem",
+      expect.objectContaining({ autoRefresh: true })
+    )
     expect(screen.getByText("95ms")).toBeInTheDocument()
     expect(screen.getByText("needs-auth")).toBeInTheDocument()
+    expect(useMcpPanelStore.getState().detailSubTab).toBe("logs")
   })
 
   it("shows the SDK namespace alongside a different display name", () => {
@@ -254,6 +264,10 @@ describe("McpServerDetail", () => {
     renderDetail()
     fireEvent.click(screen.getByText("test"))
     await waitFor(() => expect(recordMcpCapabilities).toHaveBeenCalled())
+    expect(handlers.onProbeResult).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "mcp_1" }),
+      expect.objectContaining({ ok: true, toolCount: 2 })
+    )
     expect(recordMcpCapabilities.mock.calls[0][1]).toMatchObject({
       tools: [{ name: "a" }, { name: "b" }],
     })
@@ -374,6 +388,7 @@ describe("McpServerDetail", () => {
     const reauthButtons = screen.getAllByText("reauthenticate")
     fireEvent.click(reauthButtons[0])
     await waitFor(() => expect(mcpOAuthAuthenticate).toHaveBeenCalled())
+    await waitFor(() => expect(handlers.onClearProbeError).toHaveBeenCalledWith("mcp_1"))
   })
 
   it("copies the server as JSON and as an install command", async () => {

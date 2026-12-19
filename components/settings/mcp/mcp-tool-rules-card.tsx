@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useDeferredValue, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -72,8 +72,11 @@ function McpToolRulesView({
   state: UseMcpServerTools
 }) {
   const t = useTranslations("mcp.tools")
+  const tList = useTranslations("mcp.list")
   const { tools, discoveredAt, discovering, error, discover, canDiscover, loading } = state
   const [query, setQuery] = useState("")
+  const deferredQuery = useDeferredValue(query)
+  const [onlyRestricted, setOnlyRestricted] = useState(false)
   const [patternDraft, setPatternDraft] = useState("")
   const [saving, setSaving] = useState(false)
 
@@ -98,14 +101,33 @@ function McpToolRulesView({
     [server.toolPermissionRules]
   )
 
+  const restrictedCount = useMemo(
+    () =>
+      tools.filter(
+        (tool) =>
+          explicit.includes(tool.name) ||
+          matchingToolPatterns(tool.name, rules).length > 0 ||
+          policies.some((rule) => rule.name === tool.name)
+      ).length,
+    [tools, explicit, rules, policies]
+  )
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return tools
-    return tools.filter(
-      (tool) =>
+    const q = deferredQuery.trim().toLowerCase()
+    return tools.filter((tool) => {
+      if (onlyRestricted) {
+        const restricted =
+          explicit.includes(tool.name) ||
+          matchingToolPatterns(tool.name, rules).length > 0 ||
+          policies.some((rule) => rule.name === tool.name)
+        if (!restricted) return false
+      }
+      if (!q) return true
+      return (
         tool.name.toLowerCase().includes(q) || (tool.description ?? "").toLowerCase().includes(q)
-    )
-  }, [tools, query])
+      )
+    })
+  }, [tools, deferredQuery, onlyRestricted, explicit, rules, policies])
 
   // Deny rules pinned against tools this server no longer reports. They keep
   // working (the name is still sent to the SDK), so they must stay visible and
@@ -243,11 +265,40 @@ function McpToolRulesView({
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && query) {
+                    event.preventDefault()
+                    setQuery("")
+                  }
+                }}
                 placeholder={t("searchPlaceholder")}
-                className="h-8 pl-8 text-xs"
+                className={cn("h-8 pl-8 text-xs", query && "pr-7")}
                 aria-label={t("searchPlaceholder")}
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label={tList("clearSearch")}
+                  className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              )}
             </div>
+            {(restrictedCount > 0 || onlyRestricted) && (
+              <Button
+                type="button"
+                variant={onlyRestricted ? "default" : "outline"}
+                size="sm"
+                className="h-8 text-xs"
+                aria-pressed={onlyRestricted}
+                data-testid="mcp-tools-only-restricted"
+                onClick={() => setOnlyRestricted((prev) => !prev)}
+              >
+                {t("onlyRestricted", { count: restrictedCount })}
+              </Button>
+            )}
             {query.trim() && (
               <Button
                 variant="outline"

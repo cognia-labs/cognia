@@ -45,6 +45,66 @@ function latestCapability(rows: McpCapabilityCacheRow[]): McpCapabilityCacheRow 
   )
 }
 
+function summarizeServerOperations(
+  server: { id: string; name: string; displayName?: string },
+  events: McpAuditLogRow[],
+  capabilityRows: McpCapabilityCacheRow[]
+): McpServerOperations {
+  const failures = events.filter((row) => Boolean(row.errorCode))
+  const lastEvent = events.reduce<McpAuditLogRow | undefined>(
+    (latest, row) => (!latest || row.ts > latest.ts ? row : latest),
+    undefined
+  )
+  const lastFailure = failures.reduce<McpAuditLogRow | undefined>(
+    (latest, row) => (!latest || row.ts > latest.ts ? row : latest),
+    undefined
+  )
+  const capability = latestCapability(capabilityRows)
+  return {
+    serverId: server.id,
+    displayName: server.displayName ?? server.name,
+    events: events.length,
+    failures: failures.length,
+    failureRate: events.length === 0 ? 0 : failures.length / events.length,
+    lastEventAt: lastEvent?.ts,
+    lastFailureAt: lastFailure?.ts,
+    lastErrorCode: lastFailure?.errorCode,
+    connectP95Ms: percentile95(
+      events.filter((row) => row.phase === "connect").map((row) => row.durationMs ?? row.latencyMs)
+    ),
+    capabilityUpdatedAt: capability?.updatedAt,
+    capabilityExpiresAt: capability?.expiresAt,
+  }
+}
+
+/**
+ * Fast single-server operations projection for the Detail "Logs & Metrics"
+ * sub-tab: avoids scanning `mcpSyncJobs`, all other servers, and all other
+ * servers' capability rows.
+ */
+export async function loadMcpServerOperations(
+  serverId: string
+): Promise<McpServerOperations | null> {
+  const db = getDb()
+  const [server, events, capabilities] = await db.transaction(
+    "r",
+    [db.mcpServers, db.mcpAuditLog, db.mcpCapabilityCache],
+    async () =>
+      Promise.all([
+        db.mcpServers.get(serverId),
+        db.mcpAuditLog
+          .filter(
+            (row) =>
+              row.direction === "outbound" && row.serverId === serverId && row.phase !== "close"
+          )
+          .toArray(),
+        db.mcpCapabilityCache.where("serverId").equals(serverId).toArray(),
+      ])
+  )
+  if (!server) return null
+  return summarizeServerOperations(server, events, capabilities)
+}
+
 /** Build one redacted operations projection from the existing durable tables. */
 export async function loadMcpOperationsSnapshot(now = Date.now()): Promise<McpOperationsSnapshot> {
   const db = getDb()
@@ -75,36 +135,13 @@ export async function loadMcpOperationsSnapshot(now = Date.now()): Promise<McpOp
   }
 
   const serverRows = servers
-    .map<McpServerOperations>((server) => {
-      const events = auditsByServer.get(server.id) ?? []
-      const failures = events.filter((row) => Boolean(row.errorCode))
-      const lastEvent = events.reduce<McpAuditLogRow | undefined>(
-        (latest, row) => (!latest || row.ts > latest.ts ? row : latest),
-        undefined
+    .map<McpServerOperations>((server) =>
+      summarizeServerOperations(
+        server,
+        auditsByServer.get(server.id) ?? [],
+        capabilitiesByServer.get(server.id) ?? []
       )
-      const lastFailure = failures.reduce<McpAuditLogRow | undefined>(
-        (latest, row) => (!latest || row.ts > latest.ts ? row : latest),
-        undefined
-      )
-      const capability = latestCapability(capabilitiesByServer.get(server.id) ?? [])
-      return {
-        serverId: server.id,
-        displayName: server.displayName ?? server.name,
-        events: events.length,
-        failures: failures.length,
-        failureRate: events.length === 0 ? 0 : failures.length / events.length,
-        lastEventAt: lastEvent?.ts,
-        lastFailureAt: lastFailure?.ts,
-        lastErrorCode: lastFailure?.errorCode,
-        connectP95Ms: percentile95(
-          events
-            .filter((row) => row.phase === "connect")
-            .map((row) => row.durationMs ?? row.latencyMs)
-        ),
-        capabilityUpdatedAt: capability?.updatedAt,
-        capabilityExpiresAt: capability?.expiresAt,
-      }
-    })
+    )
     .sort((left, right) => left.displayName.localeCompare(right.displayName))
 
   const sync = syncJobs

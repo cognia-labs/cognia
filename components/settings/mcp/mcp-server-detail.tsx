@@ -1,12 +1,13 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
 import {
   CheckCircle2Icon,
+  CheckIcon,
   CopyIcon,
   FolderIcon,
   GlobeIcon,
@@ -24,6 +25,7 @@ import {
   TerminalIcon,
   Trash2Icon,
   XCircleIcon,
+  XIcon,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -47,8 +49,9 @@ import { writeClipboardText } from "@/lib/tauri/clipboard"
 import { discoverMcpServerViaSidecar, type McpDiscoveryResult } from "@/lib/mcp/discovery"
 import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
 import { reviewMcpServer } from "@/lib/db/mcp-servers"
-import { loadMcpOperationsSnapshot } from "@/lib/mcp/operations"
+import { loadMcpServerOperations } from "@/lib/mcp/operations"
 import { mcpOAuthAuthenticate } from "@/lib/mcp/oauth-tauri"
+import { useMcpPanelStore, type McpDetailSubTab } from "@/stores/mcp/mcp-panel-store"
 import { mcpPromptSlashCommand, mcpResourceMention } from "@/lib/mcp/server-definition"
 import { resolveDeniedToolNames } from "@/lib/mcp/tool-rules"
 import {
@@ -74,6 +77,10 @@ interface Props {
   agentDrift?: Partial<Record<AgentId, DriftInfo>>
   agentStatusesLoading: boolean
   probeState?: McpProbeState
+  /** Sync manual test results back to the rail's probe state map. */
+  onProbeResult?: (server: McpServer, result: McpDiscoveryResult) => void
+  /** Clear a stale probe error in the rail after OAuth re-authentication succeeds. */
+  onClearProbeError?: (serverId: string) => void
   onManageAgents?: () => void
   onToggle: (server: McpServer, enabled: boolean) => void | Promise<void>
   onToggleFavorite: (id: string) => void
@@ -82,8 +89,6 @@ interface Props {
   onExport: (server: McpServer) => void
   onDelete: (server: McpServer) => void
 }
-
-type DetailTab = "overview" | "tools" | "rp" | "logs"
 
 const KNOWN_ORIGINS = new Set([
   "manual",
@@ -122,6 +127,8 @@ export function McpServerDetail({
   agentDrift,
   agentStatusesLoading,
   probeState,
+  onProbeResult,
+  onClearProbeError,
   onManageAgents,
   onToggle,
   onToggleFavorite,
@@ -133,21 +140,37 @@ export function McpServerDetail({
   const t = useTranslations("mcp.detail")
   const tAuth = useTranslations("mcp.auth")
   const tExport = useTranslations("mcp.export")
+  const tList = useTranslations("mcp.list")
   const tRow = useTranslations("mcp.row")
   const tCard = useTranslations("mcp.card")
   const tTest = useTranslations("mcp.test")
   const tTools = useTranslations("mcp.tools")
   const tReach = useTranslations("surfaceReach")
 
-  const [subTab, setSubTab] = useState<DetailTab>("overview")
+  const subTab = useMcpPanelStore((s) => s.detailSubTab)
+  const setSubTab = useMcpPanelStore((s) => s.setDetailSubTab)
   const [rpQuery, setRpQuery] = useState("")
   const [testing, setTesting] = useState(false)
   const [reviewing, setReviewing] = useState(false)
   const [authenticating, setAuthenticating] = useState(false)
   const [testResult, setTestResult] = useState<McpDiscoveryResult | null>(null)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const toolsState = useMcpServerTools(server)
-  const { logs, errorCount } = useMcpServerLogs(server.name, { limit: 30 })
+  // Poll live logs only while the Logs & Metrics sub-tab is visible; one initial
+  // read still drives the error count badge without spawning 2s polling timers
+  // on every server click.
+  const { logs, errorCount } = useMcpServerLogs(server.name, {
+    limit: 30,
+    autoRefresh: subTab === "logs",
+  })
 
   const descriptor = useMemo(
     () => ({ transport: server.transport, config: server.config }),
@@ -155,15 +178,12 @@ export function McpServerDetail({
   )
   const oauth = useMcpOAuthStatus(server.id, server.transport, server.name, descriptor)
 
-  const operations = useLiveQuery(
-    () => (subTab === "logs" ? loadMcpOperationsSnapshot() : Promise.resolve(undefined)),
-    [subTab]
+  const serverOpsQuery = useLiveQuery(
+    () => (subTab === "logs" ? loadMcpServerOperations(server.id) : Promise.resolve(undefined)),
+    [subTab, server.id]
   )
-  const opsLoading = subTab === "logs" && operations === undefined
-  const serverOps = useMemo(
-    () => operations?.servers.find((row) => row.serverId === server.id) ?? null,
-    [operations, server.id]
-  )
+  const opsLoading = subTab === "logs" && serverOpsQuery === undefined
+  const serverOps = serverOpsQuery ?? null
 
   const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
   const label = server.displayName?.trim() || server.name
@@ -259,6 +279,7 @@ export function McpServerDetail({
     try {
       const result = await discoverMcpServerViaSidecar(server)
       setTestResult(result)
+      onProbeResult?.(server, result)
       if (result.ok) {
         await recordMcpCapabilities(server, {
           tools: result.tools,
@@ -301,9 +322,15 @@ export function McpServerDetail({
     setAuthenticating(true)
     try {
       const res = await mcpOAuthAuthenticate(server.id, descriptor)
-      if (res.ok) toast.success(tAuth("success", { name: server.name }))
-      else if (res.status === "denied") toast.error(tAuth("denied", { name: server.name }))
-      else toast.error(tAuth("error", { name: server.name, message: res.message }))
+      if (res.ok) {
+        toast.success(tAuth("success", { name: server.name }))
+        setTestResult((prev) => (prev && !prev.ok ? null : prev))
+        onClearProbeError?.(server.id)
+      } else if (res.status === "denied") {
+        toast.error(tAuth("denied", { name: server.name }))
+      } else {
+        toast.error(tAuth("error", { name: server.name, message: res.message }))
+      }
       await oauth.refetch()
     } catch (err) {
       toast.error(
@@ -317,9 +344,12 @@ export function McpServerDetail({
     }
   }
 
-  const copy = async (value: string, message: string) => {
+  const copy = async (key: string, value: string, message: string) => {
     try {
       await writeClipboardText(value)
+      setCopiedKey(key)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1500)
       toast.success(message)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -519,7 +549,7 @@ export function McpServerDetail({
       {/* 4 Detail Sub-Tabs directly under Header */}
       <Tabs
         value={subTab}
-        onValueChange={(next) => setSubTab(next as DetailTab)}
+        onValueChange={(next) => setSubTab(next as McpDetailSubTab)}
         className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden"
       >
         <div className="shrink-0 overflow-x-auto border-b px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -672,9 +702,14 @@ export function McpServerDetail({
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-6 px-2 text-[11px]"
+                    className={cn(
+                      "h-6 gap-1 px-2 text-[11px]",
+                      copiedKey === "json" &&
+                        "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                    )}
                     onClick={() =>
                       void copy(
+                        "json",
                         buildMcpTransferJson([
                           { name: server.name, transport: server.transport, config },
                         ]),
@@ -682,15 +717,21 @@ export function McpServerDetail({
                       )
                     }
                   >
+                    {copiedKey === "json" && <CheckIcon className="size-3" aria-hidden />}
                     {t("copyJson")}
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    className="h-6 px-2 text-[11px]"
+                    className={cn(
+                      "h-6 gap-1 px-2 text-[11px]",
+                      copiedKey === "cmd" &&
+                        "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                    )}
                     disabled={portableOnly}
                     onClick={() =>
                       void copy(
+                        "cmd",
                         buildMcpInstallCommand(
                           { name: server.name, transport: server.transport, config },
                           "claude-code"
@@ -699,6 +740,7 @@ export function McpServerDetail({
                       )
                     }
                   >
+                    {copiedKey === "cmd" && <CheckIcon className="size-3" aria-hidden />}
                     {t("copyCommand")}
                   </Button>
                 </div>
@@ -861,10 +903,26 @@ export function McpServerDetail({
                 <Input
                   value={rpQuery}
                   onChange={(event) => setRpQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && rpQuery) {
+                      event.preventDefault()
+                      setRpQuery("")
+                    }
+                  }}
                   placeholder={t("rpSearchPlaceholder")}
                   aria-label={t("rpSearchPlaceholder")}
-                  className="h-8 pl-8 text-xs"
+                  className={cn("h-8 pl-8 text-xs", rpQuery && "pr-7")}
                 />
+                {rpQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setRpQuery("")}
+                    aria-label={tList("clearSearch")}
+                    className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 @[560px]/mcp-detail:grid-cols-2">
@@ -913,9 +971,18 @@ export function McpServerDetail({
                             <Button
                               variant="outline"
                               size="sm"
-                              className="h-6 shrink-0 px-2 text-[10.5px]"
-                              onClick={() => void copy(mention, t("copiedMention"))}
+                              className={cn(
+                                "h-6 shrink-0 gap-1 px-2 text-[10.5px]",
+                                copiedKey === `res:${resource.uri}` &&
+                                  "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                              )}
+                              onClick={() =>
+                                void copy(`res:${resource.uri}`, mention, t("copiedMention"))
+                              }
                             >
+                              {copiedKey === `res:${resource.uri}` && (
+                                <CheckIcon className="size-3" aria-hidden />
+                              )}
                               {t("copyMention")}
                             </Button>
                           </div>
@@ -971,9 +1038,18 @@ export function McpServerDetail({
                             <Button
                               variant="outline"
                               size="sm"
-                              className="h-6 shrink-0 px-2 text-[10.5px]"
-                              onClick={() => void copy(slash, t("copiedPrompt"))}
+                              className={cn(
+                                "h-6 shrink-0 gap-1 px-2 text-[10.5px]",
+                                copiedKey === `prompt:${prompt.name}` &&
+                                  "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                              )}
+                              onClick={() =>
+                                void copy(`prompt:${prompt.name}`, slash, t("copiedPrompt"))
+                              }
                             >
+                              {copiedKey === `prompt:${prompt.name}` && (
+                                <CheckIcon className="size-3" aria-hidden />
+                              )}
                               {t("copyPrompt")}
                             </Button>
                           </div>

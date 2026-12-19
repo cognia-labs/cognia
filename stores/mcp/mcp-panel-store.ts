@@ -17,6 +17,7 @@ import type {
 } from "@cognia/agent-config-types"
 
 export type McpPanelTab = "my-servers" | "presets" | "agents" | "health"
+export type McpDetailSubTab = "overview" | "tools" | "rp" | "logs"
 
 export type McpTransportFilter = "all" | McpTransport
 export type McpStatusFilter = "all" | "enabled" | "disabled"
@@ -63,6 +64,8 @@ interface McpPanelStoreState {
    * recent logs — that stays open while the user works through a server.
    */
   detailServerId: string | null
+  /** Active sub-tab in McpServerDetail — preserved when navigating between servers in the rail. */
+  detailSubTab: McpDetailSubTab
   /** Agent / workspace `.mcp.json` import dialog state. */
   importOpen: boolean
   /** Optional agent pre-selected when opening the import dialog (e.g. from drift banner). */
@@ -94,6 +97,7 @@ interface McpPanelStoreState {
   setFilterSheetOpen: (open: boolean) => void
   openDetail: (serverId: string) => void
   closeDetail: () => void
+  setDetailSubTab: (tab: McpDetailSubTab) => void
   openImport: (agent?: AgentId | null, projectCwd?: string | null) => void
   closeImport: () => void
   setTransferOpen: (open: boolean) => void
@@ -113,6 +117,7 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
   deleteTarget: null,
   filterSheetOpen: false,
   detailServerId: null,
+  detailSubTab: "overview",
   importOpen: false,
   importAgent: null,
   importProjectCwd: null,
@@ -147,6 +152,7 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
   setFilterSheetOpen: (filterSheetOpen) => set({ filterSheetOpen }),
   openDetail: (detailServerId) => set({ detailServerId }),
   closeDetail: () => set({ detailServerId: null }),
+  setDetailSubTab: (detailSubTab) => set({ detailSubTab }),
   openImport: (agent = null, projectCwd = null) =>
     set({ importOpen: true, importAgent: agent ?? null, importProjectCwd: projectCwd ?? null }),
   closeImport: () => set({ importOpen: false, importAgent: null, importProjectCwd: null }),

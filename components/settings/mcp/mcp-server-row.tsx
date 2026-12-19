@@ -1,5 +1,6 @@
 "use client"
 
+import { memo } from "react"
 import { useTranslations } from "next-intl"
 import {
   AlertCircleIcon,
@@ -63,7 +64,7 @@ export interface McpServerRowProps {
   onOpen: (id: string) => void
   onToggleSelect: (id: string) => void
   onToggleFavorite: (id: string) => void
-  onToggle: (enabled: boolean) => void | Promise<void>
+  onToggle: (server: McpServer, enabled: boolean) => void | Promise<void>
   onEdit: (id: string) => void
   onClone: (server: McpServer) => void
   onExport: (server: McpServer) => void
@@ -82,7 +83,7 @@ function TransportGlyph({ transport }: { transport: McpTransport }) {
  * enable switch, and overflow menu. Checkboxes render on-demand in multi-select
  * mode so the default rail stays calm and legible at 240–268px.
  */
-export function McpServerRow({
+export const McpServerRow = memo(function McpServerRow({
   server,
   active,
   selected,
@@ -285,7 +286,7 @@ export function McpServerRow({
       >
         <Switch
           checked={server.enabled}
-          onCheckedChange={(value) => void onToggle(value)}
+          onCheckedChange={(value) => void onToggle(server, value)}
           aria-label={
             server.enabled
               ? tRow("disableSwitch", { name: label })
@@ -336,4 +337,4 @@ export function McpServerRow({
       </span>
     </div>
   )
-}
+})

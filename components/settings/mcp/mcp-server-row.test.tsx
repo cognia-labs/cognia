@@ -86,7 +86,7 @@ describe("McpServerRow", () => {
     fireEvent.keyDown(sw, { key: " " })
     expect(handlers.onOpen).not.toHaveBeenCalled()
     fireEvent.click(sw)
-    expect(handlers.onToggle).toHaveBeenCalledWith(false)
+    expect(handlers.onToggle).toHaveBeenCalledWith(server, false)
     expect(handlers.onOpen).not.toHaveBeenCalled()
   })
 

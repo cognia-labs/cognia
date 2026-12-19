@@ -98,6 +98,7 @@ export function McpPanel({ className }: { className?: string }) {
   const setActiveTab = useMcpPanelStore((s) => s.setActiveTab)
   const resetFilters = useMcpPanelStore((s) => s.resetFilters)
   const openDetail = useMcpPanelStore((s) => s.openDetail)
+  const setDetailSubTab = useMcpPanelStore((s) => s.setDetailSubTab)
   const openCreate = useMcpPanelStore((s) => s.openCreate)
   const importOpen = useMcpPanelStore((s) => s.importOpen)
   const importAgent = useMcpPanelStore((s) => s.importAgent)
@@ -125,11 +126,12 @@ export function McpPanel({ className }: { className?: string }) {
     if (pendingServer) {
       resetFilters()
       setActiveTab("my-servers")
+      setDetailSubTab("overview")
       openDetail(pendingServer)
       return
     }
     if (pendingPreset) setActiveTab("presets")
-  }, [pendingPreset, pendingServer, setActiveTab, openDetail, resetFilters])
+  }, [pendingPreset, pendingServer, setActiveTab, setDetailSubTab, openDetail, resetFilters])
 
   // Lowercased names of the servers already configured, so the Preset Market can
   // flag / disable presets that are already added and warn on duplicates. The
@@ -181,6 +183,7 @@ export function McpPanel({ className }: { className?: string }) {
       toast.success(tGallery("addedToast", { name: preset.name }))
       if (preset.auth === "oauth") {
         resetFilters()
+        setDetailSubTab("overview")
         openDetail(created.id)
       }
       setActiveTab("my-servers")

@@ -92,10 +92,24 @@ describe("McpServerListPane", () => {
     expect(screen.getByTestId("mcp-quick-chips")).toBeInTheDocument()
   })
 
-  it("writes the search box back to the store", () => {
+  it("writes the search box back to the store and clears via inline X or Escape", () => {
     renderPane()
-    fireEvent.change(screen.getByLabelText("searchPlaceholder"), { target: { value: "git" } })
+    const input = screen.getByLabelText("searchPlaceholder")
+    fireEvent.change(input, { target: { value: "git" } })
     expect(useMcpPanelStore.getState().search).toBe("git")
+
+    fireEvent.click(screen.getByTestId("mcp-rail-clear-search"))
+    expect(useMcpPanelStore.getState().search).toBe("")
+
+    fireEvent.change(input, { target: { value: "fs" } })
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(useMcpPanelStore.getState().search).toBe("")
+  })
+
+  it("exits multi-select mode on Escape outside inputs", () => {
+    renderPane({ multiSelectMode: true })
+    fireEvent.keyDown(screen.getByTestId("mcp-server-list-pane"), { key: "Escape" })
+    expect(handlers.onSetMultiSelectMode).toHaveBeenCalledWith(false)
   })
 
   it("keeps quick chip aria-pressed consistent with transportFilter and clears transportFilter on click", () => {

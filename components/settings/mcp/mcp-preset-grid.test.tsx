@@ -313,16 +313,20 @@ describe("McpPresetGrid — official registry search", () => {
     expect(onOpenWorkspaceImport).toHaveBeenCalledWith(undefined)
   })
 
-  it("suppresses registry results while a tag filter is active", async () => {
+  it("suppresses registry results while a tag filter is active and surfaces a clear-tag hint", async () => {
     jest.useFakeTimers()
     try {
       render(<McpPresetGrid existingNames={[]} onPresetSelected={jest.fn()} />)
       typeQuery("dev")
       fireEvent.click(screen.getByText("dev"))
+      expect(screen.getByTestId("mcp-registry-tag-hint")).toBeInTheDocument()
       await act(async () => {
         jest.advanceTimersByTime(1000)
       })
       expect(screen.queryByTestId("mcp-registry-results")).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByText("clearTag"))
+      expect(screen.queryByTestId("mcp-registry-tag-hint")).not.toBeInTheDocument()
     } finally {
       jest.useRealTimers()
     }

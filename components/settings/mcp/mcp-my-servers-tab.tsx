@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
@@ -16,7 +16,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { listMcpServers, updateMcpServer } from "@/lib/db/mcp-servers"
 import { recordMcpCapabilities } from "@/lib/mcp/runtime-gateway"
-import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
+import { discoverMcpServerViaSidecar, type McpDiscoveryResult } from "@/lib/mcp/discovery"
 import {
   activeProbeStateForServer,
   mcpServerConfigFingerprint,
@@ -208,8 +208,10 @@ function McpMyServersTabBody({
     return { toolNames: freshest, toolCounts: counts, deniedToolCounts: denied }
   }, [capabilityRows, servers])
 
+  const deferredSearch = useDeferredValue(search)
+
   const visibleServers = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    const q = deferredSearch.trim().toLowerCase()
     return servers.filter((s) => {
       if (transportFilter !== "all" && s.transport !== transportFilter) return false
       if (statusFilter === "enabled" && !s.enabled) return false
@@ -245,7 +247,7 @@ function McpMyServersTabBody({
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [servers, search, transportFilter, statusFilter, trustFilter, toolNames, probeStates])
+  }, [servers, deferredSearch, transportFilter, statusFilter, trustFilter, toolNames, probeStates])
 
   // Keep the detail pane pointed at a row that is actually visible. A still-
   // visible selection is left alone; otherwise the first visible server takes
@@ -333,7 +335,7 @@ function McpMyServersTabBody({
     }
   }, [testingBatch, enabledVisibleServers, testReach.available, t])
 
-  const handleToggle = async (server: McpServer, enabled: boolean) => {
+  const handleToggle = useCallback(async (server: McpServer, enabled: boolean) => {
     try {
       await updateMcpServer(server.id, { enabled })
       loggers.mcp.info("settings.serverToggled", { id: server.id, enabled })
@@ -341,7 +343,58 @@ function McpMyServersTabBody({
       loggers.mcp.error("settings.serverToggleFailed", err, { id: server.id })
       toast.error(err instanceof Error ? err.message : String(err))
     }
-  }
+  }, [])
+
+  const handleToggleFavorite = useCallback(
+    (id: string) => {
+      void toggleFavorite(id)
+    },
+    [toggleFavorite]
+  )
+
+  const handleClone = useCallback(
+    (server: McpServer) => openCreate(cloneServerDraft(server)),
+    [openCreate]
+  )
+
+  const handleExport = useCallback((server: McpServer) => openExport([server.id]), [openExport])
+
+  const handleDelete = useCallback(
+    (server: McpServer) => setDeleteTarget({ serverId: server.id, name: server.name }),
+    [setDeleteTarget]
+  )
+
+  const handleDetailProbeResult = useCallback((server: McpServer, result: McpDiscoveryResult) => {
+    const fingerprint = mcpServerConfigFingerprint(server)
+    setRawProbeStates((prev) => {
+      const next = new Map(prev)
+      next.set(
+        server.id,
+        result.ok
+          ? {
+              status: "ok",
+              fingerprint,
+              toolCount: result.toolCount,
+              durationMs: result.durationMs,
+            }
+          : {
+              status: "error",
+              fingerprint,
+              error: result.error,
+            }
+      )
+      return next
+    })
+  }, [])
+
+  const handleClearProbeError = useCallback((serverId: string) => {
+    setRawProbeStates((prev) => {
+      if (prev.get(serverId)?.status !== "error") return prev
+      const next = new Map(prev)
+      next.delete(serverId)
+      return next
+    })
+  }, [])
 
   const listPane = (
     <McpServerListPane
@@ -369,13 +422,13 @@ function McpMyServersTabBody({
       onOpen={openDetail}
       onToggleSelect={toggleSelection}
       onToggleSelectAll={toggleSelectAll}
-      onToggleFavorite={(id) => void toggleFavorite(id)}
+      onToggleFavorite={handleToggleFavorite}
       onToggle={handleToggle}
       onCreate={() => void blankServerSeed().then(openCreate)}
       onEdit={openEdit}
-      onClone={(server) => openCreate(cloneServerDraft(server))}
-      onExport={(server) => openExport([server.id])}
-      onDelete={(server) => setDeleteTarget({ serverId: server.id, name: server.name })}
+      onClone={handleClone}
+      onExport={handleExport}
+      onDelete={handleDelete}
       onBrowsePresets={() => setActiveTab("presets")}
     />
   )
@@ -389,13 +442,15 @@ function McpMyServersTabBody({
       agentDrift={agentDrift}
       agentStatusesLoading={agentStatusesLoading}
       probeState={probeStates.get(activeServer.id)}
+      onProbeResult={handleDetailProbeResult}
+      onClearProbeError={handleClearProbeError}
       onManageAgents={() => setActiveTab("agents")}
       onToggle={handleToggle}
-      onToggleFavorite={(id) => void toggleFavorite(id)}
+      onToggleFavorite={handleToggleFavorite}
       onEdit={openEdit}
-      onClone={(server) => openCreate(cloneServerDraft(server))}
-      onExport={(server) => openExport([server.id])}
-      onDelete={(server) => setDeleteTarget({ serverId: server.id, name: server.name })}
+      onClone={handleClone}
+      onExport={handleExport}
+      onDelete={handleDelete}
     />
   ) : null
 

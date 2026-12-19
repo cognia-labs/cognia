@@ -10,6 +10,7 @@ import {
   RadioIcon,
   SearchIcon,
   TerminalIcon,
+  XIcon,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -181,6 +182,7 @@ export function McpPresetGrid({
   initialPresetId,
 }: Props) {
   const t = useTranslations("mcp.gallery")
+  const tList = useTranslations("mcp.list")
   const catalog = useMemo(
     () =>
       listMcpPresetCatalog().map((preset) =>
@@ -349,9 +351,25 @@ export function McpPresetGrid({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && query) {
+              event.preventDefault()
+              setQuery("")
+            }
+          }}
           placeholder={t("search")}
-          className="h-8 pl-8 text-xs"
+          className={cn("h-8 pl-8 text-xs", query && "pr-7")}
         />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            aria-label={tList("clearSearch")}
+            className="absolute right-1.5 top-1/2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <XIcon className="size-3" />
+          </button>
+        )}
       </div>
       {allTags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1">
@@ -369,6 +387,20 @@ export function McpPresetGrid({
             />
           ))}
         </div>
+      )}
+      {activeTag && query.trim().length >= REGISTRY_MIN_QUERY && (
+        <p className="text-[11px] text-muted-foreground" data-testid="mcp-registry-tag-hint">
+          {t("registryTagHint")}{" "}
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="h-auto p-0 text-[11px]"
+            onClick={() => setActiveTag(null)}
+          >
+            {t("clearTag")}
+          </Button>
+        </p>
       )}
       {presets.length === 0 && !registry.active ? (
         <p className="rounded-md border border-dashed p-6 text-center text-xs text-muted-foreground">

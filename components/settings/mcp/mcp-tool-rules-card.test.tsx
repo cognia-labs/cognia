@@ -140,8 +140,19 @@ describe("McpToolRulesCard", () => {
     expect(screen.getAllByText('deniedByPattern:{"pattern":"write_*"}')).toHaveLength(2)
   })
 
-  it("filters the tool list", () => {
-    render(<McpToolRulesCard server={server()} />)
+  it("filters the tool list and supports the Only Restricted quick filter toggle", () => {
+    render(
+      <McpToolRulesCard
+        server={server({
+          disallowedTools: ["write_file"],
+          toolPermissionRules: [{ name: "read_file", decision: "ask" }],
+        })}
+      />
+    )
+    expect(screen.getAllByRole("switch")).toHaveLength(3)
+    fireEvent.click(screen.getByTestId("mcp-tools-only-restricted"))
+    expect(screen.getAllByRole("switch")).toHaveLength(2)
+    fireEvent.click(screen.getByTestId("mcp-tools-only-restricted"))
     fireEvent.change(screen.getByLabelText("searchPlaceholder"), { target: { value: "write" } })
     expect(screen.getAllByRole("switch")).toHaveLength(2)
   })
