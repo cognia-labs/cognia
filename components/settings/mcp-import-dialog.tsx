@@ -68,6 +68,8 @@ interface ImportDialogProps {
   onOpenChange?: (open: boolean) => void
   /** Optional agent to auto-preview when opening in controlled mode. */
   initialAgent?: AgentId | null
+  /** Optional project directory to auto-load `.mcp.json` when opening in controlled mode. */
+  initialProjectCwd?: string | null
   /** Fires after a successful import so the parent can refresh chip state. */
   onImported?: () => void
 }
@@ -77,6 +79,7 @@ export function McpImportDialog({
   open: controlledOpen,
   onOpenChange,
   initialAgent = null,
+  initialProjectCwd = null,
   onImported,
 }: ImportDialogProps) {
   const t = useTranslations("mcp.import")
@@ -86,10 +89,12 @@ export function McpImportDialog({
   const open = isControlled ? controlledOpen : uncontrolledOpen
   const [prevOpen, setPrevOpen] = useState(open)
   const [prevInitialAgent, setPrevInitialAgent] = useState(initialAgent)
+  const [prevInitialProjectCwd, setPrevInitialProjectCwd] = useState(initialProjectCwd)
   const [slots, setSlots] = useState<AgentSlot[]>([])
   const [picked, setPicked] = useState<AgentId | "project" | null>(null)
   const [backedOut, setBackedOut] = useState(false)
-  const [projectCwd, setProjectCwd] = useState("")
+  const [projectCwd, setProjectCwd] = useState(initialProjectCwd ?? "")
+  const [projectLoading, setProjectLoading] = useState(false)
   const [projectError, setProjectError] = useState<string | null>(null)
   const [preview, setPreview] = useState<AgentImportPreview | null>(null)
   const [chosen, setChosen] = useState<Set<string>>(new Set())
@@ -104,10 +109,13 @@ export function McpImportDialog({
     if (!open) {
       setPicked(null)
       setBackedOut(false)
+      setProjectLoading(false)
       setProjectError(null)
       setPreview(null)
       setChosen(new Set())
       setStrategy("skip")
+    } else if (initialProjectCwd) {
+      setProjectCwd(initialProjectCwd)
     }
   }
 
@@ -122,15 +130,35 @@ export function McpImportDialog({
     }
   }
 
+  // Sync projectCwd & clear stale preview if `initialProjectCwd` changes.
+  if (initialProjectCwd !== prevInitialProjectCwd) {
+    setPrevInitialProjectCwd(initialProjectCwd)
+    if (initialProjectCwd) setProjectCwd(initialProjectCwd)
+    if (open) {
+      setPicked(null)
+      setBackedOut(false)
+      setProjectError(null)
+      setPreview(null)
+      setChosen(new Set())
+    }
+  }
+
   // Invalidate any in-flight preview request on external controlled close.
   useEffect(() => {
     if (!open) pickReqRef.current += 1
   }, [open])
 
-  // Derive the active agent immediately when opened with `initialAgent` so
-  // Step 2 shows its loading spinner instead of flashing the Step 1 picker.
+  // Derive the active target immediately when opened with `initialAgent` or
+  // `initialProjectCwd` so Step 2 shows its loading spinner instead of flashing Step 1.
   const activePicked: AgentId | "project" | null =
-    picked ?? (open && initialAgent && !backedOut ? initialAgent : null)
+    picked ??
+    (open && !backedOut
+      ? initialAgent
+        ? initialAgent
+        : initialProjectCwd
+          ? "project"
+          : null
+      : null)
 
   // Probe each agent on open. Cheap: parallel IPC.
   useEffect(() => {
@@ -242,10 +270,50 @@ export function McpImportDialog({
     }
   }, [open, initialAgent, backedOut])
 
+  // When opened with a pre-targeted workspace cwd (from the Presets `.mcp.json`
+  // auto-detection banner), load that project's `.mcp.json` preview immediately.
+  useEffect(() => {
+    if (!open || initialAgent || !initialProjectCwd || backedOut || !isTauri()) return
+    const reqId = ++pickReqRef.current
+    void previewProjectMcpImport(initialProjectCwd)
+      .then((p) => {
+        if (pickReqRef.current !== reqId) return
+        if (!p.exists) {
+          setPicked(null)
+          setBackedOut(true)
+          setProjectError(t("projectNotFound"))
+          return
+        }
+        if (p.parseError) {
+          setPicked(null)
+          setBackedOut(true)
+          setProjectError(t("projectParseError", { error: p.parseError }))
+          return
+        }
+        setPreview({
+          agent: "claude-code",
+          exists: p.exists,
+          parseError: p.parseError,
+          drafts: p.drafts,
+        })
+        setChosen(new Set(p.drafts.map((d) => d.name)))
+      })
+      .catch((err) => {
+        if (pickReqRef.current !== reqId) return
+        setPicked(null)
+        setBackedOut(true)
+        setProjectError(err instanceof Error ? err.message : String(err))
+      })
+    return () => {
+      pickReqRef.current += 1
+    }
+  }, [open, initialAgent, initialProjectCwd, backedOut, t])
+
   const onPickProject = async () => {
     const cwd = projectCwd.trim()
-    if (!cwd) return
+    if (!cwd || projectLoading) return
     const reqId = ++pickReqRef.current
+    setProjectLoading(true)
     setProjectError(null)
     try {
       const p = await previewProjectMcpImport(cwd)
@@ -270,6 +338,8 @@ export function McpImportDialog({
     } catch (err) {
       if (pickReqRef.current !== reqId) return
       setProjectError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (pickReqRef.current === reqId) setProjectLoading(false)
     }
   }
 
@@ -367,9 +437,10 @@ export function McpImportDialog({
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={!projectCwd.trim()}
+                  disabled={!projectCwd.trim() || projectLoading}
                   onClick={() => void onPickProject()}
                 >
+                  {projectLoading && <Loader2Icon className="mr-1.5 size-3.5 animate-spin" />}
                   {t("projectProbe")}
                 </Button>
               </div>

@@ -102,6 +102,15 @@ describe("McpToolRulesCard", () => {
     )
     expect(document.activeElement).toBe(askRadio)
   })
+
+  it("restores radio focus to the persisted checked option if updateMcpServer rejects", async () => {
+    ;(updateMcpServer as jest.Mock).mockRejectedValueOnce(new Error("db locked"))
+    render(<McpToolRulesCard server={server()} />)
+    const readGroup = screen.getByRole("radiogroup", { name: 'policyAria:{"name":"read_file"}' })
+    const defRadio = within(readGroup).getByRole("radio", { name: "policyDefault" })
+    fireEvent.keyDown(readGroup, { key: "ArrowRight" })
+    await waitFor(() => expect(document.activeElement).toBe(defRadio))
+  })
   it("renders one switch per discovered tool", () => {
     render(<McpToolRulesCard server={server()} />)
     expect(screen.getAllByRole("switch")).toHaveLength(3)
@@ -137,13 +146,23 @@ describe("McpToolRulesCard", () => {
     expect(screen.getAllByRole("switch")).toHaveLength(2)
   })
 
-  it("denies only the filtered subset in bulk", async () => {
-    render(<McpToolRulesCard server={server()} />)
+  it("denies only the filtered subset in bulk and clears stale per-tool policies on them", async () => {
+    render(
+      <McpToolRulesCard
+        server={server({
+          toolPermissionRules: [
+            { name: "read_file", decision: "ask" },
+            { name: "write_file", decision: "ask" },
+          ],
+        })}
+      />
+    )
     fireEvent.change(screen.getByLabelText("searchPlaceholder"), { target: { value: "write" } })
     fireEvent.click(screen.getByText("denyAll"))
     await waitFor(() =>
       expect(updateMcpServer).toHaveBeenCalledWith("mcp_1", {
         disallowedTools: ["write_dir", "write_file"],
+        toolPermissionRules: [{ name: "read_file", decision: "ask" }],
       })
     )
   })
@@ -157,10 +176,10 @@ describe("McpToolRulesCard", () => {
     )
   })
 
-  it("turns the current filter into a rule", async () => {
+  it("turns the current filter into a rule with live glob preview", async () => {
     render(<McpToolRulesCard server={server()} />)
     fireEvent.change(screen.getByLabelText("searchPlaceholder"), { target: { value: "write" } })
-    fireEvent.click(screen.getByText("denyMatching"))
+    fireEvent.click(screen.getByText('denyMatchingPattern:{"pattern":"*write*"}'))
     await waitFor(() =>
       expect(updateMcpServer).toHaveBeenCalledWith("mcp_1", {
         disallowedToolPatterns: ["*write*"],
@@ -170,7 +189,7 @@ describe("McpToolRulesCard", () => {
 
   it("hides the rule shortcut when nothing is filtered", () => {
     render(<McpToolRulesCard server={server()} />)
-    expect(screen.queryByText("denyMatching")).not.toBeInTheDocument()
+    expect(screen.queryByText(/denyMatchingPattern/)).not.toBeInTheDocument()
   })
 
   it("adds a rule typed into the rule box", async () => {
@@ -236,16 +255,23 @@ describe("McpToolRulesCard", () => {
     expect(screen.getByText("spawn ENOENT")).toBeInTheDocument()
   })
 
-  it("renders ToolAnnotations title and destructive badge on discovered tool rows", () => {
+  it("renders ToolAnnotations title and read-only/idempotent/open-world/destructive badges", () => {
     toolsState.tools = [
       {
         name: "drop_table",
         description: "Drops a table",
-        annotations: { title: "Drop Table", destructiveHint: true },
+        annotations: {
+          title: "Drop Table",
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
       },
     ]
     render(<McpToolRulesCard server={server()} />)
     expect(screen.getByText("(Drop Table)")).toBeInTheDocument()
+    expect(screen.getByText("idempotentHint")).toBeInTheDocument()
+    expect(screen.getByText("openWorldHint")).toBeInTheDocument()
     expect(screen.getByTestId("mcp-tool-destructive-drop_table")).toHaveTextContent(
       "destructiveHint"
     )

@@ -60,21 +60,21 @@ export function McpDriftBanner({ servers, onImportAgent }: McpDriftBannerProps) 
     if (!s.agent.writable || !s.exists || s.parseError) return false
     if (dismissed.has(s.agent.id)) return false
     const d = drift[s.agent.id]
-    return d != null && d.missing.length > 0
+    return d != null && (d.missing.length > 0 || d.unmanaged.length > 0)
   })
 
   if (drifters.length === 0) return null
 
-  const onResync = async (agentId: AgentId) => {
+  const onResync = async (agentId: AgentId, displayName: string) => {
     setBusy((b) => new Set(b).add(agentId))
     try {
       const r = await syncToAgent(agentId)
       if (r.ok) {
-        toast.success(t("resyncSuccess", { agent: agentId, count: r.count }))
+        toast.success(t("resyncSuccess", { agent: displayName, count: r.count }))
       } else if ("skipped" in r && r.skipped) {
-        toast.message(tAgents("syncSkippedGeneric", { agent: agentId, reason: r.reason }))
+        toast.message(tAgents("syncSkippedGeneric", { agent: displayName, reason: r.reason }))
       } else if ("error" in r) {
-        toast.error(tAgents("syncFailed", { agent: agentId, error: r.error }))
+        toast.error(tAgents("syncFailed", { agent: displayName, error: r.error }))
       }
       refresh()
     } finally {
@@ -131,9 +131,14 @@ export function McpDriftBanner({ servers, onImportAgent }: McpDriftBannerProps) 
                   <span className="font-medium">{status.agent.displayName}</span>
                 </Button>
                 <span className="text-[10px] text-muted-foreground">
-                  {t("missingCount", { count: d.missing.length })}
-                  {d.unmanaged.length > 0 &&
-                    ` · ${t("unmanagedCount", { count: d.unmanaged.length })}`}
+                  {[
+                    d.missing.length > 0 ? t("missingCount", { count: d.missing.length }) : null,
+                    d.unmanaged.length > 0
+                      ? t("unmanagedCount", { count: d.unmanaged.length })
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
                 <div className="flex-1" />
                 {d.unmanaged.length > 0 && onImportAgent && (
@@ -147,20 +152,22 @@ export function McpDriftBanner({ servers, onImportAgent }: McpDriftBannerProps) 
                     {t("importUnmanaged")}
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-6 px-2 text-[11px]"
-                  onClick={() => void onResync(status.agent.id)}
-                  disabled={isBusy}
-                >
-                  {isBusy ? (
-                    <Loader2Icon className="mr-1 size-3 animate-spin" />
-                  ) : (
-                    <RefreshCwIcon className="mr-1 size-3" />
-                  )}
-                  {t("resync")}
-                </Button>
+                {d.missing.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => void onResync(status.agent.id, status.agent.displayName)}
+                    disabled={isBusy}
+                  >
+                    {isBusy ? (
+                      <Loader2Icon className="mr-1 size-3 animate-spin" />
+                    ) : (
+                      <RefreshCwIcon className="mr-1 size-3" />
+                    )}
+                    {t("resync")}
+                  </Button>
+                )}
                 <Button
                   size="icon"
                   variant="ghost"

@@ -196,23 +196,24 @@ describe("McpMyServersTab", () => {
     expect(useMcpPanelStore.getState().selection.size).toBe(0)
   })
 
-  it("filters via the quick status chips including combined needs-review", () => {
+  it("filters via the quick status chips including attention (pending, legacy, blocked, probe error)", () => {
     mockServers = [
       server("a", { enabled: true, trust: { state: "trusted" } }),
       server("b", { enabled: false, trust: { state: "pending" } }),
       server("c", { enabled: true }), // legacy unreviewed
+      server("d", { enabled: false, trust: { state: "blocked" } }),
     ]
     render(<McpMyServersTab />)
-    expect(screen.getByTestId("server-list")).toHaveTextContent("3")
+    expect(screen.getByTestId("server-list")).toHaveTextContent("4")
 
     fireEvent.click(screen.getByTestId("mcp-chip-enabled"))
     expect(screen.getByTestId("server-list")).toHaveTextContent("2")
 
     fireEvent.click(screen.getByTestId("mcp-chip-review"))
-    expect(screen.getByTestId("server-list")).toHaveTextContent("2")
+    expect(screen.getByTestId("server-list")).toHaveTextContent("3")
 
     fireEvent.click(screen.getByTestId("mcp-chip-all"))
-    expect(screen.getByTestId("server-list")).toHaveTextContent("3")
+    expect(screen.getByTestId("server-list")).toHaveTextContent("4")
   })
 
   it("renders the list when servers exist", () => {

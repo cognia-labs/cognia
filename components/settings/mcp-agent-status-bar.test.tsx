@@ -39,6 +39,12 @@ const statusesMock = {
     },
     {
       agent: { id: "cline", writable: false, displayName: "Cline" },
+      path: "/home/.cline/mcp.json",
+      exists: true,
+      inFileCount: 1,
+    },
+    {
+      agent: { id: "roo-code", writable: false, displayName: "Roo Code" },
       path: null,
       exists: false,
       inFileCount: 0,
@@ -62,21 +68,22 @@ beforeEach(() => {
 })
 
 describe("<McpAgentStatusBar />", () => {
-  it("renders detected agents upfront and collapses undetected / read-only adapters until expanded", () => {
+  it("renders detected agents (including detected read-only) upfront and collapses undetected adapters", () => {
     render(<McpAgentStatusBar />)
     expect(screen.queryByTestId("mcp-agents-unavailable")).not.toBeInTheDocument()
     expect(screen.getByTestId("mcp-agent-status-bar")).toBeInTheDocument()
     expect(screen.getByText("Claude Code")).toBeInTheDocument()
     expect(screen.getByText("VS Code")).toBeInTheDocument()
+    expect(screen.getByText("Cline")).toBeInTheDocument()
     expect(screen.getByText("mcp.agents.parseError")).toBeInTheDocument()
 
-    // Undetected & read-only adapters start collapsed.
+    // Undetected adapters start collapsed.
     expect(screen.queryByText("Windsurf")).not.toBeInTheDocument()
-    expect(screen.queryByText("Cline")).not.toBeInTheDocument()
+    expect(screen.queryByText("Roo Code")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("mcp-agents-toggle-other"))
     expect(screen.getByText("Windsurf")).toBeInTheDocument()
-    expect(screen.getByText("Cline")).toBeInTheDocument()
+    expect(screen.getByText("Roo Code")).toBeInTheDocument()
   })
 
   it("explains itself instead of vanishing when it cannot run", () => {

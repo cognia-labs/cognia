@@ -191,10 +191,14 @@ describe("McpServerDetail", () => {
     expect(rules).toHaveTextContent("mcp_1")
     expect(rules).toHaveAttribute("data-embedded", "true")
 
-    // Resources & Prompts sub-tab with exact copyable @mention and /mcp__ slash command
+    // Resources & Prompts sub-tab with search filter and exact copyable @mention / /mcp__ slash command
     await user.click(screen.getByTestId("mcp-subtab-rp"))
     expect(await screen.findByText("README")).toBeInTheDocument()
     expect(screen.getByText("/mcp__filesystem__summarize")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("rpSearchPlaceholder"), { target: { value: "README" } })
+    expect(screen.getByText("README")).toBeInTheDocument()
+    expect(screen.queryByText("/mcp__filesystem__summarize")).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("rpSearchPlaceholder"), { target: { value: "" } })
     fireEvent.click(screen.getByText("copyMention"))
     await waitFor(() =>
       expect(writeClipboardText).toHaveBeenCalledWith("@filesystem-mcp_1:file:///README.md")
@@ -297,6 +301,45 @@ describe("McpServerDetail", () => {
       />
     )
     expect(screen.queryByText("reviewTitle")).not.toBeInTheDocument()
+  })
+
+  it("surfaces multi-issue action banner, cwd / allowPrivateNetwork metadata, and RP discovery errors", async () => {
+    const user = userEvent.setup()
+    mockOAuthRef.status = "expired"
+    mockToolsState.error = "timeout reading capabilities"
+    renderDetail({
+      server: server({
+        transport: "http",
+        trust: { state: "pending" },
+        config: { url: "https://api.example.com/mcp", allowPrivateNetwork: true },
+      }),
+      probeState: { status: "error", fingerprint: "fp", error: "401 unauthorized" },
+    })
+
+    // All three concurrent blockers appear together with every CTA.
+    expect(screen.getByText('multiIssueTitle:{"count":3}')).toBeInTheDocument()
+    expect(screen.getByText('issueProbeFailed:{"error":"401 unauthorized"}')).toBeInTheDocument()
+    expect(screen.getByText("retryTest")).toBeInTheDocument()
+    expect(screen.getByTestId("mcp-detail-private-net")).toBeInTheDocument()
+
+    // Overflow menu exposes Re-authenticate even when Review trust holds the primary CTA.
+    await user.click(screen.getByTestId("mcp-detail-more"))
+    expect(await screen.findAllByText("reauthenticate")).toHaveLength(2)
+    await user.keyboard("{Escape}")
+
+    // Resources & Prompts sub-tab surfaces discovery errors instead of swallowing them.
+    await user.click(screen.getByTestId("mcp-subtab-rp"))
+    expect(await screen.findByTestId("mcp-rp-error")).toHaveTextContent(
+      "timeout reading capabilities"
+    )
+    mockToolsState.error = null
+  })
+
+  it("shows stdio cwd metadata when configured", () => {
+    renderDetail({
+      server: server({ config: { command: "npx", args: ["pkg"], cwd: "/workspace/app" } }),
+    })
+    expect(screen.getByTestId("mcp-detail-cwd")).toHaveTextContent("/workspace/app")
   })
 
   it("promotes Re-authenticate when a trusted remote server's OAuth token is expired", async () => {

@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import {
   CheckCircle2Icon,
   CopyIcon,
+  FolderIcon,
   GlobeIcon,
   KeyRoundIcon,
   MoreHorizontalIcon,
@@ -16,6 +17,7 @@ import {
   RadioIcon,
   RefreshCwIcon,
   ScrollTextIcon,
+  SearchIcon,
   ShareIcon,
   ShieldCheckIcon,
   StarIcon,
@@ -33,6 +35,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -103,21 +106,7 @@ function TransportAvatarIcon({ transport }: { transport: McpTransport }) {
 }
 
 /**
- * Container-queried 4-sub-tab detail workspace for one MCP server:
- *
- * - Header: compact identity + 4 controls (enable switch, smart primary CTA,
- *   Edit, overflow menu) — down from 8 buttons.
- * - Sub-tabs directly below the header (zero redundant KPI strip, so the entire
- *   Overview fits above the fold at Tauri's default 1200×800 inside Settings'
- *   real `p-6` padding):
- *     1. Overview — unified action banner + Connection & Credentials + Detected Agents
- *     2. Tools & Rules — exposure switches, Default/Ask/Deny segmented policy, globs, orphans
- *     3. Resources & Prompts — copyable `@mention` and `/mcp__*` chat surfaces
- *     4. Logs & Metrics — per-server operations metrics + live bridged log stream
- *
- * Boxed surfaces use plain `rounded-lg border bg-card` containers rather than
- * `<Card>` because `[data-settings-panel]` in `app/globals.css` globally
- * flattens `[data-slot="card"]`.
+ * Container-queried 4-sub-tab detail workspace for one MCP server.
  */
 export function McpServerDetail({
   server,
@@ -140,9 +129,11 @@ export function McpServerDetail({
   const tRow = useTranslations("mcp.row")
   const tCard = useTranslations("mcp.card")
   const tTest = useTranslations("mcp.test")
+  const tTools = useTranslations("mcp.tools")
   const tReach = useTranslations("surfaceReach")
 
   const [subTab, setSubTab] = useState<DetailTab>("overview")
+  const [rpQuery, setRpQuery] = useState("")
   const [testing, setTesting] = useState(false)
   const [reviewing, setReviewing] = useState(false)
   const [authenticating, setAuthenticating] = useState(false)
@@ -161,6 +152,7 @@ export function McpServerDetail({
     () => (subTab === "logs" ? loadMcpOperationsSnapshot() : Promise.resolve(undefined)),
     [subTab]
   )
+  const opsLoading = subTab === "logs" && operations === undefined
   const serverOps = useMemo(
     () => operations?.servers.find((row) => row.serverId === server.id) ?? null,
     [operations, server.id]
@@ -172,8 +164,29 @@ export function McpServerDetail({
   const needsTrustReview = trustState === "pending" || trustState === "legacy"
   const oauthExpired = server.transport !== "stdio" && oauth.status === "expired"
   const config = server.config as Record<string, unknown>
+  const cwdValue =
+    server.transport === "stdio" && typeof config.cwd === "string" && config.cwd.trim().length > 0
+      ? config.cwd.trim()
+      : null
+  const allowPrivateNetwork = server.transport !== "stdio" && config.allowPrivateNetwork === true
   const portableOnly = requiresPortableMcpJson(server)
   const summaryLine = summarizeServer(server)
+
+  // Surface any active failure from either a manual test or a batch connectivity probe.
+  const latestFailureError =
+    testResult && !testResult.ok
+      ? (testResult.error ?? tTest("unknownError"))
+      : probeState?.status === "error"
+        ? (probeState.error ?? tRow("probeDiscoveryFailed"))
+        : null
+
+  const activeIssues = useMemo(() => {
+    const list: string[] = []
+    if (needsTrustReview) list.push(t("issueTrustReview", { revision: server.revision ?? 1 }))
+    if (oauthExpired) list.push(t("issueOAuthExpired"))
+    if (latestFailureError) list.push(t("issueProbeFailed", { error: latestFailureError }))
+    return list
+  }, [needsTrustReview, oauthExpired, latestFailureError, server.revision, t])
 
   const deniedToolCount = useMemo(() => {
     if (toolsState.tools.length === 0) return 0
@@ -194,6 +207,28 @@ export function McpServerDetail({
     () => detectedAgents.filter((status) => server.appsEnabled?.[status.agent.id] === true).length,
     [detectedAgents, server.appsEnabled]
   )
+
+  const filteredResources = useMemo(() => {
+    const q = rpQuery.trim().toLowerCase()
+    if (!q) return toolsState.resources
+    return toolsState.resources.filter((r) =>
+      [r.name ?? "", r.uri, r.description ?? "", r.mimeType ?? ""].some((s) =>
+        s.toLowerCase().includes(q)
+      )
+    )
+  }, [toolsState.resources, rpQuery])
+
+  const filteredPrompts = useMemo(() => {
+    const q = rpQuery.trim().toLowerCase()
+    if (!q) return toolsState.prompts
+    return toolsState.prompts.filter((p) =>
+      [
+        p.name,
+        p.description ?? "",
+        ...(p.arguments?.map((a) => `${a.name} ${a.description ?? ""}`) ?? []),
+      ].some((s) => s.toLowerCase().includes(q))
+    )
+  }, [toolsState.prompts, rpQuery])
 
   const runTest = async () => {
     if (testing) return
@@ -273,8 +308,8 @@ export function McpServerDetail({
   }
 
   const secretCount = Object.keys((config.env ?? config.headers ?? {}) as object).length
-  const hasActionBanner = needsTrustReview || oauthExpired || probeState?.status === "error"
   const rpTotal = toolsState.resourceCount + toolsState.promptCount
+  const updatedDate = server.updatedAt ? new Date(server.updatedAt).toLocaleDateString() : "—"
 
   return (
     <div
@@ -308,6 +343,7 @@ export function McpServerDetail({
               )}
               {testResult && (
                 <span
+                  title={testResult.ok ? undefined : (testResult.error ?? tTest("unknownError"))}
                   className={cn(
                     "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px]",
                     testResult.ok
@@ -416,6 +452,12 @@ export function McpServerDetail({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
+              {needsTrustReview && oauthExpired && (
+                <DropdownMenuItem disabled={authenticating} onSelect={() => void runReauth()}>
+                  <KeyRoundIcon className="size-3.5" />
+                  {tAuth("reauthenticate")}
+                </DropdownMenuItem>
+              )}
               {(needsTrustReview || oauthExpired) && (
                 <DropdownMenuItem
                   disabled={testing || !testReach.available}
@@ -455,7 +497,7 @@ export function McpServerDetail({
         </div>
       </div>
 
-      {/* 4 Detail Sub-Tabs directly under Header (zero redundant KPI strip!) */}
+      {/* 4 Detail Sub-Tabs directly under Header */}
       <Tabs
         value={subTab}
         onValueChange={(next) => setSubTab(next as DetailTab)}
@@ -524,30 +566,43 @@ export function McpServerDetail({
           className="mt-0 min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3"
           data-testid="mcp-detail-overview"
         >
-          {hasActionBanner && (
+          {activeIssues.length > 0 && (
             <div
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5"
               data-testid="mcp-detail-action-banner"
             >
               <div className="min-w-0 space-y-0.5">
-                <p className="text-xs font-medium">
-                  {needsTrustReview
-                    ? t("reviewTitle")
-                    : oauthExpired
-                      ? t("oauthExpiredTitle")
-                      : t("probeErrorTitle")}
-                </p>
-                <p className="text-[11px] text-muted-foreground">
-                  {needsTrustReview
-                    ? t("reviewBody")
-                    : oauthExpired
-                      ? t("oauthExpiredBody")
-                      : probeState?.status === "error"
-                        ? (probeState.error ?? tRow("probeDiscoveryFailed"))
-                        : tRow("probeDiscoveryFailed")}
-                </p>
+                {activeIssues.length === 1 ? (
+                  <>
+                    <p className="text-xs font-medium">
+                      {needsTrustReview
+                        ? t("reviewTitle")
+                        : oauthExpired
+                          ? t("oauthExpiredTitle")
+                          : t("probeErrorTitle")}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {needsTrustReview
+                        ? t("reviewBody")
+                        : oauthExpired
+                          ? t("oauthExpiredBody")
+                          : latestFailureError}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs font-medium">
+                      {t("multiIssueTitle", { count: activeIssues.length })}
+                    </p>
+                    <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
+                      {activeIssues.map((issue) => (
+                        <li key={issue}>{issue}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {needsTrustReview && (
                   <Button
                     size="sm"
@@ -574,7 +629,7 @@ export function McpServerDetail({
                     {tAuth("reauthenticate")}
                   </Button>
                 )}
-                {!needsTrustReview && !oauthExpired && probeState?.status === "error" && (
+                {latestFailureError && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -635,12 +690,36 @@ export function McpServerDetail({
               <pre className="overflow-x-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed">
                 {summaryLine || t("nothingConfigured")}
               </pre>
+              {(cwdValue || allowPrivateNetwork) && (
+                <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
+                  {cwdValue && (
+                    <span
+                      className="inline-flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono"
+                      data-testid="mcp-detail-cwd"
+                      title={cwdValue}
+                    >
+                      <FolderIcon className="size-3 shrink-0" aria-hidden />
+                      <span className="truncate">{cwdValue}</span>
+                    </span>
+                  )}
+                  {allowPrivateNetwork && (
+                    <Badge
+                      variant="secondary"
+                      className="h-5 px-1.5 text-[10px]"
+                      data-testid="mcp-detail-private-net"
+                    >
+                      {t("privateNetworkAllowed")}
+                    </Badge>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <span>
                   {t("metaInline", {
                     origin: formatOrigin(server.origin, t),
                     revision: server.revision ?? 1,
                     secrets: secretCount,
+                    updated: updatedDate,
                   })}
                 </span>
                 <McpAuthButton
@@ -708,6 +787,7 @@ export function McpServerDetail({
               size="sm"
               className="h-7 text-xs"
               disabled={!toolsState.canDiscover || toolsState.discovering}
+              title={toolsState.canDiscover ? t("rpRefreshTooltip") : tTools("desktopOnly")}
               onClick={() => void toolsState.discover()}
             >
               {toolsState.discovering ? (
@@ -719,129 +799,152 @@ export function McpServerDetail({
             </Button>
           </div>
 
+          {toolsState.error && (
+            <p className="text-xs text-destructive" data-testid="mcp-rp-error">
+              {toolsState.error}
+            </p>
+          )}
+
           {rpTotal === 0 ? (
             <div className="rounded-lg border border-dashed bg-card p-6 text-center">
               <p className="text-xs text-muted-foreground">
-                {toolsState.loading ? t("rpLoading") : t("rpEmpty")}
+                {toolsState.loading
+                  ? t("rpLoading")
+                  : toolsState.canDiscover
+                    ? t("rpEmpty")
+                    : tTools("desktopOnly")}
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 @[560px]/mcp-detail:grid-cols-2">
-              {/* Resources column */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-semibold">
-                  {t("rpResourcesHeading", { count: toolsState.resourceCount })}
-                </h3>
-                {toolsState.resources.length === 0 ? (
-                  <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-                    {t("rpNoResources")}
-                  </p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {toolsState.resources.map((resource) => {
-                      const mention = mcpResourceMention(server, resource.uri)
-                      return (
-                        <div
-                          key={resource.uri}
-                          className="flex items-start justify-between gap-2 rounded-lg border bg-card p-2.5"
-                          data-testid={`mcp-resource-row-${resource.uri}`}
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-xs font-medium">
-                                {resource.name || resource.uri}
-                              </span>
-                              {resource.mimeType && (
-                                <Badge
-                                  variant="secondary"
-                                  className="h-4 px-1 font-mono text-[9px]"
-                                >
-                                  {resource.mimeType}
-                                </Badge>
-                              )}
-                            </div>
-                            <p className="truncate font-mono text-[10px] text-muted-foreground">
-                              {mention}
-                            </p>
-                            {resource.description && (
-                              <p className="line-clamp-2 text-[10.5px] text-muted-foreground">
-                                {resource.description}
-                              </p>
-                            )}
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-6 shrink-0 px-2 text-[10.5px]"
-                            onClick={() => void copy(mention, t("copiedMention"))}
-                          >
-                            {t("copyMention")}
-                          </Button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
+            <>
+              <div className="relative">
+                <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={rpQuery}
+                  onChange={(event) => setRpQuery(event.target.value)}
+                  placeholder={t("rpSearchPlaceholder")}
+                  aria-label={t("rpSearchPlaceholder")}
+                  className="h-8 pl-8 text-xs"
+                />
               </div>
 
-              {/* Prompts column */}
-              <div className="space-y-2">
-                <h3 className="text-xs font-semibold">
-                  {t("rpPromptsHeading", { count: toolsState.promptCount })}
-                </h3>
-                {toolsState.prompts.length === 0 ? (
-                  <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-                    {t("rpNoPrompts")}
-                  </p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {toolsState.prompts.map((prompt) => {
-                      const slash = mcpPromptSlashCommand(server, prompt.name)
-                      return (
-                        <div
-                          key={prompt.name}
-                          className="flex items-start justify-between gap-2 rounded-lg border bg-card p-2.5"
-                          data-testid={`mcp-prompt-row-${prompt.name}`}
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <p className="truncate font-mono text-[11.5px] font-semibold">
-                              {slash}
-                            </p>
-                            {prompt.description && (
-                              <p className="line-clamp-2 text-[10.5px] text-muted-foreground">
-                                {prompt.description}
-                              </p>
-                            )}
-                            {prompt.arguments && prompt.arguments.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
-                                <span>{t("rpArgsLabel")}</span>
-                                {prompt.arguments.map((arg) => (
-                                  <code
-                                    key={arg.name}
-                                    className="rounded bg-muted px-1 py-px font-mono text-[10px]"
-                                  >
-                                    {arg.name}
-                                    {arg.required ? "*" : ""}
-                                  </code>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-6 shrink-0 px-2 text-[10.5px]"
-                            onClick={() => void copy(slash, t("copiedPrompt"))}
+              <div className="grid grid-cols-1 gap-3 @[560px]/mcp-detail:grid-cols-2">
+                {/* Resources column */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold">
+                    {t("rpResourcesHeading", { count: filteredResources.length })}
+                  </h3>
+                  {filteredResources.length === 0 ? (
+                    <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+                      {rpQuery.trim() ? t("rpNoMatch") : t("rpNoResources")}
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {filteredResources.map((resource) => {
+                        const mention = mcpResourceMention(server, resource.uri)
+                        return (
+                          <div
+                            key={resource.uri}
+                            className="flex items-start justify-between gap-2 rounded-lg border bg-card p-2.5"
+                            data-testid={`mcp-resource-row-${resource.uri}`}
                           >
-                            {t("copyPrompt")}
-                          </Button>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-xs font-medium">
+                                  {resource.name || resource.uri}
+                                </span>
+                                {resource.mimeType && (
+                                  <Badge
+                                    variant="secondary"
+                                    className="h-4 px-1 font-mono text-[9px]"
+                                  >
+                                    {resource.mimeType}
+                                  </Badge>
+                                )}
+                              </div>
+                              <p className="truncate font-mono text-[10px] text-muted-foreground">
+                                {mention}
+                              </p>
+                              {resource.description && (
+                                <p className="line-clamp-2 text-[10.5px] text-muted-foreground">
+                                  {resource.description}
+                                </p>
+                              )}
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-6 shrink-0 px-2 text-[10.5px]"
+                              onClick={() => void copy(mention, t("copiedMention"))}
+                            >
+                              {t("copyMention")}
+                            </Button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Prompts column */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold">
+                    {t("rpPromptsHeading", { count: filteredPrompts.length })}
+                  </h3>
+                  {filteredPrompts.length === 0 ? (
+                    <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+                      {rpQuery.trim() ? t("rpNoMatch") : t("rpNoPrompts")}
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {filteredPrompts.map((prompt) => {
+                        const slash = mcpPromptSlashCommand(server, prompt.name)
+                        return (
+                          <div
+                            key={prompt.name}
+                            className="flex items-start justify-between gap-2 rounded-lg border bg-card p-2.5"
+                            data-testid={`mcp-prompt-row-${prompt.name}`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <p className="truncate font-mono text-[11.5px] font-semibold">
+                                {slash}
+                              </p>
+                              {prompt.description && (
+                                <p className="line-clamp-2 text-[10.5px] text-muted-foreground">
+                                  {prompt.description}
+                                </p>
+                              )}
+                              {prompt.arguments && prompt.arguments.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
+                                  <span>{t("rpArgsLabel")}</span>
+                                  {prompt.arguments.map((arg) => (
+                                    <code
+                                      key={arg.name}
+                                      className="rounded bg-muted px-1 py-px font-mono text-[10px]"
+                                    >
+                                      {arg.name}
+                                      {arg.required ? "*" : ""}
+                                    </code>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-6 shrink-0 px-2 text-[10.5px]"
+                              onClick={() => void copy(slash, t("copiedPrompt"))}
+                            >
+                              {t("copyPrompt")}
+                            </Button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
+            </>
           )}
         </TabsContent>
 
@@ -852,20 +955,35 @@ export function McpServerDetail({
           data-testid="mcp-detail-logs"
         >
           <div className="grid grid-cols-2 gap-2 @[480px]/mcp-detail:grid-cols-4">
-            <MetricBox label={t("metricEvents")} value={String(serverOps?.events ?? 0)} />
+            <MetricBox
+              label={t("metricEvents")}
+              value={opsLoading ? "—" : String(serverOps?.events ?? 0)}
+            />
             <MetricBox
               label={t("metricFailureRate")}
-              value={new Intl.NumberFormat(undefined, {
-                style: "percent",
-                maximumFractionDigits: 1,
-              }).format(serverOps?.failureRate ?? 0)}
-              danger={(serverOps?.failures ?? 0) > 0}
+              value={
+                opsLoading
+                  ? "—"
+                  : new Intl.NumberFormat(undefined, {
+                      style: "percent",
+                      maximumFractionDigits: 1,
+                    }).format(serverOps?.failureRate ?? 0)
+              }
+              danger={!opsLoading && (serverOps?.failures ?? 0) > 0}
             />
             <MetricBox
               label={t("metricConnectP95")}
-              value={serverOps?.connectP95Ms === undefined ? "—" : `${serverOps.connectP95Ms}ms`}
+              value={
+                opsLoading || serverOps?.connectP95Ms === undefined
+                  ? "—"
+                  : `${serverOps.connectP95Ms}ms`
+              }
             />
-            <MetricBox label={t("metricLastError")} value={serverOps?.lastErrorCode ?? "—"} mono />
+            <MetricBox
+              label={t("metricLastError")}
+              value={opsLoading ? "—" : (serverOps?.lastErrorCode ?? "—")}
+              mono
+            />
           </div>
 
           <div className="rounded-lg border bg-card p-3">

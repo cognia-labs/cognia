@@ -101,6 +101,7 @@ export function McpPanel({ className }: { className?: string }) {
   const openCreate = useMcpPanelStore((s) => s.openCreate)
   const importOpen = useMcpPanelStore((s) => s.importOpen)
   const importAgent = useMcpPanelStore((s) => s.importAgent)
+  const importProjectCwd = useMcpPanelStore((s) => s.importProjectCwd)
   const openImport = useMcpPanelStore((s) => s.openImport)
   const closeImport = useMcpPanelStore((s) => s.closeImport)
   const setTransferOpen = useMcpPanelStore((s) => s.setTransferOpen)
@@ -151,7 +152,7 @@ export function McpPanel({ className }: { className?: string }) {
       agentStatuses.filter((status) => {
         if (!status.agent.writable || !status.exists || status.parseError) return false
         const info = agentDrift[status.agent.id]
-        return info != null && info.missing.length > 0
+        return info != null && (info.missing.length > 0 || info.unmanaged.length > 0)
       }).length,
     [agentStatuses, agentDrift]
   )
@@ -294,9 +295,21 @@ export function McpPanel({ className }: { className?: string }) {
             {activeTab === "presets" && (
               <div className="min-h-0 w-full flex-1 overflow-y-auto p-3 sm:p-4">
                 <McpPresetGrid
+                  key={pendingPreset ?? "default"}
                   existingNames={existingNames}
                   onPresetSelected={onPresetSelected}
-                  onOpenWorkspaceImport={isTauri() ? () => openImport() : undefined}
+                  onManageExisting={(presetId) => {
+                    const match = servers.find(
+                      (s) => s.name.toLowerCase() === presetId.toLowerCase()
+                    )
+                    if (!match) return
+                    resetFilters()
+                    openDetail(match.id)
+                    setActiveTab("my-servers")
+                  }}
+                  onOpenWorkspaceImport={
+                    isTauri() ? (cwd) => openImport(null, cwd ?? null) : undefined
+                  }
                   initialPresetId={pendingPreset ?? undefined}
                 />
               </div>
@@ -328,6 +341,7 @@ export function McpPanel({ className }: { className?: string }) {
           if (!next) closeImport()
         }}
         initialAgent={importAgent}
+        initialProjectCwd={importProjectCwd}
         onImported={refreshAgentStatuses}
       />
       <McpTransferDialog onImported={refreshAgentStatuses} />

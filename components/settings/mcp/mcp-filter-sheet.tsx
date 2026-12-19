@@ -35,6 +35,7 @@ import { MCP_TRANSPORT_VALUES } from "./mcp-server-utils"
 
 const STATUS_OPTIONS: Exclude<McpStatusFilter, "all">[] = ["enabled", "disabled"]
 const TRUST_OPTIONS: Exclude<McpTrustFilter, "all">[] = [
+  "attention",
   "needs-review",
   "pending",
   "legacy",

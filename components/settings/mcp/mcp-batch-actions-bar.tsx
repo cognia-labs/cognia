@@ -6,7 +6,6 @@ import { PowerIcon, RefreshCwIcon, ShareIcon, Trash2Icon, XIcon } from "lucide-r
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { deleteMcpServer, updateMcpServer } from "@/lib/db/mcp-servers"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { MOBILE_DURATION, MOBILE_EASE } from "@/lib/ui/motion"
@@ -96,8 +95,8 @@ export function McpBatchActionsBar({ servers }: Props) {
           }
           className="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2"
         >
-          <Card
-            className="pointer-events-auto flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1.5 px-3 py-2 shadow-lg"
+          <div
+            className="pointer-events-auto flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1.5 rounded-xl border bg-popover px-3 py-2 text-popover-foreground shadow-lg"
             data-testid="mcp-batch-actions-bar"
           >
             <span className="text-xs font-medium">{t("selectedCount", { count })}</span>
@@ -142,7 +141,7 @@ export function McpBatchActionsBar({ servers }: Props) {
             >
               <XIcon className="size-3.5" />
             </Button>
-          </Card>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>

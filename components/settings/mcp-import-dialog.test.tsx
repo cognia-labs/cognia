@@ -47,8 +47,13 @@ const previewAgentImport = jest.fn(async (..._args: unknown[]) => ({
     { name: "remote-ok", transport: "http", config: { url: "https://remote/mcp" } },
   ],
 }))
+const previewProjectMcpImport = jest.fn(async (..._args: unknown[]) => ({
+  exists: true,
+  drafts: [{ name: "team-srv", transport: "http", config: { url: "https://team/mcp" } }],
+}))
 jest.mock("@/lib/mcp/agent-config-sync", () => ({
   previewAgentImport: (...a: unknown[]) => previewAgentImport(...a),
+  previewProjectMcpImport: (...a: unknown[]) => previewProjectMcpImport(...a),
 }))
 
 const bulkImportMcpServers = jest.fn(async (..._a: unknown[]) => ({
@@ -260,6 +265,12 @@ describe("McpImportDialog", () => {
     rerender(<McpImportDialog open={false} onOpenChange={onOpenChange} initialAgent={null} />)
     rerender(<McpImportDialog open onOpenChange={onOpenChange} initialAgent={null} />)
     expect(await screen.findByText("Claude Code")).toBeInTheDocument()
+  })
+
+  it("auto-previews initialProjectCwd when opened from the workspace .mcp.json banner", async () => {
+    render(<McpImportDialog open onOpenChange={jest.fn()} initialProjectCwd="/repo/cognia" />)
+    expect(await screen.findByText("https://team/mcp")).toBeInTheDocument()
+    expect(previewProjectMcpImport).toHaveBeenCalledWith("/repo/cognia")
   })
 
   it("returns to the agent picker instead of spinning indefinitely when previewAgentImport rejects", async () => {

@@ -86,6 +86,7 @@ export function McpHealthTab() {
   }, [])
 
   useEffect(() => {
+    if (!desktop) return
     let cancelled = false
     getMcpServerStatus()
       .then((s) => {
@@ -95,10 +96,10 @@ export function McpHealthTab() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [desktop])
 
   useEffect(() => {
-    if (segment !== "inbound") return
+    if (!desktop || segment !== "inbound") return
     let cancelled = false
     listMcpAuditLog({ deniedOnly, limit: 100 })
       .then((r) => {
@@ -108,7 +109,7 @@ export function McpHealthTab() {
     return () => {
       cancelled = true
     }
-  }, [segment, deniedOnly])
+  }, [desktop, segment, deniedOnly])
 
   useEffect(() => {
     if (!desktop || segment !== "ops") return
@@ -290,7 +291,9 @@ export function McpHealthTab() {
             <h3 className="text-xs font-semibold">{t("operationsTitle")}</h3>
             <p className="text-[11px] text-muted-foreground">{t("operationsSubtitle")}</p>
           </div>
-          {(operations?.servers.length ?? 0) === 0 ? (
+          {!desktop ? (
+            <p className="text-xs text-muted-foreground">{t("desktopOnly")}</p>
+          ) : (operations?.servers.length ?? 0) === 0 ? (
             <p className="text-xs text-muted-foreground">{t("operationsEmpty")}</p>
           ) : (
             <div className="overflow-x-auto">
@@ -351,7 +354,9 @@ export function McpHealthTab() {
 
           <div className="space-y-2 border-t pt-3">
             <p className="text-xs font-semibold">{t("syncTitle")}</p>
-            {(operations?.sync.length ?? 0) === 0 ? (
+            {!desktop ? (
+              <p className="text-xs text-muted-foreground">{t("desktopOnly")}</p>
+            ) : (operations?.sync.length ?? 0) === 0 ? (
               <p className="text-xs text-muted-foreground">{t("syncEmpty")}</p>
             ) : (
               <div className="overflow-x-auto">
@@ -493,7 +498,9 @@ export function McpHealthTab() {
             </div>
           </div>
 
-          {rows.length === 0 ? (
+          {!desktop ? (
+            <p className="py-4 text-center text-xs text-muted-foreground">{t("desktopOnly")}</p>
+          ) : rows.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">{t("auditEmpty")}</p>
           ) : (
             <div className="overflow-x-auto" data-testid="mcp-health-audit-scroll">

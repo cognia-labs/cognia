@@ -140,12 +140,21 @@ export function McpServerListPane({
     needsReviewCount ??
     servers.filter((s) => {
       const st = s.trust?.state ?? "legacy"
-      return st === "pending" || st === "legacy"
+      return (
+        st === "pending" ||
+        st === "legacy" ||
+        st === "blocked" ||
+        probeStates?.get(s.id)?.status === "error"
+      )
     }).length
 
   const chipAllActive = transportFilter === "all" && statusFilter === "all" && trustFilter === "all"
-  const chipEnabledActive = statusFilter === "enabled" && trustFilter === "all"
-  const chipReviewActive = trustFilter === "needs-review" || trustFilter === "pending"
+  const chipEnabledActive =
+    transportFilter === "all" && statusFilter === "enabled" && trustFilter === "all"
+  const chipReviewActive =
+    transportFilter === "all" &&
+    statusFilter === "all" &&
+    (trustFilter === "attention" || trustFilter === "needs-review" || trustFilter === "pending")
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="mcp-server-list-pane">
@@ -289,6 +298,7 @@ export function McpServerListPane({
             type="button"
             aria-pressed={chipEnabledActive}
             onClick={() => {
+              setTransportFilter("all")
               setTrustFilter("all")
               setStatusFilter(chipEnabledActive ? "all" : "enabled")
             }}
@@ -306,8 +316,9 @@ export function McpServerListPane({
             type="button"
             aria-pressed={chipReviewActive}
             onClick={() => {
+              setTransportFilter("all")
               setStatusFilter("all")
-              setTrustFilter(chipReviewActive ? "all" : "needs-review")
+              setTrustFilter(chipReviewActive ? "all" : "attention")
             }}
             data-testid="mcp-chip-review"
             className={cn(

@@ -10,6 +10,25 @@ jest.mock("next-intl", () => ({
 // Keep the registry off the network in every test in this file.
 jest.mock("@/lib/mcp/registry/client", () => ({ searchRegistry: jest.fn() }))
 
+const mockIsTauri = jest.fn(() => true)
+jest.mock("@/lib/tauri", () => ({ isTauri: () => mockIsTauri() }))
+jest.mock("@/stores/chat", () => ({
+  useChatStore: (sel: (s: { activeSessionId: string | null }) => unknown) =>
+    sel({ activeSessionId: "sess-1" }),
+}))
+const mockGetSession = jest.fn().mockResolvedValue({ id: "sess-1" })
+jest.mock("@/lib/db/sessions", () => ({ getSession: (...a: unknown[]) => mockGetSession(...a) }))
+const mockResolveEffectiveCwd = jest.fn().mockResolvedValue(null)
+jest.mock("@/lib/chat/session-effective-cwd", () => ({
+  resolveEffectiveCwdForSession: (...a: unknown[]) => mockResolveEffectiveCwd(...a),
+}))
+const mockPreviewProjectMcp = jest
+  .fn()
+  .mockResolvedValue({ exists: false, drafts: [], parseError: undefined })
+jest.mock("@/lib/mcp/agent-config-sync", () => ({
+  previewProjectMcpImport: (...a: unknown[]) => mockPreviewProjectMcp(...a),
+}))
+
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { searchRegistry } from "@/lib/mcp/registry/client"
 import type { McpPreset } from "@/lib/mcp/presets"
@@ -25,6 +44,11 @@ beforeEach(() => {
   __resetMcpServerPresetsForTesting()
   searchRegistryMock.mockReset()
   searchRegistryMock.mockResolvedValue({ presets: [], nextCursor: null })
+  mockIsTauri.mockReturnValue(true)
+  mockResolveEffectiveCwd.mockReset().mockResolvedValue(null)
+  mockPreviewProjectMcp
+    .mockReset()
+    .mockResolvedValue({ exists: false, drafts: [], parseError: undefined })
 })
 
 function registryPreset(overrides: Partial<McpPreset> = {}): McpPreset {
@@ -237,7 +261,45 @@ describe("McpPresetGrid — official registry search", () => {
     expect(onPresetSelected).toHaveBeenCalledTimes(1)
   })
 
-  it("renders workspace .mcp.json import banner when onOpenWorkspaceImport is provided", () => {
+  it("auto-detects active workspace .mcp.json and passes detected cwd to onOpenWorkspaceImport", async () => {
+    const onOpenWorkspaceImport = jest.fn()
+    mockResolveEffectiveCwd.mockResolvedValue("/repo/cognia")
+    mockPreviewProjectMcp.mockResolvedValue({
+      exists: true,
+      drafts: [
+        { name: "github", transport: "http", config: { url: "https://a" } },
+        { name: "context7", transport: "http", config: { url: "https://b" } },
+      ],
+    })
+    render(
+      <McpPresetGrid
+        existingNames={["github"]}
+        onPresetSelected={jest.fn()}
+        onOpenWorkspaceImport={onOpenWorkspaceImport}
+      />
+    )
+    expect(
+      await screen.findByText('workspaceDetectedTitle:{"cwd":"/repo/cognia"}')
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByText('workspaceDetectedAction:{"count":1}'))
+    expect(onOpenWorkspaceImport).toHaveBeenCalledWith("/repo/cognia")
+  })
+
+  it("offers a Manage jump button on already-added presets when onManageExisting is provided", () => {
+    const onManageExisting = jest.fn()
+    render(
+      <McpPresetGrid
+        existingNames={["github"]}
+        onPresetSelected={jest.fn()}
+        onManageExisting={onManageExisting}
+      />
+    )
+    const card = screen.getByTestId("mcp-preset-added-github")
+    fireEvent.click(card.querySelector("button")!)
+    expect(onManageExisting).toHaveBeenCalledWith("github")
+  })
+
+  it("renders fallback workspace .mcp.json import banner when no .mcp.json is detected", () => {
     const onOpenWorkspaceImport = jest.fn()
     render(
       <McpPresetGrid
@@ -248,7 +310,7 @@ describe("McpPresetGrid — official registry search", () => {
     )
     expect(screen.getByTestId("mcp-workspace-import-banner")).toBeInTheDocument()
     fireEvent.click(screen.getByText("workspaceImportAction"))
-    expect(onOpenWorkspaceImport).toHaveBeenCalledTimes(1)
+    expect(onOpenWorkspaceImport).toHaveBeenCalledWith(undefined)
   })
 
   it("suppresses registry results while a tag filter is active", async () => {

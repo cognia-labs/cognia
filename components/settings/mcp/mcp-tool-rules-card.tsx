@@ -132,7 +132,7 @@ function McpToolRulesView({
     disallowedTools?: string[]
     disallowedToolPatterns?: string[]
     toolPermissionRules?: McpServer["toolPermissionRules"]
-  }) => {
+  }): Promise<boolean> => {
     setSaving(true)
     try {
       await updateMcpServer(server.id, patch)
@@ -141,9 +141,11 @@ function McpToolRulesView({
         explicit: patch.disallowedTools?.length,
         patterns: patch.disallowedToolPatterns?.length,
       })
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
       loggers.mcp.error("settings.toolRulesUpdateFailed", err, { id: server.id })
+      return false
     } finally {
       setSaving(false)
     }
@@ -159,17 +161,23 @@ function McpToolRulesView({
     })
   }
 
-  const setPolicy = (name: string, decision: PolicyChoice) => {
+  const setPolicy = (name: string, decision: PolicyChoice): Promise<boolean> => {
     const next = policies.filter((rule) => rule.name !== name)
     if (decision === "ask" || decision === "deny") next.push({ name, decision })
-    void persist({ toolPermissionRules: normalizeToolPermissionRules(next) })
+    return persist({ toolPermissionRules: normalizeToolPermissionRules(next) })
   }
 
   const denyAllFiltered = () => {
     const names = filtered
       .filter((tool) => matchingToolPatterns(tool.name, rules).length === 0)
       .map((tool) => tool.name)
-    void persist({ disallowedTools: normalizeToolRuleList([...explicit, ...names]) })
+    const deniedSet = new Set(names)
+    void persist({
+      disallowedTools: normalizeToolRuleList([...explicit, ...names]),
+      ...(policies.some((rule) => deniedSet.has(rule.name))
+        ? { toolPermissionRules: policies.filter((rule) => !deniedSet.has(rule.name)) }
+        : {}),
+    })
   }
 
   const allowAllFiltered = () => {
@@ -250,7 +258,7 @@ function McpToolRulesView({
                 title={t("denyMatchingTooltip")}
               >
                 <CircleSlashIcon className="mr-1 size-3.5" />
-                {t("denyMatching")}
+                {t("denyMatchingPattern", { pattern: `*${query.trim()}*` })}
               </Button>
             )}
             <Button
@@ -352,10 +360,12 @@ function McpToolRulesView({
                 </span>
               )}
             </div>
-            {patternDraft.trim() && !isToolPattern(patternDraft) && (
+            {patternDraft.trim() && !isToolPattern(patternDraft) ? (
               <p className="text-[10px] text-amber-600 dark:text-amber-400">
                 {t("patternLiteral")}
               </p>
+            ) : (
+              <p className="text-[10px] text-muted-foreground">{t("patternsHint")}</p>
             )}
           </div>
 
@@ -419,6 +429,16 @@ function McpToolRulesView({
                               {t("readOnlyHint")}
                             </Badge>
                           )}
+                          {tool.annotations?.idempotentHint === true && (
+                            <Badge variant="secondary" className="h-4 px-1 text-[9px]">
+                              {t("idempotentHint")}
+                            </Badge>
+                          )}
+                          {tool.annotations?.openWorldHint === true && (
+                            <Badge variant="outline" className="h-4 px-1 text-[9px]">
+                              {t("openWorldHint")}
+                            </Badge>
+                          )}
                           {tool.annotations?.destructiveHint === true && (
                             <Badge
                               variant="destructive"
@@ -467,11 +487,18 @@ function McpToolRulesView({
                                       : -1
                             if (nextIdx < 0) return
                             event.preventDefault()
+                            const groupEl = event.currentTarget
                             const nextValue = POLICY_ORDER[nextIdx]!
-                            setPolicy(tool.name, nextValue)
-                            event.currentTarget
+                            groupEl
                               .querySelector<HTMLButtonElement>(`[data-policy="${nextValue}"]`)
                               ?.focus()
+                            void setPolicy(tool.name, nextValue).then((ok) => {
+                              if (!ok) {
+                                groupEl
+                                  .querySelector<HTMLButtonElement>('[aria-checked="true"]')
+                                  ?.focus()
+                              }
+                            })
                           }}
                         >
                           {(

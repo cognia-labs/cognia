@@ -2,22 +2,35 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { ExternalLinkIcon, FolderOpenIcon, Loader2Icon, SearchIcon } from "lucide-react"
+import {
+  ExternalLinkIcon,
+  FolderOpenIcon,
+  GlobeIcon,
+  Loader2Icon,
+  RadioIcon,
+  SearchIcon,
+  TerminalIcon,
+} from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
+import { isTauri } from "@/lib/tauri"
 import type { McpPreset } from "@/lib/mcp/presets"
 import { listMcpPresetCatalog } from "@/lib/mcp/preset-catalog"
 import { searchRegistry } from "@/lib/mcp/registry/client"
+import { useChatStore } from "@/stores/chat"
+import type { McpTransport } from "@cognia/agent-config-types"
 
 interface Props {
   existingNames: string[]
   onPresetSelected: (preset: McpPreset, values: Record<string, string>) => void
+  /** Navigate directly to an already-added preset in My Servers. */
+  onManageExisting?: (presetId: string) => void
   /** Desktop-only shortcut to open the workspace `.mcp.json` / agent import dialog. */
-  onOpenWorkspaceImport?: () => void
+  onOpenWorkspaceImport?: (detectedCwd?: string) => void
   /**
    * Catalog id to land on, from the `?preset=` deep link that the Discover
    * preset inspector emits. Seeds the search box so the card is visible, and
@@ -35,23 +48,15 @@ interface RegistryState {
   presets: McpPreset[]
   loading: boolean
   failed: boolean
-  /** True once a query has actually been searched (so we can show "no results"). */
   searched: boolean
-  /** False when the registry shouldn't be consulted at all — hides the section. */
   active: boolean
 }
 
-/**
- * Live search against the official MCP Registry, layered under the curated
- * catalog. Only runs for a real query — browsing with no term would just dump
- * whatever the registry happens to return first, which isn't useful. A tag
- * filter means the user is narrowing the curated set, so registry results are
- * suppressed rather than shown ignoring the filter.
- *
- * The result is tagged with the query it came from, so everything except the
- * fetch itself is derived at render. That keeps the effect free of synchronous
- * setState and means a stale page can never be shown against a newer query.
- */
+interface WorkspaceMcpProbe {
+  cwd: string
+  unimportedNames: string[]
+}
+
 function useRegistrySearch(query: string, activeTag: string | null): RegistryState {
   const q = query.trim()
   const active = !activeTag && q.length >= REGISTRY_MIN_QUERY
@@ -72,8 +77,6 @@ function useRegistrySearch(query: string, activeTag: string | null): RegistrySta
           }
         })
         .catch(() => {
-          // Offline or registry down: the curated catalog still works, so fail
-          // quietly into an inline notice instead of a toast.
           if (!controller.signal.aborted) setResult({ query: q, presets: [], failed: true })
         })
     }, REGISTRY_DEBOUNCE_MS)
@@ -95,9 +98,56 @@ function useRegistrySearch(query: string, activeTag: string | null): RegistrySta
 }
 
 /**
- * Pre-fill a preset's configure step from whatever the definition already
- * carries, so a field the preset hard-codes shows up filled instead of blank.
+ * Probes the active workspace's `.mcp.json` (on desktop) via the same effective
+ * cwd chain `resolveSendOptions` uses (session → active workspace → character →
+ * app default), returning the path and names of servers not yet configured.
  */
+function useWorkspaceMcpDetection(
+  enabled: boolean,
+  existingNames: readonly string[]
+): WorkspaceMcpProbe | null {
+  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  const [raw, setRaw] = useState<{ cwd: string; draftNames: string[] } | null>(null)
+
+  useEffect(() => {
+    if (!enabled || !isTauri()) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const [{ getSession }, { resolveEffectiveCwdForSession }, { previewProjectMcpImport }] =
+          await Promise.all([
+            import("@/lib/db/sessions"),
+            import("@/lib/chat/session-effective-cwd"),
+            import("@/lib/mcp/agent-config-sync"),
+          ])
+        const session = activeSessionId ? await getSession(activeSessionId).catch(() => null) : null
+        const cwd = await resolveEffectiveCwdForSession(session)
+        if (cancelled || !cwd) return
+        const preview = await previewProjectMcpImport(cwd)
+        if (cancelled) return
+        if (preview.exists && !preview.parseError && preview.drafts.length > 0) {
+          setRaw({ cwd, draftNames: preview.drafts.map((d) => d.name) })
+        } else {
+          setRaw(null)
+        }
+      } catch {
+        if (!cancelled) setRaw(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, activeSessionId])
+
+  return useMemo(() => {
+    if (!raw) return null
+    const existingSet = new Set(existingNames.map((n) => n.toLowerCase()))
+    const unimportedNames = raw.draftNames.filter((name) => !existingSet.has(name.toLowerCase()))
+    if (unimportedNames.length === 0) return null
+    return { cwd: raw.cwd, unimportedNames }
+  }, [raw, existingNames])
+}
+
 function seedFieldValues(preset: McpPreset): Record<string, string> {
   const initial: Record<string, string> = {}
   const env = (preset.config.env as Record<string, string> | undefined) ?? {}
@@ -112,15 +162,21 @@ function seedFieldValues(preset: McpPreset): Record<string, string> {
   return initial
 }
 
+function TransportBadgeIcon({ transport }: { transport: McpTransport }) {
+  if (transport === "stdio") return <TerminalIcon className="size-3.5" aria-hidden />
+  if (transport === "sse") return <RadioIcon className="size-3.5" aria-hidden />
+  return <GlobeIcon className="size-3.5" aria-hidden />
+}
+
 /**
- * The MCP preset "market" — the catalog from the legacy gallery dialog,
- * flattened into a full tab. Search + tag filtering pick a preset; presets
- * that require fields drop into an inline configure step before emitting
- * `onPresetSelected`. Field-less presets (and "Custom") emit immediately.
+ * The MCP preset & discovery tab: real active-workspace `.mcp.json` detection
+ * banner on desktop, unified search + tag chips, curated presets, and official
+ * MCP Registry v0.1 search results.
  */
 export function McpPresetGrid({
   existingNames,
   onPresetSelected,
+  onManageExisting,
   onOpenWorkspaceImport,
   initialPresetId,
 }: Props) {
@@ -133,10 +189,6 @@ export function McpPresetGrid({
     [t]
   )
 
-  // `?preset=` lands on the card, not merely on the tab. Resolved as INITIAL
-  // state rather than in an effect: the id is present on the first render (it
-  // comes from the URL), so an effect would only re-render, and would then
-  // need a ref to stop reopening the configure step on every keystroke.
   const deepLinked = initialPresetId
     ? (catalog.find((entry) => entry.id === initialPresetId) ?? null)
     : null
@@ -146,10 +198,10 @@ export function McpPresetGrid({
   const [values, setValues] = useState<Record<string, string>>(() =>
     configurableDeepLink ? seedFieldValues(configurableDeepLink) : {}
   )
-  // Seeded so that backing out of the configure step leaves the user looking
-  // at the card they asked for rather than the whole catalog.
   const [query, setQuery] = useState(deepLinked?.name ?? "")
   const [activeTag, setActiveTag] = useState<string | null>(null)
+
+  const workspaceProbe = useWorkspaceMcpDetection(Boolean(onOpenWorkspaceImport), existingNames)
 
   const allTags = useMemo(() => {
     const set = new Set<string>()
@@ -256,18 +308,38 @@ export function McpPresetGrid({
           <div className="flex min-w-0 items-center gap-2.5">
             <FolderOpenIcon className="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
             <div className="min-w-0">
-              <p className="text-xs font-medium">{t("workspaceImportTitle")}</p>
-              <p className="text-[11px] text-muted-foreground">{t("workspaceImportSubtitle")}</p>
+              {workspaceProbe ? (
+                <>
+                  <p className="truncate text-xs font-medium text-blue-700 dark:text-blue-300">
+                    {t("workspaceDetectedTitle", { cwd: workspaceProbe.cwd })}
+                  </p>
+                  <p className="truncate text-[11px] text-muted-foreground">
+                    {t("workspaceDetectedSubtitle", {
+                      count: workspaceProbe.unimportedNames.length,
+                      names: workspaceProbe.unimportedNames.slice(0, 4).join(", "),
+                    })}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs font-medium">{t("workspaceImportTitle")}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("workspaceImportSubtitle")}
+                  </p>
+                </>
+              )}
             </div>
           </div>
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant={workspaceProbe ? "default" : "outline"}
             className="h-7 shrink-0 text-xs"
-            onClick={onOpenWorkspaceImport}
+            onClick={() => onOpenWorkspaceImport(workspaceProbe?.cwd)}
           >
-            {t("workspaceImportAction")}
+            {workspaceProbe
+              ? t("workspaceDetectedAction", { count: workspaceProbe.unimportedNames.length })
+              : t("workspaceImportAction")}
           </Button>
         </div>
       )}
@@ -310,9 +382,14 @@ export function McpPresetGrid({
                 key={p.id}
                 preset={p}
                 taken={existingNames.includes(p.id.toLowerCase()) && p.id !== "custom"}
+                source="preset"
                 takenLabel={t("addedBadge")}
+                manageLabel={t("manageExisting")}
                 oauthLabel={t("oauthBadge")}
+                noAuthLabel={t("noAuthBadge")}
+                registryLabel={t("registryBadge")}
                 onPick={handlePick}
+                onManage={onManageExisting ? () => onManageExisting(p.id) : undefined}
               />
             ))}
           </div>
@@ -344,9 +421,14 @@ export function McpPresetGrid({
                   key={p.id}
                   preset={p}
                   taken={existingNames.includes(p.id.toLowerCase())}
+                  source="registry"
                   takenLabel={t("addedBadge")}
+                  manageLabel={t("manageExisting")}
                   oauthLabel={t("oauthBadge")}
+                  noAuthLabel={t("noAuthBadge")}
+                  registryLabel={t("registryBadge")}
                   onPick={handlePick}
+                  onManage={onManageExisting ? () => onManageExisting(p.id) : undefined}
                 />
               ))}
             </div>
@@ -357,20 +439,77 @@ export function McpPresetGrid({
   )
 }
 
-/** One clickable card in either grid. `h-full` keeps a row's cards aligned. */
 function PresetCard({
   preset,
   taken,
+  source,
   takenLabel,
+  manageLabel,
   oauthLabel,
+  noAuthLabel,
+  registryLabel,
   onPick,
+  onManage,
 }: {
   preset: McpPreset
   taken: boolean
+  source: "preset" | "registry"
   takenLabel: string
+  manageLabel: string
   oauthLabel: string
+  noAuthLabel: string
+  registryLabel: string
   onPick: (preset: McpPreset) => void
+  onManage?: () => void
 }) {
+  const isNoAuth =
+    preset.id !== "custom" &&
+    preset.auth !== "oauth" &&
+    preset.fields.every((f) => !f.secret && f.required === false)
+
+  if (taken && onManage) {
+    return (
+      <div
+        className="flex h-full flex-col justify-between gap-2 rounded-lg border bg-card p-3 text-left"
+        data-testid={`mcp-preset-added-${preset.id}`}
+      >
+        <div className="w-full space-y-1">
+          <div className="flex w-full items-center gap-2">
+            <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+              <TransportBadgeIcon transport={preset.transport} />
+            </span>
+            <span className="flex-1 truncate text-xs font-semibold">{preset.name}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[9.5px] font-medium">
+              {takenLabel}
+            </Badge>
+          </div>
+          <p className="line-clamp-2 text-[11px] text-muted-foreground">{preset.description}</p>
+        </div>
+        <div className="flex w-full items-center justify-between gap-1.5 pt-0.5">
+          <div className="flex items-center gap-1">
+            <span className="rounded bg-muted px-1.5 py-px font-mono text-[9.5px] uppercase text-muted-foreground">
+              {preset.transport}
+            </span>
+            {source === "registry" && (
+              <span className="rounded bg-blue-500/10 px-1.5 py-px text-[9.5px] font-medium text-blue-700 dark:text-blue-300">
+                {registryLabel}
+              </span>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            onClick={onManage}
+          >
+            {manageLabel}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <Button
       type="button"
@@ -381,13 +520,23 @@ function PresetCard({
     >
       <div className="w-full space-y-1">
         <div className="flex w-full items-center gap-2">
-          <span className="text-lg leading-none">{preset.icon}</span>
+          <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+            <TransportBadgeIcon transport={preset.transport} />
+          </span>
           <span className="flex-1 truncate text-xs font-semibold">{preset.name}</span>
-          {taken && (
+          {taken ? (
             <Badge variant="secondary" className="h-4 px-1.5 text-[9.5px] font-medium">
               {takenLabel}
             </Badge>
-          )}
+          ) : source === "registry" ? (
+            <span className="rounded bg-blue-500/10 px-1.5 py-px text-[9.5px] font-medium text-blue-700 dark:text-blue-300">
+              {registryLabel}
+            </span>
+          ) : isNoAuth ? (
+            <span className="rounded bg-emerald-500/10 px-1.5 py-px text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300">
+              {noAuthLabel}
+            </span>
+          ) : null}
         </div>
         <p className="line-clamp-2 text-[11px] text-muted-foreground">{preset.description}</p>
       </div>

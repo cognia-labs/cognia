@@ -25,7 +25,7 @@ export type McpStatusFilter = "all" | "enabled" | "disabled"
  * question with an action attached — an unreviewed server cannot connect at
  * all, so finding those is different from browsing.
  */
-export type McpTrustFilter = "all" | "needs-review" | McpServerTrustState
+export type McpTrustFilter = "all" | "attention" | "needs-review" | McpServerTrustState
 
 /** The minimal server shape the editor seeds from (no id/timestamps). */
 export type McpEditorSeed = Pick<
@@ -67,6 +67,8 @@ interface McpPanelStoreState {
   importOpen: boolean
   /** Optional agent pre-selected when opening the import dialog (e.g. from drift banner). */
   importAgent: AgentId | null
+  /** Optional workspace directory pre-selected to auto-load `.mcp.json`. */
+  importProjectCwd: string | null
   /** Paste-to-import dialog (install command / JSON). */
   transferOpen: boolean
   /**
@@ -92,7 +94,7 @@ interface McpPanelStoreState {
   setFilterSheetOpen: (open: boolean) => void
   openDetail: (serverId: string) => void
   closeDetail: () => void
-  openImport: (agent?: AgentId | null) => void
+  openImport: (agent?: AgentId | null, projectCwd?: string | null) => void
   closeImport: () => void
   setTransferOpen: (open: boolean) => void
   openExport: (serverIds: string[]) => void
@@ -113,6 +115,7 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
   detailServerId: null,
   importOpen: false,
   importAgent: null,
+  importProjectCwd: null,
   transferOpen: false,
   exportTarget: null,
 
@@ -144,8 +147,9 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
   setFilterSheetOpen: (filterSheetOpen) => set({ filterSheetOpen }),
   openDetail: (detailServerId) => set({ detailServerId }),
   closeDetail: () => set({ detailServerId: null }),
-  openImport: (agent = null) => set({ importOpen: true, importAgent: agent ?? null }),
-  closeImport: () => set({ importOpen: false, importAgent: null }),
+  openImport: (agent = null, projectCwd = null) =>
+    set({ importOpen: true, importAgent: agent ?? null, importProjectCwd: projectCwd ?? null }),
+  closeImport: () => set({ importOpen: false, importAgent: null, importProjectCwd: null }),
   setTransferOpen: (transferOpen) => set({ transferOpen }),
   openExport: (serverIds) => set({ exportTarget: { serverIds } }),
   closeExport: () => set({ exportTarget: null }),

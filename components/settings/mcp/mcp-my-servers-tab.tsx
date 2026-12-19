@@ -130,14 +130,43 @@ function McpMyServersTabBody({
 
   const servers = useMemo(() => liveServers ?? [], [liveServers])
 
+  const [rawProbeStates, setRawProbeStates] = useState<Map<string, McpProbeState>>(() => new Map())
+  const [testingBatch, setTestingBatch] = useState(false)
+  const probeAbortRef = useRef<AbortController | null>(null)
+  const liveServersRef = useRef(servers)
+  useEffect(() => {
+    liveServersRef.current = servers
+  }, [servers])
+  const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
+
+  useEffect(() => {
+    return () => {
+      probeAbortRef.current?.abort()
+    }
+  }, [])
+
+  const probeStates = useMemo(() => {
+    const active = new Map<string, McpProbeState>()
+    for (const server of servers) {
+      const valid = activeProbeStateForServer(server, rawProbeStates.get(server.id))
+      if (valid) active.set(server.id, valid)
+    }
+    return active
+  }, [servers, rawProbeStates])
+
   const enabledCount = useMemo(() => servers.filter((s) => s.enabled).length, [servers])
-  const needsReviewCount = useMemo(
+  const needsAttentionCount = useMemo(
     () =>
       servers.filter((s) => {
         const st = s.trust?.state ?? "legacy"
-        return st === "pending" || st === "legacy"
+        return (
+          st === "pending" ||
+          st === "legacy" ||
+          st === "blocked" ||
+          probeStates.get(s.id)?.status === "error"
+        )
       }).length,
-    [servers]
+    [servers, probeStates]
   )
 
   const agentCounts = useMemo(() => {
@@ -186,7 +215,17 @@ function McpMyServersTabBody({
       if (statusFilter === "enabled" && !s.enabled) return false
       if (statusFilter === "disabled" && s.enabled) return false
       const rowTrust = s.trust?.state ?? "legacy"
-      if (trustFilter === "needs-review") {
+      if (trustFilter === "attention") {
+        const probeFailed = probeStates.get(s.id)?.status === "error"
+        if (
+          rowTrust !== "pending" &&
+          rowTrust !== "legacy" &&
+          rowTrust !== "blocked" &&
+          !probeFailed
+        ) {
+          return false
+        }
+      } else if (trustFilter === "needs-review") {
         if (rowTrust !== "pending" && rowTrust !== "legacy") return false
       } else if (trustFilter !== "all" && rowTrust !== trustFilter) {
         return false
@@ -200,15 +239,13 @@ function McpMyServersTabBody({
         cfg.command ?? "",
         cfg.url ?? "",
         (cfg.args ?? []).join(" "),
-        // Tool names too: "which server gives me `create_issue`?" is the
-        // question a tool list makes askable, and the rail is where it lands.
         (toolNames.get(s.id) ?? []).join(" "),
       ]
         .join(" ")
         .toLowerCase()
       return haystack.includes(q)
     })
-  }, [servers, search, transportFilter, statusFilter, trustFilter, toolNames])
+  }, [servers, search, transportFilter, statusFilter, trustFilter, toolNames, probeStates])
 
   // Keep the detail pane pointed at a row that is actually visible. A still-
   // visible selection is left alone; otherwise the first visible server takes
@@ -232,30 +269,6 @@ function McpMyServersTabBody({
     if (allVisibleSelected) clearSelection()
     else selectAll(visibleServers.map((s) => s.id))
   }
-
-  const [rawProbeStates, setRawProbeStates] = useState<Map<string, McpProbeState>>(() => new Map())
-  const [testingBatch, setTestingBatch] = useState(false)
-  const probeAbortRef = useRef<AbortController | null>(null)
-  const liveServersRef = useRef(servers)
-  useEffect(() => {
-    liveServersRef.current = servers
-  }, [servers])
-  const testReach = useSurfaceReach({ capability: "sidecar", requirement: "desktop-shell" })
-
-  useEffect(() => {
-    return () => {
-      probeAbortRef.current?.abort()
-    }
-  }, [])
-
-  const probeStates = useMemo(() => {
-    const active = new Map<string, McpProbeState>()
-    for (const server of servers) {
-      const valid = activeProbeStateForServer(server, rawProbeStates.get(server.id))
-      if (valid) active.set(server.id, valid)
-    }
-    return active
-  }, [servers, rawProbeStates])
 
   const enabledVisibleServers = useMemo(
     () => visibleServers.filter((s) => s.enabled),
@@ -335,7 +348,7 @@ function McpMyServersTabBody({
       servers={visibleServers}
       totalCount={servers.length}
       enabledCount={enabledCount}
-      needsReviewCount={needsReviewCount}
+      needsReviewCount={needsAttentionCount}
       density={density}
       groupBy={groupBy}
       selection={selection}

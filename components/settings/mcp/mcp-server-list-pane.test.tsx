@@ -98,13 +98,19 @@ describe("McpServerListPane", () => {
     expect(useMcpPanelStore.getState().search).toBe("git")
   })
 
-  it("opens the filter sheet, badges active axes, and unpresses/resets All chip on transport filter", () => {
-    useMcpPanelStore.setState({ transportFilter: "http" })
+  it("keeps quick chip aria-pressed consistent with transportFilter and clears transportFilter on click", () => {
+    useMcpPanelStore.setState({ transportFilter: "http", statusFilter: "enabled" })
     renderPane()
-    expect(screen.getByTestId("mcp-filter-count")).toHaveTextContent("1")
+    expect(screen.getByTestId("mcp-filter-count")).toHaveTextContent("2")
     expect(screen.getByTestId("mcp-chip-all")).toHaveAttribute("aria-pressed", "false")
-    fireEvent.click(screen.getByTestId("mcp-chip-all"))
+    expect(screen.getByTestId("mcp-chip-enabled")).toHaveAttribute("aria-pressed", "false")
+
+    fireEvent.click(screen.getByTestId("mcp-chip-enabled"))
     expect(useMcpPanelStore.getState().transportFilter).toBe("all")
+    expect(useMcpPanelStore.getState().statusFilter).toBe("enabled")
+
+    fireEvent.click(screen.getByTestId("mcp-chip-all"))
+    expect(useMcpPanelStore.getState().statusFilter).toBe("all")
     fireEvent.click(screen.getByLabelText("filters"))
     expect(useMcpPanelStore.getState().filterSheetOpen).toBe(true)
   })

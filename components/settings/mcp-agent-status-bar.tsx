@@ -33,7 +33,7 @@ interface McpAgentStatusBarProps {
 
 export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
   const t = useTranslations("mcp.agents")
-  const { statuses, projectedCount, refresh, loading } = useAgentStatuses(servers)
+  const { statuses, projectedCount, drift, refresh, loading } = useAgentStatuses(servers)
   const [syncingAll, setSyncingAll] = useState(false)
   const [busy, setBusy] = useState<Set<AgentId>>(new Set())
   const [showOther, setShowOther] = useState(false)
@@ -43,20 +43,20 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
     return <SurfaceUnavailableNotice reach={reach} data-testid="mcp-agents-unavailable" />
   }
 
-  const detectedWritable = statuses.filter(
-    (s) => s.agent.writable && (s.exists || Boolean(s.parseError))
-  )
-  const syncableCount = detectedWritable.filter((s) => s.exists && !s.parseError).length
-  const undetectedWritable = statuses.filter((s) => s.agent.writable && !s.exists && !s.parseError)
-  const readonly = statuses.filter((s) => !s.agent.writable)
-  const secondaryCount = undetectedWritable.length + readonly.length
-  const secondaryExpanded = showOther || detectedWritable.length === 0
+  // Partition by detected vs undetected (consistent with Tab 1 McpAgentChipGroup),
+  // keeping detected read-only adapters upfront with their read-only badge.
+  const detected = statuses.filter((s) => s.exists || Boolean(s.parseError))
+  const undetected = statuses.filter((s) => !s.exists && !s.parseError)
+  const undetectedWritableCount = undetected.filter((s) => s.agent.writable).length
+  const undetectedReadonlyCount = undetected.filter((s) => !s.agent.writable).length
+  const syncableDetected = detected.filter((s) => s.agent.writable && s.exists && !s.parseError)
+  const secondaryExpanded = showOther || detected.length === 0
 
-  const onSyncOne = async (agentId: AgentId) => {
+  const onSyncOne = async (agentId: AgentId, displayName: string) => {
     setBusy((b) => new Set(b).add(agentId))
     try {
       const r = await syncToAgent(agentId)
-      announce(t, agentId, r)
+      announce(t, displayName, r)
       refresh()
     } finally {
       setBusy((b) => {
@@ -72,11 +72,9 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
     try {
       const results: Record<string, SyncResult> = {}
       await Promise.all(
-        detectedWritable
-          .filter((s) => s.exists && !s.parseError)
-          .map(async (s) => {
-            results[s.agent.id] = await syncToAgent(s.agent.id)
-          })
+        syncableDetected.map(async (s) => {
+          results[s.agent.id] = await syncToAgent(s.agent.id)
+        })
       )
       const synced = Object.values(results).filter((r) => r.ok).length
       const errors = Object.values(results).filter(
@@ -97,9 +95,7 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
     <div data-testid="mcp-agent-status-bar" className="space-y-2.5 rounded-lg border bg-card p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <p className="text-xs font-semibold">
-            {t("titleWithCount", { count: detectedWritable.length })}
-          </p>
+          <p className="text-xs font-semibold">{t("titleWithCount", { count: detected.length })}</p>
           <p className="text-[11px] text-muted-foreground">{t("subtitle")}</p>
         </div>
         <Button
@@ -107,7 +103,7 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
           variant="outline"
           className="h-7 px-2.5 text-xs"
           onClick={() => void onSyncAll()}
-          disabled={syncingAll || loading || syncableCount === 0}
+          disabled={syncingAll || loading || syncableDetected.length === 0}
           title={t("syncAllTitle")}
         >
           {syncingAll ? (
@@ -119,23 +115,33 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
         </Button>
       </div>
 
-      {detectedWritable.length > 0 && (
+      {detected.length > 0 && (
         <div className="divide-y rounded-md border bg-background">
-          {detectedWritable.map((status) => (
-            <AgentRow
-              key={status.agent.id}
-              status={status}
-              projected={projectedCount[status.agent.id] ?? 0}
-              busy={busy.has(status.agent.id)}
-              onSync={() => void onSyncOne(status.agent.id)}
-            />
-          ))}
+          {detected.map((status) => {
+            const info = drift[status.agent.id]
+            const hasDrift = Boolean(info && (info.missing.length > 0 || info.unmanaged.length > 0))
+            return (
+              <AgentRow
+                key={status.agent.id}
+                status={status}
+                projected={projectedCount[status.agent.id] ?? 0}
+                hasDrift={hasDrift}
+                busy={busy.has(status.agent.id)}
+                readOnly={!status.agent.writable}
+                onSync={
+                  status.agent.writable
+                    ? () => void onSyncOne(status.agent.id, status.agent.displayName)
+                    : undefined
+                }
+              />
+            )
+          })}
         </div>
       )}
 
-      {secondaryCount > 0 && (
+      {undetected.length > 0 && (
         <div className="space-y-1.5">
-          {detectedWritable.length > 0 && (
+          {detected.length > 0 && (
             <Button
               type="button"
               variant="ghost"
@@ -153,8 +159,8 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
               {secondaryExpanded
                 ? t("hideOtherAdapters")
                 : t("showOtherAdapters", {
-                    undetected: undetectedWritable.length,
-                    readonly: readonly.length,
+                    undetected: undetectedWritableCount,
+                    readonly: undetectedReadonlyCount,
                   })}
             </Button>
           )}
@@ -164,22 +170,19 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
               className="divide-y rounded-md border bg-background/60"
               data-testid="mcp-agents-other-list"
             >
-              {undetectedWritable.map((status) => (
+              {undetected.map((status) => (
                 <AgentRow
                   key={status.agent.id}
                   status={status}
                   projected={projectedCount[status.agent.id] ?? 0}
+                  hasDrift={false}
                   busy={busy.has(status.agent.id)}
-                  onSync={() => void onSyncOne(status.agent.id)}
-                />
-              ))}
-              {readonly.map((status) => (
-                <AgentRow
-                  key={status.agent.id}
-                  status={status}
-                  projected={projectedCount[status.agent.id] ?? 0}
-                  busy={false}
-                  readOnly
+                  readOnly={!status.agent.writable}
+                  onSync={
+                    status.agent.writable
+                      ? () => void onSyncOne(status.agent.id, status.agent.displayName)
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -193,15 +196,16 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
 interface AgentRowProps {
   status: AgentStatus
   projected: number
+  hasDrift: boolean
   busy: boolean
   readOnly?: boolean
   onSync?: () => void
 }
 
-function AgentRow({ status, projected, busy, readOnly, onSync }: AgentRowProps) {
+function AgentRow({ status, projected, hasDrift, busy, readOnly, onSync }: AgentRowProps) {
   const t = useTranslations("mcp.agents")
   const { agent, path, exists, parseError, inFileCount } = status
-  const drift = exists && !parseError && projected !== inFileCount
+  const drift = exists && !parseError && (hasDrift || projected !== inFileCount)
 
   return (
     <div
@@ -273,22 +277,22 @@ function AgentRow({ status, projected, busy, readOnly, onSync }: AgentRowProps) 
   )
 }
 
-function announce(t: ReturnType<typeof useTranslations>, agentId: AgentId, r: SyncResult): void {
+function announce(t: ReturnType<typeof useTranslations>, agentName: string, r: SyncResult): void {
   if (r.ok) {
-    toast.success(t("syncedOk", { agent: agentId, count: r.count }))
+    toast.success(t("syncedOk", { agent: agentName, count: r.count }))
     return
   }
   if (r.skipped) {
     if (r.reason === "agent-not-installed") {
-      toast.message(t("syncSkippedNotInstalled", { agent: agentId }))
+      toast.message(t("syncSkippedNotInstalled", { agent: agentName }))
     } else if (r.reason === "no-path-on-os") {
-      toast.message(t("syncSkippedUnsupported", { agent: agentId }))
+      toast.message(t("syncSkippedUnsupported", { agent: agentName }))
     } else if (r.reason === "read-only") {
-      toast.message(t("syncSkippedReadOnly", { agent: agentId }))
+      toast.message(t("syncSkippedReadOnly", { agent: agentName }))
     } else {
-      toast.message(t("syncSkippedGeneric", { agent: agentId, reason: r.reason }))
+      toast.message(t("syncSkippedGeneric", { agent: agentName, reason: r.reason }))
     }
     return
   }
-  toast.error(t("syncFailed", { agent: agentId, error: r.error }))
+  toast.error(t("syncFailed", { agent: agentName, error: r.error }))
 }
