@@ -1091,7 +1091,7 @@ function registerConnectorTools(server: McpServer, settingsGetter: SettingsGette
       },
       inputSchema: {},
     },
-    async (extra) =>
+    async (_args, extra) =>
       runWithGate({
         tool: "connectors_list_adapters",
         scope: "inbox:connectors:read",
@@ -1211,7 +1211,7 @@ function registerConnectorTools(server: McpServer, settingsGetter: SettingsGette
       },
       inputSchema: {},
     },
-    async (extra) =>
+    async (_args, extra) =>
       runWithGate({
         tool: "connectors_list_drafts",
         scope: "inbox:connectors:read",

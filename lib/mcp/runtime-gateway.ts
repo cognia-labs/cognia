@@ -293,54 +293,32 @@ export class McpRuntimeGateway {
     const startedAt = this.now()
     this.bumpMetric("toolCalls")
     try {
-      // Desktop WebViews cannot spawn stdio MCP processes directly; route stdio
-      // calls through the sidecar's guarded `mcp-call-tool` feature_call while
-      // keeping http/sse on the WebView transport so OAuth refreshAuth works.
-      if (isTauri() && input.server.transport === "stdio" && this.open === openMcpClient) {
-        await this.authorize(input, true)
-        const { assertPersonalEgress, runPersonalEgressOperation } =
-          await import("@/lib/execution/personal-egress")
-        await assertPersonalEgress(input.credentialContext ?? {})
-        if (input.signal?.aborted) throw new Error("MCP operation aborted")
-        const timeoutMs = Math.min(input.deadlineMs ?? this.toolTimeoutMs, this.toolTimeoutMs)
-        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-          throw new Error("MCP tool call timed out")
-        }
+      // Desktop WebViews cannot spawn stdio MCP processes or import Node's
+      // `node:net`/`node:dns`/`undici` egress guard for http/sse. Route all
+      // transports through the sidecar's guarded feature_call while still
+      // running OAuth `refreshAuth` retry on HTTP 401.
+      if (isTauri() && this.open === openMcpClient) {
         const { callMcpToolViaSidecar } = await import("./discovery")
-        const controller = new AbortController()
-        let timedOut = false
-        const forwardAbort = () => controller.abort()
-        input.signal?.addEventListener("abort", forwardAbort, { once: true })
-        const abortTimer = setTimeout(() => {
-          timedOut = true
-          controller.abort()
-        }, timeoutMs)
-        const operation = runPersonalEgressOperation(input.credentialContext ?? {}, () =>
-          callMcpToolViaSidecar(
-            input.server,
-            input.toolName,
-            input.args,
-            {
-              abortSignal: controller.signal,
-              surface: input.surface,
-              interactive: input.interactive,
-              grant: input.grant,
-              timeoutMs,
-              skipAudit: true,
-            },
-            { now: this.now }
-          )
+        const result = await this.withTauriSidecarRetry(
+          input,
+          true,
+          "MCP tool call timed out",
+          (activeInput, signal, timeoutMs) =>
+            callMcpToolViaSidecar(
+              activeInput.server,
+              activeInput.toolName,
+              activeInput.args,
+              {
+                abortSignal: signal,
+                surface: activeInput.surface,
+                interactive: activeInput.interactive,
+                grant: activeInput.grant,
+                timeoutMs,
+                skipAudit: true,
+              },
+              { now: this.now }
+            )
         )
-        let result: Awaited<typeof operation>
-        try {
-          result = await withTimeout(operation, timeoutMs, input.signal, "MCP tool call timed out")
-        } catch (error) {
-          if (timedOut) throw new Error("MCP tool call timed out")
-          throw error
-        } finally {
-          clearTimeout(abortTimer)
-          input.signal?.removeEventListener("abort", forwardAbort)
-        }
         void auditOutbound(input, startedAt, this.now(), result.isError ? "tool-error" : undefined)
         return {
           isError: result.isError,
@@ -392,15 +370,27 @@ export class McpRuntimeGateway {
       // Desktop WebViews cannot spawn stdio MCP processes or open Node raw
       // sockets directly; route through the sidecar's guarded feature_call.
       if (isTauri() && this.open === openMcpClient) {
-        await this.authorize(runtimeInput, false)
-        const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
-        await assertPersonalEgress(input.credentialContext ?? {})
         const { readMcpResourceViaSidecar } = await import("./discovery")
-        const result = await readMcpResourceViaSidecar(input.server, input.uri, {
-          abortSignal: input.signal,
-          surface: input.surface,
-          interactive: input.interactive,
-        })
+        const result = await this.withTauriSidecarRetry(
+          runtimeInput,
+          false,
+          "MCP resource read timed out",
+          (activeInput, signal, timeoutMs) =>
+            readMcpResourceViaSidecar(
+              activeInput.server,
+              input.uri,
+              {
+                abortSignal: signal,
+                surface: activeInput.surface,
+                interactive: activeInput.interactive,
+                grant: activeInput.grant,
+                timeoutMs,
+                skipAudit: true,
+              },
+              { now: this.now }
+            )
+        )
+        void auditOutbound(input, startedAt, this.now(), undefined, "call", "resources/read")
         return { contents: result.contents ?? [] }
       }
       const result = await this.withAuthRefreshRetry(runtimeInput, (lease, activeInput) =>
@@ -435,20 +425,28 @@ export class McpRuntimeGateway {
     try {
       const runtimeInput = { ...input, toolName: "prompts/get" }
       if (isTauri() && this.open === openMcpClient) {
-        await this.authorize(runtimeInput, false)
-        const { assertPersonalEgress } = await import("@/lib/execution/personal-egress")
-        await assertPersonalEgress(input.credentialContext ?? {})
         const { getMcpPromptViaSidecar } = await import("./discovery")
-        const result = await getMcpPromptViaSidecar(
-          input.server,
-          input.promptName,
-          input.arguments,
-          {
-            abortSignal: input.signal,
-            surface: input.surface,
-            interactive: input.interactive,
-          }
+        const result = await this.withTauriSidecarRetry(
+          runtimeInput,
+          false,
+          "MCP prompt retrieval timed out",
+          (activeInput, signal, timeoutMs) =>
+            getMcpPromptViaSidecar(
+              activeInput.server,
+              input.promptName,
+              input.arguments,
+              {
+                abortSignal: signal,
+                surface: activeInput.surface,
+                interactive: activeInput.interactive,
+                grant: activeInput.grant,
+                timeoutMs,
+                skipAudit: true,
+              },
+              { now: this.now }
+            )
         )
+        void auditOutbound(input, startedAt, this.now(), undefined, "call", "prompts/get")
         return { description: result.description, messages: result.messages ?? [] }
       }
       const result = await this.withAuthRefreshRetry(runtimeInput, (lease, activeInput) =>
@@ -566,6 +564,13 @@ export class McpRuntimeGateway {
   /** Close every warm lease for `serverId`, in all scopes (trust revoked or server disabled). */
   async closeServer(serverId: string): Promise<void> {
     await this.closeLeases((entry) => entry.serverId === serverId)
+    try {
+      const { unregisterMcpChatSurfaces } =
+        await import("@/lib/external-services/providers/mcp-chat")
+      unregisterMcpChatSurfaces(serverId)
+    } catch {
+      // Best-effort: chat surfaces may not be loaded in bare CLI/test harnesses.
+    }
   }
 
   private async closeLeases(matches: (entry: LeaseEntry) => boolean): Promise<void> {
@@ -625,6 +630,61 @@ export class McpRuntimeGateway {
     } catch (error) {
       if (this.leases.get(key) === entry) this.leases.delete(key)
       throw error
+    }
+  }
+
+  private async withTauriSidecarRetry<T>(
+    input: RuntimeInvokeInput,
+    toolCall: boolean,
+    timeoutMessage: string,
+    execute: (activeInput: RuntimeInvokeInput, signal: AbortSignal, timeoutMs: number) => Promise<T>
+  ): Promise<T> {
+    const { assertPersonalEgress, runPersonalEgressOperation } =
+      await import("@/lib/execution/personal-egress")
+    const runAttempt = async (activeInput: RuntimeInvokeInput): Promise<T> => {
+      await this.authorize(activeInput, toolCall)
+      const source = activeInput.credentialContext ?? {}
+      await assertPersonalEgress(source)
+      if (activeInput.signal?.aborted) throw new Error("MCP operation aborted")
+      const timeoutMs = Math.min(activeInput.deadlineMs ?? this.toolTimeoutMs, this.toolTimeoutMs)
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw new Error(timeoutMessage)
+      }
+      const controller = new AbortController()
+      let timedOut = false
+      const forwardAbort = () => controller.abort()
+      activeInput.signal?.addEventListener("abort", forwardAbort, { once: true })
+      const abortTimer = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, timeoutMs)
+      try {
+        const operation = runPersonalEgressOperation(source, () =>
+          execute(activeInput, controller.signal, timeoutMs)
+        )
+        return await withTimeout(operation, timeoutMs, activeInput.signal, timeoutMessage)
+      } catch (error) {
+        if (timedOut) throw new Error(timeoutMessage)
+        throw error
+      } finally {
+        clearTimeout(abortTimer)
+        activeInput.signal?.removeEventListener("abort", forwardAbort)
+      }
+    }
+    try {
+      return await runAttempt(input)
+    } catch (error) {
+      if (!input.refreshAuth || !isExplicitUnauthorized(error)) throw error
+      const refreshed = await input.refreshAuth()
+      const retryInput: RuntimeInvokeInput = {
+        ...input,
+        ...(refreshed?.server ? { server: refreshed.server } : {}),
+        ...(refreshed && "authProvider" in refreshed
+          ? { authProvider: refreshed.authProvider }
+          : {}),
+      }
+      this.bumpMetric("retries")
+      return runAttempt(retryInput)
     }
   }
 
@@ -861,19 +921,23 @@ function classifyError(error: unknown, fallback = "connect-failed"): string {
 }
 
 function isExplicitUnauthorized(error: unknown): boolean {
-  if (!error || typeof error !== "object") return /(?:^|\D)401(?:\D|$)/.test(String(error))
+  if (!error || typeof error !== "object") {
+    return /(?:^|\D)401(?:\D|$)|unauthor/i.test(String(error))
+  }
   const candidate = error as {
+    name?: unknown
     status?: unknown
     statusCode?: unknown
     code?: unknown
     message?: unknown
   }
   return (
+    candidate.name === "UnauthorizedError" ||
     candidate.status === 401 ||
     candidate.statusCode === 401 ||
     candidate.code === 401 ||
     candidate.code === "401" ||
-    /(?:^|\D)401(?:\D|$)/.test(String(candidate.message ?? ""))
+    /(?:^|\D)401(?:\D|$)|unauthor/i.test(String(candidate.message ?? ""))
   )
 }
 

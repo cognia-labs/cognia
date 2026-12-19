@@ -185,7 +185,12 @@ function canonical(value: unknown): string {
 export function fingerprintMcpDefinition(
   server: Pick<
     McpServer,
-    "name" | "transport" | "config" | "disallowedTools" | "toolPermissionRules"
+    | "name"
+    | "transport"
+    | "config"
+    | "disallowedTools"
+    | "disallowedToolPatterns"
+    | "toolPermissionRules"
   >
 ): string {
   const material = canonical({
@@ -193,6 +198,14 @@ export function fingerprintMcpDefinition(
     transport: server.transport,
     config: server.config,
     disallowedTools: [...(server.disallowedTools ?? [])].map((tool) => tool.trim()).sort(),
+    ...(server.disallowedToolPatterns?.length
+      ? {
+          disallowedToolPatterns: [...server.disallowedToolPatterns]
+            .map((pattern) => pattern.trim())
+            .filter(Boolean)
+            .sort(),
+        }
+      : {}),
     ...(server.toolPermissionRules?.length
       ? { toolPermissionRules: normalizeToolPermissionRules(server.toolPermissionRules) }
       : {}),

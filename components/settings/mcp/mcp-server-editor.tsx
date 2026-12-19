@@ -81,7 +81,9 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
   const { config: source, json: configText } = draft
   const showJson = configText !== undefined
   const command = typeof source.command === "string" ? source.command : ""
+  const cwd = typeof source.cwd === "string" ? source.cwd : ""
   const url = renderMcpConfigValue(source.url)
+  const allowPrivateNetwork = source.allowPrivateNetwork === true
   const args = Array.isArray(source.args) ? source.args : []
   const argsText = draft.argsText ?? args.map(renderMcpConfigValue).join("\n")
   const mapKey = transport === "stdio" ? "env" : "headers"
@@ -251,6 +253,23 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
               spellCheck={false}
             />
           </div>
+          <div className="space-y-1">
+            <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">
+              {t("cwd")}
+            </Label>
+            <Input
+              value={cwd}
+              onChange={(e) => {
+                const next = e.target.value
+                const nextConfig = { ...source }
+                if (next.trim()) nextConfig.cwd = next
+                else delete nextConfig.cwd
+                setDraft({ ...draft, config: nextConfig })
+              }}
+              placeholder={t("placeholderCwd")}
+              className="font-mono text-xs"
+            />
+          </div>
           <KvEditor
             label={t("env")}
             maskValues
@@ -278,8 +297,26 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
               className="font-mono text-xs"
             />
           </div>
+          <label className="flex items-start justify-between gap-3 rounded-md bg-background/60 px-2.5 py-2">
+            <span className="space-y-0.5">
+              <span className="block text-xs font-medium">{t("allowPrivateNetwork")}</span>
+              <span className="block text-[10px] text-muted-foreground">
+                {t("allowPrivateNetworkHint")}
+              </span>
+            </span>
+            <Switch
+              checked={allowPrivateNetwork}
+              onCheckedChange={(checked) => {
+                const nextConfig = { ...source }
+                if (checked) nextConfig.allowPrivateNetwork = true
+                else delete nextConfig.allowPrivateNetwork
+                setDraft({ ...draft, config: nextConfig })
+              }}
+            />
+          </label>
           <KvEditor
             label={t("headers")}
+            maskValues
             rows={rows}
             onChange={setRows}
             keyPlaceholder={t("placeholderHeaderKey")}

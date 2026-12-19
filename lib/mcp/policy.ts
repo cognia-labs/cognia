@@ -136,15 +136,16 @@ function isPrivateHostname(hostname: string): boolean {
   )
     return true
   if (
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
-    host.startsWith("fe8") ||
-    host.startsWith("fe9") ||
-    host.startsWith("fea") ||
-    host.startsWith("feb") ||
-    host.startsWith("ff") ||
-    host.startsWith("2001:db8:") ||
-    host.startsWith("::ffff:")
+    host.includes(":") &&
+    (host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("fe8") ||
+      host.startsWith("fe9") ||
+      host.startsWith("fea") ||
+      host.startsWith("feb") ||
+      host.startsWith("ff") ||
+      host.startsWith("2001:db8:") ||
+      host.startsWith("::ffff:"))
   ) {
     return true
   }
@@ -173,6 +174,9 @@ export function validateMcpRemoteEgress(value: string, allowPrivateNetwork: bool
     url = new URL(value)
   } catch {
     throw new Error("MCP remote endpoint is not a valid URL")
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("MCP remote endpoints require HTTP(S)")
   }
   if (url.protocol !== "https:" && !allowPrivateNetwork) {
     throw new Error("MCP remote endpoints require HTTPS")

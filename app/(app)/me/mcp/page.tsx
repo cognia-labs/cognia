@@ -76,14 +76,25 @@ function McpBody() {
       const current = normalizeToolRuleList(server.disallowedTools)
       const next = allowed ? current.filter((name) => name !== tool) : [...current, tool]
       const disallowedTools = normalizeToolRuleList(next)
+      const existingPolicies = server.toolPermissionRules ?? []
+      const clearingPolicyDeny =
+        allowed && existingPolicies.some((rule) => rule.name === tool && rule.decision === "deny")
+      const toolPermissionRules = clearingPolicyDeny
+        ? existingPolicies.filter((rule) => !(rule.name === tool && rule.decision === "deny"))
+        : undefined
       try {
         await getDb().mcpServerSummaries.update(server.id, {
           disallowedTools,
+          ...(toolPermissionRules !== undefined ? { toolPermissionRules } : {}),
           updatedAt: Date.now(),
         })
         await enqueue({
           command: "mcp_set_tool_rules",
-          payload: { id: server.id, disallowedTools },
+          payload: {
+            id: server.id,
+            disallowedTools,
+            ...(toolPermissionRules !== undefined ? { toolPermissionRules } : {}),
+          },
           label: t("queueToolLabel", { name: server.displayName, tool }),
         })
       } catch (err) {

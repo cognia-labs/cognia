@@ -605,7 +605,7 @@ describe("McpRuntimeGateway Tauri stdio sidecar routing (A3, Wave 6 #1/#8/#9)", 
         expect.objectContaining({ serverId: "mcp-stdio-grant", allowed: true, tool: "list-events" })
       )
 
-      // HTTP transport must NOT route to mcp-call-tool sidecar on Tauri
+      // Disabled HTTP server is rejected before reaching the sidecar.
       requestSpy.mockClear()
       const httpServer: McpServer = {
         ...server("mcp-http-direct"),
@@ -622,6 +622,69 @@ describe("McpRuntimeGateway Tauri stdio sidecar routing (A3, Wave 6 #1/#8/#9)", 
         })
       ).rejects.toThrow(/disabled/)
       expect(requestSpy).not.toHaveBeenCalled()
+
+      // Enabled HTTP server routes through the sidecar on Tauri (never importing Node
+      // egress-guard in WebView) and retries once via refreshAuth on HTTP 401.
+      requestSpy
+        .mockRejectedValueOnce(
+          Object.assign(new Error("Unauthorized"), { name: "UnauthorizedError" })
+        )
+        .mockResolvedValueOnce({
+          isError: false,
+          content: [{ type: "text", text: "refreshed-ok" }],
+        })
+      const enabledHttp: McpServer = {
+        ...server("mcp-http-oauth"),
+        transport: "http",
+        config: { url: "https://mcp.example/rpc", headers: { Authorization: "Bearer stale" } },
+        enabled: true,
+      }
+      const refreshAuth = jest.fn(async () => ({
+        server: {
+          ...enabledHttp,
+          config: { url: "https://mcp.example/rpc", headers: { Authorization: "Bearer fresh" } },
+        },
+      }))
+      const httpResult = await gateway.invoke({
+        scopeId: "s-http-ok",
+        server: enabledHttp,
+        toolName: "search",
+        surface: "workflow",
+        refreshAuth,
+      })
+      expect(httpResult).toEqual({
+        isError: false,
+        content: [{ type: "text", text: "refreshed-ok" }],
+        structuredContent: undefined,
+      })
+      expect(refreshAuth).toHaveBeenCalledTimes(1)
+      expect(requestSpy).toHaveBeenCalledTimes(2)
+      expect(requestSpy.mock.calls[1]?.[0]).toMatchObject({
+        operation: "mcp-call-tool",
+        mcpServer: {
+          config: expect.objectContaining({ headers: { Authorization: "Bearer fresh" } }),
+        },
+      })
+
+      // readResource & getPrompt forward grant + retry on 401 + write single audit row.
+      requestSpy.mockReset()
+      mockAppendMcpAuditLog.mockClear()
+      requestSpy
+        .mockRejectedValueOnce(new Error("HTTP 401 unauthorized"))
+        .mockResolvedValueOnce({ contents: [{ uri: "mcp://doc/1", text: "hello" }] })
+      const resRefresh = jest.fn(async () => ({ server: pendingStdio }))
+      const readRes = await gateway.readResource({
+        scopeId: "s-res",
+        server: pendingStdio,
+        uri: "mcp://doc/1",
+        surface: "workflow",
+        interactive: false,
+        grant,
+        refreshAuth: resRefresh,
+      })
+      expect(readRes).toEqual({ contents: [{ uri: "mcp://doc/1", text: "hello" }] })
+      expect(resRefresh).toHaveBeenCalledTimes(1)
+      expect(mockAppendMcpAuditLog).toHaveBeenCalledTimes(1)
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as Record<string, unknown>).window

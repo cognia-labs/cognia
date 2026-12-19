@@ -65,10 +65,11 @@ export async function refreshMcpStore(): Promise<void> {
     db.mcpServers.toArray(),
     db.mcpCapabilityCache.toArray(),
   ])
-  const now = Date.now()
+  // Keep expired capability cache rows (matching `useMcpServerTools`) so
+  // Custom Mode tool selectors do not wipe discovered tool lists after the
+  // 5-minute runtime freshness TTL.
   const latestCapabilities = new Map<string, (typeof capabilities)[number]>()
   for (const row of capabilities) {
-    if (row.expiresAt <= now) continue
     const prior = latestCapabilities.get(row.serverId)
     if (!prior || prior.updatedAt < row.updatedAt) latestCapabilities.set(row.serverId, row)
   }

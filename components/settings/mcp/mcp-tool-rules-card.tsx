@@ -50,8 +50,17 @@ interface Props {
  */
 export function McpToolRulesCard({ server }: Props) {
   const t = useTranslations("mcp.tools")
-  const { tools, discoveredAt, discovering, error, discover, canDiscover, loading } =
-    useMcpServerTools(server)
+  const {
+    tools,
+    resourceCount,
+    promptCount,
+    discoveredAt,
+    discovering,
+    error,
+    discover,
+    canDiscover,
+    loading,
+  } = useMcpServerTools(server)
   const [query, setQuery] = useState("")
   const [patternDraft, setPatternDraft] = useState("")
   const [saving, setSaving] = useState(false)
@@ -184,12 +193,22 @@ export function McpToolRulesCard({ server }: Props) {
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 space-y-1">
-            <CardTitle className="flex items-center gap-2 text-sm">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
               <WrenchIcon className="size-3.5" />
               {t("title")}
               {tools.length > 0 && (
                 <Badge variant="secondary" className="text-[10px] tabular-nums">
                   {t("countBadge", { total: tools.length, denied: deniedCount })}
+                </Badge>
+              )}
+              {resourceCount > 0 && (
+                <Badge variant="outline" className="text-[10px] tabular-nums">
+                  {t("resourcesBadge", { count: resourceCount })}
+                </Badge>
+              )}
+              {promptCount > 0 && (
+                <Badge variant="outline" className="text-[10px] tabular-nums">
+                  {t("promptsBadge", { count: promptCount })}
                 </Badge>
               )}
             </CardTitle>

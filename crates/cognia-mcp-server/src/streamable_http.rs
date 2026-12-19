@@ -182,6 +182,11 @@ impl MessageRouter {
         )
     }
 
+    fn active_streams(&self) -> usize {
+        let state = self.state.lock();
+        state.listeners.len() + state.pending.len()
+    }
+
     fn protocol_version(&self) -> Option<String> {
         self.state.lock().protocol_version.clone()
     }
@@ -306,7 +311,7 @@ fn id_key(id: &Value) -> String {
 pub(crate) struct StreamSession {
     stdin: AsyncMutex<ChildStdin>,
     router: Arc<MessageRouter>,
-    last_seen: Mutex<Instant>,
+    last_seen: Arc<Mutex<Instant>>,
     client_id: String,
     /// Admission permit held until every in-flight user of the session drops
     /// its `Arc`, not merely until the registry entry is removed.
@@ -382,21 +387,35 @@ impl SessionRegistry {
         self.sessions.lock().len()
     }
 
-    /// Drop every session whose `last_seen` is older than the idle TTL. The
-    /// removed sessions' children are killed on drop. Returns the count reaped.
+    /// Drop every idle session whose `last_seen` is older than the idle TTL and
+    /// that has no open GET/POST streams. Active SSE streams keep the session
+    /// alive and refresh `last_seen` when they close. Returns the count reaped.
     pub(crate) fn reap_idle(&self) -> usize {
         let now = Instant::now();
         let ttl = self.idle_ttl;
         let mut guard = self.sessions.lock();
         let stale: Vec<String> = guard
             .iter()
-            .filter(|(_, s)| now.duration_since(*s.last_seen.lock()) > ttl)
+            .filter(|(_, s)| {
+                s.router.active_streams() == 0 && now.duration_since(*s.last_seen.lock()) > ttl
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in &stale {
             guard.remove(id);
         }
         stale.len()
+    }
+
+    /// Terminate streaming sessions belonging only to the specified clients.
+    pub(crate) fn close_for_clients(&self, client_ids: &[String]) -> usize {
+        if client_ids.is_empty() {
+            return 0;
+        }
+        let mut sessions = self.sessions.lock();
+        let before = sessions.len();
+        sessions.retain(|_, session| !client_ids.iter().any(|id| id == &session.client_id));
+        before - sessions.len()
     }
 
     /// Terminate every streaming session. Used when the Bridge client
@@ -439,7 +458,7 @@ impl SessionRegistry {
         let session = Arc::new(StreamSession {
             stdin: AsyncMutex::new(stdin),
             router,
-            last_seen: Mutex::new(Instant::now()),
+            last_seen: Arc::new(Mutex::new(Instant::now())),
             client_id,
             _capacity_permit: capacity_permit,
             _child: child,
@@ -535,6 +554,12 @@ pub(crate) async fn post_handler(
                     "missing Mcp-Session-Id (send `initialize` first)",
                 );
             }
+            if req_id.is_none() {
+                return error_body(
+                    StatusCode::BAD_REQUEST,
+                    "`initialize` must be a JSON-RPC request with an id",
+                );
+            }
             match registry
                 .create_session(authorization.client_id.clone())
                 .await
@@ -566,15 +591,28 @@ pub(crate) async fn post_handler(
             progress_token: value.pointer("/params/_meta/progressToken").cloned(),
         }) {
             Ok(route) => Some(route),
-            Err(error) => return error_body(StatusCode::BAD_REQUEST, &error),
+            Err(error) => {
+                if is_new {
+                    registry.remove(&sid, &authorization.client_id);
+                }
+                return error_body(StatusCode::BAD_REQUEST, &error);
+            }
         },
         None => None,
     };
     let request_str = match stamp_client_authorization(&request_str, &authorization) {
         Ok(request) => request,
-        Err(error) => return error_body(StatusCode::BAD_REQUEST, &error),
+        Err(error) => {
+            if is_new {
+                registry.remove(&sid, &authorization.client_id);
+            }
+            return error_body(StatusCode::BAD_REQUEST, &error);
+        }
     };
     if let Err(e) = session.write_line(&request_str).await {
+        if is_new {
+            registry.remove(&sid, &authorization.client_id);
+        }
         return error_body(StatusCode::BAD_GATEWAY, &format!("sidecar error: {e}"));
     }
 
@@ -1075,6 +1113,30 @@ mod tests {
     async fn remove_unknown_session_is_false() {
         let reg = echo_registry();
         assert!(!reg.remove("does-not-exist", "client-a"));
+    }
+
+    #[tokio::test]
+    async fn reap_idle_preserves_sessions_with_active_streams_and_close_for_clients_is_scoped() {
+        let Ok(()) = node_available().await else {
+            return;
+        };
+        let reg = Arc::new(SessionRegistry::new(
+            Spawner::Echo,
+            Duration::from_millis(0),
+        ));
+        let (_sid_a, sess_a) = reg.create_session("client-a".into()).await.expect("create a");
+        let (_sid_b, _sess_b) = reg.create_session("client-b".into()).await.expect("create b");
+        // Keep a GET listener open on client-a so it must NOT be reaped.
+        let (listener_guard, _rx) = sess_a.router.listen();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(reg.reap_idle(), 1);
+        assert_eq!(reg.len(), 1);
+
+        // Expiring client-b does not close client-a; expiring client-a closes it.
+        assert_eq!(reg.close_for_clients(&["client-b".to_string()]), 0);
+        assert_eq!(reg.close_for_clients(&["client-a".to_string()]), 1);
+        assert_eq!(reg.len(), 0);
+        drop(listener_guard);
     }
 
     #[tokio::test]

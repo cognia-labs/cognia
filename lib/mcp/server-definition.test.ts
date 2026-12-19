@@ -32,6 +32,9 @@ describe("MCP server definitions", () => {
     const governed = server({ toolPermissionRules: [{ name: "publish", decision: "ask" }] })
     expect(fingerprintMcpDefinition(governed)).not.toBe(fingerprintMcpDefinition(server()))
     expect(toMcpServerSummary(governed).toolPermissionRules).toEqual(governed.toolPermissionRules)
+    expect(fingerprintMcpDefinition(server({ disallowedToolPatterns: ["delete_*"] }))).not.toBe(
+      fingerprintMcpDefinition(server())
+    )
     expect(() =>
       validateMcpDefinition(server({ toolPermissionRules: [{ name: "", decision: "ask" }] }))
     ).toThrow()

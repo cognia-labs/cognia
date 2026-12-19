@@ -14,6 +14,7 @@ export interface AuthState {
   tokens?: OAuthTokens
   clientInformation?: OAuthClientInformationMixed
   codeVerifier?: string
+  discoveryState?: unknown
   expiresAtMs?: number
   [field: string]: unknown
 }

@@ -16,7 +16,9 @@ import {
   type DocsProvider,
   type RemoteDocContent,
 } from "@/lib/docs-providers"
+import { getDb } from "@/lib/db/schema"
 import { getMcpServer } from "@/lib/db/mcp-servers"
+import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
 import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
 import { registerSlashCommand, unregisterSlashCommand } from "@/lib/slash-commands/registry"
@@ -51,10 +53,29 @@ function providerPrefix(server: McpServer): string {
  * then may since have been disabled, blocked or deleted; the gateway's policy
  * check can only judge the row it is given.
  */
-async function resolvedServer(registered: McpServer): Promise<McpServer> {
+async function resolvedServer(
+  registered: McpServer,
+  scopeId: string
+): Promise<{
+  server: McpServer
+  refreshAuth?: () => Promise<{ server?: McpServer }>
+}> {
   const server = await getMcpServer(registered.id)
   if (!server) throw new Error(`MCP server ${registered.name} is no longer configured`)
-  return { ...server, config: (await resolveMcpSecrets(server.config)) as McpServer["config"] }
+  const withSecrets: McpServer = {
+    ...server,
+    config: (await resolveMcpSecrets(server.config)) as McpServer["config"],
+  }
+  try {
+    const resolved = await resolveMcpRuntimeCredential(withSecrets, {
+      credentialContext: { sessionId: scopeId },
+    })
+    return { server: resolved.server, refreshAuth: resolved.refreshAuth }
+  } catch {
+    // Fall back to secret-resolved config when OAuth keyring is unavailable
+    // (non-Tauri / unit tests / unauthenticated servers).
+    return { server: withSecrets }
+  }
 }
 
 function textFromPromptContent(content: unknown): string {
@@ -109,7 +130,9 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
     kinds: ["resource"],
     hosts: ["tauri", "web", "headless"],
     async listAccounts() {
-      return server.enabled ? [{ id: server.id, label: server.displayName || server.name }] : []
+      const current = await getMcpServer(server.id).catch(() => server)
+      if (!current || !current.enabled) return []
+      return [{ id: current.id, label: current.displayName || current.name }]
     },
     matchRef(input) {
       const uri = input.trim()
@@ -145,13 +168,16 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
       if (options.accountId !== server.id || !resources.has(ref.id)) {
         throw new DocsProviderError("invalidRef")
       }
+      const scopeId = `chat-resource:${server.id}`
+      const prepared = await resolvedServer(server, scopeId)
       const result = await defaultMcpRuntimeGateway.readResource({
-        scopeId: `chat-resource:${server.id}`,
-        server: await resolvedServer(server),
+        scopeId,
+        server: prepared.server,
         uri: ref.id,
         signal: options.signal,
         surface: "chat",
         interactive: true,
+        refreshAuth: prepared.refreshAuth,
       })
       const text = result.contents
         .map((content) => content.text)
@@ -204,13 +230,16 @@ export function syncMcpChatSurfaces(server: McpServer, discovery: Discovery): vo
         const definitions = prompt.arguments ?? []
         const values = parsePromptArguments(raw, definitions)
         validateRequiredPromptArguments(values, definitions)
+        const scopeId = context?.sessionId || `chat-prompt:${server.id}`
+        const prepared = await resolvedServer(server, scopeId)
         const result = await defaultMcpRuntimeGateway.getPrompt({
-          scopeId: context?.sessionId || `chat-prompt:${server.id}`,
-          server: await resolvedServer(server),
+          scopeId,
+          server: prepared.server,
           promptName: prompt.name,
           arguments: values,
           surface: "chat",
           interactive: true,
+          refreshAuth: prepared.refreshAuth,
         })
         const body = result.messages
           .map((message) => `### ${message.role}\n${textFromPromptContent(message.content)}`)
@@ -258,6 +287,35 @@ export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): numb
     .map(([serverId]) => serverId)
   serverIds.forEach(unregisterManagedMcpChatSurfaces)
   return serverIds.length
+}
+
+/**
+ * Rehydrate `@resource` providers and `/mcp__*` slash commands from the
+ * persisted `mcpCapabilityCache` on startup so previously discovered MCP
+ * resources and prompts remain usable across app restarts.
+ */
+export async function hydrateMcpChatSurfaces(): Promise<number> {
+  const db = getDb()
+  const [servers, cacheRows] = await Promise.all([
+    db.mcpServers.toArray(),
+    db.mcpCapabilityCache.toArray(),
+  ])
+  const latestByServer = new Map<string, McpCapabilityCacheRow>()
+  for (const row of cacheRows) {
+    const prev = latestByServer.get(row.serverId)
+    if (!prev || row.updatedAt >= prev.updatedAt) {
+      latestByServer.set(row.serverId, row)
+    }
+  }
+  let hydrated = 0
+  for (const server of servers) {
+    if (!server.enabled) continue
+    const row = latestByServer.get(server.id)
+    if (!row || (row.resources.length === 0 && row.prompts.length === 0)) continue
+    syncMcpChatSurfaces(server, row)
+    hydrated += 1
+  }
+  return hydrated
 }
 
 /** Unregister all tracked MCP chat surface registrations in unit tests. */

@@ -184,4 +184,24 @@ describe("MobileMcpPage", () => {
     // Rules are desktop-edited, so the switch must not pretend to be usable.
     expect(screen.getByLabelText("Allow write_file")).toBeDisabled()
   })
+
+  it("clears a toolPermissionRules deny entry when re-allowing a tool from mobile", async () => {
+    summaryRows = [
+      summary({
+        id: "fs",
+        displayName: "filesystem",
+        toolNames: ["write_file"],
+        disallowedTools: [],
+        toolPermissionRules: [{ name: "write_file", decision: "deny" }],
+      }),
+    ]
+    render(<MobileMcpPage />)
+    fireEvent.click(screen.getByTestId("mcp-tools-toggle-fs"))
+    fireEvent.click(screen.getByLabelText("Allow write_file"))
+    await waitFor(() => expect(enqueueMock).toHaveBeenCalled())
+    expect(enqueueMock.mock.calls[0][0]).toMatchObject({
+      command: "mcp_set_tool_rules",
+      payload: { id: "fs", disallowedTools: [], toolPermissionRules: [] },
+    })
+  })
 })

@@ -383,3 +383,56 @@ test("server request ID collisions cannot consume the catalog response PII guard
   assert.match(replies[1].error.message, /PII gate/)
   assert.equal(text.includes("private@example.com"), false)
 })
+
+test("transient upstream onerror and single send failure do not kill unrelated in-flight calls or relay", async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const errors = new PassThrough()
+  let text = ""
+  output.on("data", (chunk) => (text += chunk))
+  let sendCount = 0
+  const remote: RelayTransport = {
+    start: async () => {},
+    close: async () => {},
+    send: async (message) => {
+      sendCount += 1
+      const id = "id" in message ? message.id : undefined
+      if (sendCount === 1) {
+        // Transient SSE stream error while POST id=1 is still completing.
+        remote.onerror?.(new Error("GET SSE 405"))
+        remote.onmessage?.({ jsonrpc: "2.0", id: id!, result: { ok: "first" } })
+        return
+      }
+      if (sendCount === 2) {
+        throw new Error("transient network blip")
+      }
+      remote.onmessage?.({ jsonrpc: "2.0", id: id!, result: { ok: "third" } })
+    },
+  }
+  const running = runMcpStdioRelay({
+    config: { transport: "http", url: "https://example.com" },
+    input,
+    output,
+    errorOutput: errors,
+    createTransport: () => remote,
+    createGuard: () => ({
+      async fetch() {
+        return new Response()
+      },
+      close: async () => {},
+    }),
+  })
+  input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n")
+  input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n")
+  input.end(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }) + "\n")
+  await running
+  const replies = text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  assert.equal(replies.length, 3)
+  assert.deepEqual(replies[0], { jsonrpc: "2.0", id: 1, result: { ok: "first" } })
+  assert.equal(replies[1].id, 2)
+  assert.match(replies[1].error.message, /send failed/i)
+  assert.deepEqual(replies[2], { jsonrpc: "2.0", id: 3, result: { ok: "third" } })
+})

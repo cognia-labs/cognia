@@ -9,6 +9,13 @@ import {
 const isTauriMock = jest.fn<boolean, []>(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
 
+const resolveCharacterByIdMock = jest.fn()
+jest.mock("@/lib/db/characters", () => ({
+  listCharacters: jest.fn(async () => []),
+  getCharacter: jest.fn(async () => undefined),
+  resolveCharacterById: (...args: unknown[]) => resolveCharacterByIdMock(...args),
+}))
+
 const dispatchSubagentMock = jest.fn()
 const runTeamMock = jest.fn()
 const dispatchPlacements: unknown[] = []
@@ -857,5 +864,14 @@ describe("runOrchestrationExec — retrieval_tool", () => {
       degraded: [],
     })
     expect(retrievalToolCoreMock).toHaveBeenCalledWith(input)
+  })
+})
+
+describe("runOrchestrationExec — resolveCharacterById host operation", () => {
+  it("dispatches resolveCharacterById to @/lib/db/characters instead of rejecting as unknown command", async () => {
+    resolveCharacterByIdMock.mockResolvedValueOnce({ id: "char-1", name: "Architect" })
+    const out = await runOrchestrationExec("resolveCharacterById", { arguments: ["char-1"] })
+    expect(resolveCharacterByIdMock).toHaveBeenCalledWith("char-1")
+    expect(out).toEqual({ id: "char-1", name: "Architect" })
   })
 })

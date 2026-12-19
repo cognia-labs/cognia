@@ -60,3 +60,26 @@ test("a scoped flow refuses extra grant scopes before use or persistence", () =>
   provider.saveTokens({ ...grant, scope: "catalog" })
   assert.equal(provider.tokens()?.scope, "catalog")
 })
+
+test("buildProvider supports discoveryState persistence and invalidateCredentials", () => {
+  const state: AuthState = {
+    tokens: { access_token: "t", token_type: "Bearer" },
+    clientInformation: { client_id: "cid" },
+    codeVerifier: "ver",
+    expiresAtMs: 1234,
+  }
+  const provider = buildProvider(state, { redirectUrl: "http://127.0.0.1/callback" })
+  const discovery = { authorizationServerUrl: "https://auth.example" } as never
+  provider.saveDiscoveryState(discovery)
+  assert.deepEqual(provider.discoveryState(), discovery)
+
+  provider.invalidateCredentials("tokens")
+  assert.equal(state.tokens, undefined)
+  assert.equal(state.expiresAtMs, undefined)
+  assert.equal(state.clientInformation?.client_id, "cid")
+
+  provider.invalidateCredentials("all")
+  assert.equal(state.clientInformation, undefined)
+  assert.equal(state.codeVerifier, undefined)
+  assert.equal(state.discoveryState, undefined)
+})

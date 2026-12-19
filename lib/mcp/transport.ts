@@ -205,6 +205,7 @@ export function buildMcpTransport(
       command: String(cfg.command ?? ""),
       args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
       env: (cfg.env as Record<string, string>) ?? undefined,
+      ...(typeof cfg.cwd === "string" && cfg.cwd.trim() ? { cwd: cfg.cwd } : {}),
       // The SDK spawns the child with `stdio: ["pipe", "pipe", stderr ?? "inherit"]`.
       // Left to default, the server's stderr streams straight to our terminal and
       // smears the Ink TUI frame. Pipe it so `createMcpConnection` can drain (and

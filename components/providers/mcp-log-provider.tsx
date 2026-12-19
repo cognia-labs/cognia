@@ -12,6 +12,7 @@
 
 import { useEffect } from "react"
 
+import { hydrateMcpChatSurfaces } from "@/lib/external-services/providers/mcp-chat"
 import { subscribeToMcpLogs } from "@/lib/mcp/log-bridge"
 import { isTauri } from "@/lib/tauri"
 
@@ -20,6 +21,10 @@ export function McpLogProvider({ children }: { children: React.ReactNode }) {
     if (!isTauri()) return
     let unlisten: (() => void) | null = null
     let cancelled = false
+
+    void hydrateMcpChatSurfaces().catch((err) => {
+      console.warn("mcp-log-provider: hydrate chat surfaces failed", err)
+    })
 
     void (async () => {
       try {

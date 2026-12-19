@@ -84,10 +84,28 @@ export async function runMcpServerStdio(): Promise<void> {
   const server = buildMcpServer(options)
   const workflowTools = await startWorkflowToolRefresh(server, options)
   const transport = createStdioTransport()
+  let stopped = false
+  const stopOnce = () => {
+    if (stopped) return
+    stopped = true
+    workflowTools.stop()
+  }
+  // `server.connect(transport)` resolves immediately after attaching stdin
+  // listeners; keep workflow tool polling alive until the transport closes.
+  const prevOnClose = transport.onclose
+  transport.onclose = () => {
+    stopOnce()
+    prevOnClose?.()
+  }
+  process.stdin.once("end", stopOnce)
+  process.stdin.once("close", stopOnce)
   try {
     await server.connect(transport)
-  } finally {
-    workflowTools.stop()
+  } catch (error) {
+    process.stdin.off("end", stopOnce)
+    process.stdin.off("close", stopOnce)
+    stopOnce()
+    throw error
   }
 }
 

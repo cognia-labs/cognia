@@ -226,7 +226,10 @@ export function McpPresetGrid({ existingNames, onPresetSelected, initialPresetId
           <Button
             size="sm"
             onClick={handleSubmit}
-            disabled={nameTaken || selected.fields.some((f) => !values[f.key]?.trim())}
+            disabled={
+              nameTaken ||
+              selected.fields.some((f) => f.required !== false && !values[f.key]?.trim())
+            }
           >
             {t("addServer")}
           </Button>

@@ -374,7 +374,7 @@ mod tests {
             let mut inner = state.inner.lock();
             inner.status.running = true;
             inner.status.port = Some(12345);
-            inner.server = Some((handle, Arc::new(sidecar), None, None));
+            inner.server = Some((handle, Some(Arc::new(sidecar)), None, None));
         }
 
         let err = state

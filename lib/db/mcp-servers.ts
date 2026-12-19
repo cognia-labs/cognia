@@ -16,7 +16,12 @@ import type {
 } from "@cognia/agent-config-types"
 import { CLAUDE_CODE_AGENT } from "@/lib/mcp/config-adapters/claude-code"
 import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
-import { externalizeMcpSecrets, hasMcpSecretRefs, resolveMcpSecrets } from "@/lib/mcp/credentials"
+import {
+  deleteMcpCredentials,
+  externalizeMcpSecrets,
+  hasMcpSecretRefs,
+  resolveMcpSecrets,
+} from "@/lib/mcp/credentials"
 import {
   assertUniqueMcpNamespace,
   assertMcpWireConfig,
@@ -243,8 +248,18 @@ export async function updateMcpServer(
   // the tools actually discovered, so swapping pinned names for a pattern that
   // covers them still reads as a tightening.
   const shapeChanged =
-    fingerprintMcpDefinition({ ...prev, disallowedTools: [], toolPermissionRules: [] }) !==
-    fingerprintMcpDefinition({ ...next, disallowedTools: [], toolPermissionRules: [] })
+    fingerprintMcpDefinition({
+      ...prev,
+      disallowedTools: [],
+      disallowedToolPatterns: [],
+      toolPermissionRules: [],
+    }) !==
+    fingerprintMcpDefinition({
+      ...next,
+      disallowedTools: [],
+      disallowedToolPatterns: [],
+      toolPermissionRules: [],
+    })
   const knownTools = await loadMcpServerToolNames(id)
   const rulesRelaxed = !isToolRuleTightening(prev, next, knownTools)
   const materialChange = shapeChanged || rulesRelaxed
@@ -356,6 +371,20 @@ export async function deleteMcpServer(id: string): Promise<void> {
     }
   )
   await releaseMcpServerLeases(id)
+  // Best-effort cleanup of OS keyring SecretRef entries & OAuth tokens so
+  // deleted servers do not leave orphaned secrets behind.
+  await deleteMcpCredentials(prev).catch(() => undefined)
+  if (prev.transport !== "stdio") {
+    try {
+      const { mcpOAuthClear } = await import("@/lib/mcp/oauth-tauri")
+      await mcpOAuthClear(prev.id, prev.name, {
+        transport: prev.transport,
+        config: prev.config as Record<string, unknown>,
+      })
+    } catch {
+      // Non-Tauri / test / no stored OAuth token.
+    }
+  }
   wakeSyncCoordinator()
 }
 

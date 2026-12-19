@@ -59,9 +59,29 @@ describe("MCP policy", () => {
     expect(validateMcpRemoteEgress("https://example.com/mcp", false).href).toBe(
       "https://example.com/mcp"
     )
+    // Public domains starting with IPv6 ULA/multicast hex prefixes must NOT be misclassified.
+    for (const url of [
+      "https://ffmpeg.org/mcp",
+      "https://fdic.gov/mcp",
+      "https://fc2.com/mcp",
+      "https://fe80.example.com/mcp",
+    ]) {
+      expect(validateMcpRemoteEgress(url, false).href).toBe(url)
+    }
+    // Actual IPv6 ULA/link-local/multicast literals remain blocked.
+    for (const url of [
+      "https://[fc00::1]/mcp",
+      "https://[fd12::1]/mcp",
+      "https://[fe80::1]/mcp",
+      "https://[ff02::1]/mcp",
+    ]) {
+      expect(() => validateMcpRemoteEgress(url, false)).toThrow("private")
+    }
   })
 
-  it("allows an explicitly reviewed private-network exception", () => {
+  it("allows an explicitly reviewed private-network exception only over http(s)", () => {
     expect(validateMcpRemoteEgress("http://127.0.0.1:8787/mcp", true).hostname).toBe("127.0.0.1")
+    expect(() => validateMcpRemoteEgress("ftp://127.0.0.1/mcp", true)).toThrow("HTTP(S)")
+    expect(() => validateMcpRemoteEgress("file://localhost/etc/passwd", true)).toThrow("HTTP(S)")
   })
 })

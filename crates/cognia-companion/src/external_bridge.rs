@@ -30,6 +30,7 @@ const VALID_SCOPES: &[&str] = &[
     "inbound:write",
     "memory:read",
     "memory:write",
+    "usage:read",
     // ADR-0115 §12 — the retrieval_* tools, one scope per domain.
     "retrieval:code",
     "retrieval:project",
@@ -601,6 +602,15 @@ mod tests {
         assert_eq!(active[0].scopes, vec!["issues:read"]);
         client_revoke(temp.path(), &created.client.id).unwrap();
         assert!(active_clients(temp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn usage_read_scope_is_accepted_by_validate_and_client_create() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(validate_scopes(&["usage:read".to_string()]).is_ok());
+        let created =
+            client_create(temp.path(), "Metrics".into(), vec!["usage:read".into()], None).unwrap();
+        assert_eq!(created.client.scopes, vec!["usage:read"]);
     }
 
     #[test]

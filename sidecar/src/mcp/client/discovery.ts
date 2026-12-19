@@ -55,8 +55,6 @@ interface DiscoveryServer {
   transport: string
   config: McpServerEntry
 }
-import { createMCPClient } from "@ai-sdk/mcp"
-
 import {
   createEgressGuard as createDefaultEgressGuard,
   validateRemoteUrl,
@@ -173,45 +171,76 @@ function normalizeServer(server: DiscoveryServer): McpServerEntry {
 
 /**
  * Ephemeral, client-managed capability discovery used by settings and editor
- * surfaces. It shares the guarded AI SDK transport seam and always tears down
- * the client/dispatcher before returning.
+ * surfaces. Uses the official `@modelcontextprotocol/sdk` Client by default
+ * (draining stdio stderr, enforcing `entry.timeout`, and reading negotiated
+ * capabilities), while keeping `createClient` injection for unit tests.
  */
 export async function discoverMcpServer(
   server: DiscoveryServer,
   {
     signal,
     timeoutMs = DEFAULT_TIMEOUT_MS,
-    createClient = createMCPClient,
+    createClient,
     createEgressGuard = createDefaultEgressGuard,
     StdioTransport,
   }: DiscoveryOptions = {}
 ) {
   const startedAt = Date.now()
   const entry = normalizeServer(server)
+  const effectiveTimeoutMs =
+    typeof entry.timeout === "number" && entry.timeout > 0 ? entry.timeout : timeoutMs
   const remote = entry.type === "http" || entry.type === "sse"
   const guard = remote
     ? createEgressGuard({ allowPrivateNetwork: entry.allowPrivateNetwork === true })
     : undefined
-  const transport = toMcpTransport(entry, {
-    ...(StdioTransport ? { StdioTransport } : {}),
-    ...(guard ? { fetch: guard.fetch } : {}),
-  })
-  if (!transport) {
-    await guard?.close?.()
-    throw new Error("invalid or blocked MCP transport configuration")
-  }
 
   let client: DiscoveryClient | undefined
   try {
-    client = await createClient({
-      transport,
-      initializationOptions: { timeout: timeoutMs, ...(signal ? { signal } : {}) },
-      maxRetries: 0,
-      clientName: "cognia-runtime-gateway",
-      version: "1.0.0",
-    })
+    if (createClient) {
+      const transport = toMcpTransport(entry, {
+        ...(StdioTransport ? { StdioTransport } : {}),
+        ...(guard ? { fetch: guard.fetch } : {}),
+      })
+      if (!transport) {
+        throw new Error("invalid or blocked MCP transport configuration")
+      }
+      client = await createClient({
+        transport,
+        initializationOptions: { timeout: effectiveTimeoutMs, ...(signal ? { signal } : {}) },
+        maxRetries: 0,
+        clientName: "cognia-runtime-gateway",
+        version: "1.0.0",
+      })
+    } else {
+      const official = (await openOfficialClientForEntry(
+        entry,
+        guard,
+        effectiveTimeoutMs,
+        signal
+      )) as unknown as OfficialMcpClient
+      const capabilities = official.getServerCapabilities?.() as Record<string, unknown> | undefined
+      client = {
+        initializeResult: capabilities ? { capabilities } : undefined,
+        listTools: async ({ params, options }) =>
+          (await official.listTools(
+            params?.cursor ? { cursor: params.cursor } : undefined,
+            options as { timeout?: number; signal?: AbortSignal }
+          )) as unknown as { tools: DiscoveredTool[]; nextCursor?: string },
+        listResources: async ({ params, options }) =>
+          (await official.listResources(
+            params?.cursor ? { cursor: params.cursor } : undefined,
+            options as { timeout?: number; signal?: AbortSignal }
+          )) as unknown as { resources: DiscoveredResource[]; nextCursor?: string },
+        experimental_listPrompts: async ({ params, options }) =>
+          (await official.listPrompts(
+            params?.cursor ? { cursor: params.cursor } : undefined,
+            options as { timeout?: number; signal?: AbortSignal }
+          )) as unknown as { prompts: DiscoveredPrompt[]; nextCursor?: string },
+        close: () => official.close(),
+      }
+    }
     const connected = client
-    const options = { timeout: timeoutMs, ...(signal ? { signal } : {}) }
+    const options = { timeout: effectiveTimeoutMs, ...(signal ? { signal } : {}) }
     const [rawTools, rawResources, rawPrompts] = await Promise.all([
       listAll(connected, "tools", async (params) => {
         const result = await connected.listTools({ ...(params ? { params } : {}), options })

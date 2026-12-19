@@ -116,6 +116,7 @@ export async function discoverMcpServerViaSidecar(
         executionSurface: "settings",
         decision: "allow",
         durationMs: result.durationMs,
+        ...(result?.ok === false ? { errorCode: "discovery-failed" } : {}),
       },
       appendAudit
     )
@@ -169,6 +170,9 @@ export async function readMcpResourceViaSidecar(
     abortSignal?: AbortSignal
     surface?: import("@/lib/mcp/policy").McpExecutionSurface
     interactive?: boolean
+    grant?: McpExecutionGrant
+    timeoutMs?: number
+    skipAudit?: boolean
   } = {},
   dependencies: McpDiscoveryDependencies = {}
 ): Promise<McpSidecarResourceResult> {
@@ -178,33 +182,54 @@ export async function readMcpResourceViaSidecar(
   const appendAudit = dependencies.appendAudit ?? appendMcpAuditLog
   const surface = options.surface ?? "chat"
   const startedAt = now()
-  const policy = evaluateMcpPolicy({
-    server,
-    surface,
-    interactive: options.interactive ?? true,
-  })
-  if (policy.decision !== "allow") {
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "resources/read",
-        scope: "n/a",
-        allowed: false,
-        latencyMs: now() - startedAt,
-        direction: "outbound",
-        phase: "call",
-        serverId: server.id,
-        executionSurface: surface,
-        decision: policy.decision,
-        durationMs: now() - startedAt,
-        errorCode: "policy-denied",
-      },
-      appendAudit
-    )
-    throw new Error(policy.reason)
+  const denial = gatewayDenial(
+    {
+      server,
+      toolName: "resources/read",
+      surface,
+      interactive: options.interactive ?? true,
+      grant: options.grant,
+    },
+    false,
+    startedAt
+  )
+  if (denial) {
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: "resources/read",
+          scope: "n/a",
+          allowed: false,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "deny",
+          durationMs: now() - startedAt,
+          errorCode: "policy-denied",
+        },
+        appendAudit
+      )
+    }
+    throw new Error(denial.message)
   }
   try {
-    const config = await resolveSecrets(server.config)
+    if (options.abortSignal?.aborted) {
+      throw new Error("MCP operation aborted")
+    }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new Error("MCP resource read timed out")
+    }
+    const resolvedConfig = await resolveSecrets(server.config)
+    const config =
+      typeof options.timeoutMs === "number"
+        ? { ...resolvedConfig, timeout: options.timeoutMs }
+        : resolvedConfig
     const result = (await requestResult(
       {
         operation: "mcp-read-resource",
@@ -219,41 +244,45 @@ export async function readMcpResourceViaSidecar(
       },
       options.abortSignal
     )) as McpSidecarResourceResult
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "resources/read",
-        scope: "n/a",
-        allowed: true,
-        latencyMs: now() - startedAt,
-        direction: "outbound",
-        phase: "call",
-        serverId: server.id,
-        executionSurface: surface,
-        decision: "allow",
-        durationMs: now() - startedAt,
-      },
-      appendAudit
-    )
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: "resources/read",
+          scope: "n/a",
+          allowed: true,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "allow",
+          durationMs: now() - startedAt,
+        },
+        appendAudit
+      )
+    }
     return { contents: Array.isArray(result?.contents) ? result.contents : [] }
   } catch (error) {
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "resources/read",
-        scope: "n/a",
-        allowed: true,
-        latencyMs: now() - startedAt,
-        direction: "outbound",
-        phase: "call",
-        serverId: server.id,
-        executionSurface: surface,
-        decision: "allow",
-        durationMs: now() - startedAt,
-        errorCode: options.abortSignal?.aborted ? "aborted" : "resource-read-failed",
-      },
-      appendAudit
-    )
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: "resources/read",
+          scope: "n/a",
+          allowed: true,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "allow",
+          durationMs: now() - startedAt,
+          errorCode: options.abortSignal?.aborted ? "aborted" : "resource-read-failed",
+        },
+        appendAudit
+      )
+    }
     throw error
   }
 }
@@ -270,6 +299,9 @@ export async function getMcpPromptViaSidecar(
     abortSignal?: AbortSignal
     surface?: import("@/lib/mcp/policy").McpExecutionSurface
     interactive?: boolean
+    grant?: McpExecutionGrant
+    timeoutMs?: number
+    skipAudit?: boolean
   } = {},
   dependencies: McpDiscoveryDependencies = {}
 ): Promise<McpSidecarPromptResult> {
@@ -279,33 +311,54 @@ export async function getMcpPromptViaSidecar(
   const appendAudit = dependencies.appendAudit ?? appendMcpAuditLog
   const surface = options.surface ?? "chat"
   const startedAt = now()
-  const policy = evaluateMcpPolicy({
-    server,
-    surface,
-    interactive: options.interactive ?? true,
-  })
-  if (policy.decision !== "allow") {
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "prompts/get",
-        scope: "n/a",
-        allowed: false,
-        latencyMs: now() - startedAt,
-        direction: "outbound",
-        phase: "call",
-        serverId: server.id,
-        executionSurface: surface,
-        decision: policy.decision,
-        durationMs: now() - startedAt,
-        errorCode: "policy-denied",
-      },
-      appendAudit
-    )
-    throw new Error(policy.reason)
+  const denial = gatewayDenial(
+    {
+      server,
+      toolName: "prompts/get",
+      surface,
+      interactive: options.interactive ?? true,
+      grant: options.grant,
+    },
+    false,
+    startedAt
+  )
+  if (denial) {
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: "prompts/get",
+          scope: "n/a",
+          allowed: false,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "deny",
+          durationMs: now() - startedAt,
+          errorCode: "policy-denied",
+        },
+        appendAudit
+      )
+    }
+    throw new Error(denial.message)
   }
   try {
-    const config = await resolveSecrets(server.config)
+    if (options.abortSignal?.aborted) {
+      throw new Error("MCP operation aborted")
+    }
+    if (
+      options.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new Error("MCP prompt retrieval timed out")
+    }
+    const resolvedConfig = await resolveSecrets(server.config)
+    const config =
+      typeof options.timeoutMs === "number"
+        ? { ...resolvedConfig, timeout: options.timeoutMs }
+        : resolvedConfig
     const result = (await requestResult(
       {
         operation: "mcp-get-prompt",
@@ -321,44 +374,48 @@ export async function getMcpPromptViaSidecar(
       },
       options.abortSignal
     )) as McpSidecarPromptResult
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "prompts/get",
-        scope: "n/a",
-        allowed: true,
-        latencyMs: now() - startedAt,
-        direction: "outbound",
-        phase: "call",
-        serverId: server.id,
-        executionSurface: surface,
-        decision: "allow",
-        durationMs: now() - startedAt,
-      },
-      appendAudit
-    )
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: "prompts/get",
+          scope: "n/a",
+          allowed: true,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "allow",
+          durationMs: now() - startedAt,
+        },
+        appendAudit
+      )
+    }
     return {
       ...(typeof result?.description === "string" ? { description: result.description } : {}),
       messages: Array.isArray(result?.messages) ? result.messages : [],
     }
   } catch (error) {
-    appendMcpAuditSafely(
-      {
-        ts: startedAt,
-        tool: "prompts/get",
-        scope: "n/a",
-        allowed: true,
-        latencyMs: now() - startedAt,
-        direction: "outbound",
-        phase: "call",
-        serverId: server.id,
-        executionSurface: surface,
-        decision: "allow",
-        durationMs: now() - startedAt,
-        errorCode: options.abortSignal?.aborted ? "aborted" : "prompt-get-failed",
-      },
-      appendAudit
-    )
+    if (!options.skipAudit) {
+      appendMcpAuditSafely(
+        {
+          ts: startedAt,
+          tool: "prompts/get",
+          scope: "n/a",
+          allowed: true,
+          latencyMs: now() - startedAt,
+          direction: "outbound",
+          phase: "call",
+          serverId: server.id,
+          executionSurface: surface,
+          decision: "allow",
+          durationMs: now() - startedAt,
+          errorCode: options.abortSignal?.aborted ? "aborted" : "prompt-get-failed",
+        },
+        appendAudit
+      )
+    }
     throw error
   }
 }
@@ -493,7 +550,7 @@ export async function callMcpToolViaSidecar(
           ts: startedAt,
           tool: toolName,
           scope: "n/a",
-          allowed: false,
+          allowed: true,
           latencyMs: now() - startedAt,
           direction: "outbound",
           phase: "call",
@@ -501,7 +558,7 @@ export async function callMcpToolViaSidecar(
           executionSurface: surface,
           decision: "allow",
           durationMs: now() - startedAt,
-          errorCode: "call-failed",
+          errorCode: options.abortSignal?.aborted ? "aborted" : "call-failed",
         },
         appendAudit
       )

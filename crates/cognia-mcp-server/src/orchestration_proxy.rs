@@ -362,10 +362,19 @@ pub const BROWSER_TOOLS_PLUGIN_ID: &str = "cognia-browser-tools";
 /// renderer refuses it too (`pluginToolInvokeCore`); refusing here means a
 /// sidecar that skipped its own check still never reaches the renderer.
 fn refused_command(command: &str, args: &Value) -> Option<&'static str> {
-    if command != "plugin_tool_invoke" {
+    if command != "plugin_tool_invoke" && command != "pluginToolInvoke" {
         return None;
     }
-    let plugin_id = args.get("pluginId").and_then(Value::as_str)?;
+    let plugin_id = args
+        .get("pluginId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            args.get("arguments")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("pluginId"))
+                .and_then(Value::as_str)
+        })?;
     (plugin_id == BROWSER_TOOLS_PLUGIN_ID).then_some(
         "plugin_tool_invoke does not run the browser tools; call the dedicated browser_* tools \
          (they need the `browser:control` scope)",
@@ -548,6 +557,12 @@ mod tests {
     fn only_plugin_tool_invoke_for_the_browser_plugin_is_refused() {
         let browser = json!({ "pluginId": "cognia-browser-tools" });
         assert!(refused_command("plugin_tool_invoke", &browser).is_some());
+        assert!(refused_command("pluginToolInvoke", &browser).is_some());
+        assert!(refused_command(
+            "pluginToolInvoke",
+            &json!({ "arguments": [{ "pluginId": "cognia-browser-tools", "toolName": "click" }] })
+        )
+        .is_some());
         assert!(refused_command("plugin_tool_invoke", &json!({ "pluginId": "other" })).is_none());
         assert!(refused_command("plugin_tool_invoke", &json!({})).is_none());
         assert!(refused_command("browser_tool", &browser).is_none());

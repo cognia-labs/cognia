@@ -348,6 +348,7 @@ async function createOfficialMcpToolClient(params: {
         mode?: "form" | "url"
         message?: string
         requestedSchema?: Record<string, unknown>
+        property_order?: string[]
         url?: string
         elicitationId?: string
       }
@@ -367,6 +368,9 @@ async function createOfficialMcpToolClient(params: {
           mode: reqParams.mode ?? "form",
           message: reqParams.message,
           requestedSchema: reqParams.requestedSchema,
+          ...(Array.isArray(reqParams.property_order)
+            ? { property_order: reqParams.property_order }
+            : {}),
           url: reqParams.url,
           elicitationId: reqParams.elicitationId,
         },
@@ -795,7 +799,11 @@ export async function buildAiSdkMcpTools({
         log?.("warn", `mcp "${server}" tools() failed: ${detail}`)
         diag(server, "warn", `tools() failed: ${detail}`)
         metric({ server, event: "connect_error", error: detail })
-        return { client, tools: {}, capture, egress }
+        await client.close?.().catch(() => undefined)
+        capture?.end()
+        capture?.stream.destroy()
+        await egress?.close?.().catch(() => undefined)
+        return null
       }
 
       const collected = collectServerTools(server, serverTools, outputSchemas, annotationsByTool)

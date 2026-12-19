@@ -224,6 +224,26 @@ describe("McpImportDialog", () => {
     expect(updateMcpServer).not.toHaveBeenCalled()
   })
 
+  it("tags newly created duplicate rows instead of mutating colliding servers under duplicate strategy", async () => {
+    listMcpServers
+      .mockResolvedValueOnce([{ id: "existing-1", name: "remote-ok", appsEnabled: {} }])
+      .mockResolvedValueOnce([
+        { id: "existing-1", name: "remote-ok", appsEnabled: {} },
+        { id: "dup-1", name: "remote-ok-imported", appsEnabled: {} },
+      ])
+    render(<McpImportDialog />)
+    await openAndPick()
+    await screen.findByText("https://remote/mcp")
+    fireEvent.click(screen.getByText("strategyDuplicate"))
+    fireEvent.click(screen.getByText('importN:{"count":2}'))
+    await waitFor(() =>
+      expect(updateMcpServer).toHaveBeenCalledWith("dup-1", {
+        appsEnabled: { "claude-code": true },
+      })
+    )
+    expect(updateMcpServer).not.toHaveBeenCalledWith("existing-1", expect.anything())
+  })
+
   it("shows the desktop-only notice when not running under Tauri", () => {
     mockIsTauri.mockReturnValue(false)
     // A custom trigger isn't gated by the default button's disabled state, so

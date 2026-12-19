@@ -58,28 +58,40 @@ export async function runFlow(
     }
   }
   const csrf = (deps.randomState ?? randomState)()
+  const isRefresh = mode === "refresh"
 
   let callback
-  try {
-    callback = await start()
-  } catch (err) {
-    await egress.close().catch(() => undefined)
-    return {
-      result: { ok: false, status: "error", message: `callback server: ${msg(err)}` },
-      entry: state,
+  if (!isRefresh) {
+    try {
+      callback = await start()
+    } catch (err) {
+      await egress.close().catch(() => undefined)
+      return {
+        result: { ok: false, status: "error", message: `callback server: ${msg(err)}` },
+        entry: state,
+      }
     }
   }
 
+  const clientInfo = state.clientInformation as { redirect_uris?: unknown } | undefined
+  const refreshRedirectUrl =
+    Array.isArray(clientInfo?.redirect_uris) && typeof clientInfo.redirect_uris[0] === "string"
+      ? clientInfo.redirect_uris[0]
+      : "http://127.0.0.1/callback"
+  const redirectUrl = callback?.redirectUrl ?? refreshRedirectUrl
+
   let client: OAuthClient | undefined
+  let verifiedClient: OAuthClient | undefined
   try {
     const provider = buildProvider(state, {
-      redirectUrl: callback.redirectUrl,
+      redirectUrl,
       scope: mcpOAuthScopes(server.config).join(" ") || undefined,
       state: csrf,
       onRedirect: async (url) => {
+        if (isRefresh) return
         const authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork)
         onAuthUrl(authorizationUrl.href)
-        if (mode === "authenticate") open(authorizationUrl.href)
+        open(authorizationUrl.href)
       },
     })
     const transport = buildTransport(sdk, server, provider, egress.fetch)
@@ -92,7 +104,7 @@ export async function runFlow(
         entry: state,
       }
     } catch (err) {
-      if (mode === "refresh") {
+      if (isRefresh) {
         return {
           result: { ok: false, status: "error", message: `refresh failed: ${msg(err)}` },
           entry: state,
@@ -109,7 +121,7 @@ export async function runFlow(
 
     let redirect
     try {
-      redirect = await callback.waitForCode(timeoutMs)
+      redirect = await callback!.waitForCode(timeoutMs)
     } catch (err) {
       return { result: { ok: false, status: "denied", message: msg(err) }, entry: state }
     }
@@ -133,7 +145,17 @@ export async function runFlow(
     }
     try {
       await transport.finishAuth(redirect.code)
-      await client.connect(transport)
+      // Real SDK transports (`StreamableHTTPClientTransport` / `SSEClientTransport`)
+      // reject a second `start()` call with "already started!" once `connect()` has
+      // run on them; instantiate a fresh client + transport to verify the new token.
+      await client.close?.().catch(() => undefined)
+      client = undefined
+      const verifiedTransport = buildTransport(sdk, server, provider, egress.fetch)
+      verifiedClient = new sdk.Client(
+        { name: "cognia-mcp-oauth", version: "1.0.0" },
+        { capabilities: {} }
+      )
+      await verifiedClient.connect(verifiedTransport)
     } catch (err) {
       return {
         result: { ok: false, status: "error", message: `token exchange: ${msg(err)}` },
@@ -142,8 +164,9 @@ export async function runFlow(
     }
     return { result: { ok: true, status: "authorized", message: "authorized" }, entry: state }
   } finally {
+    await verifiedClient?.close?.().catch(() => undefined)
     await client?.close?.().catch(() => undefined)
-    callback.close()
+    callback?.close()
     await egress.close().catch(() => undefined)
   }
 }

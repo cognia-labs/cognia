@@ -37,7 +37,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 
-import { createEgressGuard } from "../../platform/net/egress-guard.ts"
+import { createEgressGuard, validateRemoteUrl } from "../../platform/net/egress-guard.ts"
 
 const CONFIG_ENV = "COGNIA_MCP_RELAY_CONFIG"
 
@@ -99,6 +99,7 @@ export function createRemoteTransport(
       cwd: config.cwd,
       stderr: "pipe",
     })
+  const validatedUrl = validateRemoteUrl(config.url, config.allowPrivateNetwork === true)
   const options = {
     requestInit: {
       headers: config.headers,
@@ -108,9 +109,9 @@ export function createRemoteTransport(
   }
   if (config.transport === "sse") {
     const eventSourceInit = { fetch: guardedFetch, headers: config.headers }
-    return new SseTransport(new URL(config.url!), { ...options, eventSourceInit })
+    return new SseTransport(validatedUrl, { ...options, eventSourceInit })
   }
-  return new HttpTransport(new URL(config.url!), options)
+  return new HttpTransport(validatedUrl, options)
 }
 
 /** Raw JSON-RPC relay: stdio downstream, guarded HTTP/SSE upstream. */
@@ -217,7 +218,10 @@ export async function runMcpStdioRelay({
     errorOutput.write(
       `MCP relay upstream error: ${hasNoLeakingPiiDeep(detail) ? detail : "details blocked by the PII gate"}\n`
     )
-    rejectPending()
+    // Do NOT call `rejectPending()` here: StreamableHTTPClientTransport emits
+    // non-fatal `onerror` events (e.g. GET SSE 405 or transient SSE reconnects)
+    // while unrelated POST tool calls are still in flight. Terminal closure is
+    // handled by `remote.onclose` and per-request send failures below.
   }
 
   let closing: Promise<void> | undefined
@@ -281,7 +285,30 @@ export async function runMcpStdioRelay({
             config.permissionToolName === message.params?.name,
           originalInput: message.params?.arguments?.input,
         })
-      await remote.send(message as JSONRPCMessage)
+      try {
+        await remote.send(message as JSONRPCMessage)
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        errorOutput.write(
+          `MCP relay send error: ${hasNoLeakingPiiDeep(detail) ? detail : "details blocked by the PII gate"}\n`
+        )
+        if (message?.id !== undefined) {
+          pendingMethods.delete(message.id)
+          if (initializeRequestId === message.id) initializeRequestId = undefined
+          output.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: {
+                code: -32000,
+                message: hasNoLeakingPiiDeep(detail)
+                  ? `MCP upstream send failed: ${detail}`
+                  : "MCP upstream send failed",
+              },
+            })}\n`
+          )
+        }
+      }
     }
   } finally {
     process.removeListener("SIGTERM", onSignal)

@@ -28,13 +28,23 @@ export function buildTransport(
 ): OAuthTransport {
   const allowPrivateNetwork = server.config?.allowPrivateNetwork === true
   const url = validateRemoteUrl(server.config?.url, allowPrivateNetwork)
-  const headers =
+  const rawHeaders =
     server.config?.headers && typeof server.config.headers === "object"
       ? server.config.headers
       : undefined
+  // Strip any static Authorization header when an OAuth provider owns auth;
+  // `@modelcontextprotocol/sdk` merges `requestInit.headers` after Bearer.
+  const headers = rawHeaders
+    ? Object.fromEntries(
+        Object.entries(rawHeaders).filter(
+          ([key]) => !(authProvider && key.toLowerCase() === "authorization")
+        )
+      )
+    : undefined
+  const hasHeaders = Boolean(headers && Object.keys(headers).length > 0)
   const opts: TransportOptions = {
     fetch: withMcpRegistrationScope(guardedFetch, authProvider),
-    requestInit: { ...(headers ? { headers } : {}), redirect: "error" },
+    requestInit: { ...(hasHeaders ? { headers } : {}), redirect: "error" },
   }
   if (authProvider) opts.authProvider = authProvider
   const Ctor =

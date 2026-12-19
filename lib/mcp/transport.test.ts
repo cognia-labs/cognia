@@ -47,6 +47,18 @@ describe("buildMcpTransport", () => {
     })
   })
 
+  it("forwards cwd for stdio servers when configured", () => {
+    const { ctors, calls } = recordingCtors()
+    buildMcpTransport(srv("stdio", { command: "node", args: ["srv.js"], cwd: "/tmp/proj" }), ctors)
+    expect(calls[0].args[0]).toEqual({
+      command: "node",
+      args: ["srv.js"],
+      env: undefined,
+      cwd: "/tmp/proj",
+      stderr: "pipe",
+    })
+  })
+
   it("uses the streamable-HTTP ctor for http and folds headers into requestInit", () => {
     const { ctors, calls } = recordingCtors()
     buildMcpTransport(

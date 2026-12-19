@@ -6,6 +6,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import {
+  coerceElicitationValues,
   ElicitationForm,
   elicitationChoices,
   initialElicitationValues,
@@ -319,5 +320,45 @@ describe("<ElicitationForm />", () => {
       <ElicitationForm request={request()} values={values} onValuesChange={jest.fn()} disabled />
     )
     expect(screen.getByLabelText("Branch")).toBeDisabled()
+  })
+
+  it("coerces number/integer strings to numbers and omits blank optional numeric values", () => {
+    const properties = {
+      retries: { type: "integer" as const },
+      ratio: { type: "number" as const },
+      optionalLimit: { type: "integer" as const },
+      label: { type: "string" as const },
+    }
+    expect(
+      coerceElicitationValues(properties, {
+        retries: "3",
+        ratio: "0.75",
+        optionalLimit: "",
+        label: "ok",
+      })
+    ).toEqual({ retries: 3, ratio: 0.75, label: "ok" })
+  })
+
+  it("extracts titled choices from both anyOf and enumNames spellings", () => {
+    expect(
+      elicitationChoices({
+        anyOf: [
+          { const: "a", title: "Alpha" },
+          { const: "b", title: "Beta" },
+        ],
+      })
+    ).toEqual([
+      { value: "a", label: "Alpha" },
+      { value: "b", label: "Beta" },
+    ])
+    expect(
+      elicitationChoices({
+        enum: ["low", "high"],
+        enumNames: ["Low Risk", "High Risk"],
+      })
+    ).toEqual([
+      { value: "low", label: "Low Risk" },
+      { value: "high", label: "High Risk" },
+    ])
   })
 })

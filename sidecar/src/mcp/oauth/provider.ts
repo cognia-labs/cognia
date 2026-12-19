@@ -68,5 +68,30 @@ export function buildProvider(state: AuthState, deps: ProviderDeps) {
       if (!state.codeVerifier) throw new Error("No PKCE code verifier saved")
       return state.codeVerifier
     },
+    discoveryState() {
+      return state.discoveryState as Parameters<
+        NonNullable<OAuthClientProvider["saveDiscoveryState"]>
+      >[0]
+    },
+    saveDiscoveryState(
+      discovery: Parameters<NonNullable<OAuthClientProvider["saveDiscoveryState"]>>[0]
+    ) {
+      state.discoveryState = discovery
+    },
+    invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
+      if (scope === "all" || scope === "tokens") {
+        state.tokens = undefined
+        state.expiresAtMs = undefined
+      }
+      if (scope === "all" || scope === "client") {
+        state.clientInformation = undefined
+      }
+      if (scope === "all" || scope === "verifier") {
+        state.codeVerifier = undefined
+      }
+      if (scope === "all" || scope === "discovery") {
+        state.discoveryState = undefined
+      }
+    },
   }
 }

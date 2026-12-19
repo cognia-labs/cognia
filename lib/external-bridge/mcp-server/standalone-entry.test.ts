@@ -42,11 +42,20 @@ beforeEach(() => {
 })
 
 describe("runMcpServerStdio", () => {
-  test("starts workflow tool refresh and always stops it after transport closes", async () => {
+  test("keeps workflow tool refresh alive after connect resolves and stops it on transport close", async () => {
+    const fakeTransport: { transport: string; onclose?: () => void } = { transport: "stdio" }
+    createStdioTransportMock.mockReturnValue(fakeTransport)
+
     await runMcpServerStdio()
 
     expect(startWorkflowToolRefreshMock).toHaveBeenCalledTimes(1)
-    expect(connectMock).toHaveBeenCalledWith({ transport: "stdio" })
+    expect(connectMock).toHaveBeenCalledWith(fakeTransport)
+    expect(stopWorkflowRefreshMock).not.toHaveBeenCalled()
+
+    fakeTransport.onclose?.()
+    expect(stopWorkflowRefreshMock).toHaveBeenCalledTimes(1)
+    // Idempotent if closed more than once.
+    fakeTransport.onclose?.()
     expect(stopWorkflowRefreshMock).toHaveBeenCalledTimes(1)
   })
 

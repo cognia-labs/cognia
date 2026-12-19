@@ -1218,3 +1218,44 @@ test("MCP request timeouts and cancellation emit distinct content-free metrics",
   )
   assert.deepEqual(metrics, ["timeout", "aborted"])
 })
+
+test("lazy connect closes client and allows retry when tools/list fails instead of poisoning cache", async () => {
+  let attempts = 0
+  let closedCount = 0
+  const built = await buildAiSdkMcpTools({
+    mcpServers: { demo: { type: "http", url: "https://mcp.example/rpc" } },
+    lazyDeferServers: new Set(["demo"]),
+    mcpCachedTools: {
+      demo: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }],
+    },
+    circuitBreakers: new Map(),
+    createClient: async () => {
+      attempts += 1
+      const attempt = attempts
+      return {
+        listTools: async () => {
+          if (attempt === 1) throw new Error("transient listTools failure")
+          return { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }] }
+        },
+        toolsFromDefinitions: () => ({
+          ping: {
+            description: "Ping",
+            inputSchema: { type: "object" },
+            execute: async () => "pong",
+          },
+        }),
+        close: async () => {
+          closedCount += 1
+        },
+      }
+    },
+  })
+  const stub = built.tools["mcp__demo__ping"] as unknown as {
+    execute: (args: Record<string, unknown>, opts: Record<string, unknown>) => Promise<unknown>
+  }
+  await assert.rejects(() => stub.execute({}, {}), /could not be connected/i)
+  assert.equal(closedCount, 1)
+  assert.equal(await stub.execute({}, {}), "pong")
+  assert.equal(attempts, 2)
+  await built.close()
+})

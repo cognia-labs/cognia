@@ -230,3 +230,126 @@ for (const challenge of [false, true]) {
     assert.equal(params.get("code_challenge_method"), "S256")
   })
 }
+
+test("real StreamableHTTPClientTransport completes full code exchange without 'already started!' error", async () => {
+  const server = {
+    transport: "http",
+    config: { url: "https://mcp.example/mcp" },
+  }
+  let capturedState: string | undefined
+  let initializeAuthHeader: string | null = null
+  const out = await runFlow(
+    { server, mode: "authenticate" },
+    {
+      startCallbackServer: async () => ({
+        redirectUrl: "http://127.0.0.1:1234/callback",
+        waitForCode: async () => ({ code: "good-code", state: capturedState }),
+        close() {},
+      }),
+      onAuthUrl: () => undefined,
+      openBrowser(url) {
+        capturedState = new URL(url).searchParams.get("state") ?? undefined
+      },
+      createEgressGuard: () => ({
+        async close() {},
+        async fetch(input, init) {
+          const url = new URL(input instanceof Request ? input.url : input)
+          const headers = new Headers(input instanceof Request ? input.headers : init?.headers)
+          if (url.pathname === "/mcp") {
+            const auth = headers.get("authorization")
+            if (auth !== "Bearer fresh-access-token") {
+              return new Response(null, { status: 401, headers: { "WWW-Authenticate": "Bearer" } })
+            }
+            const method = (input instanceof Request ? input.method : init?.method) ?? "GET"
+            if (method === "GET") return new Response(null, { status: 405 })
+            const rawBody = input instanceof Request ? await input.text() : String(init?.body ?? "")
+            const rpc = JSON.parse(rawBody) as { id?: number; method?: string }
+            if (rpc.method === "initialize") {
+              initializeAuthHeader = auth
+              return Response.json({
+                jsonrpc: "2.0",
+                id: rpc.id,
+                result: {
+                  protocolVersion: "2025-11-25",
+                  capabilities: {},
+                  serverInfo: { name: "test-mcp", version: "1.0.0" },
+                },
+              })
+            }
+            return new Response(null, { status: 202 })
+          }
+          if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+            return Response.json({
+              resource: server.config.url,
+              authorization_servers: ["https://auth.example"],
+            })
+          }
+          if (url.pathname === "/.well-known/oauth-authorization-server") {
+            return Response.json({
+              issuer: "https://auth.example",
+              authorization_endpoint: "https://auth.example/authorize",
+              token_endpoint: "https://auth.example/token",
+              registration_endpoint: "https://auth.example/clients/new",
+              response_types_supported: ["code"],
+              code_challenge_methods_supported: ["S256"],
+            })
+          }
+          if (url.pathname === "/clients/new") {
+            const body = JSON.parse(String(init?.body))
+            return Response.json({ ...body, client_id: "real-sdk-client" }, { status: 201 })
+          }
+          if (url.pathname === "/token") {
+            return Response.json({
+              access_token: "fresh-access-token",
+              token_type: "Bearer",
+              expires_in: 3600,
+              refresh_token: "fresh-refresh-token",
+            })
+          }
+          throw new Error("Unexpected route " + url.pathname)
+        },
+      }),
+    }
+  )
+  assert.equal(out.result.ok, true, out.result.message)
+  assert.equal(out.result.status, "authorized")
+  assert.equal(out.entry?.tokens?.access_token, "fresh-access-token")
+  assert.equal(initializeAuthHeader, "Bearer fresh-access-token")
+})
+
+test("runFlow refresh mode does not bind callback server or emit onAuthUrl", async () => {
+  let callbackStarted = false
+  let emittedAuthUrl = false
+  const fakeSdk = {
+    Client: class {
+      async connect() {
+        const err = new Error("needs auth")
+        err.name = "UnauthorizedError"
+        throw err
+      }
+      async close() {}
+    },
+    StreamableHTTPClientTransport: class extends FakeOAuthTransport {},
+    SSEClientTransport: class extends FakeOAuthTransport {},
+  }
+  const out = await runFlow(
+    {
+      server: { transport: "http", config: { url: "https://mcp.example/mcp" } },
+      entry: {},
+      mode: "refresh",
+    },
+    {
+      sdk: fakeSdk,
+      startCallbackServer: async () => {
+        callbackStarted = true
+        throw new Error("must not bind callback server on refresh")
+      },
+      onAuthUrl: () => {
+        emittedAuthUrl = true
+      },
+    }
+  )
+  assert.equal(out.result.ok, false)
+  assert.equal(callbackStarted, false)
+  assert.equal(emittedAuthUrl, false)
+})

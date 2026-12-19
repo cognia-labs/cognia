@@ -113,4 +113,34 @@ describe("useMcpStore", () => {
       },
     ])
   })
+
+  it("retains expired capability cache rows so Custom Mode selectors do not lose tools after 5m", async () => {
+    await getDb().mcpServers.put({
+      id: "mcp-expired",
+      name: "linear",
+      displayName: "Linear",
+      transport: "http",
+      config: { url: "https://example.com/linear" },
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await getDb().mcpCapabilityCache.put({
+      id: "mcp-expired:fp",
+      serverId: "mcp-expired",
+      fingerprint: "fp",
+      tools: [{ name: "list_issues", description: "List issues" }],
+      resources: [],
+      prompts: [],
+      expiresAt: Date.now() - 60_000,
+      updatedAt: Date.now() - 360_000,
+    })
+    await refreshMcpStore()
+    expect(useMcpStore.getState().servers).toEqual([
+      expect.objectContaining({
+        id: "mcp-expired",
+        tools: [{ name: "list_issues", description: "List issues" }],
+      }),
+    ])
+  })
 })

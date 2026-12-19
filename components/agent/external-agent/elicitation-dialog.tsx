@@ -34,6 +34,7 @@ import {
   DecisionDialogHeader,
 } from "@/components/shared/decision-dialog-shell"
 import {
+  coerceElicitationValues,
   ElicitationForm,
   initialElicitationValues,
   isElicitationComplete,
@@ -98,7 +99,7 @@ function ExternalAgentElicitationForm({
       await onRespond({
         requestId: request.id,
         action,
-        content: action === "accept" ? values : undefined,
+        content: action === "accept" ? coerceElicitationValues(properties, values) : undefined,
       })
     } catch {
       responseInFlight.current = false

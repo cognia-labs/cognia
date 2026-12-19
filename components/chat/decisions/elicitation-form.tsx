@@ -97,16 +97,18 @@ function choiceOrTextQuestions(request?: AcpElicitationRequest): ChoiceOrTextQue
  */
 interface ChoiceBearing {
   enum?: string[]
+  enumNames?: string[]
   oneOf?: Array<{ const: string; title?: string }>
+  anyOf?: Array<{ const: string; title?: string }>
   [key: string]: unknown
 }
 
 /**
- * The choices a schema offers, from either ACP spelling.
+ * The choices a schema offers, from any MCP / ACP spelling.
  *
  * Used at both levels: directly on a string property (a single choice) and on
- * an array's `items` (a multi-select). Reading `oneOf` first is what preserves
- * human labels — `enum` can only carry the raw values.
+ * an array's `items` (a multi-select). Reading `oneOf`/`anyOf` first is what
+ * preserves human labels, with `enumNames` as the 2025-06-18 fallback.
  */
 export function elicitationChoices(schema: ChoiceBearing): Array<{ value: string; label: string }> {
   if (schema.oneOf?.length) {
@@ -115,10 +117,49 @@ export function elicitationChoices(schema: ChoiceBearing): Array<{ value: string
       label: option.title ?? option.const,
     }))
   }
+  if (schema.anyOf?.length) {
+    return schema.anyOf.map((option) => ({
+      value: option.const,
+      label: option.title ?? option.const,
+    }))
+  }
   if (schema.enum?.length) {
-    return schema.enum.map((value) => ({ value, label: value }))
+    return schema.enum.map((value, idx) => ({
+      value,
+      label: typeof schema.enumNames?.[idx] === "string" ? schema.enumNames[idx] : value,
+    }))
   }
   return []
+}
+
+/**
+ * Convert form state into JSON-Schema-typed values before sending back to an
+ * MCP server or ACP runtime. Numeric inputs are edited as strings in `<Input>`,
+ * so `number`/`integer` properties must be coerced to JS numbers (and blank
+ * optional numeric inputs omitted rather than sent as `""`).
+ */
+export function coerceElicitationValues(
+  properties: Record<string, AcpElicitationPropertySchema>,
+  values: ElicitationValues
+): ElicitationValues {
+  const out: ElicitationValues = {}
+  for (const [key, value] of Object.entries(values)) {
+    const schema = properties[key]
+    if (schema?.type === "integer" || schema?.type === "number") {
+      if (typeof value === "number") {
+        if (Number.isFinite(value)) out[key] = value
+      } else if (typeof value === "string") {
+        const trimmed = value.trim()
+        if (trimmed !== "") {
+          const parsed = Number(trimmed)
+          if (Number.isFinite(parsed)) out[key] = parsed
+        }
+      }
+      continue
+    }
+    out[key] = value
+  }
+  return out
 }
 
 /** The value a field starts at, so a supplied default is not silently dropped. */
@@ -462,7 +503,8 @@ export function ElicitationForm({
                 )}
               </>
             )}
-            {schema.description && (choices.length > 0 || schema.type === "array") ? (
+            {schema.description &&
+            (choices.length > 0 || schema.type === "array" || schema.type === "boolean") ? (
               <p className="text-muted-foreground text-xs">{schema.description}</p>
             ) : null}
           </div>

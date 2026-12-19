@@ -30,6 +30,9 @@ const DESKTOP_REQUIRED =
 const sharedClient = createSharedTcpProxyClient({
   label: "orchestration_proxy",
   envVarName: "COGNIA_ORCH_PROXY",
+  // Match Rust `orchestration_proxy::RENDERER_TIMEOUT` (600s) so long-running
+  // agent/team/plan orchestration calls are not prematurely cut off at 60s.
+  requestTimeoutMs: 600_000,
 })
 
 /**

@@ -57,3 +57,34 @@ test("SDK loading stays lazy and exposes both remote transport constructors", as
   assert.equal(isUnauthorized(new Error("unauthorized")), true)
   assert.equal(isUnauthorized(new Error("network unavailable")), false)
 })
+
+test("buildTransport strips static Authorization header when an OAuth authProvider is supplied", () => {
+  let capturedInit: RequestInit | undefined
+  const sdk: OAuthSdk = {
+    Client: class {
+      async connect() {}
+      async close() {}
+    },
+    StreamableHTTPClientTransport: class extends FakeOAuthTransport {
+      constructor(_url: URL, options?: TransportOptions) {
+        super()
+        capturedInit = options?.requestInit
+      }
+    },
+    SSEClientTransport: class extends FakeOAuthTransport {},
+  }
+  const provider = buildProvider({}, { redirectUrl: "http://127.0.0.1/callback" })
+  buildTransport(
+    sdk,
+    {
+      transport: "http",
+      config: {
+        url: "https://mcp.example/rpc",
+        headers: { Authorization: "Bearer stale", "x-custom": "keep" },
+      },
+    },
+    provider,
+    async () => new Response("ok")
+  )
+  assert.deepEqual(capturedInit, { headers: { "x-custom": "keep" }, redirect: "error" })
+})

@@ -105,7 +105,7 @@ pub struct McpManagedInfo {
 
 type McpServerRuntime = (
     ServerHandle,
-    Arc<SidecarProcess>,
+    Option<Arc<SidecarProcess>>,
     Option<AutomationProxyHandle>,
     Option<Arc<OrchestrationProxy>>,
 );
@@ -153,7 +153,7 @@ impl McpServerState {
             .as_ref()
             .map(|(handle, sidecar, ..)| McpManagedInfo {
                 port: handle.bound_port,
-                pid: sidecar.pid(),
+                pid: sidecar.as_ref().and_then(|s| s.pid()),
                 started_at: inner.status.started_at.clone(),
             })
     }
@@ -338,13 +338,10 @@ impl McpServerState {
         let mut all_env = proxy_env;
         all_env.extend(orch_env);
 
-        // Spawn the Node sidecar — passing the proxy env if we have one.
-        let sidecar =
-            SidecarProcess::spawn_with_env(&sidecar_path, &settings_json, &all_env).await?;
-        let sidecar = Arc::new(sidecar);
-
         // Streaming-session registry: each streamable-HTTP session spawns its
-        // own sidecar from these same params (path + settings + proxy env).
+        // own sidecar on demand from these params (path + settings + proxy env).
+        // No idle root sidecar is spawned up front because `/mcp/stream` owns
+        // all per-session child lifecycles (ADR-0110 D9).
         let sessions = Arc::new(streamable_http::SessionRegistry::new(
             streamable_http::Spawner::Node {
                 sidecar_path: sidecar_path.clone(),
@@ -355,8 +352,7 @@ impl McpServerState {
         ));
 
         // Bind and spawn the axum listener.
-        let server_handle =
-            spawn_server_with_verifiers(port, verifiers, Arc::clone(&sidecar), sessions).await?;
+        let server_handle = spawn_server_with_verifiers(port, verifiers, None, sessions).await?;
 
         let bound_port = server_handle.bound_port;
         let started_at = Utc::now().to_rfc3339();
@@ -368,7 +364,7 @@ impl McpServerState {
                 port: Some(bound_port),
                 started_at: Some(started_at),
             };
-            inner.server = Some((server_handle, sidecar, proxy, orch_proxy));
+            inner.server = Some((server_handle, None, proxy, orch_proxy));
         }
 
         Ok(bound_port)
@@ -381,7 +377,9 @@ impl McpServerState {
         let Some((server, ..)) = &inner.server else {
             return Err(McpServerError::NotRunning);
         };
-        server.client_verifiers.replace_hex(verifiers)
+        server.client_verifiers.replace_hex(verifiers)?;
+        server.sessions.close_all();
+        Ok(())
     }
 
     pub fn replace_bridge_clients(&self, clients: &[ClientVerifier]) -> Result<(), McpServerError> {
@@ -556,7 +554,7 @@ mod tests {
                 port: Some(bound_port),
                 started_at: Some(Utc::now().to_rfc3339()),
             };
-            inner.server = Some((server_handle, sidecar, None, None));
+            inner.server = Some((server_handle, Some(sidecar), None, None));
         }
 
         assert!(state.is_running());
@@ -607,7 +605,7 @@ mod tests {
                 port: Some(server_handle.bound_port),
                 started_at: None,
             };
-            inner.server = Some((server_handle, sidecar, None, None));
+            inner.server = Some((server_handle, Some(sidecar), None, None));
         }
 
         state.stop().expect("first stop");

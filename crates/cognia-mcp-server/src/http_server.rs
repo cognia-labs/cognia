@@ -187,12 +187,18 @@ impl ClientVerifierStore {
             })
     }
 
-    fn prune_expired(&self) -> bool {
+    fn prune_expired(&self) -> Vec<String> {
         let now = unix_time_ms();
         let mut entries = self.entries.write();
-        let before = entries.len();
-        entries.retain(|entry| entry.expires_at.is_none_or(|expires_at| expires_at > now));
-        entries.len() != before
+        let mut expired = Vec::new();
+        entries.retain(|entry| {
+            let alive = entry.expires_at.is_none_or(|expires_at| expires_at > now);
+            if !alive {
+                expired.push(entry.client_id.clone());
+            }
+            alive
+        });
+        expired
     }
 }
 
@@ -209,7 +215,7 @@ fn unix_time_ms() -> u64 {
 #[derive(Clone)]
 pub(crate) struct AppState {
     client_verifiers: ClientVerifierStore,
-    _sidecar: Arc<SidecarProcess>,
+    _sidecar: Option<Arc<SidecarProcess>>,
     pub(crate) sessions: Arc<SessionRegistry>,
     /// Per-peer bad-token lockout for the auth middleware. Reuses the proxy
     /// limiter; only the lockout half is applied here (well-authenticated
@@ -230,7 +236,7 @@ pub async fn spawn_server(
     spawn_server_with_verifiers(
         port,
         ClientVerifierStore::from_tokens(&[token])?,
-        sidecar,
+        Some(sidecar),
         sessions,
     )
     .await
@@ -239,7 +245,7 @@ pub async fn spawn_server(
 pub async fn spawn_server_with_verifiers(
     port: u16,
     client_verifiers: ClientVerifierStore,
-    sidecar: Arc<SidecarProcess>,
+    sidecar: Option<Arc<SidecarProcess>>,
     sessions: Arc<SessionRegistry>,
 ) -> Result<ServerHandle, McpServerError> {
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -296,8 +302,9 @@ pub async fn spawn_server_with_verifiers(
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
-                    if expiry_verifiers.prune_expired() {
-                        expiry_sessions.close_all();
+                    let expired = expiry_verifiers.prune_expired();
+                    if !expired.is_empty() {
+                        expiry_sessions.close_for_clients(&expired);
                     }
                 }
                 _ = expiry_rx.changed() => break,
@@ -352,17 +359,42 @@ async fn healthz() -> impl IntoResponse {
 /// exactly this Origin validation.
 fn is_local_request(host: Option<&str>, origin: Option<&str>) -> bool {
     fn authority_is_loopback(value: &str) -> bool {
-        // Strip an optional scheme (Origin is `scheme://host[:port]`; Host is
-        // bare `host[:port]`), then the path and port, leaving the hostname.
-        let after_scheme = value.split_once("://").map(|(_, r)| r).unwrap_or(value);
-        let host_only = after_scheme.split(['/', '?']).next().unwrap_or("");
-        // Bracketed IPv6 (`[::1]:port`) vs host:port — handle both.
-        let hostname = if let Some(rest) = host_only.strip_prefix('[') {
-            rest.split(']').next().unwrap_or("")
+        let authority = if let Some((scheme, rest)) = value.split_once("://") {
+            if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+                return false;
+            }
+            rest
         } else {
-            host_only.split(':').next().unwrap_or("")
+            value
         };
-        matches!(hostname, "127.0.0.1" | "localhost" | "::1")
+        let host_port = authority.split(['/', '?', '#']).next().unwrap_or("");
+        // Reject userinfo (`http://127.0.0.1:80@evil.com`) and empty authorities.
+        if host_port.is_empty() || host_port.contains('@') {
+            return false;
+        }
+        let (hostname, port) = if let Some(rest) = host_port.strip_prefix('[') {
+            let Some((host, after)) = rest.split_once(']') else {
+                return false;
+            };
+            let port = match after {
+                "" => None,
+                s if s.starts_with(':') => Some(&s[1..]),
+                _ => return false,
+            };
+            (host, port)
+        } else if let Some((host, port)) = host_port.split_once(':') {
+            (host, Some(port))
+        } else {
+            (host_port, None)
+        };
+        if let Some(p) = port {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+        }
+        hostname == "127.0.0.1"
+            || hostname.eq_ignore_ascii_case("localhost")
+            || hostname == "::1"
     }
 
     // The Host header is mandatory and must be loopback.
@@ -456,6 +488,10 @@ pub(crate) fn stamp_client_authorization(
     let object = value
         .as_object_mut()
         .ok_or_else(|| "JSON-RPC request must be an object".to_string())?;
+    // Client-sent JSON-RPC responses (no `method`) must not have `params` added.
+    if !object.contains_key("method") {
+        return serde_json::to_string(&value).map_err(|error| error.to_string());
+    }
     let params = object
         .entry("params")
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
@@ -560,6 +596,45 @@ mod tests {
         .unwrap();
 
         assert!(store.authorize(token).is_none());
+    }
+
+    #[test]
+    fn authority_is_loopback_rejects_userinfo_and_non_http_schemes() {
+        assert!(is_local_request(Some("127.0.0.1:47890"), None));
+        assert!(is_local_request(
+            Some("LOCALHOST:47890"),
+            Some("http://localhost:3000")
+        ));
+        assert!(is_local_request(
+            Some("[::1]:47890"),
+            Some("https://[::1]:8443")
+        ));
+        assert!(!is_local_request(
+            Some("127.0.0.1:47890"),
+            Some("http://127.0.0.1:80@evil.com")
+        ));
+        assert!(!is_local_request(
+            Some("127.0.0.1:47890"),
+            Some("http://[::1]@evil.com")
+        ));
+        assert!(!is_local_request(
+            Some("127.0.0.1:47890"),
+            Some("file://localhost")
+        ));
+        assert!(!is_local_request(Some("127.0.0.1:bad.evil.com"), None));
+    }
+
+    #[test]
+    fn stamp_client_authorization_does_not_corrupt_client_jsonrpc_responses() {
+        let auth = ClientAuthorization {
+            client_id: "c1".into(),
+            scopes: Some(vec!["memory:read".into()]),
+        };
+        let response = r#"{"jsonrpc":"2.0","id":7,"result":{"ok":true}}"#;
+        let out = stamp_client_authorization(response, &auth).expect("passthrough");
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(parsed.get("params").is_none());
+        assert_eq!(parsed["id"], 7);
     }
 
     #[test]

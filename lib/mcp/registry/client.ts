@@ -100,6 +100,7 @@ function envFields(pkg: RegistryPackage): McpPresetField[] {
     label: env.name,
     placement: "env" as const,
     secret: env.isSecret === true,
+    required: env.isRequired === true,
     description: env.description,
   }))
 }
@@ -139,6 +140,7 @@ export function registryEntryToPreset(entry: RegistryEntry): McpPreset | null {
           placement: "header",
           placeholder: "Bearer …",
           secret: true,
+          required: false,
           description: "Optional. Leave empty for unauthenticated servers.",
         },
       ],

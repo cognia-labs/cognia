@@ -209,6 +209,34 @@ describe("McpPresetGrid — official registry search", () => {
     expect(screen.getByTestId("mcp-preset-configure")).toBeInTheDocument()
   })
 
+  it("allows submitting unauthenticated registry servers whose fields are marked required: false", async () => {
+    const onPresetSelected = jest.fn()
+    searchRegistryMock.mockResolvedValue({
+      presets: [
+        registryPreset({
+          fields: [
+            {
+              key: "Authorization",
+              label: "Authorization header",
+              placement: "header",
+              secret: true,
+              required: false,
+            },
+          ],
+        }),
+      ],
+      nextCursor: null,
+    })
+    render(<McpPresetGrid existingNames={[]} onPresetSelected={onPresetSelected} />)
+    typeQuery("remote")
+
+    fireEvent.click(await screen.findByText("Remote Thing"))
+    const addBtn = screen.getByRole("button", { name: "addServer" })
+    expect(addBtn).not.toBeDisabled()
+    fireEvent.click(addBtn)
+    expect(onPresetSelected).toHaveBeenCalledTimes(1)
+  })
+
   it("suppresses registry results while a tag filter is active", async () => {
     jest.useFakeTimers()
     try {

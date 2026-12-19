@@ -1047,3 +1047,27 @@ describe("buildMcpServer — client identity for workspace tools", () => {
     expect(await callerFor(false)).toBe("mcp:stdio")
   })
 })
+
+describe("buildMcpServer — per-client scope enforcement on empty-schema connector tools (P0-3)", () => {
+  it("denies connectors_list_adapters and connectors_list_drafts when client scopes omit inbox:connectors:read", async () => {
+    const { client } = await makeWiredPair(
+      settings({ enabledScopes: ["inbox:connectors:read", "runtime:skills"] })
+    )
+    for (const name of ["connectors_list_adapters", "connectors_list_drafts"]) {
+      const denied = await client.callTool({
+        name,
+        arguments: {},
+        _meta: { cogniaBridgeScopes: ["runtime:skills"] },
+      })
+      expect(denied.isError).toBe(true)
+
+      const allowed = await client.callTool({
+        name,
+        arguments: {},
+        _meta: { cogniaBridgeScopes: ["inbox:connectors:read"] },
+      })
+      expect(allowed.isError).not.toBe(true)
+    }
+    await client.close()
+  })
+})

@@ -1689,7 +1689,10 @@ export function dispatchAiSdk({
                 hostRpc,
                 lifecycleHooks: settingsHooks,
               })
-              const searchMode = resolveToolSearchMode(agentScopedSendOptions, "off")
+              const searchMode = resolveToolSearchMode(
+                agentScopedSendOptions,
+                agentScopedSendOptions.engineMode ? "auto" : "off"
+              )
               const serverAlwaysLoad = makeServerAlwaysLoad(agentScopedSendOptions)
               const lazyDeferServers =
                 searchMode !== "off"

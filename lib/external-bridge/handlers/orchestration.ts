@@ -649,6 +649,8 @@ const hostOperationLoaders: Record<string, () => Promise<HostOperation>> = {
   getSkill: async () => (await import("@/lib/db/skills")).getSkill as HostOperation,
   listCharacters: async () => (await import("@/lib/db/characters")).listCharacters as HostOperation,
   getCharacter: async () => (await import("@/lib/db/characters")).getCharacter as HostOperation,
+  resolveCharacterById: async () =>
+    (await import("@/lib/db/characters")).resolveCharacterById as HostOperation,
   recordCall: async () => (await import("../audit-log")).recordCall as HostOperation,
   workflowListDeployments: async () =>
     (await import("./workflow")).listWorkflowDeploymentsCore as HostOperation,

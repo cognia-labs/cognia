@@ -447,11 +447,17 @@ async function importFromAgentWithSelection(
 ) {
   const { bulkImportMcpServers, listMcpServers, updateMcpServer } =
     await import("@/lib/db/mcp-servers")
+  const beforeIds =
+    strategy === "duplicate" ? new Set((await listMcpServers()).map((server) => server.id)) : null
   const result = await bulkImportMcpServers(drafts, strategy)
   const importedNames = new Set(drafts.map((d) => d.name))
   const all = await listMcpServers()
   for (const server of all) {
-    if (!importedNames.has(server.name)) continue
+    // Under "duplicate", colliding drafts are created with suffixed names
+    // (`${name}-imported`); tag newly created rows rather than mutating the
+    // pre-existing colliding server.
+    const targeted = beforeIds ? !beforeIds.has(server.id) : importedNames.has(server.name)
+    if (!targeted) continue
     const apps = { ...(server.appsEnabled ?? {}) }
     if (apps[agentId] === true) continue
     apps[agentId] = true

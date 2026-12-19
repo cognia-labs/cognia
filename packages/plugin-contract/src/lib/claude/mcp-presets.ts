@@ -20,4 +20,6 @@ export interface McpPresetField {
   placeholder?: string
   /** If true, render as a password field. */
   secret?: boolean
+  /** Whether the user must provide a non-empty value before submitting. Defaults to true. */
+  required?: boolean
 }

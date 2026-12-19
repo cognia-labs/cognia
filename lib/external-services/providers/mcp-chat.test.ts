@@ -184,4 +184,10 @@ describe("managed MCP chat surfaces", () => {
     expect(unregisterMcpChatSurfaces("user-srv-1")).toBe(true)
     expect(getDocsProvider("mcp:user-srv-1")).toBeUndefined()
   })
+
+  it("hides resource accounts once the live Registry row is disabled", async () => {
+    syncMcpChatSurfaces(server, discovery)
+    mockRegistryRow.mockResolvedValue({ ...server, enabled: false })
+    expect(await getDocsProvider("mcp:server-1")?.listAccounts()).toEqual([])
+  })
 })

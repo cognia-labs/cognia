@@ -45,6 +45,7 @@ import { cn } from "@/lib/utils"
 import { OutboundRecipients } from "./outbound-recipients"
 import { ToolDecisionContent } from "./tool-decision-content"
 import {
+  coerceElicitationValues,
   ElicitationForm,
   initialElicitationValues,
   isElicitationComplete,
@@ -620,7 +621,7 @@ function ElicitationDecision({
     void onRespond?.({
       requestId: request.id,
       action,
-      content: action === "accept" ? values : undefined,
+      content: action === "accept" ? coerceElicitationValues(properties, values) : undefined,
     })
 
   const formContent = (

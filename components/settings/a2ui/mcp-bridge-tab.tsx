@@ -15,6 +15,8 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { toast } from "sonner"
 import { getDb } from "@/lib/db/schema"
+import { updateMcpServer } from "@/lib/db/mcp-servers"
+import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import {
   A2UI_BRIDGE_SERVER_NAME,
   A2UI_BRIDGE_TOOLS,
@@ -24,16 +26,12 @@ import { useA2UIStore } from "@/stores/a2ui"
 import { useBridgeHealth } from "@/hooks/a2ui"
 import type { AgentId, McpServer } from "@cognia/agent-config-types"
 
-const MANAGED_AGENTS: AgentId[] = [
-  "claude-code",
-  "claude-desktop",
-  "cursor",
-  "vscode",
-  "codex",
-  "gemini",
-  "windsurf",
-]
-const READ_ONLY_AGENTS: AgentId[] = ["cline", "roo-code"]
+const MANAGED_AGENTS: AgentId[] = MCP_AGENT_ADAPTERS.filter(
+  (adapter) => adapter.writable && adapter.id !== "cognia"
+).map((adapter) => adapter.id)
+const READ_ONLY_AGENTS: AgentId[] = MCP_AGENT_ADAPTERS.filter((adapter) => !adapter.writable).map(
+  (adapter) => adapter.id
+)
 
 export function McpBridgeTab() {
   const t = useTranslations("settings.a2ui.mcpBridge")
@@ -61,15 +59,24 @@ export function McpBridgeTab() {
     if (!row) return
     startTransition(async () => {
       const next = { ...(row.appsEnabled ?? defaultA2UIAppsEnabled()), [agent]: value }
-      const db = getDb()
-      const updated: McpServer = { ...row, appsEnabled: next, updatedAt: Date.now() }
-      await db.mcpServers.put(updated)
-      setRow(updated)
+      // Route through `updateMcpServer` so `mcpServerSummaries`, `mcpSyncJobs`,
+      // and the Sync Coordinator project the updated toggle to external agents.
+      await updateMcpServer(row.id, { appsEnabled: next })
+      const refreshed = await getDb().mcpServers.get(row.id)
+      setRow(refreshed ?? { ...row, appsEnabled: next, updatedAt: Date.now() })
     })
   }
 
   const onTestConnection = () => {
-    // Round-trip the in-process server: dispatch a no-op surface and remove it.
+    if (!health.isTauri) {
+      toast.info(t("status.webModeNotice"))
+      return
+    }
+    if (!health.socketPath) {
+      toast.error(t("status.socketPath"))
+      return
+    }
+    // Round-trip the in-process surface store once the native bridge socket is verified present.
     const id = `selftest-${Date.now()}`
     const store = useA2UIStore.getState()
     store.processMessages([
