@@ -74,6 +74,9 @@ describe("MCP policy", () => {
       "https://[fd12::1]/mcp",
       "https://[fe80::1]/mcp",
       "https://[ff02::1]/mcp",
+      "https://[64:ff9b::127.0.0.1]/mcp",
+      "https://[100::1]/mcp",
+      "https://localhost./mcp",
     ]) {
       expect(() => validateMcpRemoteEgress(url, false)).toThrow("private")
     }

@@ -269,6 +269,28 @@ export async function probeMcpServer(
   return { status: "failed", ...empty, error: "unreachable" }
 }
 
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  getMessage: () => string
+): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error(getMessage()))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error(getMessage()))
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
 /** Read a single MCP resource URI from `server` for `/mcp resource <name> <uri>`. */
 export async function readMcpResourceCli(
   server: McpServer,
@@ -281,16 +303,27 @@ export async function readMcpResourceCli(
   const open = deps.open ?? openMcpClient
   const timeoutMs = deps.timeoutMs ?? 15_000
   const controller = new AbortController()
+  let timedOut = false
   const onAbort = () => controller.abort()
   deps.signal?.addEventListener("abort", onAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   let opened: OpenedMcp | undefined
   try {
     opened = await open(server, {
       authProvider: deps.authProvider?.(server),
       signal: controller.signal,
     })
-    const result = await opened.client.readResource({ uri })
+    const result = await raceWithSignal(
+      opened.client.readResource({ uri }),
+      controller.signal,
+      () =>
+        timedOut
+          ? `MCP resource read timed out after ${timeoutMs}ms`
+          : "MCP resource read cancelled"
+    )
     return { contents: result.contents ?? [] }
   } finally {
     clearTimeout(timer)
@@ -313,19 +346,28 @@ export async function getMcpPromptCli(
   const open = deps.open ?? openMcpClient
   const timeoutMs = deps.timeoutMs ?? 15_000
   const controller = new AbortController()
+  let timedOut = false
   const onAbort = () => controller.abort()
   deps.signal?.addEventListener("abort", onAbort, { once: true })
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
   let opened: OpenedMcp | undefined
   try {
     opened = await open(server, {
       authProvider: deps.authProvider?.(server),
       signal: controller.signal,
     })
-    const result = await opened.client.getPrompt({
-      name: promptName,
-      ...(args && Object.keys(args).length > 0 ? { arguments: args } : {}),
-    })
+    const result = await raceWithSignal(
+      opened.client.getPrompt({
+        name: promptName,
+        ...(args && Object.keys(args).length > 0 ? { arguments: args } : {}),
+      }),
+      controller.signal,
+      () =>
+        timedOut ? `MCP prompt fetch timed out after ${timeoutMs}ms` : "MCP prompt fetch cancelled"
+    )
     return {
       ...(typeof result.description === "string" ? { description: result.description } : {}),
       messages: result.messages ?? [],

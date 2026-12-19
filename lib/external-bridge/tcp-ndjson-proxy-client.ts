@@ -320,7 +320,22 @@ export function createSharedTcpProxyClient(options: SharedTcpProxyOptions): Shar
   return {
     async send(addr, envelope, signal) {
       if (signal?.aborted) throw new Error(`${options.label} request cancelled`)
-      const conn = await ensureConnection(addr)
+      const conn = signal
+        ? await new Promise<ActiveConnection>((resolve, reject) => {
+            const onAbort = () => reject(new Error(`${options.label} request cancelled`))
+            signal.addEventListener("abort", onAbort, { once: true })
+            ensureConnection(addr).then(
+              (c) => {
+                signal.removeEventListener("abort", onAbort)
+                resolve(c)
+              },
+              (err) => {
+                signal.removeEventListener("abort", onAbort)
+                reject(err)
+              }
+            )
+          })
+        : await ensureConnection(addr)
       return conn.send(envelope, signal)
     },
     reset() {

@@ -91,7 +91,6 @@ pub(crate) enum Spawner {
 
 /// Where a session's outbound lines may go. Every line is delivered to at most
 /// one receiver.
-#[derive(Default)]
 struct RouterState {
     /// In-flight requests by canonical JSON-RPC id.
     pending: HashMap<String, PendingRoute>,
@@ -103,6 +102,22 @@ struct RouterState {
     next_sequence: u64,
     /// Version agreed in the `initialize` exchange, once it has completed.
     protocol_version: Option<String>,
+    /// Last activity timestamp, updated on every request and when streams close.
+    last_seen: Instant,
+}
+
+impl Default for RouterState {
+    fn default() -> Self {
+        Self {
+            pending: HashMap::new(),
+            progress: HashMap::new(),
+            listeners: Vec::new(),
+            next_listener: 0,
+            next_sequence: 0,
+            protocol_version: None,
+            last_seen: Instant::now(),
+        }
+    }
 }
 
 struct PendingRoute {
@@ -138,6 +153,7 @@ impl MessageRouter {
     ) -> Result<(PendingGuard, mpsc::Receiver<String>), String> {
         let key = id_key(&request.id);
         let mut state = self.state.lock();
+        state.last_seen = Instant::now();
         if state.pending.contains_key(&key) {
             return Err(format!("request id {key} is already in flight"));
         }
@@ -170,6 +186,7 @@ impl MessageRouter {
     fn listen(self: &Arc<Self>) -> (ListenerGuard, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel(STREAM_QUEUE);
         let mut state = self.state.lock();
+        state.last_seen = Instant::now();
         let id = state.next_listener;
         state.next_listener += 1;
         state.listeners.push((id, tx));
@@ -182,9 +199,15 @@ impl MessageRouter {
         )
     }
 
-    fn active_streams(&self) -> usize {
+    fn touch(&self) {
+        self.state.lock().last_seen = Instant::now();
+    }
+
+    fn is_reapable(&self, now: Instant, ttl: Duration) -> bool {
         let state = self.state.lock();
-        state.listeners.len() + state.pending.len()
+        state.listeners.is_empty()
+            && state.pending.is_empty()
+            && now.duration_since(state.last_seen) > ttl
     }
 
     fn protocol_version(&self) -> Option<String> {
@@ -281,6 +304,7 @@ struct PendingGuard {
 impl Drop for PendingGuard {
     fn drop(&mut self) {
         let mut state = self.router.state.lock();
+        state.last_seen = Instant::now();
         MessageRouter::remove_pending(&mut state, &self.key);
     }
 }
@@ -293,11 +317,9 @@ struct ListenerGuard {
 
 impl Drop for ListenerGuard {
     fn drop(&mut self) {
-        self.router
-            .state
-            .lock()
-            .listeners
-            .retain(|(id, _)| *id != self.id);
+        let mut state = self.router.state.lock();
+        state.last_seen = Instant::now();
+        state.listeners.retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -311,7 +333,6 @@ fn id_key(id: &Value) -> String {
 pub(crate) struct StreamSession {
     stdin: AsyncMutex<ChildStdin>,
     router: Arc<MessageRouter>,
-    last_seen: Arc<Mutex<Instant>>,
     client_id: String,
     /// Admission permit held until every in-flight user of the session drops
     /// its `Arc`, not merely until the registry entry is removed.
@@ -323,7 +344,7 @@ pub(crate) struct StreamSession {
 
 impl StreamSession {
     fn touch(&self) {
-        *self.last_seen.lock() = Instant::now();
+        self.router.touch();
     }
 
     async fn write_line(&self, request: &str) -> Result<(), String> {
@@ -396,9 +417,7 @@ impl SessionRegistry {
         let mut guard = self.sessions.lock();
         let stale: Vec<String> = guard
             .iter()
-            .filter(|(_, s)| {
-                s.router.active_streams() == 0 && now.duration_since(*s.last_seen.lock()) > ttl
-            })
+            .filter(|(_, s)| s.router.is_reapable(now, ttl))
             .map(|(id, _)| id.clone())
             .collect();
         for id in &stale {
@@ -458,7 +477,6 @@ impl SessionRegistry {
         let session = Arc::new(StreamSession {
             stdin: AsyncMutex::new(stdin),
             router,
-            last_seen: Arc::new(Mutex::new(Instant::now())),
             client_id,
             _capacity_permit: capacity_permit,
             _child: child,
@@ -646,7 +664,12 @@ pub(crate) async fn post_handler(
                 }
                 resp
             }
-            Err(e) => error_body(StatusCode::GATEWAY_TIMEOUT, &e),
+            Err(e) => {
+                if is_new {
+                    registry.remove(&sid, &authorization.client_id);
+                }
+                error_body(StatusCode::GATEWAY_TIMEOUT, &e)
+            }
         }
     }
 }

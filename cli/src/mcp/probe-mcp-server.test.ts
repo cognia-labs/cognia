@@ -4,7 +4,13 @@
 import type { McpServer } from "@cognia/agent-config-types"
 
 import type { OpenedMcp, OpenMcpOptions } from "./mcp-client"
-import { isUnauthorized, makeStderrTail, probeMcpServer } from "./probe-mcp-server"
+import {
+  getMcpPromptCli,
+  isUnauthorized,
+  makeStderrTail,
+  probeMcpServer,
+  readMcpResourceCli,
+} from "./probe-mcp-server"
 
 const srv = (over: Partial<McpServer> = {}): McpServer =>
   ({
@@ -490,4 +496,51 @@ it("reports a throwing auth provider without leaking a rejection", async () => {
       open: fakeOpen({}),
     })
   ).toMatchObject({ status: "failed", error: "credential store unavailable" })
+})
+
+describe("readMcpResourceCli / getMcpPromptCli", () => {
+  it("reads a resource and enforces timeout cancellation on hung RPCs", async () => {
+    const close = jest.fn(async () => undefined)
+    const out = await readMcpResourceCli(srv(), "docs://a", {
+      open: async () =>
+        ({
+          client: {
+            readResource: async () => ({ contents: [{ uri: "docs://a", text: "ok" }] }),
+          },
+          close,
+        }) as unknown as OpenedMcp,
+    })
+    expect(out.contents).toEqual([{ uri: "docs://a", text: "ok" }])
+    expect(close).toHaveBeenCalledTimes(1)
+
+    await expect(
+      readMcpResourceCli(srv(), "docs://hang", {
+        timeoutMs: 15,
+        open: async () =>
+          ({
+            client: { readResource: () => new Promise(() => {}) },
+            close: async () => undefined,
+          }) as unknown as OpenedMcp,
+      })
+    ).rejects.toThrow(/timed out/)
+  })
+
+  it("fetches a prompt and enforces caller AbortSignal cancellation", async () => {
+    const ac = new AbortController()
+    const pending = getMcpPromptCli(
+      srv(),
+      "review",
+      { lang: "ts" },
+      {
+        signal: ac.signal,
+        open: async () =>
+          ({
+            client: { getPrompt: () => new Promise(() => {}) },
+            close: async () => undefined,
+          }) as unknown as OpenedMcp,
+      }
+    )
+    ac.abort()
+    await expect(pending).rejects.toThrow(/cancelled/)
+  })
 })

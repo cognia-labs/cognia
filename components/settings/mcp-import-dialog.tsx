@@ -162,9 +162,9 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
       }
       setPicked("project")
       setPreview({
-        agentId: "claude-code",
-        path: p.path ?? `${cwd}/.mcp.json`,
+        agent: "claude-code",
         exists: p.exists,
+        parseError: p.parseError,
         drafts: p.drafts,
       })
       setChosen(new Set(p.drafts.map((d) => d.name)))
@@ -515,8 +515,22 @@ async function importFromProjectWithSelection(
   drafts: import("@/lib/db/mcp-servers").McpImportDraft[],
   strategy: McpImportStrategy
 ) {
-  const { bulkImportMcpServers } = await import("@/lib/db/mcp-servers")
-  return bulkImportMcpServers(drafts, strategy, "project-import")
+  const { bulkImportMcpServers, listMcpServers, updateMcpServer } =
+    await import("@/lib/db/mcp-servers")
+  const beforeIds =
+    strategy === "duplicate" ? new Set((await listMcpServers()).map((server) => server.id)) : null
+  const result = await bulkImportMcpServers(drafts, strategy, "project-import")
+  const importedNames = new Set(drafts.map((d) => d.name))
+  const all = await listMcpServers()
+  for (const server of all) {
+    const targeted = beforeIds ? !beforeIds.has(server.id) : importedNames.has(server.name)
+    if (!targeted) continue
+    const apps = { ...(server.appsEnabled ?? {}) }
+    if (apps["claude-code"] === true) continue
+    apps["claude-code"] = true
+    await updateMcpServer(server.id, { appsEnabled: apps })
+  }
+  return result
 }
 
 async function importFromAgentWithSelection(

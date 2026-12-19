@@ -181,6 +181,15 @@ async function releaseMcpServerLeases(id: string): Promise<void> {
   }
 }
 
+async function refreshMcpServerChatSurfaces(id: string): Promise<void> {
+  try {
+    const { defaultMcpRuntimeGateway } = await import("@/lib/mcp/runtime-gateway")
+    await defaultMcpRuntimeGateway.refreshServerChatSurfaces(id)
+  } catch {
+    // No live gateway in this runtime.
+  }
+}
+
 function canRun(server: Pick<McpServer, "enabled" | "trust">): boolean {
   const state = server.trust?.state ?? "legacy"
   return server.enabled && (state === "trusted" || state === "legacy")
@@ -294,6 +303,7 @@ export async function updateMcpServer(
   )
   const credentialRotated = (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)
   if ((canRun(prev) && !canRun(next)) || credentialRotated) await releaseMcpServerLeases(id)
+  if (canRun(next) && (!canRun(prev) || credentialRotated)) await refreshMcpServerChatSurfaces(id)
   wakeSyncCoordinator()
 }
 
@@ -321,6 +331,7 @@ export async function reviewMcpServer(id: string, trusted: boolean): Promise<voi
     await enqueueSyncJobsForTransition(next.appsEnabled, next.revision ?? 1, server, next)
   })
   if (!trusted) await releaseMcpServerLeases(id)
+  else if (canRun(next)) await refreshMcpServerChatSurfaces(id)
   wakeSyncCoordinator()
 }
 

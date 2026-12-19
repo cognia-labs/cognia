@@ -107,12 +107,17 @@ function McpAppSession(
   const initialized = useRef<AppBridge | undefined>(undefined)
   const t = useTranslations("mcpApps")
   const locale = useLocale()
+  const localeRef = useRef(locale)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [proxyHtml, setProxyHtml] = useState<string>()
   const [height, setHeight] = useState(360)
   const [runtimeError, setRuntimeError] = useState(false)
   const [theme, setTheme] = useState<"light" | "dark">(() => readDocumentTheme())
   const displayMode: McpUiDisplayMode = props.displayMode ?? "inline"
+
+  useEffect(() => {
+    localeRef.current = locale
+  }, [locale])
 
   useEffect(() => {
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return
@@ -153,6 +158,12 @@ function McpAppSession(
       .then(async ({ AppBridge, PostMessageTransport }) => {
         if (disposed || !iframeRef.current?.contentWindow) return
         const target = iframeRef.current.contentWindow
+        const initialHostContext = {
+          theme: readDocumentTheme(),
+          locale: localeRef.current,
+          displayMode: latest.current.displayMode ?? "inline",
+          availableDisplayModes: ["inline", "fullscreen"] as McpUiDisplayMode[],
+        }
         bridge = new AppBridge(
           null,
           { name: "cognia", version: "1.0.0" },
@@ -160,7 +171,8 @@ function McpAppSession(
             openLinks: {},
             serverTools: {},
             sandbox: { csp: policy.csp, permissions: policy.permissions },
-          }
+          },
+          { hostContext: initialHostContext }
         )
         bridge.oncalltool = async ({ name, arguments: args }) => {
           const request = { name, arguments: args, provenance }
@@ -218,7 +230,7 @@ function McpAppSession(
           initialized.current = bridge
           bridge?.setHostContext?.({
             theme: readDocumentTheme(),
-            locale,
+            locale: localeRef.current,
             displayMode: latest.current.displayMode ?? "inline",
             availableDisplayModes: ["inline", "fullscreen"],
           })
@@ -238,7 +250,7 @@ function McpAppSession(
       initialized.current = undefined
       void bridge?.close()
     }
-  }, [html, locale, policy, provenance])
+  }, [html, policy, provenance])
 
   if (!policy.allowed) {
     return (

@@ -19,6 +19,7 @@ import type { ToolUIPart } from "ai"
 import { Maximize2Icon, Minimize2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { createPortal } from "react-dom"
 
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -175,6 +176,15 @@ export function ManagedMcpAppCard({
     return next
   }, [])
 
+  useEffect(() => {
+    if (displayMode !== "fullscreen") return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDisplayMode("inline")
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [displayMode])
+
   if (!app) {
     return loadError ? (
       <div role="alert" className="rounded-md border border-destructive/40 p-3 text-sm">
@@ -185,7 +195,7 @@ export function ManagedMcpAppCard({
 
   const isFullscreen = displayMode === "fullscreen"
 
-  return (
+  const cardBody = (
     <section
       className={
         isFullscreen
@@ -296,6 +306,12 @@ export function ManagedMcpAppCard({
       {approvalDialog}
     </section>
   )
+
+  // Portal fullscreen mode to document.body so ancestor CSS transforms in
+  // virtualized / animated chat lists do not trap `position: fixed`.
+  return isFullscreen && typeof document !== "undefined"
+    ? createPortal(cardBody, document.body)
+    : cardBody
 }
 
 function requestedApprovals(

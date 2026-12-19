@@ -88,6 +88,8 @@ export async function runMcpServerStdio(): Promise<void> {
   const stopOnce = () => {
     if (stopped) return
     stopped = true
+    process.stdin.off("end", stopOnce)
+    process.stdin.off("close", stopOnce)
     workflowTools.stop()
   }
   // `server.connect(transport)` resolves immediately after attaching stdin
@@ -102,8 +104,6 @@ export async function runMcpServerStdio(): Promise<void> {
   try {
     await server.connect(transport)
   } catch (error) {
-    process.stdin.off("end", stopOnce)
-    process.stdin.off("close", stopOnce)
     stopOnce()
     throw error
   }

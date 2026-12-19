@@ -125,7 +125,10 @@ function parseIpv4(hostname: string): number[] | null {
 }
 
 function isPrivateHostname(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase()
+  const host = hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "")
+    .toLowerCase()
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -144,6 +147,8 @@ function isPrivateHostname(hostname: string): boolean {
       host.startsWith("fea") ||
       host.startsWith("feb") ||
       host.startsWith("ff") ||
+      host.startsWith("64:ff9b:") ||
+      host.startsWith("100:") ||
       host.startsWith("2001:db8:") ||
       host.startsWith("::ffff:"))
   ) {

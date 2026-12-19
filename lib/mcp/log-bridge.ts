@@ -118,7 +118,9 @@ export async function subscribeToMcpLogs(
   const unlisten = await onClaudeMessage((evt) => {
     if (isMcpLogEvent(evt)) {
       forwardMcpLog(evt)
-      if (evt.level === "error" || evt.level === "warn") {
+      // Only trigger auth recovery on structured sidecar diagnostics, never on
+      // arbitrary stdio subprocess stderr lines that happen to contain "401".
+      if (evt.source === "diagnostic" && (evt.level === "error" || evt.level === "warn")) {
         maybeNotifyNeedsAuth(evt.server, evt.message, options.onNeedsAuth)
       }
       return

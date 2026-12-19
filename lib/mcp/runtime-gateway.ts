@@ -573,6 +573,17 @@ export class McpRuntimeGateway {
     }
   }
 
+  /** Re-sync cached `@resource` / `/mcp__*` chat surfaces when a server becomes runnable. */
+  async refreshServerChatSurfaces(serverId: string): Promise<void> {
+    try {
+      const { hydrateMcpChatSurfacesForServer } =
+        await import("@/lib/external-services/providers/mcp-chat")
+      await hydrateMcpChatSurfacesForServer(serverId)
+    } catch {
+      // Best-effort: chat surfaces may not be loaded in bare CLI/test harnesses.
+    }
+  }
+
   private async closeLeases(matches: (entry: LeaseEntry) => boolean): Promise<void> {
     const matching = [...this.leases.entries()].filter(([, entry]) => matches(entry))
     await Promise.all(

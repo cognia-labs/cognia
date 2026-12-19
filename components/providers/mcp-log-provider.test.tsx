@@ -6,6 +6,10 @@ import { render } from "@testing-library/react"
 
 import { McpLogProvider } from "./mcp-log-provider"
 
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: jest.fn() }),
+}))
+
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))

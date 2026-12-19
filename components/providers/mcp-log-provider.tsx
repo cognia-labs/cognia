@@ -10,16 +10,26 @@
 // Tauri-only. No-op on the plain web because `onClaudeMessage` requires the IPC
 // listener which only exists inside the desktop / companion shell.
 
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { hydrateMcpChatSurfaces } from "@/lib/external-services/providers/mcp-chat"
 import { subscribeToMcpLogs } from "@/lib/mcp/log-bridge"
+import { settingsHref } from "@/lib/settings/deep-link"
 import { isTauri } from "@/lib/tauri"
 
 export function McpLogProvider({ children }: { children: React.ReactNode }) {
   const tAuth = useTranslations("mcp.auth")
+  const router = useRouter()
+  const tAuthRef = useRef(tAuth)
+  const routerRef = useRef(router)
+
+  useEffect(() => {
+    tAuthRef.current = tAuth
+    routerRef.current = router
+  }, [tAuth, router])
 
   useEffect(() => {
     if (!isTauri()) return
@@ -34,11 +44,11 @@ export function McpLogProvider({ children }: { children: React.ReactNode }) {
       try {
         const fn = await subscribeToMcpLogs({
           onNeedsAuth: (serverName) => {
-            toast.warning(tAuth("needsAuthToast", { name: serverName }), {
+            toast.warning(tAuthRef.current("needsAuthToast", { name: serverName }), {
               action: {
-                label: tAuth("openSettings"),
+                label: tAuthRef.current("openSettings"),
                 onClick: () => {
-                  window.location.assign("/settings?tab=mcp")
+                  routerRef.current.push(settingsHref("mcp"))
                 },
               },
             })
@@ -60,7 +70,7 @@ export function McpLogProvider({ children }: { children: React.ReactNode }) {
       cancelled = true
       if (unlisten) unlisten()
     }
-  }, [tAuth])
+  }, [])
 
   return <>{children}</>
 }

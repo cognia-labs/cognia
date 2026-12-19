@@ -12,8 +12,6 @@
 // API: GET /v0.1/servers?search=&limit=&cursor= → { servers, metadata.nextCursor }
 // Docs: https://github.com/modelcontextprotocol/registry
 
-import { proxyFetch } from "@/lib/network/proxy-fetch"
-
 import type { McpTransport } from "@cognia/agent-config-types"
 import type { McpPreset, McpPresetField } from "@/lib/mcp/presets"
 
@@ -192,13 +190,16 @@ export async function searchRegistry(opts: {
   cursor?: string | null
   limit?: number
   signal?: AbortSignal
+  /** Optional fetch implementation (CLI passes `globalThis.fetch` to avoid Tauri imports). */
+  fetchImpl?: typeof fetch
 }): Promise<RegistrySearchResult> {
   const params = new URLSearchParams()
   if (opts.search?.trim()) params.set("search", opts.search.trim())
   if (opts.cursor) params.set("cursor", opts.cursor)
   params.set("limit", String(opts.limit ?? 30))
 
-  const res = await proxyFetch(`${REGISTRY_BASE}/v0.1/servers?${params.toString()}`, {
+  const doFetch = opts.fetchImpl ?? (await import("@/lib/network/proxy-fetch")).proxyFetch
+  const res = await doFetch(`${REGISTRY_BASE}/v0.1/servers?${params.toString()}`, {
     signal: opts.signal,
     headers: { Accept: "application/json" },
   })

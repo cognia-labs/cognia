@@ -36,6 +36,12 @@ pub struct McpAuthEntry {
     )]
     pub code_verifier: Option<String>,
     #[serde(
+        rename = "discoveryState",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub discovery_state: Option<Value>,
+    #[serde(
         rename = "expiresAtMs",
         default,
         skip_serializing_if = "Option::is_none"

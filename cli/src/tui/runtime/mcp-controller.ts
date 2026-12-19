@@ -882,10 +882,9 @@ export function mcpPrompts(name: string, deps: McpDeps): Promise<void> {
 /** `/mcp resource <name> <uri>` — connect and read a single MCP resource. */
 export async function mcpResource(raw: string, deps: McpDeps): Promise<void> {
   if (deps.signal?.aborted) return
-  const trimmed = raw.trim()
-  const space = trimmed.indexOf(" ")
-  const key = space === -1 ? trimmed : trimmed.slice(0, space).trim()
-  const uri = space === -1 ? "" : trimmed.slice(space + 1).trim()
+  const match = /^(\S+)\s+(.+)$/.exec(raw.trim())
+  const key = match?.[1] ?? ""
+  const uri = match?.[2]?.trim() ?? ""
   if (!key || !uri) {
     deps.dispatch({ type: "NOTICE", message: "Usage: /mcp resource <server> <uri>" })
     return
@@ -955,7 +954,12 @@ export async function mcpPrompt(raw: string, deps: McpDeps): Promise<void> {
         throw new Error("arguments must be a JSON object")
       }
       args = Object.fromEntries(
-        Object.entries(parsed as Record<string, unknown>).map(([k, v]) => [k, String(v)])
+        Object.entries(parsed as Record<string, unknown>).map(([k, v]) => {
+          if (v === null || typeof v === "object") {
+            throw new Error(`prompt argument "${k}" must be a scalar value`)
+          }
+          return [k, String(v)]
+        })
       )
     } catch (err) {
       deps.dispatch({
@@ -1013,7 +1017,12 @@ export async function mcpSearch(raw: string, deps: McpDeps): Promise<void> {
   }
   const runSearch = deps.searchRegistry ?? searchRegistry
   try {
-    const res = await runSearch({ search: query, limit: 20, signal: deps.signal })
+    const res = await runSearch({
+      search: query,
+      limit: 20,
+      signal: deps.signal,
+      fetchImpl: globalThis.fetch,
+    })
     if (deps.signal?.aborted) return
     if (res.presets.length === 0) {
       deps.dispatch({ type: "NOTICE", message: `No MCP Registry servers found for "${query}".` })

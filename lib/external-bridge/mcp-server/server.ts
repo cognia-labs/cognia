@@ -692,7 +692,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
         scope: "agent:dispatch",
         signal: extra.signal,
         check: checkToolCall(await scopedSettings(settingsGetter, extra), "agent_dispatch"),
-        body: () => agentDispatch(args as Parameters<typeof agentDispatch>[0]),
+        body: () => agentDispatch(args as Parameters<typeof agentDispatch>[0], extra.signal),
       })
   )
 
@@ -837,7 +837,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
         scope: "agent:team",
         signal: extra.signal,
         check: checkToolCall(await scopedSettings(settingsGetter, extra), "team_run"),
-        body: () => teamRun(args as Parameters<typeof teamRun>[0]),
+        body: () => teamRun(args as Parameters<typeof teamRun>[0], extra.signal),
       })
   )
 
@@ -934,7 +934,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
         scope: "agent:dispatch",
         signal: extra.signal,
         check: checkToolCall(await scopedSettings(settingsGetter, extra), "plan_run"),
-        body: () => planRun(args as Parameters<typeof planRun>[0]),
+        body: () => planRun(args as Parameters<typeof planRun>[0], extra.signal),
       })
   )
 
@@ -2282,15 +2282,24 @@ async function runWithGate<T>(input: RunWithGateInput<T>): Promise<ToolEnvelope>
     }
     const result = signal
       ? await new Promise<T>((resolve, reject) => {
-          const onAbort = () => reject(new Error("MCP request cancelled"))
+          let settled = false
+          const onAbort = () => {
+            if (settled) return
+            settled = true
+            reject(new Error("MCP request cancelled"))
+          }
           signal.addEventListener("abort", onAbort, { once: true })
           Promise.resolve(input.body()).then(
             (value) => {
               signal.removeEventListener("abort", onAbort)
+              if (settled) return
+              settled = true
               resolve(value)
             },
             (err) => {
               signal.removeEventListener("abort", onAbort)
+              if (settled) return
+              settled = true
               reject(err)
             }
           )
@@ -2329,7 +2338,7 @@ async function runWithGate<T>(input: RunWithGateInput<T>): Promise<ToolEnvelope>
       scope: input.scope,
       check: { allowed: true },
       latencyMs: Date.now() - start,
-      errorCode: "handler-error",
+      errorCode: input.signal?.aborted ? "aborted" : "handler-error",
       ...(projection ? { projection } : {}),
     })
     return {

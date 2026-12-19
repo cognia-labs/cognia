@@ -174,5 +174,11 @@ describe("subscribeToMcpLogs", () => {
     })
     expect(onNeedsAuth).toHaveBeenCalledTimes(1)
     expect(onNeedsAuth).toHaveBeenCalledWith("linear")
+
+    // Arbitrary stdio stderr lines mentioning "401" must not fire OAuth toast.
+    handler(
+      makeEvent({ level: "error", source: "stderr", server: "local-fs", message: "item 401" })
+    )
+    expect(onNeedsAuth).toHaveBeenCalledTimes(1)
   })
 })

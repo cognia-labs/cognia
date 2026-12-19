@@ -131,10 +131,11 @@ async function runHeadlessStage(
     const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
     validateRemoteUrl(server?.config?.url, allowPrivateNetwork)
     if (typeof server?.config?.clientMetadataUrl === "string" && server.config.clientMetadataUrl) {
-      clientMetadataUrl = validateRemoteUrl(
-        server.config.clientMetadataUrl,
-        allowPrivateNetwork
-      ).href
+      const parsedCimd = validateRemoteUrl(server.config.clientMetadataUrl, allowPrivateNetwork)
+      if (parsedCimd.protocol !== "https:" || parsedCimd.pathname === "/") {
+        throw new Error("OAuth clientMetadataUrl must be an HTTPS URL with a non-root path")
+      }
+      clientMetadataUrl = parsedCimd.href
     }
     egress = (deps.createEgressGuard ?? createEgressGuard)({
       allowPrivateNetwork,

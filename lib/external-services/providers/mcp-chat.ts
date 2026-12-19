@@ -289,6 +289,22 @@ export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): numb
   return serverIds.length
 }
 
+/** Rehydrate `@resource` & `/mcp__*` chat surfaces for a single server from cache. */
+export async function hydrateMcpChatSurfacesForServer(serverId: string): Promise<boolean> {
+  const db = getDb()
+  const server = await db.mcpServers.get(serverId)
+  if (!server || !server.enabled) {
+    unregisterMcpChatSurfaces(serverId)
+    return false
+  }
+  const rows = await db.mcpCapabilityCache.where("serverId").equals(serverId).toArray()
+  if (rows.length === 0) return false
+  const latest = rows.reduce((best, row) => (row.updatedAt >= best.updatedAt ? row : best))
+  if (latest.resources.length === 0 && latest.prompts.length === 0) return false
+  syncMcpChatSurfaces(server, latest)
+  return true
+}
+
 /**
  * Rehydrate `@resource` providers and `/mcp__*` slash commands from the
  * persisted `mcpCapabilityCache` on startup so previously discovered MCP

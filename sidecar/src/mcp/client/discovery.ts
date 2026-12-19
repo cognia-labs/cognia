@@ -77,11 +77,11 @@ function isMethodNotFound(error: unknown) {
   )
 }
 
-/** The AI SDK client rejects locally, before sending, for undeclared capabilities. */
+/** The SDK rejects locally, before sending, for undeclared capabilities. */
 function isUndeclaredCapability(error: unknown, capability: Capability) {
   if (!error || typeof error !== "object") return false
   const message = (error as { message?: unknown }).message
-  return typeof message === "string" && message === `Server does not support ${capability}`
+  return typeof message === "string" && message.startsWith(`Server does not support ${capability}`)
 }
 
 /**

@@ -67,9 +67,12 @@ export interface AgentDispatchOutput {
   error?: string
 }
 
-export async function agentDispatch(input: AgentDispatchInput): Promise<AgentDispatchOutput> {
+export async function agentDispatch(
+  input: AgentDispatchInput,
+  signal?: AbortSignal
+): Promise<AgentDispatchOutput> {
   if (isTauri()) return agentDispatchCore(input)
-  return proxyToRenderer<AgentDispatchOutput>("agent_dispatch", { ...input })
+  return proxyToRenderer<AgentDispatchOutput>("agent_dispatch", { ...input }, signal)
 }
 
 /**
@@ -244,9 +247,9 @@ export interface TeamRunOutput {
   error?: string
 }
 
-export async function teamRun(input: TeamRunInput): Promise<TeamRunOutput> {
+export async function teamRun(input: TeamRunInput, signal?: AbortSignal): Promise<TeamRunOutput> {
   if (isTauri()) return teamRunCore(input)
-  return proxyToRenderer<TeamRunOutput>("team_run", { ...input })
+  return proxyToRenderer<TeamRunOutput>("team_run", { ...input }, signal)
 }
 
 /** Renderer-side `team_run` execution. See {@link agentDispatchCore}. */
@@ -446,9 +449,9 @@ export interface PlanRunOutput {
   error?: string
 }
 
-export async function planRun(input: PlanRunInput): Promise<PlanRunOutput> {
+export async function planRun(input: PlanRunInput, signal?: AbortSignal): Promise<PlanRunOutput> {
   if (isTauri()) return planRunCore(input)
-  return proxyToRenderer<PlanRunOutput>("plan_run", { ...input })
+  return proxyToRenderer<PlanRunOutput>("plan_run", { ...input }, signal)
 }
 
 /**
