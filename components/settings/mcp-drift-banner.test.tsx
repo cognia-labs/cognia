@@ -6,7 +6,7 @@ import { McpDriftBanner } from "./mcp-drift-banner"
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
 jest.mock("@/lib/mcp/agent-config-sync", () => ({ syncToAgent: jest.fn() }))
-jest.mock("@/hooks/agent", () => ({
+jest.mock("@/hooks/agent/use-agent-status", () => ({
   useAgentStatuses: () => ({
     statuses: [
       {

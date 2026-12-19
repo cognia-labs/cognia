@@ -98,10 +98,13 @@ describe("McpServerListPane", () => {
     expect(useMcpPanelStore.getState().search).toBe("git")
   })
 
-  it("opens the filter sheet and badges the active axes", () => {
+  it("opens the filter sheet, badges active axes, and unpresses/resets All chip on transport filter", () => {
     useMcpPanelStore.setState({ transportFilter: "http" })
     renderPane()
     expect(screen.getByTestId("mcp-filter-count")).toHaveTextContent("1")
+    expect(screen.getByTestId("mcp-chip-all")).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(screen.getByTestId("mcp-chip-all"))
+    expect(useMcpPanelStore.getState().transportFilter).toBe("all")
     fireEvent.click(screen.getByLabelText("filters"))
     expect(useMcpPanelStore.getState().filterSheetOpen).toBe(true)
   })

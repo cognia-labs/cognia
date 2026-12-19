@@ -30,19 +30,21 @@ import {
 import { Button } from "@/components/ui/button"
 import { isTauri } from "@/lib/tauri"
 import { syncToAgent } from "@/lib/mcp/agent-config-sync"
-import { useAgentStatuses } from "@/hooks/agent"
-import type { AgentId } from "@cognia/agent-config-types"
+import { useAgentStatuses } from "@/hooks/agent/use-agent-status"
+import type { AgentId, McpServer } from "@cognia/agent-config-types"
 import { cn } from "@/lib/utils"
 
 interface McpDriftBannerProps {
+  /** Optional parent-owned server snapshot to avoid duplicating listMcpServers() queries. */
+  servers?: McpServer[]
   /** Optional handler to open the import dialog pre-targeted to a drifting agent. */
   onImportAgent?: (agentId: AgentId) => void
 }
 
-export function McpDriftBanner({ onImportAgent }: McpDriftBannerProps) {
+export function McpDriftBanner({ servers, onImportAgent }: McpDriftBannerProps) {
   const t = useTranslations("mcp.drift")
   const tAgents = useTranslations("mcp.agents")
-  const { statuses, drift, refresh } = useAgentStatuses()
+  const { statuses, drift, refresh } = useAgentStatuses(servers)
   const [dismissed, setDismissed] = useState<Set<AgentId>>(new Set())
   const [busy, setBusy] = useState<Set<AgentId>>(new Set())
   const [expanded, setExpanded] = useState<Set<AgentId>>(new Set())

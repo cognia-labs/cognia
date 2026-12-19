@@ -85,6 +85,7 @@ export function McpImportDialog({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const open = isControlled ? controlledOpen : uncontrolledOpen
   const [prevOpen, setPrevOpen] = useState(open)
+  const [prevInitialAgent, setPrevInitialAgent] = useState(initialAgent)
   const [slots, setSlots] = useState<AgentSlot[]>([])
   const [picked, setPicked] = useState<AgentId | "project" | null>(null)
   const [backedOut, setBackedOut] = useState(false)
@@ -109,6 +110,22 @@ export function McpImportDialog({
       setStrategy("skip")
     }
   }
+
+  // Clear stale preview if `initialAgent` changes while the dialog stays open.
+  if (initialAgent !== prevInitialAgent) {
+    setPrevInitialAgent(initialAgent)
+    if (open) {
+      setPicked(null)
+      setBackedOut(false)
+      setPreview(null)
+      setChosen(new Set())
+    }
+  }
+
+  // Invalidate any in-flight preview request on external controlled close.
+  useEffect(() => {
+    if (!open) pickReqRef.current += 1
+  }, [open])
 
   // Derive the active agent immediately when opened with `initialAgent` so
   // Step 2 shows its loading spinner instead of flashing the Step 1 picker.
@@ -193,6 +210,8 @@ export function McpImportDialog({
       setChosen(new Set(p.drafts.map((d) => d.name)))
     } catch (err) {
       if (pickReqRef.current !== reqId) return
+      setPicked(null)
+      setBackedOut(true)
       loggers.mcp.error("import.previewFailed", err, { agent: id })
       toast.error(err instanceof Error ? err.message : String(err))
     }
@@ -213,6 +232,8 @@ export function McpImportDialog({
       })
       .catch((err) => {
         if (pickReqRef.current !== reqId) return
+        setPicked(null)
+        setBackedOut(true)
         loggers.mcp.error("import.previewFailed", err, { agent: initialAgent })
         toast.error(err instanceof Error ? err.message : String(err))
       })

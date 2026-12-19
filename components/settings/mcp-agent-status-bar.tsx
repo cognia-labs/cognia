@@ -23,12 +23,17 @@ import { SurfaceUnavailableNotice } from "@/components/platform/surface-unavaila
 import { useSurfaceReach } from "@/hooks/platform/use-surface-reach"
 import { cn } from "@/lib/utils"
 import { syncToAgent, type SyncResult } from "@/lib/mcp/agent-config-sync"
-import { useAgentStatuses, type AgentStatus } from "@/hooks/agent"
-import type { AgentId } from "@cognia/agent-config-types"
+import { useAgentStatuses, type AgentStatus } from "@/hooks/agent/use-agent-status"
+import type { AgentId, McpServer } from "@cognia/agent-config-types"
 
-export function McpAgentStatusBar() {
+interface McpAgentStatusBarProps {
+  /** Optional parent-owned server snapshot to avoid duplicating listMcpServers() queries. */
+  servers?: McpServer[]
+}
+
+export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
   const t = useTranslations("mcp.agents")
-  const { statuses, projectedCount, refresh, loading } = useAgentStatuses()
+  const { statuses, projectedCount, refresh, loading } = useAgentStatuses(servers)
   const [syncingAll, setSyncingAll] = useState(false)
   const [busy, setBusy] = useState<Set<AgentId>>(new Set())
   const [showOther, setShowOther] = useState(false)

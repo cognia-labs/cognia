@@ -303,8 +303,11 @@ export function McpPanel({ className }: { className?: string }) {
             )}
             {activeTab === "agents" && (
               <div className="min-h-0 w-full flex-1 space-y-4 overflow-y-auto p-3 sm:p-4">
-                <McpDriftBanner onImportAgent={(agentId) => openImport(agentId)} />
-                <McpAgentStatusBar />
+                <McpDriftBanner
+                  servers={servers}
+                  onImportAgent={(agentId) => openImport(agentId)}
+                />
+                <McpAgentStatusBar servers={servers} />
                 <RelatedSectionsStrip current="mcp" targets={CLAUDE_CODE_RELATED} />
               </div>
             )}

@@ -187,7 +187,7 @@ export function McpServerDetail({
   }, [server, toolsState.tools])
 
   const detectedAgents = useMemo(
-    () => agentStatuses.filter((status) => status.exists),
+    () => agentStatuses.filter((status) => status.exists || Boolean(status.parseError)),
     [agentStatuses]
   )
   const projectedDetectedCount = useMemo(

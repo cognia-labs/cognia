@@ -121,6 +121,7 @@ export function McpServerListPane({
   const transportFilter = useMcpPanelStore((s) => s.transportFilter)
   const statusFilter = useMcpPanelStore((s) => s.statusFilter)
   const trustFilter = useMcpPanelStore((s) => s.trustFilter)
+  const setTransportFilter = useMcpPanelStore((s) => s.setTransportFilter)
   const setStatusFilter = useMcpPanelStore((s) => s.setStatusFilter)
   const setTrustFilter = useMcpPanelStore((s) => s.setTrustFilter)
   const setFilterSheetOpen = useMcpPanelStore((s) => s.setFilterSheetOpen)
@@ -142,7 +143,7 @@ export function McpServerListPane({
       return st === "pending" || st === "legacy"
     }).length
 
-  const chipAllActive = statusFilter === "all" && trustFilter === "all"
+  const chipAllActive = transportFilter === "all" && statusFilter === "all" && trustFilter === "all"
   const chipEnabledActive = statusFilter === "enabled" && trustFilter === "all"
   const chipReviewActive = trustFilter === "needs-review" || trustFilter === "pending"
 
@@ -270,6 +271,7 @@ export function McpServerListPane({
             type="button"
             aria-pressed={chipAllActive}
             onClick={() => {
+              setTransportFilter("all")
               setStatusFilter("all")
               setTrustFilter("all")
             }}

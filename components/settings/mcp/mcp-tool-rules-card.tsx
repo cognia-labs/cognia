@@ -375,7 +375,8 @@ function McpToolRulesView({
                   const policy: PolicyChoice =
                     policies.find((rule) => rule.name === tool.name)?.decision ?? "default"
                   const denied = pinned || matched.length > 0 || policy === "deny"
-                  const policyDisabled = busy || pinned || matched.length > 0
+                  const policyHardDisabled = discovering || pinned || matched.length > 0
+                  const policyInert = saving || policyHardDisabled
                   return (
                     <div
                       key={tool.name}
@@ -449,10 +450,10 @@ function McpToolRulesView({
                           aria-label={t("policyAria", { name: tool.name })}
                           className={cn(
                             "inline-flex shrink-0 overflow-hidden rounded-md border bg-background",
-                            policyDisabled && "opacity-50"
+                            policyInert && "opacity-50"
                           )}
                           onKeyDown={(event) => {
-                            if (policyDisabled) return
+                            if (policyInert) return
                             const idx = POLICY_ORDER.indexOf(policy)
                             const nextIdx =
                               event.key === "ArrowRight" || event.key === "ArrowDown"
@@ -488,9 +489,12 @@ function McpToolRulesView({
                                 role="radio"
                                 data-policy={opt.value}
                                 aria-checked={selected}
+                                aria-disabled={policyInert || undefined}
                                 tabIndex={selected ? 0 : -1}
-                                disabled={policyDisabled}
-                                onClick={() => setPolicy(tool.name, opt.value)}
+                                disabled={policyHardDisabled}
+                                onClick={() => {
+                                  if (!policyInert) setPolicy(tool.name, opt.value)
+                                }}
                                 className={cn(
                                   "border-r px-2 py-1 text-[10.5px] transition-colors last:border-r-0",
                                   selected

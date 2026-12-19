@@ -49,7 +49,7 @@ const statusesMock = {
   loading: false,
   drift: {},
 }
-jest.mock("@/hooks/agent", () => ({
+jest.mock("@/hooks/agent/use-agent-status", () => ({
   useAgentStatuses: () => statusesMock,
 }))
 

@@ -262,6 +262,13 @@ describe("McpImportDialog", () => {
     expect(await screen.findByText("Claude Code")).toBeInTheDocument()
   })
 
+  it("returns to the agent picker instead of spinning indefinitely when previewAgentImport rejects", async () => {
+    previewAgentImport.mockRejectedValueOnce(new Error("permission denied"))
+    render(<McpImportDialog open onOpenChange={jest.fn()} initialAgent="claude-code" />)
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("permission denied"))
+    expect(await screen.findByText("Claude Code")).toBeInTheDocument()
+  })
+
   it("shows the desktop-only notice when not running under Tauri", () => {
     mockIsTauri.mockReturnValue(false)
     // A custom trigger isn't gated by the default button's disabled state, so

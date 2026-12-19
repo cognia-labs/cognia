@@ -94,11 +94,13 @@ describe("McpToolRulesCard", () => {
     expect(askRadio).toHaveAttribute("tabindex", "-1")
 
     fireEvent.keyDown(readGroup, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(askRadio)
     await waitFor(() =>
       expect(updateMcpServer).toHaveBeenCalledWith("mcp_1", {
         toolPermissionRules: [{ name: "read_file", decision: "ask" }],
       })
     )
+    expect(document.activeElement).toBe(askRadio)
   })
   it("renders one switch per discovered tool", () => {
     render(<McpToolRulesCard server={server()} />)
