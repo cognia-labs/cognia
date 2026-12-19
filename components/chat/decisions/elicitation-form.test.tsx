@@ -339,6 +339,30 @@ describe("<ElicitationForm />", () => {
     ).toEqual({ retries: 3, ratio: 0.75, label: "ok" })
   })
 
+  it("never lets a non-numeric, non-finite or fractional integer answer through the accept gate", () => {
+    // `coerceElicitationValues` drops what it cannot parse; every caller
+    // gates accept on `isElicitationComplete`, so such a value is refused
+    // before coercion could silently omit it.
+    const properties = {
+      retries: { type: "integer" as const },
+      ratio: { type: "number" as const },
+    }
+    for (const retries of ["abc", "1.5", "Infinity", "1e400"]) {
+      expect(isElicitationComplete(properties, ["retries"], { retries })).toBe(false)
+      expect(isElicitationComplete(properties, [], { retries })).toBe(false)
+    }
+    for (const ratio of ["NaN", "-Infinity", "x1"]) {
+      expect(isElicitationComplete(properties, [], { ratio })).toBe(false)
+    }
+    expect(isElicitationComplete(properties, ["retries"], { retries: "3", ratio: "0.5" })).toBe(
+      true
+    )
+    expect(coerceElicitationValues(properties, { retries: "3", ratio: "0.5" })).toEqual({
+      retries: 3,
+      ratio: 0.5,
+    })
+  })
+
   it("extracts titled choices from both anyOf and enumNames spellings", () => {
     expect(
       elicitationChoices({
