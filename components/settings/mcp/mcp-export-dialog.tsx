@@ -62,7 +62,10 @@ export function McpExportDialog() {
   const [preferredFormat, setFormat] = useState<ExportFormat>("json")
   const [preferredAgent, setAgent] = useState<string>(CANONICAL)
 
-  const servers = useLiveQuery(() => listMcpServers(), [])
+  const servers = useLiveQuery(
+    () => (target !== null ? listMcpServers() : Promise.resolve([])),
+    [target !== null]
+  )
   const selected = useMemo(() => {
     if (!target || !servers) return []
     const wanted = new Set(target.serverIds)
@@ -74,11 +77,17 @@ export function McpExportDialog() {
     }))
   }, [target, servers])
 
+  const commandAgents = MCP_AGENT_ADAPTERS.filter((adapter) => INSTALL_COMMAND_TARGETS[adapter.id])
+  const jsonAgents = MCP_AGENT_ADAPTERS.filter((adapter) => adapter.writable)
+
   // Apply the restriction to the entire batch, including when a live update
-  // introduces a scoped server after the user selected a command.
+  // introduces a scoped/CIMD server after the user selected a command.
   const portableOnly = selected.some(requiresPortableMcpJson)
   const format = portableOnly ? "json" : preferredFormat
-  const agent = portableOnly ? CANONICAL : preferredAgent
+  const agentOptions = format === "command" ? commandAgents : jsonAgents
+  const agentSupported =
+    preferredAgent === CANONICAL || agentOptions.some((adapter) => adapter.id === preferredAgent)
+  const agent = portableOnly || !agentSupported ? CANONICAL : preferredAgent
   const agentId = agent === CANONICAL ? undefined : (agent as AgentId)
 
   const output = useMemo(() => {
@@ -105,10 +114,6 @@ export function McpExportDialog() {
     )
     toast.success(t("downloaded"))
   }
-
-  const commandAgents = MCP_AGENT_ADAPTERS.filter((adapter) => INSTALL_COMMAND_TARGETS[adapter.id])
-  const jsonAgents = MCP_AGENT_ADAPTERS.filter((adapter) => adapter.writable)
-  const agentOptions = format === "command" ? commandAgents : jsonAgents
 
   return (
     <Dialog open={target !== null} onOpenChange={(open) => !open && closeExport()}>

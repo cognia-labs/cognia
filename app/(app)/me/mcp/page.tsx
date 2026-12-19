@@ -21,10 +21,10 @@
  * asked" are different answers.
  */
 
-import { useCallback, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
-import { ChevronDownIcon, MonitorSmartphoneIcon, ServerIcon } from "lucide-react"
+import { ChevronDownIcon, MonitorSmartphoneIcon, SearchIcon, ServerIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { MeSection } from "@/components/mobile/me/me-section"
@@ -33,6 +33,7 @@ import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Input } from "@/components/ui/input"
 import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
@@ -43,11 +44,23 @@ import type { McpServerSummary } from "@cognia/agent-config-types"
 
 function McpBody() {
   const t = useTranslations("mobile.mcp")
+  const [query, setQuery] = useState("")
   const servers = useLiveQuery(async () => {
     // `displayName` is not an index on this table — read then sort in memory.
     const rows = await getDb().mcpServerSummaries.toArray()
     return rows.sort((a, b) => a.displayName.localeCompare(b.displayName))
   }, [])
+
+  const visibleServers = useMemo(() => {
+    const list = servers ?? []
+    const q = query.trim().toLowerCase()
+    if (!q) return list
+    return list.filter((s) =>
+      [s.displayName, s.transport, ...(s.toolNames ?? [])].some((part) =>
+        part.toLowerCase().includes(q)
+      )
+    )
+  }, [servers, query])
 
   // Optimistic local write first, then the durable queue row — same shape as
   // the plugins panel, so the switch settles immediately and the desktop
@@ -110,16 +123,38 @@ function McpBody() {
         {t("intro")}
       </p>
 
+      {servers && servers.length > 4 && (
+        <div className="relative px-1">
+          <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("searchPlaceholder")}
+            aria-label={t("searchPlaceholder")}
+            className="h-8 pl-8 text-xs"
+            data-testid="mobile-mcp-search"
+          />
+        </div>
+      )}
+
       {servers && servers.length > 0 ? (
         <MeSection title={t("sectionTitle")} withSeparators testid="me-section-mcp">
-          {servers.map((server: McpServerSummary) => (
-            <McpServerRow
-              key={server.id}
-              server={server}
-              onToggle={onToggle}
-              onSetToolAllowed={onSetToolAllowed}
-            />
-          ))}
+          {visibleServers.length > 0 ? (
+            visibleServers.map((server: McpServerSummary) => (
+              <McpServerRow
+                key={server.id}
+                server={server}
+                onToggle={onToggle}
+                onSetToolAllowed={onSetToolAllowed}
+              />
+            ))
+          ) : (
+            <Item size="sm">
+              <ItemContent>
+                <ItemDescription className="text-xs">{t("noMatch")}</ItemDescription>
+              </ItemContent>
+            </Item>
+          )}
         </MeSection>
       ) : (
         <MeSection title={t("sectionTitle")} testid="me-section-mcp">
@@ -162,6 +197,10 @@ function McpServerRow({
   const remote = server.transport !== "stdio"
   const tools = server.toolNames ?? []
   const deniedCount = tools.filter((tool) => isToolDenied(tool, server)).length
+  const trustNeedsAttention =
+    server.trustState === "pending" ||
+    server.trustState === "legacy" ||
+    server.trustState === "blocked"
 
   return (
     <div data-testid={`mcp-row-${server.id}`}>
@@ -170,7 +209,22 @@ function McpServerRow({
           <ServerIcon className="size-4 text-muted-foreground" aria-hidden />
         </ItemMedia>
         <ItemContent>
-          <ItemTitle className="text-xs">{server.displayName}</ItemTitle>
+          <ItemTitle className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span>{server.displayName}</span>
+            {trustNeedsAttention && (
+              <Badge
+                variant={server.trustState === "blocked" ? "destructive" : "secondary"}
+                className={cn(
+                  "h-4 px-1 text-[9px]",
+                  server.trustState !== "blocked" &&
+                    "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                )}
+                data-testid={`mcp-trust-${server.id}`}
+              >
+                {t(`trust.${server.trustState}`)}
+              </Badge>
+            )}
+          </ItemTitle>
           <ItemDescription className="text-[11px]">
             <span className="font-mono">{server.transport}</span>
             {tools.length > 0 ? (
@@ -221,6 +275,11 @@ function McpServerRow({
               {tools.map((tool) => {
                 const matched = matchingToolPatterns(tool, server)
                 const denied = isToolDenied(tool, server)
+                const askPolicy =
+                  !denied &&
+                  (server.toolPermissionRules ?? []).some(
+                    (rule) => rule.name === tool && rule.decision === "ask"
+                  )
                 return (
                   <li key={tool} className="flex items-center gap-2">
                     <Switch
@@ -244,6 +303,14 @@ function McpServerRow({
                     {matched.length > 0 ? (
                       <Badge variant="outline" className="shrink-0 text-[9px]">
                         {t("deniedByPattern", { pattern: matched[0] })}
+                      </Badge>
+                    ) : askPolicy ? (
+                      <Badge
+                        variant="secondary"
+                        className="shrink-0 bg-amber-500/15 text-[9px] text-amber-700 dark:text-amber-300"
+                        data-testid={`mcp-tool-ask-${server.id}-${tool}`}
+                      >
+                        {t("policyAsk")}
                       </Badge>
                     ) : null}
                   </li>

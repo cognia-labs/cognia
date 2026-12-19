@@ -16,7 +16,7 @@ export interface KvRow {
 /** The minimal server shape the editor round-trips (no id/timestamps). */
 export type McpEditorInitial = Pick<
   McpServer,
-  "name" | "transport" | "config" | "enabled" | "appsEnabled" | "disallowedTools"
+  "name" | "displayName" | "transport" | "config" | "enabled" | "appsEnabled" | "disallowedTools"
 >
 
 export function objectToKvRows(obj: unknown): KvRow[] {
@@ -58,6 +58,7 @@ export function summarizeServer(s: Pick<McpServer, "transport" | "config">): str
 export function cloneServerDraft(s: McpServer): McpEditorInitial {
   return {
     name: `${s.name} copy`,
+    ...(s.displayName?.trim() ? { displayName: `${s.displayName.trim()} copy` } : {}),
     transport: s.transport,
     config: structuredClone(s.config),
     enabled: s.enabled,

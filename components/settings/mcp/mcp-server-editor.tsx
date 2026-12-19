@@ -27,6 +27,8 @@ import {
   type McpEditorInitial,
 } from "./mcp-server-utils"
 
+const NAMESPACE_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
+
 interface EditorDraft {
   config: McpServerConfig
   // Text fields can temporarily hold incomplete edits.
@@ -46,6 +48,24 @@ function restoreReferences(original: McpConfigValue[]) {
   return (value: string) => refs.get(value) ?? value
 }
 
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+function isValidCimdUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === "https:" && parsed.pathname.length > 1
+  } catch {
+    return false
+  }
+}
+
 interface EditorProps {
   initial: McpEditorInitial
   onCancel: () => void
@@ -54,7 +74,8 @@ interface EditorProps {
 
 /**
  * Create/edit form for a single MCP server. Form ⇄ JSON toggle, transport-aware
- * config sections (stdio command+args+env, http/sse url+headers).
+ * config sections (stdio command+args+cwd+env; http/sse url+allowPrivateNetwork+
+ * OAuth scope/CIMD clientMetadataUrl+headers).
  *
  * Note: `appsEnabled` is intentionally NOT in the save payload — the per-agent
  * chip group is the only writer, so emitting it here would race chip clicks.
@@ -64,6 +85,7 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
   const t = useTranslations("mcp.editor")
   const tErrors = useTranslations("mcp.editor.errors")
   const [name, setName] = useState(initial.name)
+  const [displayName, setDisplayName] = useState(initial.displayName ?? "")
   const [transport, setTransport] = useState<McpTransport>(initial.transport)
   const [enabled, setEnabled] = useState(initial.enabled)
   const [saving, setSaving] = useState(false)
@@ -84,6 +106,9 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
   const cwd = typeof source.cwd === "string" ? source.cwd : ""
   const url = renderMcpConfigValue(source.url)
   const allowPrivateNetwork = source.allowPrivateNetwork === true
+  const oauthScope = typeof source.scope === "string" ? source.scope : ""
+  const clientMetadataUrl =
+    typeof source.clientMetadataUrl === "string" ? source.clientMetadataUrl : ""
   const args = Array.isArray(source.args) ? source.args : []
   const argsText = draft.argsText ?? args.map(renderMcpConfigValue).join("\n")
   const mapKey = transport === "stdio" ? "env" : "headers"
@@ -95,12 +120,29 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
         Object.entries(originalMap).map(([key, value]) => [key, renderMcpConfigValue(value)])
       )
     )
-  const setRows = (rows: KvRow[]) => setDraft({ ...draft, rows })
+  const setRows = (nextRows: KvRow[]) => setDraft({ ...draft, rows: nextRows })
 
-  // Patch edited fields only. Scope, cwd and other options have no form
-  // control, and secret locators must stay typed references on round trip.
+  // Patch edited fields only so untouched unknown options and typed SecretRef
+  // locators survive form round trips intact.
   const buildConfig = (): McpServerConfig => {
     const config = { ...source }
+    if (typeof config.command === "string") config.command = config.command.trim()
+    if (typeof config.cwd === "string") {
+      const trimmedCwd = config.cwd.trim()
+      if (trimmedCwd) config.cwd = trimmedCwd
+      else delete config.cwd
+    }
+    if (typeof config.url === "string") config.url = config.url.trim()
+    if (typeof config.scope === "string") {
+      const trimmedScope = config.scope.trim()
+      if (trimmedScope) config.scope = trimmedScope
+      else delete config.scope
+    }
+    if (typeof config.clientMetadataUrl === "string") {
+      const trimmedCimd = config.clientMetadataUrl.trim()
+      if (trimmedCimd) config.clientMetadataUrl = trimmedCimd
+      else delete config.clientMetadataUrl
+    }
     if (draft.argsText !== undefined) {
       const editedArgs = draft.argsText
         .split("\n")
@@ -142,29 +184,55 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
   }
 
   const submit = async () => {
-    if (!name.trim()) {
+    const trimmedName = name.trim()
+    if (!trimmedName) {
       toast.error(tErrors("nameRequired"))
+      return
+    }
+    if (!NAMESPACE_PATTERN.test(trimmedName)) {
+      toast.error(tErrors("invalidName"))
       return
     }
     const config = showJson ? readJson("invalidJson") : buildConfig()
     if (!config) return
-    if (!showJson) {
-      if (transport === "stdio" && !command.trim()) {
+
+    if (transport === "stdio") {
+      if (typeof config.command !== "string" || !config.command.trim()) {
         toast.error(tErrors("commandRequired"))
         return
       }
-      if (transport !== "stdio" && !url.trim()) {
-        toast.error(tErrors("urlRequired"))
+    } else {
+      const rawUrl = config.url
+      const hasSecretUrl =
+        rawUrl !== null &&
+        typeof rawUrl === "object" &&
+        typeof (rawUrl as { secretRef?: unknown }).secretRef === "string"
+      if (!hasSecretUrl) {
+        if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+          toast.error(tErrors("urlRequired"))
+          return
+        }
+        if (!isValidHttpUrl(rawUrl.trim())) {
+          toast.error(tErrors("invalidUrl"))
+          return
+        }
+      }
+      if (
+        typeof config.clientMetadataUrl === "string" &&
+        config.clientMetadataUrl.trim().length > 0 &&
+        !isValidCimdUrl(config.clientMetadataUrl.trim())
+      ) {
+        toast.error(tErrors("invalidClientMetadataUrl"))
         return
       }
     }
+
+    const trimmedDisplay = displayName.trim()
     setSaving(true)
     try {
-      // Deny rules are edited in the detail pane's Tools card, which needs the
-      // discovered tool list to be meaningful. Pass them through untouched so
-      // saving a config edit can never quietly widen what the model may call.
       await onSave({
-        name: name.trim(),
+        name: trimmedName,
+        ...(trimmedDisplay ? { displayName: trimmedDisplay } : { displayName: undefined }),
         transport,
         config,
         enabled,
@@ -201,6 +269,15 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
             </SelectContent>
           </Select>
         </div>
+      </div>
+
+      <div className="space-y-1">
+        <Label className="text-xs">{t("displayName")}</Label>
+        <Input
+          placeholder={t("placeholderDisplayName")}
+          value={displayName}
+          onChange={(e) => setDisplayName(e.target.value)}
+        />
       </div>
 
       <div className="flex items-center justify-between">
@@ -314,6 +391,42 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
               }}
             />
           </label>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                {t("oauthScope")}
+              </Label>
+              <Input
+                value={oauthScope}
+                onChange={(e) => {
+                  const next = e.target.value
+                  const nextConfig = { ...source }
+                  if (next.trim()) nextConfig.scope = next
+                  else delete nextConfig.scope
+                  setDraft({ ...draft, config: nextConfig })
+                }}
+                placeholder={t("placeholderOAuthScope")}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                {t("clientMetadataUrl")}
+              </Label>
+              <Input
+                value={clientMetadataUrl}
+                onChange={(e) => {
+                  const next = e.target.value
+                  const nextConfig = { ...source }
+                  if (next.trim()) nextConfig.clientMetadataUrl = next
+                  else delete nextConfig.clientMetadataUrl
+                  setDraft({ ...draft, config: nextConfig })
+                }}
+                placeholder={t("placeholderClientMetadataUrl")}
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
           <KvEditor
             label={t("headers")}
             maskValues

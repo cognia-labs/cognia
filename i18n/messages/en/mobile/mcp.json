@@ -10,14 +10,22 @@
   "enabled": "On",
   "intro": "MCP servers configured on your paired desktop. You can switch a server or an individual tool off from here; adding, editing and authenticating a server is done on the desktop.",
   "manageOnDesktop": "Adding, editing, deleting and authenticating MCP servers happens on the desktop — open Settings → MCP there. Rules that match tools by name are edited there too.",
+  "noMatch": "No servers match your search.",
+  "policyAsk": "Ask",
   "queueToggleLabel": "Turn {name} {state}",
   "queueToolLabel": "Update {name} tool rules ({tool})",
   "remoteAuthNote": "authenticate on desktop",
   "rulesOnDesktop": "Tools held off by a name rule can only be freed on the desktop.",
+  "searchPlaceholder": "Search servers or tools…",
   "sectionTitle": "Configured servers",
   "title": "MCP servers",
   "toolsCount": "{count} tools",
   "toolsSectionTitle": "Tools",
   "toolsWithDenied": "{total} tools · {denied} off",
+  "trust": {
+    "blocked": "Blocked",
+    "legacy": "Unreviewed",
+    "pending": "Needs review"
+  },
   "writeFailed": "Could not save that change: {message}"
 }

@@ -85,7 +85,14 @@ interface Props {
 
 type DetailTab = "overview" | "tools" | "rp" | "logs"
 
-const KNOWN_ORIGINS = new Set(["manual", "preset", "import", "plugin", "external"])
+const KNOWN_ORIGINS = new Set([
+  "manual",
+  "preset",
+  "agent-import",
+  "project-import",
+  "plugin",
+  "builtin",
+])
 
 function formatOrigin(origin: string | undefined, t: ReturnType<typeof useTranslations>): string {
   const key = origin ?? "manual"
@@ -169,6 +176,18 @@ export function McpServerDetail({
       ? config.cwd.trim()
       : null
   const allowPrivateNetwork = server.transport !== "stdio" && config.allowPrivateNetwork === true
+  const oauthScope =
+    server.transport !== "stdio" &&
+    typeof config.scope === "string" &&
+    config.scope.trim().length > 0
+      ? config.scope.trim()
+      : null
+  const clientMetadataUrl =
+    server.transport !== "stdio" &&
+    typeof config.clientMetadataUrl === "string" &&
+    config.clientMetadataUrl.trim().length > 0
+      ? config.clientMetadataUrl.trim()
+      : null
   const portableOnly = requiresPortableMcpJson(server)
   const summaryLine = summarizeServer(server)
 
@@ -690,8 +709,8 @@ export function McpServerDetail({
               <pre className="overflow-x-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-[11px] leading-relaxed">
                 {summaryLine || t("nothingConfigured")}
               </pre>
-              {(cwdValue || allowPrivateNetwork) && (
-                <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted-foreground">
+              {(cwdValue || allowPrivateNetwork || oauthScope || clientMetadataUrl) && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
                   {cwdValue && (
                     <span
                       className="inline-flex min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono"
@@ -709,6 +728,26 @@ export function McpServerDetail({
                       data-testid="mcp-detail-private-net"
                     >
                       {t("privateNetworkAllowed")}
+                    </Badge>
+                  )}
+                  {oauthScope && (
+                    <Badge
+                      variant="outline"
+                      className="h-5 max-w-full truncate px-1.5 font-mono text-[10px]"
+                      data-testid="mcp-detail-oauth-scope"
+                      title={oauthScope}
+                    >
+                      {t("oauthScopeBadge", { scope: oauthScope })}
+                    </Badge>
+                  )}
+                  {clientMetadataUrl && (
+                    <Badge
+                      variant="outline"
+                      className="h-5 max-w-full truncate px-1.5 font-mono text-[10px]"
+                      data-testid="mcp-detail-cimd"
+                      title={clientMetadataUrl}
+                    >
+                      {t("cimdBadge")}
                     </Badge>
                   )}
                 </div>

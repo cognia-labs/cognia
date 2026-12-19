@@ -130,4 +130,22 @@ describe("McpExportDialog", () => {
     render(<McpExportDialog />)
     expect(screen.queryByTestId("mcp-export-output")).not.toBeInTheDocument()
   })
+
+  it("forces portable JSON when a remote server includes a CIMD clientMetadataUrl", () => {
+    mockServers = [
+      server("cimd", {
+        transport: "http",
+        config: {
+          url: "https://x/mcp",
+          clientMetadataUrl: "https://client.example/.well-known/oauth-client.json",
+        },
+      }),
+    ]
+    useMcpPanelStore.setState({ exportTarget: { serverIds: ["cimd"] } })
+    render(<McpExportDialog />)
+    expect(screen.getByText("formatCommand")).toBeDisabled()
+    expect(JSON.parse(output()).mcpServers.cimd.clientMetadataUrl).toBe(
+      "https://client.example/.well-known/oauth-client.json"
+    )
+  })
 })

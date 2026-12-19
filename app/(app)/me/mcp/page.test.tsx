@@ -204,4 +204,30 @@ describe("MobileMcpPage", () => {
       payload: { id: "fs", disallowedTools: [], toolPermissionRules: [] },
     })
   })
+
+  it("surfaces trust state badges, ask policy badges, and search filtering when > 4 servers exist", () => {
+    summaryRows = [
+      summary({
+        id: "s1",
+        displayName: "GitHub",
+        trustState: "pending",
+        toolNames: ["create_issue"],
+        toolPermissionRules: [{ name: "create_issue", decision: "ask" }],
+      }),
+      summary({ id: "s2", displayName: "Blocked", trustState: "blocked" }),
+      summary({ id: "s3", displayName: "Docs" }),
+      summary({ id: "s4", displayName: "Slack" }),
+      summary({ id: "s5", displayName: "Linear" }),
+    ]
+    render(<MobileMcpPage />)
+    expect(screen.getByTestId("mcp-trust-s1")).toBeInTheDocument()
+    expect(screen.getByTestId("mcp-trust-s2")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("mcp-tools-toggle-s1"))
+    expect(screen.getByTestId("mcp-tool-ask-s1-create_issue")).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId("mobile-mcp-search"), { target: { value: "linear" } })
+    expect(screen.getByTestId("mcp-row-s5")).toBeInTheDocument()
+    expect(screen.queryByTestId("mcp-row-s3")).not.toBeInTheDocument()
+  })
 })

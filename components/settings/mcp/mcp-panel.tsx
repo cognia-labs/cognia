@@ -385,6 +385,7 @@ function McpEditorHost() {
     editorTarget?.mode === "edit"
       ? {
           name: existing?.name ?? "",
+          displayName: existing?.displayName,
           transport: existing?.transport ?? "stdio",
           config: existing?.config ?? {},
           enabled: existing?.enabled ?? true,
@@ -405,6 +406,7 @@ function McpEditorHost() {
       if (editorTarget?.mode === "edit" && existing) {
         await updateMcpServer(existing.id, {
           name: data.name,
+          displayName: data.displayName,
           transport: data.transport,
           config: data.config,
           enabled: data.enabled,

@@ -10,14 +10,22 @@
   "enabled": "已启用",
   "intro": "配对桌面上已配置的 MCP 服务器。你可以在这里关闭某个服务器或单个工具；新增、编辑与授权仍在桌面端完成。",
   "manageOnDesktop": "新增、编辑、删除与授权 MCP 服务器都在桌面端进行——请在那里打开 设置 → MCP。按名称匹配的工具规则也在桌面端编辑。",
+  "noMatch": "没有匹配的服务器。",
+  "policyAsk": "每次询问",
   "queueToggleLabel": "将 {name} 设为{state}",
   "queueToolLabel": "更新 {name} 的工具规则（{tool}）",
   "remoteAuthNote": "在桌面端认证",
   "rulesOnDesktop": "被名称规则挡住的工具只能在桌面端解除。",
+  "searchPlaceholder": "搜索服务器或工具…",
   "sectionTitle": "已配置的服务器",
   "title": "MCP 服务器",
   "toolsCount": "{count} 个工具",
   "toolsSectionTitle": "工具",
   "toolsWithDenied": "{total} 个工具 · 已禁用 {denied}",
+  "trust": {
+    "blocked": "已阻止",
+    "legacy": "未复核",
+    "pending": "待复核"
+  },
   "writeFailed": "保存失败：{message}"
 }

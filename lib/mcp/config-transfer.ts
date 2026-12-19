@@ -639,9 +639,14 @@ export interface InstallCommandInput {
   config: Record<string, unknown>
 }
 
-/** The supported install command grammars cannot carry OAuth scopes. */
+/** The supported install command grammars cannot carry OAuth scopes or CIMD metadata URLs. */
 export function requiresPortableMcpJson(server: InstallCommandInput): boolean {
-  return server.transport !== "stdio" && normalizeMcpOAuthScopes(server).length > 0
+  if (server.transport === "stdio") return false
+  if (normalizeMcpOAuthScopes(server).length > 0) return true
+  return (
+    typeof server.config?.clientMetadataUrl === "string" &&
+    server.config.clientMetadataUrl.trim().length > 0
+  )
 }
 
 /**

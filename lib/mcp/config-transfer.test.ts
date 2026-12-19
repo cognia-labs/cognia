@@ -5,6 +5,7 @@ import {
   parseMcpConfigJson,
   parseMcpInstallCommand,
   parseMcpTransferInput,
+  requiresPortableMcpJson,
   sanitizeMcpName,
   shellQuote,
   tokenizeShellCommand,
@@ -367,5 +368,18 @@ describe("buildMcpTransferJson", () => {
     const parsed = JSON.parse(buildMcpTransferJson(servers, "codex"))
     // Codex writes `mcp_servers` and drops the `type` discriminator.
     expect(parsed.mcp_servers.b).toEqual({ command: "node" })
+  })
+
+  it("requires portable JSON when a remote server declares a CIMD clientMetadataUrl", () => {
+    expect(
+      requiresPortableMcpJson({
+        name: "cimd-srv",
+        transport: "http",
+        config: {
+          url: "https://x.dev/mcp",
+          clientMetadataUrl: "https://client.example/.well-known/oauth-client.json",
+        },
+      })
+    ).toBe(true)
   })
 })

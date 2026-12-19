@@ -281,4 +281,95 @@ describe("McpServerEditor", () => {
     fireEvent.click(screen.getByText("save"))
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("commandRequired"))
   })
+
+  it("saves displayName, OAuth scope, and validated CIMD clientMetadataUrl cleanly", async () => {
+    const onSave = jest.fn().mockResolvedValue(undefined)
+    render(
+      <McpServerEditor
+        initial={{
+          name: "remote-api",
+          transport: "http",
+          config: { url: "https://api.example.com/mcp" },
+          enabled: true,
+          appsEnabled: {},
+          disallowedTools: [],
+        }}
+        onCancel={jest.fn()}
+        onSave={onSave}
+      />
+    )
+    fireEvent.change(screen.getByPlaceholderText("placeholderDisplayName"), {
+      target: { value: "  Remote API  " },
+    })
+    fireEvent.change(screen.getByPlaceholderText("placeholderOAuthScope"), {
+      target: { value: "  read:repo write:issues  " },
+    })
+    fireEvent.change(screen.getByPlaceholderText("placeholderClientMetadataUrl"), {
+      target: { value: " https://client.example/.well-known/oauth-client.json " },
+    })
+    fireEvent.click(screen.getByText("save"))
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      name: "remote-api",
+      displayName: "Remote API",
+      config: {
+        url: "https://api.example.com/mcp",
+        scope: "read:repo write:issues",
+        clientMetadataUrl: "https://client.example/.well-known/oauth-client.json",
+      },
+    })
+  })
+
+  it("validates namespace characters, HTTP URL format, and HTTPS non-root CIMD URL", async () => {
+    const onSave = jest.fn()
+    const { rerender } = render(
+      <McpServerEditor
+        initial={{ ...base, name: "bad name!" }}
+        onCancel={jest.fn()}
+        onSave={onSave}
+      />
+    )
+    fireEvent.click(screen.getByText("save"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("invalidName"))
+
+    rerender(
+      <McpServerEditor
+        key="bad-url"
+        initial={{
+          name: "remote",
+          transport: "http",
+          config: { url: "not-a-url" },
+          enabled: true,
+          appsEnabled: {},
+          disallowedTools: [],
+        }}
+        onCancel={jest.fn()}
+        onSave={onSave}
+      />
+    )
+    fireEvent.click(screen.getByText("save"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("invalidUrl"))
+
+    rerender(
+      <McpServerEditor
+        key="bad-cimd"
+        initial={{
+          name: "remote",
+          transport: "http",
+          config: {
+            url: "https://api.example.com/mcp",
+            clientMetadataUrl: "http://insecure.example/meta.json",
+          },
+          enabled: true,
+          appsEnabled: {},
+          disallowedTools: [],
+        }}
+        onCancel={jest.fn()}
+        onSave={onSave}
+      />
+    )
+    fireEvent.click(screen.getByText("save"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("invalidClientMetadataUrl"))
+    expect(onSave).not.toHaveBeenCalled()
+  })
 })

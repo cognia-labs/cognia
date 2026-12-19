@@ -43,10 +43,20 @@ export function McpTransferDialog({ onImported }: { onImported?: () => void }) {
   const t = useTranslations("mcp.transfer")
   const open = useMcpPanelStore((s) => s.transferOpen)
   const setOpen = useMcpPanelStore((s) => s.setTransferOpen)
+  const [prevOpen, setPrevOpen] = useState(open)
   const [text, setText] = useState("")
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
   const [strategy, setStrategy] = useState<McpImportStrategy>("skip")
   const [busy, setBusy] = useState(false)
+
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open) {
+      setText("")
+      setExcluded(new Set())
+      setStrategy("skip")
+    }
+  }
 
   const parsed = useMemo(() => parseMcpTransferInput(text), [text])
   const chosen = parsed.drafts.filter((draft) => !excluded.has(draft.name))
@@ -122,7 +132,10 @@ export function McpTransferDialog({ onImported }: { onImported?: () => void }) {
         <div className="space-y-3">
           <Textarea
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value)
+              if (excluded.size > 0) setExcluded(new Set())
+            }}
             rows={6}
             spellCheck={false}
             placeholder={t("placeholder")}

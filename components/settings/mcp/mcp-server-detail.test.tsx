@@ -335,11 +335,34 @@ describe("McpServerDetail", () => {
     mockToolsState.error = null
   })
 
-  it("shows stdio cwd metadata when configured", () => {
-    renderDetail({
+  it("shows stdio cwd metadata and remote OAuth scope / CIMD badges when configured", () => {
+    const { rerender } = renderDetail({
       server: server({ config: { command: "npx", args: ["pkg"], cwd: "/workspace/app" } }),
     })
     expect(screen.getByTestId("mcp-detail-cwd")).toHaveTextContent("/workspace/app")
+
+    rerender(
+      <McpServerDetail
+        server={server({
+          transport: "http",
+          origin: "project-import",
+          config: {
+            url: "https://api.example.com/mcp",
+            scope: "read:repo",
+            clientMetadataUrl: "https://client.example/.well-known/oauth-client.json",
+          },
+        })}
+        favorite={false}
+        agentStatuses={[]}
+        agentStatusesLoading={false}
+        {...handlers}
+      />
+    )
+    expect(screen.getByTestId("mcp-detail-oauth-scope")).toHaveTextContent(
+      'oauthScopeBadge:{"scope":"read:repo"}'
+    )
+    expect(screen.getByTestId("mcp-detail-cimd")).toHaveTextContent("cimdBadge")
+    expect(screen.getByText(/origin\.project-import/)).toBeInTheDocument()
   })
 
   it("promotes Re-authenticate when a trusted remote server's OAuth token is expired", async () => {
