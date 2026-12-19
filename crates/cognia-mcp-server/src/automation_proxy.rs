@@ -31,8 +31,8 @@
 //!
 //! `AutomationProxy::spawn` returns a value whose `Drop` aborts the
 //! listener task. The TCP port is bound by the kernel and released on
-//! drop. The handle is held by `SidecarProcess` so the proxy lives
-//! exactly as long as the MCP sidecar that depends on it.
+//! drop. The handle is held by the running MCP server state, so the proxy
+//! lives exactly as long as the server whose session sidecars depend on it.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;

@@ -3772,9 +3772,7 @@ fn mcp_server_rpc_error(
             StatusCode::CONFLICT,
             Json(RpcError::new("mcp_server_not_running", message)),
         ),
-        McpServerError::Bind { .. }
-        | McpServerError::SidecarSpawn(_)
-        | McpServerError::SidecarIo(_) => (
+        McpServerError::Bind { .. } | McpServerError::SidecarSpawn(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(RpcError::new("mcp_server_unavailable", message)),
         ),

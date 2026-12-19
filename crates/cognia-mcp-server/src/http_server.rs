@@ -39,7 +39,6 @@ use tokio::sync::watch;
 use tower_http::limit::RequestBodyLimitLayer;
 
 use super::proxy_common::RateLimiter;
-use super::sidecar::SidecarProcess;
 use super::streamable_http::{self, SessionRegistry};
 use super::types::McpServerError;
 
@@ -215,7 +214,6 @@ fn unix_time_ms() -> u64 {
 #[derive(Clone)]
 pub(crate) struct AppState {
     client_verifiers: ClientVerifierStore,
-    _sidecar: Option<Arc<SidecarProcess>>,
     pub(crate) sessions: Arc<SessionRegistry>,
     /// Per-peer bad-token lockout for the auth middleware. Reuses the proxy
     /// limiter; only the lockout half is applied here (well-authenticated
@@ -230,22 +228,14 @@ pub(crate) struct AppState {
 pub async fn spawn_server(
     port: u16,
     token: String,
-    sidecar: Arc<SidecarProcess>,
     sessions: Arc<SessionRegistry>,
 ) -> Result<ServerHandle, McpServerError> {
-    spawn_server_with_verifiers(
-        port,
-        ClientVerifierStore::from_tokens(&[token])?,
-        Some(sidecar),
-        sessions,
-    )
-    .await
+    spawn_server_with_verifiers(port, ClientVerifierStore::from_tokens(&[token])?, sessions).await
 }
 
 pub async fn spawn_server_with_verifiers(
     port: u16,
     client_verifiers: ClientVerifierStore,
-    sidecar: Option<Arc<SidecarProcess>>,
     sessions: Arc<SessionRegistry>,
 ) -> Result<ServerHandle, McpServerError> {
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
@@ -259,7 +249,6 @@ pub async fn spawn_server_with_verifiers(
 
     let state = AppState {
         client_verifiers: client_verifiers.clone(),
-        _sidecar: sidecar,
         sessions: Arc::clone(&sessions),
         auth_limiter: Arc::new(RateLimiter::default()),
     };
@@ -525,7 +514,6 @@ pub(crate) fn stamp_client_authorization(
 mod tests {
     use super::*;
     use crate::proxy_common::token_matches;
-    use crate::sidecar::spawn_echo_for_tests;
     use std::time::Duration;
 
     /// An empty session registry backed by the echo spawner (tests).
@@ -701,22 +689,13 @@ mod tests {
         assert!(!is_local_request(None, None));
     }
 
-    // ── Integration tests (require `node` on PATH) ────────────────────────
+    // ── Integration tests (sessions spawn a `node` echo child) ──────────────
 
     #[tokio::test]
     async fn healthz_returns_200_without_auth() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return; // node not available
-        };
-
-        let handle = spawn_server(
-            0,
-            "test-token".to_string(),
-            Arc::new(sidecar),
-            echo_sessions(),
-        )
-        .await
-        .expect("server should bind on ephemeral port");
+        let handle = spawn_server(0, "test-token".to_string(), echo_sessions())
+            .await
+            .expect("server should bind on ephemeral port");
 
         let url = format!("http://127.0.0.1:{}/healthz", handle.bound_port);
         let resp = http_client().get(&url).send().await.expect("GET /healthz");
@@ -730,10 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_mcp_facades_are_not_mounted() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return;
-        };
-        let handle = spawn_server(0, "tok".to_string(), Arc::new(sidecar), echo_sessions())
+        let handle = spawn_server(0, "tok".to_string(), echo_sessions())
             .await
             .expect("bind");
         let client = http_client();
@@ -755,11 +731,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stream_initialize_then_session_routing() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return;
-        };
-
-        let handle = spawn_server(0, "tok".to_string(), Arc::new(sidecar), echo_sessions())
+        let handle = spawn_server(0, "tok".to_string(), echo_sessions())
             .await
             .expect("bind");
 
@@ -841,10 +813,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stream_routes_each_message_to_exactly_one_stream() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return;
-        };
-        let handle = spawn_server(0, "tok".to_string(), Arc::new(sidecar), echo_sessions())
+        let handle = spawn_server(0, "tok".to_string(), echo_sessions())
             .await
             .expect("bind");
         let client = http_client();
@@ -957,10 +926,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stream_rejects_a_protocol_version_the_session_did_not_negotiate() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return;
-        };
-        let handle = spawn_server(0, "tok".to_string(), Arc::new(sidecar), echo_sessions())
+        let handle = spawn_server(0, "tok".to_string(), echo_sessions())
             .await
             .expect("bind");
         let client = http_client();
@@ -1017,15 +983,12 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stream_returns_explicit_overload_at_session_capacity() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return;
-        };
         let sessions = Arc::new(SessionRegistry::with_capacity(
             streamable_http::Spawner::Echo,
             streamable_http::DEFAULT_IDLE_TTL,
             1,
         ));
-        let handle = spawn_server(0, "tok".to_string(), Arc::new(sidecar), sessions)
+        let handle = spawn_server(0, "tok".to_string(), sessions)
             .await
             .expect("bind");
         let client = http_client();
@@ -1059,10 +1022,7 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_stream_requires_bearer() {
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return;
-        };
-        let handle = spawn_server(0, "tok".to_string(), Arc::new(sidecar), echo_sessions())
+        let handle = spawn_server(0, "tok".to_string(), echo_sessions())
             .await
             .expect("bind");
         let client = http_client();

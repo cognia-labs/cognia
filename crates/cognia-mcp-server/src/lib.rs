@@ -58,7 +58,6 @@ use cognia_automation::automation::dispatcher::Enforcement;
 use http_server::spawn_server;
 use http_server::{spawn_server_with_verifiers, ClientVerifier, ClientVerifierStore, ServerHandle};
 use orchestration_proxy::{OrchestrationEventSink, OrchestrationProxy, OrchestrationReply};
-use sidecar::SidecarProcess;
 use types::{ExternalBridgeSettings, McpServerError, McpServerStatus};
 
 #[cfg(feature = "desktop-automation")]
@@ -94,29 +93,29 @@ pub struct McpServerState {
     pub(crate) inner: Mutex<McpServerInner>,
 }
 
-/// Liveness snapshot of the MCP server's Node sidecar, consumed by the
-/// unified managed-process registry (`src-tauri/src/process_registry`).
+/// Liveness snapshot of the MCP server's listener, consumed by the unified
+/// managed-process registry (`src-tauri/src/process_registry`). The server
+/// runs in-process and keeps no long-lived child (session sidecars are
+/// transient), so it has no OS pid of its own.
 #[derive(Debug, Clone)]
 pub struct McpManagedInfo {
     pub port: u16,
-    pub pid: Option<u32>,
     pub started_at: Option<String>,
 }
 
 type McpServerRuntime = (
     ServerHandle,
-    Option<Arc<SidecarProcess>>,
     Option<AutomationProxyHandle>,
     Option<Arc<OrchestrationProxy>>,
 );
 
 pub(crate) struct McpServerInner {
     pub(crate) status: McpServerStatus,
-    /// Running server handle + the sidecar process it talks to + the optional
-    /// automation proxy + the optional orchestration proxy. Each proxy is
-    /// `Some` only when start() was given the corresponding dependency
-    /// (`AutomationHandle` / `AppHandle`); tests that build state manually
-    /// (e.g. `start_stop_round_trip`) leave them `None`.
+    /// Running server handle + the optional automation proxy + the optional
+    /// orchestration proxy. Each proxy is `Some` only when start() was given
+    /// the corresponding dependency (`AutomationHandle` / `AppHandle`); tests
+    /// that build state manually (e.g. `start_stop_round_trip`) leave them
+    /// `None`.
     pub(crate) server: Option<McpServerRuntime>,
 }
 
@@ -143,19 +142,15 @@ impl McpServerState {
 
     /// Liveness snapshot for the unified managed-process registry
     /// (`src-tauri/src/process_registry`). `None` when the server is stopped.
-    /// The MCP server is surfaced as a single managed process — its Node
-    /// sidecar — identified by the bound port; per-HTTP-session streaming
-    /// children are transient (idle-reaped) and intentionally not listed.
+    /// The MCP server is surfaced as a single managed process identified by
+    /// the bound port; per-HTTP-session streaming children are transient
+    /// (idle-reaped) and intentionally not listed.
     pub fn managed_snapshot(&self) -> Option<McpManagedInfo> {
         let inner = self.inner.lock();
-        inner
-            .server
-            .as_ref()
-            .map(|(handle, sidecar, ..)| McpManagedInfo {
-                port: handle.bound_port,
-                pid: sidecar.as_ref().and_then(|s| s.pid()),
-                started_at: inner.status.started_at.clone(),
-            })
+        inner.server.as_ref().map(|(handle, ..)| McpManagedInfo {
+            port: handle.bound_port,
+            started_at: inner.status.started_at.clone(),
+        })
     }
 
     // ── Start ────────────────────────────────────────────────────────────
@@ -278,6 +273,12 @@ impl McpServerState {
             }
         }
 
+        // Every session spawns its own sidecar, so nothing below would notice
+        // a missing bundle or an unresolved Node runtime until a client
+        // connected. Refuse to report "running" for a server that cannot
+        // serve a single session.
+        sidecar::preflight_sidecar(&sidecar_path)?;
+
         // Spawn the optional automation proxy BEFORE the sidecar so its
         // address + token can be passed through the sidecar's env. The
         // proxy lifetime is tied to McpServerInner — drop releases the
@@ -352,7 +353,7 @@ impl McpServerState {
         ));
 
         // Bind and spawn the axum listener.
-        let server_handle = spawn_server_with_verifiers(port, verifiers, None, sessions).await?;
+        let server_handle = spawn_server_with_verifiers(port, verifiers, sessions).await?;
 
         let bound_port = server_handle.bound_port;
         let started_at = Utc::now().to_rfc3339();
@@ -364,7 +365,7 @@ impl McpServerState {
                 port: Some(bound_port),
                 started_at: Some(started_at),
             };
-            inner.server = Some((server_handle, None, proxy, orch_proxy));
+            inner.server = Some((server_handle, proxy, orch_proxy));
         }
 
         Ok(bound_port)
@@ -404,7 +405,7 @@ impl McpServerState {
             inner
                 .server
                 .as_ref()
-                .and_then(|(_, _, _, orch)| orch.clone())
+                .and_then(|(_, _, orch)| orch.clone())
         };
         if let Some(proxy) = proxy {
             proxy.resolve(id, reply);
@@ -413,20 +414,20 @@ impl McpServerState {
 
     // ── Stop ─────────────────────────────────────────────────────────────
 
-    /// Send the graceful-shutdown signal and drop the sidecar handle.
+    /// Send the graceful-shutdown signal and drop the proxies.
     ///
     /// # Errors
     ///
     /// - [`McpServerError::NotRunning`] if the server is already stopped.
     pub fn stop(&self) -> Result<(), McpServerError> {
         let mut inner = self.inner.lock();
-        let Some((handle, _sidecar, _proxy, _orch_proxy)) = inner.server.take() else {
+        let Some((handle, _proxy, _orch_proxy)) = inner.server.take() else {
             return Err(McpServerError::NotRunning);
         };
-        // Signal axum's graceful-shutdown future. `_sidecar` is dropped
-        // here, which triggers `kill_on_drop` on the Node child. `_proxy`
-        // and `_orch_proxy` (if any) are dropped here too, which aborts the
-        // listener tasks and releases the bound TCP ports.
+        // Signal axum's graceful-shutdown future, which closes every session
+        // and its sidecar. `_proxy` and `_orch_proxy` (if any) are dropped
+        // here, which aborts the listener tasks and releases the bound TCP
+        // ports.
         let _ = handle.shutdown.send(());
         inner.status = McpServerStatus::default();
         Ok(())
@@ -522,22 +523,37 @@ mod tests {
         assert!(matches!(err, McpServerError::InvalidSettings(_)));
     }
 
-    /// Full start → stop round-trip with a real echo sidecar (requires node).
+    /// A server that could not spawn a single session sidecar never reports
+    /// running: the preflight fails `start()` before anything binds.
+    #[tokio::test]
+    async fn start_refuses_a_missing_sidecar_before_binding() {
+        let state = McpServerState::new();
+        let err = state
+            .start(
+                0,
+                "a-sufficiently-long-test-token-1234".to_string(),
+                r#"{"enabled":true,"enabledScopes":[]}"#.to_string(),
+                "/definitely/missing/cognia-mcp.mjs".to_string(),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpServerError::SidecarSpawn(_)), "{err:?}");
+        assert!(!state.is_running());
+        assert!(!state.status().running);
+        assert!(state.managed_snapshot().is_none());
+    }
+
+    /// Full start → stop round-trip with an echo session spawner.
     #[tokio::test]
     async fn start_stop_round_trip() {
         let state = McpServerState::new();
 
-        // We inject the sidecar manually to avoid needing a real cognia-mcp.js.
-        // Instead of calling state.start(), we build the handles ourselves.
-        let Ok(sidecar) = sidecar::spawn_echo_for_tests().await else {
-            return; // node not available
-        };
-
-        let sidecar = Arc::new(sidecar);
+        // Build the handles directly to avoid needing a real cognia-mcp.js.
         let server_handle = spawn_server(
             0,
             "tok".to_string(),
-            Arc::clone(&sidecar),
             Arc::new(streamable_http::SessionRegistry::new(
                 streamable_http::Spawner::Echo,
                 streamable_http::DEFAULT_IDLE_TTL,
@@ -554,22 +570,17 @@ mod tests {
                 port: Some(bound_port),
                 started_at: Some(Utc::now().to_rfc3339()),
             };
-            inner.server = Some((server_handle, Some(sidecar), None, None));
+            inner.server = Some((server_handle, None, None));
         }
 
         assert!(state.is_running());
         assert_eq!(state.status().port, Some(bound_port));
 
-        // The managed-process registry sees the running sidecar by bound port,
-        // and surfaces the Node child's OS pid.
+        // The managed-process registry sees the running server by bound port.
         let snap = state
             .managed_snapshot()
             .expect("running server has a snapshot");
         assert_eq!(snap.port, bound_port);
-        assert!(
-            snap.pid.is_some(),
-            "a running sidecar should report an OS pid"
-        );
 
         state.stop().expect("stop should succeed");
         assert!(!state.is_running());
@@ -580,16 +591,10 @@ mod tests {
     /// Second stop() after first must fail with NotRunning.
     #[tokio::test]
     async fn double_stop_returns_not_running() {
-        let Ok(sidecar) = sidecar::spawn_echo_for_tests().await else {
-            return;
-        };
-
         let state = McpServerState::new();
-        let sidecar = Arc::new(sidecar);
         let server_handle = spawn_server(
             0,
             "tok".to_string(),
-            Arc::clone(&sidecar),
             Arc::new(streamable_http::SessionRegistry::new(
                 streamable_http::Spawner::Echo,
                 streamable_http::DEFAULT_IDLE_TTL,
@@ -605,7 +610,7 @@ mod tests {
                 port: Some(server_handle.bound_port),
                 started_at: None,
             };
-            inner.server = Some((server_handle, Some(sidecar), None, None));
+            inner.server = Some((server_handle, None, None));
         }
 
         state.stop().expect("first stop");

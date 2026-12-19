@@ -342,17 +342,11 @@ mod tests {
         assert!(matches!(err, McpServerError::InvalidSettings(_)));
     }
 
-    /// Verify double-start returns `AlreadyRunning`.
-    ///
-    /// This test requires `node` on PATH to successfully start once.
+    /// Verify double-start returns `AlreadyRunning`, before the sidecar
+    /// preflight looks at the (nonexistent) bundle path.
     #[tokio::test]
     async fn double_start_returns_already_running() {
-        use crate::sidecar::spawn_echo_for_tests;
         use std::sync::Arc;
-
-        let Ok(sidecar) = spawn_echo_for_tests().await else {
-            return; // node not available
-        };
 
         let state = McpServerState::new();
 
@@ -374,7 +368,7 @@ mod tests {
             let mut inner = state.inner.lock();
             inner.status.running = true;
             inner.status.port = Some(12345);
-            inner.server = Some((handle, Some(Arc::new(sidecar)), None, None));
+            inner.server = Some((handle, None, None));
         }
 
         let err = state

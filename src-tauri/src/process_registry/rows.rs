@@ -53,7 +53,8 @@ pub(super) fn mcp_row(info: &McpManagedInfo) -> ManagedProcess {
         subsystem: ManagedSubsystem::McpServer,
         id: MCP_SINGLETON_ID.to_string(),
         name: format!("127.0.0.1:{}", info.port),
-        pid: info.pid,
+        // In-process listener: no child of its own to attribute.
+        pid: None,
         status: ManagedStatus::Running,
         can_kill: true,
         can_restart: false,
@@ -567,12 +568,12 @@ mod tests {
     fn mcp_row_is_singleton_kill_only() {
         let info = McpManagedInfo {
             port: 8765,
-            pid: Some(3),
             started_at: Some("2026-07-17T00:00:00Z".into()),
         };
         let row = mcp_row(&info);
         assert_eq!(row.id, MCP_SINGLETON_ID);
         assert!(row.name.contains("8765"));
+        assert_eq!(row.pid, None);
         assert!(row.can_kill && !row.can_restart);
         assert_eq!(row.detail.as_deref(), Some("2026-07-17T00:00:00Z"));
     }

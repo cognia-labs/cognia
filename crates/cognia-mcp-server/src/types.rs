@@ -60,9 +60,6 @@ pub enum McpServerError {
 
     #[error("sidecar spawn failed: {0}")]
     SidecarSpawn(String),
-
-    #[error("sidecar I/O error: {0}")]
-    SidecarIo(String),
 }
 
 impl serde::Serialize for McpServerError {

@@ -279,11 +279,13 @@ console.log(JSON.stringify({
             client_information: Some(serde_json::json!({ "client_id": "c" })),
             code_verifier: Some("v".into()),
             expires_at_ms: Some(42),
+            discovery_state: Some(serde_json::json!({ "authorizationServerUrl": "https://a" })),
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(json.contains("clientInformation"));
         assert!(json.contains("codeVerifier"));
         assert!(json.contains("expiresAtMs"));
+        assert!(json.contains("discoveryState"));
         assert_eq!(serde_json::from_str::<McpAuthEntry>(&json).unwrap(), entry);
     }
 
