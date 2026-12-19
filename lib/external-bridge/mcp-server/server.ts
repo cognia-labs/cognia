@@ -690,6 +690,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
       runWithGate({
         tool: "agent_dispatch",
         scope: "agent:dispatch",
+        signal: extra.signal,
         check: checkToolCall(await scopedSettings(settingsGetter, extra), "agent_dispatch"),
         body: () => agentDispatch(args as Parameters<typeof agentDispatch>[0]),
       })
@@ -834,6 +835,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
       runWithGate({
         tool: "team_run",
         scope: "agent:team",
+        signal: extra.signal,
         check: checkToolCall(await scopedSettings(settingsGetter, extra), "team_run"),
         body: () => teamRun(args as Parameters<typeof teamRun>[0]),
       })
@@ -930,6 +932,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
       runWithGate({
         tool: "plan_run",
         scope: "agent:dispatch",
+        signal: extra.signal,
         check: checkToolCall(await scopedSettings(settingsGetter, extra), "plan_run"),
         body: () => planRun(args as Parameters<typeof planRun>[0]),
       })
@@ -2225,6 +2228,8 @@ interface RunWithGateInput<T> {
    * records none. See `auditProjection` in `../audit-log`.
    */
   audit?: () => Record<string, unknown>
+  /** Optional MCP request cancellation signal (`extra.signal`). */
+  signal?: AbortSignal
 }
 
 interface ToolEnvelope {
@@ -2271,7 +2276,26 @@ async function runWithGate<T>(input: RunWithGateInput<T>): Promise<ToolEnvelope>
     }
   }
   try {
-    const result = await input.body()
+    const signal = input.signal
+    if (signal?.aborted) {
+      throw new Error("MCP request cancelled")
+    }
+    const result = signal
+      ? await new Promise<T>((resolve, reject) => {
+          const onAbort = () => reject(new Error("MCP request cancelled"))
+          signal.addEventListener("abort", onAbort, { once: true })
+          Promise.resolve(input.body()).then(
+            (value) => {
+              signal.removeEventListener("abort", onAbort)
+              resolve(value)
+            },
+            (err) => {
+              signal.removeEventListener("abort", onAbort)
+              reject(err)
+            }
+          )
+        })
+      : await input.body()
     assertSafeExternalContent(result)
     const presented = input.present?.(result)
     if (presented) assertSafeExternalContent(presented)

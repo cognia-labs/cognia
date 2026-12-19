@@ -83,3 +83,16 @@ test("buildProvider supports discoveryState persistence and invalidateCredential
   assert.equal(state.codeVerifier, undefined)
   assert.equal(state.discoveryState, undefined)
 })
+
+test("buildProvider exposes validated CIMD clientMetadataUrl (SEP-991)", () => {
+  const provider = buildProvider(
+    {},
+    {
+      redirectUrl: "http://127.0.0.1/callback",
+      clientMetadataUrl: "https://client.example/.well-known/oauth-client.json",
+    }
+  )
+  assert.equal(provider.clientMetadataUrl, "https://client.example/.well-known/oauth-client.json")
+  const withoutCimd = buildProvider({}, { redirectUrl: "http://127.0.0.1/callback" })
+  assert.equal("clientMetadataUrl" in withoutCimd, false)
+})

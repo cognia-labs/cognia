@@ -11,10 +11,12 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { PersonalCredentialRefusedError } from "@/lib/execution/personal-credential"
 
 import type {
+  McpUiDisplayMode,
   McpUiResourceCsp,
   McpUiResourcePermissions,
 } from "@modelcontextprotocol/ext-apps/app-bridge"
 import type { ToolUIPart } from "ai"
+import { Maximize2Icon, Minimize2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useCallback, useEffect, useMemo, useState } from "react"
 
@@ -57,6 +59,7 @@ export function ManagedMcpAppCard({
   const [loadError, setLoadError] = useState(false)
   const [approved, setApproved] = useState<Set<string>>(() => new Set())
   const [quarantine, setQuarantine] = useState<unknown[][]>([])
+  const [displayMode, setDisplayMode] = useState<McpUiDisplayMode>("inline")
   // Every request the sandboxed app makes is answered on its own, in order, by
   // the same themed dialog; unmounting the card denies anything still pending.
   const { confirm, dialog: approvalDialog } = useConfirmDialog()
@@ -166,6 +169,12 @@ export function ManagedMcpAppCard({
     setQuarantine((current) => [...current, contents])
   }, [])
 
+  const handleRequestDisplayMode = useCallback((mode: McpUiDisplayMode): McpUiDisplayMode => {
+    const next: McpUiDisplayMode = mode === "fullscreen" ? "fullscreen" : "inline"
+    setDisplayMode(next)
+    return next
+  }, [])
+
   if (!app) {
     return loadError ? (
       <div role="alert" className="rounded-md border border-destructive/40 p-3 text-sm">
@@ -174,10 +183,39 @@ export function ManagedMcpAppCard({
     ) : null
   }
 
+  const isFullscreen = displayMode === "fullscreen"
+
   return (
-    <section className="space-y-3 rounded-md border p-3" data-testid="managed-mcp-app">
-      <div className="text-xs text-muted-foreground">
-        {t("provenance", { server: app.server.name, uri: app.resourceUri })}
+    <section
+      className={
+        isFullscreen
+          ? "fixed inset-4 z-50 flex flex-col space-y-3 overflow-auto rounded-lg border bg-background p-4 shadow-2xl"
+          : "space-y-3 rounded-md border p-3"
+      }
+      data-testid="managed-mcp-app"
+      data-display-mode={displayMode}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs text-muted-foreground">
+          {t("provenance", { server: app.server.name, uri: app.resourceUri })}
+        </div>
+        {allApproved && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0"
+            onClick={() => setDisplayMode((m) => (m === "fullscreen" ? "inline" : "fullscreen"))}
+            aria-label={isFullscreen ? t("exitFullscreen") : t("enterFullscreen")}
+            title={isFullscreen ? t("exitFullscreen") : t("enterFullscreen")}
+          >
+            {isFullscreen ? (
+              <Minimize2Icon className="size-3.5" />
+            ) : (
+              <Maximize2Icon className="size-3.5" />
+            )}
+          </Button>
+        )}
       </div>
       {!allApproved ? (
         <div className="space-y-2">
@@ -218,6 +256,8 @@ export function ManagedMcpAppCard({
           openLink={openExternal}
           confirmDownload={confirmDownload}
           quarantineDownload={quarantineDownload}
+          displayMode={displayMode}
+          onRequestDisplayMode={handleRequestDisplayMode}
         />
       ) : null}
       {quarantine.map((contents, index) => (

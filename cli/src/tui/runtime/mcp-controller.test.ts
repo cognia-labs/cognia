@@ -17,10 +17,13 @@ import {
   mcpRefreshSession,
   mcpApplySession,
   mcpPresets,
+  mcpPrompt,
   mcpPrompts,
   mcpReconnect,
   mcpRemove,
+  mcpResource,
   mcpResources,
+  mcpSearch,
   mcpSetEnabled,
   mcpShow,
   mcpToggleServerInPanel,
@@ -447,6 +450,59 @@ describe("mcpResources / mcpPrompts", () => {
     const r2 = recorder()
     await mcpPrompts("ghost", { ...base, dispatch: r2.dispatch, load: () => [] })
     expect((r2.actions[0] as { message: string }).message).toContain("not found")
+  })
+})
+
+describe("mcpResource / mcpPrompt / mcpSearch (Wave 3)", () => {
+  it("reads a resource URI and opens a document", async () => {
+    const { dispatch, actions } = recorder()
+    await mcpResource("remote docs://guide", {
+      ...base,
+      dispatch,
+      load: () => [remoteSrv()],
+      readResource: async (_srv, uri) => ({
+        contents: [{ uri, text: "# Guide\nHello MCP" }],
+      }),
+    })
+    expect(JSON.stringify(actions)).toContain("Guide")
+  })
+
+  it("renders a prompt with JSON arguments", async () => {
+    const { dispatch, actions } = recorder()
+    await mcpPrompt('remote review {"lang":"ts"}', {
+      ...base,
+      dispatch,
+      load: () => [remoteSrv()],
+      getPrompt: async (_srv, name, args) => ({
+        description: `Prompt ${name}`,
+        messages: [{ role: "user", content: { type: "text", text: `Review ${args?.lang}` } }],
+      }),
+    })
+    expect(JSON.stringify(actions)).toContain("Review ts")
+  })
+
+  it("searches the official MCP Registry and lists presets", async () => {
+    const { dispatch, actions } = recorder()
+    await mcpSearch("github", {
+      ...base,
+      dispatch,
+      searchRegistry: async () => ({
+        presets: [
+          {
+            id: "github",
+            name: "GitHub MCP",
+            description: "GitHub repos",
+            icon: "🛰️",
+            transport: "http",
+            config: { url: "https://api.githubcopilot.com/mcp" },
+            fields: [],
+            tags: ["registry"],
+          },
+        ],
+        nextCursor: null,
+      }),
+    })
+    expect(JSON.stringify(actions)).toContain("GitHub MCP")
   })
 })
 

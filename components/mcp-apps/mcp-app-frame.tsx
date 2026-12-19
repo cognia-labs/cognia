@@ -9,10 +9,11 @@
 
 import type {
   AppBridge,
+  McpUiDisplayMode,
   McpUiResourceCsp,
   McpUiResourcePermissions,
 } from "@modelcontextprotocol/ext-apps/app-bridge"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useEffect, useRef, useState } from "react"
 
 import {
@@ -64,6 +65,13 @@ export interface McpAppFrameProps {
     provenance: McpAppServerProvenance
   }) => boolean | Promise<boolean>
   quarantineDownload?: (contents: unknown[]) => void | Promise<void>
+  displayMode?: McpUiDisplayMode
+  onRequestDisplayMode?: (mode: McpUiDisplayMode) => McpUiDisplayMode | Promise<McpUiDisplayMode>
+}
+
+function readDocumentTheme(): "light" | "dark" {
+  if (typeof document === "undefined") return "light"
+  return document.documentElement.classList.contains("dark") ? "dark" : "light"
 }
 
 function safeExternalUrl(value: string): URL | undefined {
@@ -98,10 +106,26 @@ function McpAppSession(
   const latest = useRef(props)
   const initialized = useRef<AppBridge | undefined>(undefined)
   const t = useTranslations("mcpApps")
+  const locale = useLocale()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [proxyHtml, setProxyHtml] = useState<string>()
   const [height, setHeight] = useState(360)
   const [runtimeError, setRuntimeError] = useState(false)
+  const [theme, setTheme] = useState<"light" | "dark">(() => readDocumentTheme())
+  const displayMode: McpUiDisplayMode = props.displayMode ?? "inline"
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return
+    const observer = new MutationObserver(() => {
+      setTheme(readDocumentTheme())
+    })
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    })
+    return () => observer.disconnect()
+  }, [])
+
   useEffect(() => {
     const previous = latest.current
     latest.current = props
@@ -110,6 +134,15 @@ function McpAppSession(
     if (props.toolResult && props.toolResult !== previous.toolResult)
       void initialized.current?.sendToolResult(props.toolResult as never)
   }, [props])
+
+  useEffect(() => {
+    initialized.current?.setHostContext?.({
+      theme,
+      locale,
+      displayMode,
+      availableDisplayModes: ["inline", "fullscreen"],
+    })
+  }, [theme, locale, displayMode])
 
   useEffect(() => {
     if (!policy.allowed || !iframeRef.current?.contentWindow) return
@@ -163,6 +196,15 @@ function McpAppSession(
         bridge.onsizechange = ({ height: requestedHeight }) => {
           if (requestedHeight) setHeight(Math.min(1_200, Math.max(120, requestedHeight)))
         }
+        bridge.onrequestdisplaymode = async ({ mode }) => {
+          const supported: McpUiDisplayMode[] = ["inline", "fullscreen"]
+          const current = latest.current.displayMode ?? "inline"
+          if (!supported.includes(mode)) return { mode: current }
+          const next = latest.current.onRequestDisplayMode
+            ? await latest.current.onRequestDisplayMode(mode)
+            : current
+          return { mode: next }
+        }
         bridge.onsandboxready = () => {
           void bridge?.sendSandboxResourceReady({
             html: injectMcpAppCsp(html, policy.csp),
@@ -174,6 +216,12 @@ function McpAppSession(
         bridge.oninitialized = () => {
           if (disposed) return
           initialized.current = bridge
+          bridge?.setHostContext?.({
+            theme: readDocumentTheme(),
+            locale,
+            displayMode: latest.current.displayMode ?? "inline",
+            availableDisplayModes: ["inline", "fullscreen"],
+          })
           const { toolInput, toolResult } = latest.current
           if (toolInput) void bridge?.sendToolInput({ arguments: toolInput })
           if (toolResult) void bridge?.sendToolResult(toolResult as never)
@@ -190,7 +238,7 @@ function McpAppSession(
       initialized.current = undefined
       void bridge?.close()
     }
-  }, [html, policy, provenance])
+  }, [html, locale, policy, provenance])
 
   if (!policy.allowed) {
     return (
@@ -212,8 +260,12 @@ function McpAppSession(
       title={t("frameTitle", { server: provenance.serverName })}
       sandbox="allow-scripts"
       srcDoc={proxyHtml}
-      className="w-full rounded-md border bg-background"
-      style={{ height }}
+      className={
+        displayMode === "fullscreen"
+          ? "h-[80vh] w-full rounded-md border bg-background"
+          : "w-full rounded-md border bg-background"
+      }
+      style={displayMode === "fullscreen" ? undefined : { height }}
     />
   )
 }

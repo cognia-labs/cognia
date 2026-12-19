@@ -6,9 +6,17 @@ import { render } from "@testing-library/react"
 
 import { McpLogProvider } from "./mcp-log-provider"
 
+jest.mock("next-intl", () => ({
+  useTranslations: () => (key: string) => key,
+}))
+
+jest.mock("sonner", () => ({
+  toast: { warning: jest.fn() },
+}))
+
 const subscribeMock = jest.fn()
 jest.mock("@/lib/mcp/log-bridge", () => ({
-  subscribeToMcpLogs: () => subscribeMock(),
+  subscribeToMcpLogs: (opts?: unknown) => subscribeMock(opts),
 }))
 
 beforeEach(() => {

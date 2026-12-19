@@ -44,10 +44,11 @@ const sharedClient = createSharedTcpProxyClient({
  */
 export async function proxyToRenderer<T extends OrchestrationOutput>(
   command: string,
-  input: Record<string, unknown>
+  input: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<T> {
   try {
-    return await proxyToHost<T>(command, input)
+    return await proxyToHost<T>(command, input, signal)
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) } as T
   }
@@ -58,7 +59,11 @@ export async function proxyToRenderer<T extends OrchestrationOutput>(
  * canonical handler result. Unlike `proxyToRenderer`, failures reject because
  * most MCP handlers return domain values rather than `{ ok, error }` envelopes.
  */
-export async function proxyToHost<T>(command: string, input: Record<string, unknown>): Promise<T> {
+export async function proxyToHost<T>(
+  command: string,
+  input: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
   const addr = typeof process !== "undefined" ? process.env?.COGNIA_ORCH_PROXY : undefined
   const token = typeof process !== "undefined" ? process.env?.COGNIA_ORCH_PROXY_TOKEN : undefined
 
@@ -66,12 +71,16 @@ export async function proxyToHost<T>(command: string, input: Record<string, unkn
     throw new Error(DESKTOP_REQUIRED)
   }
 
-  const resp = await sharedClient.send(addr, {
-    id: tcpProxyRequestId(),
-    token,
-    command,
-    args: input,
-  })
+  const resp = await sharedClient.send(
+    addr,
+    {
+      id: tcpProxyRequestId(),
+      token,
+      command,
+      args: input,
+    },
+    signal
+  )
   if (!resp.ok) {
     throw new Error(resp.error ?? "host proxy error")
   }

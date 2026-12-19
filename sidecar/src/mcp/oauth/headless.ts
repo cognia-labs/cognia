@@ -117,6 +117,7 @@ async function runHeadlessStage(
     }
   }
   let parsedRedirect
+  let clientMetadataUrl: string | undefined
   let egress
   try {
     parsedRedirect = new URL(String(redirectUrl))
@@ -129,6 +130,12 @@ async function runHeadlessStage(
     }
     const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
     validateRemoteUrl(server?.config?.url, allowPrivateNetwork)
+    if (typeof server?.config?.clientMetadataUrl === "string" && server.config.clientMetadataUrl) {
+      clientMetadataUrl = validateRemoteUrl(
+        server.config.clientMetadataUrl,
+        allowPrivateNetwork
+      ).href
+    }
     egress = (deps.createEgressGuard ?? createEgressGuard)({
       allowPrivateNetwork,
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
@@ -159,6 +166,7 @@ async function runHeadlessStage(
       redirectUrl: parsedRedirect.href,
       scope: mcpOAuthScopes(server.config).join(" ") || undefined,
       state: csrf,
+      ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
       onRedirect: async (url) => {
         authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork).href
       },

@@ -27,9 +27,16 @@ export async function runFlow(
   }
   const state = { ...(entry ?? {}) }
   const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
+  let clientMetadataUrl: string | undefined
   let egress
   try {
     validateRemoteUrl(server?.config?.url, allowPrivateNetwork)
+    if (typeof server?.config?.clientMetadataUrl === "string" && server.config.clientMetadataUrl) {
+      clientMetadataUrl = validateRemoteUrl(
+        server.config.clientMetadataUrl,
+        allowPrivateNetwork
+      ).href
+    }
     egress = (deps.createEgressGuard ?? createEgressGuard)({
       allowPrivateNetwork,
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
@@ -87,6 +94,7 @@ export async function runFlow(
       redirectUrl,
       scope: mcpOAuthScopes(server.config).join(" ") || undefined,
       state: csrf,
+      ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
       onRedirect: async (url) => {
         if (isRefresh) return
         const authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork)

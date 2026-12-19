@@ -9,6 +9,8 @@
   "saveDownload": "Review and save",
   "discardDownload": "Discard",
   "deny": "Deny",
+  "enterFullscreen": "Expand fullscreen",
+  "exitFullscreen": "Exit fullscreen",
   "risk": {
     "read": "read-only",
     "write": "can change data",

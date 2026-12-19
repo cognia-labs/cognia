@@ -23,6 +23,7 @@ export interface ProviderDeps {
   clientName?: string
   scope?: string
   state?: string
+  clientMetadataUrl?: string
   onRedirect?: (url: URL) => void | Promise<void>
 }
 export interface CallbackResult {
@@ -44,6 +45,7 @@ export interface RemoteServer {
     headers?: Record<string, string>
     scope?: string
     scopes?: string | string[]
+    clientMetadataUrl?: string
   }
 }
 export type OAuthTransport = Transport & { finishAuth?(code: string): Promise<void> }

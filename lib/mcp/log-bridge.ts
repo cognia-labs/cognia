@@ -41,9 +41,34 @@ function moduleServerName(server: string): string {
   return server
 }
 
-/** Test-only: clear the process-global module-tracking set between cases. */
+const NEEDS_AUTH_PATTERN = /\b401\b|unauthor|needs[_ -]?auth/i
+const NEEDS_AUTH_COOLDOWN_MS = 60_000
+const lastAuthNoticeByServer = new Map<string, number>()
+
+export interface SubscribeMcpLogOptions {
+  /** Fired (debounced per server) when a live MCP turn hits a 401 / needs-auth failure. */
+  onNeedsAuth?: (serverName: string) => void
+}
+
+/** Test-only: clear the process-global module-tracking and auth-cooldown sets. */
 export function __resetMcpLogModuleTracking(): void {
   trackedServers.clear()
+  lastAuthNoticeByServer.clear()
+}
+
+function maybeNotifyNeedsAuth(
+  serverName: string | undefined,
+  detail: string | undefined,
+  onNeedsAuth: ((serverName: string) => void) | undefined
+): void {
+  if (!onNeedsAuth || !detail || !NEEDS_AUTH_PATTERN.test(detail)) return
+  const name = serverName?.trim()
+  if (!name || name === MCP_LOG_UNKNOWN_SERVER) return
+  const now = Date.now()
+  const prev = lastAuthNoticeByServer.get(name) ?? 0
+  if (now - prev < NEEDS_AUTH_COOLDOWN_MS) return
+  lastAuthNoticeByServer.set(name, now)
+  onNeedsAuth(name)
 }
 
 /**
@@ -87,14 +112,22 @@ export function forwardMcpLog(evt: McpLogEvent): void {
  * which only exists inside the desktop / companion shell; callers should guard
  * with `isTauri()` upstream (see McpLogProvider).
  */
-export async function subscribeToMcpLogs(): Promise<() => void> {
+export async function subscribeToMcpLogs(
+  options: SubscribeMcpLogOptions = {}
+): Promise<() => void> {
   const unlisten = await onClaudeMessage((evt) => {
     if (isMcpLogEvent(evt)) {
       forwardMcpLog(evt)
+      if (evt.level === "error" || evt.level === "warn") {
+        maybeNotifyNeedsAuth(evt.server, evt.message, options.onNeedsAuth)
+      }
       return
     }
     if (isMcpMetricsEvent(evt)) {
       defaultMcpRuntimeGateway.recordExternalMetric(evt)
+      if (evt.event === "connect_error" || evt.event === "tool_error") {
+        maybeNotifyNeedsAuth(evt.server, evt.error, options.onNeedsAuth)
+      }
     }
   })
   return unlisten

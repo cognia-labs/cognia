@@ -11,12 +11,16 @@
 // listener which only exists inside the desktop / companion shell.
 
 import { useEffect } from "react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { hydrateMcpChatSurfaces } from "@/lib/external-services/providers/mcp-chat"
 import { subscribeToMcpLogs } from "@/lib/mcp/log-bridge"
 import { isTauri } from "@/lib/tauri"
 
 export function McpLogProvider({ children }: { children: React.ReactNode }) {
+  const tAuth = useTranslations("mcp.auth")
+
   useEffect(() => {
     if (!isTauri()) return
     let unlisten: (() => void) | null = null
@@ -28,7 +32,18 @@ export function McpLogProvider({ children }: { children: React.ReactNode }) {
 
     void (async () => {
       try {
-        const fn = await subscribeToMcpLogs()
+        const fn = await subscribeToMcpLogs({
+          onNeedsAuth: (serverName) => {
+            toast.warning(tAuth("needsAuthToast", { name: serverName }), {
+              action: {
+                label: tAuth("openSettings"),
+                onClick: () => {
+                  window.location.assign("/settings?tab=mcp")
+                },
+              },
+            })
+          },
+        })
         if (cancelled) {
           fn()
         } else {
@@ -45,7 +60,7 @@ export function McpLogProvider({ children }: { children: React.ReactNode }) {
       cancelled = true
       if (unlisten) unlisten()
     }
-  }, [])
+  }, [tAuth])
 
   return <>{children}</>
 }

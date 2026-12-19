@@ -35,6 +35,13 @@ export function buildProvider(state: AuthState, deps: ProviderDeps) {
     get redirectUrl() {
       return deps.redirectUrl
     },
+    ...(deps.clientMetadataUrl
+      ? {
+          get clientMetadataUrl() {
+            return deps.clientMetadataUrl
+          },
+        }
+      : {}),
     get clientMetadata() {
       return metadata
     },

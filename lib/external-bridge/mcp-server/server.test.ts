@@ -1070,4 +1070,19 @@ describe("buildMcpServer — per-client scope enforcement on empty-schema connec
     }
     await client.close()
   })
+
+  it("aborts runWithGate promptly when extra.signal is cancelled", async () => {
+    const ac = new AbortController()
+    const pending = __TESTING__.runWithGate({
+      tool: "agent_dispatch",
+      scope: "agent:dispatch",
+      signal: ac.signal,
+      check: { allowed: true },
+      body: () => new Promise(() => {}),
+    })
+    ac.abort()
+    const envelope = await pending
+    expect(envelope.isError).toBe(true)
+    expect(JSON.stringify(envelope.content)).toContain("cancelled")
+  })
 })

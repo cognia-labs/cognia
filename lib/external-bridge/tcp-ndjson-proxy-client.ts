@@ -41,7 +41,7 @@ export interface SharedTcpProxyOptions {
 
 export interface SharedTcpProxyClient {
   /** Send one RPC envelope over the cached multiplexed TCP connection. */
-  send(addr: string, envelope: TcpProxyEnvelope): Promise<TcpProxyResponse>
+  send(addr: string, envelope: TcpProxyEnvelope, signal?: AbortSignal): Promise<TcpProxyResponse>
   /** Close and drop the cached connection (used in tests and teardown). */
   reset(): void
 }
@@ -95,7 +95,7 @@ export function tcpProxyRequestId(): string {
 
 interface ActiveConnection {
   addr: string
-  send(envelope: TcpProxyEnvelope): Promise<TcpProxyResponse>
+  send(envelope: TcpProxyEnvelope, signal?: AbortSignal): Promise<TcpProxyResponse>
   close(): void
   isAlive(): boolean
 }
@@ -238,21 +238,45 @@ export function createSharedTcpProxyClient(options: SharedTcpProxyOptions): Shar
     const conn: ActiveConnection = {
       addr,
       isAlive: () => alive && !socket.destroyed,
-      send(envelope) {
+      send(envelope, signal) {
+        if (signal?.aborted) {
+          return Promise.reject(new Error(`${options.label} request cancelled`))
+        }
         if (!alive || socket.destroyed) {
           return Promise.reject(new Error(`${options.label} socket closed`))
         }
         return new Promise<TcpProxyResponse>((resolve, reject) => {
+          const cleanup = () => {
+            clearTimeout(timer)
+            signal?.removeEventListener("abort", onAbort)
+          }
+          const onAbort = () => {
+            if (!pending.delete(envelope.id)) return
+            cleanup()
+            reject(new Error(`${options.label} request cancelled`))
+          }
           const timer = setTimeout(() => {
             if (!pending.delete(envelope.id)) return
+            cleanup()
             reject(new Error(`${options.label} request timed out after ${requestTimeoutMs}ms`))
           }, requestTimeoutMs)
-          pending.set(envelope.id, { resolve, reject, timer })
+          pending.set(envelope.id, {
+            resolve: (resp) => {
+              cleanup()
+              resolve(resp)
+            },
+            reject: (err) => {
+              cleanup()
+              reject(err)
+            },
+            timer,
+          })
+          signal?.addEventListener("abort", onAbort, { once: true })
           try {
             socket.write(`${JSON.stringify(envelope)}\n`)
           } catch (err) {
             pending.delete(envelope.id)
-            clearTimeout(timer)
+            cleanup()
             reject(err instanceof Error ? err : new Error(String(err)))
           }
         })
@@ -294,9 +318,10 @@ export function createSharedTcpProxyClient(options: SharedTcpProxyOptions): Shar
   }
 
   return {
-    async send(addr, envelope) {
+    async send(addr, envelope, signal) {
+      if (signal?.aborted) throw new Error(`${options.label} request cancelled`)
       const conn = await ensureConnection(addr)
-      return conn.send(envelope)
+      return conn.send(envelope, signal)
     },
     reset() {
       connecting = null

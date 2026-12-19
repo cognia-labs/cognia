@@ -27,13 +27,18 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 
 import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
-import { previewAgentImport, type AgentImportPreview } from "@/lib/mcp/agent-config-sync"
+import {
+  previewAgentImport,
+  previewProjectMcpImport,
+  type AgentImportPreview,
+} from "@/lib/mcp/agent-config-sync"
 import { readAgentConfig } from "@/lib/native/agent-config"
 import { isTauri } from "@/lib/tauri"
 import type { AgentId } from "@cognia/agent-config-types"
@@ -66,7 +71,9 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
   const tRoot = useTranslations("mcp")
   const [open, setOpen] = useState(false)
   const [slots, setSlots] = useState<AgentSlot[]>([])
-  const [picked, setPicked] = useState<AgentId | null>(null)
+  const [picked, setPicked] = useState<AgentId | "project" | null>(null)
+  const [projectCwd, setProjectCwd] = useState("")
+  const [projectError, setProjectError] = useState<string | null>(null)
   const [preview, setPreview] = useState<AgentImportPreview | null>(null)
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [strategy, setStrategy] = useState<McpImportStrategy>("skip")
@@ -117,6 +124,7 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
     setOpen(next)
     if (!next) {
       setPicked(null)
+      setProjectError(null)
       setPreview(null)
       setChosen(new Set())
       setStrategy("skip")
@@ -138,6 +146,33 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
     }
   }
 
+  const onPickProject = async () => {
+    const cwd = projectCwd.trim()
+    if (!cwd) return
+    setProjectError(null)
+    try {
+      const p = await previewProjectMcpImport(cwd)
+      if (!p.exists) {
+        setProjectError(t("projectNotFound"))
+        return
+      }
+      if (p.parseError) {
+        setProjectError(t("projectParseError", { error: p.parseError }))
+        return
+      }
+      setPicked("project")
+      setPreview({
+        agentId: "claude-code",
+        path: p.path ?? `${cwd}/.mcp.json`,
+        exists: p.exists,
+        drafts: p.drafts,
+      })
+      setChosen(new Set(p.drafts.map((d) => d.name)))
+    } catch (err) {
+      setProjectError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const onConfirm = async () => {
     if (!picked || !preview) return
     setBusy(true)
@@ -148,7 +183,10 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
         selected: filtered.length,
         strategy,
       })
-      const result = await importFromAgentWithSelection(picked, filtered, strategy)
+      const result =
+        picked === "project"
+          ? await importFromProjectWithSelection(filtered, strategy)
+          : await importFromAgentWithSelection(picked, filtered, strategy)
       loggers.mcp.info("import.completed", {
         agent: picked,
         created: result.created,
@@ -179,7 +217,7 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
   }
 
   const slotsBy = new Map(slots.map((s) => [s.id, s]))
-  const pickedSlot = picked ? slotsBy.get(picked) : null
+  const pickedSlot = picked && picked !== "project" ? (slotsBy.get(picked) ?? null) : null
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -200,7 +238,10 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
           <DialogDescription>
             {picked == null
               ? t("pickAgent")
-              : t("reviewing", { agent: pickedSlot?.displayName ?? picked })}
+              : t("reviewing", {
+                  agent:
+                    picked === "project" ? t("projectTitle") : (pickedSlot?.displayName ?? picked),
+                })}
           </DialogDescription>
         </DialogHeader>
 
@@ -209,17 +250,47 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
             {t("desktopOnly")}
           </div>
         ) : picked == null ? (
-          <ScrollArea className="max-h-[55vh]">
-            <div className="space-y-1 pr-3">
-              {slots.length === 0 ? (
-                <SlotsLoading />
-              ) : (
-                slots.map((slot) => (
-                  <AgentSlotButton key={slot.id} slot={slot} onClick={() => void onPick(slot.id)} />
-                ))
-              )}
+          <div className="space-y-3">
+            <div className="space-y-1.5 rounded-md border bg-muted/40 p-3">
+              <Label className="text-xs font-medium">{t("projectTitle")}</Label>
+              <div className="flex gap-2">
+                <Input
+                  value={projectCwd}
+                  onChange={(e) => {
+                    setProjectCwd(e.target.value)
+                    if (projectError) setProjectError(null)
+                  }}
+                  placeholder={t("projectPlaceholder")}
+                  className="h-8 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={!projectCwd.trim()}
+                  onClick={() => void onPickProject()}
+                >
+                  {t("projectProbe")}
+                </Button>
+              </div>
+              {projectError && <p className="text-[11px] text-destructive">{projectError}</p>}
             </div>
-          </ScrollArea>
+            <ScrollArea className="max-h-[45vh]">
+              <div className="space-y-1 pr-3">
+                {slots.length === 0 ? (
+                  <SlotsLoading />
+                ) : (
+                  slots.map((slot) => (
+                    <AgentSlotButton
+                      key={slot.id}
+                      slot={slot}
+                      onClick={() => void onPick(slot.id)}
+                    />
+                  ))
+                )}
+              </div>
+            </ScrollArea>
+          </div>
         ) : (
           <PreviewStep
             slot={pickedSlot ?? null}
@@ -440,6 +511,14 @@ function StrategyChoice({
  * strategy as `importFromAgent` (which we can't call directly because it
  * imports *every* draft from the file).
  */
+async function importFromProjectWithSelection(
+  drafts: import("@/lib/db/mcp-servers").McpImportDraft[],
+  strategy: McpImportStrategy
+) {
+  const { bulkImportMcpServers } = await import("@/lib/db/mcp-servers")
+  return bulkImportMcpServers(drafts, strategy, "project-import")
+}
+
 async function importFromAgentWithSelection(
   agentId: AgentId,
   drafts: import("@/lib/db/mcp-servers").McpImportDraft[],

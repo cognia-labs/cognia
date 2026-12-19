@@ -18,6 +18,10 @@ jest.mock("@cognia/logging", () => ({
   loggers: { mcp: { child: (...args: unknown[]) => childFn(...args) } },
 }))
 
+jest.mock("./runtime-gateway", () => ({
+  defaultMcpRuntimeGateway: { recordExternalMetric: jest.fn() },
+}))
+
 const onClaudeMessage = jest.fn()
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   onClaudeMessage: (...args: unknown[]) => onClaudeMessage(...args),
@@ -145,5 +149,30 @@ describe("subscribeToMcpLogs", () => {
     handler(makeEvent({ level: "warn", server: "slack", message: "reconnecting" }))
     expect(childFn).toHaveBeenCalledWith("slack")
     expect(childLogger.warn).toHaveBeenCalledWith("reconnecting", expect.any(Object))
+  })
+
+  it("debounces onNeedsAuth callback on 401/unauthorized MCP errors", async () => {
+    let handler: (evt: unknown) => void = () => {}
+    onClaudeMessage.mockImplementation((h: (evt: unknown) => void) => {
+      handler = h
+      return Promise.resolve(jest.fn())
+    })
+    const onNeedsAuth = jest.fn()
+    await subscribeToMcpLogs({ onNeedsAuth })
+
+    handler({
+      type: "mcp_metrics",
+      server: "linear",
+      event: "connect_error",
+      error: "HTTP 401 unauthorized",
+    })
+    handler({
+      type: "mcp_metrics",
+      server: "linear",
+      event: "connect_error",
+      error: "HTTP 401 unauthorized",
+    })
+    expect(onNeedsAuth).toHaveBeenCalledTimes(1)
+    expect(onNeedsAuth).toHaveBeenCalledWith("linear")
   })
 })

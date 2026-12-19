@@ -268,3 +268,71 @@ export async function probeMcpServer(
   }
   return { status: "failed", ...empty, error: "unreachable" }
 }
+
+/** Read a single MCP resource URI from `server` for `/mcp resource <name> <uri>`. */
+export async function readMcpResourceCli(
+  server: McpServer,
+  uri: string,
+  deps: Pick<ProbeServerDeps, "open" | "authProvider" | "signal" | "timeoutMs"> = {}
+): Promise<{
+  contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }>
+}> {
+  if (!uri.trim()) throw new Error("MCP resource URI is required")
+  const open = deps.open ?? openMcpClient
+  const timeoutMs = deps.timeoutMs ?? 15_000
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  deps.signal?.addEventListener("abort", onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let opened: OpenedMcp | undefined
+  try {
+    opened = await open(server, {
+      authProvider: deps.authProvider?.(server),
+      signal: controller.signal,
+    })
+    const result = await opened.client.readResource({ uri })
+    return { contents: result.contents ?? [] }
+  } finally {
+    clearTimeout(timer)
+    deps.signal?.removeEventListener("abort", onAbort)
+    await opened?.close().catch(() => undefined)
+  }
+}
+
+/** Render a single MCP prompt from `server` for `/mcp prompt <name> <prompt> [json]`. */
+export async function getMcpPromptCli(
+  server: McpServer,
+  promptName: string,
+  args: Record<string, string> | undefined,
+  deps: Pick<ProbeServerDeps, "open" | "authProvider" | "signal" | "timeoutMs"> = {}
+): Promise<{
+  description?: string
+  messages: Array<{ role: string; content: unknown }>
+}> {
+  if (!promptName.trim()) throw new Error("MCP prompt name is required")
+  const open = deps.open ?? openMcpClient
+  const timeoutMs = deps.timeoutMs ?? 15_000
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  deps.signal?.addEventListener("abort", onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let opened: OpenedMcp | undefined
+  try {
+    opened = await open(server, {
+      authProvider: deps.authProvider?.(server),
+      signal: controller.signal,
+    })
+    const result = await opened.client.getPrompt({
+      name: promptName,
+      ...(args && Object.keys(args).length > 0 ? { arguments: args } : {}),
+    })
+    return {
+      ...(typeof result.description === "string" ? { description: result.description } : {}),
+      messages: result.messages ?? [],
+    }
+  } finally {
+    clearTimeout(timer)
+    deps.signal?.removeEventListener("abort", onAbort)
+    await opened?.close().catch(() => undefined)
+  }
+}

@@ -9,6 +9,8 @@
   "saveDownload": "审阅并保存",
   "discardDownload": "丢弃",
   "deny": "拒绝",
+  "enterFullscreen": "全屏展开",
+  "exitFullscreen": "退出全屏",
   "risk": {
     "read": "只读",
     "write": "可修改数据",

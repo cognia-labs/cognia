@@ -77,10 +77,28 @@ export const MCP_COMMANDS: CommandDescriptor[] = [
         handler: rt("mcp", "resources"),
       },
       {
+        name: "resource",
+        description: "read a single resource URI from a server",
+        argumentHint: "<name> <uri>",
+        handler: rt("mcp", "resource"),
+      },
+      {
         name: "prompts",
         description: "connect and list a server's prompts",
         argumentHint: "<name>",
         handler: rt("mcp", "prompts"),
+      },
+      {
+        name: "prompt",
+        description: "render a prompt from a server",
+        argumentHint: "<name> <prompt> [jsonArgs]",
+        handler: rt("mcp", "prompt"),
+      },
+      {
+        name: "search",
+        description: "search the official MCP Registry",
+        argumentHint: "<query>",
+        handler: rt("mcp", "search"),
       },
       {
         name: "auth",

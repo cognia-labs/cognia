@@ -44,10 +44,13 @@ import {
   type CatalogPreset,
 } from "../../mcp/preset-catalog"
 import {
+  getMcpPromptCli,
   probeMcpServer,
+  readMcpResourceCli,
   type McpProbeResult,
   type McpServerStatus,
 } from "../../mcp/probe-mcp-server"
+import { searchRegistry } from "@/lib/mcp/registry/client"
 import { probeMcpTools, type McpToolInfo } from "../../mcp/probe-mcp-tools"
 import { type McpProbeCache, toCacheEntry } from "./mcp-cache"
 import { formatServerStatusSummary } from "./mcp-log-model"
@@ -75,6 +78,24 @@ export interface McpDeps {
   probe?: (server: McpServer) => Promise<McpToolInfo[]>
   /** Rich probe (status + resources + prompts); defaults to {@link probeMcpServer}. */
   probeServer?: (server: McpServer, opts?: { statusOnly?: boolean }) => Promise<McpProbeResult>
+  /** Read one MCP resource URI (`/mcp resource`). */
+  readResource?: (
+    server: McpServer,
+    uri: string
+  ) => Promise<{
+    contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }>
+  }>
+  /** Render one MCP prompt (`/mcp prompt`). */
+  getPrompt?: (
+    server: McpServer,
+    promptName: string,
+    args?: Record<string, string>
+  ) => Promise<{
+    description?: string
+    messages: Array<{ role: string; content: unknown }>
+  }>
+  /** Search the official MCP Registry (`/mcp search`). */
+  searchRegistry?: typeof searchRegistry
   /** Run the OAuth flow (`/mcp auth`); defaults to {@link authenticateMcpServer}. */
   authenticate?: (server: McpServer, onAuthUrl: (url: string) => void) => Promise<AuthFlowResult>
   /** Drop stored OAuth credentials (`/mcp logout`). */
@@ -856,6 +877,172 @@ export function mcpResources(name: string, deps: McpDeps): Promise<void> {
 /** `/mcp prompts <name>` — connect and list the server's prompts. */
 export function mcpPrompts(name: string, deps: McpDeps): Promise<void> {
   return probeAndRender(name, "prompts", deps)
+}
+
+/** `/mcp resource <name> <uri>` — connect and read a single MCP resource. */
+export async function mcpResource(raw: string, deps: McpDeps): Promise<void> {
+  if (deps.signal?.aborted) return
+  const trimmed = raw.trim()
+  const space = trimmed.indexOf(" ")
+  const key = space === -1 ? trimmed : trimmed.slice(0, space).trim()
+  const uri = space === -1 ? "" : trimmed.slice(space + 1).trim()
+  if (!key || !uri) {
+    deps.dispatch({ type: "NOTICE", message: "Usage: /mcp resource <server> <uri>" })
+    return
+  }
+  const server = loadServers(deps).find((s) => s.name === key)
+  if (!server) {
+    deps.dispatch({ type: "NOTICE", message: `MCP server "${key}" not found.` })
+    return
+  }
+  const read =
+    deps.readResource ??
+    ((s: McpServer, targetUri: string) =>
+      readMcpResourceCli(s, targetUri, {
+        authProvider: (srv) => authProviderFor(srv, deps.home),
+        signal: deps.signal,
+      }))
+  try {
+    const result = await read(server, uri)
+    if (deps.signal?.aborted) return
+    const body = result.contents
+      .map((item) => {
+        if (typeof item.text === "string") return item.text
+        if (typeof item.blob === "string") {
+          return `[binary ${item.mimeType ?? "application/octet-stream"}, ${item.blob.length} base64 chars]`
+        }
+        return JSON.stringify(item)
+      })
+      .join("\n\n")
+    openDocument(deps.dispatch, {
+      title: `Resource · ${key} · ${uri}`,
+      body: body || "(empty resource)",
+      format: "markdown",
+    })
+  } catch (err) {
+    if (deps.signal?.aborted) return
+    deps.dispatch({
+      type: "NOTICE",
+      message: `Failed to read resource "${uri}" from "${key}": ${errorMessage(err)}`,
+    })
+  }
+}
+
+/** `/mcp prompt <name> <prompt> [jsonArgs]` — connect and render one MCP prompt. */
+export async function mcpPrompt(raw: string, deps: McpDeps): Promise<void> {
+  if (deps.signal?.aborted) return
+  const parts = raw.trim().split(/\s+/)
+  const key = parts[0] ?? ""
+  const promptName = parts[1] ?? ""
+  const rest = raw.trim().slice(key.length).trim().slice(promptName.length).trim()
+  if (!key || !promptName) {
+    deps.dispatch({
+      type: "NOTICE",
+      message: "Usage: /mcp prompt <server> <prompt> [jsonArgs]",
+    })
+    return
+  }
+  const server = loadServers(deps).find((s) => s.name === key)
+  if (!server) {
+    deps.dispatch({ type: "NOTICE", message: `MCP server "${key}" not found.` })
+    return
+  }
+  let args: Record<string, string> | undefined
+  if (rest) {
+    try {
+      const parsed = JSON.parse(rest) as unknown
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("arguments must be a JSON object")
+      }
+      args = Object.fromEntries(
+        Object.entries(parsed as Record<string, unknown>).map(([k, v]) => [k, String(v)])
+      )
+    } catch (err) {
+      deps.dispatch({
+        type: "NOTICE",
+        message: `Invalid prompt JSON arguments: ${errorMessage(err)}`,
+      })
+      return
+    }
+  }
+  const fetchPrompt =
+    deps.getPrompt ??
+    ((s: McpServer, name: string, promptArgs?: Record<string, string>) =>
+      getMcpPromptCli(s, name, promptArgs, {
+        authProvider: (srv) => authProviderFor(srv, deps.home),
+        signal: deps.signal,
+      }))
+  try {
+    const result = await fetchPrompt(server, promptName, args)
+    if (deps.signal?.aborted) return
+    const lines: string[] = []
+    if (result.description) {
+      lines.push(result.description, "")
+    }
+    for (const msg of result.messages) {
+      lines.push(`### ${msg.role}`)
+      const content =
+        typeof msg.content === "string"
+          ? msg.content
+          : typeof (msg.content as { text?: unknown })?.text === "string"
+            ? String((msg.content as { text: string }).text)
+            : JSON.stringify(msg.content)
+      lines.push(...content.split("\n"), "")
+    }
+    openDocument(deps.dispatch, {
+      title: `Prompt · ${key} · ${promptName}`,
+      body: lines.length > 0 ? lines.join("\n") : "(empty prompt)",
+      format: "markdown",
+    })
+  } catch (err) {
+    if (deps.signal?.aborted) return
+    deps.dispatch({
+      type: "NOTICE",
+      message: `Failed to fetch prompt "${promptName}" from "${key}": ${errorMessage(err)}`,
+    })
+  }
+}
+
+/** `/mcp search <query>` — search the official MCP Registry for installable servers. */
+export async function mcpSearch(raw: string, deps: McpDeps): Promise<void> {
+  if (deps.signal?.aborted) return
+  const query = raw.trim()
+  if (!query) {
+    deps.dispatch({ type: "NOTICE", message: "Usage: /mcp search <query>" })
+    return
+  }
+  const runSearch = deps.searchRegistry ?? searchRegistry
+  try {
+    const res = await runSearch({ search: query, limit: 20, signal: deps.signal })
+    if (deps.signal?.aborted) return
+    if (res.presets.length === 0) {
+      deps.dispatch({ type: "NOTICE", message: `No MCP Registry servers found for "${query}".` })
+      return
+    }
+    const lines = res.presets.flatMap((preset) => {
+      const target =
+        preset.transport === "stdio"
+          ? `${String(preset.config.command ?? "")} ${((preset.config.args as string[] | undefined) ?? []).join(" ")}`.trim()
+          : String(preset.config.url ?? "")
+      return [
+        `${preset.id} (${preset.transport}) — ${preset.name}`,
+        `  ${preset.description}`,
+        ...(target ? [`  ${target}`] : []),
+        "",
+      ]
+    })
+    openDocument(deps.dispatch, {
+      title: `MCP Registry · "${query}" (${res.presets.length})`,
+      body: lines.join("\n"),
+      format: "markdown",
+    })
+  } catch (err) {
+    if (deps.signal?.aborted) return
+    deps.dispatch({
+      type: "NOTICE",
+      message: `MCP Registry search failed: ${errorMessage(err)}`,
+    })
+  }
 }
 
 /** `/mcp auth <name>` — run the OAuth authorization-code flow for a remote server. */

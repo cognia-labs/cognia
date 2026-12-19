@@ -9,10 +9,12 @@ class MockBridge {
   onopenlink?: (params: { url: string }) => Promise<unknown>
   ondownloadfile?: (params: { contents: unknown[] }) => Promise<unknown>
   onsizechange?: (params: { height?: number }) => void
+  onrequestdisplaymode?: (params: { mode: string }) => Promise<{ mode: string }>
   onsandboxready?: () => void
   oninitialized?: () => void
   connect = jest.fn(async () => undefined)
   close = jest.fn(async () => undefined)
+  setHostContext = jest.fn()
   sendSandboxResourceReady = jest.fn(async () => undefined)
   sendToolInput = jest.fn(async () => undefined)
   sendToolResult = jest.fn(async () => undefined)
@@ -28,6 +30,7 @@ jest.mock("@modelcontextprotocol/ext-apps/app-bridge", () => ({
 }))
 
 jest.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: () => (key: string, values?: Record<string, string>) =>
     key === "frameTitle" ? `App from ${values?.server}` : key,
 }))

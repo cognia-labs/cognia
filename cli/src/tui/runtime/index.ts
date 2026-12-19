@@ -30,12 +30,15 @@ import {
   mcpLogsPanel,
   mcpPanel,
   mcpPresets,
+  mcpPrompt,
   mcpPrompts,
   mcpReconnect,
   mcpRefreshSession,
   mcpApplySession,
   mcpRemove,
+  mcpResource,
   mcpResources,
+  mcpSearch,
   mcpSetEnabled,
   mcpShow,
   mcpTools,
@@ -197,7 +200,10 @@ export interface RuntimeImpl {
   mcpShow: typeof mcpShow
   mcpTools: typeof mcpTools
   mcpResources: typeof mcpResources
+  mcpResource: typeof mcpResource
   mcpPrompts: typeof mcpPrompts
+  mcpPrompt: typeof mcpPrompt
+  mcpSearch: typeof mcpSearch
   mcpAuth: typeof mcpAuth
   mcpLogout: typeof mcpLogout
   mcpPresets: typeof mcpPresets
@@ -305,7 +311,10 @@ const REAL: RuntimeImpl = {
   mcpShow,
   mcpTools,
   mcpResources,
+  mcpResource,
   mcpPrompts,
+  mcpPrompt,
+  mcpSearch,
   mcpAuth,
   mcpLogout,
   mcpPresets,
@@ -489,7 +498,10 @@ export async function runRuntimeRequest(
       if (req.action === "show") return impl.mcpShow(arg, mc)
       if (req.action === "tools") return impl.mcpTools(arg, mc)
       if (req.action === "resources") return impl.mcpResources(arg, mc)
+      if (req.action === "resource") return impl.mcpResource(arg, mc)
       if (req.action === "prompts") return impl.mcpPrompts(arg, mc)
+      if (req.action === "prompt") return impl.mcpPrompt(arg, mc)
+      if (req.action === "search") return impl.mcpSearch(arg, mc)
       if (req.action === "auth") return impl.mcpAuth(arg, mc)
       if (req.action === "logout") return impl.mcpLogout(arg, mc)
       if (req.action === "presets") return impl.mcpPresets(mc)
