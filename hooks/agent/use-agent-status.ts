@@ -7,7 +7,8 @@
 //
 // We keep three numbers per agent:
 //   - inFileCount: how many entries the agent's file currently holds
-//   - projectedCount: how many of OUR servers have appsEnabled[agent] = true
+//   - projectedCount: how many of OUR servers syncToAgent writes to that agent
+//     (appsEnabled[agent] = true and admitted by trust)
 //   - parseError: surfaces a "we can't parse the file, fix it by hand" hint
 
 import { useEffect, useState } from "react"
@@ -16,6 +17,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { MCP_AGENT_ADAPTERS, type McpAgentAdapter } from "@/lib/mcp/config-adapters"
 import { readAgentConfig } from "@/lib/native/agent-config"
 import { listMcpServers } from "@/lib/db/mcp-servers"
+import { isProjectedToAgent } from "@/lib/mcp/agent-config-sync"
 import { isTauri } from "@/lib/tauri"
 import type { AgentId, McpServer } from "@cognia/agent-config-types"
 
@@ -106,6 +108,15 @@ export interface DriftInfo {
   unmanaged: string[]
 }
 
+/**
+ * Whether an agent's file has drifted from Cognia's projection: something
+ * Cognia projects is missing, which a re-sync repairs. Unmanaged entries are
+ * the user's own servers, informational only and never a warning by themselves.
+ */
+export function hasProjectionDrift(info: DriftInfo | undefined): boolean {
+  return (info?.missing.length ?? 0) > 0
+}
+
 export interface UseAgentStatusesResult {
   statuses: AgentStatus[]
   loading: boolean
@@ -116,7 +127,8 @@ export interface UseAgentStatusesResult {
   /**
    * Per-agent drift summary: names we project that aren't in the file
    * (someone removed them externally). Only populated for writable agents
-   * with an existing readable file.
+   * with an existing readable file, once both the files and the server list
+   * have loaded.
    */
   drift: Partial<Record<AgentId, DriftInfo>>
   refresh: () => void
@@ -128,7 +140,10 @@ export function useAgentStatuses(serverSnapshot?: McpServer[]): UseAgentStatuses
     () => serverSnapshot ?? listMcpServers(),
     serverSnapshot ? [serverSnapshot] : []
   )
-  const servers = serverSnapshot ?? liveServers ?? []
+  // Undefined until a server list has loaded: drift against an empty list
+  // would flag every entry in every file for one render.
+  const loadedServers = serverSnapshot ?? liveServers
+  const servers = loadedServers ?? []
 
   useEffect(() => {
     let cancelled = false
@@ -149,9 +164,11 @@ export function useAgentStatuses(serverSnapshot?: McpServer[]): UseAgentStatuses
   const projectedNames: Partial<Record<AgentId, Set<string>>> = {}
   for (const s of servers) {
     const apps = s.appsEnabled ?? {}
-    for (const [id, on] of Object.entries(apps)) {
-      if (!on) continue
+    for (const id of Object.keys(apps)) {
       const key = id as AgentId
+      // The same predicate `syncToAgent` writes by: a pending or blocked row
+      // is never in the file, so it is neither counted nor "missing".
+      if (!isProjectedToAgent(s, key)) continue
       projectedCount[key] = (projectedCount[key] ?? 0) + 1
       const set = projectedNames[key] ?? new Set<string>()
       set.add(s.name)
@@ -176,7 +193,7 @@ export function useAgentStatuses(serverSnapshot?: McpServer[]): UseAgentStatuses
   // that no Cognia row has appsEnabled for (could be hand-rolled — we don't
   // alert on these aggressively but expose them so the UI can show counts).
   const drift: Partial<Record<AgentId, DriftInfo>> = {}
-  if (snapshots) {
+  if (snapshots && loadedServers) {
     for (const agent of MCP_AGENT_ADAPTERS) {
       if (!agent.writable) continue
       const snap = snapshots[agent.id]
@@ -197,7 +214,7 @@ export function useAgentStatuses(serverSnapshot?: McpServer[]): UseAgentStatuses
 
   return {
     statuses,
-    loading: snapshots == null,
+    loading: snapshots == null || loadedServers === undefined,
     projectedCount,
     projectedNames,
     drift,

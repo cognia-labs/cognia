@@ -57,6 +57,7 @@ const mockAgentStatusRef: {
 } = { statuses: [], drift: {} }
 
 jest.mock("@/hooks/agent/use-agent-status", () => ({
+  hasProjectionDrift: (info?: { missing: string[] }) => (info?.missing.length ?? 0) > 0,
   refreshAgentStatuses: () => mockRefreshAgentStatuses(),
   useAgentStatuses: () => ({
     statuses: mockAgentStatusRef.statuses,
@@ -243,6 +244,13 @@ describe("McpPanel", () => {
     mockAgentStatusRef.drift = { cursor: { missing: ["github"], unmanaged: [] } }
     await renderReadyPanel()
     expect(screen.getByTestId("panel-tab-agents")).toHaveTextContent('driftBadge:{"count":1}')
+  })
+
+  it("does not badge the Agent Sync tab for the user's own unmanaged entries", async () => {
+    mockAgentStatusRef.statuses = [{ agent: { id: "cursor", writable: true }, exists: true }]
+    mockAgentStatusRef.drift = { cursor: { missing: [], unmanaged: ["own-server"] } }
+    await renderReadyPanel()
+    expect(screen.getByTestId("panel-tab-agents")).not.toHaveTextContent("driftBadge")
   })
 
   it("draws Add server split primary button last in the header and routes creation menu items", async () => {

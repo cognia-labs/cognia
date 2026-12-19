@@ -38,6 +38,7 @@ jest.mock("@/lib/mcp/config-adapters", () => ({
 }))
 
 import {
+  hasProjectionDrift,
   useAgentStatuses,
   refreshAgentStatuses,
   getDetectedWritableAgents,
@@ -176,19 +177,47 @@ describe("useAgentStatuses", () => {
     })
   })
 
-  it("falls back to empty server list when useLiveQuery is undefined", async () => {
-    adapters.push(makeAdapter("claude-code", true, []))
+  it("stays loading, with no drift, until the server list has loaded", async () => {
+    adapters.push(makeAdapter("claude-code", true, [{ name: "alpha" }]))
     readAgentConfigMock.mockResolvedValue({
       path: "/etc/x.json",
       exists: true,
       parsed: {},
     })
     liveQueryMock.mockReturnValue(undefined)
-    const { result } = renderHook(() => useAgentStatuses())
-    await waitFor(() => {
-      expect(result.current.loading).toBe(false)
-    })
+    const { result, rerender } = renderHook(() => useAgentStatuses())
+    await waitFor(() => expect(readAgentConfigMock).toHaveBeenCalled())
+    await act(async () => {})
+    // Against an empty list every file entry would read as unmanaged.
+    expect(result.current.loading).toBe(true)
     expect(result.current.projectedCount).toEqual({})
+    expect(result.current.drift).toEqual({})
+    liveQueryMock.mockReturnValue([{ name: "alpha", appsEnabled: { "claude-code": true } }])
+    rerender()
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.drift["claude-code"]).toEqual({ missing: [], unmanaged: [] })
+  })
+
+  it("counts only what sync projects: pending or blocked rows are never missing", async () => {
+    adapters.push(makeAdapter("claude-code", true, [{ name: "trusted" }]))
+    readAgentConfigMock.mockResolvedValue({ path: "/etc/x.json", exists: true, parsed: {} })
+    liveQueryMock.mockReturnValue([
+      { name: "trusted", appsEnabled: { "claude-code": true }, trust: { state: "trusted" } },
+      { name: "pending", appsEnabled: { "claude-code": true }, trust: { state: "pending" } },
+      { name: "blocked", appsEnabled: { "claude-code": true }, trust: { state: "blocked" } },
+    ])
+    const { result } = renderHook(() => useAgentStatuses())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.projectedCount).toEqual({ "claude-code": 1 })
+    expect(result.current.drift["claude-code"]).toEqual({ missing: [], unmanaged: [] })
+  })
+})
+
+describe("hasProjectionDrift", () => {
+  it("is drift only when a projected server is missing from the file", () => {
+    expect(hasProjectionDrift(undefined)).toBe(false)
+    expect(hasProjectionDrift({ missing: [], unmanaged: ["own"] })).toBe(false)
+    expect(hasProjectionDrift({ missing: ["gone"], unmanaged: [] })).toBe(true)
   })
 })
 

@@ -7,8 +7,9 @@
 //     from the file. Either the user edited the file by hand, or our last
 //     sync silently failed. One-click "Re-sync" calls syncToAgent().
 //   - "unmanaged" (informational only): the file contains entries Cognia
-//     doesn't know about. We surface counts in a separate "Found X unmanaged"
-//     line and offer "Import" which opens the existing import dialog.
+//     doesn't know about, usually the user's own servers. They never raise
+//     the banner by themselves; on an agent that has drifted we also show
+//     their count and offer "Import", which opens the existing import dialog.
 //
 // The banner is dismissible per-agent within the same session; we never
 // auto-overwrite anything — every action that mutates a file requires a
@@ -30,7 +31,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { isTauri } from "@/lib/tauri"
 import { syncToAgent } from "@/lib/mcp/agent-config-sync"
-import { useAgentStatuses } from "@/hooks/agent/use-agent-status"
+import { hasProjectionDrift, useAgentStatuses } from "@/hooks/agent/use-agent-status"
 import type { AgentId, McpServer } from "@cognia/agent-config-types"
 import { cn } from "@/lib/utils"
 
@@ -59,8 +60,7 @@ export function McpDriftBanner({ servers, onImportAgent }: McpDriftBannerProps) 
   const drifters = statuses.filter((s) => {
     if (!s.agent.writable || !s.exists || s.parseError) return false
     if (dismissed.has(s.agent.id)) return false
-    const d = drift[s.agent.id]
-    return d != null && (d.missing.length > 0 || d.unmanaged.length > 0)
+    return hasProjectionDrift(drift[s.agent.id])
   })
 
   if (drifters.length === 0) return null

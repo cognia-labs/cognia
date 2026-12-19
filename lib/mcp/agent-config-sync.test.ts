@@ -30,6 +30,7 @@ import { getBuiltinMcpRuntimeContext } from "./builtin/runtime-context"
 import {
   importFromAgent,
   importFromProjectMcp,
+  isProjectedToAgent,
   previewAgentImport,
   previewProjectMcpImport,
   scheduleSync,
@@ -105,6 +106,24 @@ beforeEach(() => {
 
 afterEach(() => {
   __resetScheduledSyncsForTesting()
+})
+
+describe("isProjectedToAgent", () => {
+  it("projects only rows switched on for the agent and admitted by trust", () => {
+    const on = { appsEnabled: { "claude-code": true } }
+    expect(isProjectedToAgent(on, "claude-code")).toBe(true)
+    expect(
+      isProjectedToAgent({ ...on, trust: { state: "legacy" } } as McpServer, "claude-code")
+    ).toBe(true)
+    expect(
+      isProjectedToAgent({ ...on, trust: { state: "pending" } } as McpServer, "claude-code")
+    ).toBe(false)
+    expect(
+      isProjectedToAgent({ ...on, trust: { state: "blocked" } } as McpServer, "claude-code")
+    ).toBe(false)
+    expect(isProjectedToAgent(on, "cursor")).toBe(false)
+    expect(isProjectedToAgent({ appsEnabled: { "claude-code": false } }, "claude-code")).toBe(false)
+  })
 })
 
 describe("syncToAgent — gating", () => {

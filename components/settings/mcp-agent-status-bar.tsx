@@ -23,7 +23,11 @@ import { SurfaceUnavailableNotice } from "@/components/platform/surface-unavaila
 import { useSurfaceReach } from "@/hooks/platform/use-surface-reach"
 import { cn } from "@/lib/utils"
 import { syncToAgent, type SyncResult } from "@/lib/mcp/agent-config-sync"
-import { useAgentStatuses, type AgentStatus } from "@/hooks/agent/use-agent-status"
+import {
+  hasProjectionDrift,
+  useAgentStatuses,
+  type AgentStatus,
+} from "@/hooks/agent/use-agent-status"
 import type { AgentId, McpServer } from "@cognia/agent-config-types"
 
 interface McpAgentStatusBarProps {
@@ -118,8 +122,7 @@ export function McpAgentStatusBar({ servers }: McpAgentStatusBarProps) {
       {detected.length > 0 && (
         <div className="divide-y rounded-md border bg-background">
           {detected.map((status) => {
-            const info = drift[status.agent.id]
-            const hasDrift = Boolean(info && (info.missing.length > 0 || info.unmanaged.length > 0))
+            const hasDrift = hasProjectionDrift(drift[status.agent.id])
             return (
               <AgentRow
                 key={status.agent.id}
@@ -205,7 +208,9 @@ interface AgentRowProps {
 function AgentRow({ status, projected, hasDrift, busy, readOnly, onSync }: AgentRowProps) {
   const t = useTranslations("mcp.agents")
   const { agent, path, exists, parseError, inFileCount } = status
-  const drift = exists && !parseError && (hasDrift || projected !== inFileCount)
+  // Only a projection missing from the file is drift; the user's own entries
+  // make `inFileCount` exceed `projected` without anything to repair.
+  const drift = exists && !parseError && hasDrift
 
   return (
     <div

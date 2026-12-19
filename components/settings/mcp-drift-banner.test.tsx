@@ -11,6 +11,7 @@ let mockDrift: Record<string, { missing: string[]; unmanaged: string[] }> = {
   "claude-code": { missing: ["server-a"], unmanaged: ["server-ext"] },
 }
 jest.mock("@/hooks/agent/use-agent-status", () => ({
+  hasProjectionDrift: (info?: { missing: string[] }) => (info?.missing.length ?? 0) > 0,
   useAgentStatuses: () => ({
     statuses: [
       {
@@ -43,11 +44,11 @@ it("expands drift details and routes unmanaged import back to the caller", () =>
   expect(onImportAgent).toHaveBeenCalledWith("claude-code")
 })
 
-it("surfaces unmanaged-only drift with Import unmanaged and omits Re-sync when nothing is missing", () => {
+it("raises no warning for the user's own unmanaged entries alone", () => {
+  // A hand-configured server in the agent's file is not drift: nothing Cognia
+  // projects is missing, and a re-sync would have nothing to repair.
   mockDrift = { "claude-code": { missing: [], unmanaged: ["hand-edited"] } }
-  const onImportAgent = jest.fn()
-  render(<McpDriftBanner onImportAgent={onImportAgent} />)
+  const { container } = render(<McpDriftBanner onImportAgent={jest.fn()} />)
 
-  expect(screen.getByRole("button", { name: "importUnmanaged" })).toBeInTheDocument()
-  expect(screen.queryByRole("button", { name: "resync" })).not.toBeInTheDocument()
+  expect(container).toBeEmptyDOMElement()
 })

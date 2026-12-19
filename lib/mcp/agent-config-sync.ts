@@ -8,7 +8,7 @@
 // CRUD ops (e.g. importing 10 servers in a loop) results in one file write
 // per agent.
 
-import type { AgentId } from "@cognia/agent-config-types"
+import type { AgentId, McpServer } from "@cognia/agent-config-types"
 import { isTauri } from "@/lib/tauri"
 import {
   bulkImportMcpServers,
@@ -33,6 +33,7 @@ import {
 import { resolveBuiltinMcpConfig } from "./builtin/resolve"
 import { getBuiltinMcpRuntimeContext } from "./builtin/runtime-context"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
+import { isMcpServerTrusted } from "@/lib/mcp/server-definition"
 
 // ---- Sync (Cognia → Agent) ----------------------------------------------
 
@@ -56,6 +57,18 @@ export interface SyncErr {
 }
 
 export type SyncResult = SyncOk | SyncSkipped | SyncErr
+
+/**
+ * Whether `syncToAgent` writes this server into the agent's config file:
+ * switched on for that agent and admitted by trust. Pending or blocked rows
+ * are never projected, so they are never "missing" from the file either.
+ */
+export function isProjectedToAgent(
+  server: Pick<McpServer, "appsEnabled" | "trust">,
+  agentId: AgentId
+): boolean {
+  return server.appsEnabled?.[agentId] === true && isMcpServerTrusted(server)
+}
 
 /**
  * Project the current set of `appsEnabled[agent]=true` servers into the
@@ -82,11 +95,7 @@ export async function syncToAgent(
   if (!adapter.writable) return { ok: false, skipped: true, reason: "read-only" }
 
   const all = await listMcpServers()
-  const targets = all.filter(
-    (s) =>
-      s.appsEnabled?.[agentId] === true &&
-      (s.trust?.state === "trusted" || s.trust?.state === "legacy" || !s.trust)
-  )
+  const targets = all.filter((s) => isProjectedToAgent(s, agentId))
   // M01: Only names actively projected to this agent plus explicit tombstones
   // for entries Cognia previously projected here belong in `managedNames`.
   // Untargeted, pending, disabled, or other-agent registry rows must never

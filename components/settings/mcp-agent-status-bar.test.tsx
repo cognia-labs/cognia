@@ -53,9 +53,10 @@ const statusesMock = {
   projectedCount: { "claude-code": 2 },
   refresh: jest.fn(),
   loading: false,
-  drift: {},
+  drift: {} as Record<string, { missing: string[]; unmanaged: string[] }>,
 }
 jest.mock("@/hooks/agent/use-agent-status", () => ({
+  hasProjectionDrift: (info?: { missing: string[] }) => (info?.missing.length ?? 0) > 0,
   useAgentStatuses: () => statusesMock,
 }))
 
@@ -65,7 +66,16 @@ jest.mock("@/lib/mcp/agent-config-sync", () => ({
 
 beforeEach(() => {
   reachMock = { available: true }
+  statusesMock.drift = {}
+  statusesMock.statuses[0]!.inFileCount = 2
 })
+
+function countLabel(agent: string): HTMLElement {
+  const row = screen.getByText(agent).parentElement!
+  return Array.from(row.querySelectorAll("span")).find(
+    (span) => span.textContent === "mcp.agents.projectedInFile"
+  )!
+}
 
 describe("<McpAgentStatusBar />", () => {
   it("renders detected agents (including detected read-only) upfront and collapses undetected adapters", () => {
@@ -84,6 +94,18 @@ describe("<McpAgentStatusBar />", () => {
     fireEvent.click(screen.getByTestId("mcp-agents-toggle-other"))
     expect(screen.getByText("Windsurf")).toBeInTheDocument()
     expect(screen.getByText("Roo Code")).toBeInTheDocument()
+  })
+
+  it("flags only a missing projection, never the user's own entries in the file", () => {
+    // Two projected, five in the file: three are the user's own servers.
+    statusesMock.statuses[0]!.inFileCount = 5
+    statusesMock.drift = { "claude-code": { missing: [], unmanaged: ["a", "b", "c"] } }
+    const { unmount } = render(<McpAgentStatusBar />)
+    expect(countLabel("Claude Code")).toHaveClass("text-muted-foreground")
+    unmount()
+    statusesMock.drift = { "claude-code": { missing: ["server-a"], unmanaged: [] } }
+    render(<McpAgentStatusBar />)
+    expect(countLabel("Claude Code")).toHaveClass("text-amber-600")
   })
 
   it("explains itself instead of vanishing when it cannot run", () => {

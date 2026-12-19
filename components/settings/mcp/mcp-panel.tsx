@@ -49,7 +49,11 @@ import {
   updateMcpServer,
 } from "@/lib/db/mcp-servers"
 import { applyPresetFields, type McpPreset } from "@/lib/mcp/presets"
-import { refreshAgentStatuses, useAgentStatuses } from "@/hooks/agent/use-agent-status"
+import {
+  hasProjectionDrift,
+  refreshAgentStatuses,
+  useAgentStatuses,
+} from "@/hooks/agent/use-agent-status"
 import { useMcpPanelStore, type McpPanelTab } from "@/stores/mcp/mcp-panel-store"
 import { blankServerSeed } from "./server-seed"
 import {
@@ -148,13 +152,12 @@ export function McpPanel({ className }: { className?: string }) {
     statuses: agentStatuses,
     drift: agentDrift,
     loading: agentStatusesLoading,
-  } = useAgentStatuses(servers)
+  } = useAgentStatuses(liveServers)
   const driftAgentCount = useMemo(
     () =>
       agentStatuses.filter((status) => {
         if (!status.agent.writable || !status.exists || status.parseError) return false
-        const info = agentDrift[status.agent.id]
-        return info != null && (info.missing.length > 0 || info.unmanaged.length > 0)
+        return hasProjectionDrift(agentDrift[status.agent.id])
       }).length,
     [agentStatuses, agentDrift]
   )
@@ -320,10 +323,10 @@ export function McpPanel({ className }: { className?: string }) {
             {activeTab === "agents" && (
               <div className="min-h-0 w-full flex-1 space-y-4 overflow-y-auto p-3 sm:p-4">
                 <McpDriftBanner
-                  servers={servers}
+                  servers={liveServers}
                   onImportAgent={(agentId) => openImport(agentId)}
                 />
-                <McpAgentStatusBar servers={servers} />
+                <McpAgentStatusBar servers={liveServers} />
                 <RelatedSectionsStrip current="mcp" targets={CLAUDE_CODE_RELATED} />
               </div>
             )}
