@@ -34,7 +34,7 @@ import { createInterface } from "node:readline"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/content-safety"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
+import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 
 import { createEgressGuard, validateRemoteUrl } from "../../platform/net/egress-guard.ts"
@@ -218,10 +218,23 @@ export async function runMcpStdioRelay({
     errorOutput.write(
       `MCP relay upstream error: ${hasNoLeakingPiiDeep(detail) ? detail : "details blocked by the PII gate"}\n`
     )
-    // Do NOT call `rejectPending()` here: StreamableHTTPClientTransport emits
-    // non-fatal `onerror` events (e.g. GET SSE 405 or transient SSE reconnects)
-    // while unrelated POST tool calls are still in flight. Terminal closure is
-    // handled by `remote.onclose` and per-request send failures below.
+    // StreamableHTTPClientTransport emits non-fatal `onerror` events (e.g. GET
+    // SSE 405 or transient SSE reconnects) while unrelated POST tool calls are
+    // still in flight, so a generic error must not settle pending requests.
+    // The legacy SSE transport is different: every reply rides its one
+    // EventSource stream, and an `SseError` means that stream failed (closed
+    // for good) or dropped (EventSource reconnects into a fresh, uninitialized
+    // server session). Either way the replies to pending requests can never
+    // arrive and the transport itself never reports `onclose`, so end the
+    // upstream; `remote.onclose` then settles pending requests and stops the
+    // relay.
+    if (error instanceof SseError)
+      void close().catch((closeError: unknown) => {
+        const closeDetail = closeError instanceof Error ? closeError.message : String(closeError)
+        errorOutput.write(
+          `MCP relay upstream close error: ${hasNoLeakingPiiDeep(closeDetail) ? closeDetail : "details blocked by the PII gate"}\n`
+        )
+      })
   }
 
   let closing: Promise<void> | undefined

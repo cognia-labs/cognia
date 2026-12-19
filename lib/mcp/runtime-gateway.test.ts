@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { markMcpUnauthorized } from "@cognia/agent-contracts/mcp-oauth"
 const mockEgressTaint = jest.fn(async (..._args: unknown[]) => ({
   verified: true,
   marks: [] as unknown[],
@@ -191,6 +192,51 @@ describe("MCP Runtime Gateway", () => {
     expect(first.close).toHaveBeenCalledTimes(1)
     expect(second.callTool).toHaveBeenCalledTimes(1)
     expect(open.mock.calls[1][1].authProvider).toEqual({ token: "new" })
+  })
+
+  it("does not treat a tool's own error text as an expired token", async () => {
+    for (const failure of [
+      new Error("MCP error -32603: Unauthorized: repo scope missing"),
+      new Error("item 401 not found"),
+      Object.assign(new Error("Unauthorized"), { code: 401 }),
+    ]) {
+      const fixture = fixtureOpen()
+      fixture.callTool.mockRejectedValueOnce(failure)
+      const refreshAuth = jest.fn()
+      const gateway = new McpRuntimeGateway({ open: fixture.open })
+      await expect(
+        gateway.invoke({
+          scopeId: "tool-error",
+          server: server(),
+          surface: "workflow",
+          toolName: "write",
+          refreshAuth,
+        })
+      ).rejects.toBe(failure)
+      expect(refreshAuth).not.toHaveBeenCalled()
+      expect(fixture.callTool).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it("refreshes after the SDK's own UnauthorizedError", async () => {
+    const first = fixtureOpen()
+    first.callTool.mockRejectedValueOnce(
+      Object.assign(new Error("Unauthorized"), { name: "UnauthorizedError" })
+    )
+    const second = fixtureOpen()
+    const open = jest.fn().mockImplementationOnce(first.open).mockImplementationOnce(second.open)
+    const refreshAuth = jest.fn(async () => ({ server: server() }))
+    const gateway = new McpRuntimeGateway({ open: open as never })
+    await expect(
+      gateway.invoke({
+        scopeId: "sdk-unauthorized",
+        server: server(),
+        surface: "workflow",
+        toolName: "write",
+        refreshAuth,
+      })
+    ).resolves.toMatchObject({ isError: false })
+    expect(refreshAuth).toHaveBeenCalledTimes(1)
   })
 
   it("never refreshes or retries an ambiguous timeout", async () => {
@@ -627,7 +673,7 @@ describe("McpRuntimeGateway Tauri stdio sidecar routing (A3, Wave 6 #1/#8/#9)", 
       // egress-guard in WebView) and retries once via refreshAuth on HTTP 401.
       requestSpy
         .mockRejectedValueOnce(
-          Object.assign(new Error("Unauthorized"), { name: "UnauthorizedError" })
+          new Error(markMcpUnauthorized("Streamable HTTP error: Error POSTing to endpoint: denied"))
         )
         .mockResolvedValueOnce({
           isError: false,
@@ -670,7 +716,7 @@ describe("McpRuntimeGateway Tauri stdio sidecar routing (A3, Wave 6 #1/#8/#9)", 
       requestSpy.mockReset()
       mockAppendMcpAuditLog.mockClear()
       requestSpy
-        .mockRejectedValueOnce(new Error("HTTP 401 unauthorized"))
+        .mockRejectedValueOnce(new Error(markMcpUnauthorized("Unauthorized")))
         .mockResolvedValueOnce({ contents: [{ uri: "mcp://doc/1", text: "hello" }] })
       const resRefresh = jest.fn(async () => ({ server: pendingStdio }))
       const readRes = await gateway.readResource({

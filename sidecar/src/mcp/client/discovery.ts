@@ -5,8 +5,12 @@
 import type { MCPClientConfig } from "@ai-sdk/mcp"
 import { Client as OfficialMcpClient } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js"
+import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js"
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import type { EgressGuard } from "../../platform/net/egress-guard.ts"
 import type { McpServerEntry, McpToolAnnotations, StdioTransportConstructor } from "./types.ts"
 interface ListParams {
@@ -175,6 +179,21 @@ function normalizeServer(server: DiscoveryServer): McpServerEntry {
  * (draining stdio stderr, enforcing `entry.timeout`, and reading negotiated
  * capabilities), while keeping `createClient` injection for unit tests.
  */
+/**
+ * Whether an MCP client failure was the server refusing our credential: the
+ * SDK's `UnauthorizedError`, or an HTTP / SSE transport error carrying status
+ * 401. Read from the error's type and status, never its message text: a
+ * JSON-RPC error a tool returns ("Unauthorized: repo scope missing") is the
+ * tool's answer, not an expired token.
+ */
+export function isMcpHttpUnauthorized(error: unknown): boolean {
+  if (error instanceof UnauthorizedError) return true
+  return (
+    (error instanceof StreamableHTTPError || error instanceof SseError) &&
+    (error as { code?: unknown }).code === 401
+  )
+}
+
 export async function discoverMcpServer(
   server: DiscoveryServer,
   {

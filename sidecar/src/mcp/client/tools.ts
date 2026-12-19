@@ -668,6 +668,27 @@ export async function buildAiSdkMcpTools({
     const attempts = Math.max(1, maxAttempts)
     const connectStartedAt = now()
 
+    // A server counts as healthy only once it has connected AND listed its
+    // tools. Both a final connect failure and a failed discovery count toward
+    // the breaker, so a server that accepts the handshake but always fails
+    // `tools/list` still trips it instead of being redialled on every build.
+    const recordCircuitFailure = (detail: string) => {
+      const failures = (circuitBreakers.get(cKey)?.failures ?? 0) + 1
+      const cooldownMs =
+        failures >= CIRCUIT_FAILURE_THRESHOLD
+          ? Math.min(
+              CIRCUIT_MAX_COOLDOWN_MS,
+              CIRCUIT_BASE_COOLDOWN_MS * 2 ** (failures - CIRCUIT_FAILURE_THRESHOLD)
+            )
+          : 0
+      circuitBreakers.set(cKey, {
+        failures,
+        cooldownMs,
+        openUntil: cooldownMs > 0 ? now() + cooldownMs : 0,
+      })
+      if (cooldownMs > 0) metric({ server, event: "circuit_open", error: detail })
+    }
+
     return semaphore.run(async () => {
       let client: McpToolClient | null = null
       let capture: ReturnType<typeof makeStderrCapture> = null
@@ -736,29 +757,13 @@ export async function buildAiSdkMcpTools({
             const detail = describeConnectError(err)
             log?.("warn", `mcp "${server}" failed to connect: ${detail}`)
             diag(server, "warn", `failed to connect: ${detail}`)
-            const prev = circuitBreakers.get(cKey)
-            const failures = (prev?.failures ?? 0) + 1
-            const cooldownMs =
-              failures >= CIRCUIT_FAILURE_THRESHOLD
-                ? Math.min(
-                    CIRCUIT_MAX_COOLDOWN_MS,
-                    CIRCUIT_BASE_COOLDOWN_MS * 2 ** (failures - CIRCUIT_FAILURE_THRESHOLD)
-                  )
-                : 0
-            circuitBreakers.set(cKey, {
-              failures,
-              cooldownMs,
-              openUntil: cooldownMs > 0 ? now() + cooldownMs : 0,
-            })
             metric({
               server,
               event: "connect_error",
               latencyMs: now() - connectStartedAt,
               error: detail,
             })
-            if (cooldownMs > 0) {
-              metric({ server, event: "circuit_open", error: detail })
-            }
+            recordCircuitFailure(detail)
             return null
           }
           diag(
@@ -770,8 +775,6 @@ export async function buildAiSdkMcpTools({
       }
       if (!client) return null
 
-      // Reset circuit breaker on successful connection.
-      circuitBreakers.delete(cKey)
       metric({ server, event: "connect", latencyMs: now() - connectStartedAt })
 
       let serverTools: McpTools
@@ -799,12 +802,16 @@ export async function buildAiSdkMcpTools({
         log?.("warn", `mcp "${server}" tools() failed: ${detail}`)
         diag(server, "warn", `tools() failed: ${detail}`)
         metric({ server, event: "connect_error", error: detail })
+        recordCircuitFailure(detail)
         await client.close?.().catch(() => undefined)
         capture?.end()
         capture?.stream.destroy()
         await egress?.close?.().catch(() => undefined)
         return null
       }
+
+      // Reset the circuit breaker only after a full, healthy discovery.
+      circuitBreakers.delete(cKey)
 
       const collected = collectServerTools(server, serverTools, outputSchemas, annotationsByTool)
 

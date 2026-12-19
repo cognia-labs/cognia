@@ -15,10 +15,16 @@ import type {
 } from "@cognia/agent-config-types"
 
 import { ProviderHealth } from "@cognia/web-search/provider-health"
+import { isMarkedMcpUnauthorized } from "@cognia/agent-contracts/mcp-oauth"
 import { getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import { fingerprintMcpDefinition } from "./server-definition"
-import { openMcpClient, type McpClientInfo, type OpenedMcp } from "./transport"
+import {
+  isMcpSseUnauthorized,
+  openMcpClient,
+  type McpClientInfo,
+  type OpenedMcp,
+} from "./transport"
 import { gatewayDenial, type McpExecutionGrant, type McpExecutionSurface } from "./policy"
 import { appendMcpAuditLog } from "@/lib/db/mcp-audit-log"
 
@@ -931,10 +937,20 @@ function classifyError(error: unknown, fallback = "connect-failed"): string {
   return fallback
 }
 
+/**
+ * Whether a failure means the server refused our credential, so refreshing
+ * the token and trying again is the fix.
+ *
+ * Only structural signals count: the SDK's `UnauthorizedError`, an HTTP
+ * status of 401 (`SdkHttpError.status`, a fetch-style `status`), the SDK's
+ * `SseError` with code 401, or the sidecar's leading 401 marker on an
+ * error that crossed IPC as text. Words in a message never count: a tool's
+ * JSON-RPC error saying "Unauthorized: repo scope missing" is the tool's
+ * answer, and treating it as an expired token would refresh and run the tool
+ * a second time, then report the refresh's failure instead of the tool's.
+ */
 function isExplicitUnauthorized(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return /(?:^|\D)401(?:\D|$)|unauthor/i.test(String(error))
-  }
+  if (!error || typeof error !== "object") return false
   const candidate = error as {
     name?: unknown
     status?: unknown
@@ -946,9 +962,8 @@ function isExplicitUnauthorized(error: unknown): boolean {
     candidate.name === "UnauthorizedError" ||
     candidate.status === 401 ||
     candidate.statusCode === 401 ||
-    candidate.code === 401 ||
-    candidate.code === "401" ||
-    /(?:^|\D)401(?:\D|$)|unauthor/i.test(String(candidate.message ?? ""))
+    isMcpSseUnauthorized(error) ||
+    (typeof candidate.message === "string" && isMarkedMcpUnauthorized(candidate.message))
   )
 }
 

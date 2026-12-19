@@ -78,3 +78,26 @@ export function withMcpRegistrationScope(
     return fetchRequest(input, init)
   }
 }
+
+/**
+ * Leading marker the sidecar puts on an MCP failure that was the server
+ * refusing our credential: an HTTP 401, or the SDK's `UnauthorizedError`.
+ *
+ * A feature-call error reaches the Host as message text only, so the HTTP
+ * status is gone by then. Matching words such as "unauthorized" in that text
+ * would also match a tool's own JSON-RPC error ("Unauthorized: repo scope
+ * missing") and make the Host refresh the token and run the tool again. The
+ * marker is written only by the sidecar, at the very start of the message,
+ * where server-authored text never lands.
+ */
+export const MCP_UNAUTHORIZED_MARKER = "[mcp-http-401]"
+
+/** Prefix `message` with {@link MCP_UNAUTHORIZED_MARKER} (idempotent). */
+export function markMcpUnauthorized(message: string): string {
+  return isMarkedMcpUnauthorized(message) ? message : `${MCP_UNAUTHORIZED_MARKER} ${message}`
+}
+
+/** Whether `message` starts with {@link MCP_UNAUTHORIZED_MARKER}. */
+export function isMarkedMcpUnauthorized(message: string): boolean {
+  return message.startsWith(MCP_UNAUTHORIZED_MARKER)
+}

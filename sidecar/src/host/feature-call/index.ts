@@ -4,6 +4,7 @@
  */
 
 import { createCredentialEchoMask, hasNoLeakingPiiDeep } from "@cognia/redact"
+import { markMcpUnauthorized } from "@cognia/agent-contracts/mcp-oauth"
 import type {
   LanguageModelV2CallOptions,
   LanguageModelV3CallOptions,
@@ -83,6 +84,7 @@ import { buildModel as defaultBuildModel } from "../../providers/protocol-adapte
 import { resolveAdapter as defaultResolveProtocolAdapter } from "../../providers/protocol-adapters/registry.ts"
 import { buildBedrockProviderOptions, discoverBedrockModels } from "../../providers/bedrock.ts"
 import {
+  isMcpHttpUnauthorized,
   discoverMcpServer as defaultDiscoverMcpServer,
   callMcpToolViaClient as defaultCallMcpTool,
   getMcpPromptViaClient as defaultGetMcpPrompt,
@@ -554,10 +556,16 @@ export function createFeatureCallHandler({
       if (controller.signal.aborted) {
         emit({ type: "feature_call_aborted", requestId })
       } else {
+        const detail = scrubError(error, message.credentials)
         emit({
           type: "feature_call_error",
           requestId,
-          error: scrubError(error, message.credentials),
+          // The frame carries text only: mark a refused credential so the
+          // Host can retry with a refreshed token without guessing from words.
+          error:
+            operation.startsWith("mcp-") && isMcpHttpUnauthorized(error)
+              ? markMcpUnauthorized(detail)
+              : detail,
         })
       }
     } finally {

@@ -2,12 +2,27 @@ import type { MCPClientConfig } from "@ai-sdk/mcp"
 import test from "node:test"
 import assert from "node:assert/strict"
 
+import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
+import { SseError } from "@modelcontextprotocol/sdk/client/sse.js"
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import {
   callMcpToolViaClient,
   discoverMcpServer,
   getMcpPromptViaClient,
+  isMcpHttpUnauthorized,
   readMcpResourceViaClient,
 } from "./discovery.ts"
+
+test("classifies only the SDK's own HTTP 401 errors as unauthorized", () => {
+  assert.equal(isMcpHttpUnauthorized(new UnauthorizedError("expired")), true)
+  assert.equal(isMcpHttpUnauthorized(new StreamableHTTPError(401, "denied")), true)
+  assert.equal(isMcpHttpUnauthorized(new SseError(401, "denied", undefined as never)), true)
+  assert.equal(isMcpHttpUnauthorized(new StreamableHTTPError(500, "boom")), false)
+  // A tool's own error text, or a code a server chose, is not an HTTP status.
+  assert.equal(isMcpHttpUnauthorized(new Error("HTTP 401 Unauthorized")), false)
+  assert.equal(isMcpHttpUnauthorized(Object.assign(new Error("x"), { code: 401 })), false)
+  assert.equal(isMcpHttpUnauthorized("401"), false)
+})
 
 test("discovers normalized capabilities and guarantees teardown", async () => {
   const calls: string[] = []

@@ -231,6 +231,18 @@ export function buildMcpTransport(
   return new Ctor(url, transportOpts)
 }
 
+/** The SDK's `SseError` once a client has been loaded (nothing can have thrown one before). */
+let loadedSseError: { isInstance?: (value: unknown) => boolean } | undefined
+
+/**
+ * Whether `error` is the SSE transport reporting HTTP 401. Without an
+ * `authProvider` the SDK raises a plain `SseError` carrying the status as
+ * `code`, and its `name` stays "Error", so the class itself has to decide.
+ */
+export function isMcpSseUnauthorized(error: unknown): boolean {
+  return loadedSseError?.isInstance?.(error) === true && (error as { code?: unknown }).code === 401
+}
+
 /** Lazily load the SDK client + transport classes. */
 async function loadSdk(): Promise<{
   Client: new (info: { name: string; version: string }, opts: McpClientOptions) => McpClientLike
@@ -238,7 +250,7 @@ async function loadSdk(): Promise<{
   elicitRequestSchema: unknown
 }> {
   const [
-    { Client, StreamableHTTPClientTransport, SSEClientTransport },
+    { Client, StreamableHTTPClientTransport, SSEClientTransport, SseError },
     { StdioClientTransport },
     core,
   ] = await Promise.all([
@@ -246,6 +258,7 @@ async function loadSdk(): Promise<{
     import("@modelcontextprotocol/client/stdio"),
     import("@modelcontextprotocol/core"),
   ])
+  loadedSseError = SseError
   return {
     Client: Client as never,
     ctors: {

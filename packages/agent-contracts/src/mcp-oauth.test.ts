@@ -1,5 +1,8 @@
 import {
+  MCP_UNAUTHORIZED_MARKER,
   checkedMcpGrant,
+  isMarkedMcpUnauthorized,
+  markMcpUnauthorized,
   matchesMcpGrant,
   mcpConsentUrl,
   mcpOAuthScopes,
@@ -54,5 +57,21 @@ describe("MCP OAuth scope policy", () => {
       await send("https://issuer.example", init)
       expect(guarded.mock.lastCall?.[1]).toBe(init)
     }
+  })
+})
+
+describe("MCP unauthorized marker", () => {
+  it("marks a refused credential once, at the start of the message", () => {
+    const marked = markMcpUnauthorized("Streamable HTTP error: Error POSTing to endpoint: denied")
+    expect(marked.startsWith(MCP_UNAUTHORIZED_MARKER)).toBe(true)
+    expect(markMcpUnauthorized(marked)).toBe(marked)
+    expect(isMarkedMcpUnauthorized(marked)).toBe(true)
+  })
+
+  it("does not read server text that merely mentions authorization as a marker", () => {
+    expect(isMarkedMcpUnauthorized("MCP error -32603: Unauthorized: repo scope missing")).toBe(
+      false
+    )
+    expect(isMarkedMcpUnauthorized(`tool said ${MCP_UNAUTHORIZED_MARKER}`)).toBe(false)
   })
 })

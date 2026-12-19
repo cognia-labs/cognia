@@ -3,6 +3,7 @@ import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { PassThrough } from "node:stream"
+import { SseError } from "@modelcontextprotocol/sdk/client/sse.js"
 
 import { decodeRelayConfig, runMcpStdioRelay } from "./index.ts"
 
@@ -382,6 +383,53 @@ test("server request ID collisions cannot consume the catalog response PII guard
   assert.deepEqual(replies[0], reverse)
   assert.match(replies[1].error.message, /PII gate/)
   assert.equal(text.includes("private@example.com"), false)
+})
+
+test("legacy SSE stream loss ends the upstream and settles pending requests", async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const errors = new PassThrough()
+  let text = ""
+  let errorText = ""
+  output.on("data", (chunk) => (text += chunk))
+  errors.on("data", (chunk) => (errorText += chunk))
+  let closed = 0
+  const remote: RelayTransport = {
+    start: async () => {},
+    close: async () => {
+      closed += 1
+      remote.onclose?.()
+    },
+    // The reply would arrive on the SSE stream, which is lost before it does.
+    send: async () => {
+      remote.onerror?.(new SseError(undefined, "TypeError: terminated", undefined as never))
+    },
+  }
+  const running = runMcpStdioRelay({
+    config: { transport: "sse", url: "https://example.com" },
+    input,
+    output,
+    errorOutput: errors,
+    createTransport: () => remote,
+    createGuard: () => ({
+      async fetch() {
+        return new Response()
+      },
+      close: async () => {},
+    }),
+  })
+  input.write(JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call" }) + "\n")
+  await running
+  const replies = text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  assert.deepEqual(replies, [
+    { jsonrpc: "2.0", id: 4, error: { code: -32000, message: "MCP upstream connection ended" } },
+  ])
+  assert.equal(closed, 1)
+  assert.match(errorText, /MCP relay upstream error: SSE error: TypeError: terminated/)
+  input.destroy()
 })
 
 test("transient upstream onerror and single send failure do not kill unrelated in-flight calls or relay", async () => {

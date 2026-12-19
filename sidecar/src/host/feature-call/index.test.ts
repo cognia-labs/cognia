@@ -612,6 +612,39 @@ test("discovers MCP capabilities through the client-managed runtime gateway", as
   ])
 })
 
+test("marks an MCP call refused with HTTP 401, and only that, for the Host's token refresh", async () => {
+  const { StreamableHTTPError } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js")
+  const { McpError } = await import("@modelcontextprotocol/sdk/types.js")
+  const { MCP_UNAUTHORIZED_MARKER } = await import("@cognia/agent-contracts/mcp-oauth")
+  const failures: unknown[] = [
+    new StreamableHTTPError(401, "Error POSTing to endpoint: invalid_token"),
+    new McpError(-32603, "Unauthorized: repo scope missing"),
+    new StreamableHTTPError(500, "Error POSTing to endpoint: unauthorized upstream"),
+  ]
+  const events: FixtureEvent[] = []
+  const handler = createFeatureCallHandler({
+    emit: (event) => events.push(event as FixtureEvent),
+    callMcpTool: async () => {
+      throw failures.shift()
+    },
+  })
+  for (const requestId of ["auth", "tool", "server"]) {
+    await handler.call({
+      type: "feature_call",
+      requestId,
+      operation: "mcp-call-tool",
+      credentials: {},
+      mcpServer: { id: "srv-1", name: "docs", transport: "http", config: { url: "https://x/mcp" } },
+      mcpToolName: "publish",
+    })
+  }
+
+  const errors = events.map((event) => String((event as { error?: unknown }).error))
+  assert.equal(errors[0]!.startsWith(MCP_UNAUTHORIZED_MARKER), true)
+  assert.equal(errors[1]!.includes(MCP_UNAUTHORIZED_MARKER), false)
+  assert.equal(errors[2]!.includes(MCP_UNAUTHORIZED_MARKER), false)
+})
+
 test("validates the discovered OpenCode V2 endpoint and derives its version from health", async () => {
   const endpoint = {
     url: "http://127.0.0.1:4096",

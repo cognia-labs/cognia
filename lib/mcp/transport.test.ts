@@ -7,6 +7,7 @@ import {
   buildMcpTransport,
   COGNIA_MCP_PROTOCOL_VERSIONS,
   createMcpConnection,
+  isMcpSseUnauthorized,
   openMcpClient,
   type McpTransportCtors,
 } from "./transport"
@@ -506,5 +507,26 @@ describe("openMcpClient", () => {
     expect(calls[0].args[1]).toEqual(expect.objectContaining({ fetch: guardedFetch }))
     await opened.close()
     expect(closeGuard).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("isMcpSseUnauthorized", () => {
+  it("recognizes only the SDK's own SSE 401", async () => {
+    const { SseError } = await import("@modelcontextprotocol/client")
+    // Loading a client is what makes the SDK's class available to the check.
+    await createMcpConnection(
+      srv("http", { url: "https://mcp.example.com/mcp" }),
+      {},
+      {
+        resolveConfig: async (config) => config as Record<string, unknown>,
+        createEgressGuard: async () => ({ fetch: globalThis.fetch, close: async () => undefined }),
+      }
+    )
+
+    expect(isMcpSseUnauthorized(new SseError(401, "denied", undefined as never))).toBe(true)
+    expect(isMcpSseUnauthorized(new SseError(500, "boom", undefined as never))).toBe(false)
+    expect(isMcpSseUnauthorized(Object.assign(new Error("Unauthorized"), { code: 401 }))).toBe(
+      false
+    )
   })
 })

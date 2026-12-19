@@ -938,6 +938,45 @@ test("bounds concurrent MCP connects, trips per-server circuit breaker, and hono
   assert.equal(connectCalls, 3)
   assert.ok(metricEvents.includes("circuit_open"))
 
+  // A server that accepts the handshake but always fails tools/list trips the
+  // same breaker instead of being redialled forever.
+  const discoveryBreakers = new Map()
+  let discoveryDials = 0
+  let discoveryHealthy = false
+  const discoveryMetrics: string[] = []
+  let discoveryClock = 5_000
+  const brokenDiscovery = async () => {
+    discoveryDials += 1
+    return {
+      listTools: async () => {
+        if (!discoveryHealthy) throw new Error("tools/list exploded")
+        return { tools: [] }
+      },
+      toolsFromDefinitions: () => ({}),
+      close: async () => {},
+    }
+  }
+  const buildBroken = () =>
+    buildAiSdkMcpTools({
+      mcpServers: { brittle: { type: "http", url: "https://brittle.example/mcp" } },
+      maxAttempts: 1,
+      retryDelayMs: 0,
+      circuitBreakers: discoveryBreakers,
+      now: () => discoveryClock,
+      emitMcpMetric: (m) => discoveryMetrics.push(m.event),
+      createClient: brokenDiscovery,
+    })
+  for (let i = 0; i < 4; i++) await buildBroken()
+  assert.equal(discoveryDials, 3)
+  assert.ok(discoveryMetrics.includes("circuit_open"))
+  assert.equal([...discoveryBreakers.values()][0]?.failures, 3)
+  // Once the cooldown lapses and discovery succeeds, the breaker resets.
+  discoveryClock += 30_001
+  discoveryHealthy = true
+  await buildBroken()
+  assert.equal(discoveryDials, 4)
+  assert.equal(discoveryBreakers.size, 0)
+
   // Per-server entry.timeout overrides connectTimeoutMs.
   const warnings: string[] = []
   await buildAiSdkMcpTools({
