@@ -8,7 +8,10 @@ jest.mock("next-intl", () => ({
 }))
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
-jest.mock("@cognia/logging", () => ({ loggers: { mcp: { info: jest.fn(), error: jest.fn() } } }))
+jest.mock("@cognia/logging", () => ({
+  loggers: { mcp: { info: jest.fn(), error: jest.fn() }, native: { child: () => ({}) } },
+}))
+jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 
 // Faithful useLiveQuery stand-in: returns undefined on first render, resolves
 // the querier async, and retains the stale previous value across dep changes —
@@ -43,6 +46,28 @@ jest.mock("@/lib/db/mcp-servers", () => ({
 jest.mock("@/lib/mcp/presets", () => ({ applyPresetFields: jest.fn(() => ({})) }))
 jest.mock("./server-seed", () => ({ blankServerSeed: jest.fn().mockResolvedValue({}) }))
 
+const mockRefreshAgentStatuses = jest.fn()
+const mockAgentStatusRef: {
+  statuses: Array<{
+    agent: { id: string; writable: boolean }
+    exists: boolean
+    parseError?: string
+  }>
+  drift: Record<string, { missing: string[]; unmanaged: string[] }>
+} = { statuses: [], drift: {} }
+
+jest.mock("@/hooks/agent/use-agent-status", () => ({
+  refreshAgentStatuses: () => mockRefreshAgentStatuses(),
+  useAgentStatuses: () => ({
+    statuses: mockAgentStatusRef.statuses,
+    drift: mockAgentStatusRef.drift,
+    loading: false,
+    projectedCount: {},
+    projectedNames: {},
+    refresh: mockRefreshAgentStatuses,
+  }),
+}))
+
 jest.mock("./mcp-my-servers-tab", () => ({
   McpMyServersTab: () => <div data-testid="t-servers" />,
 }))
@@ -50,9 +75,11 @@ jest.mock("./mcp-preset-grid", () => ({
   McpPresetGrid: ({
     existingNames,
     onPresetSelected,
+    onOpenWorkspaceImport,
   }: {
     existingNames: string[]
     onPresetSelected: (p: unknown, v: Record<string, string>) => void
+    onOpenWorkspaceImport?: () => void
   }) => (
     <div data-testid="t-presets" data-existing={JSON.stringify(existingNames)}>
       <button
@@ -78,15 +105,18 @@ jest.mock("./mcp-preset-grid", () => ({
       >
         pick-real
       </button>
+      {onOpenWorkspaceImport && (
+        <button onClick={onOpenWorkspaceImport}>open-workspace-import</button>
+      )}
     </div>
   ),
 }))
 jest.mock("./mcp-health-tab", () => ({ McpHealthTab: () => <div data-testid="t-health" /> }))
-// Header children with their own suites; both reach for Tauri IPC on mount.
 jest.mock("../mcp-import-dialog", () => ({
-  McpImportDialog: () => <div data-testid="t-import" />,
+  McpImportDialog: ({ open, initialAgent }: { open?: boolean; initialAgent?: string | null }) => (
+    <div data-testid="t-import" data-open={String(Boolean(open))} data-agent={initialAgent ?? ""} />
+  ),
 }))
-jest.mock("../mcp-agent-chip-group", () => ({ refreshAgentAvailability: jest.fn() }))
 jest.mock("./mcp-transfer-dialog", () => ({
   McpTransferDialog: () => <div data-testid="t-transfer" />,
 }))
@@ -96,7 +126,13 @@ jest.mock("./mcp-export-dialog", () => ({
 jest.mock("../mcp-agent-status-bar", () => ({
   McpAgentStatusBar: () => <div data-testid="t-agents" />,
 }))
-jest.mock("../mcp-drift-banner", () => ({ McpDriftBanner: () => <div /> }))
+jest.mock("../mcp-drift-banner", () => ({
+  McpDriftBanner: ({ onImportAgent }: { onImportAgent?: (id: string) => void }) => (
+    <div data-testid="t-drift">
+      <button onClick={() => onImportAgent?.("cursor")}>drift-import-cursor</button>
+    </div>
+  ),
+}))
 jest.mock("@/components/settings/common/related-sections-strip", () => ({
   RelatedSectionsStrip: () => <div />,
   CLAUDE_CODE_RELATED: [],
@@ -113,7 +149,6 @@ jest.mock("./mcp-server-editor", () => {
       onSave: (d: unknown) => void
       onCancel: () => void
     }) => {
-      // Mirror the real editor: fields are seeded from `initial` ONCE at mount.
       const [seeded] = React.useState(initial)
       return (
         <div data-testid="server-editor" data-seeded={JSON.stringify(seeded.config)}>
@@ -148,10 +183,6 @@ import {
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { McpPanel } from "./mcp-panel"
-
-// The header's secondary buttons carry tooltips, which need the provider the
-// app runtime mounts.
-const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import {
   createMcpServer,
@@ -161,10 +192,15 @@ import {
   listMcpServers,
 } from "@/lib/db/mcp-servers"
 
+const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper: TooltipProvider })
+
 beforeEach(() => {
   ;(createMcpServer as jest.Mock).mockClear()
   ;(updateMcpServer as jest.Mock).mockClear()
   ;(deleteMcpServer as jest.Mock).mockClear()
+  mockRefreshAgentStatuses.mockClear()
+  mockAgentStatusRef.statuses = []
+  mockAgentStatusRef.drift = {}
   ;(createMcpServer as jest.Mock).mockResolvedValue({ id: "mcp_new" })
   ;(getMcpServer as jest.Mock).mockReset().mockResolvedValue(undefined)
   ;(listMcpServers as jest.Mock).mockReset().mockResolvedValue([])
@@ -173,13 +209,14 @@ beforeEach(() => {
     editorTarget: null,
     deleteTarget: null,
     detailServerId: null,
+    importOpen: false,
+    importAgent: null,
     transferOpen: false,
     exportTarget: null,
     search: "",
   })
 })
 
-// Synchronous assertions still need the initial live-query snapshot to settle.
 async function renderReadyPanel() {
   await act(async () => {
     render(<McpPanel />)
@@ -187,34 +224,93 @@ async function renderReadyPanel() {
 }
 
 describe("McpPanel", () => {
-  it("renders the four tabs and the My Servers tab by default", async () => {
+  it("renders the four tabs with server count and the My Servers tab by default", async () => {
     await renderReadyPanel()
     const tabs = screen.getAllByRole("tab")
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["myServers", "presets", "agents", "health"])
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "myServers0",
+      "presets",
+      "agents",
+      "health",
+    ])
     expect(screen.getByRole("tablist", { name: "label" })).toBeInTheDocument()
     expect(screen.getByTestId("panel-tab-my-servers")).toHaveAttribute("data-state", "active")
     expect(screen.getByTestId("t-servers")).toBeInTheDocument()
   })
 
-  it("draws Add server as the primary button, last in the header", async () => {
-    render(<McpPanel />)
+  it("badges the Agent Sync tab when writable detected agents have missing servers", async () => {
+    mockAgentStatusRef.statuses = [{ agent: { id: "cursor", writable: true }, exists: true }]
+    mockAgentStatusRef.drift = { cursor: { missing: ["github"], unmanaged: [] } }
+    await renderReadyPanel()
+    expect(screen.getByTestId("panel-tab-agents")).toHaveTextContent('driftBadge:{"count":1}')
+  })
+
+  it("draws Add server split primary button last in the header and routes creation menu items", async () => {
+    const user = userEvent.setup()
+    await renderReadyPanel()
     const strip = screen.getByTestId("feature-header-actions")
-    const add = within(strip).getByTestId("mcp-add-server")
-    expect(strip.lastElementChild).toBe(add)
+    const split = strip.lastElementChild as HTMLElement
+    expect(split).toHaveAttribute("data-slot", "feature-header-primary-split")
+    const add = within(split).getByTestId("mcp-add-server")
     expect(add).toHaveTextContent("addServer")
     fireEvent.click(add)
     await waitFor(() => expect(useMcpPanelStore.getState().editorTarget).not.toBeNull())
+    act(() => useMcpPanelStore.getState().closeEditor())
+
+    // Split dropdown opens creation/import actions cleanly.
+    await user.click(screen.getByTestId("mcp-add-server-menu"))
+    await user.click(await screen.findByTestId("mcp-open-transfer"))
+    expect(useMcpPanelStore.getState().transferOpen).toBe(true)
+
+    await user.click(screen.getByTestId("mcp-add-server-menu"))
+    await user.click(await screen.findByTestId("mcp-open-import"))
+    expect(useMcpPanelStore.getState().importOpen).toBe(true)
+    expect(screen.getByTestId("t-import")).toHaveAttribute("data-open", "true")
+  })
+
+  it("routes Export all and Refresh agents from the header overflow menu", async () => {
+    const user = userEvent.setup()
+    ;(listMcpServers as jest.Mock).mockResolvedValue([{ name: "a", enabled: true }])
+    await renderReadyPanel()
+
+    const overflow = screen
+      .getByTestId("feature-header-actions")
+      .querySelector('[data-slot="feature-header-overflow"]') as HTMLElement
+    await user.click(overflow)
+    await user.click(await screen.findByTestId("mcp-open-export"))
+    expect(useMcpPanelStore.getState().exportTarget).toEqual({ serverIds: [] })
+
+    await user.click(overflow)
+    await user.click(await screen.findByTestId("mcp-refresh-agents"))
+    expect(mockRefreshAgentStatuses).toHaveBeenCalled()
+  })
+
+  it("disables Export all in the overflow menu while nothing is configured", async () => {
+    const user = userEvent.setup()
+    await renderReadyPanel()
+    const overflow = screen
+      .getByTestId("feature-header-actions")
+      .querySelector('[data-slot="feature-header-overflow"]') as HTMLElement
+    await user.click(overflow)
+    expect(await screen.findByTestId("mcp-open-export")).toHaveAttribute("aria-disabled", "true")
   })
 
   it("swaps the tab body without ever mounting two tabs at once", async () => {
     render(<McpPanel />)
-    // Radix selects a tab on mousedown/focus, not click, so drive it with
-    // user-event rather than fireEvent.click.
     await userEvent.setup().click(screen.getByText("presets"))
     expect(await screen.findByTestId("t-presets")).toBeInTheDocument()
-    // `mode="wait"` is what keeps the frame from briefly holding both panels,
-    // which is what made the old panel jump on every tab switch.
     expect(screen.queryByTestId("t-servers")).not.toBeInTheDocument()
+  })
+
+  it("renders Drift Banner above Agent Status Bar on the Agents tab and wires unmanaged import", async () => {
+    useMcpPanelStore.setState({ activeTab: "agents" })
+    await renderReadyPanel()
+    const drift = screen.getByTestId("t-drift")
+    const agents = screen.getByTestId("t-agents")
+    expect(drift.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(screen.getByText("drift-import-cursor"))
+    expect(useMcpPanelStore.getState().importOpen).toBe(true)
+    expect(useMcpPanelStore.getState().importAgent).toBe("cursor")
   })
 
   it("switches to the health tab", async () => {
@@ -234,26 +330,6 @@ describe("McpPanel", () => {
         'counts:{"enabled":1,"total":2}'
       )
     )
-  })
-
-  it("opens the paste dialog from the header", async () => {
-    await renderReadyPanel()
-    fireEvent.click(screen.getByTestId("mcp-open-transfer"))
-    expect(useMcpPanelStore.getState().transferOpen).toBe(true)
-  })
-
-  it("exports every server when the header action is used", async () => {
-    ;(listMcpServers as jest.Mock).mockResolvedValue([{ name: "a", enabled: true }])
-    render(<McpPanel />)
-    await waitFor(() => expect(screen.getByTestId("mcp-open-export")).toBeEnabled())
-    fireEvent.click(screen.getByTestId("mcp-open-export"))
-    // An empty id list means "everything", which is what the dialog resolves.
-    expect(useMcpPanelStore.getState().exportTarget).toEqual({ serverIds: [] })
-  })
-
-  it("disables the export action while nothing is configured", async () => {
-    await renderReadyPanel()
-    expect(screen.getByTestId("mcp-open-export")).toBeDisabled()
   })
 
   it("opens the editor sheet when an editor target is set", async () => {
@@ -349,7 +425,6 @@ describe("McpPanel", () => {
   })
 
   it("does not mount the editor before the edited row resolves", async () => {
-    // Never-resolving load: the editor must stay unmounted instead of seeding blanks.
     ;(getMcpServer as jest.Mock).mockReturnValue(new Promise(() => {}))
     useMcpPanelStore.setState({ editorTarget: { mode: "edit", serverId: "srv1" } })
     await renderReadyPanel()

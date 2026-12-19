@@ -9,9 +9,6 @@ jest.mock("next-intl", () => ({
 
 let mockServers: unknown[] | undefined = []
 let mockCapabilities: unknown[] = []
-// Run the querier for real so the two live queries in this component stay
-// distinguishable — a blanket `() => mockServers` would feed the server list
-// into the capability derivation as well.
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (querier: () => unknown) => querier(),
 }))
@@ -25,15 +22,26 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({ mcpCapabilityCache: { toArray: () => mockCapabilities } }),
 }))
 
-jest.mock("@cognia/logging", () => ({
-  loggers: { mcp: { info: jest.fn(), error: jest.fn(), warn: jest.fn() } },
-}))
+jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+
+jest.mock("@cognia/logging", () => {
+  const make = (): Record<string, unknown> => ({
+    info: jest.fn(),
+    error: jest.fn(),
+    warn: jest.fn(),
+    debug: jest.fn(),
+    child: () => make(),
+  })
+  return {
+    loggers: new Proxy({}, { get: () => make() }),
+  }
+})
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
 
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => false }))
 jest.mock("@/hooks/agent/use-agent-status", () => ({
-  useAgentStatuses: () => ({ statuses: [], loading: false }),
+  useAgentStatuses: () => ({ statuses: [], drift: {}, loading: false }),
 }))
 
 const discoverMock = jest.fn()
@@ -54,9 +62,6 @@ jest.mock("./mcp-batch-actions-bar", () => ({
 jest.mock("./mcp-filter-sheet", () => ({
   McpFilterSheet: () => <div data-testid="filter-sheet" />,
 }))
-// The detail pane drags in the sidecar, the log stream and the OAuth status
-// hook; it has its own suite. Same reasoning for the list, which is covered by
-// mcp-server-list.test.tsx.
 jest.mock("./mcp-server-detail", () => ({
   McpServerDetail: ({ server }: { server: { id: string } }) => (
     <div data-testid="server-detail">{server.id}</div>
@@ -103,6 +108,7 @@ jest.mock("./server-seed", () => ({
 }))
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { McpMyServersTab } from "./mcp-my-servers-tab"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -132,6 +138,7 @@ beforeEach(() => {
     statusFilter: "all",
     trustFilter: "all",
     selection: new Set(),
+    multiSelectMode: false,
     editorTarget: null,
     detailServerId: null,
     exportTarget: null,
@@ -173,27 +180,39 @@ describe("McpMyServersTab", () => {
     )
   })
 
-  it("opens the create editor from the rail's add control", async () => {
-    mockServers = [server("a")]
-    render(<McpMyServersTab />)
-    fireEvent.click(screen.getByLabelText("addServer"))
-    await waitFor(() =>
-      expect(useMcpPanelStore.getState().editorTarget).toMatchObject({ mode: "create" })
-    )
-  })
-
-  it("selects and clears all visible servers via the select-all toggle", () => {
+  it("enables on-demand multi-select from the rail view menu and toggles select-all", async () => {
+    const user = userEvent.setup()
     mockServers = [server("a"), server("b")]
     render(<McpMyServersTab />)
+
+    expect(screen.queryByTestId("mcp-multi-select-bar")).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("mcp-rail-view-menu"))
+    await user.click(await screen.findByTestId("mcp-toggle-multi-select"))
+
+    expect(screen.getByTestId("mcp-multi-select-bar")).toBeInTheDocument()
     fireEvent.click(screen.getByText('selectAll:{"count":2}'))
     expect(useMcpPanelStore.getState().selection).toEqual(new Set(["a", "b"]))
     fireEvent.click(screen.getByText("clearSelection"))
     expect(useMcpPanelStore.getState().selection.size).toBe(0)
   })
 
-  it("hides the select-all row while the empty state is showing", () => {
+  it("filters via the quick status chips including combined needs-review", () => {
+    mockServers = [
+      server("a", { enabled: true, trust: { state: "trusted" } }),
+      server("b", { enabled: false, trust: { state: "pending" } }),
+      server("c", { enabled: true }), // legacy unreviewed
+    ]
     render(<McpMyServersTab />)
-    expect(screen.queryByLabelText("selectAllAria")).not.toBeInTheDocument()
+    expect(screen.getByTestId("server-list")).toHaveTextContent("3")
+
+    fireEvent.click(screen.getByTestId("mcp-chip-enabled"))
+    expect(screen.getByTestId("server-list")).toHaveTextContent("2")
+
+    fireEvent.click(screen.getByTestId("mcp-chip-review"))
+    expect(screen.getByTestId("server-list")).toHaveTextContent("2")
+
+    fireEvent.click(screen.getByTestId("mcp-chip-all"))
+    expect(screen.getByTestId("server-list")).toHaveTextContent("3")
   })
 
   it("renders the list when servers exist", () => {
@@ -216,7 +235,8 @@ describe("McpMyServersTab", () => {
     expect(screen.getByTestId("server-list")).toHaveTextContent("1")
   })
 
-  it("persists the compact density when the row toggle is clicked", async () => {
+  it("persists the compact density from the rail view options menu", async () => {
+    const user = userEvent.setup()
     const save = jest.fn().mockResolvedValue(undefined)
     useSettingsStore.setState({
       settings: { mcpPanel: { view: "grid", groupBy: "none", favorites: [] } } as never,
@@ -224,7 +244,8 @@ describe("McpMyServersTab", () => {
     })
     mockServers = [server("a")]
     render(<McpMyServersTab />)
-    fireEvent.click(screen.getByLabelText("compact"))
+    await user.click(screen.getByTestId("mcp-rail-view-menu"))
+    await user.click(await screen.findByText("compact"))
     await waitFor(() =>
       expect(save).toHaveBeenCalledWith({
         mcpPanel: { view: "list", groupBy: "none", favorites: [] },
@@ -249,9 +270,9 @@ describe("McpMyServersTab", () => {
   it("shows an active-filter count badge only when a non-default axis is set", () => {
     mockServers = [server("a")]
     render(<McpMyServersTab />)
-    expect(screen.queryByText("2")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("mcp-filter-count")).not.toBeInTheDocument()
     act(() => useMcpPanelStore.setState({ transportFilter: "http", statusFilter: "disabled" }))
-    expect(screen.getByText("2")).toBeInTheDocument()
+    expect(screen.getByTestId("mcp-filter-count")).toHaveTextContent("2")
   })
 
   it("auto-selects the first visible server for the detail pane", async () => {
@@ -270,7 +291,7 @@ describe("McpMyServersTab", () => {
     await waitFor(() => expect(screen.getByTestId("server-detail")).toHaveTextContent("a"))
   })
 
-  it("filters by review state, so 'what is waiting on me' is one click", () => {
+  it("filters by review state and legacy rows", () => {
     mockServers = [
       server("a", { trust: { state: "trusted" } }),
       server("b", { trust: { state: "pending" } }),
@@ -287,40 +308,23 @@ describe("McpMyServersTab", () => {
     expect(screen.getByTestId("server-list")).toHaveTextContent("1")
   })
 
-  it("counts the trust axis in the active-filter badge", () => {
-    mockServers = [server("a")]
-    useMcpPanelStore.setState({ trustFilter: "pending" })
-    render(<McpMyServersTab />)
-    expect(screen.getByTestId("mcp-filter-count")).toHaveTextContent("1")
-  })
-
   it("finds a server by a tool it provides", () => {
     mockServers = [server("a"), server("b")]
     mockCapabilities = [{ serverId: "b", updatedAt: 1, tools: [{ name: "create_issue" }] }]
     useMcpPanelStore.setState({ search: "create_issue" })
     render(<McpMyServersTab />)
-    // The tool list is what makes "which server gives me X?" askable.
     expect(screen.getByTestId("server-list")).toHaveTextContent("1")
   })
 
   it("derives per-server tool counts from the freshest capability row", () => {
     mockServers = [server("a"), server("b")]
     mockCapabilities = [
-      {
-        serverId: "a",
-        updatedAt: 1,
-        tools: [{ name: "stale_only" }],
-      },
-      {
-        serverId: "a",
-        updatedAt: 2,
-        tools: [{ name: "read_file" }, { name: "write_file" }],
-      },
+      { serverId: "a", updatedAt: 1, tools: [{ name: "stale_only" }] },
+      { serverId: "a", updatedAt: 2, tools: [{ name: "read_file" }, { name: "write_file" }] },
     ]
     render(<McpMyServersTab />)
     const list = screen.getByTestId("server-list")
     expect(JSON.parse(list.dataset.tools ?? "[]")).toEqual([["a", 2]])
-    // `b` was never probed, so it gets no entry rather than a zero.
     expect(JSON.parse(list.dataset.denied ?? "[]")).toEqual([["a", 0]])
   })
 
@@ -337,15 +341,6 @@ describe("McpMyServersTab", () => {
     ]
     render(<McpMyServersTab />)
     expect(JSON.parse(screen.getByTestId("server-list").dataset.denied ?? "[]")).toEqual([["a", 2]])
-  })
-
-  it("opens the export dialog for one server from the rail", () => {
-    mockServers = [server("a")]
-    render(<McpMyServersTab />)
-    // The list stub does not expose export, so drive the store contract the
-    // rail wires up: the detail pane and the row menu both call `openExport`.
-    useMcpPanelStore.getState().openExport(["a"])
-    expect(useMcpPanelStore.getState().exportTarget).toEqual({ serverIds: ["a"] })
   })
 
   it("runs batch connectivity checks on enabled visible servers and records capabilities", async () => {

@@ -79,15 +79,33 @@ describe("McpServerRow", () => {
     expect(handlers.onOpen).toHaveBeenCalledWith("mcp_1")
   })
 
-  it("does not open the detail pane when the enable switch is used", () => {
+  it("does not open the detail pane when the enable switch is used by click or keyboard", () => {
     renderRow()
-    fireEvent.click(screen.getByRole("switch"))
+    const sw = screen.getByRole("switch")
+    fireEvent.keyDown(sw, { key: "Enter" })
+    fireEvent.keyDown(sw, { key: " " })
+    expect(handlers.onOpen).not.toHaveBeenCalled()
+    fireEvent.click(sw)
     expect(handlers.onToggle).toHaveBeenCalledWith(false)
     expect(handlers.onOpen).not.toHaveBeenCalled()
   })
 
-  it("does not open the detail pane when the batch checkbox is used", () => {
-    renderRow()
+  it("hides the batch checkbox by default and does not open the detail pane when clicked in multi-select mode", () => {
+    const { rerender } = renderRow()
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+
+    rerender(
+      <McpServerRow
+        server={server}
+        active={false}
+        selected={false}
+        showCheckbox
+        favorite={false}
+        density="comfortable"
+        tabIndex={0}
+        {...handlers}
+      />
+    )
     fireEvent.click(screen.getByRole("checkbox"))
     expect(handlers.onToggleSelect).toHaveBeenCalledWith("mcp_1")
     expect(handlers.onOpen).not.toHaveBeenCalled()

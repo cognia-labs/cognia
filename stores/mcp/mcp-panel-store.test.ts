@@ -62,11 +62,27 @@ describe("useMcpPanelStore", () => {
   })
 
   it("selectAll replaces the set and clearSelection empties it", () => {
-    const { selectAll, clearSelection } = useMcpPanelStore.getState()
+    const { selectAll, clearSelection, setMultiSelectMode } = useMcpPanelStore.getState()
     selectAll(["a", "b", "c"])
     expect(useMcpPanelStore.getState().selection.size).toBe(3)
+    expect(useMcpPanelStore.getState().multiSelectMode).toBe(true)
+    setMultiSelectMode(false)
+    expect(useMcpPanelStore.getState().multiSelectMode).toBe(false)
+    expect(useMcpPanelStore.getState().selection.size).toBe(0)
+    selectAll(["a"])
     clearSelection()
     expect(useMcpPanelStore.getState().selection.size).toBe(0)
+    expect(useMcpPanelStore.getState().multiSelectMode).toBe(false)
+  })
+
+  it("opens and closes controlled import dialog state with optional agent", () => {
+    const { openImport, closeImport } = useMcpPanelStore.getState()
+    openImport("cursor")
+    expect(useMcpPanelStore.getState().importOpen).toBe(true)
+    expect(useMcpPanelStore.getState().importAgent).toBe("cursor")
+    closeImport()
+    expect(useMcpPanelStore.getState().importOpen).toBe(false)
+    expect(useMcpPanelStore.getState().importAgent).toBeNull()
   })
 
   it("opens create / edit editor targets and closes them", () => {

@@ -21,6 +21,7 @@ import { getMcpServer } from "@/lib/db/mcp-servers"
 import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
 import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
+import { mcpChatTokenPart, mcpResourceMentionPrefix } from "@/lib/mcp/server-definition"
 import { registerSlashCommand, unregisterSlashCommand } from "@/lib/slash-commands/registry"
 
 type Discovery = Pick<McpCapabilityCacheRow, "resources" | "prompts">
@@ -32,20 +33,6 @@ interface RegisteredMcpChatSurface {
 }
 
 const registrations = new Map<string, RegisteredMcpChatSurface>()
-
-function commandTokenPart(value: string): string {
-  return value
-    .normalize("NFKD")
-    .replace(/[^a-zA-Z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .toLowerCase()
-}
-
-function providerPrefix(server: McpServer): string {
-  const name = commandTokenPart(server.name) || "mcp"
-  const suffix = commandTokenPart(server.id).slice(-8)
-  return `${name}${suffix ? `-${suffix}` : ""}:`
-}
 
 /**
  * The server as the Registry holds it NOW, credentials resolved. These entry
@@ -126,7 +113,7 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
   const providerId = `mcp:${server.id}`
   return {
     id: providerId,
-    mentionPrefix: providerPrefix(server),
+    mentionPrefix: mcpResourceMentionPrefix(server),
     kinds: ["resource"],
     hosts: ["tauri", "web", "headless"],
     async listAccounts() {
@@ -217,7 +204,7 @@ export function syncMcpChatSurfaces(server: McpServer, discovery: Discovery): vo
 
   const commandIds = discovery.prompts.map((prompt) => {
     const commandId = `external-mcp:${server.id}:${prompt.name}`
-    const token = `mcp__${commandTokenPart(server.name) || "server"}__${commandTokenPart(prompt.name) || "prompt"}`
+    const token = `mcp__${mcpChatTokenPart(server.name) || "server"}__${mcpChatTokenPart(prompt.name) || "prompt"}`
     registerSlashCommand({
       id: commandId,
       name: token,
@@ -275,17 +262,12 @@ export function syncManagedMcpChatSurfaces(server: McpServer, discovery: Discove
   syncMcpChatSurfaces(server, discovery)
 }
 
-/** Alias for `unregisterMcpChatSurfaces` scoped to managed MCP servers. */
-export function unregisterManagedMcpChatSurfaces(serverId: string): boolean {
-  return unregisterMcpChatSurfaces(serverId)
-}
-
 /** Unregister all managed MCP chat surfaces belonging to `pluginId` and return the count removed. */
 export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): number {
   const serverIds = [...registrations.entries()]
     .filter(([, registration]) => registration.pluginId === pluginId)
     .map(([serverId]) => serverId)
-  serverIds.forEach(unregisterManagedMcpChatSurfaces)
+  serverIds.forEach(unregisterMcpChatSurfaces)
   return serverIds.length
 }
 
@@ -336,5 +318,5 @@ export async function hydrateMcpChatSurfaces(): Promise<number> {
 
 /** Unregister all tracked MCP chat surface registrations in unit tests. */
 export function __resetManagedMcpChatSurfacesForTesting(): void {
-  ;[...registrations.keys()].forEach(unregisterManagedMcpChatSurfaces)
+  ;[...registrations.keys()].forEach(unregisterMcpChatSurfaces)
 }

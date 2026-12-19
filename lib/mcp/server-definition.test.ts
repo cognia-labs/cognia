@@ -5,6 +5,9 @@ import {
   McpDefinitionError,
   assertUniqueMcpNamespace,
   fingerprintMcpDefinition,
+  mcpPromptSlashCommand,
+  mcpResourceMention,
+  mcpResourceMentionPrefix,
   normalizeMcpNamespace,
   toMcpServerSummary,
   validateMcpDefinition,
@@ -38,6 +41,15 @@ describe("MCP server definitions", () => {
     expect(() =>
       validateMcpDefinition(server({ toolPermissionRules: [{ name: "", decision: "ask" }] }))
     ).toThrow()
+  })
+
+  it("formats chat @mention prefixes and /mcp__ slash commands matching mcp-chat", () => {
+    const s = server({ id: "srv-1234567890", name: "GitHub.Prod" })
+    expect(mcpResourceMentionPrefix(s)).toBe("github_prod-34567890:")
+    expect(mcpResourceMention(s, "github://repo/README.md")).toBe(
+      "@github_prod-34567890:github://repo/README.md"
+    )
+    expect(mcpPromptSlashCommand(s, "Review PR")).toBe("/mcp__github_prod__review_pr")
   })
   it("normalizes namespaces and rejects case-insensitive duplicates", () => {
     expect(normalizeMcpNamespace("  GitHub  ")).toBe("github")

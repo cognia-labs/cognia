@@ -33,8 +33,7 @@ jest.mock("@/hooks/mcp/use-mcp-server-tools", () => ({
   useMcpServerTools: () => toolsState,
 }))
 
-import { selectOption } from "@/lib/testing/select-option"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { McpToolRulesCard } from "./mcp-tool-rules-card"
 import { updateMcpServer } from "@/lib/db/mcp-servers"
 import type { McpServer } from "@cognia/agent-config-types"
@@ -68,15 +67,38 @@ beforeEach(() => {
 })
 
 describe("McpToolRulesCard", () => {
-  it("persists a portable approval policy and never lets it override a pattern deny", async () => {
+  it("persists a portable approval policy via the 3-way segmented control and locks pattern-denied rows cleanly", async () => {
     render(<McpToolRulesCard server={server({ disallowedToolPatterns: ["write_*"] })} />)
-    await selectOption(screen.getByLabelText('policyAria:{"name":"read_file"}'), "ask")
+    const readGroup = screen.getByRole("radiogroup", { name: 'policyAria:{"name":"read_file"}' })
+    fireEvent.click(within(readGroup).getByRole("radio", { name: "policyAsk" }))
     await waitFor(() =>
       expect(updateMcpServer).toHaveBeenCalledWith("mcp_1", {
         toolPermissionRules: [{ name: "read_file", decision: "ask" }],
       })
     )
-    expect(screen.getByLabelText('policyAria:{"name":"write_file"}')).toBeDisabled()
+    // Pattern-blocked rows show an explicit pattern lock badge rather than a misleading "Always deny" toggle.
+    expect(screen.getByTestId("mcp-tool-pattern-lock-write_file")).toHaveTextContent(
+      'deniedByPattern:{"pattern":"write_*"}'
+    )
+    expect(
+      screen.queryByRole("radiogroup", { name: 'policyAria:{"name":"write_file"}' })
+    ).not.toBeInTheDocument()
+  })
+
+  it("supports WAI-ARIA roving tabindex and Arrow-key navigation on the policy radiogroup", async () => {
+    render(<McpToolRulesCard server={server()} />)
+    const readGroup = screen.getByRole("radiogroup", { name: 'policyAria:{"name":"read_file"}' })
+    const defRadio = within(readGroup).getByRole("radio", { name: "policyDefault" })
+    const askRadio = within(readGroup).getByRole("radio", { name: "policyAsk" })
+    expect(defRadio).toHaveAttribute("tabindex", "0")
+    expect(askRadio).toHaveAttribute("tabindex", "-1")
+
+    fireEvent.keyDown(readGroup, { key: "ArrowRight" })
+    await waitFor(() =>
+      expect(updateMcpServer).toHaveBeenCalledWith("mcp_1", {
+        toolPermissionRules: [{ name: "read_file", decision: "ask" }],
+      })
+    )
   })
   it("renders one switch per discovered tool", () => {
     render(<McpToolRulesCard server={server()} />)

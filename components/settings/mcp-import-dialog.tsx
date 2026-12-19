@@ -10,7 +10,7 @@
 // semantics: on name collision, existing entries WIN — the only thing that
 // changes is the per-agent flag.
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 import { CheckCircle2Icon, DownloadIcon, FolderXIcon, Loader2Icon, ServerIcon } from "lucide-react"
@@ -44,7 +44,7 @@ import { isTauri } from "@/lib/tauri"
 import type { AgentId } from "@cognia/agent-config-types"
 import type { McpImportStrategy } from "@/lib/db/mcp-servers"
 
-import { refreshAgentAvailability } from "./mcp-agent-chip-group"
+import { refreshAgentStatuses } from "@/hooks/agent/use-agent-status"
 import { summarizeServer } from "./mcp/mcp-server-utils"
 
 interface AgentSlot {
@@ -60,24 +60,60 @@ interface AgentSlot {
 }
 
 interface ImportDialogProps {
-  /** Optional render-prop trigger; falls back to a default "Import…" button. */
+  /** Optional render-prop trigger; falls back to a default "Import…" button when uncontrolled. */
   trigger?: React.ReactNode
+  /** Optional controlled open state (omits DialogTrigger when provided). */
+  open?: boolean
+  /** Controlled open-change callback. */
+  onOpenChange?: (open: boolean) => void
+  /** Optional agent to auto-preview when opening in controlled mode. */
+  initialAgent?: AgentId | null
   /** Fires after a successful import so the parent can refresh chip state. */
   onImported?: () => void
 }
 
-export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
+export function McpImportDialog({
+  trigger,
+  open: controlledOpen,
+  onOpenChange,
+  initialAgent = null,
+  onImported,
+}: ImportDialogProps) {
   const t = useTranslations("mcp.import")
   const tRoot = useTranslations("mcp")
-  const [open, setOpen] = useState(false)
+  const isControlled = controlledOpen !== undefined
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const open = isControlled ? controlledOpen : uncontrolledOpen
+  const [prevOpen, setPrevOpen] = useState(open)
   const [slots, setSlots] = useState<AgentSlot[]>([])
   const [picked, setPicked] = useState<AgentId | "project" | null>(null)
+  const [backedOut, setBackedOut] = useState(false)
   const [projectCwd, setProjectCwd] = useState("")
   const [projectError, setProjectError] = useState<string | null>(null)
   const [preview, setPreview] = useState<AgentImportPreview | null>(null)
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [strategy, setStrategy] = useState<McpImportStrategy>("skip")
   const [busy, setBusy] = useState(false)
+  const pickReqRef = useRef(0)
+
+  // Reset step state whenever `open` transitions to false, including external
+  // controlled closes (`closeImport()`) where Radix does not fire onOpenChange.
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open) {
+      setPicked(null)
+      setBackedOut(false)
+      setProjectError(null)
+      setPreview(null)
+      setChosen(new Set())
+      setStrategy("skip")
+    }
+  }
+
+  // Derive the active agent immediately when opened with `initialAgent` so
+  // Step 2 shows its loading spinner instead of flashing the Step 1 picker.
+  const activePicked: AgentId | "project" | null =
+    picked ?? (open && initialAgent && !backedOut ? initialAgent : null)
 
   // Probe each agent on open. Cheap: parallel IPC.
   useEffect(() => {
@@ -118,12 +154,24 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
     }
   }, [open])
 
+  const resetSelection = () => {
+    pickReqRef.current += 1
+    setPicked(null)
+    setBackedOut(true)
+    setProjectError(null)
+    setPreview(null)
+    setChosen(new Set())
+  }
+
   // Reset on close so the next open starts clean. Done in the change
   // callback rather than an effect to avoid a setState-in-effect lint hit.
   const handleOpenChange = (next: boolean) => {
-    setOpen(next)
+    if (!isControlled) setUncontrolledOpen(next)
+    onOpenChange?.(next)
     if (!next) {
+      pickReqRef.current += 1
       setPicked(null)
+      setBackedOut(false)
       setProjectError(null)
       setPreview(null)
       setChosen(new Set())
@@ -131,27 +179,56 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
     }
   }
 
-  const onPick = async (id: AgentId) => {
+  const onPick = useCallback(async (id: AgentId) => {
+    const reqId = ++pickReqRef.current
+    setBackedOut(false)
     setPicked(id)
     setPreview(null)
     setChosen(new Set())
     try {
       const p = await previewAgentImport(id)
+      if (pickReqRef.current !== reqId) return
       loggers.mcp.info("import.previewLoaded", { agent: id, count: p.drafts.length })
       setPreview(p)
       setChosen(new Set(p.drafts.map((d) => d.name)))
     } catch (err) {
+      if (pickReqRef.current !== reqId) return
       loggers.mcp.error("import.previewFailed", err, { agent: id })
       toast.error(err instanceof Error ? err.message : String(err))
     }
-  }
+  }, [])
+
+  // When opened with a pre-targeted agent (e.g. "Import unmanaged" from the
+  // drift banner), load that agent's preview without flashing Step 1 or racing
+  // manual picks.
+  useEffect(() => {
+    if (!open || !initialAgent || backedOut || !isTauri()) return
+    const reqId = ++pickReqRef.current
+    void previewAgentImport(initialAgent)
+      .then((p) => {
+        if (pickReqRef.current !== reqId) return
+        setPreview(p)
+        setChosen(new Set(p.drafts.map((d) => d.name)))
+        loggers.mcp.info("import.previewLoaded", { agent: initialAgent, count: p.drafts.length })
+      })
+      .catch((err) => {
+        if (pickReqRef.current !== reqId) return
+        loggers.mcp.error("import.previewFailed", err, { agent: initialAgent })
+        toast.error(err instanceof Error ? err.message : String(err))
+      })
+    return () => {
+      pickReqRef.current += 1
+    }
+  }, [open, initialAgent, backedOut])
 
   const onPickProject = async () => {
     const cwd = projectCwd.trim()
     if (!cwd) return
+    const reqId = ++pickReqRef.current
     setProjectError(null)
     try {
       const p = await previewProjectMcpImport(cwd)
+      if (pickReqRef.current !== reqId) return
       if (!p.exists) {
         setProjectError(t("projectNotFound"))
         return
@@ -160,6 +237,7 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
         setProjectError(t("projectParseError", { error: p.parseError }))
         return
       }
+      setBackedOut(false)
       setPicked("project")
       setPreview({
         agent: "claude-code",
@@ -169,26 +247,33 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
       })
       setChosen(new Set(p.drafts.map((d) => d.name)))
     } catch (err) {
+      if (pickReqRef.current !== reqId) return
       setProjectError(err instanceof Error ? err.message : String(err))
     }
   }
 
+  const slotsBy = new Map(slots.map((s) => [s.id, s]))
+  const pickedSlot =
+    activePicked && activePicked !== "project" ? (slotsBy.get(activePicked) ?? null) : null
+  const pickedLabel =
+    activePicked === "project" ? t("projectTitle") : (pickedSlot?.displayName ?? activePicked ?? "")
+
   const onConfirm = async () => {
-    if (!picked || !preview) return
+    if (!activePicked || !preview) return
     setBusy(true)
     try {
       const filtered = preview.drafts.filter((d) => chosen.has(d.name))
       loggers.mcp.info("import.confirmStarted", {
-        agent: picked,
+        agent: activePicked,
         selected: filtered.length,
         strategy,
       })
       const result =
-        picked === "project"
+        activePicked === "project"
           ? await importFromProjectWithSelection(filtered, strategy)
-          : await importFromAgentWithSelection(picked, filtered, strategy)
+          : await importFromAgentWithSelection(activePicked, filtered, strategy)
       loggers.mcp.info("import.completed", {
-        agent: picked,
+        agent: activePicked,
         created: result.created,
         updated: result.updated,
         skipped: result.skipped,
@@ -201,34 +286,33 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
       if (result.errored.length > 0) parts.push(t("errored", { count: result.errored.length }))
       toast.success(
         t("summary", {
-          agent: picked,
+          agent: pickedLabel,
           parts: parts.join(", ") || t("summaryNoChanges"),
         })
       )
-      refreshAgentAvailability()
+      refreshAgentStatuses()
       onImported?.()
       handleOpenChange(false)
     } catch (err) {
-      loggers.mcp.error("import.failed", err, { agent: picked })
+      loggers.mcp.error("import.failed", err, { agent: activePicked })
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
   }
 
-  const slotsBy = new Map(slots.map((s) => [s.id, s]))
-  const pickedSlot = picked && picked !== "project" ? (slotsBy.get(picked) ?? null) : null
-
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger asChild>
-        {trigger ?? (
-          <Button size="sm" variant="outline" disabled={!isTauri()}>
-            <DownloadIcon className="mr-1.5 size-3.5" />
-            {tRoot("importLabel")}
-          </Button>
-        )}
-      </DialogTrigger>
+      {!isControlled && (
+        <DialogTrigger asChild>
+          {trigger ?? (
+            <Button size="sm" variant="outline" disabled={!isTauri()}>
+              <DownloadIcon className="mr-1.5 size-3.5" />
+              {tRoot("importLabel")}
+            </Button>
+          )}
+        </DialogTrigger>
+      )}
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -236,12 +320,7 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
             {t("title")}
           </DialogTitle>
           <DialogDescription>
-            {picked == null
-              ? t("pickAgent")
-              : t("reviewing", {
-                  agent:
-                    picked === "project" ? t("projectTitle") : (pickedSlot?.displayName ?? picked),
-                })}
+            {activePicked == null ? t("pickAgent") : t("reviewing", { agent: pickedLabel })}
           </DialogDescription>
         </DialogHeader>
 
@@ -249,7 +328,7 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
           <div className="rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
             {t("desktopOnly")}
           </div>
-        ) : picked == null ? (
+        ) : activePicked == null ? (
           <div className="space-y-3">
             <div className="space-y-1.5 rounded-md border bg-muted/40 p-3">
               <Label className="text-xs font-medium">{t("projectTitle")}</Label>
@@ -303,8 +382,8 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
         )}
 
         <DialogFooter className="gap-2">
-          {picked != null && (
-            <Button variant="ghost" size="sm" onClick={() => setPicked(null)}>
+          {activePicked != null && (
+            <Button variant="ghost" size="sm" onClick={resetSelection}>
               {t("back")}
             </Button>
           )}
@@ -314,7 +393,7 @@ export function McpImportDialog({ trigger, onImported }: ImportDialogProps) {
           </Button>
           <Button
             size="sm"
-            disabled={!preview || chosen.size === 0 || busy}
+            disabled={!activePicked || !preview || chosen.size === 0 || busy}
             onClick={() => void onConfirm()}
           >
             {busy ? t("importing") : t("importN", { count: chosen.size })}

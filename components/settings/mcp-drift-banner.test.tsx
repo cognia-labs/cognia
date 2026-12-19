@@ -15,16 +15,21 @@ jest.mock("@/hooks/agent", () => ({
         parseError: null,
       },
     ],
-    drift: { "claude-code": { missing: ["server-a"], unmanaged: [] } },
+    drift: { "claude-code": { missing: ["server-a"], unmanaged: ["server-ext"] } },
     refresh: jest.fn(),
   }),
 }))
 
-it("expands drift details through the shared Button primitive", () => {
-  render(<McpDriftBanner />)
+it("expands drift details and routes unmanaged import back to the caller", () => {
+  const onImportAgent = jest.fn()
+  render(<McpDriftBanner onImportAgent={onImportAgent} />)
 
   const trigger = screen.getByRole("button", { name: "Claude Code" })
   expect(trigger).toHaveAttribute("data-slot", "button")
   fireEvent.click(trigger)
   expect(screen.getByText("server-a")).toBeInTheDocument()
+  expect(screen.getByText("server-ext")).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole("button", { name: "importUnmanaged" }))
+  expect(onImportAgent).toHaveBeenCalledWith("claude-code")
 })

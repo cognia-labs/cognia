@@ -9,23 +9,42 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import { mcpOAuthAuthenticate, mcpOAuthClear } from "@/lib/mcp/oauth-tauri"
-import { useMcpOAuthStatus } from "@/hooks/mcp/use-mcp-oauth-status"
+import { useMcpOAuthStatus, type McpOAuthUiStatus } from "@/hooks/mcp/use-mcp-oauth-status"
 import type { McpServer } from "@cognia/agent-config-types"
 
 export interface McpAuthButtonProps {
   server: McpServer
+  /** Optional parent-owned OAuth status & mutex so detail header/banner and auth card never race. */
+  oauthState?: {
+    status: McpOAuthUiStatus
+    refetch: () => Promise<void>
+    busy?: boolean
+    onAuthenticate?: () => Promise<void>
+  }
 }
 
 /**
  * Per-server OAuth affordance for the MCP panel. stdio servers render nothing
  * (OAuth applies to remote transports only). Remote servers show an auth-status
- * pill plus Authenticate / Re-authenticate / Sign-out actions. The interactive
- * flow runs in a Node helper spawned by the Tauri `mcp_oauth_authenticate`
- * command; tokens land in the OS keyring and are injected as a bearer header at
- * send time (the Agent SDK exposes no live `authProvider`, hence the note).
+ * pill plus Authenticate / Re-authenticate / Sign-out actions.
  */
-export function McpAuthButton({ server }: McpAuthButtonProps) {
-  const t = useTranslations("mcp.auth")
+export function McpAuthButton({ server, oauthState }: McpAuthButtonProps) {
+  if (server.transport === "stdio") return null
+  if (oauthState) {
+    return (
+      <McpAuthButtonView
+        server={server}
+        status={oauthState.status}
+        refetch={oauthState.refetch}
+        externalBusy={oauthState.busy}
+        externalAuthenticate={oauthState.onAuthenticate}
+      />
+    )
+  }
+  return <McpAuthButtonSelfProbing server={server} />
+}
+
+function McpAuthButtonSelfProbing({ server }: { server: McpServer }) {
   const descriptor = useMemo(
     () => ({ transport: server.transport, config: server.config }),
     [server.transport, server.config]
@@ -36,17 +55,41 @@ export function McpAuthButton({ server }: McpAuthButtonProps) {
     server.name,
     descriptor
   )
-  const [busy, setBusy] = useState(false)
+  return <McpAuthButtonView server={server} status={status} refetch={refetch} />
+}
 
-  if (server.transport === "stdio") return null
+function McpAuthButtonView({
+  server,
+  status,
+  refetch,
+  externalBusy = false,
+  externalAuthenticate,
+}: {
+  server: McpServer
+  status: McpOAuthUiStatus
+  refetch: () => Promise<void>
+  externalBusy?: boolean
+  externalAuthenticate?: () => Promise<void>
+}) {
+  const t = useTranslations("mcp.auth")
+  const descriptor = useMemo(
+    () => ({ transport: server.transport, config: server.config }),
+    [server.transport, server.config]
+  )
+  const [localBusy, setLocalBusy] = useState(false)
+  const busy = localBusy || externalBusy
 
   const authenticate = async () => {
     if (busy) return
+    if (externalAuthenticate) {
+      await externalAuthenticate()
+      return
+    }
     if (!isTauri()) {
       toast.error(t("desktopOnly"))
       return
     }
-    setBusy(true)
+    setLocalBusy(true)
     try {
       const res = await mcpOAuthAuthenticate(server.id, descriptor)
       if (res.ok) toast.success(t("success", { name: server.name }))
@@ -58,18 +101,18 @@ export function McpAuthButton({ server }: McpAuthButtonProps) {
         t("error", { name: server.name, message: err instanceof Error ? err.message : String(err) })
       )
     } finally {
-      setBusy(false)
+      setLocalBusy(false)
     }
   }
 
   const signOut = async () => {
     if (busy) return
-    setBusy(true)
+    setLocalBusy(true)
     try {
       await mcpOAuthClear(server.id, server.name, descriptor)
       await refetch()
     } finally {
-      setBusy(false)
+      setLocalBusy(false)
     }
   }
 

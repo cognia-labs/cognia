@@ -8,12 +8,21 @@ jest.mock("next-intl", () => ({
 }))
 
 jest.mock("./mcp-server-list", () => ({
-  McpServerList: ({ servers }: { servers: { id: string }[] }) => (
-    <div data-testid="server-list">{servers.length}</div>
+  McpServerList: ({
+    servers,
+    showCheckboxes,
+  }: {
+    servers: { id: string }[]
+    showCheckboxes?: boolean
+  }) => (
+    <div data-testid="server-list" data-checkboxes={String(Boolean(showCheckboxes))}>
+      {servers.length}
+    </div>
   ),
 }))
 
 import { fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { McpServerListPane } from "./mcp-server-list-pane"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import type { McpServer } from "@cognia/agent-config-types"
@@ -33,6 +42,7 @@ const server = (id: string): McpServer =>
 const handlers = {
   onSetDensity: jest.fn(),
   onSetGroupBy: jest.fn(),
+  onSetMultiSelectMode: jest.fn(),
   onOpen: jest.fn(),
   onToggleSelect: jest.fn(),
   onToggleSelectAll: jest.fn(),
@@ -76,9 +86,10 @@ beforeEach(() => {
 })
 
 describe("McpServerListPane", () => {
-  it("renders the list when servers are visible", () => {
+  it("renders the list and quick status chips when servers are visible", () => {
     renderPane()
     expect(screen.getByTestId("server-list")).toHaveTextContent("1")
+    expect(screen.getByTestId("mcp-quick-chips")).toBeInTheDocument()
   })
 
   it("writes the search box back to the store", () => {
@@ -95,10 +106,16 @@ describe("McpServerListPane", () => {
     expect(useMcpPanelStore.getState().filterSheetOpen).toBe(true)
   })
 
-  it("reports the picked density back to the caller", () => {
+  it("reports the picked density and group-by from the view options menu", async () => {
+    const user = userEvent.setup()
     renderPane()
-    fireEvent.click(screen.getByLabelText("compact"))
+    await user.click(screen.getByTestId("mcp-rail-view-menu"))
+    await user.click(await screen.findByText("compact"))
     expect(handlers.onSetDensity).toHaveBeenCalledWith("compact")
+
+    await user.click(screen.getByTestId("mcp-rail-view-menu"))
+    await user.click(await screen.findByText("groupTransport"))
+    expect(handlers.onSetGroupBy).toHaveBeenCalledWith("transport")
   })
 
   it("shows the first-run empty state when nothing is configured", () => {
@@ -128,9 +145,29 @@ describe("McpServerListPane", () => {
     expect(screen.queryByText("clearFilters")).not.toBeInTheDocument()
   })
 
-  it("flips the select-all label once everything visible is selected", () => {
+  it("hides checkboxes by default and reveals select-all bar in multi-select mode", () => {
     const { rerender } = renderPane()
+    expect(screen.queryByTestId("mcp-multi-select-bar")).not.toBeInTheDocument()
+    expect(screen.getByTestId("server-list")).toHaveAttribute("data-checkboxes", "false")
+
+    rerender(
+      <McpServerListPane
+        servers={[server("a")]}
+        totalCount={1}
+        density="comfortable"
+        groupBy="none"
+        selection={new Set()}
+        multiSelectMode
+        activeId={null}
+        isFavorite={() => false}
+        toolCounts={new Map()}
+        deniedToolCounts={new Map()}
+        {...handlers}
+      />
+    )
+    expect(screen.getByTestId("server-list")).toHaveAttribute("data-checkboxes", "true")
     expect(screen.getByText('selectAll:{"count":1}')).toBeInTheDocument()
+
     rerender(
       <McpServerListPane
         servers={[server("a")]}
@@ -138,6 +175,7 @@ describe("McpServerListPane", () => {
         density="comfortable"
         groupBy="none"
         selection={new Set(["a"])}
+        multiSelectMode
         activeId={null}
         isFavorite={() => false}
         toolCounts={new Map()}

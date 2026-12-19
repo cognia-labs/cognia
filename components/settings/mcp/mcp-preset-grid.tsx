@@ -2,8 +2,9 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { ExternalLinkIcon, Loader2Icon, SearchIcon } from "lucide-react"
+import { ExternalLinkIcon, FolderOpenIcon, Loader2Icon, SearchIcon } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -15,6 +16,8 @@ import { searchRegistry } from "@/lib/mcp/registry/client"
 interface Props {
   existingNames: string[]
   onPresetSelected: (preset: McpPreset, values: Record<string, string>) => void
+  /** Desktop-only shortcut to open the workspace `.mcp.json` / agent import dialog. */
+  onOpenWorkspaceImport?: () => void
   /**
    * Catalog id to land on, from the `?preset=` deep link that the Discover
    * preset inspector emits. Seeds the search box so the card is visible, and
@@ -115,7 +118,12 @@ function seedFieldValues(preset: McpPreset): Record<string, string> {
  * that require fields drop into an inline configure step before emitting
  * `onPresetSelected`. Field-less presets (and "Custom") emit immediately.
  */
-export function McpPresetGrid({ existingNames, onPresetSelected, initialPresetId }: Props) {
+export function McpPresetGrid({
+  existingNames,
+  onPresetSelected,
+  onOpenWorkspaceImport,
+  initialPresetId,
+}: Props) {
   const t = useTranslations("mcp.gallery")
   const catalog = useMemo(
     () =>
@@ -239,7 +247,31 @@ export function McpPresetGrid({ existingNames, onPresetSelected, initialPresetId
   }
 
   return (
-    <div className="space-y-2" data-testid="mcp-preset-grid">
+    <div className="space-y-3" data-testid="mcp-preset-grid">
+      {onOpenWorkspaceImport && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/25 bg-blue-500/5 px-3 py-2.5"
+          data-testid="mcp-workspace-import-banner"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <FolderOpenIcon className="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
+            <div className="min-w-0">
+              <p className="text-xs font-medium">{t("workspaceImportTitle")}</p>
+              <p className="text-[11px] text-muted-foreground">{t("workspaceImportSubtitle")}</p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 shrink-0 text-xs"
+            onClick={onOpenWorkspaceImport}
+          >
+            {t("workspaceImportAction")}
+          </Button>
+        </div>
+      )}
+
       <div className="relative">
         <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -279,6 +311,7 @@ export function McpPresetGrid({ existingNames, onPresetSelected, initialPresetId
                 preset={p}
                 taken={existingNames.includes(p.id.toLowerCase()) && p.id !== "custom"}
                 takenLabel={t("addedBadge")}
+                oauthLabel={t("oauthBadge")}
                 onPick={handlePick}
               />
             ))}
@@ -312,6 +345,7 @@ export function McpPresetGrid({ existingNames, onPresetSelected, initialPresetId
                   preset={p}
                   taken={existingNames.includes(p.id.toLowerCase())}
                   takenLabel={t("addedBadge")}
+                  oauthLabel={t("oauthBadge")}
                   onPick={handlePick}
                 />
               ))}
@@ -328,27 +362,45 @@ function PresetCard({
   preset,
   taken,
   takenLabel,
+  oauthLabel,
   onPick,
 }: {
   preset: McpPreset
   taken: boolean
   takenLabel: string
+  oauthLabel: string
   onPick: (preset: McpPreset) => void
 }) {
   return (
     <Button
       type="button"
       variant="outline"
-      className="group h-full min-h-fit flex-col items-start justify-start gap-1 whitespace-normal bg-transparent p-3 text-left text-sm font-normal hover:border-primary/40 hover:bg-accent disabled:opacity-50"
+      className="group h-full min-h-fit flex-col items-start justify-between gap-2 whitespace-normal rounded-lg bg-card p-3 text-left text-sm font-normal hover:border-primary/40 hover:bg-accent disabled:opacity-55"
       onClick={() => onPick(preset)}
       disabled={taken}
     >
-      <div className="flex w-full items-center gap-2">
-        <span className="text-xl leading-none">{preset.icon}</span>
-        <span className="flex-1 truncate font-medium">{preset.name}</span>
-        {taken && <span className="text-[10px] text-muted-foreground">{takenLabel}</span>}
+      <div className="w-full space-y-1">
+        <div className="flex w-full items-center gap-2">
+          <span className="text-lg leading-none">{preset.icon}</span>
+          <span className="flex-1 truncate text-xs font-semibold">{preset.name}</span>
+          {taken && (
+            <Badge variant="secondary" className="h-4 px-1.5 text-[9.5px] font-medium">
+              {takenLabel}
+            </Badge>
+          )}
+        </div>
+        <p className="line-clamp-2 text-[11px] text-muted-foreground">{preset.description}</p>
       </div>
-      <p className="line-clamp-2 text-[11px] text-muted-foreground">{preset.description}</p>
+      <div className="flex w-full items-center gap-1.5 pt-0.5">
+        <span className="rounded bg-muted px-1.5 py-px font-mono text-[9.5px] uppercase text-muted-foreground">
+          {preset.transport}
+        </span>
+        {preset.auth === "oauth" && (
+          <span className="rounded bg-blue-500/10 px-1.5 py-px text-[9.5px] font-medium text-blue-700 dark:text-blue-300">
+            {oauthLabel}
+          </span>
+        )}
+      </div>
     </Button>
   )
 }
@@ -367,6 +419,7 @@ function TagChip({
       type="button"
       variant="outline"
       size="sm"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
         "h-5 rounded-pill px-2 text-[10px] font-normal uppercase tracking-wider",

@@ -28,9 +28,9 @@ import { resolveDeniedToolNames } from "@/lib/mcp/tool-rules"
 import { useMcpPanelStore } from "@/stores/mcp/mcp-panel-store"
 import { useMcpPanelView } from "@/hooks/mcp"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
-import { useAgentStatuses } from "@/hooks/agent/use-agent-status"
+import { useAgentStatuses, type AgentStatus, type DriftInfo } from "@/hooks/agent/use-agent-status"
 import { loggers } from "@cognia/logging"
-import type { McpServer } from "@cognia/agent-config-types"
+import type { AgentId, McpServer } from "@cognia/agent-config-types"
 import { McpBatchActionsBar } from "./mcp-batch-actions-bar"
 import { McpFilterSheet } from "./mcp-filter-sheet"
 import { McpServerDetail } from "./mcp-server-detail"
@@ -49,7 +49,60 @@ import { blankServerSeed } from "./server-seed"
  * Both halves render inside a fixed-height flex box and scroll independently,
  * so switching tabs or selecting a row never changes the panel's height.
  */
-export function McpMyServersTab() {
+interface McpMyServersTabProps {
+  /** Optional parent-owned server snapshot so McpPanel and this tab share one live query. */
+  servers?: McpServer[]
+  /** Optional parent-owned agent snapshot to avoid duplicate subscriptions. */
+  agentStatuses?: AgentStatus[]
+  agentDrift?: Partial<Record<AgentId, DriftInfo>>
+  agentStatusesLoading?: boolean
+}
+
+export function McpMyServersTab({
+  servers: serversProp,
+  agentStatuses: agentStatusesProp,
+  agentDrift: agentDriftProp,
+  agentStatusesLoading: agentStatusesLoadingProp,
+}: McpMyServersTabProps) {
+  const hasParentCatalog = agentStatusesProp !== undefined
+  if (hasParentCatalog) {
+    return (
+      <McpMyServersTabBody
+        liveServers={serversProp}
+        agentStatuses={agentStatusesProp}
+        agentDrift={agentDriftProp ?? {}}
+        agentStatusesLoading={agentStatusesLoadingProp ?? false}
+      />
+    )
+  }
+  return <McpMyServersTabStandalone />
+}
+
+function McpMyServersTabStandalone() {
+  const liveServers = useLiveQuery(() => listMcpServers(), [])
+  const servers = useMemo(() => liveServers ?? [], [liveServers])
+  const { statuses, drift, loading } = useAgentStatuses(servers)
+  return (
+    <McpMyServersTabBody
+      liveServers={liveServers}
+      agentStatuses={statuses}
+      agentDrift={drift}
+      agentStatusesLoading={loading}
+    />
+  )
+}
+
+function McpMyServersTabBody({
+  liveServers,
+  agentStatuses,
+  agentDrift,
+  agentStatusesLoading,
+}: {
+  liveServers: McpServer[] | undefined
+  agentStatuses: AgentStatus[]
+  agentDrift: Partial<Record<AgentId, DriftInfo>>
+  agentStatusesLoading: boolean
+}) {
   const t = useTranslations("mcp")
 
   const search = useMcpPanelStore((s) => s.search)
@@ -57,9 +110,11 @@ export function McpMyServersTab() {
   const statusFilter = useMcpPanelStore((s) => s.statusFilter)
   const trustFilter = useMcpPanelStore((s) => s.trustFilter)
   const selection = useMcpPanelStore((s) => s.selection)
+  const multiSelectMode = useMcpPanelStore((s) => s.multiSelectMode)
   const toggleSelection = useMcpPanelStore((s) => s.toggleSelection)
   const selectAll = useMcpPanelStore((s) => s.selectAll)
   const clearSelection = useMcpPanelStore((s) => s.clearSelection)
+  const setMultiSelectMode = useMcpPanelStore((s) => s.setMultiSelectMode)
   const openCreate = useMcpPanelStore((s) => s.openCreate)
   const openEdit = useMcpPanelStore((s) => s.openEdit)
   const setDeleteTarget = useMcpPanelStore((s) => s.setDeleteTarget)
@@ -73,12 +128,30 @@ export function McpMyServersTab() {
   const { view, groupBy, isFavorite, setView, setGroupBy, toggleFavorite } = useMcpPanelView()
   const density = view === "list" ? "compact" : "comfortable"
 
-  const liveServers = useLiveQuery(() => listMcpServers(), [])
   const servers = useMemo(() => liveServers ?? [], [liveServers])
 
-  // One Agent-file snapshot subscription at the catalog seam, shared by the
-  // rail and the detail pane. A 100-server panel no longer mounts 100 hooks.
-  const { statuses: agentStatuses, loading: agentStatusesLoading } = useAgentStatuses(servers)
+  const enabledCount = useMemo(() => servers.filter((s) => s.enabled).length, [servers])
+  const needsReviewCount = useMemo(
+    () =>
+      servers.filter((s) => {
+        const st = s.trust?.state ?? "legacy"
+        return st === "pending" || st === "legacy"
+      }).length,
+    [servers]
+  )
+
+  const agentCounts = useMemo(() => {
+    const detectedIds = new Set(agentStatuses.filter((st) => st.exists).map((st) => st.agent.id))
+    const map = new Map<string, number>()
+    for (const server of servers) {
+      let count = 0
+      for (const [id, on] of Object.entries(server.appsEnabled ?? {})) {
+        if (on && detectedIds.has(id as never)) count += 1
+      }
+      if (count > 0) map.set(server.id, count)
+    }
+    return map
+  }, [agentStatuses, servers])
 
   // One capability query for the whole rail — the alternative (a hook per row)
   // is what made the old grid slow to open with many servers.
@@ -112,7 +185,12 @@ export function McpMyServersTab() {
       if (transportFilter !== "all" && s.transport !== transportFilter) return false
       if (statusFilter === "enabled" && !s.enabled) return false
       if (statusFilter === "disabled" && s.enabled) return false
-      if (trustFilter !== "all" && (s.trust?.state ?? "legacy") !== trustFilter) return false
+      const rowTrust = s.trust?.state ?? "legacy"
+      if (trustFilter === "needs-review") {
+        if (rowTrust !== "pending" && rowTrust !== "legacy") return false
+      } else if (trustFilter !== "all" && rowTrust !== trustFilter) {
+        return false
+      }
       if (!q) return true
       const cfg = s.config as { command?: string; url?: string; args?: string[] }
       const haystack = [
@@ -256,13 +334,17 @@ export function McpMyServersTab() {
     <McpServerListPane
       servers={visibleServers}
       totalCount={servers.length}
+      enabledCount={enabledCount}
+      needsReviewCount={needsReviewCount}
       density={density}
       groupBy={groupBy}
       selection={selection}
+      multiSelectMode={multiSelectMode}
       activeId={isMobile ? null : detailServerId}
       isFavorite={isFavorite}
       toolCounts={toolCounts}
       deniedToolCounts={deniedToolCounts}
+      agentCounts={agentCounts}
       probeStates={probeStates}
       testingBatch={testingBatch}
       canBatchTest={testReach.available && enabledVisibleServers.length > 0}
@@ -270,6 +352,7 @@ export function McpMyServersTab() {
       onCancelTest={handleCancelBatchTest}
       onSetDensity={(next) => void setView(next === "compact" ? "list" : "grid")}
       onSetGroupBy={(next) => void setGroupBy(next)}
+      onSetMultiSelectMode={setMultiSelectMode}
       onOpen={openDetail}
       onToggleSelect={toggleSelection}
       onToggleSelectAll={toggleSelectAll}
@@ -290,7 +373,10 @@ export function McpMyServersTab() {
       server={activeServer}
       favorite={isFavorite(activeServer.id)}
       agentStatuses={agentStatuses}
+      agentDrift={agentDrift}
       agentStatusesLoading={agentStatusesLoading}
+      probeState={probeStates.get(activeServer.id)}
+      onManageAgents={() => setActiveTab("agents")}
       onToggle={handleToggle}
       onToggleFavorite={(id) => void toggleFavorite(id)}
       onEdit={openEdit}
@@ -302,7 +388,7 @@ export function McpMyServersTab() {
 
   return (
     <div
-      className="grid min-h-0 w-full flex-1 grid-cols-1 md:grid-cols-[minmax(240px,300px)_minmax(0,1fr)] md:divide-x"
+      className="grid min-h-0 w-full flex-1 grid-cols-1 md:grid-cols-[minmax(236px,268px)_minmax(0,1fr)] md:divide-x"
       data-testid="mcp-my-servers-tab"
       data-layout="master-detail"
     >

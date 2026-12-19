@@ -13,12 +13,15 @@ interface Props {
   density: McpRowDensity
   groupBy: McpGroupBy
   selection: Set<string>
+  showCheckboxes?: boolean
   activeId: string | null
   isFavorite: (id: string) => boolean
   /** serverId → discovered tool count, from one shared capability query. */
   toolCounts: ReadonlyMap<string, number>
   /** serverId → how many of those tools the deny rules block. */
   deniedToolCounts: ReadonlyMap<string, number>
+  /** serverId → number of detected agents this server is projected into. */
+  agentCounts?: ReadonlyMap<string, number>
   probeStates?: ReadonlyMap<string, McpProbeState>
   onOpen: (id: string) => void
   onToggleSelect: (id: string) => void
@@ -54,10 +57,12 @@ export function McpServerList({
   density,
   groupBy,
   selection,
+  showCheckboxes = false,
   activeId,
   isFavorite,
   toolCounts,
   deniedToolCounts,
+  agentCounts,
   probeStates,
   onOpen,
   onToggleSelect,
@@ -96,7 +101,10 @@ export function McpServerList({
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-server-id]")
+    const rawTarget = event.target as HTMLElement
+    // Do not hijack arrow keys inside nested interactive controls (Switch, Checkbox, Menu button).
+    if (rawTarget.closest('button, input, [role="switch"], [role="checkbox"]')) return
+    const target = rawTarget.closest<HTMLElement>("[data-server-id]")
     const currentId = target?.dataset.serverId
     if (!currentId) return
     const step =
@@ -139,9 +147,11 @@ export function McpServerList({
                 density={density}
                 active={activeId === server.id}
                 selected={selection.has(server.id)}
+                showCheckbox={showCheckboxes}
                 favorite={isFavorite(server.id)}
                 toolCount={toolCounts.get(server.id)}
                 deniedToolCount={deniedToolCounts.get(server.id) ?? 0}
+                agentCount={agentCounts?.get(server.id)}
                 probeState={probeStates?.get(server.id)}
                 tabIndex={server.id === rovingId ? 0 : -1}
                 onOpen={onOpen}

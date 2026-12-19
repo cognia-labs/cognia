@@ -237,6 +237,20 @@ describe("McpPresetGrid — official registry search", () => {
     expect(onPresetSelected).toHaveBeenCalledTimes(1)
   })
 
+  it("renders workspace .mcp.json import banner when onOpenWorkspaceImport is provided", () => {
+    const onOpenWorkspaceImport = jest.fn()
+    render(
+      <McpPresetGrid
+        existingNames={[]}
+        onPresetSelected={jest.fn()}
+        onOpenWorkspaceImport={onOpenWorkspaceImport}
+      />
+    )
+    expect(screen.getByTestId("mcp-workspace-import-banner")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("workspaceImportAction"))
+    expect(onOpenWorkspaceImport).toHaveBeenCalledTimes(1)
+  })
+
   it("suppresses registry results while a tag filter is active", async () => {
     jest.useFakeTimers()
     try {

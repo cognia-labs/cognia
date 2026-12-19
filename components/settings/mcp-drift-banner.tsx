@@ -21,6 +21,7 @@ import {
   AlertTriangleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  DownloadIcon,
   Loader2Icon,
   RefreshCwIcon,
   XIcon,
@@ -33,7 +34,12 @@ import { useAgentStatuses } from "@/hooks/agent"
 import type { AgentId } from "@cognia/agent-config-types"
 import { cn } from "@/lib/utils"
 
-export function McpDriftBanner() {
+interface McpDriftBannerProps {
+  /** Optional handler to open the import dialog pre-targeted to a drifting agent. */
+  onImportAgent?: (agentId: AgentId) => void
+}
+
+export function McpDriftBanner({ onImportAgent }: McpDriftBannerProps) {
   const t = useTranslations("mcp.drift")
   const tAgents = useTranslations("mcp.agents")
   const { statuses, drift, refresh } = useAgentStatuses()
@@ -128,6 +134,17 @@ export function McpDriftBanner() {
                     ` · ${t("unmanagedCount", { count: d.unmanaged.length })}`}
                 </span>
                 <div className="flex-1" />
+                {d.unmanaged.length > 0 && onImportAgent && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => onImportAgent(status.agent.id)}
+                  >
+                    <DownloadIcon className="mr-1 size-3" />
+                    {t("importUnmanaged")}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -147,6 +164,7 @@ export function McpDriftBanner() {
                   variant="ghost"
                   className="size-6"
                   onClick={() => setDismissed((s) => new Set(s).add(status.agent.id))}
+                  aria-label={t("dismiss")}
                   title={t("dismiss")}
                 >
                   <XIcon className="size-3" />

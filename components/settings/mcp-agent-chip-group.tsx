@@ -1,78 +1,105 @@
 "use client"
 
-// Per-server row of agent chips. Each chip represents one external coding
-// agent (Claude Code, Cursor, …). State is four-way:
-//   - "missing"  → file path doesn't exist; chip is greyed and inert.
-//   - "off"      → file exists, server NOT projected here. Click to enable.
-//   - "on"       → server is projected here. Click to disable.
-//   - "readonly" → adapter doesn't write (cline, roo-code). Inert.
-//
-// On click, we patch `appsEnabled[agentId]` via `updateMcpServer` and the
-// Registry mutation enqueues a durable, coalesced sync to the agent's file.
+// Per-server external agent projection controls for the Detail Overview pane.
+// Shows agents detected on this machine (including ones with a parse error) in
+// a clean 2-column switch grid, with inline drift / parse-error indicators.
 
-import { Loader2Icon } from "lucide-react"
+import { AlertTriangleIcon, Loader2Icon } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
 
-import { Button } from "@/components/ui/button"
+import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import { updateMcpServer } from "@/lib/db/mcp-servers"
 import { hasMcpSecretRefs } from "@/lib/mcp/credentials"
-import type { McpServer } from "@cognia/agent-config-types"
-import type { AgentStatus } from "@/hooks/agent/use-agent-status"
-
-// Re-export for back-compat with callers.
-export { refreshAgentStatuses as refreshAgentAvailability } from "@/hooks/agent"
+import type { AgentId, McpServer } from "@cognia/agent-config-types"
+import type { AgentStatus, DriftInfo } from "@/hooks/agent/use-agent-status"
 
 interface AgentChipGroupProps {
   server: McpServer
   statuses?: AgentStatus[]
+  drift?: Partial<Record<AgentId, DriftInfo>>
   loading?: boolean
 }
 
-export function McpAgentChipGroup({ server, statuses = [], loading = false }: AgentChipGroupProps) {
+export function McpAgentChipGroup({
+  server,
+  statuses = [],
+  drift = {},
+  loading = false,
+}: AgentChipGroupProps) {
   const t = useTranslations("mcp.chips")
+
+  if (!isTauri()) {
+    return <p className="text-xs text-muted-foreground">{t("desktopOnly")}</p>
+  }
+
+  const detected = statuses.filter((status) => status.exists || Boolean(status.parseError))
+
+  if (loading && detected.length === 0) {
+    return (
+      <div className="flex items-center gap-1.5 py-1 text-xs text-muted-foreground">
+        <Loader2Icon className="size-3.5 animate-spin" />
+        <span>{t("detecting")}</span>
+      </div>
+    )
+  }
+
+  if (detected.length === 0) {
+    return <p className="text-xs text-muted-foreground">{t("noneDetected")}</p>
+  }
+
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      <span className="mr-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
-        {t("label")}
-      </span>
-      {statuses.map((status) => (
-        <AgentChip key={status.agent.id} status={status} server={server} loading={loading} />
+    <div
+      className="grid grid-cols-1 gap-1.5 @[420px]/mcp-detail:grid-cols-2"
+      data-testid="mcp-agent-chip-group"
+    >
+      {detected.map((status) => (
+        <AgentToggleRow
+          key={status.agent.id}
+          status={status}
+          server={server}
+          hasDrift={Boolean(
+            !status.parseError && drift[status.agent.id]?.missing.includes(server.name)
+          )}
+          loading={loading}
+        />
       ))}
     </div>
   )
 }
 
-interface AgentChipProps {
+interface AgentToggleRowProps {
   status: AgentStatus
   server: McpServer
+  hasDrift: boolean
   loading: boolean
 }
 
-function AgentChip({ status, server, loading }: AgentChipProps) {
+function AgentToggleRow({ status, server, hasDrift, loading }: AgentToggleRowProps) {
   const t = useTranslations("mcp.chips")
-  const { agent } = status
+  const tAgents = useTranslations("mcp.agents")
+  const { agent, parseError } = status
   const projected = server.appsEnabled?.[agent.id] === true
   const [busy, setBusy] = useState(false)
 
-  const inert = !agent.writable || !isTauri() || !status.exists || loading
+  const inert = !agent.writable || !status.exists || Boolean(parseError) || loading
 
-  const onClick = async () => {
+  const onToggle = async (nextValue: boolean) => {
     if (busy || inert) return
     setBusy(true)
     try {
-      const next = { ...(server.appsEnabled ?? {}), [agent.id]: !projected }
+      const next = { ...(server.appsEnabled ?? {}), [agent.id]: nextValue }
       await updateMcpServer(server.id, { appsEnabled: next })
-      if (!projected && hasMcpSecretRefs(server.config)) {
+      if (nextValue && hasMcpSecretRefs(server.config)) {
         toast.warning(t("plaintextCredentialWarning", { agent: agent.displayName }))
       }
       toast.success(
-        projected
-          ? t("removingToast", { agent: agent.displayName, name: server.name })
-          : t("addingToast", { agent: agent.displayName, name: server.name })
+        nextValue
+          ? t("addingToast", { agent: agent.displayName, name: server.name })
+          : t("removingToast", { agent: agent.displayName, name: server.name })
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -81,38 +108,50 @@ function AgentChip({ status, server, loading }: AgentChipProps) {
     }
   }
 
-  const tooltip = !agent.writable
-    ? t("tooltipReadOnly", { name: agent.displayName })
-    : !status.exists
-      ? t("tooltipMissing", { name: agent.displayName })
-      : !isTauri()
-        ? t("tooltipDesktopOnly", { name: agent.displayName })
-        : projected
-          ? t("tooltipRemove", { name: agent.displayName })
-          : t("tooltipAdd", { name: agent.displayName })
+  const tooltip = parseError
+    ? tAgents("parseError", { error: parseError })
+    : !agent.writable
+      ? t("tooltipReadOnly", { name: agent.displayName })
+      : projected
+        ? t("tooltipRemove", { name: agent.displayName })
+        : t("tooltipAdd", { name: agent.displayName })
 
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      onClick={() => void onClick()}
-      disabled={inert || busy}
-      title={tooltip}
-      aria-pressed={projected}
+    <div
       className={cn(
-        "h-5 gap-1 rounded-pill px-2 text-[10px] font-medium",
-        projected
-          ? "border-primary/40 bg-primary text-primary-foreground hover:bg-primary/90"
-          : "border-border bg-transparent text-muted-foreground",
-        !inert && !projected && "hover:border-primary/40 hover:bg-accent hover:text-foreground",
-        (loading || (!status.exists && agent.writable)) && "opacity-40",
-        !agent.writable && "border-dashed",
-        busy && "cursor-progress"
+        "flex items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-1.5 text-xs",
+        (hasDrift || parseError) && "border-amber-500/40"
       )}
+      title={tooltip}
+      data-testid={`mcp-agent-row-${agent.id}`}
     >
-      {busy && <Loader2Icon className="size-2.5 animate-spin" />}
-      {agent.displayName}
-    </Button>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate font-medium">{agent.displayName}</span>
+        {!agent.writable && (
+          <span className="shrink-0 rounded border border-dashed px-1 py-px text-[9px] uppercase text-muted-foreground">
+            {tAgents("readOnly")}
+          </span>
+        )}
+        {parseError ? (
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+            <AlertTriangleIcon className="size-3" aria-hidden />
+            {t("parseErrorShort")}
+          </span>
+        ) : hasDrift ? (
+          <span className="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+            {t("drifted")}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {busy && <Loader2Icon className="size-3 animate-spin text-muted-foreground" />}
+        <Switch
+          checked={projected}
+          onCheckedChange={(checked) => void onToggle(checked)}
+          disabled={inert || busy}
+          aria-label={agent.displayName}
+        />
+      </div>
+    </div>
   )
 }

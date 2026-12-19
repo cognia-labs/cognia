@@ -16,9 +16,9 @@ jest.mock("@cognia/logging", () => ({
   loggers: { mcp: { info: jest.fn(), error: jest.fn() } },
 }))
 
-const refreshAgentAvailability = jest.fn()
-jest.mock("./mcp-agent-chip-group", () => ({
-  refreshAgentAvailability: () => refreshAgentAvailability(),
+const refreshAgentStatuses = jest.fn()
+jest.mock("@/hooks/agent/use-agent-status", () => ({
+  refreshAgentStatuses: () => refreshAgentStatuses(),
 }))
 
 jest.mock("@/lib/mcp/config-adapters", () => ({
@@ -110,7 +110,7 @@ describe("McpImportDialog", () => {
     fireEvent.click(screen.getByText('importN:{"count":2}'))
     await waitFor(() => expect(bulkImportMcpServers).toHaveBeenCalled())
     expect(updateMcpServer).toHaveBeenCalledWith("s1", { appsEnabled: { "claude-code": true } })
-    expect(refreshAgentAvailability).toHaveBeenCalled()
+    expect(refreshAgentStatuses).toHaveBeenCalled()
     expect(onImported).toHaveBeenCalled()
   })
 
@@ -242,6 +242,24 @@ describe("McpImportDialog", () => {
       })
     )
     expect(updateMcpServer).not.toHaveBeenCalledWith("existing-1", expect.anything())
+  })
+
+  it("auto-previews initialAgent, clears preview on Back, and resets state on controlled close", async () => {
+    const onOpenChange = jest.fn()
+    const { rerender } = render(
+      <McpImportDialog open onOpenChange={onOpenChange} initialAgent="claude-code" />
+    )
+    expect(screen.queryByText("importLabel")).not.toBeInTheDocument()
+    expect(await screen.findByText("https://remote/mcp")).toBeInTheDocument()
+    expect(previewAgentImport).toHaveBeenCalledWith("claude-code")
+
+    fireEvent.click(screen.getByText("back"))
+    expect(screen.queryByText("https://remote/mcp")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: 'importN:{"count":0}' })).toBeDisabled()
+
+    rerender(<McpImportDialog open={false} onOpenChange={onOpenChange} initialAgent={null} />)
+    rerender(<McpImportDialog open onOpenChange={onOpenChange} initialAgent={null} />)
+    expect(await screen.findByText("Claude Code")).toBeInTheDocument()
   })
 
   it("shows the desktop-only notice when not running under Tauri", () => {

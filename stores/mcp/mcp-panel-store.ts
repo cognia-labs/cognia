@@ -9,7 +9,12 @@
 // settings-panel UI state and shouldn't be persisted to localStorage.
 
 import { create } from "zustand"
-import type { McpServer, McpServerTrustState, McpTransport } from "@cognia/agent-config-types"
+import type {
+  AgentId,
+  McpServer,
+  McpServerTrustState,
+  McpTransport,
+} from "@cognia/agent-config-types"
 
 export type McpPanelTab = "my-servers" | "presets" | "agents" | "health"
 
@@ -20,7 +25,7 @@ export type McpStatusFilter = "all" | "enabled" | "disabled"
  * question with an action attached — an unreviewed server cannot connect at
  * all, so finding those is different from browsing.
  */
-export type McpTrustFilter = "all" | McpServerTrustState
+export type McpTrustFilter = "all" | "needs-review" | McpServerTrustState
 
 /** The minimal server shape the editor seeds from (no id/timestamps). */
 export type McpEditorSeed = Pick<
@@ -43,11 +48,13 @@ interface McpPanelStoreState {
   trustFilter: McpTrustFilter
   /** Set of selected server ids for batch operations. */
   selection: Set<string>
+  /** On-demand rail multi-select mode; hides per-row checkboxes until opted in. */
+  multiSelectMode: boolean
   /** When non-null, the editor sheet is open for create/edit. */
   editorTarget: McpEditorTarget
   /** When non-null, show the delete confirmation. */
   deleteTarget: { serverId: string; name: string } | null
-  /** Mobile-only right-hand filter sheet toggle. */
+  /** Right-hand filter sheet toggle. */
   filterSheetOpen: boolean
   /**
    * Row shown in the master-detail pane. Independent of `selection` (which is
@@ -56,6 +63,10 @@ interface McpPanelStoreState {
    * recent logs — that stays open while the user works through a server.
    */
   detailServerId: string | null
+  /** Agent / workspace `.mcp.json` import dialog state. */
+  importOpen: boolean
+  /** Optional agent pre-selected when opening the import dialog (e.g. from drift banner). */
+  importAgent: AgentId | null
   /** Paste-to-import dialog (install command / JSON). */
   transferOpen: boolean
   /**
@@ -73,6 +84,7 @@ interface McpPanelStoreState {
   toggleSelection: (id: string) => void
   selectAll: (ids: string[]) => void
   clearSelection: () => void
+  setMultiSelectMode: (enabled: boolean) => void
   openCreate: (seed?: McpEditorSeed) => void
   openEdit: (serverId: string) => void
   closeEditor: () => void
@@ -80,6 +92,8 @@ interface McpPanelStoreState {
   setFilterSheetOpen: (open: boolean) => void
   openDetail: (serverId: string) => void
   closeDetail: () => void
+  openImport: (agent?: AgentId | null) => void
+  closeImport: () => void
   setTransferOpen: (open: boolean) => void
   openExport: (serverIds: string[]) => void
   closeExport: () => void
@@ -92,10 +106,13 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
   statusFilter: "all",
   trustFilter: "all",
   selection: new Set<string>(),
+  multiSelectMode: false,
   editorTarget: null,
   deleteTarget: null,
   filterSheetOpen: false,
   detailServerId: null,
+  importOpen: false,
+  importAgent: null,
   transferOpen: false,
   exportTarget: null,
 
@@ -113,8 +130,13 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
       else next.add(id)
       return { selection: next }
     }),
-  selectAll: (ids) => set({ selection: new Set(ids) }),
-  clearSelection: () => set({ selection: new Set() }),
+  selectAll: (ids) => set({ selection: new Set(ids), multiSelectMode: true }),
+  clearSelection: () => set({ selection: new Set(), multiSelectMode: false }),
+  setMultiSelectMode: (enabled) =>
+    set((s) => ({
+      multiSelectMode: enabled,
+      selection: enabled ? s.selection : new Set<string>(),
+    })),
   openCreate: (seed) => set({ editorTarget: { mode: "create", seed } }),
   openEdit: (serverId) => set({ editorTarget: { mode: "edit", serverId } }),
   closeEditor: () => set({ editorTarget: null }),
@@ -122,6 +144,8 @@ export const useMcpPanelStore = create<McpPanelStoreState>((set) => ({
   setFilterSheetOpen: (filterSheetOpen) => set({ filterSheetOpen }),
   openDetail: (detailServerId) => set({ detailServerId }),
   closeDetail: () => set({ detailServerId: null }),
+  openImport: (agent = null) => set({ importOpen: true, importAgent: agent ?? null }),
+  closeImport: () => set({ importOpen: false, importAgent: null }),
   setTransferOpen: (transferOpen) => set({ transferOpen }),
   openExport: (serverIds) => set({ exportTarget: { serverIds } }),
   closeExport: () => set({ exportTarget: null }),

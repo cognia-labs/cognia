@@ -37,8 +37,13 @@ export interface McpToolInfo {
   annotations?: McpToolAnnotations
 }
 
+export type McpResourceInfo = McpCapabilityCacheRow["resources"][number]
+export type McpPromptInfo = McpCapabilityCacheRow["prompts"][number]
+
 export interface UseMcpServerTools {
   tools: McpToolInfo[]
+  resources: McpResourceInfo[]
+  prompts: McpPromptInfo[]
   resourceCount: number
   promptCount: number
   /** Epoch ms of the discovery these tools came from, or null if never run. */
@@ -55,6 +60,8 @@ export interface UseMcpServerTools {
 }
 
 const NO_TOOLS: McpToolInfo[] = []
+const NO_RESOURCES: McpResourceInfo[] = []
+const NO_PROMPTS: McpPromptInfo[] = []
 
 function freshest(rows: McpCapabilityCacheRow[]): McpCapabilityCacheRow | null {
   if (rows.length === 0) return null
@@ -63,8 +70,10 @@ function freshest(rows: McpCapabilityCacheRow[]): McpCapabilityCacheRow | null {
 
 export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTools {
   const serverId = server?.id
-  const [discovering, setDiscovering] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [discoveringFor, setDiscoveringFor] = useState<string | null>(null)
+  const [errorState, setErrorState] = useState<{ serverId: string; message: string } | null>(null)
+  const discovering = Boolean(serverId && discoveringFor === serverId)
+  const error = serverId && errorState?.serverId === serverId ? errorState.message : null
 
   const rows = useLiveQuery<McpCapabilityCacheRow[]>(
     () =>
@@ -90,16 +99,33 @@ export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTo
     [row]
   )
 
+  const resources = useMemo(
+    () =>
+      row && row.resources.length > 0
+        ? [...row.resources].sort((a, b) => (a.name ?? a.uri).localeCompare(b.name ?? b.uri))
+        : NO_RESOURCES,
+    [row]
+  )
+
+  const prompts = useMemo(
+    () =>
+      row && row.prompts.length > 0
+        ? [...row.prompts].sort((a, b) => a.name.localeCompare(b.name))
+        : NO_PROMPTS,
+    [row]
+  )
+
   const discover = useCallback(async () => {
     if (!server || !isTauri()) return
-    setDiscovering(true)
+    const targetId = server.id
+    setDiscoveringFor(targetId)
     try {
       const result = await discoverMcpServerViaSidecar(server)
       if (!result.ok) {
-        setError(result.error ?? "discovery failed")
+        setErrorState({ serverId: targetId, message: result.error ?? "discovery failed" })
         return
       }
-      setError(null)
+      setErrorState((prev) => (prev?.serverId === targetId ? null : prev))
       await recordMcpCapabilities(server, {
         tools: result.tools,
         resources: result.resources,
@@ -110,17 +136,22 @@ export function useMcpServerTools(server: McpServer | undefined): UseMcpServerTo
         count: result.tools.length,
       })
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setErrorState({
+        serverId: targetId,
+        message: err instanceof Error ? err.message : String(err),
+      })
       loggers.mcp.error("settings.toolsDiscoveryFailed", err, { id: server.id })
     } finally {
-      setDiscovering(false)
+      setDiscoveringFor((prev) => (prev === targetId ? null : prev))
     }
   }, [server])
 
   return {
     tools,
-    resourceCount: row?.resources.length ?? 0,
-    promptCount: row?.prompts.length ?? 0,
+    resources,
+    prompts,
+    resourceCount: resources.length,
+    promptCount: prompts.length,
     discoveredAt: row?.updatedAt ?? null,
     loading: rows === undefined,
     discovering,

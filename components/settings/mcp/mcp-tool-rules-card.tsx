@@ -1,6 +1,5 @@
 "use client"
 
-import { NativeSelect } from "@/components/ui/native-select"
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -15,14 +14,13 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { loggers } from "@cognia/logging"
 import { updateMcpServer } from "@/lib/db/mcp-servers"
-import { useMcpServerTools } from "@/hooks/mcp/use-mcp-server-tools"
+import { useMcpServerTools, type UseMcpServerTools } from "@/hooks/mcp/use-mcp-server-tools"
 import {
   isToolPattern,
   matchesToolPattern,
@@ -34,33 +32,47 @@ import type { McpServer } from "@cognia/agent-config-types"
 
 interface Props {
   server: McpServer
+  /** Omit the outer Card chrome when rendered inside the dedicated Tools sub-tab. */
+  embedded?: boolean
+  /** Optional shared hook state from McpServerDetail to avoid duplicate live queries. */
+  toolsState?: UseMcpServerTools
 }
 
+type PolicyChoice = "default" | "ask" | "deny"
+const POLICY_ORDER: readonly PolicyChoice[] = ["default", "ask", "deny"]
+
 /**
- * Per-tool governance for one server.
+ * Per-tool governance for one server: exposure switches, honest 3-way runtime
+ * approval policies (`default | ask | deny`), glob deny rules covering future
+ * tools, and orphan-rule cleanup.
  *
- * Two rules coexist and the UI has to keep them distinguishable, because they
- * behave differently: a switch pins ONE tool by name, a pattern keeps covering
- * tools the server grows later. A tool denied by a pattern therefore shows a
- * disabled switch and names the pattern — offering a switch that silently
- * loses to a rule would be a lie.
- *
- * Nothing here can be answered without knowing which tools exist, so an
- * un-probed server leads with discovery rather than an empty list.
+ * Pattern-blocked rows display a locked switch and an explicit "rule <pattern>"
+ * badge rather than falsely highlighting "Always deny", so the two rule layers
+ * stay unambiguous.
  */
-export function McpToolRulesCard({ server }: Props) {
+export function McpToolRulesCard({ server, embedded = false, toolsState }: Props) {
+  if (toolsState) {
+    return <McpToolRulesView server={server} embedded={embedded} state={toolsState} />
+  }
+  return <McpToolRulesSelfLoading server={server} embedded={embedded} />
+}
+
+function McpToolRulesSelfLoading({ server, embedded }: { server: McpServer; embedded: boolean }) {
+  const state = useMcpServerTools(server)
+  return <McpToolRulesView server={server} embedded={embedded} state={state} />
+}
+
+function McpToolRulesView({
+  server,
+  embedded,
+  state,
+}: {
+  server: McpServer
+  embedded: boolean
+  state: UseMcpServerTools
+}) {
   const t = useTranslations("mcp.tools")
-  const {
-    tools,
-    resourceCount,
-    promptCount,
-    discoveredAt,
-    discovering,
-    error,
-    discover,
-    canDiscover,
-    loading,
-  } = useMcpServerTools(server)
+  const { tools, discoveredAt, discovering, error, discover, canDiscover, loading } = state
   const [query, setQuery] = useState("")
   const [patternDraft, setPatternDraft] = useState("")
   const [saving, setSaving] = useState(false)
@@ -147,7 +159,7 @@ export function McpToolRulesCard({ server }: Props) {
     })
   }
 
-  const setPolicy = (name: string, decision: string) => {
+  const setPolicy = (name: string, decision: PolicyChoice) => {
     const next = policies.filter((rule) => rule.name !== name)
     if (decision === "ask" || decision === "deny") next.push({ name, decision })
     void persist({ toolPermissionRules: normalizeToolPermissionRules(next) })
@@ -188,122 +200,192 @@ export function McpToolRulesCard({ server }: Props) {
 
   const busy = saving || discovering
 
-  return (
-    <Card data-testid="mcp-tool-rules-card">
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0 space-y-1">
-            <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
-              <WrenchIcon className="size-3.5" />
-              {t("title")}
-              {tools.length > 0 && (
-                <Badge variant="secondary" className="text-[10px] tabular-nums">
-                  {t("countBadge", { total: tools.length, denied: deniedCount })}
-                </Badge>
+  const body = (
+    <div className="space-y-3" data-testid={embedded ? "mcp-tool-rules-card" : undefined}>
+      {error && <p className="text-xs text-destructive">{error}</p>}
+
+      {tools.length === 0 ? (
+        <div className="flex flex-col items-center gap-2.5 rounded-lg border border-dashed bg-card p-6 text-center">
+          <p className="text-xs text-muted-foreground">
+            {loading ? t("loading") : canDiscover ? t("emptyDesktop") : t("desktopOnly")}
+          </p>
+          {canDiscover && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void discover()}
+              disabled={busy}
+              title={t("refreshTooltip")}
+            >
+              {discovering ? (
+                <Spinner className="mr-1.5 size-3.5" />
+              ) : (
+                <RefreshCwIcon className="mr-1.5 size-3.5" />
               )}
-              {resourceCount > 0 && (
-                <Badge variant="outline" className="text-[10px] tabular-nums">
-                  {t("resourcesBadge", { count: resourceCount })}
-                </Badge>
-              )}
-              {promptCount > 0 && (
-                <Badge variant="outline" className="text-[10px] tabular-nums">
-                  {t("promptsBadge", { count: promptCount })}
-                </Badge>
-              )}
-            </CardTitle>
-            <CardDescription className="text-xs">{t("subtitle")}</CardDescription>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className="shrink-0"
-            onClick={() => void discover()}
-            disabled={!canDiscover || busy}
-            title={canDiscover ? t("refreshTooltip") : t("desktopOnly")}
-          >
-            {discovering ? (
-              <Spinner className="size-3.5 sm:mr-1.5" />
-            ) : (
-              <RefreshCwIcon className="size-3.5 sm:mr-1.5" />
-            )}
-            <span className="hidden sm:inline">{t("refresh")}</span>
-          </Button>
+              {t("refresh")}
+            </Button>
+          )}
         </div>
-      </CardHeader>
-
-      <CardContent className="space-y-3">
-        {error && <p className="text-xs text-destructive">{error}</p>}
-
-        {tools.length === 0 ? (
-          <div className="rounded-md border border-dashed p-4 text-center">
-            <p className="text-xs text-muted-foreground">
-              {loading ? t("loading") : canDiscover ? t("emptyDesktop") : t("desktopOnly")}
-            </p>
+      ) : (
+        <>
+          {/* Single toolbar row: search + Save-as-Rule + Refresh + Allow All + Deny All */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative min-w-40 flex-1">
+              <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={t("searchPlaceholder")}
+                className="h-8 pl-8 text-xs"
+                aria-label={t("searchPlaceholder")}
+              />
+            </div>
+            {query.trim() && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => addPattern(`*${query.trim()}*`)}
+                disabled={busy}
+                title={t("denyMatchingTooltip")}
+              >
+                <CircleSlashIcon className="mr-1 size-3.5" />
+                {t("denyMatching")}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => void discover()}
+              disabled={!canDiscover || busy}
+              title={canDiscover ? t("refreshTooltip") : t("desktopOnly")}
+            >
+              {discovering ? (
+                <Spinner className="size-3.5 sm:mr-1.5" />
+              ) : (
+                <RefreshCwIcon className="size-3.5 sm:mr-1.5" />
+              )}
+              <span className="hidden sm:inline">{t("refresh")}</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={allowAllFiltered}
+              disabled={busy || filtered.length === 0}
+            >
+              {t("allowAll")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={denyAllFiltered}
+              disabled={busy || filtered.length === 0}
+            >
+              {t("denyAll")}
+            </Button>
           </div>
-        ) : (
-          <>
+
+          {/* Compact Glob Rules strip + discovery timestamp */}
+          <div className="space-y-1.5 rounded-lg border bg-muted/40 px-3 py-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="relative min-w-40 flex-1">
-                <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {t("patternsTitle")}
+              </span>
+              {patterns.map((pattern) => {
+                const hits = tools.filter((tool) => matchesToolPattern(tool.name, pattern)).length
+                return (
+                  <span
+                    key={pattern}
+                    className="inline-flex items-center gap-1 rounded-md border border-destructive/25 bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive"
+                    data-testid={`mcp-tool-pattern-${pattern}`}
+                  >
+                    <code className="font-mono font-medium">{pattern}</code>
+                    <span className="tabular-nums opacity-80">
+                      {t("patternHits", { count: hits })}
+                    </span>
+                    <button
+                      type="button"
+                      className="ml-0.5 inline-flex size-3.5 items-center justify-center rounded hover:bg-destructive/15 disabled:opacity-50"
+                      onClick={() => removePattern(pattern)}
+                      disabled={busy}
+                      aria-label={t("removePattern", { pattern })}
+                    >
+                      <XIcon className="size-2.5" />
+                    </button>
+                  </span>
+                )
+              })}
+              {patterns.length === 0 && (
+                <span className="text-[11px] text-muted-foreground">{t("patternsEmpty")}</span>
+              )}
+              <div className="flex items-center gap-1">
                 <Input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder={t("searchPlaceholder")}
-                  className="h-8 pl-8 text-xs"
-                  aria-label={t("searchPlaceholder")}
+                  value={patternDraft}
+                  onChange={(event) => setPatternDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault()
+                      addPattern(patternDraft)
+                    }
+                  }}
+                  placeholder={t("patternPlaceholder")}
+                  className="h-6 w-36 bg-background font-mono text-[11px]"
+                  aria-label={t("patternPlaceholder")}
                 />
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8"
-                onClick={allowAllFiltered}
-                disabled={busy || filtered.length === 0}
-              >
-                {t("allowAll")}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8"
-                onClick={denyAllFiltered}
-                disabled={busy || filtered.length === 0}
-              >
-                {t("denyAll")}
-              </Button>
-              {query.trim() && (
                 <Button
                   variant="outline"
-                  size="sm"
-                  className="h-8"
-                  onClick={() => addPattern(`*${query.trim()}*`)}
-                  disabled={busy}
-                  title={t("denyMatchingTooltip")}
+                  size="icon"
+                  className="size-6 shrink-0"
+                  onClick={() => addPattern(patternDraft)}
+                  disabled={busy || !patternDraft.trim()}
+                  aria-label={t("addPattern")}
                 >
-                  <CircleSlashIcon className="size-3.5 sm:mr-1.5" />
-                  <span className="hidden sm:inline">{t("denyMatching")}</span>
+                  <PlusIcon className="size-3" />
                 </Button>
+              </div>
+              {discoveredAt && (
+                <span className="ml-auto text-[10px] text-muted-foreground">
+                  {t("discoveredAt", { time: new Date(discoveredAt).toLocaleString() })}
+                </span>
               )}
             </div>
+            {patternDraft.trim() && !isToolPattern(patternDraft) && (
+              <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                {t("patternLiteral")}
+              </p>
+            )}
+          </div>
 
-            <div className="divide-y rounded-md border" data-testid="mcp-tool-list">
-              {filtered.length === 0 ? (
-                <p className="p-4 text-center text-xs text-muted-foreground">{t("noMatch")}</p>
-              ) : (
-                filtered.map((tool) => {
+          {/* Tool list with honest 3-way runtime permission segmented control */}
+          <div className="overflow-hidden rounded-lg border bg-card" data-testid="mcp-tool-list">
+            <div className="flex items-center justify-between border-b bg-muted/50 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span>{t("colExposeAndName")}</span>
+              <span>{t("colRuntimePolicy")}</span>
+            </div>
+            {filtered.length === 0 ? (
+              <p className="p-4 text-center text-xs text-muted-foreground">{t("noMatch")}</p>
+            ) : (
+              <div className="divide-y">
+                {filtered.map((tool) => {
                   const matched = matchingToolPatterns(tool.name, rules)
                   const pinned = explicit.includes(tool.name)
-                  const policy = policies.find((rule) => rule.name === tool.name)?.decision
+                  const policy: PolicyChoice =
+                    policies.find((rule) => rule.name === tool.name)?.decision ?? "default"
                   const denied = pinned || matched.length > 0 || policy === "deny"
+                  const policyDisabled = busy || pinned || matched.length > 0
                   return (
                     <div
                       key={tool.name}
-                      className="flex items-start gap-2.5 px-2.5 py-2"
+                      className={cn(
+                        "flex flex-wrap items-center gap-2.5 px-3 py-2",
+                        matched.length > 0 && "bg-destructive/5"
+                      )}
                       data-testid={`mcp-tool-row-${tool.name}`}
                     >
                       <Switch
-                        className="mt-0.5"
                         checked={!denied}
                         disabled={busy || matched.length > 0}
                         onCheckedChange={(value) => setToolAllowed(tool.name, value)}
@@ -313,11 +395,11 @@ export function McpToolRulesCard({ server }: Props) {
                             : t("denyToolAria", { name: tool.name })
                         }
                       />
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-36 flex-1">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           <span
                             className={cn(
-                              "truncate font-mono text-[11px]",
+                              "truncate font-mono text-[11.5px] font-medium",
                               denied && "text-muted-foreground line-through"
                             )}
                           >
@@ -328,6 +410,14 @@ export function McpToolRulesCard({ server }: Props) {
                               ({tool.annotations.title})
                             </span>
                           )}
+                          {tool.annotations?.readOnlyHint === true && (
+                            <Badge
+                              variant="secondary"
+                              className="h-4 bg-emerald-500/10 px-1 text-[9px] text-emerald-700 dark:text-emerald-300"
+                            >
+                              {t("readOnlyHint")}
+                            </Badge>
+                          )}
                           {tool.annotations?.destructiveHint === true && (
                             <Badge
                               variant="destructive"
@@ -337,74 +427,126 @@ export function McpToolRulesCard({ server }: Props) {
                               {t("destructiveHint")}
                             </Badge>
                           )}
-                          {matched.length > 0 && (
-                            <Badge variant="outline" className="h-4 px-1 text-[9px]">
-                              {t("deniedByPattern", { pattern: matched[0] })}
-                            </Badge>
-                          )}
                         </div>
                         {tool.description && (
-                          <p className="line-clamp-2 text-[10px] text-muted-foreground">
+                          <p className="mt-0.5 line-clamp-2 text-[10.5px] text-muted-foreground">
                             {tool.description}
                           </p>
                         )}
                       </div>
-                      <NativeSelect
-                        className="max-w-36 rounded-md border bg-background px-1.5 py-1 text-xs"
-                        aria-label={t("policyAria", { name: tool.name })}
-                        value={policy ?? "default"}
-                        disabled={busy || pinned || matched.length > 0}
-                        onChange={(event) => setPolicy(tool.name, event.target.value)}
-                      >
-                        <option value="default">{t("policyDefault")}</option>
-                        <option value="ask">{t("policyAsk")}</option>
-                        <option value="deny">{t("policyDeny")}</option>
-                      </NativeSelect>
+
+                      {matched.length > 0 ? (
+                        <Badge
+                          variant="outline"
+                          className="h-6 shrink-0 font-mono text-[10px] text-muted-foreground"
+                          data-testid={`mcp-tool-pattern-lock-${tool.name}`}
+                        >
+                          {t("deniedByPattern", { pattern: matched[0] })}
+                        </Badge>
+                      ) : (
+                        <div
+                          role="radiogroup"
+                          aria-label={t("policyAria", { name: tool.name })}
+                          className={cn(
+                            "inline-flex shrink-0 overflow-hidden rounded-md border bg-background",
+                            policyDisabled && "opacity-50"
+                          )}
+                          onKeyDown={(event) => {
+                            if (policyDisabled) return
+                            const idx = POLICY_ORDER.indexOf(policy)
+                            const nextIdx =
+                              event.key === "ArrowRight" || event.key === "ArrowDown"
+                                ? (idx + 1) % POLICY_ORDER.length
+                                : event.key === "ArrowLeft" || event.key === "ArrowUp"
+                                  ? (idx - 1 + POLICY_ORDER.length) % POLICY_ORDER.length
+                                  : event.key === "Home"
+                                    ? 0
+                                    : event.key === "End"
+                                      ? POLICY_ORDER.length - 1
+                                      : -1
+                            if (nextIdx < 0) return
+                            event.preventDefault()
+                            const nextValue = POLICY_ORDER[nextIdx]!
+                            setPolicy(tool.name, nextValue)
+                            event.currentTarget
+                              .querySelector<HTMLButtonElement>(`[data-policy="${nextValue}"]`)
+                              ?.focus()
+                          }}
+                        >
+                          {(
+                            [
+                              { value: "default", label: t("policyDefault") },
+                              { value: "ask", label: t("policyAsk") },
+                              { value: "deny", label: t("policyDeny") },
+                            ] as const
+                          ).map((opt) => {
+                            const selected = policy === opt.value
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="radio"
+                                data-policy={opt.value}
+                                aria-checked={selected}
+                                tabIndex={selected ? 0 : -1}
+                                disabled={policyDisabled}
+                                onClick={() => setPolicy(tool.name, opt.value)}
+                                className={cn(
+                                  "border-r px-2 py-1 text-[10.5px] transition-colors last:border-r-0",
+                                  selected
+                                    ? opt.value === "ask"
+                                      ? "bg-amber-500/15 font-semibold text-amber-700 dark:text-amber-300"
+                                      : opt.value === "deny"
+                                        ? "bg-destructive/15 font-semibold text-destructive"
+                                        : "bg-muted font-semibold text-foreground"
+                                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
                     </div>
                   )
-                })
-              )}
-            </div>
-
-            {discoveredAt && (
-              <p className="text-[10px] text-muted-foreground">
-                {t("discoveredAt", { time: new Date(discoveredAt).toLocaleString() })}
-              </p>
+                })}
+              </div>
             )}
-          </>
-        )}
+          </div>
+        </>
+      )}
 
-        <div className="space-y-1.5 rounded-md border border-transparent bg-muted/60 p-2.5">
+      {/* Rules strip when no tools discovered yet, so users can still inspect/edit glob rules */}
+      {tools.length === 0 && (
+        <div className="space-y-1.5 rounded-lg border bg-muted/40 p-2.5">
           <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
             {t("patternsTitle")}
           </p>
           <p className="text-[10px] text-muted-foreground">{t("patternsHint")}</p>
           <div className="flex flex-wrap items-center gap-1.5">
-            {patterns.map((pattern) => {
-              const hits = tools.filter((tool) => matchesToolPattern(tool.name, pattern)).length
-              return (
-                <span
-                  key={pattern}
-                  className="inline-flex items-center gap-1 rounded-pill border bg-background px-2 py-0.5 text-[10px]"
-                  data-testid={`mcp-tool-pattern-${pattern}`}
-                >
-                  <code className="font-mono">{pattern}</code>
-                  <span className="text-muted-foreground tabular-nums">
-                    {t("patternHits", { count: hits })}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-4"
-                    onClick={() => removePattern(pattern)}
-                    disabled={busy}
-                    aria-label={t("removePattern", { pattern })}
-                  >
-                    <XIcon className="size-3" />
-                  </Button>
+            {patterns.map((pattern) => (
+              <span
+                key={pattern}
+                className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-[10px]"
+                data-testid={`mcp-tool-pattern-${pattern}`}
+              >
+                <code className="font-mono">{pattern}</code>
+                <span className="tabular-nums text-muted-foreground">
+                  {t("patternHits", { count: 0 })}
                 </span>
-              )
-            })}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-4"
+                  onClick={() => removePattern(pattern)}
+                  disabled={busy}
+                  aria-label={t("removePattern", { pattern })}
+                >
+                  <XIcon className="size-3" />
+                </Button>
+              </span>
+            ))}
             {patterns.length === 0 && (
               <span className="text-[10px] text-muted-foreground">{t("patternsEmpty")}</span>
             )}
@@ -429,6 +571,7 @@ export function McpToolRulesCard({ server }: Props) {
               className="h-7 shrink-0"
               onClick={() => addPattern(patternDraft)}
               disabled={busy || !patternDraft.trim()}
+              aria-label={t("addPattern")}
             >
               <PlusIcon className="size-3.5" />
             </Button>
@@ -437,43 +580,67 @@ export function McpToolRulesCard({ server }: Props) {
             <p className="text-[10px] text-amber-600 dark:text-amber-400">{t("patternLiteral")}</p>
           )}
         </div>
+      )}
 
-        {orphanRules.length > 0 && (
-          <div className="space-y-1.5 rounded-md border border-dashed p-2.5">
-            <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-              {t("orphansTitle")}
-            </p>
-            <p className="text-[10px] text-muted-foreground">{t("orphansHint")}</p>
-            <div className="flex flex-wrap gap-1.5">
-              {orphanRules.map((name) => (
-                <span
-                  key={name}
-                  className="inline-flex items-center gap-1 rounded-pill border bg-background px-2 py-0.5 font-mono text-[10px]"
+      {/* Orphan rules preserved for tools no longer reported by the server */}
+      {orphanRules.length > 0 && (
+        <div
+          className="space-y-1.5 rounded-lg border border-dashed p-2.5"
+          data-testid="mcp-orphan-rules"
+        >
+          <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+            {t("orphansTitle")}
+          </p>
+          <p className="text-[10px] text-muted-foreground">{t("orphansHint")}</p>
+          <div className="flex flex-wrap gap-1.5">
+            {orphanRules.map((name) => (
+              <span
+                key={name}
+                className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 font-mono text-[10px]"
+              >
+                {name}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-4"
+                  onClick={() =>
+                    void persist({
+                      disallowedTools: explicit.filter((tool) => tool !== name),
+                      ...(policies.some((rule) => rule.name === name)
+                        ? { toolPermissionRules: policies.filter((rule) => rule.name !== name) }
+                        : {}),
+                    })
+                  }
+                  disabled={busy}
+                  aria-label={t("removeOrphan", { name })}
                 >
-                  {name}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-4"
-                    onClick={() =>
-                      void persist({
-                        disallowedTools: explicit.filter((tool) => tool !== name),
-                        ...(policies.some((rule) => rule.name === name)
-                          ? { toolPermissionRules: policies.filter((rule) => rule.name !== name) }
-                          : {}),
-                      })
-                    }
-                    disabled={busy}
-                    aria-label={t("removeOrphan", { name })}
-                  >
-                    <XIcon className="size-3" />
-                  </Button>
-                </span>
-              ))}
-            </div>
+                  <XIcon className="size-3" />
+                </Button>
+              </span>
+            ))}
           </div>
-        )}
-      </CardContent>
-    </Card>
+        </div>
+      )}
+    </div>
+  )
+
+  if (embedded) return body
+
+  return (
+    <div className="space-y-3 rounded-lg border bg-card p-3" data-testid="mcp-tool-rules-card">
+      <div className="space-y-0.5">
+        <h3 className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+          <WrenchIcon className="size-3.5" />
+          {t("title")}
+          {tools.length > 0 && (
+            <Badge variant="secondary" className="text-[10px] tabular-nums">
+              {t("countBadge", { total: tools.length, denied: deniedCount })}
+            </Badge>
+          )}
+        </h3>
+        <p className="text-[11px] text-muted-foreground">{t("subtitle")}</p>
+      </div>
+      {body}
+    </div>
   )
 }

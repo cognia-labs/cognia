@@ -24,7 +24,6 @@ import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import {
   agentHostAvailable,
@@ -175,29 +174,27 @@ export function McpLiveSessionCard() {
   }
 
   return (
-    <Card data-testid="mcp-live-session-card">
-      <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="space-y-1">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <PlugZapIcon className="size-3.5" />
-              {t("title")}
-            </CardTitle>
-            <CardDescription className="text-xs">{t("subtitle")}</CardDescription>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            onClick={() => void refresh()}
-            disabled={loading}
-            aria-label={t("refresh")}
-          >
-            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
-          </Button>
+    <div className="space-y-2.5 rounded-lg border bg-card p-3" data-testid="mcp-live-session-card">
+      <div className="flex items-start justify-between gap-2">
+        <div className="space-y-0.5">
+          <h3 className="flex items-center gap-2 text-xs font-semibold">
+            <PlugZapIcon className="size-3.5" />
+            {t("title")}
+          </h3>
+          <p className="text-[11px] text-muted-foreground">{t("subtitle")}</p>
         </div>
-      </CardHeader>
-      <CardContent className="space-y-1.5">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7"
+          onClick={() => void refresh()}
+          disabled={loading}
+          aria-label={t("refresh")}
+        >
+          <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+        </Button>
+      </div>
+      <div className="space-y-1.5">
         {rows && rows.length === 0 ? (
           <p className="py-2 text-center text-xs text-muted-foreground">{t("empty")}</p>
         ) : (
@@ -212,8 +209,8 @@ export function McpLiveSessionCard() {
             />
           ))
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   )
 }
 

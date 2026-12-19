@@ -7,11 +7,6 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))
 
-// The factory must not close over an outer `const`: importing this component
-// pulls `components/ui/table` → density-applier → settings-store → the keyring,
-// which calls `isTauri()` at module-eval time, i.e. while that `const` is still
-// in its temporal dead zone. Declaring the spy inside the factory and reaching
-// it through the imported binding sidesteps the TDZ entirely.
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 
 const getLogs = jest.fn()
@@ -35,6 +30,10 @@ jest.mock("@/components/logging", () => ({
       data-hide-presets={String(Boolean(props.hideToolbarPresets))}
     />
   ),
+}))
+
+jest.mock("./mcp-live-session-card", () => ({
+  McpLiveSessionCard: () => <div data-testid="live-session-card" />,
 }))
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
@@ -103,11 +102,12 @@ jest.mock("@/lib/mcp/runtime-gateway", () => ({
 }))
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { isTauri } from "@/lib/tauri"
-
-const mockIsTauri = isTauri as jest.Mock
 import { McpHealthTab } from "./mcp-health-tab"
 import type { McpAuditLogRow } from "@/types/external-bridge"
+
+const mockIsTauri = isTauri as jest.Mock
 
 const rows: McpAuditLogRow[] = [
   {
@@ -169,39 +169,37 @@ beforeEach(() => {
 })
 
 describe("McpHealthTab", () => {
-  it("renders the bridge running status and the audit rows", async () => {
+  it("renders Live Session + embedded LogPanel by default without eagerly querying ops or inbound audit logs", async () => {
     render(<McpHealthTab />)
-    await waitFor(() => expect(screen.getByText("running")).toBeInTheDocument())
-    expect(screen.getByText('port:{"port":8765}')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
-    expect(screen.getByText("issues_list")).toBeInTheDocument()
+    expect(screen.getByTestId("live-session-card")).toBeInTheDocument()
+    const panel = await screen.findByTestId("log-panel")
+    expect(panel).toHaveAttribute("data-sources", JSON.stringify(["mcp"]))
+    expect(panel).toHaveAttribute("data-storage-scope", "settings-mcp")
+    expect(panel).toHaveAttribute("data-hide-presets", "false")
+    expect(getLogs).not.toHaveBeenCalled()
+    expect(listMcpAuditLog).not.toHaveBeenCalled()
   })
 
-  it("summarizes outbound MCP-client log activity (distinct servers + errors)", async () => {
+  it("switches to Outbound Metrics & Sync segment and displays overview, 6 runtime metrics, operations, and sync jobs", async () => {
+    const user = userEvent.setup()
     render(<McpHealthTab />)
+    await user.click(screen.getByTestId("mcp-health-seg-ops"))
+
     const overview = await screen.findByTestId("mcp-health-overview")
     const errorStat = within(overview).getByText("statErrors").parentElement
     expect(errorStat).not.toBeNull()
     await waitFor(() => expect(within(errorStat!).getByText("1")).toBeInTheDocument())
-    // 2 distinct mcp servers (github, slack); the diagnostic entry is excluded.
     expect(within(overview).getAllByText("2").length).toBeGreaterThanOrEqual(1)
-    expect(within(overview).getByText("statServers")).toBeInTheDocument()
     expect(getLogs).toHaveBeenCalled()
     expect(onLogsUpdated).toHaveBeenCalled()
-  })
 
-  it("shows normalized runtime performance and policy counters", async () => {
-    render(<McpHealthTab />)
-    const metrics = await screen.findByTestId("mcp-runtime-metrics")
+    const metrics = screen.getByTestId("mcp-runtime-metrics")
     expect(within(metrics).getByText("7")).toBeInTheDocument()
     expect(within(metrics).getByText("5")).toBeInTheDocument()
     expect(within(metrics).getByText("20ms")).toBeInTheDocument()
     expect(within(metrics).getByText("metricDenials")).toBeInTheDocument()
-  })
 
-  it("shows persisted per-server failure rate and Agent sync lag", async () => {
-    render(<McpHealthTab />)
-    const operations = await screen.findByTestId("mcp-persisted-operations")
+    const operations = screen.getByTestId("mcp-persisted-operations")
     expect(within(operations).getByText("Docs")).toBeInTheDocument()
     expect(within(operations).getByText("25%")).toBeInTheDocument()
     expect(within(operations).getByText("80ms")).toBeInTheDocument()
@@ -210,55 +208,38 @@ describe("McpHealthTab", () => {
     expect(within(operations).getByText('syncLagValue:{"seconds":5}')).toBeInTheDocument()
   })
 
-  it("embeds the shared LogPanel scoped to the mcp source", async () => {
+  it("switches to Inbound External Bridge segment and supports filter, export, and clear", async () => {
+    const user = userEvent.setup()
     render(<McpHealthTab />)
-    const panel = await screen.findByTestId("log-panel")
-    expect(panel).toHaveAttribute("data-sources", JSON.stringify(["mcp"]))
-  })
+    await user.click(screen.getByTestId("mcp-health-seg-inbound"))
 
-  it("gives the embed its own live-follow preference and keeps presets reachable", async () => {
-    render(<McpHealthTab />)
-    const panel = await screen.findByTestId("log-panel")
-    expect(panel).toHaveAttribute("data-storage-scope", "settings-mcp")
-    expect(panel).toHaveAttribute("data-hide-presets", "false")
-  })
-
-  it("wraps the audit table in a horizontal-scroll container for narrow screens", async () => {
-    render(<McpHealthTab />)
+    await waitFor(() => expect(screen.getByText("running")).toBeInTheDocument())
+    expect(screen.getByText('port:{"port":8765}')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
+    expect(screen.getByText("issues_list")).toBeInTheDocument()
+
     const scroll = screen.getByTestId("mcp-health-audit-scroll")
     expect(scroll).toHaveClass("overflow-x-auto")
     expect(scroll.querySelector("table")).toBeInTheDocument()
-  })
 
-  it("re-queries the log when the denied-only filter is toggled", async () => {
-    render(<McpHealthTab />)
-    await waitFor(() =>
-      expect(listMcpAuditLog).toHaveBeenCalledWith({ deniedOnly: false, limit: 100 })
-    )
+    // Toggle denied-only filter
     fireEvent.click(screen.getByLabelText("deniedOnly"))
     await waitFor(() =>
       expect(listMcpAuditLog).toHaveBeenCalledWith({ deniedOnly: true, limit: 100 })
     )
-  })
 
-  it("clears the log", async () => {
-    render(<McpHealthTab />)
-    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
-    fireEvent.click(screen.getByText("clearLog"))
-    await waitFor(() => expect(clearMcpAuditLog).toHaveBeenCalled())
-  })
-
-  it("exports the complete redacted audit view", async () => {
-    render(<McpHealthTab />)
-    await waitFor(() => expect(screen.getByText("memory_search")).toBeInTheDocument())
+    // Export
     fireEvent.click(screen.getByText("exportLog"))
-    await waitFor(() => expect(listMcpAuditLog).toHaveBeenCalledWith({ deniedOnly: false }))
+    await waitFor(() => expect(listMcpAuditLog).toHaveBeenCalledWith({ deniedOnly: true }))
     expect(downloadFile).toHaveBeenCalledWith(
       expect.stringMatching(/^cognia-mcp-audit-\d{4}-\d{2}-\d{2}\.json$/),
       expect.stringContaining('"memory_search"'),
       "application/json"
     )
+
+    // Clear
+    fireEvent.click(screen.getByText("clearLog"))
+    await waitFor(() => expect(clearMcpAuditLog).toHaveBeenCalled())
   })
 
   it("shows desktop-only notices off Tauri and skips the log query", async () => {

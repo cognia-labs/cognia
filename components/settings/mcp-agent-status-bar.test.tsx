@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
 import { McpAgentStatusBar } from "./mcp-agent-status-bar"
 import type { SurfaceReach } from "@/lib/platform/surface-reach"
@@ -19,9 +19,29 @@ jest.mock("@/hooks/platform/use-surface-reach", () => ({
 const statusesMock = {
   statuses: [
     {
-      agent: { id: "claude-code", writable: true, label: "Claude Code" },
+      agent: { id: "claude-code", writable: true, displayName: "Claude Code" },
+      path: "/home/.claude.json",
       exists: true,
-      count: 2,
+      inFileCount: 2,
+    },
+    {
+      agent: { id: "vscode", writable: true, displayName: "VS Code" },
+      path: "/home/.vscode/mcp.json",
+      exists: true,
+      parseError: "Unexpected token",
+      inFileCount: 0,
+    },
+    {
+      agent: { id: "windsurf", writable: true, displayName: "Windsurf" },
+      path: null,
+      exists: false,
+      inFileCount: 0,
+    },
+    {
+      agent: { id: "cline", writable: false, displayName: "Cline" },
+      path: null,
+      exists: false,
+      inFileCount: 0,
     },
   ],
   projectedCount: { "claude-code": 2 },
@@ -42,15 +62,24 @@ beforeEach(() => {
 })
 
 describe("<McpAgentStatusBar />", () => {
-  it("renders the agent list when the surface can run", () => {
+  it("renders detected agents upfront and collapses undetected / read-only adapters until expanded", () => {
     render(<McpAgentStatusBar />)
     expect(screen.queryByTestId("mcp-agents-unavailable")).not.toBeInTheDocument()
     expect(screen.getByTestId("mcp-agent-status-bar")).toBeInTheDocument()
+    expect(screen.getByText("Claude Code")).toBeInTheDocument()
+    expect(screen.getByText("VS Code")).toBeInTheDocument()
+    expect(screen.getByText("mcp.agents.parseError")).toBeInTheDocument()
+
+    // Undetected & read-only adapters start collapsed.
+    expect(screen.queryByText("Windsurf")).not.toBeInTheDocument()
+    expect(screen.queryByText("Cline")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("mcp-agents-toggle-other"))
+    expect(screen.getByText("Windsurf")).toBeInTheDocument()
+    expect(screen.getByText("Cline")).toBeInTheDocument()
   })
 
   it("explains itself instead of vanishing when it cannot run", () => {
-    // This bar IS the Agents tab. `return null` left that tab holding nothing
-    // but a related-links strip, with no hint that agent sync exists.
     reachMock = { available: false, block: "needs-desktop-shell", remedy: null }
     render(<McpAgentStatusBar />)
     const notice = screen.getByTestId("mcp-agents-unavailable")

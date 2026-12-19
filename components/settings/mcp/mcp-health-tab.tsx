@@ -8,7 +8,6 @@ import { CircleIcon, DownloadIcon, ExternalLinkIcon, RefreshCwIcon, Trash2Icon }
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
 import {
@@ -19,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 import { isTauri } from "@/lib/tauri"
 import { getIndexedDBTransport, IndexedDBTransport, loggers } from "@/lib/logging"
@@ -40,23 +40,25 @@ interface McpLogOverview {
   total: number
 }
 
+type HealthSegment = "live" | "ops" | "inbound"
+
 /**
- * "Health & Logs" tab — two directions of MCP health:
+ * "Health & Logs" tab — segmented cleanly into three focused views instead of
+ * one 2,400px vertical scroll stack:
  *
- * - **Outbound** (Cognia-as-MCP-client): per-server connect/error/stderr logs
- *   the sidecar produces while connecting to configured MCP servers, bridged
- *   into the unified log store (`lib/mcp/log-bridge.ts`) and rendered here via
- *   the shared `<LogPanel sources={["mcp"]} />` plus a rolling activity summary.
- * - **Inbound** (Cognia-as-MCP-server / External Bridge): the bridge server
- *   status and its request audit log.
+ * 1. `live`    — Active chat session MCP status (`McpLiveSessionCard`) + embedded
+ *                outbound `<LogPanel sources={["mcp"]} />`
+ * 2. `ops`     — Rolling outbound overview + all 6 runtime performance/policy
+ *                counters + persisted per-server operations + Agent sync jobs
+ * 3. `inbound` — External Bridge server status + inbound MCP call audit table
  *
- * Desktop-only; full bridge scope configuration stays in the dedicated External
- * Bridge settings section, deep-linked from here. All data comes from existing
- * helpers.
+ * Boxed containers use plain `rounded-lg border bg-card` surfaces so
+ * `[data-settings-panel]`'s card flattening does not erase visual grouping.
  */
 export function McpHealthTab() {
   const t = useTranslations("mcp.health")
   const desktop = isTauri()
+  const [segment, setSegment] = useState<HealthSegment>("live")
   const [status, setStatus] = useState<McpServerStatus | null>(null)
   const [rows, setRows] = useState<McpAuditLogRow[]>([])
   const [deniedOnly, setDeniedOnly] = useState(false)
@@ -65,12 +67,13 @@ export function McpHealthTab() {
   const [runtimeMetrics, setRuntimeMetrics] = useState<McpRuntimeMetricsSnapshot>(() =>
     defaultMcpRuntimeGateway.getMetricsSnapshot()
   )
-  const operations = useLiveQuery(() => loadMcpOperationsSnapshot(), [])
+  const operations = useLiveQuery(
+    () => (segment === "ops" ? loadMcpOperationsSnapshot() : Promise.resolve(undefined)),
+    [segment]
+  )
 
   useEffect(() => defaultMcpRuntimeGateway.subscribeMetrics(setRuntimeMetrics), [])
 
-  // Manual refresh (button handler — sets the loading spinner). Not called
-  // from an effect, so the synchronous setState is fine here.
   const refreshStatus = useCallback(async () => {
     setLoadingStatus(true)
     try {
@@ -82,8 +85,6 @@ export function McpHealthTab() {
     }
   }, [])
 
-  // Initial status load — state is only written in the resolved callback (after
-  // the await), so no synchronous setState happens inside the effect body.
   useEffect(() => {
     let cancelled = false
     getMcpServerStatus()
@@ -96,8 +97,8 @@ export function McpHealthTab() {
     }
   }, [])
 
-  // Audit log — re-fetches whenever the denied-only filter flips.
   useEffect(() => {
+    if (segment !== "inbound") return
     let cancelled = false
     listMcpAuditLog({ deniedOnly, limit: 100 })
       .then((r) => {
@@ -107,14 +108,10 @@ export function McpHealthTab() {
     return () => {
       cancelled = true
     }
-  }, [deniedOnly])
+  }, [segment, deniedOnly])
 
-  // Outbound-log activity summary over a rolling 1h window. Reads the shared
-  // IndexedDB log store directly (the same store `<LogPanel>` renders), filters
-  // to bridged MCP-client entries, and live-refreshes on new logs. State is
-  // written only in the async callback, never synchronously in the effect body.
   useEffect(() => {
-    if (!desktop) return
+    if (!desktop || segment !== "ops") return
     let cancelled = false
 
     const load = async () => {
@@ -142,7 +139,7 @@ export function McpHealthTab() {
       cancelled = true
       unsub()
     }
-  }, [desktop])
+  }, [desktop, segment])
 
   const handleClear = async () => {
     try {
@@ -171,79 +168,128 @@ export function McpHealthTab() {
   const running = status?.running ?? false
 
   return (
-    <div className="space-y-4" data-testid="mcp-health-tab">
-      {/* ---- Outbound: Cognia-as-MCP-client per-server logs ---------------- */}
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {t("sectionOutbound")}
-      </p>
+    <Tabs
+      value={segment}
+      onValueChange={(next) => setSegment(next as HealthSegment)}
+      className="space-y-3"
+      data-testid="mcp-health-tab"
+    >
+      <TabsList aria-label={t("segmentsAria")} className="h-8">
+        <TabsTrigger value="live" data-testid="mcp-health-seg-live" className="text-xs">
+          {t("segmentLive")}
+        </TabsTrigger>
+        <TabsTrigger value="ops" data-testid="mcp-health-seg-ops" className="text-xs">
+          {t("segmentOps")}
+        </TabsTrigger>
+        <TabsTrigger value="inbound" data-testid="mcp-health-seg-inbound" className="text-xs">
+          <span className="inline-flex items-center gap-1.5">
+            <CircleIcon
+              className={cn(
+                "size-2",
+                running
+                  ? "fill-emerald-500 text-emerald-500"
+                  : "fill-muted-foreground text-muted-foreground"
+              )}
+            />
+            {status?.port != null
+              ? t("segmentInboundWithPort", { port: status.port })
+              : t("segmentInbound")}
+          </span>
+        </TabsTrigger>
+      </TabsList>
 
-      {/* Live per-session client status. It lives here rather than above the
-          server list because it answers a health question ("what does the
-          running agent see right now?"), and a variable-height card at the top
-          of a master-detail rail pushed the list around on every session
-          change. */}
-      <McpLiveSessionCard />
+      {/* ── Segment 1: Live Session & Outbound Log Stream ── */}
+      <TabsContent value="live" className="mt-0 space-y-3">
+        <McpLiveSessionCard />
 
-      <Card data-testid="mcp-health-overview">
-        <CardHeader className="pb-3">
-          <div className="space-y-1">
-            <CardTitle className="text-sm">{t("outboundTitle")}</CardTitle>
-            <CardDescription className="text-xs">{t("outboundSubtitle")}</CardDescription>
+        <div
+          className="space-y-2.5 rounded-lg border bg-card p-3"
+          data-testid="mcp-health-server-logs"
+        >
+          <div className="space-y-0.5">
+            <h3 className="text-xs font-semibold">{t("logsTitle")}</h3>
+            <p className="text-[11px] text-muted-foreground">{t("logsSubtitle")}</p>
           </div>
-        </CardHeader>
-        <CardContent>
           {!desktop ? (
             <p className="text-xs text-muted-foreground">{t("desktopOnly")}</p>
           ) : (
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-              <div className="space-y-0.5">
-                <p className="text-lg font-semibold tabular-nums">{overview?.servers ?? 0}</p>
-                <p className="text-[11px] text-muted-foreground">{t("statServers")}</p>
-              </div>
-              <div className="space-y-0.5">
-                <p className="text-lg font-semibold tabular-nums">{overview?.total ?? 0}</p>
-                <p className="text-[11px] text-muted-foreground">{t("statLogs")}</p>
-              </div>
-              <div className="space-y-0.5">
-                <p
-                  className={cn(
-                    "text-lg font-semibold tabular-nums",
-                    (overview?.errors ?? 0) > 0 && "text-destructive"
-                  )}
-                >
-                  {overview?.errors ?? 0}
-                </p>
-                <p className="text-[11px] text-muted-foreground">{t("statErrors")}</p>
-              </div>
-              <span className="text-[11px] text-muted-foreground">{t("windowNote")}</span>
-              <div className="basis-full border-t pt-3" data-testid="mcp-runtime-metrics">
-                <div className="flex flex-wrap gap-x-6 gap-y-2">
-                  <Metric label={t("metricWarmReuse")} value={runtimeMetrics.warmReuses} />
-                  <Metric label={t("metricCacheHits")} value={runtimeMetrics.capabilityCacheHits} />
-                  <Metric label={t("metricRetries")} value={runtimeMetrics.retries} />
-                  <Metric label={t("metricTimeouts")} value={runtimeMetrics.timeouts} />
-                  <Metric label={t("metricDenials")} value={runtimeMetrics.policyDenials} />
-                  <Metric
-                    label={t("metricConnectLatency")}
-                    value={
-                      runtimeMetrics.successfulConnections > 0
-                        ? `${Math.round(runtimeMetrics.connectionLatencyMs / runtimeMetrics.successfulConnections)}ms`
-                        : "—"
-                    }
-                  />
+            <LogPanel
+              sources={["mcp"]}
+              showStats={false}
+              showTimeline={false}
+              includeAgentTrace={false}
+              defaultAutoRefresh
+              storageScope="settings-mcp"
+              maxHeight="22rem"
+            />
+          )}
+        </div>
+      </TabsContent>
+
+      {/* ── Segment 2: Outbound Runtime Metrics, Operations & Sync Jobs ── */}
+      <TabsContent value="ops" className="mt-0 space-y-3">
+        <div className="space-y-3 rounded-lg border bg-card p-3" data-testid="mcp-health-overview">
+          <div className="space-y-0.5">
+            <h3 className="text-xs font-semibold">{t("outboundTitle")}</h3>
+            <p className="text-[11px] text-muted-foreground">{t("outboundSubtitle")}</p>
+          </div>
+          {!desktop ? (
+            <p className="text-xs text-muted-foreground">{t("desktopOnly")}</p>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                <div className="space-y-0.5">
+                  <p className="text-base font-semibold tabular-nums">{overview?.servers ?? 0}</p>
+                  <p className="text-[10.5px] text-muted-foreground">{t("statServers")}</p>
                 </div>
+                <div className="space-y-0.5">
+                  <p className="text-base font-semibold tabular-nums">{overview?.total ?? 0}</p>
+                  <p className="text-[10.5px] text-muted-foreground">{t("statLogs")}</p>
+                </div>
+                <div className="space-y-0.5">
+                  <p
+                    className={cn(
+                      "text-base font-semibold tabular-nums",
+                      (overview?.errors ?? 0) > 0 && "text-destructive"
+                    )}
+                  >
+                    {overview?.errors ?? 0}
+                  </p>
+                  <p className="text-[10.5px] text-muted-foreground">{t("statErrors")}</p>
+                </div>
+                <span className="text-[11px] text-muted-foreground">{t("windowNote")}</span>
+              </div>
+
+              <div
+                className="grid grid-cols-2 gap-2 border-t pt-3 sm:grid-cols-3 lg:grid-cols-6"
+                data-testid="mcp-runtime-metrics"
+              >
+                <Metric label={t("metricWarmReuse")} value={runtimeMetrics.warmReuses} />
+                <Metric label={t("metricCacheHits")} value={runtimeMetrics.capabilityCacheHits} />
+                <Metric label={t("metricRetries")} value={runtimeMetrics.retries} />
+                <Metric label={t("metricTimeouts")} value={runtimeMetrics.timeouts} />
+                <Metric label={t("metricDenials")} value={runtimeMetrics.policyDenials} />
+                <Metric
+                  label={t("metricConnectLatency")}
+                  value={
+                    runtimeMetrics.successfulConnections > 0
+                      ? `${Math.round(runtimeMetrics.connectionLatencyMs / runtimeMetrics.successfulConnections)}ms`
+                      : "—"
+                  }
+                />
               </div>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
 
-      <Card data-testid="mcp-persisted-operations">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm">{t("operationsTitle")}</CardTitle>
-          <CardDescription className="text-xs">{t("operationsSubtitle")}</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+        <div
+          className="space-y-4 rounded-lg border bg-card p-3"
+          data-testid="mcp-persisted-operations"
+        >
+          <div className="space-y-0.5">
+            <h3 className="text-xs font-semibold">{t("operationsTitle")}</h3>
+            <p className="text-[11px] text-muted-foreground">{t("operationsSubtitle")}</p>
+          </div>
           {(operations?.servers.length ?? 0) === 0 ? (
             <p className="text-xs text-muted-foreground">{t("operationsEmpty")}</p>
           ) : (
@@ -303,8 +349,8 @@ export function McpHealthTab() {
             </div>
           )}
 
-          <div className="space-y-2">
-            <p className="text-xs font-medium">{t("syncTitle")}</p>
+          <div className="space-y-2 border-t pt-3">
+            <p className="text-xs font-semibold">{t("syncTitle")}</p>
             {(operations?.sync.length ?? 0) === 0 ? (
               <p className="text-xs text-muted-foreground">{t("syncEmpty")}</p>
             ) : (
@@ -342,46 +388,15 @@ export function McpHealthTab() {
               </div>
             )}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </TabsContent>
 
-      <Card data-testid="mcp-health-server-logs">
-        <CardHeader className="pb-3">
-          <div className="space-y-1">
-            <CardTitle className="text-sm">{t("logsTitle")}</CardTitle>
-            <CardDescription className="text-xs">{t("logsSubtitle")}</CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {!desktop ? (
-            <p className="text-xs text-muted-foreground">{t("desktopOnly")}</p>
-          ) : (
-            <LogPanel
-              sources={["mcp"]}
-              showStats={false}
-              showTimeline={false}
-              includeAgentTrace={false}
-              defaultAutoRefresh
-              // Its own live-follow preference: this embed defaults to live,
-              // and sharing `/logs`'s key turned Live off in one when it was
-              // turned off in the other.
-              storageScope="settings-mcp"
-              maxHeight="22rem"
-            />
-          )}
-        </CardContent>
-      </Card>
-
-      {/* ---- Inbound: External Bridge (Cognia-as-MCP-server) --------------- */}
-      <p className="pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        {t("sectionInbound")}
-      </p>
-
-      <Card>
-        <CardHeader className="pb-3">
+      {/* ── Segment 3: Inbound External Bridge & Audit Log ── */}
+      <TabsContent value="inbound" className="mt-0 space-y-3">
+        <div className="space-y-2.5 rounded-lg border bg-card p-3">
           <div className="flex items-start justify-between gap-2">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-sm">
+            <div className="space-y-0.5">
+              <h3 className="flex items-center gap-2 text-xs font-semibold">
                 <CircleIcon
                   className={cn(
                     "size-2.5",
@@ -391,59 +406,60 @@ export function McpHealthTab() {
                   )}
                 />
                 {t("bridgeTitle")}
-              </CardTitle>
-              <CardDescription className="text-xs">{t("bridgeSubtitle")}</CardDescription>
+              </h3>
+              <p className="text-[11px] text-muted-foreground">{t("bridgeSubtitle")}</p>
             </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-7"
-              onClick={() => void refreshStatus()}
-              disabled={loadingStatus}
-              aria-label={t("title")}
-            >
-              <RefreshCwIcon className={cn("size-3.5", loadingStatus && "animate-spin")} />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-2 text-xs">
-          {!desktop ? (
-            <p className="text-muted-foreground">{t("desktopOnly")}</p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span
-                className={cn(
-                  "font-medium",
-                  running ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
-                )}
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                onClick={() => void refreshStatus()}
+                disabled={loadingStatus}
+                aria-label={t("refreshBridge")}
               >
-                {running ? t("running") : t("stopped")}
-              </span>
-              {status?.port != null && (
-                <span className="text-muted-foreground">{t("port", { port: status.port })}</span>
-              )}
-              {status?.startedAt && (
-                <span className="text-muted-foreground">
-                  {t("startedAt", { time: new Date(status.startedAt).toLocaleString() })}
-                </span>
-              )}
+                <RefreshCwIcon className={cn("size-3.5", loadingStatus && "animate-spin")} />
+              </Button>
+              <Button asChild variant="outline" size="sm" className="h-7 text-xs">
+                <Link href="/settings?section=external-bridge">
+                  <ExternalLinkIcon className="mr-1.5 size-3" />
+                  {t("openBridgeSettings")}
+                </Link>
+              </Button>
             </div>
-          )}
-          <Button asChild variant="outline" size="sm" className="mt-1">
-            <Link href="/settings?section=external-bridge">
-              <ExternalLinkIcon className="mr-1.5 size-3.5" />
-              {t("openBridgeSettings")}
-            </Link>
-          </Button>
-        </CardContent>
-      </Card>
+          </div>
 
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="space-y-1">
-              <CardTitle className="text-sm">{t("auditTitle")}</CardTitle>
-              <CardDescription className="text-xs">{t("auditSubtitle")}</CardDescription>
+          <div className="text-xs">
+            {!desktop ? (
+              <p className="text-muted-foreground">{t("desktopOnly")}</p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span
+                  className={cn(
+                    "font-medium",
+                    running ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+                  )}
+                >
+                  {running ? t("running") : t("stopped")}
+                </span>
+                {status?.port != null && (
+                  <span className="text-muted-foreground">{t("port", { port: status.port })}</span>
+                )}
+                {status?.startedAt && (
+                  <span className="text-muted-foreground">
+                    {t("startedAt", { time: new Date(status.startedAt).toLocaleString() })}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-2.5 rounded-lg border bg-card p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <h3 className="text-xs font-semibold">{t("auditTitle")}</h3>
+              <p className="text-[11px] text-muted-foreground">{t("auditSubtitle")}</p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
               <Label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -476,8 +492,7 @@ export function McpHealthTab() {
               </Button>
             </div>
           </div>
-        </CardHeader>
-        <CardContent>
+
           {rows.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">{t("auditEmpty")}</p>
           ) : (
@@ -525,17 +540,17 @@ export function McpHealthTab() {
               </Table>
             </div>
           )}
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+      </TabsContent>
+    </Tabs>
   )
 }
 
 function Metric({ label, value }: { label: string; value: number | string }) {
   return (
-    <div className="space-y-0.5">
-      <p className="text-sm font-semibold tabular-nums">{value}</p>
-      <p className="text-[10px] text-muted-foreground">{label}</p>
+    <div className="rounded-md border bg-background px-2.5 py-2">
+      <p className="truncate text-[10px] text-muted-foreground">{label}</p>
+      <p className="mt-0.5 text-sm font-semibold tabular-nums">{value}</p>
     </div>
   )
 }

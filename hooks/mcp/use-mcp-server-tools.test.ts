@@ -73,14 +73,22 @@ describe("useMcpServerTools", () => {
         serverId: "mcp_1",
         updatedAt: 2,
         tools: [{ name: "write_file" }, { name: "read_file", description: "r" }],
-        resources: [{ uri: "file://x" }],
-        prompts: [{ name: "p" }],
+        resources: [
+          { uri: "file://z", name: "Zebra" },
+          { uri: "file://a", name: "Alpha", mimeType: "text/plain" },
+        ],
+        prompts: [
+          { name: "zeta" },
+          { name: "alpha", arguments: [{ name: "arg", required: true }] },
+        ],
       },
     ]
     const { result } = renderHook(() => useMcpServerTools(server))
     expect(result.current.tools.map((t) => t.name)).toEqual(["read_file", "write_file"])
-    expect(result.current.resourceCount).toBe(1)
-    expect(result.current.promptCount).toBe(1)
+    expect(result.current.resources.map((r) => r.uri)).toEqual(["file://a", "file://z"])
+    expect(result.current.prompts.map((p) => p.name)).toEqual(["alpha", "zeta"])
+    expect(result.current.resourceCount).toBe(2)
+    expect(result.current.promptCount).toBe(2)
     expect(result.current.discoveredAt).toBe(2)
   })
 
@@ -120,7 +128,7 @@ describe("useMcpServerTools", () => {
     expect(result.current.error).toBeNull()
   })
 
-  it("surfaces a failed discovery without caching it", async () => {
+  it("surfaces a failed discovery without caching it and scopes errors to serverId", async () => {
     discoverMcpServerViaSidecar.mockResolvedValue({
       ok: false,
       toolCount: 0,
@@ -130,10 +138,16 @@ describe("useMcpServerTools", () => {
       error: "spawn ENOENT",
       durationMs: 1,
     })
-    const { result } = renderHook(() => useMcpServerTools(server))
+    const { result, rerender } = renderHook(({ s }: { s: McpServer }) => useMcpServerTools(s), {
+      initialProps: { s: server },
+    })
     await act(() => result.current.discover())
     await waitFor(() => expect(result.current.error).toBe("spawn ENOENT"))
     expect(recordMcpCapabilities).not.toHaveBeenCalled()
+
+    // Switching to another server clears the previous server's error without remounting.
+    rerender({ s: { ...server, id: "mcp_2", name: "other" } })
+    expect(result.current.error).toBeNull()
   })
 
   it("surfaces a thrown discovery", async () => {

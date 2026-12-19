@@ -1,15 +1,15 @@
 "use client"
 
-// Top-level agent status row inside the MCP settings panel. For each known
-// agent: file path, in-file count, projected-to-cognia count, and a
-// per-agent "Sync now" button. Read-only agents (cline, roo-code) display
-// the same info but the sync button is disabled.
-//
-// Layout pattern: dense table-ish list, each row click-targets the sync.
+// Top-level agent status list inside the Agent Sync tab. Detected agents
+// (or any agent with a config parse error) appear upfront; undetected and
+// read-only adapters collapse behind an expandable section so users don't
+// have to wade through 9 missing adapters before seeing active ones.
 
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   FolderXIcon,
   Loader2Icon,
   RefreshCwIcon,
@@ -31,22 +31,21 @@ export function McpAgentStatusBar() {
   const { statuses, projectedCount, refresh, loading } = useAgentStatuses()
   const [syncingAll, setSyncingAll] = useState(false)
   const [busy, setBusy] = useState<Set<AgentId>>(new Set())
-  // Writes `~/.claude/…`, `~/.codex/…` and friends on the machine the user is
-  // sitting at, so this needs the desktop process itself rather than any host
-  // that happens to have a shell. `requirement: "desktop-shell"` is what says
-  // so, and it is why a paired companion gets an explanation rather than a
-  // control that would write to the wrong machine.
+  const [showOther, setShowOther] = useState(false)
   const reach = useSurfaceReach({ capability: "shell", requirement: "desktop-shell" })
 
   if (!reach.available) {
-    // This bar IS the Agents tab. Returning null left the tab with nothing but
-    // a related-links strip and no hint that agent sync exists at all, which
-    // is the shape of "hiding collapses three answers into one silence".
     return <SurfaceUnavailableNotice reach={reach} data-testid="mcp-agents-unavailable" />
   }
 
-  const writable = statuses.filter((s) => s.agent.writable)
+  const detectedWritable = statuses.filter(
+    (s) => s.agent.writable && (s.exists || Boolean(s.parseError))
+  )
+  const syncableCount = detectedWritable.filter((s) => s.exists && !s.parseError).length
+  const undetectedWritable = statuses.filter((s) => s.agent.writable && !s.exists && !s.parseError)
   const readonly = statuses.filter((s) => !s.agent.writable)
+  const secondaryCount = undetectedWritable.length + readonly.length
+  const secondaryExpanded = showOther || detectedWritable.length === 0
 
   const onSyncOne = async (agentId: AgentId) => {
     setBusy((b) => new Set(b).add(agentId))
@@ -68,8 +67,8 @@ export function McpAgentStatusBar() {
     try {
       const results: Record<string, SyncResult> = {}
       await Promise.all(
-        writable
-          .filter((s) => s.exists)
+        detectedWritable
+          .filter((s) => s.exists && !s.parseError)
           .map(async (s) => {
             results[s.agent.id] = await syncToAgent(s.agent.id)
           })
@@ -90,21 +89,20 @@ export function McpAgentStatusBar() {
   }
 
   return (
-    <div
-      data-testid="mcp-agent-status-bar"
-      className="space-y-2 rounded-md border border-transparent bg-muted/50 p-3"
-    >
-      <div className="flex items-center justify-between">
+    <div data-testid="mcp-agent-status-bar" className="space-y-2.5 rounded-lg border bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <p className="text-xs font-medium">{t("title")}</p>
+          <p className="text-xs font-semibold">
+            {t("titleWithCount", { count: detectedWritable.length })}
+          </p>
           <p className="text-[11px] text-muted-foreground">{t("subtitle")}</p>
         </div>
         <Button
           size="sm"
-          variant="ghost"
-          className="h-7 px-2 text-xs"
+          variant="outline"
+          className="h-7 px-2.5 text-xs"
           onClick={() => void onSyncAll()}
-          disabled={syncingAll || loading}
+          disabled={syncingAll || loading || syncableCount === 0}
           title={t("syncAllTitle")}
         >
           {syncingAll ? (
@@ -116,26 +114,73 @@ export function McpAgentStatusBar() {
         </Button>
       </div>
 
-      <div className="divide-y rounded border bg-background">
-        {writable.map((status) => (
-          <AgentRow
-            key={status.agent.id}
-            status={status}
-            projected={projectedCount[status.agent.id] ?? 0}
-            busy={busy.has(status.agent.id)}
-            onSync={() => void onSyncOne(status.agent.id)}
-          />
-        ))}
-        {readonly.map((status) => (
-          <AgentRow
-            key={status.agent.id}
-            status={status}
-            projected={projectedCount[status.agent.id] ?? 0}
-            busy={false}
-            readOnly
-          />
-        ))}
-      </div>
+      {detectedWritable.length > 0 && (
+        <div className="divide-y rounded-md border bg-background">
+          {detectedWritable.map((status) => (
+            <AgentRow
+              key={status.agent.id}
+              status={status}
+              projected={projectedCount[status.agent.id] ?? 0}
+              busy={busy.has(status.agent.id)}
+              onSync={() => void onSyncOne(status.agent.id)}
+            />
+          ))}
+        </div>
+      )}
+
+      {secondaryCount > 0 && (
+        <div className="space-y-1.5">
+          {detectedWritable.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-1.5 text-[11px] text-muted-foreground"
+              aria-expanded={secondaryExpanded}
+              data-testid="mcp-agents-toggle-other"
+              onClick={() => setShowOther((prev) => !prev)}
+            >
+              {secondaryExpanded ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+              {secondaryExpanded
+                ? t("hideOtherAdapters")
+                : t("showOtherAdapters", {
+                    undetected: undetectedWritable.length,
+                    readonly: readonly.length,
+                  })}
+            </Button>
+          )}
+
+          {secondaryExpanded && (
+            <div
+              className="divide-y rounded-md border bg-background/60"
+              data-testid="mcp-agents-other-list"
+            >
+              {undetectedWritable.map((status) => (
+                <AgentRow
+                  key={status.agent.id}
+                  status={status}
+                  projected={projectedCount[status.agent.id] ?? 0}
+                  busy={busy.has(status.agent.id)}
+                  onSync={() => void onSyncOne(status.agent.id)}
+                />
+              ))}
+              {readonly.map((status) => (
+                <AgentRow
+                  key={status.agent.id}
+                  status={status}
+                  projected={projectedCount[status.agent.id] ?? 0}
+                  busy={false}
+                  readOnly
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -151,10 +196,12 @@ interface AgentRowProps {
 function AgentRow({ status, projected, busy, readOnly, onSync }: AgentRowProps) {
   const t = useTranslations("mcp.agents")
   const { agent, path, exists, parseError, inFileCount } = status
-  const drift = exists && projected !== inFileCount
+  const drift = exists && !parseError && projected !== inFileCount
 
   return (
-    <div className="flex items-center gap-3 px-3 py-2 text-xs">
+    <div
+      className={cn("flex items-center gap-3 px-3 py-2 text-xs", parseError && "bg-amber-500/5")}
+    >
       <div className="flex size-6 shrink-0 items-center justify-center rounded">
         {parseError ? (
           <AlertTriangleIcon className="size-4 text-amber-500" />
@@ -165,14 +212,19 @@ function AgentRow({ status, projected, busy, readOnly, onSync }: AgentRowProps) 
         )}
       </div>
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{agent.displayName}</span>
           {readOnly && (
             <span className="rounded border border-dashed px-1 py-0 text-[9px] uppercase tracking-wider text-muted-foreground">
               {t("readOnly")}
             </span>
           )}
-          <span className={cn("text-[10px]", drift ? "text-amber-600" : "text-muted-foreground")}>
+          <span
+            className={cn(
+              "text-[10px]",
+              drift ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+            )}
+          >
             {!exists ? t("notDetected") : t("projectedInFile", { projected, inFile: inFileCount })}
           </span>
         </div>
@@ -190,6 +242,13 @@ function AgentRow({ status, projected, busy, readOnly, onSync }: AgentRowProps) 
           className="h-7 px-2 text-[11px]"
           onClick={onSync}
           disabled={!exists || busy || !!parseError}
+          aria-label={
+            parseError
+              ? t("syncTooltipParseError")
+              : exists
+                ? t("syncTooltipExists", { name: agent.displayName })
+                : t("syncTooltipMissing", { name: agent.displayName })
+          }
           title={
             parseError
               ? t("syncTooltipParseError")

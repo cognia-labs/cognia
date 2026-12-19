@@ -223,6 +223,35 @@ export function fingerprintMcpDefinition(
 }
 
 /**
+ * Normalize one identifier segment for MCP chat `@mention` prefixes and
+ * `/mcp__<server>__<prompt>` slash command tokens.
+ */
+export function mcpChatTokenPart(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase()
+}
+
+/** DocsProvider mention prefix registered by `syncMcpChatSurfaces` (trailing colon included). */
+export function mcpResourceMentionPrefix(server: Pick<McpServer, "id" | "name">): string {
+  const name = mcpChatTokenPart(server.name) || "mcp"
+  const suffix = mcpChatTokenPart(server.id).slice(-8)
+  return `${name}${suffix ? `-${suffix}` : ""}:`
+}
+
+/** Exact `@<prefix><uri>` chat mention string for a discovered MCP resource. */
+export function mcpResourceMention(server: Pick<McpServer, "id" | "name">, uri: string): string {
+  return `@${mcpResourceMentionPrefix(server)}${uri}`
+}
+
+/** Exact `/mcp__<server>__<prompt>` slash command string for a discovered MCP prompt. */
+export function mcpPromptSlashCommand(server: Pick<McpServer, "name">, promptName: string): string {
+  return `/mcp__${mcpChatTokenPart(server.name) || "server"}__${mcpChatTokenPart(promptName) || "prompt"}`
+}
+
+/**
  * Project a server row into the sync mirror a paired client reads.
  *
  * `toolNames` is passed in rather than read here: the names live in the

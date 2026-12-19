@@ -8,8 +8,10 @@ import { useLiveQuery } from "dexie-react-hooks"
 import {
   ActivityIcon,
   ClipboardPasteIcon,
+  DownloadIcon,
   PlugZapIcon,
   PlusIcon,
+  RefreshCwIcon,
   ServerIcon,
   ShareIcon,
   ShoppingBagIcon,
@@ -36,6 +38,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
 import { cn } from "@/lib/utils"
+import { isTauri } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 import { MOBILE_DURATION, MOBILE_EASE } from "@/lib/ui/motion"
 import {
@@ -46,6 +49,7 @@ import {
   updateMcpServer,
 } from "@/lib/db/mcp-servers"
 import { applyPresetFields, type McpPreset } from "@/lib/mcp/presets"
+import { refreshAgentStatuses, useAgentStatuses } from "@/hooks/agent/use-agent-status"
 import { useMcpPanelStore, type McpPanelTab } from "@/stores/mcp/mcp-panel-store"
 import { blankServerSeed } from "./server-seed"
 import {
@@ -55,7 +59,6 @@ import {
 import { McpAgentStatusBar } from "../mcp-agent-status-bar"
 import { McpDriftBanner } from "../mcp-drift-banner"
 import { McpImportDialog } from "../mcp-import-dialog"
-import { refreshAgentAvailability } from "../mcp-agent-chip-group"
 import { McpExportDialog } from "./mcp-export-dialog"
 import { McpMyServersTab } from "./mcp-my-servers-tab"
 import { McpPresetGrid } from "./mcp-preset-grid"
@@ -96,6 +99,10 @@ export function McpPanel({ className }: { className?: string }) {
   const resetFilters = useMcpPanelStore((s) => s.resetFilters)
   const openDetail = useMcpPanelStore((s) => s.openDetail)
   const openCreate = useMcpPanelStore((s) => s.openCreate)
+  const importOpen = useMcpPanelStore((s) => s.importOpen)
+  const importAgent = useMcpPanelStore((s) => s.importAgent)
+  const openImport = useMcpPanelStore((s) => s.openImport)
+  const closeImport = useMcpPanelStore((s) => s.closeImport)
   const setTransferOpen = useMcpPanelStore((s) => s.setTransferOpen)
   const openExport = useMcpPanelStore((s) => s.openExport)
   const reduce = useReducedMotion()
@@ -131,6 +138,23 @@ export function McpPanel({ className }: { className?: string }) {
   const servers = useMemo(() => liveServers ?? [], [liveServers])
   const existingNames = useMemo(() => servers.map((s) => s.name.toLowerCase()), [servers])
   const enabledCount = useMemo(() => servers.filter((s) => s.enabled).length, [servers])
+
+  // Shared cached agent snapshot so the "Agent Sync" tab can badge active drift
+  // counts without duplicating IPC reads.
+  const {
+    statuses: agentStatuses,
+    drift: agentDrift,
+    loading: agentStatusesLoading,
+  } = useAgentStatuses(servers)
+  const driftAgentCount = useMemo(
+    () =>
+      agentStatuses.filter((status) => {
+        if (!status.agent.writable || !status.exists || status.parseError) return false
+        const info = agentDrift[status.agent.id]
+        return info != null && info.missing.length > 0
+      }).length,
+    [agentStatuses, agentDrift]
+  )
 
   const fade = reduce ? { duration: 0 } : { duration: MOBILE_DURATION.fast, ease: MOBILE_EASE }
 
@@ -171,6 +195,7 @@ export function McpPanel({ className }: { className?: string }) {
       data-testid="mcp-panel"
     >
       <FeaturePageHeader
+        headingLevel={2}
         icon={<ServerIcon />}
         title={t("title")}
         description={t("description")}
@@ -184,23 +209,17 @@ export function McpPanel({ className }: { className?: string }) {
             value: tab.id,
             label: tTabs(tab.labelKey),
             icon: tab.icon,
+            ...(tab.id === "my-servers" ? { count: servers.length } : {}),
+            ...(tab.id === "agents" && driftAgentCount > 0
+              ? { badge: tTabs("driftBadge", { count: driftAgentCount }) }
+              : {}),
             testId: `panel-tab-${tab.id}`,
           })),
           value: activeTab,
           onValueChange: (next) => setActiveTab(next as McpPanelTab),
           ariaLabel: tTabs("label"),
         }}
-        // The agent import dialog owns its trigger and open state, so it stays
-        // a free-form control; the rest are plain buttons.
-        actions={<McpImportDialog onImported={refreshAgentAvailability} />}
-        secondaryActions={[
-          {
-            id: "paste",
-            label: t("panel.paste"),
-            icon: ClipboardPasteIcon,
-            onSelect: () => setTransferOpen(true),
-            testId: "mcp-open-transfer",
-          },
+        overflowActions={[
           {
             id: "export-all",
             label: t("panel.exportAll"),
@@ -209,6 +228,16 @@ export function McpPanel({ className }: { className?: string }) {
             disabled: servers.length === 0,
             testId: "mcp-open-export",
           },
+          {
+            id: "refresh-agents",
+            label: t("panel.refreshAgents"),
+            icon: RefreshCwIcon,
+            onSelect: () => {
+              refreshAgentStatuses()
+              toast.success(t("panel.agentsRefreshed"))
+            },
+            testId: "mcp-refresh-agents",
+          },
         ]}
         primaryAction={{
           id: "add-server",
@@ -216,6 +245,31 @@ export function McpPanel({ className }: { className?: string }) {
           icon: PlusIcon,
           onSelect: () => void blankServerSeed().then(openCreate),
           testId: "mcp-add-server",
+          menuLabel: t("panel.moreAddWays"),
+          menu: [
+            {
+              id: "add-from-preset",
+              label: t("panel.addFromPreset"),
+              icon: ShoppingBagIcon,
+              onSelect: () => setActiveTab("presets"),
+              testId: "mcp-add-from-preset",
+            },
+            {
+              id: "import-agent",
+              label: t("panel.importFromAgent"),
+              icon: DownloadIcon,
+              onSelect: () => openImport(),
+              disabled: !isTauri(),
+              testId: "mcp-open-import",
+            },
+            {
+              id: "paste",
+              label: t("panel.pasteCommandOrJson"),
+              icon: ClipboardPasteIcon,
+              onSelect: () => setTransferOpen(true),
+              testId: "mcp-open-transfer",
+            },
+          ],
         }}
       />
 
@@ -229,20 +283,28 @@ export function McpPanel({ className }: { className?: string }) {
             transition={fade}
             className="flex min-h-0 w-full flex-1 overflow-hidden"
           >
-            {activeTab === "my-servers" && <McpMyServersTab />}
+            {activeTab === "my-servers" && (
+              <McpMyServersTab
+                servers={liveServers}
+                agentStatuses={agentStatuses}
+                agentDrift={agentDrift}
+                agentStatusesLoading={agentStatusesLoading}
+              />
+            )}
             {activeTab === "presets" && (
               <div className="min-h-0 w-full flex-1 overflow-y-auto p-3 sm:p-4">
                 <McpPresetGrid
                   existingNames={existingNames}
                   onPresetSelected={onPresetSelected}
+                  onOpenWorkspaceImport={isTauri() ? () => openImport() : undefined}
                   initialPresetId={pendingPreset ?? undefined}
                 />
               </div>
             )}
             {activeTab === "agents" && (
               <div className="min-h-0 w-full flex-1 space-y-4 overflow-y-auto p-3 sm:p-4">
+                <McpDriftBanner onImportAgent={(agentId) => openImport(agentId)} />
                 <McpAgentStatusBar />
-                <McpDriftBanner />
                 <RelatedSectionsStrip current="mcp" targets={CLAUDE_CODE_RELATED} />
               </div>
             )}
@@ -257,7 +319,15 @@ export function McpPanel({ className }: { className?: string }) {
 
       <McpEditorHost />
       <McpDeleteHost />
-      <McpTransferDialog onImported={refreshAgentAvailability} />
+      <McpImportDialog
+        open={importOpen}
+        onOpenChange={(next) => {
+          if (!next) closeImport()
+        }}
+        initialAgent={importAgent}
+        onImported={refreshAgentStatuses}
+      />
+      <McpTransferDialog onImported={refreshAgentStatuses} />
       <McpExportDialog />
     </div>
   )

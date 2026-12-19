@@ -12,14 +12,8 @@ jest.mock("@cognia/logging", () => ({
   loggers: { mcp: { info: jest.fn(), error: jest.fn() } },
 }))
 
-// Same TDZ hazard as the health tab: importing this component reaches the
-// keyring at module-eval time, so the factory must not close over an outer
-// `const`.
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
 
-// The Test action is gated on reach, not on `isTauri()`: `claude_feature_call`
-// is internal-only, so the honest block is `needs-desktop-shell` rather than a
-// claim about which shell this is.
 const reachRef = { current: { available: true } as { available: boolean; block?: string } }
 jest.mock("@/hooks/platform/use-surface-reach", () => ({
   useSurfaceReach: () => reachRef.current,
@@ -40,16 +34,74 @@ jest.mock("@/lib/db/mcp-servers", () => ({
   reviewMcpServer: (...a: unknown[]) => reviewMcpServer(...a),
 }))
 
+const mcpOAuthAuthenticate = jest.fn().mockResolvedValue({ ok: true, status: "authorized" })
+jest.mock("@/lib/mcp/oauth-tauri", () => ({
+  mcpOAuthAuthenticate: (...a: unknown[]) => mcpOAuthAuthenticate(...a),
+}))
+
 const writeClipboardText = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/tauri/clipboard", () => ({
   writeClipboardText: (text: string) => writeClipboardText(text),
 }))
 
+jest.mock("dexie-react-hooks", () => ({
+  useLiveQuery: () => ({
+    generatedAt: 1000,
+    servers: [
+      {
+        serverId: "mcp_1",
+        displayName: "filesystem",
+        events: 12,
+        failures: 1,
+        failureRate: 0.083,
+        connectP95Ms: 95,
+        lastErrorCode: "needs-auth",
+      },
+    ],
+    sync: [],
+  }),
+}))
+
+jest.mock("@/lib/mcp/operations", () => ({ loadMcpOperationsSnapshot: jest.fn() }))
+
 jest.mock("@/hooks/mcp/use-mcp-server-logs", () => ({
   mcpServerLogsHref: (s: string) => `/logs?src=mcp&module=mcp:${s}`,
   useMcpServerLogs: () => ({
     logs: [{ timestamp: "2026-01-01T00:00:00.000Z", level: "error", message: "boom" }],
+    lastEntry: null,
+    lastError: null,
+    errorCount: 1,
+    isLoading: false,
   }),
+}))
+
+const mockToolsState = {
+  tools: [{ name: "read_file" }, { name: "write_file" }],
+  resources: [{ uri: "file:///README.md", name: "README", mimeType: "text/markdown" }],
+  prompts: [
+    {
+      name: "summarize",
+      description: "Summarize repo",
+      arguments: [{ name: "path", required: true }],
+    },
+  ],
+  resourceCount: 1,
+  promptCount: 1,
+  discoveredAt: 1000,
+  loading: false,
+  discovering: false,
+  error: null as string | null,
+  discover: jest.fn(),
+  canDiscover: true,
+}
+
+jest.mock("@/hooks/mcp/use-mcp-server-tools", () => ({
+  useMcpServerTools: () => mockToolsState,
+}))
+
+const mockOAuthRef = { status: "none" as string, refetch: jest.fn().mockResolvedValue(undefined) }
+jest.mock("@/hooks/mcp/use-mcp-oauth-status", () => ({
+  useMcpOAuthStatus: () => mockOAuthRef,
 }))
 
 jest.mock("../mcp-agent-chip-group", () => ({
@@ -57,12 +109,15 @@ jest.mock("../mcp-agent-chip-group", () => ({
 }))
 jest.mock("./mcp-auth-button", () => ({ McpAuthButton: () => <div data-testid="auth" /> }))
 jest.mock("./mcp-tool-rules-card", () => ({
-  McpToolRulesCard: ({ server }: { server: { id: string } }) => (
-    <div data-testid="tool-rules">{server.id}</div>
+  McpToolRulesCard: ({ server, embedded }: { server: { id: string }; embedded?: boolean }) => (
+    <div data-testid="tool-rules" data-embedded={String(Boolean(embedded))}>
+      {server.id}
+    </div>
   ),
 }))
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { McpServerDetail } from "./mcp-server-detail"
 import { isTauri } from "@/lib/tauri"
 import type { McpServer } from "@cognia/agent-config-types"
@@ -86,6 +141,7 @@ const server = (patch: Partial<McpServer> = {}): McpServer =>
   }) as McpServer
 
 const handlers = {
+  onManageAgents: jest.fn(),
   onToggle: jest.fn(),
   onToggleFavorite: jest.fn(),
   onEdit: jest.fn(),
@@ -110,38 +166,75 @@ function renderDetail(overrides: Partial<React.ComponentProps<typeof McpServerDe
 beforeEach(() => {
   mockIsTauri.mockReturnValue(true)
   reachRef.current = { available: true }
+  mockOAuthRef.status = "none"
+  mockOAuthRef.refetch.mockClear()
   for (const fn of Object.values(handlers)) fn.mockReset()
   discoverMcpServerViaSidecar.mockReset()
   recordMcpCapabilities.mockClear()
   reviewMcpServer.mockClear()
+  mcpOAuthAuthenticate.mockClear()
   writeClipboardText.mockClear()
 })
 
 describe("McpServerDetail", () => {
-  it("renders the identity, connection summary and every sub-card", () => {
+  it("renders Overview by default and switches cleanly across all four sub-tabs", async () => {
+    const user = userEvent.setup()
     renderDetail()
     expect(screen.getByText("filesystem")).toBeInTheDocument()
-    expect(screen.getByText("npx -y server-filesystem")).toBeInTheDocument()
-    expect(screen.getByTestId("tool-rules")).toHaveTextContent("mcp_1")
+    expect(screen.getAllByText("npx -y server-filesystem").length).toBeGreaterThanOrEqual(1)
     expect(screen.getByTestId("chips")).toBeInTheDocument()
     expect(screen.getByTestId("auth")).toBeInTheDocument()
+
+    // Tools & Rules sub-tab
+    await user.click(screen.getByTestId("mcp-subtab-tools"))
+    const rules = await screen.findByTestId("tool-rules")
+    expect(rules).toHaveTextContent("mcp_1")
+    expect(rules).toHaveAttribute("data-embedded", "true")
+
+    // Resources & Prompts sub-tab with exact copyable @mention and /mcp__ slash command
+    await user.click(screen.getByTestId("mcp-subtab-rp"))
+    expect(await screen.findByText("README")).toBeInTheDocument()
+    expect(screen.getByText("/mcp__filesystem__summarize")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("copyMention"))
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenCalledWith("@filesystem-mcp_1:file:///README.md")
+    )
+    fireEvent.click(screen.getByText("copyPrompt"))
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenCalledWith("/mcp__filesystem__summarize")
+    )
+
+    // Logs & Metrics sub-tab
+    await user.click(screen.getByTestId("mcp-subtab-logs"))
+    expect(await screen.findByText("boom")).toBeInTheDocument()
+    expect(screen.getByText("95ms")).toBeInTheDocument()
+    expect(screen.getByText("needs-auth")).toBeInTheDocument()
   })
 
   it("shows the SDK namespace alongside a different display name", () => {
     renderDetail({ server: server({ displayName: "Filesystem" }) })
     expect(screen.getByText("Filesystem")).toBeInTheDocument()
-    expect(screen.getByText("filesystem")).toBeInTheDocument()
+    expect(screen.getByText(/filesystem · npx -y server-filesystem/)).toBeInTheDocument()
   })
 
-  it("routes the enable switch and the row actions to the caller", () => {
+  it("routes enable switch, Edit, Manage Agents, and overflow menu actions to the caller", async () => {
+    const user = userEvent.setup()
     renderDetail()
     fireEvent.click(screen.getByRole("switch"))
     expect(handlers.onToggle).toHaveBeenCalledWith(expect.objectContaining({ id: "mcp_1" }), false)
+
     fireEvent.click(screen.getByText("edit"))
     expect(handlers.onEdit).toHaveBeenCalledWith("mcp_1")
-    fireEvent.click(screen.getByLabelText('export:{"name":"filesystem"}'))
+
+    fireEvent.click(screen.getByTestId("mcp-manage-all-agents"))
+    expect(handlers.onManageAgents).toHaveBeenCalled()
+
+    await user.click(screen.getByTestId("mcp-detail-more"))
+    await user.click(await screen.findByText('export:{"name":"filesystem"}'))
     expect(handlers.onExport).toHaveBeenCalled()
-    fireEvent.click(screen.getByLabelText('delete:{"name":"filesystem"}'))
+
+    await user.click(screen.getByTestId("mcp-detail-more"))
+    await user.click(await screen.findByText('delete:{"name":"filesystem"}'))
     expect(handlers.onDelete).toHaveBeenCalled()
   })
 
@@ -184,16 +277,14 @@ describe("McpServerDetail", () => {
 
     const button = screen.getByText("test").closest("button")
     expect(button).toBeDisabled()
-    // Not "requires desktop mode": a phone paired to a Host is not a browser
-    // that needs a different build, and the shared vocabulary says so.
-    // The next-intl stub returns the bare key, so this is `surfaceReach.block.*`.
     expect(button).toHaveAttribute("title", "block.needs-desktop-shell")
   })
 
-  it("offers a trust review only while the server is unreviewed", async () => {
+  it("promotes Review trust as primary CTA and banner while unreviewed", async () => {
     const { rerender } = renderDetail({ server: server({ trust: { state: "pending" } }) })
     expect(screen.getByText("reviewTitle")).toBeInTheDocument()
-    fireEvent.click(screen.getByText("reviewTrust"))
+    const reviewButtons = screen.getAllByText("reviewTrust")
+    fireEvent.click(reviewButtons[0])
     await waitFor(() => expect(reviewMcpServer).toHaveBeenCalledWith("mcp_1", true))
 
     rerender(
@@ -206,6 +297,17 @@ describe("McpServerDetail", () => {
       />
     )
     expect(screen.queryByText("reviewTitle")).not.toBeInTheDocument()
+  })
+
+  it("promotes Re-authenticate when a trusted remote server's OAuth token is expired", async () => {
+    mockOAuthRef.status = "expired"
+    renderDetail({
+      server: server({ transport: "http", config: { url: "https://api.example.com/mcp" } }),
+    })
+    expect(screen.getByText("oauthExpiredBadge")).toBeInTheDocument()
+    const reauthButtons = screen.getAllByText("reauthenticate")
+    fireEvent.click(reauthButtons[0])
+    await waitFor(() => expect(mcpOAuthAuthenticate).toHaveBeenCalled())
   })
 
   it("copies the server as JSON and as an install command", async () => {
@@ -243,10 +345,5 @@ describe("McpServerDetail", () => {
       "mcpServers.treg.scope",
       "treg:catalog"
     )
-  })
-
-  it("lists the most recent log lines", () => {
-    renderDetail()
-    expect(screen.getByText("boom")).toBeInTheDocument()
   })
 })

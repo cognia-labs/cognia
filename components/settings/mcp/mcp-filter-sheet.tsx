@@ -34,7 +34,13 @@ import {
 import { MCP_TRANSPORT_VALUES } from "./mcp-server-utils"
 
 const STATUS_OPTIONS: Exclude<McpStatusFilter, "all">[] = ["enabled", "disabled"]
-const TRUST_OPTIONS: Exclude<McpTrustFilter, "all">[] = ["pending", "legacy", "trusted", "blocked"]
+const TRUST_OPTIONS: Exclude<McpTrustFilter, "all">[] = [
+  "needs-review",
+  "pending",
+  "legacy",
+  "trusted",
+  "blocked",
+]
 
 export function McpFilterSheet() {
   const t = useTranslations("mcp")
