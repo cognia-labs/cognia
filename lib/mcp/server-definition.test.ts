@@ -4,7 +4,11 @@ import type { McpServer } from "@cognia/agent-config-types"
 import {
   McpDefinitionError,
   assertUniqueMcpNamespace,
+  canRunMcpServer,
   fingerprintMcpDefinition,
+  isMcpServerTrusted,
+  isValidMcpClientMetadataUrl,
+  isValidMcpNamespace,
   mcpPromptSlashCommand,
   mcpResourceMention,
   mcpResourceMentionPrefix,
@@ -62,6 +66,41 @@ describe("MCP server definitions", () => {
       validateMcpDefinition(server({ transport: "http", config: { url: "not a url" } }))
     ).toThrow("URL")
     expect(validateMcpDefinition(server()).name).toBe("github")
+  })
+
+  it("accepts only pattern-safe namespaces (the rule the editor and storage share)", () => {
+    expect(isValidMcpNamespace("github-copy")).toBe(true)
+    expect(isValidMcpNamespace("github copy")).toBe(false)
+    expect(isValidMcpNamespace("a".repeat(129))).toBe(false)
+    expect(() => validateMcpDefinition(server({ name: "github copy" }))).toThrow(McpDefinitionError)
+  })
+
+  it("rejects a stored CIMD URL that the OAuth flow would refuse, and treats empty as absent", () => {
+    expect(isValidMcpClientMetadataUrl("https://app.example.com/oauth/client.json")).toBe(true)
+    expect(isValidMcpClientMetadataUrl("https://app.example.com/")).toBe(false)
+    expect(isValidMcpClientMetadataUrl("http://app.example.com/client.json")).toBe(false)
+    const remote = (config: Record<string, unknown>) =>
+      server({ transport: "http", config: { url: "https://mcp.example.com/mcp", ...config } })
+    expect(() =>
+      validateMcpDefinition(remote({ clientMetadataUrl: "http://app.example.com/client.json" }))
+    ).toThrow("clientMetadataUrl")
+    expect(() => validateMcpDefinition(remote({ scope: 42 }))).toThrow("scope")
+    expect(validateMcpDefinition(remote({ clientMetadataUrl: "  " })).name).toBe("github")
+    expect(
+      validateMcpDefinition(remote({ clientMetadataUrl: "https://app.example.com/c.json" })).name
+    ).toBe("github")
+  })
+
+  it("runs only enabled servers that are trusted or pre-governance legacy rows", () => {
+    expect(canRunMcpServer({ enabled: true, trust: { state: "trusted" } } as McpServer)).toBe(true)
+    expect(canRunMcpServer({ enabled: true, trust: undefined })).toBe(true)
+    expect(canRunMcpServer({ enabled: true, trust: { state: "pending" } })).toBe(false)
+    expect(canRunMcpServer({ enabled: true, trust: { state: "blocked" } })).toBe(false)
+    expect(canRunMcpServer({ enabled: false, trust: { state: "legacy" } })).toBe(false)
+    // Trust alone, for projections that do not depend on Cognia's own switch.
+    expect(isMcpServerTrusted({ trust: { state: "legacy" } } as McpServer)).toBe(true)
+    expect(isMcpServerTrusted({ trust: undefined })).toBe(true)
+    expect(isMcpServerTrusted({ trust: { state: "pending" } } as McpServer)).toBe(false)
   })
 
   it("fingerprints executable shape without secret material", () => {

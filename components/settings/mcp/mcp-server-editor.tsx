@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { renderMcpConfigValue } from "@/lib/mcp/config-transfer"
+import { isValidMcpClientMetadataUrl, isValidMcpNamespace } from "@/lib/mcp/server-definition"
 import type { McpConfigValue, McpServerConfig, McpTransport } from "@cognia/agent-config-types"
 import { KvEditor } from "./kv-editor"
 import {
@@ -26,8 +27,6 @@ import {
   type KvRow,
   type McpEditorInitial,
 } from "./mcp-server-utils"
-
-const NAMESPACE_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
 
 interface EditorDraft {
   config: McpServerConfig
@@ -52,15 +51,6 @@ function isValidHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw)
     return parsed.protocol === "http:" || parsed.protocol === "https:"
-  } catch {
-    return false
-  }
-}
-
-function isValidCimdUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === "https:" && parsed.pathname.length > 1
   } catch {
     return false
   }
@@ -189,7 +179,7 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
       toast.error(tErrors("nameRequired"))
       return
     }
-    if (!NAMESPACE_PATTERN.test(trimmedName)) {
+    if (!isValidMcpNamespace(trimmedName)) {
       toast.error(tErrors("invalidName"))
       return
     }
@@ -220,7 +210,7 @@ export function McpServerEditor({ initial, onCancel, onSave }: EditorProps) {
       if (
         typeof config.clientMetadataUrl === "string" &&
         config.clientMetadataUrl.trim().length > 0 &&
-        !isValidCimdUrl(config.clientMetadataUrl.trim())
+        !isValidMcpClientMetadataUrl(config.clientMetadataUrl.trim())
       ) {
         toast.error(tErrors("invalidClientMetadataUrl"))
         return

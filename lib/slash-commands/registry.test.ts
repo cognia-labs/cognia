@@ -14,8 +14,11 @@ import {
   seedBuiltinSlashCommands,
   subscribeSlashCommands,
   getSlashCommandsVersion,
+  slashCommandCredentialContext,
+  withDirectSlashInvocation,
   __resetSlashCommandsForTesting,
 } from "./registry"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
   getPluginPointDiagnostics,
   __resetDiagnosticsStoreForTesting,
@@ -344,4 +347,38 @@ it("does not borrow an awaiting local dispatch for an unrelated runless command"
     await pending
   }
   expect(pluginExecutionContext("background-bound")).toBeUndefined()
+})
+
+describe("slashCommandCredentialContext", () => {
+  it("is the bound run for a Host-bound dispatch", async () => {
+    const ctx = { sessionId: "s1" }
+    await withHostCommandExecution(ctx, { sessionId: "s1", executionRunId: "run-1" }, async () => {
+      expect(slashCommandCredentialContext(ctx, "cmd")).toEqual({
+        sessionId: "s1",
+        executionRunId: "run-1",
+      })
+    })
+  })
+
+  it("is the local person only for the Host UI's direct invocation of that same command", async () => {
+    const ctx = { sessionId: "s1" }
+    await withDirectSlashInvocation(ctx, "cmd", async () => {
+      expect(slashCommandCredentialContext(ctx, "cmd")).toEqual({
+        localAuthorization: LOCAL_PERSON_RUN,
+        sessionId: "s1",
+      })
+      expect(slashCommandCredentialContext(ctx, "other")).toBeUndefined()
+    })
+    // The proof ends with the invocation.
+    expect(slashCommandCredentialContext(ctx, "cmd")).toBeUndefined()
+  })
+
+  it("is nobody for an unbound dispatch or a copied context", async () => {
+    const ctx = { sessionId: "s1" }
+    expect(slashCommandCredentialContext(undefined, "cmd")).toBeUndefined()
+    expect(slashCommandCredentialContext(ctx, "cmd")).toBeUndefined()
+    await withDirectSlashInvocation(ctx, "cmd", async () => {
+      expect(slashCommandCredentialContext({ ...ctx }, "cmd")).toBeUndefined()
+    })
+  })
 })

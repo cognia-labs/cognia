@@ -26,6 +26,8 @@ import {
   pluginDispatchContext,
 } from "@/lib/plugin/core/invocation-identity"
 import { reportRegistryConflict } from "@/lib/plugin/contracts/conflict-reporter"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type {
   RegisterSlashCommandResult,
   SlashCommandContext,
@@ -136,6 +138,59 @@ export function listSlashCommands(): SlashCommandDefinition[] {
 
 export function listCommandsByPlugin(pluginId: string): SlashCommandDefinition[] {
   return listSlashCommands().filter((def) => def.pluginId === pluginId)
+}
+
+// --- Who an invocation acts for ------------------------------------------
+// A dispatch context object the Host UI created for the local person running
+// exactly one command. Kept off the public `SlashCommandContext` so neither a
+// plugin nor a serialized context can claim it: only the composer's own
+// handler (`plugin-commands.ts`) records it, around its own dispatch call.
+const directInvocations = new WeakMap<object, string>()
+
+/**
+ * Host UI only: run `task` with `ctx` recorded as the local person's own
+ * direct invocation of `commandId`. The record is bound to that one command
+ * id, so a handler that forwards the same context to a different command does
+ * not hand that command the person's authority.
+ */
+export async function withDirectSlashInvocation<T>(
+  ctx: object,
+  commandId: string,
+  task: () => Promise<T>
+): Promise<T> {
+  directInvocations.set(ctx, commandId)
+  try {
+    return await task()
+  } finally {
+    if (directInvocations.get(ctx) === commandId) directInvocations.delete(ctx)
+  }
+}
+
+/**
+ * Whose personal credentials a command invocation may use: the run the Host
+ * bound to this dispatch (the agent's SlashCommand tool), else the local
+ * person when the Host UI dispatched exactly `commandId`. Any other dispatch
+ * (a plugin's `executeCommand`, a tray click, a context forwarded to another
+ * command) acts for nobody and gets `undefined`, which the admission refuses.
+ */
+export function slashCommandCredentialContext(
+  ctx: SlashCommandContext | undefined,
+  commandId: string
+): PersonalCredentialContext | undefined {
+  const execution = hostCommandExecution(ctx)
+  if (execution) {
+    return {
+      ...(execution.sessionId ? { sessionId: execution.sessionId } : {}),
+      executionRunId: execution.executionRunId ?? "",
+    }
+  }
+  if (ctx && directInvocations.get(ctx) === commandId) {
+    return {
+      localAuthorization: LOCAL_PERSON_RUN,
+      ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+    }
+  }
+  return undefined
 }
 
 /**

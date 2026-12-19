@@ -17,6 +17,7 @@ import type {
 import { CLAUDE_CODE_AGENT } from "@/lib/mcp/config-adapters/claude-code"
 import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import {
+  adoptForeignMcpSecretRefs,
   deleteMcpCredentials,
   externalizeMcpSecrets,
   hasMcpSecretRefs,
@@ -25,6 +26,7 @@ import {
 import {
   assertUniqueMcpNamespace,
   assertMcpWireConfig,
+  canRunMcpServer,
   fingerprintMcpDefinition,
   normalizeMcpNamespace,
   toMcpServerSummary,
@@ -52,6 +54,16 @@ function newId() {
 
 const mcpLog = loggers.mcp.child("server-map")
 
+/**
+ * Move plaintext credentials into the keyring and give the row its own copy of
+ * any credential its definition borrowed from another server, so a stored row
+ * only ever references `mcp/<its id>/…` (see `adoptForeignMcpSecretRefs`).
+ */
+async function vaultMcpSecrets(server: McpServer): Promise<McpServer> {
+  const externalized = (await externalizeMcpSecrets(server)).server
+  return (await adoptForeignMcpSecretRefs(externalized)).server
+}
+
 export async function listMcpServers(): Promise<McpServer[]> {
   return getDb().mcpServers.orderBy("name").toArray()
 }
@@ -71,11 +83,7 @@ export async function listEnabledMcpServers(
 ): Promise<McpServer[]> {
   // `enabled` is indexed but we treat the boolean stored value as 1/0 via
   // Dexie's filtering — equality on booleans is supported.
-  const rows = await getDb()
-    .mcpServers.filter(
-      (s) => s.enabled && (!s.trust || s.trust.state === "legacy" || s.trust.state === "trusted")
-    )
-    .toArray()
+  const rows = await getDb().mcpServers.filter(canRunMcpServer).toArray()
   const overlay = await loadWorkspaceCapabilityOverlay(scope)
   return applyCapabilityOverlay(rows, "mcpServer", overlay, { idOf: (row) => row.id })
 }
@@ -138,7 +146,7 @@ export async function createMcpServer(
   }
   validateMcpDefinition(server)
   assertUniqueMcpNamespace(server.name, await listMcpServers())
-  server = (await externalizeMcpSecrets(server)).server
+  server = await vaultMcpSecrets(server)
 
   const db = getDb()
   await db.transaction("rw", db.mcpServers, db.mcpServerSummaries, db.mcpSyncJobs, async () => {
@@ -188,11 +196,6 @@ async function refreshMcpServerChatSurfaces(id: string): Promise<void> {
   } catch {
     // No live gateway in this runtime.
   }
-}
-
-function canRun(server: Pick<McpServer, "enabled" | "trust">): boolean {
-  const state = server.trust?.state ?? "legacy"
-  return server.enabled && (state === "trusted" || state === "legacy")
 }
 
 export async function updateMcpServer(
@@ -277,7 +280,7 @@ export async function updateMcpServer(
     next.trust = { state: "pending" }
     next.enabled = false
   }
-  next = (await externalizeMcpSecrets(next)).server
+  next = await vaultMcpSecrets(next)
 
   const affectedApps = mergeAffectedApps(prev.appsEnabled, next.appsEnabled)
   await db.transaction(
@@ -302,8 +305,10 @@ export async function updateMcpServer(
     }
   )
   const credentialRotated = (next.credentialVersion ?? 0) !== (prev.credentialVersion ?? 0)
-  if ((canRun(prev) && !canRun(next)) || credentialRotated) await releaseMcpServerLeases(id)
-  if (canRun(next) && (!canRun(prev) || credentialRotated)) await refreshMcpServerChatSurfaces(id)
+  if ((canRunMcpServer(prev) && !canRunMcpServer(next)) || credentialRotated)
+    await releaseMcpServerLeases(id)
+  if (canRunMcpServer(next) && (!canRunMcpServer(prev) || credentialRotated))
+    await refreshMcpServerChatSurfaces(id)
   wakeSyncCoordinator()
 }
 
@@ -331,7 +336,7 @@ export async function reviewMcpServer(id: string, trusted: boolean): Promise<voi
     await enqueueSyncJobsForTransition(next.appsEnabled, next.revision ?? 1, server, next)
   })
   if (!trusted) await releaseMcpServerLeases(id)
-  else if (canRun(next)) await refreshMcpServerChatSurfaces(id)
+  else if (canRunMcpServer(next)) await refreshMcpServerChatSurfaces(id)
   wakeSyncCoordinator()
 }
 
@@ -832,7 +837,7 @@ export async function bulkImportMcpServers(
           updatedAt: now,
         }
         validateMcpDefinition(next)
-        next = (await externalizeMcpSecrets(next)).server
+        next = await vaultMcpSecrets(next)
         updates.push(next)
         updateTransitions.push({ prev: collision, next })
         byName.set(normalizeMcpNamespace(next.name), next)
@@ -858,7 +863,7 @@ export async function bulkImportMcpServers(
       }
       validateMcpDefinition(next)
       assertUniqueMcpNamespace(next.name, [...byName.values()])
-      next = (await externalizeMcpSecrets(next)).server
+      next = await vaultMcpSecrets(next)
       creates.push(next)
       byName.set(normalizeMcpNamespace(next.name), next)
       result.created += 1

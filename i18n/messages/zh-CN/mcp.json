@@ -81,6 +81,9 @@
     "tooltipReadOnly": "{name}（只读）",
     "tooltipRemove": "关闭以从 {name} 中移除"
   },
+  "clone": {
+    "displayName": "{name} 副本"
+  },
   "delete": {
     "body": "“{name}” 将从 Cognia 与所有正在投影的外部 Agent 中移除。",
     "cancel": "取消",

@@ -81,6 +81,9 @@
     "tooltipReadOnly": "{name} (read-only)",
     "tooltipRemove": "Toggle to remove from {name}"
   },
+  "clone": {
+    "displayName": "{name} copy"
+  },
   "delete": {
     "body": "\"{name}\" will be removed from Cognia and from every external agent it's currently projected to.",
     "cancel": "Cancel",

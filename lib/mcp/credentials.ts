@@ -120,8 +120,18 @@ function urlContainsCredential(value: string): boolean {
   }
 }
 
+/** The keyring namespace that holds one server's own credentials. */
+function serverSecretPrefix(serverId: string): string {
+  return `mcp/${serverId}/`
+}
+
 function ref(serverId: string, path: string): McpSecretRef {
-  return { secretRef: `mcp/${serverId}/${path}` }
+  return { secretRef: `${serverSecretPrefix(serverId)}${path}` }
+}
+
+/** Whether `reference` lives in `serverId`'s own keyring namespace. */
+export function isOwnMcpSecretRef(serverId: string, reference: McpSecretRef): boolean {
+  return reference.secretRef.startsWith(serverSecretPrefix(serverId))
 }
 
 async function persistVerified(
@@ -268,6 +278,70 @@ export async function externalizeMcpSecrets(
   }
 }
 
+/**
+ * Give a server its own copy of every credential its definition borrows from
+ * another server's namespace.
+ *
+ * A duplicated server, or a definition edited in JSON, can carry a SecretRef
+ * that still points at `mcp/<other id>/…`. Left in place, the two rows share
+ * one keyring entry: deleting either would erase the other's credential, and
+ * rotating one would silently change the other. Each borrowed value is copied
+ * to the same path under this server's id and the reference rewritten, so
+ * every stored row only ever references its own namespace. A borrowed
+ * reference whose value is gone fails here, the same way connecting with it
+ * would, instead of being persisted as a dangling reference.
+ */
+export async function adoptForeignMcpSecretRefs(
+  server: McpServer,
+  store?: KeyringStore
+): Promise<McpSecretMigrationResult> {
+  const writerStore = store ?? createMcpCredentialStore()
+  const verifyStore = store ?? createMcpCredentialStore()
+  const config = structuredClone(server.config) as Record<string, unknown>
+  const references: string[] = []
+
+  const adopt = async (path: string, value: unknown): Promise<unknown> => {
+    if (!isMcpSecretRef(value) || isOwnMcpSecretRef(server.id, value)) return value
+    const secret = await writerStore.load(value.secretRef)
+    if (secret === null) {
+      throw new Error(`MCP credential is unavailable: ${value.secretRef}`)
+    }
+    const target = ref(server.id, path)
+    await persistVerified(writerStore, verifyStore, target, secret)
+    references.push(target.secretRef)
+    return target
+  }
+
+  for (const mapKey of ["env", "headers"] as const) {
+    const map = config[mapKey]
+    if (!map || typeof map !== "object" || Array.isArray(map)) continue
+    for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
+      ;(map as Record<string, unknown>)[key] = await adopt(
+        `${mapKey}/${encodeURIComponent(key)}`,
+        value
+      )
+    }
+  }
+  if (Array.isArray(config.args)) {
+    for (let index = 0; index < config.args.length; index += 1) {
+      config.args[index] = await adopt(`args/${index}`, config.args[index])
+    }
+  }
+  if (config.url !== undefined) config.url = await adopt("url", config.url)
+
+  if (references.length === 0) return { server, migrated: 0, references }
+  return {
+    server: {
+      ...server,
+      config: config as never,
+      credentialVersion: (server.credentialVersion ?? 0) + 1,
+      updatedAt: Date.now(),
+    },
+    migrated: references.length,
+    references,
+  }
+}
+
 async function resolveValue(value: unknown, store: KeyringStore): Promise<unknown> {
   if (isMcpSecretRef(value)) {
     const secret = await store.load(value.secretRef)
@@ -297,12 +371,21 @@ export async function resolveMcpSecrets(
   return (await resolveValue(config, store)) as Record<string, unknown>
 }
 
-/** Erase every keyring value referenced by a server before terminal deletion. */
+/**
+ * Erase the keyring values a server owns before terminal deletion.
+ *
+ * Only references under the server's own `mcp/<id>/` namespace are erased: a
+ * reference into another server's namespace (a row stored before
+ * {@link adoptForeignMcpSecretRefs} existed) belongs to that server, and
+ * deleting this row must never take its credential with it.
+ */
 export async function deleteMcpCredentials(
   server: McpServer,
   store: KeyringStore = createMcpCredentialStore()
 ): Promise<number> {
-  const references = redactMcpServerForExport(server).references
+  const references = redactMcpServerForExport(server).references.filter((reference) =>
+    isOwnMcpSecretRef(server.id, { secretRef: reference })
+  )
   await Promise.all(references.map((reference) => store.delete(reference)))
   return references.length
 }

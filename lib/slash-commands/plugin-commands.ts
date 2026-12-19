@@ -11,7 +11,13 @@
 // message into the chat.
 
 import type { SlashCommand, SlashContext } from "./builtin"
-import { dispatchSlashCommand, listSlashCommands, type SlashCommandDefinition } from "./registry"
+import {
+  dispatchSlashCommand,
+  listSlashCommands,
+  withDirectSlashInvocation,
+  type SlashCommandContext,
+  type SlashCommandDefinition,
+} from "./registry"
 
 /**
  * The character bound to a session, or `undefined`.
@@ -39,12 +45,16 @@ function makePluginHandler(def: SlashCommandDefinition): (ctx: SlashContext) => 
   return async (ctx: SlashContext) => {
     const line = `/${def.id}${ctx.args ? ` ${ctx.args}` : ""}`
     const characterId = await resolveCharacterId(ctx.activeSessionId)
-    const res = await dispatchSlashCommand(line, {
+    const context: SlashCommandContext = {
       sessionId: ctx.activeSessionId ?? undefined,
       ...(characterId ? { characterId } : {}),
       ...(ctx?.signal ? { signal: ctx.signal } : {}),
       ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
-    })
+    }
+    // The person picked this command in the composer: their own act.
+    const res = await withDirectSlashInvocation(context, def.id, () =>
+      dispatchSlashCommand(line, context)
+    )
     if (ctx.signal?.aborted) return
     const draft = res?.payload?.composerText
     if (def.id === "cognia-ocr.ocr" && typeof draft === "string" && ctx.insertIntoDraft?.(draft))

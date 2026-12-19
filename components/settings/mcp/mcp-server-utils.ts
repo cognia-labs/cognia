@@ -50,15 +50,42 @@ export function summarizeServer(s: Pick<McpServer, "transport" | "config">): str
   return c.url ?? ""
 }
 
+/** Longest MCP namespace (see `isValidMcpNamespace`). */
+const MAX_NAMESPACE_LENGTH = 128
+
+/**
+ * A namespace for a duplicate of `name` that no existing server uses:
+ * `<name>-copy`, then `<name>-copy-2`, `-copy-3`, … The suffix keeps the
+ * namespace pattern (letters, digits, `_`, `.`, `-`), and the base is cut so
+ * the result still fits in 128 characters. Uniqueness is checked the way the
+ * registry checks it: trimmed and case-insensitive.
+ */
+export function uniqueCopyName(name: string, existingNames: Iterable<string>): string {
+  const taken = new Set([...existingNames].map((n) => n.trim().toLocaleLowerCase("en-US")))
+  for (let n = 1; ; n += 1) {
+    const suffix = n === 1 ? "-copy" : `-copy-${n}`
+    const candidate = `${name.trim().slice(0, MAX_NAMESPACE_LENGTH - suffix.length)}${suffix}`
+    if (!taken.has(candidate.toLocaleLowerCase("en-US"))) return candidate
+  }
+}
+
 /**
  * Build a fresh "clone" draft from an existing server: deep-copies the config,
- * appends a " copy" suffix to the name, and carries over the per-agent
- * projection so the duplicate lands in the same agent files.
+ * gives it a free `-copy` namespace and the caller's (localized) copy display
+ * name, and carries over the per-agent projection so the duplicate lands in
+ * the same agent files. Credentials the config references stay references
+ * here; saving the duplicate gives it its own copy of each one.
  */
-export function cloneServerDraft(s: McpServer): McpEditorInitial {
+export function cloneServerDraft(
+  s: McpServer,
+  options: {
+    existingNames: Iterable<string>
+    copyDisplayName: (displayName: string) => string
+  }
+): McpEditorInitial {
   return {
-    name: `${s.name} copy`,
-    ...(s.displayName?.trim() ? { displayName: `${s.displayName.trim()} copy` } : {}),
+    name: uniqueCopyName(s.name, options.existingNames),
+    displayName: options.copyDisplayName(s.displayName?.trim() || s.name),
     transport: s.transport,
     config: structuredClone(s.config),
     enabled: s.enabled,

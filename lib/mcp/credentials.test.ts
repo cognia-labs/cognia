@@ -2,6 +2,7 @@ import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import type { McpServer } from "@cognia/agent-config-types"
 
 import {
+  adoptForeignMcpSecretRefs,
   deleteMcpCredentials,
   purgeWebMcpCredentialsForAccount,
   externalizeMcpSecrets,
@@ -187,6 +188,76 @@ describe("MCP credential externalization", () => {
     await expect(resolveMcpSecrets(externalized.server.config, store)).rejects.toThrow(
       /unavailable/
     )
+  })
+
+  it("deletes only the credentials in the server's own namespace", async () => {
+    const store = memoryStore()
+    await store.save("mcp/mcp_original/headers/Authorization", "Bearer original")
+    await store.save("mcp/mcp_a/env/API_KEY", "own")
+    const borrowing = base({
+      command: "tool",
+      env: { API_KEY: { secretRef: "mcp/mcp_a/env/API_KEY" } },
+      args: [{ secretRef: "mcp/mcp_original/headers/Authorization" }],
+    })
+
+    await expect(deleteMcpCredentials(borrowing, store)).resolves.toBe(1)
+    await expect(store.load("mcp/mcp_a/env/API_KEY")).resolves.toBeNull()
+    await expect(store.load("mcp/mcp_original/headers/Authorization")).resolves.toBe(
+      "Bearer original"
+    )
+  })
+
+  it("copies borrowed credentials into the server's own namespace", async () => {
+    const store = memoryStore()
+    await store.save("mcp/mcp_original/headers/Authorization", "Bearer original")
+    await store.save("mcp/mcp_original/url", "https://u:p@example.com/mcp")
+    const clone = {
+      ...base({}),
+      transport: "http",
+      config: {
+        url: { secretRef: "mcp/mcp_original/url" },
+        headers: {
+          Authorization: { secretRef: "mcp/mcp_original/headers/Authorization" },
+          "X-Trace": "on",
+        },
+      },
+    } as McpServer
+
+    const adopted = await adoptForeignMcpSecretRefs(clone, store)
+
+    expect(adopted.migrated).toBe(2)
+    expect(adopted.server.config).toEqual({
+      url: { secretRef: "mcp/mcp_a/url" },
+      headers: {
+        Authorization: { secretRef: "mcp/mcp_a/headers/Authorization" },
+        "X-Trace": "on",
+      },
+    })
+    expect(adopted.server.credentialVersion).toBe(1)
+    await expect(store.load("mcp/mcp_a/headers/Authorization")).resolves.toBe("Bearer original")
+    // The original keeps its own entry; the two rows no longer share one.
+    await deleteMcpCredentials(adopted.server, store)
+    await expect(store.load("mcp/mcp_original/headers/Authorization")).resolves.toBe(
+      "Bearer original"
+    )
+  })
+
+  it("leaves a definition that only references its own namespace untouched", async () => {
+    const store = memoryStore()
+    const own = base({ command: "tool", env: { API_KEY: { secretRef: "mcp/mcp_a/env/API_KEY" } } })
+    const adopted = await adoptForeignMcpSecretRefs(own, store)
+    expect(adopted.migrated).toBe(0)
+    expect(adopted.server).toBe(own)
+  })
+
+  it("refuses to adopt a borrowed credential whose value is gone", async () => {
+    const store = memoryStore()
+    await expect(
+      adoptForeignMcpSecretRefs(
+        base({ command: "tool", args: ["--token", { secretRef: "mcp/mcp_gone/args/1" }] }),
+        store
+      )
+    ).rejects.toThrow("MCP credential is unavailable: mcp/mcp_gone/args/1")
   })
 
   it("resolves externalized secrets across independent default Web store instances (F12)", async () => {

@@ -5,10 +5,12 @@ import {
   cloneServerDraft,
   groupServers,
   MCP_TRANSPORT_VALUES,
+  uniqueCopyName,
 } from "./mcp-server-utils"
+import { isValidMcpNamespace } from "@/lib/mcp/server-definition"
 import type { McpServer } from "@cognia/agent-config-types"
 
-function srv(patch: Partial<McpServer>): McpServer {
+function srv(patch: Partial<McpServer> = {}): McpServer {
   return {
     id: "mcp_1",
     name: "github",
@@ -70,13 +72,15 @@ describe("summarizeServer", () => {
 })
 
 describe("cloneServerDraft", () => {
+  const copyDisplayName = (displayName: string) => `${displayName} (copy)`
+
   it("deep-copies config, appsEnabled, and disallowed tools", () => {
     const original = srv({
       appsEnabled: { "claude-code": true },
       disallowedTools: ["browser_run_code_unsafe"],
     })
-    const draft = cloneServerDraft(original)
-    expect(draft.name).toBe("github copy")
+    const draft = cloneServerDraft(original, { existingNames: ["github"], copyDisplayName })
+    expect(draft.name).toBe("github-copy")
     expect(draft.config).toEqual(original.config)
     expect(draft.config).not.toBe(original.config)
     expect(draft.appsEnabled).toEqual({ "claude-code": true })
@@ -86,8 +90,50 @@ describe("cloneServerDraft", () => {
     expect(original.disallowedTools).toEqual(["browser_run_code_unsafe"])
   })
 
+  it("proposes a name the registry accepts, so Duplicate can be saved as offered", () => {
+    const draft = cloneServerDraft(srv(), { existingNames: ["github"], copyDisplayName })
+    expect(isValidMcpNamespace(draft.name)).toBe(true)
+  })
+
+  it("skips copy names already taken, case-insensitively", () => {
+    const draft = cloneServerDraft(srv(), {
+      existingNames: ["github", "GitHub-Copy", "github-copy-2"],
+      copyDisplayName,
+    })
+    expect(draft.name).toBe("github-copy-3")
+  })
+
+  it("keeps a copy of a 128-character name within the namespace limit", () => {
+    const name = "a".repeat(128)
+    const draft = cloneServerDraft(srv({ name }), { existingNames: [name], copyDisplayName })
+    expect(draft.name).toHaveLength(128)
+    expect(draft.name.endsWith("-copy")).toBe(true)
+    expect(isValidMcpNamespace(draft.name)).toBe(true)
+  })
+
+  it("labels the copy through the caller's localized display name", () => {
+    expect(
+      cloneServerDraft(srv({ displayName: "GitHub" }), { existingNames: [], copyDisplayName })
+        .displayName
+    ).toBe("GitHub (copy)")
+    expect(
+      cloneServerDraft(srv({ displayName: undefined }), { existingNames: [], copyDisplayName })
+        .displayName
+    ).toBe("github (copy)")
+  })
+
   it("defaults missing disallowed tools to an empty list", () => {
-    expect(cloneServerDraft(srv({ disallowedTools: undefined })).disallowedTools).toEqual([])
+    expect(
+      cloneServerDraft(srv({ disallowedTools: undefined }), { existingNames: [], copyDisplayName })
+        .disallowedTools
+    ).toEqual([])
+  })
+})
+
+describe("uniqueCopyName", () => {
+  it("returns the first free -copy suffix", () => {
+    expect(uniqueCopyName("docs", [])).toBe("docs-copy")
+    expect(uniqueCopyName("docs", ["docs-copy"])).toBe("docs-copy-2")
   })
 })
 

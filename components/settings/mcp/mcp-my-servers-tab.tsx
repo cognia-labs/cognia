@@ -353,8 +353,14 @@ function McpMyServersTabBody({
   )
 
   const handleClone = useCallback(
-    (server: McpServer) => openCreate(cloneServerDraft(server)),
-    [openCreate]
+    (server: McpServer) =>
+      openCreate(
+        cloneServerDraft(server, {
+          existingNames: servers.map((s) => s.name),
+          copyDisplayName: (displayName) => t("clone.displayName", { name: displayName }),
+        })
+      ),
+    [openCreate, servers, t]
   )
 
   const handleExport = useCallback((server: McpServer) => openExport([server.id]), [openExport])

@@ -8,6 +8,38 @@ jest.mock("@/lib/mcp/credentials", () => ({
   resolveMcpSecrets: jest.fn(async (config: unknown) => config),
 }))
 
+jest.mock("@/lib/mcp/credential-resolver", () => ({
+  resolveMcpRuntimeCredential: jest.fn(async (server: unknown) => ({ server })),
+}))
+
+const mockDb = {
+  servers: [] as McpServer[],
+  cache: [] as McpCapabilityCacheRow[],
+  onRead: undefined as (() => void) | undefined,
+}
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({
+    mcpServers: {
+      toArray: async () => {
+        mockDb.onRead?.()
+        return mockDb.servers
+      },
+      get: async (id: string) => {
+        mockDb.onRead?.()
+        return mockDb.servers.find((row) => row.id === id)
+      },
+    },
+    mcpCapabilityCache: {
+      toArray: async () => mockDb.cache,
+      where: () => ({
+        equals: (id: string) => ({
+          toArray: async () => mockDb.cache.filter((row) => row.serverId === id),
+        }),
+      }),
+    },
+  }),
+}))
+
 const mockRegistryRow = jest.fn()
 jest.mock("@/lib/db/mcp-servers", () => ({
   getMcpServer: (id: string) => mockRegistryRow(id),
@@ -24,13 +56,25 @@ import {
   listSlashCommands,
 } from "@/lib/slash-commands/registry"
 import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
+import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { PersonalCredentialRefusedError } from "@/lib/execution/personal-credential"
+import { withHostCommandExecution } from "@/lib/plugin/core/invocation-identity"
+import { bumpAccountEpoch, runRegisteredAccountTeardownHooks } from "@/lib/accounts/switch-barrier"
+import { getPluginSlashCommands } from "@/lib/slash-commands/plugin-commands"
+import { withDirectSlashInvocation } from "@/lib/slash-commands/registry"
+import type { SlashContext } from "@/lib/slash-commands/builtin"
 import {
   __resetManagedMcpChatSurfacesForTesting,
+  hydrateMcpChatSurfaces,
+  hydrateMcpChatSurfacesForServer,
   syncManagedMcpChatSurfaces,
   syncMcpChatSurfaces,
   unregisterManagedMcpChatSurfacesByPlugin,
   unregisterMcpChatSurfaces,
 } from "./mcp-chat"
+
+const resolveCredential = resolveMcpRuntimeCredential as jest.Mock
 
 const readResource = defaultMcpRuntimeGateway.readResource as jest.Mock
 const getPrompt = defaultMcpRuntimeGateway.getPrompt as jest.Mock
@@ -189,5 +233,165 @@ describe("managed MCP chat surfaces", () => {
     syncMcpChatSurfaces(server, discovery)
     mockRegistryRow.mockResolvedValue({ ...server, enabled: false })
     expect(await getDocsProvider("mcp:server-1")?.listAccounts()).toEqual([])
+  })
+
+  it("attaches the OAuth credential under the caller's own proof for an @resource read", async () => {
+    readResource.mockResolvedValue({ contents: [{ uri: "figma://file/abc", text: "x" }] })
+    syncMcpChatSurfaces(server, discovery)
+    const ref = {
+      providerId: "mcp:server-1",
+      kind: "resource",
+      id: "figma://file/abc",
+      title: "x",
+    } satisfies RemoteDocRef
+
+    await getDocsProvider("mcp:server-1")?.fetch(ref, {
+      accountId: "server-1",
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    })
+
+    expect(resolveCredential).toHaveBeenCalledWith(expect.objectContaining({ id: "server-1" }), {
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    })
+  })
+
+  it("surfaces a refused credential instead of sending the read unauthenticated", async () => {
+    syncMcpChatSurfaces(server, discovery)
+    resolveCredential.mockRejectedValueOnce(
+      new PersonalCredentialRefusedError({
+        ok: false,
+        source: "mcp-oauth",
+        reason: "missing-identity",
+      })
+    )
+
+    await expect(
+      getDocsProvider("mcp:server-1")?.fetch(
+        { providerId: "mcp:server-1", kind: "resource", id: "figma://file/abc", title: "x" },
+        { accountId: "server-1" }
+      )
+    ).rejects.toBeInstanceOf(PersonalCredentialRefusedError)
+    expect(readResource).not.toHaveBeenCalled()
+  })
+
+  it("acts for the local person when the composer runs the prompt command itself", async () => {
+    getPrompt.mockResolvedValue({ messages: [] })
+    syncManagedMcpChatSurfaces(server, discovery)
+    const command = getPluginSlashCommands().find((c) => c.name === "mcp__figma_local__implement")
+    const pushSystemMessage = jest.fn()
+
+    await command!.handler!({
+      activeSessionId: "session-1",
+      args: '{"framework":"React"}',
+      pushSystemMessage,
+    } as unknown as SlashContext)
+
+    expect(resolveCredential).toHaveBeenCalledWith(expect.anything(), {
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN, sessionId: "session-1" },
+    })
+    expect(pushSystemMessage).toHaveBeenCalled()
+  })
+
+  it("acts for the bound run when the agent's SlashCommand tool runs the prompt", async () => {
+    getPrompt.mockResolvedValue({ messages: [] })
+    syncManagedMcpChatSurfaces(server, discovery)
+    const context = { sessionId: "session-1" }
+
+    await withHostCommandExecution(
+      context,
+      { sessionId: "session-1", executionRunId: "run-1" },
+      () => dispatchSlashCommand('/external-mcp:server-1:implement {"framework":"React"}', context)
+    )
+
+    expect(resolveCredential).toHaveBeenCalledWith(expect.anything(), {
+      credentialContext: { sessionId: "session-1", executionRunId: "run-1" },
+    })
+  })
+
+  it("acts for nobody when a plugin dispatches the prompt or forwards another command's proof", async () => {
+    getPrompt.mockResolvedValue({ messages: [] })
+    syncManagedMcpChatSurfaces(server, discovery)
+
+    await dispatchSlashCommand('/external-mcp:server-1:implement {"framework":"React"}', {
+      sessionId: "session-1",
+    })
+    const forwarded = { sessionId: "session-1" }
+    await withDirectSlashInvocation(forwarded, "some-plugin.other-command", () =>
+      dispatchSlashCommand('/external-mcp:server-1:implement {"framework":"React"}', forwarded)
+    )
+
+    expect(resolveCredential).toHaveBeenNthCalledWith(1, expect.anything(), {
+      credentialContext: undefined,
+    })
+    expect(resolveCredential).toHaveBeenNthCalledWith(2, expect.anything(), {
+      credentialContext: undefined,
+    })
+  })
+
+  it("offers no entry points for a server awaiting review or blocked", () => {
+    syncMcpChatSurfaces({ ...server, trust: { state: "pending" } }, discovery)
+    syncMcpChatSurfaces({ ...server, id: "server-2", trust: { state: "blocked" } }, discovery)
+    expect(getDocsProvider("mcp:server-1")).toBeUndefined()
+    expect(getDocsProvider("mcp:server-2")).toBeUndefined()
+    expect(listSlashCommands()).toEqual([])
+  })
+
+  it("takes every projected surface down when the profile locks or switches", async () => {
+    syncMcpChatSurfaces(server, discovery)
+    syncMcpChatSurfaces({ ...server, id: "server-2", managedBy: undefined }, discovery)
+
+    await runRegisteredAccountTeardownHooks()
+
+    expect(getDocsProvider("mcp:server-1")).toBeUndefined()
+    expect(getDocsProvider("mcp:server-2")).toBeUndefined()
+    expect(listSlashCommands()).toEqual([])
+  })
+})
+
+describe("MCP chat surface hydration", () => {
+  const row = (serverId: string): McpCapabilityCacheRow =>
+    ({
+      id: `${serverId}:fp`,
+      serverId,
+      fingerprint: "fp",
+      tools: [],
+      ...discovery,
+      expiresAt: 0,
+      updatedAt: 1,
+    }) as McpCapabilityCacheRow
+
+  beforeEach(() => {
+    __resetManagedMcpChatSurfacesForTesting()
+    __clearDocsProvidersForTests()
+    __resetSlashCommandsForTesting()
+    mockDb.onRead = undefined
+    mockDb.servers = []
+    mockDb.cache = []
+  })
+
+  it("restores only servers that can run", async () => {
+    mockDb.servers = [
+      { ...server, id: "ok" },
+      { ...server, id: "pending", trust: { state: "pending" } },
+      { ...server, id: "blocked", trust: { state: "blocked" } },
+      { ...server, id: "off", enabled: false },
+    ]
+    mockDb.cache = ["ok", "pending", "blocked", "off"].map(row)
+
+    await expect(hydrateMcpChatSurfaces()).resolves.toBe(1)
+    expect(getDocsProvider("mcp:ok")).toBeDefined()
+    expect(getDocsProvider("mcp:pending")).toBeUndefined()
+    expect(getDocsProvider("mcp:blocked")).toBeUndefined()
+    expect(getDocsProvider("mcp:off")).toBeUndefined()
+  })
+
+  it("drops a hydration that finished after the profile was locked", async () => {
+    mockDb.servers = [{ ...server, id: "ok" }]
+    mockDb.cache = [row("ok")]
+    mockDb.onRead = () => void bumpAccountEpoch()
+
+    await expect(hydrateMcpChatSurfaces()).resolves.toBe(0)
+    await expect(hydrateMcpChatSurfacesForServer("ok")).resolves.toBe(false)
+    expect(getDocsProvider("mcp:ok")).toBeUndefined()
   })
 })

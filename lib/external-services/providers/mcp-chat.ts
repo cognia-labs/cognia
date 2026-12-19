@@ -16,13 +16,27 @@ import {
   type DocsProvider,
   type RemoteDocContent,
 } from "@/lib/docs-providers"
+import {
+  getAccountEpoch,
+  isCurrentAccountEpoch,
+  registerAccountTeardownHook,
+} from "@/lib/accounts/switch-barrier"
 import { getDb } from "@/lib/db/schema"
 import { getMcpServer } from "@/lib/db/mcp-servers"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
 import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
-import { mcpChatTokenPart, mcpResourceMentionPrefix } from "@/lib/mcp/server-definition"
-import { registerSlashCommand, unregisterSlashCommand } from "@/lib/slash-commands/registry"
+import {
+  canRunMcpServer,
+  mcpChatTokenPart,
+  mcpResourceMentionPrefix,
+} from "@/lib/mcp/server-definition"
+import {
+  registerSlashCommand,
+  slashCommandCredentialContext,
+  unregisterSlashCommand,
+} from "@/lib/slash-commands/registry"
 
 type Discovery = Pick<McpCapabilityCacheRow, "resources" | "prompts">
 
@@ -39,10 +53,16 @@ const registrations = new Map<string, RegisteredMcpChatSurface>()
  * points outlive the discovery that registered them, so the snapshot captured
  * then may since have been disabled, blocked or deleted; the gateway's policy
  * check can only judge the row it is given.
+ *
+ * `credentialContext` says whose personal OAuth token may be attached: the
+ * Host's direct UI action, or the run a command was dispatched under. A
+ * refusal propagates. Sending the request without the token instead would
+ * turn every refused (or merely unattributed) call into a silent 401 and hide
+ * why.
  */
 async function resolvedServer(
   registered: McpServer,
-  scopeId: string
+  credentialContext: PersonalCredentialContext | undefined
 ): Promise<{
   server: McpServer
   refreshAuth?: () => Promise<{ server?: McpServer }>
@@ -53,16 +73,8 @@ async function resolvedServer(
     ...server,
     config: (await resolveMcpSecrets(server.config)) as McpServer["config"],
   }
-  try {
-    const resolved = await resolveMcpRuntimeCredential(withSecrets, {
-      credentialContext: { sessionId: scopeId },
-    })
-    return { server: resolved.server, refreshAuth: resolved.refreshAuth }
-  } catch {
-    // Fall back to secret-resolved config when OAuth keyring is unavailable
-    // (non-Tauri / unit tests / unauthenticated servers).
-    return { server: withSecrets }
-  }
+  const resolved = await resolveMcpRuntimeCredential(withSecrets, { credentialContext })
+  return { server: resolved.server, refreshAuth: resolved.refreshAuth }
 }
 
 function textFromPromptContent(content: unknown): string {
@@ -118,7 +130,7 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
     hosts: ["tauri", "web", "headless"],
     async listAccounts() {
       const current = await getMcpServer(server.id).catch(() => server)
-      if (!current || !current.enabled) return []
+      if (!current || !canRunMcpServer(current)) return []
       return [{ id: current.id, label: current.displayName || current.name }]
     },
     matchRef(input) {
@@ -156,7 +168,9 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
         throw new DocsProviderError("invalidRef")
       }
       const scopeId = `chat-resource:${server.id}`
-      const prepared = await resolvedServer(server, scopeId)
+      // The Host caller says who this read is for (the composer's own pick
+      // passes the local person's direct-UI proof); nothing here invents one.
+      const prepared = await resolvedServer(server, options.credentialContext)
       const result = await defaultMcpRuntimeGateway.readResource({
         scopeId,
         server: prepared.server,
@@ -189,7 +203,9 @@ function createResourceProvider(server: McpServer, discovery: Discovery): DocsPr
  */
 export function syncMcpChatSurfaces(server: McpServer, discovery: Discovery): void {
   unregisterMcpChatSurfaces(server.id)
-  if (!server.enabled) return
+  // The same rule the gateway enforces at call time: a pending-review or
+  // blocked server offers no entry point that would only be refused.
+  if (!canRunMcpServer(server)) return
   if (discovery.resources.length === 0 && discovery.prompts.length === 0) return
 
   const managed = server.managedBy
@@ -218,7 +234,10 @@ export function syncMcpChatSurfaces(server: McpServer, discovery: Discovery): vo
         const values = parsePromptArguments(raw, definitions)
         validateRequiredPromptArguments(values, definitions)
         const scopeId = context?.sessionId || `chat-prompt:${server.id}`
-        const prepared = await resolvedServer(server, scopeId)
+        const prepared = await resolvedServer(
+          server,
+          slashCommandCredentialContext(context, commandId)
+        )
         const result = await defaultMcpRuntimeGateway.getPrompt({
           scopeId,
           server: prepared.server,
@@ -273,13 +292,18 @@ export function unregisterManagedMcpChatSurfacesByPlugin(pluginId: string): numb
 
 /** Rehydrate `@resource` & `/mcp__*` chat surfaces for a single server from cache. */
 export async function hydrateMcpChatSurfacesForServer(serverId: string): Promise<boolean> {
+  const epoch = getAccountEpoch()
   const db = getDb()
   const server = await db.mcpServers.get(serverId)
-  if (!server || !server.enabled) {
+  if (!isCurrentAccountEpoch(epoch)) return false
+  if (!server || !canRunMcpServer(server)) {
     unregisterMcpChatSurfaces(serverId)
     return false
   }
   const rows = await db.mcpCapabilityCache.where("serverId").equals(serverId).toArray()
+  // The profile was locked or switched while this read ran: its rows must not
+  // reappear in the next profile's slash menu and `@` providers.
+  if (!isCurrentAccountEpoch(epoch)) return false
   if (rows.length === 0) return false
   const latest = rows.reduce((best, row) => (row.updatedAt >= best.updatedAt ? row : best))
   if (latest.resources.length === 0 && latest.prompts.length === 0) return false
@@ -293,11 +317,13 @@ export async function hydrateMcpChatSurfacesForServer(serverId: string): Promise
  * resources and prompts remain usable across app restarts.
  */
 export async function hydrateMcpChatSurfaces(): Promise<number> {
+  const epoch = getAccountEpoch()
   const db = getDb()
   const [servers, cacheRows] = await Promise.all([
     db.mcpServers.toArray(),
     db.mcpCapabilityCache.toArray(),
   ])
+  if (!isCurrentAccountEpoch(epoch)) return 0
   const latestByServer = new Map<string, McpCapabilityCacheRow>()
   for (const row of cacheRows) {
     const prev = latestByServer.get(row.serverId)
@@ -307,7 +333,7 @@ export async function hydrateMcpChatSurfaces(): Promise<number> {
   }
   let hydrated = 0
   for (const server of servers) {
-    if (!server.enabled) continue
+    if (!canRunMcpServer(server)) continue
     const row = latestByServer.get(server.id)
     if (!row || (row.resources.length === 0 && row.prompts.length === 0)) continue
     syncMcpChatSurfaces(server, row)
@@ -316,7 +342,23 @@ export async function hydrateMcpChatSurfaces(): Promise<number> {
   return hydrated
 }
 
+/** Unregister every projected `@resource` provider and `/mcp__*` command; returns the server count. */
+export function unregisterAllMcpChatSurfaces(): number {
+  const serverIds = [...registrations.keys()]
+  serverIds.forEach(unregisterMcpChatSurfaces)
+  return serverIds.length
+}
+
+// The registrations are module-global and name servers of the unlocked
+// profile. Locking or switching profiles must take them down with it, or the
+// next profile's slash menu and `@` picker list the previous one's servers.
+// The next profile's surfaces come back from its own cache when the runtime
+// mounts again (`McpLogProvider` → `hydrateMcpChatSurfaces`).
+registerAccountTeardownHook("mcp-chat-surfaces", () => {
+  unregisterAllMcpChatSurfaces()
+})
+
 /** Unregister all tracked MCP chat surface registrations in unit tests. */
 export function __resetManagedMcpChatSurfacesForTesting(): void {
-  ;[...registrations.keys()].forEach(unregisterMcpChatSurfaces)
+  unregisterAllMcpChatSurfaces()
 }

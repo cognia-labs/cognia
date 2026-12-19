@@ -31036,6 +31036,9 @@
       "tooltipReadOnly": "{name}（只读）",
       "tooltipRemove": "关闭以从 {name} 中移除"
     },
+    "clone": {
+      "displayName": "{name} 副本"
+    },
     "delete": {
       "body": "“{name}” 将从 Cognia 与所有正在投影的外部 Agent 中移除。",
       "cancel": "取消",
@@ -31318,12 +31321,12 @@
       "notDetected": "未检测到",
       "onCollision": "遇到同名条目时",
       "pickAgent": "选择要从哪个 Agent 或项目工作区读取 mcpServers 配置。",
+      "probing": "正在探测 Agent…",
       "projectNotFound": "该目录下未找到 .mcp.json 文件。",
       "projectParseError": "无法解析 .mcp.json：{error}",
       "projectPlaceholder": "/path/to/project",
       "projectProbe": "读取 .mcp.json",
       "projectTitle": "项目工作区 (.mcp.json)",
-      "probing": "正在探测 Agent…",
       "reviewing": "正在查看来自 {agent} 的服务器。",
       "serversCountOne": "{count} 个服务器",
       "serversCountOther": "{count} 个服务器",
@@ -31523,41 +31526,41 @@
   },
   "mcpApps": {
     "approvalRequired": "此 MCP App 请求了尚未批准的能力。",
-    "runtimeError": "MCP App 无法安全启动。",
-    "frameTitle": "来自 {server} 的应用",
-    "resourceError": "无法安全加载 MCP App 资源。",
-    "provenance": "来自 {server} 的应用 · {uri}",
-    "reviewTitle": "逐项审阅应用请求的能力",
-    "quarantinedDownload": "隔离的下载（{count} 项）",
-    "saveDownload": "审阅并保存",
-    "discardDownload": "丢弃",
     "deny": "拒绝",
+    "destructiveToolCall": {
+      "allow": "运行 {tool}",
+      "description": "{tool} 被标记为破坏性操作，可能无法撤销。确定允许运行吗？",
+      "title": "确认破坏性操作"
+    },
+    "discardDownload": "丢弃",
+    "download": {
+      "allow": "隔离",
+      "description": "应用请求保存文件。文件会先隔离在此处，待你检查后再保存或丢弃。",
+      "title": "隔离此下载？"
+    },
     "enterFullscreen": "全屏展开",
     "exitFullscreen": "退出全屏",
-    "risk": {
-      "read": "只读",
-      "write": "可修改数据",
-      "destructive": "破坏性"
-    },
-    "toolCall": {
-      "title": "允许应用运行 {tool}？",
-      "description": "{server} 请求调用 {tool}。风险：{risk}。",
-      "allow": "允许"
-    },
-    "destructiveToolCall": {
-      "title": "确认破坏性操作",
-      "description": "{tool} 被标记为破坏性操作，可能无法撤销。确定允许运行吗？",
-      "allow": "运行 {tool}"
-    },
+    "frameTitle": "来自 {server} 的应用",
     "openLink": {
-      "title": "打开外部链接？",
+      "allow": "打开链接",
       "description": "应用请求在浏览器中打开 {hostname} 上的页面。",
-      "allow": "打开链接"
+      "title": "打开外部链接？"
     },
-    "download": {
-      "title": "隔离此下载？",
-      "description": "应用请求保存文件。文件会先隔离在此处，待你检查后再保存或丢弃。",
-      "allow": "隔离"
+    "provenance": "来自 {server} 的应用 · {uri}",
+    "quarantinedDownload": "隔离的下载（{count} 项）",
+    "resourceError": "无法安全加载 MCP App 资源。",
+    "reviewTitle": "逐项审阅应用请求的能力",
+    "risk": {
+      "destructive": "破坏性",
+      "read": "只读",
+      "write": "可修改数据"
+    },
+    "runtimeError": "MCP App 无法安全启动。",
+    "saveDownload": "审阅并保存",
+    "toolCall": {
+      "allow": "允许",
+      "description": "{server} 请求调用 {tool}。风险：{risk}。",
+      "title": "允许应用运行 {tool}？"
     }
   },
   "memory": {

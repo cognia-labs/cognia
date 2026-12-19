@@ -36,6 +36,7 @@ import {
   MCP_TRANSPORTS,
   type McpImportDraft,
 } from "./mcp-servers"
+import { resolveMcpSecrets } from "@/lib/mcp/credentials"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
@@ -735,6 +736,35 @@ describe("deleteMcpServer", () => {
     ])
   })
 
+  it("deleting a duplicate leaves the original's credentials in place", async () => {
+    const original = await createReviewed({
+      name: "github",
+      transport: "http",
+      config: {
+        url: "https://mcp.example.com/mcp",
+        headers: { Authorization: "Bearer original-token" },
+      },
+    })
+    // What Duplicate submits: the original's config, SecretRefs included.
+    const duplicate = await createReviewed({
+      name: "github-copy",
+      transport: "http",
+      config: structuredClone(original.config),
+    })
+    expect(duplicate.config.headers).toEqual({
+      Authorization: { secretRef: `mcp/${duplicate.id}/headers/Authorization` },
+    })
+    await expect(resolveMcpSecrets(duplicate.config)).resolves.toMatchObject({
+      headers: { Authorization: "Bearer original-token" },
+    })
+
+    await deleteMcpServer(duplicate.id)
+
+    await expect(resolveMcpSecrets(original.config)).resolves.toMatchObject({
+      headers: { Authorization: "Bearer original-token" },
+    })
+  })
+
   it("is a no-op when the id is missing", async () => {
     await deleteMcpServer("nope")
     await flushDynamicImport()
@@ -876,11 +906,15 @@ describe("buildMcpServerMap", () => {
   })
 
   it("resolves SecretRef values before projecting outside the Tauri auth path", async () => {
-    const row = await createReviewed({
+    const created = await createReviewed({
       name: "secret-cli",
       transport: "stdio",
-      config: { command: "tool", args: ["--token", { secretRef: "mcp/secret-cli/args/1" }] },
+      config: { command: "tool" },
     })
+    const row = {
+      ...created,
+      config: { command: "tool", args: ["--token", { secretRef: `mcp/${created.id}/args/1` }] },
+    }
 
     const out = await buildMcpServerMapResolved([row], async () => ({
       command: "tool",

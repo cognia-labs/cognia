@@ -17,6 +17,37 @@ export class McpDefinitionError extends Error {
   }
 }
 
+/** Whether `name` (already trimmed) is a valid MCP namespace: the tool/prompt prefix and agent-file key. */
+export function isValidMcpNamespace(name: string): boolean {
+  return NAMESPACE_PATTERN.test(name)
+}
+
+/**
+ * Whether `raw` is a usable OAuth Client ID Metadata Document URL (SEP-991):
+ * HTTPS with a non-root path. The sidecar's OAuth flows enforce the same rule
+ * before use; checking it here keeps a definition that can never authorize
+ * out of the registry.
+ */
+export function isValidMcpClientMetadataUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === "https:" && parsed.pathname.length > 1
+  } catch {
+    return false
+  }
+}
+
+/** Whether a server's trust admits it: trusted, or a pre-governance legacy row. */
+export function isMcpServerTrusted(server: Pick<McpServer, "trust">): boolean {
+  const state = server.trust?.state ?? "legacy"
+  return state === "trusted" || state === "legacy"
+}
+
+/** Whether a server may execute: globally enabled and trusted (or a pre-governance legacy row). */
+export function canRunMcpServer(server: Pick<McpServer, "enabled" | "trust">): boolean {
+  return server.enabled && isMcpServerTrusted(server)
+}
+
 export function normalizeMcpNamespace(name: string): string {
   return name.trim().toLocaleLowerCase("en-US")
 }
@@ -98,6 +129,20 @@ export function validateMcpConfig(
   if (raw.allowPrivateNetwork !== undefined && typeof raw.allowPrivateNetwork !== "boolean") {
     throw new McpDefinitionError("allowPrivateNetwork must be a boolean")
   }
+  if (raw.scope !== undefined && typeof raw.scope !== "string") {
+    throw new McpDefinitionError("OAuth scope must be a string")
+  }
+  // An empty value means "no CIMD", exactly as the sidecar's OAuth flows read it.
+  if (
+    raw.clientMetadataUrl !== undefined &&
+    (typeof raw.clientMetadataUrl !== "string" ||
+      (raw.clientMetadataUrl.trim() !== "" &&
+        !isValidMcpClientMetadataUrl(raw.clientMetadataUrl.trim())))
+  ) {
+    throw new McpDefinitionError(
+      "OAuth clientMetadataUrl must be an HTTPS URL with a non-root path"
+    )
+  }
   return config
 }
 
@@ -159,7 +204,7 @@ export function validateMcpDefinition<
   T extends Pick<McpServer, "name" | "transport" | "config" | "toolPermissionRules">,
 >(server: T): T {
   const name = server.name.trim()
-  if (!NAMESPACE_PATTERN.test(name)) {
+  if (!isValidMcpNamespace(name)) {
     throw new McpDefinitionError(
       "MCP namespace must be 1-128 characters using letters, numbers, underscore, dot, or hyphen"
     )
