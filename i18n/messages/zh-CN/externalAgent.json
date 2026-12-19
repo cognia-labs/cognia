@@ -1695,6 +1695,7 @@
       "tierHaiku": "Haiku 别名",
       "tierSonnet": "Sonnet 别名",
       "tierOpus": "Opus 别名",
+      "tierFable": "Fable 别名",
       "auxSmall": "小型辅助模型",
       "auxVision": "ModLens 视觉模型"
     },

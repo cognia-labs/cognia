@@ -693,10 +693,17 @@ test("acceptEdits accepts the SSH workspace's write without asking, and asks for
   )
   const accepted = await canUseTool(write, { path: "a.txt", content: "x" }, {})
   assert.equal(accepted.behavior, "allow")
+  assert.equal(accepted.decisionClassification, "config")
   assert.equal(frames.length, 0)
-  const pending = canUseTool(exec, { command: "ls" }, {})
+  const pending = canUseTool(
+    exec,
+    { command: "ls" },
+    { mcpServer: { name: "github", source: "user" }, autoModeUnchecked: true }
+  )
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(frames.length, 1, "a remote command round-trips to a person like a local one")
+  assert.deepEqual(frames[0]!.mcpServer, { name: "github", source: "user" })
+  assert.equal(frames[0]!.autoModeUnchecked, true)
   ;[...pendingApprovals.values()][0]!.resolve({ behavior: "deny" })
   assert.equal((await pending).behavior, "deny")
 })

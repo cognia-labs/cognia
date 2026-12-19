@@ -1,10 +1,51 @@
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { randomUUID } from "node:crypto"
 
+import type { SendOptions } from "../../shared/wire/inbound.ts"
 import type { AnthropicTurnState, SessionContext } from "./runtime-types.ts"
 
 export { drainPendingRoundTrips } from "../common/round-trips.ts"
 import { drainPendingRoundTrips } from "../common/round-trips.ts"
+
+export interface UserMessageMeta {
+  origin?: SDKUserMessage["origin"]
+  isSynthetic?: boolean
+  clientComposed?: boolean
+}
+
+/**
+ * Default SDK user-message provenance for a send.
+ *
+ * The Claude Agent SDK treats an omitted `origin` as unattributed and fails
+ * closed at strict `isHuman()` trust gates (including auto mode). Stamp
+ * `{ kind: "human" }` only on interactive turns (neither an unattended
+ * `permissionProfile` run nor a headless worker-dispatch run nor a synthetic
+ * prompt) unless the caller explicitly supplied `messageOrigin`.
+ */
+export function defaultUserMessageMeta(sendOptions: SendOptions | undefined): UserMessageMeta {
+  if (sendOptions?.isSynthetic === true) {
+    return {
+      isSynthetic: true,
+      ...(sendOptions.messageOrigin ? { origin: sendOptions.messageOrigin } : {}),
+      ...(sendOptions.clientComposed === true ? { clientComposed: true } : {}),
+    }
+  }
+  if (sendOptions?.messageOrigin) {
+    return {
+      origin: sendOptions.messageOrigin,
+      ...(sendOptions.clientComposed === true ? { clientComposed: true } : {}),
+    }
+  }
+  const unattendedOrWorker =
+    sendOptions?.permissionProfile !== undefined || sendOptions?.workerToolAdmission === true
+  if (unattendedOrWorker) {
+    return sendOptions?.clientComposed === true ? { clientComposed: true } : {}
+  }
+  return {
+    origin: { kind: "human" },
+    ...(sendOptions?.clientComposed === true ? { clientComposed: true } : {}),
+  }
+}
 
 export function createAnthropicSession({
   q,
@@ -32,7 +73,8 @@ export function createAnthropicSession({
     q,
     pushUserMessage: (
       content: SDKUserMessage["message"]["content"],
-      priority?: SDKUserMessage["priority"]
+      priority?: SDKUserMessage["priority"],
+      meta?: UserMessageMeta
     ) => {
       // Per-turn doom-guard reset (parity with the ai-sdk path, which builds a
       // fresh guard each turn). Without this, a legitimate identical call made
@@ -40,6 +82,7 @@ export function createAnthropicSession({
       // crosses the threshold on the 3rd TURN of a multi-turn session and
       // forces approval prompts forever after.
       doomGuard.reset()
+      const resolvedMeta = meta ?? defaultUserMessageMeta(sendOptions)
       const uuid = randomUUID()
       const accepted = inputStream.push({
         type: "user",
@@ -48,6 +91,9 @@ export function createAnthropicSession({
         parent_tool_use_id: null,
         session_id: sessionId,
         ...(priority ? { priority } : {}),
+        ...(resolvedMeta.origin ? { origin: resolvedMeta.origin } : {}),
+        ...(resolvedMeta.isSynthetic === true ? { isSynthetic: true } : {}),
+        ...(resolvedMeta.clientComposed === true ? { client_composed: true } : {}),
       })
       if (accepted !== false) state.pendingPromptIds.add(uuid)
       return accepted
@@ -55,9 +101,13 @@ export function createAnthropicSession({
     // Manual compaction: the Agent SDK owns compaction and intercepts a
     // `/compact [focus]` user turn (emitting its own `compact_boundary`). We
     // unify the manual entry point by pushing that turn — no bespoke summary.
+    // Marked synthetic (not human prose) and intentionally without
+    // `client_composed: true` so the CLI still dispatches `/compact`.
     requestCompact: (focus?: string) => {
       const trimmed = typeof focus === "string" ? focus.trim() : ""
-      session.pushUserMessage(trimmed ? `/compact ${trimmed}` : "/compact")
+      session.pushUserMessage(trimmed ? `/compact ${trimmed}` : "/compact", undefined, {
+        isSynthetic: true,
+      })
     },
     closeInput,
     finishRuntime,

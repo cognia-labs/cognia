@@ -138,12 +138,13 @@ body`
     expect(r.def).toMatchObject({
       tools: ["Read", "2"],
       maxTurns: 8,
+      memory: "project",
       allowNesting: true,
       maxDepth: 3,
       hidden: true,
       disabled: true,
     })
-    expect(r.unsupportedFields).toEqual(["memory", "hooks"])
+    expect(r.unsupportedFields).toEqual(["hooks"])
   })
 
   it("parses numeric max depth and ignores invalid optional controls", () => {

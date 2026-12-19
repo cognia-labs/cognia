@@ -211,6 +211,10 @@ test("only the pinned SDK built-in sentinel identities bypass filesystem admissi
     "cc-plugin-sec-default",
     "cc-plugin-privacy",
     "cc-plugin-verbs",
+    "cc-plugin-flag-gate",
+    "cc-plugin-flag",
+    "cc-plugin-hipaa-default",
+    "claude-platform",
   ].map((name) => ({ path: "builtin", name, source: name + "@builtin" }))
   const builtin = builtins[0]!
   const query = { reloadPlugins: async () => ({ plugins: builtins, error_count: 0 }) as never }
@@ -891,4 +895,36 @@ test("the Host's hooks from layers Claude Code loads itself are left to it", () 
   })
   assert.equal(hooksWithoutNativeLayers(hooks, []), hooks)
   assert.equal(hooksWithoutNativeLayers(undefined, ["user"]), undefined)
+})
+
+test("newer SDK sandbox options (allowNewRepositories, allowLocalPorts, credential masking) validate cleanly", () => {
+  const result = apply(
+    {
+      version: 1,
+      sandbox: {
+        enabled: true,
+        allowNewRepositories: true,
+        network: { allowLocalPorts: [3000, 8080] },
+        credentials: {
+          preset: "standard",
+          files: [{ path: "~/.netrc", mode: "mask", injectHosts: ["api.example.com"] }],
+        },
+      },
+    },
+    {}
+  )
+  assert.equal(result.options.sandbox?.allowNewRepositories, true)
+  assert.deepEqual(result.options.sandbox?.network?.allowLocalPorts, [3000, 8080])
+  assert.equal(result.options.sandbox?.credentials?.preset, "standard")
+  assert.throws(
+    () =>
+      apply(
+        {
+          version: 1,
+          sandbox: { enabled: true, network: { allowLocalPorts: [70000] } },
+        },
+        {}
+      ),
+    /TCP ports 1\.\.65535/
+  )
 })

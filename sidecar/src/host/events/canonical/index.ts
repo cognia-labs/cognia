@@ -71,7 +71,24 @@ export function canonicalEventsFromSdkMessage(
     case "system":
       return fromSystem(evt)
 
-    case "tool_progress":
+    case "tool_progress": {
+      const retryRaw =
+        evt.subagent_retry && typeof evt.subagent_retry === "object"
+          ? record(evt.subagent_retry)
+          : undefined
+      const subagentRetry =
+        retryRaw &&
+        asNumber(retryRaw.attempt) !== undefined &&
+        asNumber(retryRaw.max_retries) !== undefined &&
+        asNumber(retryRaw.retry_delay_ms) !== undefined
+          ? compact({
+              attempt: asNumber(retryRaw.attempt)!,
+              maxRetries: asNumber(retryRaw.max_retries)!,
+              retryDelayMs: asNumber(retryRaw.retry_delay_ms)!,
+              errorStatus: retryRaw.error_status === null ? null : asNumber(retryRaw.error_status),
+              error: asString(retryRaw.error),
+            })
+          : undefined
       return [
         compact({
           kind: "tool-progress",
@@ -82,8 +99,11 @@ export function canonicalEventsFromSdkMessage(
           taskId: asString(evt.task_id),
           heartbeat: evt.heartbeat === true ? true : undefined,
           subagentType: asString(evt.subagent_type),
+          description: asString(evt.description),
+          subagentRetry,
         }),
       ]
+    }
 
     case "tool_use_summary":
       return [

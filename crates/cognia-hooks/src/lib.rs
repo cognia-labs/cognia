@@ -74,29 +74,35 @@ fn groups_for_event(settings: &ClaudeSettings, event_name: &str) -> Vec<EventGro
             let entries = handlers
                 .iter()
                 .zip(ids)
-                .map(|(handler, entry_id)| EventEntry {
-                    entry: audit::HookEntryRef {
-                        entry_id,
-                        event: event_name.to_string(),
-                        source,
-                        origin: record
-                            .get("origin")
-                            .and_then(Value::as_str)
-                            .map(String::from),
-                        handler_type: handler
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .map(String::from),
-                    },
-                    policy: policy_for_entry(
-                        source,
-                        handler.get("failClosed") == Some(&Value::Bool(true)),
-                    ),
-                    handler: match &group {
-                        Err(error) => Err(format!("group: {error}")),
-                        Ok(_) => serde_json::from_value::<HookHandler>(handler.clone())
-                            .map_err(|error| error.to_string()),
-                    },
+                .map(|(handler, entry_id)| {
+                    let handler_type = handler
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    let fail_closed = handler.get("failClosed") == Some(&Value::Bool(true))
+                        || (handler.get("onFailure").and_then(Value::as_str) == Some("block")
+                            && types::on_failure_blocks_event_name(
+                                event_name,
+                                handler_type.as_deref(),
+                            ));
+                    EventEntry {
+                        entry: audit::HookEntryRef {
+                            entry_id,
+                            event: event_name.to_string(),
+                            source,
+                            origin: record
+                                .get("origin")
+                                .and_then(Value::as_str)
+                                .map(String::from),
+                            handler_type,
+                        },
+                        policy: policy_for_entry(source, fail_closed),
+                        handler: match &group {
+                            Err(error) => Err(format!("group: {error}")),
+                            Ok(_) => serde_json::from_value::<HookHandler>(handler.clone())
+                                .map_err(|error| error.to_string()),
+                        },
+                    }
                 })
                 .collect();
             // A group whose selectors cannot be read applies to every fire, so
@@ -382,6 +388,159 @@ pub fn managed_events_for(settings: &ClaudeSettings, identity: &HookAgentIdentit
     events
 }
 
+fn glob_matches(pattern: &str, value: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let v: Vec<char> = value.chars().collect();
+    let (mut pi, mut vi) = (0usize, 0usize);
+    let (mut star_pi, mut star_vi) = (None, 0usize);
+    while vi < v.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_vi = vi;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_vi += 1;
+            vi = star_vi;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn rule_tool_matches(rule_tool: &str, tool_name: &str) -> bool {
+    if rule_tool == "*" || rule_tool == tool_name {
+        return true;
+    }
+    if rule_tool.contains('*') || rule_tool.contains('?') {
+        return glob_matches(rule_tool, tool_name);
+    }
+    if let Some(rest) = rule_tool.strip_prefix("mcp__") {
+        if !rest.contains("__") {
+            return tool_name.starts_with(&format!("{rule_tool}__"));
+        }
+    }
+    false
+}
+
+fn primary_tool_arg<'a>(
+    tool_name: &str,
+    input: Option<&'a serde_json::Map<String, Value>>,
+) -> &'a str {
+    let Some(map) = input else {
+        return "";
+    };
+    let keys: &[&str] = match tool_name {
+        "Bash" | "PowerShell" => &["command", "cmd"],
+        "WebFetch" => &["url"],
+        "WebSearch" => &["query"],
+        "Glob" | "Grep" => &["pattern", "path"],
+        _ => &[
+            "file_path",
+            "path",
+            "notebook_path",
+            "command",
+            "url",
+            "pattern",
+            "query",
+        ],
+    };
+    for key in keys {
+        if let Some(val) = map.get(*key).and_then(Value::as_str) {
+            return val;
+        }
+    }
+    ""
+}
+
+fn extract_url_host(raw: &str) -> Option<String> {
+    let after_scheme = raw.split_once("://").map(|(_, rest)| rest).unwrap_or(raw);
+    let authority = after_scheme.split('/').next()?;
+    let without_userinfo = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if without_userinfo.starts_with('[') {
+        without_userinfo.split(']').next()?.trim_start_matches('[')
+    } else {
+        without_userinfo.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Evaluate a Claude Code hook `if` permission-rule condition (parity with
+/// `@cognia/hooks-kernel` `ifConditionMatches`).
+pub fn if_condition_matches(
+    condition: Option<&str>,
+    tool_name: Option<&str>,
+    tool_input: Option<&Value>,
+) -> bool {
+    let Some(raw) = condition else {
+        return true;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return true;
+    }
+    let Some(tool_name) = tool_name.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(open) = trimmed.find('(') else {
+        return rule_tool_matches(trimmed, tool_name);
+    };
+    if !trimmed.ends_with(')') {
+        return false;
+    }
+    let rule_tool = trimmed[..open].trim();
+    let specifier = trimmed[open + 1..trimmed.len() - 1].trim();
+    if rule_tool.is_empty() || !rule_tool_matches(rule_tool, tool_name) {
+        return false;
+    }
+    if specifier.is_empty() || specifier == "*" {
+        return true;
+    }
+    let input_map = tool_input.and_then(Value::as_object);
+    if let Some((param, pattern)) = specifier.split_once(':') {
+        let param = param.trim();
+        let pattern = pattern.trim();
+        let valid_ident = !param.is_empty()
+            && param
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && param
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid_ident {
+            if param == "domain" {
+                let raw_url = input_map
+                    .and_then(|m| m.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                return extract_url_host(raw_url)
+                    .is_some_and(|host| glob_matches(&pattern.to_ascii_lowercase(), &host));
+            }
+            if let Some(val) = input_map.and_then(|m| m.get(param)) {
+                let text = match val {
+                    Value::String(s) => s.clone(),
+                    Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+                return glob_matches(pattern, &text);
+            }
+        }
+    }
+    let target = primary_tool_arg(tool_name, input_map);
+    !target.is_empty() && glob_matches(specifier, target)
+}
+
 /// Run all hooks for `event` whose matcher applies to the event's target, read
 /// from the payload ([`hook_match_target`]).
 async fn run_event(
@@ -405,6 +564,11 @@ async fn run_event(
     // The fields a hook reads, flattened as it reads them.
     let payload_value: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
     let target = hook_match_target(&payload.hook_event_name, &payload_value);
+    let tool_name = payload_value
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let tool_input = payload_value.get("tool_input").cloned();
     let tool_kind = payload_value
         .get("tool_kind")
         .and_then(Value::as_str)
@@ -425,6 +589,8 @@ async fn run_event(
     // amendment, D06; the TypeScript kernel's `runHookGroups`). Every entry,
     // applicable or not, leaves one record.
     let payload_json = payload_json.as_str();
+    let tool_name_ref = tool_name.as_deref();
+    let tool_input_ref = tool_input.as_ref();
     let runs = groups
         .into_iter()
         .flat_map(|EventGroup { group, entries }| {
@@ -443,6 +609,19 @@ async fn run_event(
                       }| async move {
                     if let Some(by) = excluded {
                         return (None, audit::HookEntryAudit::unmatched(entry, by));
+                    }
+                    if let Ok(ref parsed) = handler {
+                        if let Some(cond) = parsed.if_condition() {
+                            if !if_condition_matches(Some(cond), tool_name_ref, tool_input_ref) {
+                                return (
+                                    None,
+                                    audit::HookEntryAudit::unmatched(
+                                        entry,
+                                        audit::HookUnmatchedBy::If,
+                                    ),
+                                );
+                            }
+                        }
                     }
                     let started_at = audit::now_ms();
                     let clock = std::time::Instant::now();
@@ -653,6 +832,7 @@ pub async fn run_tool_scoped(
 #[derive(Debug, Clone, Default)]
 pub struct SettingsRoots {
     pub managed_dir: Option<PathBuf>,
+    pub claude_config_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub trust: Option<trust::TrustStore>,
 }
@@ -661,6 +841,7 @@ impl SettingsRoots {
     pub fn system() -> Self {
         SettingsRoots {
             managed_dir: sources::managed_settings_dir(),
+            claude_config_dir: settings::claude_config_dir_from_env(),
             home: dirs::home_dir(),
             trust: trust::TrustStore::host(),
         }
@@ -700,8 +881,9 @@ pub fn load_effective_settings_from(
     plugin_layers: Vec<sources::HookLayer>,
 ) -> EffectiveSettings {
     let trusted = roots.trusted_cwd(cwd);
-    let mut layers = sources::read_settings_layers(
+    let mut layers = sources::read_settings_layers_with_config_dir(
         roots.managed_dir.as_deref(),
+        roots.claude_config_dir.as_deref(),
         roots.home.as_deref(),
         trusted.as_deref(),
     );
@@ -1521,6 +1703,7 @@ mod tests {
         Fixture {
             roots: SettingsRoots {
                 managed_dir: Some(managed),
+                claude_config_dir: None,
                 home: Some(home),
                 trust: Some(trust::TrustStore::at(
                     tmp.path().join("trusted-folders.json"),
@@ -1757,5 +1940,143 @@ mod tests {
         // The project entry's flag is not honoured: it only warns, and the
         // user entry's block keeps its own warning.
         assert_eq!(decision.warnings.len(), 2);
+    }
+
+    #[test]
+    fn if_condition_skips_unmatched_tool_calls_and_records_unmatched_by_if() {
+        assert!(if_condition_matches(
+            Some("Bash(git *)"),
+            Some("Bash"),
+            Some(&json!({ "command": "git status" })),
+        ));
+        assert!(!if_condition_matches(
+            Some("Bash(git *)"),
+            Some("Bash"),
+            Some(&json!({ "command": "rm -rf /tmp/x" })),
+        ));
+        assert!(if_condition_matches(
+            Some("WebFetch(domain:example.com)"),
+            Some("WebFetch"),
+            Some(&json!({ "url": "https://example.com/a" })),
+        ));
+        assert!(if_condition_matches(
+            Some("mcp__github__create_pr(repo:acme*)"),
+            Some("mcp__github__create_pr"),
+            Some(&json!({ "repo": "acme-api" })),
+        ));
+        assert!(!if_condition_matches(Some("Bash(git *)"), None, None));
+
+        let settings = ClaudeSettings {
+            hooks: Some(json!({ "PreToolUse": [
+                {
+                    "source": "user",
+                    "matcher": "Bash",
+                    "hooks": [
+                        { "type": "command", "command": "exit 2", "if": "Bash(git push*)" }
+                    ]
+                }
+            ] })),
+            ..Default::default()
+        };
+        let payload = HookEventPayload {
+            hook_event_name: "PreToolUse".into(),
+            session_id: "s".into(),
+            cwd: None,
+            cwd_trusted: false,
+            agent_kind: None,
+            agent_ref: None,
+            fields: json!({ "tool_name": "Bash", "tool_input": { "command": "ls -la" } }),
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let decision = rt.block_on(run_event(
+            &settings,
+            HookEvent::PreToolUse,
+            &HookAgentIdentity::default(),
+            &payload,
+        ));
+        assert!(decision.block.is_none());
+        assert_eq!(decision.audit.len(), 1);
+        assert_eq!(decision.audit[0].unmatched_by, Some(audit::HookUnmatchedBy::If));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_on_failure_block_fails_closed_on_pre_tool_use_but_not_stop() {
+        let settings = ClaudeSettings {
+            hooks: Some(json!({
+                "PreToolUse": [{ "source": "user", "hooks": [{ "type": "command", "command": "exit 1", "onFailure": "block" }] }],
+                "Stop": [{ "source": "user", "hooks": [{ "type": "command", "command": "exit 1", "onFailure": "block" }] }]
+            })),
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let pre = rt.block_on(run_event(
+            &settings,
+            HookEvent::PreToolUse,
+            &HookAgentIdentity::default(),
+            &HookEventPayload {
+                hook_event_name: "PreToolUse".into(),
+                session_id: "s".into(),
+                cwd: None,
+                cwd_trusted: false,
+                agent_kind: None,
+                agent_ref: None,
+                fields: Value::Null,
+            },
+        ));
+        assert_eq!(
+            pre.block.as_deref(),
+            Some("Hook failed closed: hook exited with code 1")
+        );
+        let stop = rt.block_on(run_event(
+            &settings,
+            HookEvent::Stop,
+            &HookAgentIdentity::default(),
+            &HookEventPayload {
+                hook_event_name: "Stop".into(),
+                session_id: "s".into(),
+                cwd: None,
+                cwd_trusted: false,
+                agent_kind: None,
+                agent_ref: None,
+                fields: Value::Null,
+            },
+        ));
+        assert!(stop.block.is_none());
+    }
+
+    #[test]
+    fn claude_config_dir_overrides_default_home_dot_claude_for_user_layer() {
+        let home = tempfile::tempdir().unwrap();
+        let custom = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::fs::write(
+            home.path().join(".claude/settings.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"from-home.sh"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            custom.path().join("settings.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"from-custom.sh"}]}]}}"#,
+        )
+        .unwrap();
+        let roots = SettingsRoots {
+            managed_dir: None,
+            claude_config_dir: Some(custom.path().to_path_buf()),
+            home: Some(home.path().to_path_buf()),
+            trust: None,
+        };
+        let eff = load_effective_settings_from(&roots, None, Vec::new());
+        let hooks = eff.merged.hooks.unwrap().to_string();
+        assert!(hooks.contains("from-custom.sh"));
+        assert!(!hooks.contains("from-home.sh"));
+        assert_eq!(
+            settings::claude_config_dir_from_os(Some(std::ffi::OsStr::new("  "))),
+            None
+        );
+        assert_eq!(
+            settings::claude_config_dir_from_os(Some(custom.path().as_os_str())),
+            Some(custom.path().to_path_buf())
+        );
     }
 }

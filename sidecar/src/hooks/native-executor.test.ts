@@ -44,6 +44,7 @@ test("native hook executor installs only its PII boundary and constrains prompt 
   assert.equal(typeof timings.budgetWaitMs, "number")
   assert.deepEqual(outcome, { output: '{"additionalContext":"approved"}' })
   assert.deepEqual(calls[0]!.options.settingSources, [])
+  assert.equal(calls[0]!.options.settingsDelivery, "initialize")
   assert.equal(calls[0]!.options.sandbox?.allowNestedUserNamespaces, false)
   assert.deepEqual(Object.keys(calls[0]!.options.hooks!), [
     "PostToolUse",
@@ -54,6 +55,29 @@ test("native hook executor installs only its PII boundary and constrains prompt 
   assert.equal(calls[0]!.options.maxTurns, 1)
   assert.equal(calls[0]!.options.persistSession, false)
   assert.match(calls[0]!.prompt, /hook-origin depth="1"/)
+})
+
+test("native hook executor forwards resolveExecutable and records structured mcp_tool failures", async () => {
+  const calls: NativeHookQueryInput[] = []
+  const execute = createNativeHookExecutor({
+    resolveExecutable: () => "/bundled/claude",
+    queryFn: fakeQuery([{ type: "result", subtype: "success", result: "{}" }], calls),
+    callMcpTool: async ({ tool }) => {
+      if (tool === "boom") throw new Error("server down")
+      return { isError: true, content: [{ type: "text", text: "denied" }] }
+    },
+  })
+
+  await execute({ type: "prompt", prompt: "review" }, "{}")
+  assert.equal(calls[0]!.options.pathToClaudeCodeExecutable, "/bundled/claude")
+  assert.equal(calls[0]!.options.settingsDelivery, "initialize")
+
+  const missing = await execute({ type: "mcp_tool", server: "", tool: "" }, "{}")
+  assert.equal(missing.failure, "invalid")
+  const thrown = await execute({ type: "mcp_tool", server: "sec", tool: "boom" }, "{}")
+  assert.equal(thrown.failure, "crash")
+  const errResult = await execute({ type: "mcp_tool", server: "sec", tool: "check" }, "{}")
+  assert.equal(errResult.failure, "crash")
 })
 
 test("native hook executor reads lazy env getters so post-construction incognito dirs apply", async () => {
@@ -209,6 +233,7 @@ test("an mcp_tool hook calls its one tool directly, with no model (D14)", async 
   assert.deepEqual(called, [{ server: "fs", tool: "read", input: { path: "a" } }])
   assert.deepEqual(await execute({ type: "mcp_tool", server: "fs", tool: "broken" }, "{}"), {
     warning: "hook mcp_tool failed: no such file",
+    failure: "crash",
   })
   const unwired = createNativeHookExecutor({ queryFn: () => assert.fail("no query") })
   assert.deepEqual(await unwired({ type: "mcp_tool", server: "fs", tool: "read" }, "{}"), {

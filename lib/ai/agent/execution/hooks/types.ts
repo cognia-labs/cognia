@@ -68,7 +68,6 @@ export function isHookAgentKind(value: string): value is HookAgentKind {
  */
 export const DORMANT_HOOK_HANDLER_FIELDS: readonly string[] = [
   "args",
-  "if",
   "statusMessage",
   "once",
   "asyncRewake",

@@ -156,3 +156,81 @@ test("context pruning remains an AI SDK diagnostic and never closes the canonica
   }
   assert.deepEqual(fromSystem(payload), [{ kind: "diagnostic", runtime: "ai-sdk", payload }])
 })
+
+test("map_api_retry preserves string error codes, usage_limit reset metadata, and no_response timings", () => {
+  assert.deepEqual(
+    fromSystem({
+      type: "system",
+      subtype: "api_retry",
+      attempt: 2,
+      max_retries: 5,
+      retry_delay_ms: 15000,
+      error_status: 429,
+      error: "rate_limit",
+      usage_limit: { rate_limit_type: "five_hour", resets_at: 1800000000 },
+      no_response: { waited_ms: 30000, retry_wait_ms: 60000 },
+    }),
+    [
+      {
+        kind: "retry",
+        phase: "scheduled",
+        attempt: 2,
+        maxRetries: 5,
+        code: "http_429",
+        delayMs: 15000,
+        usageLimit: { rateLimitType: "five_hour", resetsAt: 1800000000 },
+        noResponse: { waitedMs: 30000, retryWaitMs: 60000 },
+        message: "rate_limit",
+      },
+    ]
+  )
+})
+
+test("task_started and task_notification preserve backgrounded, task_type, reason, duration_ms, output_file, and spawn_depth", () => {
+  assert.deepEqual(
+    fromSystem({
+      type: "system",
+      subtype: "task_started",
+      task_id: "t-1",
+      task_type: "local_agent",
+      is_backgrounded: true,
+      spawn_depth: 2,
+      description: "scan",
+    }),
+    [
+      {
+        kind: "task",
+        phase: "started",
+        taskId: "t-1",
+        taskType: "local_agent",
+        backgrounded: true,
+        spawnDepth: 2,
+        description: "scan",
+      },
+    ]
+  )
+  assert.deepEqual(
+    fromSystem({
+      type: "system",
+      subtype: "task_notification",
+      task_id: "t-2",
+      task_type: "local_bash",
+      status: "failed",
+      reason: "unfinished_at_resume",
+      duration_ms: 4200,
+      output_file: "/tmp/out.txt",
+    }),
+    [
+      {
+        kind: "task",
+        phase: "settled",
+        taskId: "t-2",
+        taskType: "local_bash",
+        status: "failed",
+        reason: "unfinished_at_resume",
+        durationMs: 4200,
+        outputFile: "/tmp/out.txt",
+      },
+    ]
+  )
+})

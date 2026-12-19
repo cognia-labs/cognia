@@ -215,6 +215,10 @@ export interface CanUseToolContext {
   suggestions?: unknown
   defaultToNo?: unknown
   suppressAlwaysAllowRule?: unknown
+  /** SDK-supplied MCP server provenance (`{ name, source }`); authoritative over prefixes. */
+  mcpServer?: { name?: string; source?: string }
+  /** True when `askWhenAutoModeCannotCheck` fell back to `canUseTool`. */
+  autoModeUnchecked?: boolean
 }
 
 export interface AnthropicCanUseToolOptions {
@@ -280,7 +284,11 @@ export function createAnthropicCanUseTool({
     ctx: CanUseToolContext
   ): Promise<ApprovalAnswer> => {
     if (personalToolDenied(modelToolName, sendOptions, nativeRegistry))
-      return Promise.resolve({ behavior: "deny", message: PERSONAL_EGRESS_DENIAL })
+      return Promise.resolve({
+        behavior: "deny",
+        message: PERSONAL_EGRESS_DENIAL,
+        decisionClassification: "config",
+      })
     // The profile hook already asked a person about this very call and was
     // answered; the SDK consulting us afterwards must not ask again.
     if (ctx?.toolUseID && profileApprovals?.delete(ctx.toolUseID)) {
@@ -311,14 +319,22 @@ export function createAnthropicCanUseTool({
       }
     )
     if (outcome.kind === "deny") {
-      return Promise.resolve({ behavior: "deny", message: renderDenial(outcome.reason, toolName) })
+      return Promise.resolve({
+        behavior: "deny",
+        message: renderDenial(outcome.reason, toolName),
+        decisionClassification: "config",
+      })
     }
     if (outcome.kind === "allow") {
       if (explicitToolObserved(toolName, policy.explicitTools, input)) {
         emit(explicitToolAllowedFrame(sessionId, toolName, input, ctx?.toolUseID))
         if (ctx?.toolUseID) explicitSeen?.add(ctx.toolUseID)
       }
-      return Promise.resolve({ behavior: "allow", updatedInput: input })
+      return Promise.resolve({
+        behavior: "allow",
+        updatedInput: input,
+        decisionClassification: "config",
+      })
     }
 
     const pluginClasses = policy.pluginClasses ?? buildPluginClassIndex(undefined)
@@ -346,6 +362,7 @@ export function createAnthropicCanUseTool({
       return Promise.resolve({
         behavior: "deny",
         message: renderDenial({ code: "dont-ask" }, toolName),
+        decisionClassification: "config",
       })
     }
     // Declared `requiresApproval`: the auto-mode runner must defer to a human.
@@ -380,6 +397,8 @@ export function createAnthropicCanUseTool({
       defaultToNo: perCall ? true : ctx.defaultToNo,
       // A per-call tool must not be turned into a standing grant.
       suppressAlwaysAllowRule: perCall ? true : ctx.suppressAlwaysAllowRule,
+      ...(ctx.mcpServer ? { mcpServer: ctx.mcpServer } : {}),
+      ...(ctx.autoModeUnchecked === true ? { autoModeUnchecked: true } : {}),
       ...(declared ? { requiresApproval: true } : {}),
       ...(perCall ? { requiresPerCallApproval: true } : {}),
       ...(permissionClass ? { permissionClass } : {}),
@@ -443,7 +462,7 @@ export function createAnthropicCanUseTool({
             ctx?.signal,
             nativeRegistry
           )
-          if (reason) return { behavior: "deny", message: reason }
+          if (reason) return { behavior: "deny", message: reason, decisionClassification: "config" }
           // A person answered this call; it is no shortcut to report.
           if (ctx?.toolUseID && isExplicitTool(toolName, policy.explicitTools, input)) {
             explicitSeen?.add(ctx.toolUseID)
@@ -467,11 +486,13 @@ export function createAnthropicCanUseTool({
           name
         )
         const before = await trustGate.denial(toolName)
-        if (before) return { behavior: "deny", message: before }
+        if (before) return { behavior: "deny", message: before, decisionClassification: "config" }
         const answer = await authorize(name, input, ctx)
         if (answer.behavior !== "allow") return answer
         const after = await trustGate.denial(toolName)
-        return after ? { behavior: "deny", message: after } : answer
+        return after
+          ? { behavior: "deny", message: after, decisionClassification: "config" }
+          : answer
       }
     : authorize
   if (!workerToolAdmission) return trusted

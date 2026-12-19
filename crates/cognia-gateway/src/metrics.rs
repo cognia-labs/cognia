@@ -66,6 +66,7 @@ pub fn normalize_route(path: &str) -> &'static str {
         "/v1/chat/completions" => "/v1/chat/completions",
         "/v1/messages" => "/v1/messages",
         "/v1/messages/count_tokens" => "/v1/messages/count_tokens",
+        _ if path.starts_with("/v1/messages/") => "/v1/messages/*",
         "/v1/embeddings" => "/v1/embeddings",
         "/v1/responses" => "/v1/responses",
         "/v1/models" => "/v1/models",
@@ -284,5 +285,15 @@ mod tests {
         assert!(text.contains("cognia_gateway_first_content_seconds_count{route=\"/v1/chat/completions\"}"));
         assert!(text.contains("cognia_gateway_stream_duration_seconds_count{route=\"/v1/chat/completions\",outcome=\"complete\"}"));
         assert!(text.contains("cognia_gateway_stream_duration_overflow_total{route=\"/v1/chat/completions\",outcome=\"complete\"}"));
+    }
+
+    #[test]
+    fn normalizes_anthropic_messages_subpaths_without_shadowing_count_tokens() {
+        assert_eq!(normalize_route("/v1/messages"), "/v1/messages");
+        assert_eq!(
+            normalize_route("/v1/messages/count_tokens"),
+            "/v1/messages/count_tokens"
+        );
+        assert_eq!(normalize_route("/v1/messages/sub/path"), "/v1/messages/*");
     }
 }

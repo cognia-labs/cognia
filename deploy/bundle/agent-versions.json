@@ -41,7 +41,7 @@
   "runtimes": [
     {
       "id": "claude-agent-acp",
-      "version": "0.118.0",
+      "version": "0.118.1",
       "libc": ["glibc", "musl"],
       "commands": [
         {

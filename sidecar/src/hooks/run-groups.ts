@@ -75,6 +75,17 @@ export function runGroups(
   cwd?: string,
   deps: HookDeps = {}
 ): Promise<HookDecision> {
+  let toolName: string | undefined
+  let toolInput: unknown
+  try {
+    const parsed = JSON.parse(payloadJson) as Record<string, unknown> | null
+    if (parsed && typeof parsed === "object") {
+      if (typeof parsed.tool_name === "string" && parsed.tool_name) toolName = parsed.tool_name
+      toolInput = parsed.tool_input
+    }
+  } catch {
+    /* invalid payload JSON falls back to undefined tool metadata */
+  }
   return runHookGroups({
     eventName: deps.eventName ?? "",
     entryIds: deps.entryIds,
@@ -84,6 +95,8 @@ export function runGroups(
     target,
     identity: deps.agentIdentity,
     ...(deps.toolKind ? { toolKind: deps.toolKind } : {}),
+    ...(toolName ? { toolName } : {}),
+    ...(toolInput !== undefined ? { toolInput } : {}),
     execute: (handler, { group, policy, entryId, timings }) =>
       runHandler(handler, payloadJson, signal, cwd, {
         ...deps,

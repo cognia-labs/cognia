@@ -99,7 +99,7 @@ export function hookEntryIds(
 }
 
 /** Which selector kept a group from applying to a fire. */
-export type HookUnmatchedBy = "matcher" | "toolKinds" | "agents"
+export type HookUnmatchedBy = "matcher" | "toolKinds" | "agents" | "if"
 
 /** Why a handler that applied did not run. */
 export type HookSkippedBecause = Extract<HookFailureKind, "unavailable" | "fenced" | "invalid">

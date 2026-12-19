@@ -327,7 +327,7 @@ export async function resolveClaudeRuntimeExtensions(
 
 type ClaudePluginInventoryEntry = { path: string; name?: string; source?: string }
 
-// Claude Code 2.1.348 (SDK 0.3.348). Both init and reload must report
+// Claude Code 2.1.352 (SDK 0.3.352). Both init and reload must report
 // the full sentinel identity. A local path or a new name still needs admission.
 const SDK_BUILTINS = new Set([
   "cc-plugin-agents-md",
@@ -336,6 +336,10 @@ const SDK_BUILTINS = new Set([
   "cc-plugin-sec-default",
   "cc-plugin-privacy",
   "cc-plugin-verbs",
+  "cc-plugin-flag-gate",
+  "cc-plugin-flag",
+  "cc-plugin-hipaa-default",
+  "claude-platform",
 ])
 
 function isSdkBuiltinPlugin(plugin: ClaudePluginInventoryEntry) {

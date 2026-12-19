@@ -15,6 +15,7 @@
 import type { StoreSendOptions } from "./session-store.ts"
 import type { SessionStore } from "@anthropic-ai/claude-agent-sdk"
 import {
+  archiveSession,
   deleteSession,
   forkSession,
   getSessionInfo,
@@ -26,6 +27,7 @@ import {
   renameSession,
   resolveSettings,
   tagSession,
+  unarchiveSession,
 } from "@anthropic-ai/claude-agent-sdk"
 import { buildSessionApiResponse } from "../../shared/wire/session-api.ts"
 
@@ -45,6 +47,8 @@ export const SESSION_API_METHODS = {
   getSubagentMessages: { mutates: false, store: true },
   renameSession: { mutates: true, store: true },
   tagSession: { mutates: true, store: true },
+  archiveSession: { mutates: true, store: false },
+  unarchiveSession: { mutates: true, store: false },
   deleteSession: { mutates: true, store: true },
   forkSession: { mutates: true, store: true },
   importSessionToStore: { mutates: true, store: true },
@@ -65,6 +69,8 @@ export const DEFAULT_SESSION_API = {
   getSubagentMessages,
   renameSession,
   tagSession,
+  archiveSession,
+  unarchiveSession,
   deleteSession,
   forkSession,
   importSessionToStore,
@@ -90,6 +96,10 @@ export function sessionApiParamError(method: unknown, params?: Record<string, un
     return "invalid_offset"
   if (p.includeSystemMessages !== undefined && typeof p.includeSystemMessages !== "boolean")
     return "invalid_include_system_messages"
+  if (p.includeWorktrees !== undefined && typeof p.includeWorktrees !== "boolean")
+    return "invalid_include_worktrees"
+  if (p.includeProgrammatic !== undefined && typeof p.includeProgrammatic !== "boolean")
+    return "invalid_include_programmatic"
   if (method === "forkSession") {
     if (p.title !== undefined && !str(p.title)) return "invalid_title"
     if (p.upToMessageId !== undefined && !str(p.upToMessageId)) return "invalid_message_id"
@@ -101,6 +111,8 @@ export function sessionApiParamError(method: unknown, params?: Record<string, un
     case "getSessionInfo":
     case "getSessionMessages":
     case "listSubagents":
+    case "archiveSession":
+    case "unarchiveSession":
     case "deleteSession":
     case "forkSession":
     case "importSessionToStore":
@@ -162,6 +174,8 @@ export async function callSessionApi({
     limit?: number
     offset?: number
     includeSystemMessages?: boolean
+    includeWorktrees?: boolean
+    includeProgrammatic?: boolean
     upToMessageId?: string
   }
   if (method === "resolveSettings") {
@@ -187,7 +201,14 @@ export async function callSessionApi({
 
   switch (method) {
     case "listSessions":
-      return api.listSessions({ ...options, ...page })
+      return api.listSessions({
+        ...options,
+        ...page,
+        ...(p.includeWorktrees !== undefined ? { includeWorktrees: p.includeWorktrees } : {}),
+        ...(p.includeProgrammatic !== undefined
+          ? { includeProgrammatic: p.includeProgrammatic }
+          : {}),
+      })
     case "getSessionInfo":
       return api.getSessionInfo(p.sessionId, options)
     case "getSessionMessages":
@@ -209,6 +230,10 @@ export async function callSessionApi({
       return api.renameSession(p.sessionId, p.title, options)
     case "tagSession":
       return api.tagSession(p.sessionId, p.tag, options)
+    case "archiveSession":
+      return api.archiveSession(p.sessionId, dir ? { dir } : {})
+    case "unarchiveSession":
+      return api.unarchiveSession(p.sessionId, dir ? { dir } : {})
     case "deleteSession":
       return api.deleteSession(p.sessionId, options)
     case "forkSession":

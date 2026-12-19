@@ -48,7 +48,17 @@ export interface SubagentImportDraft {
    *  `SubAgentTemplate.config.systemPrompt`. */
   systemPrompt: string
   tools?: string[]
+  disallowedTools?: string[]
   model?: string
+  maxTurns?: number
+  effort?: "low" | "medium" | "high" | "xhigh" | "max"
+  skills?: string[]
+  color?: string
+  permissionMode?: "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
+  background?: boolean
+  memory?: "user" | "project" | "local"
+  initialPrompt?: string
+  omitClaudeMd?: boolean
   /** Best-guess provider for the upstream tool. */
   providerHint?: "anthropic" | "openai" | "gemini"
   /** Raw frontmatter, retained for debugging / future round-trip. */

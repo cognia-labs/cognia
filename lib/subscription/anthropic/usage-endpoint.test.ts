@@ -164,4 +164,25 @@ describe("fetchOAuthUsage", () => {
     const result = await fetchOAuthUsage("sk-ant", { authedGet: async () => "{}" })
     expect(result).toEqual({ ok: true, meters: [] })
   })
+
+  it("prefers utilization_precise over coarse utilization when present", () => {
+    const meters = parseOAuthUsage(
+      JSON.stringify({
+        five_hour: {
+          utilization: 42,
+          utilization_precise: 42.7,
+          resets_at: "2026-12-19T12:00:00Z",
+        },
+        seven_day: {
+          utilization: 90,
+          utilization_precise: 89.6,
+          resets_at: "2026-12-26T12:00:00Z",
+        },
+      })
+    )
+    expect(meters).toHaveLength(2)
+    // windowMeter rounds the chosen value for display and classifies status on the exact value.
+    expect(meters[0]!.usedPct).toBe(43)
+    expect(meters[1]!.status).toBe("ok")
+  })
 })

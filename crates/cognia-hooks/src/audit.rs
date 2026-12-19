@@ -172,6 +172,7 @@ pub enum HookUnmatchedBy {
     Matcher,
     ToolKinds,
     Agents,
+    If,
 }
 
 /// Why a handler that applied did not run.

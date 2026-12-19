@@ -79,3 +79,115 @@ export function agentsMatch(selector: unknown, identity?: AgentIdentity): boolea
     .filter((v): v is string => typeof v === "string" && v.length > 0)
     .some((target) => matcherMatches(sel, target))
 }
+
+/** Simple wildcard glob matcher (`*`, `?`) without catastrophic backtracking. */
+function globMatches(pattern: string, value: string): boolean {
+  let pi = 0
+  let vi = 0
+  let starPi = -1
+  let starVi = 0
+  while (vi < value.length) {
+    if (pi < pattern.length && (pattern[pi] === "?" || pattern[pi] === value[vi])) {
+      pi += 1
+      vi += 1
+    } else if (pi < pattern.length && pattern[pi] === "*") {
+      starPi = pi++
+      starVi = vi
+    } else if (starPi !== -1) {
+      pi = starPi + 1
+      vi = ++starVi
+    } else {
+      return false
+    }
+  }
+  while (pi < pattern.length && pattern[pi] === "*") pi += 1
+  return pi === pattern.length
+}
+
+function ruleToolMatches(ruleTool: string, toolName: string): boolean {
+  if (ruleTool === "*" || ruleTool === toolName) return true
+  if (ruleTool.includes("*") || ruleTool.includes("?")) return globMatches(ruleTool, toolName)
+  if (ruleTool.startsWith("mcp__") && !ruleTool.slice(5).includes("__")) {
+    return toolName.startsWith(`${ruleTool}__`)
+  }
+  return false
+}
+
+function primaryToolArg(toolName: string, input: Record<string, unknown> | undefined): string {
+  if (!input) return ""
+  const keys =
+    toolName === "Bash" || toolName === "PowerShell"
+      ? ["command", "cmd"]
+      : toolName === "WebFetch"
+        ? ["url"]
+        : toolName === "WebSearch"
+          ? ["query"]
+          : toolName === "Glob" || toolName === "Grep"
+            ? ["pattern", "path"]
+            : ["file_path", "path", "notebook_path", "command", "url", "pattern", "query"]
+  for (const key of keys) {
+    const val = input[key]
+    if (typeof val === "string") return val
+  }
+  return ""
+}
+
+/**
+ * Evaluate a Claude Code hook `if` permission-rule condition (e.g. `"Bash(git *)"`,
+ * `"Edit(*.ts)"`, `"WebFetch(domain:example.com)"`, `"mcp__github__create_pr(repo:acme*)"`).
+ *
+ * Absent or blank `if` matches unconditionally. When `if` is set on a fire
+ * without a `toolName` (non-tool event), returns `false` so scoped tool hooks
+ * never run unconditionally on unrelated events.
+ */
+export function ifConditionMatches(
+  condition: unknown,
+  toolName?: string,
+  toolInput?: unknown
+): boolean {
+  if (condition == null) return true
+  if (typeof condition !== "string") return false
+  const trimmed = condition.trim()
+  if (trimmed === "" || trimmed === "*") return true
+  if (!toolName) return false
+
+  const open = trimmed.indexOf("(")
+  if (open === -1) return ruleToolMatches(trimmed, toolName)
+  if (!trimmed.endsWith(")")) return false
+
+  const ruleTool = trimmed.slice(0, open).trim()
+  const specifier = trimmed.slice(open + 1, -1).trim()
+  if (!ruleTool || !ruleToolMatches(ruleTool, toolName)) return false
+  if (specifier === "" || specifier === "*") return true
+
+  const inputRecord =
+    toolInput && typeof toolInput === "object" && !Array.isArray(toolInput)
+      ? (toolInput as Record<string, unknown>)
+      : undefined
+
+  // Named parameter rule: `WebFetch(domain:example.com)` or `Tool(param:glob)`.
+  const colon = specifier.indexOf(":")
+  if (colon > 0) {
+    const param = specifier.slice(0, colon).trim()
+    const pattern = specifier.slice(colon + 1).trim()
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(param)) {
+      if (param === "domain") {
+        const rawUrl = typeof inputRecord?.url === "string" ? inputRecord.url : ""
+        try {
+          const host = new URL(rawUrl).hostname.toLowerCase()
+          return globMatches(pattern.toLowerCase(), host)
+        } catch {
+          return false
+        }
+      }
+      if (inputRecord && Object.prototype.hasOwnProperty.call(inputRecord, param)) {
+        const val = inputRecord[param]
+        const text = typeof val === "string" ? val : val == null ? "" : String(val)
+        return globMatches(pattern, text)
+      }
+    }
+  }
+
+  const target = primaryToolArg(toolName, inputRecord)
+  return target.length > 0 && globMatches(specifier, target)
+}

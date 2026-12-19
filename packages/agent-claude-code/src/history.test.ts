@@ -391,4 +391,102 @@ describe("summaries and detection", () => {
     ).toBe("no")
     expect(detectClaudeCodeTranscripts([file("/x.jsonl", "nope")])).toBe("no")
   })
+
+  it("handles Agent subagents, TaskStop, custom-title, compact_boundary, redacted_thinking, and mixed tool_result images", () => {
+    const content = jsonl(
+      {
+        type: "user",
+        uuid: "u1",
+        parentUuid: null,
+        sessionId: "s-modern",
+        timestamp: "2026-12-19T00:00:00.000Z",
+        message: { role: "user", content: "Original prompt" },
+      },
+      {
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        sessionId: "s-modern",
+        timestamp: "2026-12-19T00:00:01.000Z",
+        message: {
+          role: "assistant",
+          model: "claude-opus-5-5",
+          content: [
+            { type: "redacted_thinking", data: "opaque" },
+            {
+              type: "tool_use",
+              id: "call-agent",
+              name: "Agent",
+              input: { subagent_type: "reviewer", description: "Audit PR" },
+            },
+            {
+              type: "tool_use",
+              id: "call-stop",
+              name: "TaskStop",
+              input: { task_id: "bg-1" },
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        uuid: "u2",
+        parentUuid: "a1",
+        sessionId: "s-modern",
+        timestamp: "2026-12-19T00:00:02.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "call-agent",
+              content: [
+                { type: "text", text: "Screenshot captured" },
+                {
+                  type: "image",
+                  source: { type: "base64", media_type: "image/png", data: "AA==" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        type: "user",
+        uuid: "sc1",
+        parentUuid: "a1",
+        isSidechain: true,
+        sessionId: "s-modern",
+        timestamp: "2026-12-19T00:00:01.500Z",
+        message: { role: "user", content: "Inspect diff" },
+      },
+      {
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "sys1",
+        parentUuid: "u2",
+        sessionId: "s-modern",
+        timestamp: "2026-12-19T00:00:03.000Z",
+      },
+      {
+        type: "custom-title",
+        customTitle: "Renamed Audit Session",
+        sessionId: "s-modern",
+        timestamp: "2026-12-19T00:00:04.000Z",
+      }
+    )
+    const parsed = readClaudeCodeTranscript(content, "loc", { redactText: (t) => t })
+    expect(parsed.session.title).toBe("Renamed Audit Session")
+    expect(summarizeClaudeCodeTranscript(content, "loc")?.title).toBe("Renamed Audit Session")
+    expect(parsed.subagents[0]?.name).toBe("reviewer")
+    expect(parsed.session.tasks.find((t) => t.taskId === "bg-1")?.status).toBe("cancelled")
+    expect(parsed.session.tasks.some((t) => t.taskId === "call-agent")).toBe(true)
+    const assistantParts = parsed.session.messages[1]?.parts ?? []
+    expect(assistantParts[0]).toEqual({ type: "reasoning", text: "[redacted thinking]" })
+    const agentCall = assistantParts.find((p) => p.type === "tool" && p.toolCallId === "call-agent")
+    expect(
+      agentCall?.type === "tool" && Array.isArray(agentCall.result?.ok && agentCall.result.output)
+    ).toBe(true)
+    expect(parsed.session.losses.some((l) => l.path.includes("system.compact_boundary"))).toBe(true)
+  })
 })

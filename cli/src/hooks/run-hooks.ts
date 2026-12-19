@@ -229,6 +229,10 @@ export async function runHooks(opts: {
     groups: opts.groups,
     target: hookMatchTarget(opts.event, input),
     ...(typeof input.tool_kind === "string" ? { toolKind: input.tool_kind } : {}),
+    ...(typeof input.tool_name === "string" && input.tool_name
+      ? { toolName: input.tool_name }
+      : {}),
+    ...(input.tool_input !== undefined ? { toolInput: input.tool_input } : {}),
     identity: {
       ...(opts.identity?.agentKind ? { agent_kind: opts.identity.agentKind } : {}),
       ...(opts.identity?.agentRef ? { agent_ref: opts.identity.agentRef } : {}),

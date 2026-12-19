@@ -16,10 +16,15 @@ import {
   type HookTimings,
   type HookUnmatchedBy,
 } from "./entry-audit"
-import { handlerForEvent, timeoutBlocksEvent, usesNarrowExactSet } from "./events"
+import {
+  handlerForEvent,
+  onFailureBlocksEvent,
+  timeoutBlocksEvent,
+  usesNarrowExactSet,
+} from "./events"
 import { applyFailureContract, hookFailure } from "./failure"
 import { MANAGED_FAILURE_HANDLER } from "./layers"
-import { agentsMatch, matcherMatches } from "./matcher"
+import { agentsMatch, ifConditionMatches, matcherMatches } from "./matcher"
 import { toolKindsMatch } from "./tool-kind"
 import {
   errorMessage,
@@ -91,6 +96,9 @@ export interface RunHookGroupsOptions {
   identity?: AgentIdentity
   /** The fire's `tool_kind` ({@link hookToolKind}), for `toolKinds` selectors. */
   toolKind?: string
+  /** Tool name and structured input for handler-level `if` permission-rule filters. */
+  toolName?: string
+  toolInput?: unknown
   /**
    * Run one handler. The runner supplies the handler kinds it can run; the
    * entry's group, policy and (for a caller that records entries) stable id
@@ -175,7 +183,35 @@ export async function runHookGroups(opts: RunHookGroupsOptions): Promise<HookDec
     for (const [handlerIndex, handler] of handlers.entries()) {
       const entryPosition = position++
       const entryId = ids[groupIndex]?.[handlerIndex] ?? ""
-      const policy = opts.policyOf(handler, group)
+      if (
+        handler &&
+        typeof handler === "object" &&
+        handler.if !== undefined &&
+        !ifConditionMatches(handler.if, opts.toolName, opts.toolInput)
+      ) {
+        if (onEntry) {
+          onEntry(
+            {
+              entryId,
+              ...entryOf(group, handler),
+              stage: "unmatched",
+              unmatchedBy: "if",
+            },
+            undefined,
+            entryPosition
+          )
+        }
+        continue
+      }
+      const rawPolicy = opts.policyOf(handler, group)
+      const policy: HandlerPolicy =
+        rawPolicy.policyClass === "user" &&
+        rawPolicy.failClosed &&
+        handler?.failClosed !== true &&
+        handler?.onFailure === "block" &&
+        !onFailureBlocksEvent(opts.eventName, handler?.type)
+          ? { ...rawPolicy, failClosed: false }
+          : rawPolicy
       const effective =
         handler && typeof handler === "object" ? handlerForEvent(opts.eventName, handler) : handler
       const slot = pending.length

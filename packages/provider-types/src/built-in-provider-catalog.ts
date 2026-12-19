@@ -227,7 +227,14 @@ function createQuickAddModelEntries(modelIds: string[]): BuiltInProviderModelEnt
  * (opus / sonnet / haiku). Used as the model list for pass-through relays that
  * forward Claude's own model names rather than exposing their own catalog.
  */
-const CLAUDE_WIRE_MODEL_IDS = ["claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"]
+const CLAUDE_WIRE_MODEL_IDS = [
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+  "claude-opus-4-8",
+  "claude-sonnet-4-6",
+  "claude-haiku-4-5-20251001",
+]
 
 export const BUILT_IN_PROVIDER_IDS = [
   "openai",
@@ -542,6 +549,34 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
           cachedInputPer1M: 0.01,
           cacheCreationPer1M: 0.125,
         },
+      },
+      {
+        id: "claude-fable-5-2",
+        name: "Claude Fable 5.2",
+        contextLength: 1000000,
+        maxOutputTokens: 128000,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsStreaming: true,
+        supportsReasoning: true,
+        recommendedFor: ["coding"],
+        pricing: { promptPer1M: 8, completionPer1M: 40 },
+      },
+      {
+        id: "claude-fable-5-1",
+        name: "Claude Fable 5.1",
+        contextLength: 1000000,
+        maxOutputTokens: 128000,
+        supportsTools: true,
+        supportsVision: true,
+        supportsAudio: false,
+        supportsVideo: false,
+        supportsStreaming: true,
+        supportsReasoning: true,
+        recommendedFor: ["coding"],
+        pricing: { promptPer1M: 10, completionPer1M: 50 },
       },
       {
         id: "claude-fable-5",

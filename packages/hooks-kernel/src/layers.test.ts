@@ -315,3 +315,95 @@ it("knows every event the merge accepts", () => {
   expect(new Set(KNOWN_HOOK_EVENTS).size).toBe(KNOWN_HOOK_EVENTS.length)
   expect(MANAGED_FAILURE_EVENTS.every((e) => KNOWN_HOOK_EVENTS.includes(e))).toBe(true)
 })
+
+describe("onFailure and handler if filters", () => {
+  it("honours user onFailure: 'block' on blocking events and ignores it on Stop", async () => {
+    const merged = mergeHookLayers(
+      [
+        {
+          source: "user",
+          origin: "user.json",
+          settings: {
+            hooks: {
+              PreToolUse: [
+                {
+                  hooks: [{ type: "mcp_tool", server: "sec", tool: "guard", onFailure: "block" }],
+                },
+              ],
+              Stop: [
+                {
+                  hooks: [{ type: "mcp_tool", server: "sec", tool: "guard", onFailure: "block" }],
+                },
+              ],
+            },
+          },
+        },
+        {
+          source: "project",
+          origin: "project.json",
+          settings: {
+            hooks: {
+              PreToolUse: [
+                {
+                  hooks: [{ type: "command", command: "x.sh", onFailure: "block" }],
+                },
+              ],
+            },
+          },
+        },
+      ],
+      { builtins: [] }
+    )
+    expect(
+      merged.diagnostics.some((d) => d.code === "fail-closed-ignored" && d.source === "project")
+    ).toBe(true)
+    const preDecision = await runHookGroups({
+      eventName: "PreToolUse",
+      groups: merged.hooks.PreToolUse ?? [],
+      target: "Bash",
+      execute: async () => ({ warning: "mcp down", failure: "crash" }),
+      policyOf: (h, g) => policyForEntry(g.source, h),
+    })
+    expect(preDecision.block).toContain("Hook failed closed: mcp down")
+
+    const stopDecision = await runHookGroups({
+      eventName: "Stop",
+      groups: merged.hooks.Stop ?? [],
+      target: null,
+      execute: async () => ({ warning: "mcp down", failure: "crash" }),
+      policyOf: (h, g) => policyForEntry(g.source, h),
+    })
+    expect(stopDecision.block).toBeUndefined()
+  })
+
+  it("skips handlers whose if condition does not match and audits unmatchedBy: 'if'", async () => {
+    const execute = jest.fn(async () => ({}))
+    const audits: Array<{ stage: string; unmatchedBy?: string }> = []
+    await runHookGroups({
+      eventName: "PreToolUse",
+      groups: [
+        {
+          source: "user",
+          matcher: "Bash",
+          hooks: [
+            { type: "command", command: "guard-git.sh", if: "Bash(git *)" },
+            { type: "command", command: "guard-npm.sh", if: "Bash(npm *)" },
+          ],
+        },
+      ],
+      target: "Bash",
+      toolName: "Bash",
+      toolInput: { command: "git push origin main" },
+      execute,
+      policyOf: (h, g) => policyForEntry(g.source, h),
+      onEntry: (record, _outcome, position) => {
+        audits[position] = { stage: record.stage, unmatchedBy: record.unmatchedBy }
+      },
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(audits).toEqual([
+      { stage: "ran", unmatchedBy: undefined },
+      { stage: "unmatched", unmatchedBy: "if" },
+    ])
+  })
+})

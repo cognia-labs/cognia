@@ -58,6 +58,7 @@ const SLOT_LABEL_KEYS = {
   "tier.haiku": "slots.tierHaiku",
   "tier.sonnet": "slots.tierSonnet",
   "tier.opus": "slots.tierOpus",
+  "tier.fable": "slots.tierFable",
   "aux.small": "slots.auxSmall",
   "aux.vision": "slots.auxVision",
 } as const satisfies Record<AgentModelSlotDescriptor["id"], string>

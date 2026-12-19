@@ -81,7 +81,47 @@ export const claudeCodeAdapter: SubagentSourceAdapter = {
 
       const description = stringOrUndef(fm.description)
       const tools = parseList(fm.tools)
+      const disallowedTools = parseList(fm.disallowedTools ?? fm["disallowed-tools"])
       const model = stringOrUndef(fm.model)
+      const rawMaxTurns = fm.maxTurns ?? fm["max-turns"]
+      const maxTurns =
+        typeof rawMaxTurns === "number" && Number.isInteger(rawMaxTurns) && rawMaxTurns > 0
+          ? rawMaxTurns
+          : typeof rawMaxTurns === "string" &&
+              /^\d+$/.test(rawMaxTurns.trim()) &&
+              Number(rawMaxTurns) > 0
+            ? Number(rawMaxTurns)
+            : undefined
+      const rawEffort = stringOrUndef(fm.effort)?.toLowerCase()
+      const effort =
+        rawEffort === "low" ||
+        rawEffort === "medium" ||
+        rawEffort === "high" ||
+        rawEffort === "xhigh" ||
+        rawEffort === "max"
+          ? rawEffort
+          : undefined
+      const skills = parseList(fm.skills)
+      const color = stringOrUndef(fm.color)
+      const rawPerm = stringOrUndef(fm.permissionMode ?? fm["permission-mode"])
+      const permissionMode =
+        rawPerm === "default" ||
+        rawPerm === "acceptEdits" ||
+        rawPerm === "bypassPermissions" ||
+        rawPerm === "plan" ||
+        rawPerm === "dontAsk" ||
+        rawPerm === "auto"
+          ? rawPerm
+          : undefined
+      const background = fm.background === true || fm.background === "true" ? true : undefined
+      const rawMemory = stringOrUndef(fm.memory)
+      const memory =
+        rawMemory === "user" || rawMemory === "project" || rawMemory === "local"
+          ? rawMemory
+          : undefined
+      const initialPrompt = stringOrUndef(fm.initialPrompt ?? fm["initial-prompt"])
+      const rawOmit = fm.omitClaudeMd ?? fm["omit-claude-md"]
+      const omitClaudeMd = rawOmit === true || rawOmit === "true" ? true : undefined
 
       drafts.push(
         buildDraft({
@@ -91,7 +131,17 @@ export const claudeCodeAdapter: SubagentSourceAdapter = {
           description,
           systemPrompt: parsed.body,
           tools,
+          disallowedTools,
           model,
+          maxTurns,
+          effort,
+          skills,
+          color,
+          permissionMode,
+          background,
+          memory,
+          initialPrompt,
+          omitClaudeMd,
           providerHint: "anthropic",
           rawFrontmatter: fm,
           warnings,

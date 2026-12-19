@@ -212,6 +212,18 @@ export interface SendOptions {
   agentRef?: string
   telemetry?: { child?: boolean; enhanced?: boolean }
   /**
+   * Provenance of the user message sent into the Claude Agent SDK
+   * (`SDKUserMessage.origin`). Interactive human turns default to
+   * `{ kind: "human" }` unless unattended (`permissionProfile`) or worker-fenced;
+   * automated/channel/peer turns may pass an explicit origin or `isSynthetic`.
+   */
+  messageOrigin?:
+    | { kind: "human" }
+    | { kind: "channel"; server: string }
+    | { kind: "peer"; from: string; permission_class?: "bypass" | "prompting" }
+  isSynthetic?: boolean
+  clientComposed?: boolean
+  /**
    * The Host's settings hooks, each group stamped with the layer it came from
    * (`managed`, `user`, `project`, `local`, `plugin`, `builtin`).
    */

@@ -89,6 +89,8 @@ export interface HookDecision extends HookOutcome {
 /** One handler entry of a group. */
 export interface HookHandler extends Record<string, unknown> {
   type?: string
+  if?: string
+  onFailure?: "continue" | "block"
   command?: string
   async?: boolean
   timeout?: number

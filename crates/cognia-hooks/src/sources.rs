@@ -379,6 +379,25 @@ fn clean_handler(
             Some("failClosed must be a boolean".into()),
         ),
     }
+    match handler.remove("onFailure") {
+        None => {}
+        Some(Value::String(ref mode)) if mode == "continue" => {
+            handler.insert("onFailure".into(), Value::String("continue".into()));
+        }
+        Some(Value::String(ref mode)) if mode == "block" => {
+            if layer.source == HookSource::User {
+                handler.insert("onFailure".into(), Value::String("block".into()));
+            } else if layer.source != HookSource::Managed {
+                at(diagnostics, FailClosedIgnored, Warning, None);
+            }
+        }
+        Some(_) => at(
+            diagnostics,
+            InvalidSetting,
+            Warning,
+            Some("onFailure must be \"continue\" or \"block\"".into()),
+        ),
+    }
     Some(handler)
 }
 
@@ -894,15 +913,28 @@ pub fn read_managed_layers(dir: &Path) -> Vec<HookLayer> {
 }
 
 /// The scopes a runner reads from disk: managed, then the user's
-/// `~/.claude/settings.json`, then — only for a folder that passed the trust
-/// gate — its `.claude/settings.json` and `.claude/settings.local.json`.
+/// `$CLAUDE_CONFIG_DIR/settings.json` (or `~/.claude/settings.json`), then —
+/// only for a folder that passed the trust gate — its `.claude/settings.json`
+/// and `.claude/settings.local.json`.
 pub fn read_settings_layers(
     managed_dir: Option<&Path>,
     home: Option<&Path>,
     trusted_cwd: Option<&str>,
 ) -> Vec<HookLayer> {
+    read_settings_layers_with_config_dir(managed_dir, None, home, trusted_cwd)
+}
+
+/// [`read_settings_layers`] with an explicit `$CLAUDE_CONFIG_DIR` override.
+pub fn read_settings_layers_with_config_dir(
+    managed_dir: Option<&Path>,
+    claude_config_dir: Option<&Path>,
+    home: Option<&Path>,
+    trusted_cwd: Option<&str>,
+) -> Vec<HookLayer> {
     let mut layers = managed_dir.map(read_managed_layers).unwrap_or_default();
-    let user_file = home.map(|home| home.join(".claude").join("settings.json"));
+    let user_file = claude_config_dir
+        .map(|dir| dir.join("settings.json"))
+        .or_else(|| home.map(|home| home.join(".claude").join("settings.json")));
     if let Some(file) = &user_file {
         layers.extend(read_layer(HookSource::User, file));
     }

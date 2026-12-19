@@ -22,6 +22,8 @@ export const OAUTH_USAGE_BETA = "oauth-2025-04-20"
 
 interface OAuthWindow {
   utilization?: unknown
+  /** One-decimal percentage when reported by the server (SDK 0.3.335+). */
+  utilization_precise?: unknown
   resets_at?: unknown
 }
 
@@ -57,7 +59,7 @@ function resolveReset(w: OAuthWindow): number | null {
 function windowFrom(w: unknown, id: string, labelKey: string): LimitsMeter | null {
   if (!w || typeof w !== "object") return null
   const win = w as OAuthWindow
-  const pct = num(win.utilization)
+  const pct = num(win.utilization_precise) ?? num(win.utilization)
   if (pct == null) return null
   return windowMeter(id, labelKey, { utilization: pct, resetAt: resolveReset(win) })
 }

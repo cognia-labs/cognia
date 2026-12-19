@@ -1602,6 +1602,52 @@ describe("sidecar log frames", () => {
     expect(useChatStore.getState().sessions.s1.status).toBe("streaming")
   })
 
+  it("surfaces api_retry, model refusal fallback, and mirror_error toasts for the active session", async () => {
+    await dispatch({
+      type: "event",
+      sessionId: "s1",
+      event: {
+        type: "system",
+        subtype: "api_retry",
+        attempt: 2,
+        max_retries: 5,
+        usage_limit: { rate_limit_type: "five_hour", resets_at: 1800000000 },
+      },
+    })
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ id: "sdk-retry-s1" })
+    )
+    await dispatch({
+      type: "event",
+      sessionId: "s1",
+      event: {
+        type: "system",
+        subtype: "model_refusal_fallback",
+        original_model: "claude-opus-5-5",
+        fallback_model: "claude-sonnet-5-5",
+      },
+    })
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ id: "sdk-refusal-s1" })
+    )
+    await dispatch({
+      type: "event",
+      sessionId: "s1",
+      event: {
+        type: "system",
+        subtype: "mirror_error",
+        error: "disk full",
+      },
+    })
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ id: "sdk-mirror-s1" })
+    )
+    expect(useChatStore.getState().sessions.s1.status).toBe("streaming")
+  })
+
   it("never turns a log frame into a session failure on its own", async () => {
     // The whole reason these frames were dropped: a warning mid-turn is not the
     // turn's outcome, and rendering it would fail a turn that goes on to work.

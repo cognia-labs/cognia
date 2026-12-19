@@ -32,7 +32,7 @@ export interface CodexCatalogRequestModel {
   /** This model's input budget before Codex compacts its history. */
   autoCompactTokenLimit?: number
   /** Input kinds supported by this model; text is always included. */
-  inputModalities: ("text" | "image")[]
+  inputModalities: ("text" | "image" | "audio")[]
   /** Offered effort values; omitted unless reasoning support is confirmed. */
   reasoningEfforts?: string[]
 }
@@ -74,7 +74,14 @@ export interface TaskModelPlan {
 }
 
 export interface AgentModelSlotDescriptor {
-  id: "subagent.default" | "tier.haiku" | "tier.sonnet" | "tier.opus" | "aux.small" | "aux.vision"
+  id:
+    | "subagent.default"
+    | "tier.haiku"
+    | "tier.sonnet"
+    | "tier.opus"
+    | "tier.fable"
+    | "aux.small"
+    | "aux.vision"
   /**
    * `child-default`: the model a native child (subagent) uses when its own
    * definition and the spawning call name none. `tier`: what a model alias

@@ -1,7 +1,7 @@
 {
   "$schema": "./agent-sdk-surface.schema.json",
   "schemaVersion": 1,
-  "sdkVersion": "0.3.348",
+  "sdkVersion": "0.3.352",
   "generatedBy": "pnpm check:sdk-surface:write",
   "surface": {
     "options": {

@@ -48,12 +48,16 @@ export type NativeHookQueryInput = {
     | "maxBudgetUsd"
     | "persistSession"
     | "settingSources"
+    | "settingsDelivery"
+    | "pathToClaudeCodeExecutable"
     | "hooks"
     | "sandbox"
   >
 }
 export interface NativeHookOptions {
   queryFn?: (input: NativeHookQueryInput) => NativeHookQuery
+  /** Resolve the host-owned Claude executable for packaged/embedded builds. */
+  resolveExecutable?: () => string | undefined
   cwd?: Options["cwd"]
   /** Static env map or lazy getter so late env overlays (e.g. incognito private home) apply. */
   env?: Options["env"] | (() => Options["env"])
@@ -275,6 +279,7 @@ function nestedPiiHooks(redact: Redact, piiGate: PiiGate) {
  */
 export function createNativeHookExecutor({
   queryFn = sdkQuery,
+  resolveExecutable,
   cwd,
   env,
   model,
@@ -351,7 +356,8 @@ export function createNativeHookExecutor({
   ): Promise<HookOutcome> {
     const server = typeof handler.server === "string" ? handler.server : ""
     const tool = typeof handler.tool === "string" ? handler.tool : ""
-    if (!server || !tool) return { warning: "mcp_tool hook is missing its server or tool" }
+    if (!server || !tool)
+      return { warning: "mcp_tool hook is missing its server or tool", failure: "invalid" }
     if (!callMcpTool) return hookFailure.unavailable("mcp_tool")
     if (signal.aborted) return stopped()
     const input =
@@ -366,12 +372,12 @@ export function createNativeHookExecutor({
       result = await Promise.race([callMcpTool({ server, tool, input, signal }), aborted])
     } catch (error) {
       if (signal.aborted) return stopped()
-      return { warning: `hook mcp_tool failed: ${errorMessage(error)}` }
+      return { warning: `hook mcp_tool failed: ${errorMessage(error)}`, failure: "crash" }
     }
     if (result === "stopped") return stopped()
     const text = mcpResultText(result)
     if (result && typeof result === "object" && (result as { isError?: unknown }).isError === true)
-      return { warning: `hook mcp_tool failed: ${text}` }
+      return { warning: `hook mcp_tool failed: ${text}`, failure: "crash" }
     return { output: text }
   }
 
@@ -455,10 +461,12 @@ export function createNativeHookExecutor({
     let q: NativeHookQuery
     try {
       const resolvedEnv = typeof env === "function" ? env() : env
+      const executable = resolveExecutable?.()
       q = queryFn({
         prompt,
         options: {
           cwd,
+          ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
           // Direct callers can omit env, in which case SDK query would inherit
           // ambient watchdog settings without an invocation deadline.
           env: Object.fromEntries(
@@ -482,6 +490,7 @@ export function createNativeHookExecutor({
           maxBudgetUsd: dollars.amount,
           persistSession: false,
           settingSources: [],
+          settingsDelivery: "initialize",
           sandbox: { allowNestedUserNamespaces: false },
           hooks: {
             ...nestedPiiHooks(redact, piiGate),

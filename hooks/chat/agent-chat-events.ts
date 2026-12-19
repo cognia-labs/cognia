@@ -1364,15 +1364,71 @@ export async function handleEvent(
       let env = evt as SDKEventEnvelope
       const sessionId = env.sessionId
       if (env.event.type === "system") {
-        const system = env.event as { subtype: string; compact_outcome?: string; content?: string }
-        if (system.subtype === "session_writes_lost" || system.compact_outcome === "failed") {
+        const system = env.event as {
+          subtype: string
+          compact_outcome?: string
+          content?: string
+          attempt?: number
+          max_retries?: number
+          usage_limit?: { resets_at?: number }
+          original_model?: string
+          fallback_model?: string
+          error?: string
+          reason?: string
+        }
+        const isNotifiedSystemEvent =
+          system.subtype === "session_writes_lost" ||
+          system.compact_outcome === "failed" ||
+          system.subtype === "mirror_error" ||
+          system.subtype === "worker_shutting_down" ||
+          (activeRef.current === sessionId &&
+            (system.subtype === "api_retry" ||
+              system.subtype === "model_refusal_fallback" ||
+              system.subtype === "model_refusal_no_fallback"))
+        if (isNotifiedSystemEvent) {
           const t = await getRuntimeTranslator("chat.composer.toolbar")
           if (!isCurrentEvent()) return
           if (system.subtype === "session_writes_lost") {
             toast.error(t("sdkHistoryLost"), { id: "sdk-history-" + sessionId })
-          } else if (activeRef.current === sessionId) {
+          } else if (system.compact_outcome === "failed" && activeRef.current === sessionId) {
             toast.error(t("compactFailed", { reason: system.content ?? t("compactNothingYet") }), {
               id: "compact-" + sessionId,
+            })
+          } else if (system.subtype === "api_retry") {
+            const attempt = typeof system.attempt === "number" ? system.attempt : 1
+            const maxRetries = typeof system.max_retries === "number" ? system.max_retries : attempt
+            const resetsAtSec = system.usage_limit?.resets_at
+            const message =
+              typeof resetsAtSec === "number" && Number.isFinite(resetsAtSec)
+                ? t("sdkApiRetryUsageLimit", {
+                    attempt,
+                    maxRetries,
+                    resetsAt: new Date(resetsAtSec * 1000).toLocaleTimeString(),
+                  })
+                : t("sdkApiRetry", { attempt, maxRetries })
+            toast.warning(message, { id: "sdk-retry-" + sessionId })
+          } else if (system.subtype === "model_refusal_fallback") {
+            toast.warning(
+              t("sdkModelRefusalFallback", {
+                originalModel: system.original_model ?? "",
+                fallbackModel: system.fallback_model ?? "",
+              }),
+              { id: "sdk-refusal-" + sessionId }
+            )
+          } else if (system.subtype === "model_refusal_no_fallback") {
+            toast.error(
+              t("sdkModelRefusalNoFallback", {
+                originalModel: system.original_model ?? "",
+              }),
+              { id: "sdk-refusal-" + sessionId }
+            )
+          } else if (system.subtype === "mirror_error") {
+            toast.warning(t("sdkMirrorError", { error: system.error ?? "" }), {
+              id: "sdk-mirror-" + sessionId,
+            })
+          } else if (system.subtype === "worker_shutting_down") {
+            toast.warning(t("sdkWorkerShuttingDown", { reason: system.reason ?? "" }), {
+              id: "sdk-worker-" + sessionId,
             })
           }
         }

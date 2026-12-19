@@ -743,3 +743,38 @@ test("a streamed content_block_start for a tool_use yields no tool-call of its o
     [["tool-call", "t1", { command: "ls" }]]
   )
 })
+
+test("tool_progress preserves description and subagent_retry details", () => {
+  assert.deepEqual(
+    canonicalEventsFromSdkMessage({
+      type: "tool_progress",
+      tool_use_id: "tu-1",
+      tool_name: "Bash",
+      elapsed_time_seconds: 1.5,
+      description: "Running test suite",
+      subagent_retry: {
+        attempt: 1,
+        max_retries: 3,
+        retry_delay_ms: 2000,
+        error_status: 529,
+        error: "overloaded",
+      },
+    }),
+    [
+      {
+        kind: "tool-progress",
+        toolCallId: "tu-1",
+        toolName: "Bash",
+        elapsedMs: 1500,
+        description: "Running test suite",
+        subagentRetry: {
+          attempt: 1,
+          maxRetries: 3,
+          retryDelayMs: 2000,
+          errorStatus: 529,
+          error: "overloaded",
+        },
+      },
+    ]
+  )
+})

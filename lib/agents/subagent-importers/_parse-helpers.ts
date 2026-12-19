@@ -80,7 +80,17 @@ export interface DraftBuilder {
   description?: string
   systemPrompt: string
   tools?: string[]
+  disallowedTools?: string[]
   model?: string
+  maxTurns?: number
+  effort?: SubagentImportDraft["effort"]
+  skills?: string[]
+  color?: string
+  permissionMode?: SubagentImportDraft["permissionMode"]
+  background?: boolean
+  memory?: SubagentImportDraft["memory"]
+  initialPrompt?: string
+  omitClaudeMd?: boolean
   providerHint?: SubagentImportDraft["providerHint"]
   rawFrontmatter?: Record<string, unknown>
   warnings?: string[]
@@ -94,7 +104,17 @@ export function buildDraft(b: DraftBuilder): SubagentImportDraft {
     description: b.description,
     systemPrompt: b.systemPrompt,
     tools: b.tools,
+    ...(b.disallowedTools ? { disallowedTools: b.disallowedTools } : {}),
     model: b.model,
+    ...(b.maxTurns !== undefined ? { maxTurns: b.maxTurns } : {}),
+    ...(b.effort ? { effort: b.effort } : {}),
+    ...(b.skills ? { skills: b.skills } : {}),
+    ...(b.color ? { color: b.color } : {}),
+    ...(b.permissionMode ? { permissionMode: b.permissionMode } : {}),
+    ...(b.background !== undefined ? { background: b.background } : {}),
+    ...(b.memory ? { memory: b.memory } : {}),
+    ...(b.initialPrompt ? { initialPrompt: b.initialPrompt } : {}),
+    ...(b.omitClaudeMd !== undefined ? { omitClaudeMd: b.omitClaudeMd } : {}),
     providerHint: b.providerHint,
     rawFrontmatter: b.rawFrontmatter,
     sourceFile: b.file.sourcePath,

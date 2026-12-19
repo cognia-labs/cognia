@@ -848,7 +848,8 @@ pub async fn claude_session_control_impl(
 pub fn is_allowed_session_api_method(method: &str) -> bool {
     matches!(
         method,
-        "deleteSession"
+        "archiveSession"
+            | "deleteSession"
             | "forkSession"
             | "getSessionInfo"
             | "getSessionMessages"
@@ -859,6 +860,7 @@ pub fn is_allowed_session_api_method(method: &str) -> bool {
             | "renameSession"
             | "resolveSettings"
             | "tagSession"
+            | "unarchiveSession"
     )
 }
 
@@ -1648,6 +1650,7 @@ mod tests {
     #[test]
     fn allows_only_known_session_api_methods() {
         for m in [
+            "archiveSession",
             "deleteSession",
             "forkSession",
             "getSessionInfo",
@@ -1659,6 +1662,7 @@ mod tests {
             "renameSession",
             "resolveSettings",
             "tagSession",
+            "unarchiveSession",
         ] {
             assert!(is_allowed_session_api_method(m), "{m} should be allowed");
         }

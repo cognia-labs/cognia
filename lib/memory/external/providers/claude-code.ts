@@ -68,11 +68,37 @@ export function claudeConfigDir(ctx: Pick<DiscoverCtx, "home" | "vendorRoots">):
   return ctx.vendorRoots?.claudeConfigDir || joinPath(ctx.home, ".claude")
 }
 
+/** Enumerate `<dir>/*.md` rule files in sorted order (non-recursive). */
+async function discoverRulesDir(
+  fs: ExternalFs,
+  rulesDir: string,
+  scope: ExternalMemoryFile["scope"],
+  labelFor: (absPath: string, name: string) => string,
+  seen: Set<string>
+): Promise<ExternalMemoryFile[]> {
+  let names: string[]
+  try {
+    names = await fs.readDir(rulesDir)
+  } catch {
+    return []
+  }
+  const out: ExternalMemoryFile[] = []
+  for (const name of names.filter((n) => n.toLowerCase().endsWith(".md")).sort()) {
+    const abs = joinPath(rulesDir, name)
+    if (seen.has(pathKey(abs))) continue
+    seen.add(pathKey(abs))
+    const entry = await fileEntry(fs, { scope, editable: true }, abs, labelFor(abs, name))
+    if (entry) out.push(entry)
+  }
+  return out
+}
+
 /** Enumerate Claude Code memory files for the given context. */
 export async function discoverClaudeCode(ctx: DiscoverCtx): Promise<ExternalMemoryFile[]> {
   const { roots, cwd, platform, fs } = ctx
   const out: ExternalMemoryFile[] = []
   const claudeDir = claudeConfigDir(ctx)
+  const seen = new Set<string>()
 
   // 1. User-global — surfaced even when absent so the user knows the slot exists.
   const user = await fileEntry(
@@ -82,7 +108,20 @@ export async function discoverClaudeCode(ctx: DiscoverCtx): Promise<ExternalMemo
     "~/.claude/CLAUDE.md",
     { includeAbsent: true }
   )
-  if (user) out.push(user)
+  if (user) {
+    seen.add(user.id)
+    out.push(user)
+  }
+  // 1b. User-global modular rules (~/.claude/rules/*.md).
+  out.push(
+    ...(await discoverRulesDir(
+      fs,
+      joinPath(claudeDir, "rules"),
+      "user",
+      (_abs, name) => `~/.claude/rules/${name}`,
+      seen
+    ))
+  )
 
   // 2. Managed policy — read-only, only when present.
   const managed = await fileEntry(
@@ -94,7 +133,6 @@ export async function discoverClaudeCode(ctx: DiscoverCtx): Promise<ExternalMemo
   if (managed) out.push(managed)
 
   // 3. Project files — walk each containing root from root→cwd.
-  const seen = new Set<string>()
   for (const root of roots) {
     const chain = ancestorChain(cwd && pathKey(cwd).startsWith(pathKey(root)) ? cwd : root, root)
     // ancestorChain is nearest-first; reverse to root-first for stable display order.
@@ -111,6 +149,15 @@ export async function discoverClaudeCode(ctx: DiscoverCtx): Promise<ExternalMemo
         )
         if (entry) out.push(entry)
       }
+      out.push(
+        ...(await discoverRulesDir(
+          fs,
+          joinPath(dir, ".claude/rules"),
+          "project",
+          (abs) => relLabel(root, abs),
+          seen
+        ))
+      )
     }
   }
 

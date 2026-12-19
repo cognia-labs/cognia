@@ -281,6 +281,20 @@
       "store": true
     },
     {
+      "name": "archiveSession",
+      "capability": "session.manage",
+      "mutates": true,
+      "args": ["sessionId"],
+      "store": false
+    },
+    {
+      "name": "unarchiveSession",
+      "capability": "session.manage",
+      "mutates": true,
+      "args": ["sessionId"],
+      "store": false
+    },
+    {
       "name": "deleteSession",
       "capability": "session.manage",
       "mutates": true,

@@ -118,8 +118,8 @@ pub struct SettingsPatchResult {
 pub fn settings_path(scope: SettingsScope, cwd: Option<&str>) -> Result<(PathBuf, bool), String> {
     match scope {
         SettingsScope::User => {
-            let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
-            Ok((home.join(".claude").join("settings.json"), true))
+            let dir = crate::settings::user_claude_dir()?;
+            Ok((dir.join("settings.json"), true))
         }
         SettingsScope::Project | SettingsScope::Local => {
             let cwd = cwd

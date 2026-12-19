@@ -104,6 +104,12 @@ pub enum HookHandler {
         /// the user scope.
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        /// Claude Code's failure policy (`"continue"` | `"block"`).
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        /// Permission-rule filter evaluated on tool events (e.g. `"Bash(git *)"`).
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     /// HTTP POST with the event payload as JSON body. Phase 2.
     Webhook {
@@ -114,6 +120,10 @@ pub enum HookHandler {
         timeout: Option<u64>,
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     /// Claude Code's current settings name for an HTTP POST handler. The
     /// legacy Cognia `webhook` spelling remains accepted for compatibility.
@@ -125,6 +135,10 @@ pub enum HookHandler {
         timeout: Option<u64>,
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     /// Plugin handler (`{ type: "plugin", pluginId, hookId }`). Recognised so
     /// settings.json round-trips, but NOT executable on this rail: it needs the
@@ -138,6 +152,10 @@ pub enum HookHandler {
         hook_id: String,
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     /// Model-backed handlers. Recognised so settings.json round-trips; they
     /// need the sidecar's nested model call, so this runner reports that it
@@ -145,14 +163,26 @@ pub enum HookHandler {
     Prompt {
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     Agent {
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     McpTool {
         #[serde(rename = "failClosed", default)]
         fail_closed: bool,
+        #[serde(rename = "onFailure", default)]
+        on_failure: Option<String>,
+        #[serde(rename = "if", default)]
+        if_condition: Option<String>,
     },
     /// The block a managed scope that could not be read stands for
     /// (`sources::with_managed_failure`). Honoured only in a managed group;
@@ -171,21 +201,80 @@ pub enum HookHandler {
 }
 
 impl HookHandler {
-    /// Whether the entry asked to fail closed (`failClosed: true`).
+    /// Whether the entry asked to fail closed (`failClosed: true` or `onFailure: "block"`).
     pub fn fail_closed(&self) -> bool {
         match self {
-            HookHandler::Command { fail_closed, .. }
-            | HookHandler::Webhook { fail_closed, .. }
-            | HookHandler::Http { fail_closed, .. }
-            | HookHandler::Plugin { fail_closed, .. }
-            | HookHandler::Prompt { fail_closed }
-            | HookHandler::Agent { fail_closed }
-            | HookHandler::McpTool { fail_closed } => *fail_closed,
+            HookHandler::Command {
+                fail_closed,
+                on_failure,
+                ..
+            }
+            | HookHandler::Webhook {
+                fail_closed,
+                on_failure,
+                ..
+            }
+            | HookHandler::Http {
+                fail_closed,
+                on_failure,
+                ..
+            }
+            | HookHandler::Plugin {
+                fail_closed,
+                on_failure,
+                ..
+            }
+            | HookHandler::Prompt {
+                fail_closed,
+                on_failure,
+                ..
+            }
+            | HookHandler::Agent {
+                fail_closed,
+                on_failure,
+                ..
+            }
+            | HookHandler::McpTool {
+                fail_closed,
+                on_failure,
+                ..
+            } => *fail_closed || on_failure.as_deref() == Some("block"),
             HookHandler::ManagedFailure { .. }
             | HookHandler::BuiltinUnavailable { .. }
             | HookHandler::Unsupported => false,
         }
     }
+
+    /// The handler's `if` permission-rule condition, if configured.
+    pub fn if_condition(&self) -> Option<&str> {
+        match self {
+            HookHandler::Command { if_condition, .. }
+            | HookHandler::Webhook { if_condition, .. }
+            | HookHandler::Http { if_condition, .. }
+            | HookHandler::Plugin { if_condition, .. }
+            | HookHandler::Prompt { if_condition, .. }
+            | HookHandler::Agent { if_condition, .. }
+            | HookHandler::McpTool { if_condition, .. } => if_condition.as_deref(),
+            HookHandler::ManagedFailure { .. }
+            | HookHandler::BuiltinUnavailable { .. }
+            | HookHandler::Unsupported => None,
+        }
+    }
+}
+
+/// Whether `onFailure: "block"` applies to `event_name` for `handler_type`
+/// (matches Claude Code settings.json contract and `@cognia/hooks-kernel`).
+pub fn on_failure_blocks_event_name(event_name: &str, handler_type: Option<&str>) -> bool {
+    if matches!(
+        event_name,
+        "Stop" | "SubagentStop" | "TaskCompleted" | "TeammateIdle"
+    ) {
+        return false;
+    }
+    if handler_type == Some("mcp_tool") && matches!(event_name, "Setup" | "SessionStart") {
+        return false;
+    }
+    true
 }
 
 /// How a handler failed to reach a decision. Each kind reads differently in the

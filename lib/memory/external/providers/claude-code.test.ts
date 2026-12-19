@@ -138,4 +138,40 @@ describe("discoverClaudeCode", () => {
     // The user slot is still surfaced (includeAbsent) but flagged not-existing.
     expect(files.find((f) => f.scope === "user")?.exists).toBe(false)
   })
+
+  it("discovers user ~/.claude/rules/*.md and project .claude/rules/*.md files", async () => {
+    const existing = new Set([
+      "/home/u/.claude/CLAUDE.md",
+      "/home/u/.claude/rules/style.md",
+      "/proj/.claude/rules/security.md",
+    ])
+    const dirs: Record<string, string[]> = {
+      "/home/u/.claude/rules": ["style.md", "README.txt"],
+      "/proj/.claude/rules": ["security.md"],
+    }
+    const fs: ExternalFs = {
+      async exists(p) {
+        return existing.has(p)
+      },
+      async readDir(p) {
+        if (dirs[p]) return dirs[p]
+        throw new Error("ENOENT")
+      },
+      async stat() {
+        return { size: 42, isFile: true }
+      },
+    }
+    const files = await discoverClaudeCode(ctx({ fs, home: "/home/u", roots: ["/proj"] }))
+    expect(files.find((f) => f.absPath === "/home/u/.claude/rules/style.md")).toMatchObject({
+      scope: "user",
+      label: "~/.claude/rules/style.md",
+      editable: true,
+    })
+    expect(files.find((f) => f.absPath === "/proj/.claude/rules/security.md")).toMatchObject({
+      scope: "project",
+      label: ".claude/rules/security.md",
+      editable: true,
+    })
+    expect(files.some((f) => f.absPath.endsWith("README.txt"))).toBe(false)
+  })
 })

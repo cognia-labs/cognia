@@ -147,6 +147,8 @@ describe("dormant handler fields", () => {
   it("does not list the fields that are actually honoured", () => {
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("timeout")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("failClosed")
+    expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("onFailure")
+    expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("if")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("command")
     expect(DORMANT_HOOK_HANDLER_FIELDS).not.toContain("url")
     // `async` graduated out of dormancy when every rail started honouring it.

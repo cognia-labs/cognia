@@ -107,12 +107,36 @@ fn preview_settings(settings: EffectiveSettings, event: &str) -> EffectiveSettin
     }
 }
 
-/// Read `~/.claude/settings.json`. `Ok(None)` when the file does not exist,
-/// so callers can distinguish "no settings" from "settings invalid".
+/// Resolve Claude Code's user config directory from `$CLAUDE_CONFIG_DIR` when
+/// set and non-empty.
+pub fn claude_config_dir_from_env() -> Option<PathBuf> {
+    claude_config_dir_from_os(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref())
+}
+
+pub(crate) fn claude_config_dir_from_os(raw: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let val = raw?;
+    if val.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(val))
+}
+
+/// Resolve the user-scope Claude Code directory (`$CLAUDE_CONFIG_DIR` or
+/// `~/.claude`).
+pub fn user_claude_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = claude_config_dir_from_env() {
+        return Ok(dir);
+    }
+    let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
+    Ok(home.join(".claude"))
+}
+
+/// Read `$CLAUDE_CONFIG_DIR/settings.json` (or `~/.claude/settings.json`).
+/// `Ok(None)` when the file does not exist, so callers can distinguish
+/// "no settings" from "settings invalid".
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn read_claude_user_settings() -> Result<Option<ClaudeSettings>, String> {
-    let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
-    let path = home.join(".claude").join("settings.json");
+    let path = user_claude_dir()?.join("settings.json");
     read_settings_at(&path)
 }
 
@@ -274,8 +298,7 @@ pub(crate) fn emit_settings_changed(app: &tauri::AppHandle, scope: &'static str,
 pub fn write_claude_settings_env(
     env_updates: HashMap<String, Option<String>>,
 ) -> Result<ClaudeSettingsWriteResult, String> {
-    let home = dirs::home_dir().ok_or_else(|| "no home dir".to_string())?;
-    let dir = home.join(".claude");
+    let dir = user_claude_dir()?;
     let path = dir.join("settings.json");
 
     // The agent must already be installed — we don't auto-create the
@@ -400,6 +423,7 @@ mod tests {
         trust.grant(cwd.as_deref().unwrap()).unwrap();
         let roots = crate::SettingsRoots {
             managed_dir: None,
+            claude_config_dir: None,
             home: None,
             trust: Some(trust),
         };

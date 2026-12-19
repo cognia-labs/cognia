@@ -1770,6 +1770,7 @@ export function isControlResponseEvent(evt: ClaudeEvent): evt is ControlResponse
  * copy. `pnpm audit:agent-control-methods` proves they still agree.
  */
 export type SessionApiMethod =
+  | "archiveSession"
   | "deleteSession"
   | "forkSession"
   | "getSessionInfo"
@@ -1781,6 +1782,7 @@ export type SessionApiMethod =
   | "renameSession"
   | "resolveSettings"
   | "tagSession"
+  | "unarchiveSession"
 
 /**
  * Capability each session function needs, so a caller fails closed BEFORE any
@@ -1790,6 +1792,7 @@ export type SessionApiMethod =
  * union without deciding its capability is a compile error.
  */
 export const SESSION_API_CAPABILITIES: Record<SessionApiMethod, AgentCapabilityId> = {
+  archiveSession: "session.manage",
   deleteSession: "session.manage",
   forkSession: "session.manage",
   getSessionInfo: "session.manage",
@@ -1801,10 +1804,11 @@ export const SESSION_API_CAPABILITIES: Record<SessionApiMethod, AgentCapabilityI
   renameSession: "session.manage",
   resolveSettings: "session.manage",
   tagSession: "session.manage",
+  unarchiveSession: "session.manage",
 }
 
 /**
- * The five methods that rewrite a user's transcripts on disk.
+ * The methods that rewrite a user's transcripts on disk.
  *
  * Callers use this to decide whether a confirmation is owed, so it is exported
  * rather than left implicit in each call site — a rename dialog and a delete
@@ -1812,11 +1816,13 @@ export const SESSION_API_CAPABILITIES: Record<SessionApiMethod, AgentCapabilityI
  * it against the manifest's `mutates` flags.
  */
 export const MUTATING_SESSION_API_METHODS: readonly SessionApiMethod[] = [
+  "archiveSession",
   "deleteSession",
   "forkSession",
   "importSessionToStore",
   "renameSession",
   "tagSession",
+  "unarchiveSession",
 ]
 
 export function isMutatingSessionApiMethod(method: SessionApiMethod): boolean {

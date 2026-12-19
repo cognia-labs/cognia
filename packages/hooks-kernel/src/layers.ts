@@ -137,7 +137,11 @@ export function policyForEntry(
   if (source === "managed" || source === "builtin") {
     return { policyClass: "managed", failClosed: false }
   }
-  return { policyClass: "user", failClosed: source === "user" && handler?.failClosed === true }
+  return {
+    policyClass: "user",
+    failClosed:
+      source === "user" && (handler?.failClosed === true || handler?.onFailure === "block"),
+  }
 }
 
 interface Effective {
@@ -180,7 +184,7 @@ function cleanHandler(
   } else {
     diagnostics.push({ code: "unknown-handler-type", severity: "info", ...at, detail: record.type })
   }
-  const { policyClass, failClosed, ...rest } = record
+  const { policyClass, failClosed, onFailure, ...rest } = record
   if (policyClass !== undefined) {
     diagnostics.push({ code: "policy-class-ignored", severity: "warning", ...at })
   }
@@ -197,6 +201,24 @@ function cleanHandler(
       if (failClosed) diagnostics.push({ code: "fail-closed-ignored", severity: "warning", ...at })
     } else if (failClosed) {
       handler.failClosed = true
+    }
+  }
+  if (onFailure !== undefined) {
+    if (onFailure !== "continue" && onFailure !== "block") {
+      diagnostics.push({
+        code: "invalid-setting",
+        severity: "warning",
+        ...at,
+        detail: 'onFailure must be "continue" or "block"',
+      })
+    } else if (onFailure === "block") {
+      if (layer.source === "user") {
+        handler.onFailure = "block"
+      } else if (layer.source !== "managed") {
+        diagnostics.push({ code: "fail-closed-ignored", severity: "warning", ...at })
+      }
+    } else {
+      handler.onFailure = "continue"
     }
   }
   return handler

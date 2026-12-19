@@ -872,6 +872,10 @@ fn app_router(state: AppState) -> Router {
         .route("/v1/chat/completions", post(openai_chat))
         .route("/v1/messages", post(anthropic_messages))
         .route("/v1/messages/count_tokens", post(anthropic_count_tokens))
+        // Claude Code 2.1.352+ (and all paid subscriptions behind a proxy/CA
+        // from 2027-01-05) sends some model requests to paths under
+        // `/v1/messages/`. Static `/v1/messages/count_tokens` still wins above.
+        .route("/v1/messages/{*subpath}", post(anthropic_messages))
         .route("/v1/embeddings", post(openai_embeddings))
         .route("/v1/responses", post(openai_responses))
         .merge(ollama::routes())
@@ -1243,10 +1247,11 @@ fn ticket_operation_for_route(route: &str) -> Option<TicketOperation> {
     match route {
         "/v1/models" | "/api/version" | "/api/tags" | "/api/show" => Some(TicketOperation::Models),
         path if path.starts_with("/v1/models/") => Some(TicketOperation::Models),
+        "/v1/messages/count_tokens" => Some(TicketOperation::CountTokens),
         "/v1/chat/completions" | "/v1/messages" | "/api/chat" | "/api/generate" => {
             Some(TicketOperation::Chat)
         }
-        "/v1/messages/count_tokens" => Some(TicketOperation::CountTokens),
+        path if path.starts_with("/v1/messages/") => Some(TicketOperation::Chat),
         "/v1/embeddings" => Some(TicketOperation::Embeddings),
         "/v1/responses" => Some(TicketOperation::Responses),
         _ => None,
@@ -11191,6 +11196,22 @@ mod router_fusion_server_tests {
         assert!(
             after_dispatch_err > before_dispatch_err,
             "dropped gateway.chat.dispatch guard must not count as success"
+        );
+    }
+
+    #[test]
+    fn ticket_operation_matches_messages_subpaths_while_keeping_count_tokens() {
+        assert_eq!(
+            ticket_operation_for_route("/v1/messages"),
+            Some(TicketOperation::Chat)
+        );
+        assert_eq!(
+            ticket_operation_for_route("/v1/messages/count_tokens"),
+            Some(TicketOperation::CountTokens)
+        );
+        assert_eq!(
+            ticket_operation_for_route("/v1/messages/variant/1"),
+            Some(TicketOperation::Chat)
         );
     }
 }

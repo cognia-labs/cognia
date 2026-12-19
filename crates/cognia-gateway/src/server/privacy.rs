@@ -221,6 +221,7 @@ pub(super) fn context(state: &AppState, ctx: &ReqCtx, model: &str) -> Value {
         "accountGeneration":ctx.account_generation,
         "protocol": match ctx.route.as_str() {
             "/v1/messages" | "/v1/messages/count_tokens" => "anthropic",
+            path if path.starts_with("/v1/messages/") => "anthropic",
             "/v1/responses" => "responses",
             path if path.starts_with("/v1beta/") || path.starts_with("/v1alpha/") => "google",
             path if path.starts_with("/api/") => "ollama",
@@ -1268,8 +1269,9 @@ fn inference_path(path: &str) -> bool {
             | "/v1/responses"
             | "/api/chat"
             | "/api/generate"
-    ) || ((path.starts_with("/v1beta/models/") || path.starts_with("/v1alpha/models/"))
-        && path.contains(':'))
+    ) || path.starts_with("/v1/messages/")
+        || ((path.starts_with("/v1beta/models/") || path.starts_with("/v1alpha/models/"))
+            && path.contains(':'))
 }
 
 pub(super) async fn request_boundary(
@@ -3421,5 +3423,13 @@ mod tests {
         let before = json!({"messages": [{"role": "assistant", "content": [{"type": "thinking", "thinking": "ok"}]}]});
         let after = json!({"messages": [{"role": "assistant", "content": [{"type": "thinking", "thinking": "ok", "signature": "123-45-6789"}]}]});
         assert!(!introduced_text_is_safe(&before, &after));
+    }
+
+    #[test]
+    fn inference_path_covers_anthropic_messages_subpaths() {
+        assert!(inference_path("/v1/messages"));
+        assert!(inference_path("/v1/messages/count_tokens"));
+        assert!(inference_path("/v1/messages/proxy-variant"));
+        assert!(!inference_path("/v1/models"));
     }
 }

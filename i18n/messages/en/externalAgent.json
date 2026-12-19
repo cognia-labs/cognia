@@ -1695,6 +1695,7 @@
       "tierHaiku": "Haiku alias",
       "tierSonnet": "Sonnet alias",
       "tierOpus": "Opus alias",
+      "tierFable": "Fable alias",
       "auxSmall": "Small helper model",
       "auxVision": "ModLens vision model"
     },

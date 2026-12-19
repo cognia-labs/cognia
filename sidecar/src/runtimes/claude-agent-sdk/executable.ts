@@ -15,7 +15,7 @@ import { createRequire } from "node:module"
 import { execFile } from "node:child_process"
 
 /**
- * The oldest Claude Code the pinned SDK (0.3.348) can drive with every policy
+ * The oldest Claude Code the pinned SDK (0.3.352) can drive with every policy
  * Cognia relies on: namespace and unattended retry policies (2.1.305), MCP
  * servers delivered over stdin rather than argv, the SDK's default (2.1.326),
  * inline sandbox/settings delivered over stdin via `settingsDelivery: 'initialize'`

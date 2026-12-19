@@ -56,6 +56,8 @@ export interface ClaudeAgentSdkSandboxV1 {
   enabled?: boolean
   /** Linux/WSL2 only. A request, never a grant: each invocation requires explicit approval. */
   allowNestedUserNamespaces?: boolean
+  /** macOS: allow sandboxed commands to clone or initialize new git repositories in cwd. */
+  allowNewRepositories?: boolean
   /** Refuse to run rather than silently continuing unsandboxed. */
   failIfUnavailable?: boolean
   autoAllowBashIfSandboxed?: boolean
@@ -65,6 +67,8 @@ export interface ClaudeAgentSdkSandboxV1 {
     deniedDomains?: string[]
     strictAllowlist?: boolean
     allowLocalBinding?: boolean
+    /** macOS: specific localhost ports sandboxed commands may connect to (Claude Code 2.1.352+). */
+    allowLocalPorts?: number[]
     allowUnixSockets?: string[]
     allowAllUnixSockets?: boolean
   }
@@ -76,8 +80,18 @@ export interface ClaudeAgentSdkSandboxV1 {
     disabled?: boolean
   }
   credentials?: {
-    /** Deny-listed credential FILES — paths only, never contents. */
-    files?: Array<{ path: string; mode: "deny" }>
+    preset?: "none" | "standard"
+    /** Credential files to hide or mask — paths and policies only, never secret values. */
+    files?: Array<{
+      path: string
+      mode: "deny" | "mask"
+      extract?: string
+      onExtractNoMatch?: "deny" | "error" | "warn"
+      decode?: "jwt"
+      maskClaims?: string[]
+      maskDuplicates?: boolean
+      injectHosts?: string[]
+    }>
     /** Env vars the sandbox hides or masks. Names only, never values. */
     envVars?: Array<{ name: string; mode: "deny" | "mask"; injectHosts?: string[] }>
     allowPlaintextInject?: boolean
@@ -299,6 +313,7 @@ const optionShape: Record<keyof ClaudeAgentSdkOptionsV1, Shape> = {
   sandbox: {
     enabled: "boolean",
     allowNestedUserNamespaces: "boolean",
+    allowNewRepositories: "boolean",
     failIfUnavailable: "boolean",
     autoAllowBashIfSandboxed: "boolean",
     allowUnsandboxedCommands: "boolean",
@@ -307,6 +322,7 @@ const optionShape: Record<keyof ClaudeAgentSdkOptionsV1, Shape> = {
       deniedDomains: stringArray,
       strictAllowlist: "boolean",
       allowLocalBinding: "boolean",
+      allowLocalPorts: ["number"],
       allowUnixSockets: stringArray,
       allowAllUnixSockets: "boolean",
     },
@@ -318,7 +334,19 @@ const optionShape: Record<keyof ClaudeAgentSdkOptionsV1, Shape> = {
       disabled: "boolean",
     },
     credentials: {
-      files: [{ path: "string", mode: "string" }],
+      preset: "string",
+      files: [
+        {
+          path: "string",
+          mode: "string",
+          extract: "string",
+          onExtractNoMatch: "string",
+          decode: "string",
+          maskClaims: stringArray,
+          maskDuplicates: "boolean",
+          injectHosts: stringArray,
+        },
+      ],
       envVars: [{ name: "string", mode: "string", injectHosts: stringArray }],
       allowPlaintextInject: "boolean",
     },
@@ -605,9 +633,27 @@ export function validateClaudeAgentSdkOptions(
   for (const [key, item] of Object.entries(opts.toolAliases ?? {})) {
     if (typeof item !== "string") errors.push(`claudeAgentSdk.toolAliases.${key} must be a string`)
   }
+  oneOf(
+    opts.sandbox?.credentials?.preset,
+    ["none", "standard"],
+    "claudeAgentSdk.sandbox.credentials.preset"
+  )
+  for (const port of opts.sandbox?.network?.allowLocalPorts ?? []) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      errors.push(
+        "claudeAgentSdk.sandbox.network.allowLocalPorts entries must be TCP ports 1..65535"
+      )
+    }
+  }
   for (const item of opts.sandbox?.credentials?.files ?? []) {
     if (!item.path) errors.push("claudeAgentSdk.sandbox.credentials.files requires path")
-    oneOf(item.mode ?? null, ["deny"], "claudeAgentSdk.sandbox.credentials.files.mode")
+    oneOf(item.mode ?? null, ["deny", "mask"], "claudeAgentSdk.sandbox.credentials.files.mode")
+    oneOf(
+      item.onExtractNoMatch,
+      ["deny", "error", "warn"],
+      "claudeAgentSdk.sandbox.credentials.files.onExtractNoMatch"
+    )
+    oneOf(item.decode, ["jwt"], "claudeAgentSdk.sandbox.credentials.files.decode")
   }
   for (const item of opts.sandbox?.credentials?.envVars ?? []) {
     if (!item.name) errors.push("claudeAgentSdk.sandbox.credentials.envVars requires name")
@@ -800,6 +846,11 @@ export interface AgentDefinition {
    * `task_notification` arrives when the agent settles.
    */
   background?: boolean
+  /**
+   * Run this agent without the user, project and local CLAUDE.md instruction
+   * files when invoked as a subagent (managed policy files are kept).
+   */
+  omitClaudeMd?: boolean
   /**
    * Scope for auto-loading this agent's memory files:
    * `user` → `~/.claude/agent-memory/<agentType>/`,

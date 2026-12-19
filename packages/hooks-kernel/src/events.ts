@@ -149,3 +149,26 @@ export function handlerForEvent(eventName: string, handler: HookHandler): HookHa
 export function timeoutBlocksEvent(eventName: string): string | undefined {
   return eventName === "PreModelSwitch" ? MODEL_SWITCH_TIMEOUT_REASON : undefined
 }
+
+const ON_FAILURE_IGNORED_EVENTS: ReadonlySet<string> = new Set([
+  "Stop",
+  "SubagentStop",
+  "TaskCompleted",
+  "TeammateIdle",
+])
+
+const MCP_TOOL_ON_FAILURE_IGNORED_EVENTS: ReadonlySet<string> = new Set([
+  ...ON_FAILURE_IGNORED_EVENTS,
+  "Setup",
+  "SessionStart",
+])
+
+/**
+ * Whether `onFailure: "block"` can promote a failure on `eventName` for
+ * `handlerType` (matches Claude Code settings.json contract).
+ */
+export function onFailureBlocksEvent(eventName: string, handlerType?: string): boolean {
+  if (!eventName) return true
+  if (handlerType === "mcp_tool") return !MCP_TOOL_ON_FAILURE_IGNORED_EVENTS.has(eventName)
+  return !ON_FAILURE_IGNORED_EVENTS.has(eventName)
+}

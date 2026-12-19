@@ -40,7 +40,7 @@ import { createNativeHookExecutor } from "../../hooks/native-executor.ts"
 import { callOneMcpTool } from "../../mcp/client/call-tool.ts"
 import { runBudgetGuardFor } from "../common/run-budget.ts"
 
-import { applyEmbeddedClaudeExecutable } from "./executable.ts"
+import { applyEmbeddedClaudeExecutable, resolveEmbeddedClaudeExecutable } from "./executable.ts"
 import {
   applyClaudeAgentSdkOptions,
   resolveClaudeRuntimeExtensions,
@@ -343,6 +343,7 @@ export function buildAnthropicOptions({
 
   const executeNativeHook = createNativeHookExecutor({
     ...(nativeHookQuery ? { queryFn: nativeHookQuery } : {}),
+    resolveExecutable: resolveEmbeddedClaudeExecutable,
     personalEgressFenced: () => personalEgressState(sendOptions).fenced,
     cwd: sendOptions.cwd,
     // Read `options.env` lazily so post-construction overlays (such as an

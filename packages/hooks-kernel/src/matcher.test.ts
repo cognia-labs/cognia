@@ -2,7 +2,13 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
 
-import { agentsMatch, matcherMatches, resolveAgentIdentity, usesSdkModelMatcher } from "./matcher"
+import {
+  agentsMatch,
+  ifConditionMatches,
+  matcherMatches,
+  resolveAgentIdentity,
+  usesSdkModelMatcher,
+} from "./matcher"
 
 const MATCHER_TABLE = path.join(__dirname, "..", "..", "..", "hooks", "matcher-conformance.json")
 
@@ -103,4 +109,37 @@ describe("agentsMatch", () => {
 it("bounds matcher complexity", () => {
   expect(matcherMatches("(a+)+", "aa")).toBe(false)
   expect(matcherMatches("a?".repeat(300), "aa")).toBe(false)
+})
+
+describe("ifConditionMatches", () => {
+  it("matches tool names, globs, domain rules, and parameter rules", () => {
+    expect(ifConditionMatches(undefined, "Bash", { command: "ls" })).toBe(true)
+    expect(ifConditionMatches("Bash", "Bash", { command: "ls" })).toBe(true)
+    expect(ifConditionMatches("Bash(git *)", "Bash", { command: "git status" })).toBe(true)
+    expect(ifConditionMatches("Bash(git *)", "Bash", { command: "rm -rf /" })).toBe(false)
+    expect(ifConditionMatches("Edit(*.ts)", "Edit", { file_path: "src/app.ts" })).toBe(true)
+    expect(ifConditionMatches("Edit(*.ts)", "Edit", { file_path: "src/app.rs" })).toBe(false)
+    expect(
+      ifConditionMatches("WebFetch(domain:example.com)", "WebFetch", {
+        url: "https://example.com/docs",
+      })
+    ).toBe(true)
+    expect(
+      ifConditionMatches("WebFetch(domain:example.com)", "WebFetch", {
+        url: "https://evil.test/docs",
+      })
+    ).toBe(false)
+    expect(
+      ifConditionMatches("mcp__github__create_pr(repo:acme*)", "mcp__github__create_pr", {
+        repo: "acme-web",
+      })
+    ).toBe(true)
+    expect(
+      ifConditionMatches("mcp__github__create_pr(repo:acme*)", "mcp__github__create_pr", {
+        repo: "other-org",
+      })
+    ).toBe(false)
+    // A scoped tool rule never fires on a non-tool event.
+    expect(ifConditionMatches("Bash(git *)", undefined, undefined)).toBe(false)
+  })
 })

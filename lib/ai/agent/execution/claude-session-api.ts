@@ -60,7 +60,11 @@ export async function sessionApi<T = unknown>(
 
 /** Sessions the SDK can see, from the store and/or `dir`'s transcripts. */
 export function listSdkSessions<T = unknown>(
-  params?: SessionPage & { dir?: string },
+  params?: SessionPage & {
+    dir?: string
+    includeWorktrees?: boolean
+    includeProgrammatic?: boolean
+  },
   sendOptions?: SdkSessionApiOptions
 ): Promise<T> {
   return sessionApi<T>("listSessions", params, sendOptions)
@@ -123,6 +127,22 @@ export function tagSdkSession(
   sendOptions?: SdkSessionApiOptions
 ): Promise<void> {
   return sessionApi<void>("tagSession", { sessionId, tag }, sendOptions)
+}
+
+/** Archive a local filesystem session transcript. */
+export function archiveSdkSession(
+  sessionId: string,
+  sendOptions?: SdkSessionApiOptions
+): Promise<void> {
+  return sessionApi<void>("archiveSession", { sessionId }, sendOptions)
+}
+
+/** Unarchive a previously archived local filesystem session transcript. */
+export function unarchiveSdkSession(
+  sessionId: string,
+  sendOptions?: SdkSessionApiOptions
+): Promise<void> {
+  return sessionApi<void>("unarchiveSession", { sessionId }, sendOptions)
 }
 
 /**

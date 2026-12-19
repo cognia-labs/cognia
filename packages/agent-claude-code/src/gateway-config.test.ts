@@ -34,4 +34,25 @@ it("projects the admitted route using only supplied facts and leaves its source 
       undefined
     )
   ).toBe(false)
+  expect(projection.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("model")
+  const withSlots = claudeGatewayProfile.project({
+    ...context,
+    modelPlan: {
+      version: 3,
+      primaryModelId: "model",
+      models: ["model", "fable-custom", "sub-custom"],
+      fingerprint: "fp",
+      slots: {
+        "tier.fable": { modelId: "fable-custom", source: "config" },
+        "subagent.default": {
+          modelId: "sub-custom",
+          reasoningEffort: "high",
+          source: "config",
+        },
+      },
+    },
+  })
+  expect(withSlots.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("fable-custom")
+  expect(withSlots.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("sub-custom")
+  expect(withSlots.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("high")
 })

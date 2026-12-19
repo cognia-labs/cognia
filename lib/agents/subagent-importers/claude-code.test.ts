@@ -142,4 +142,45 @@ body
     })
     expect(r.errors[0].error).toMatch(/Missing name/)
   })
+
+  it("preserves modern Claude Code subagent frontmatter fields", () => {
+    const text = `---
+name: auditor
+description: Audits changes
+tools: Read, Grep
+disallowedTools: Bash, Write
+model: claude-opus-5-5
+maxTurns: 12
+effort: xhigh
+skills:
+  - code-review
+color: blue
+permissionMode: plan
+background: true
+memory: project
+initialPrompt: Check git diff first
+omitClaudeMd: true
+---
+Audit instructions
+`
+    const r = claudeCodeAdapter.parse({
+      files: [file(".claude/agents/auditor.md", text)],
+    })
+    expect(r.errors).toEqual([])
+    expect(r.drafts[0]).toMatchObject({
+      name: "auditor",
+      tools: ["Read", "Grep"],
+      disallowedTools: ["Bash", "Write"],
+      model: "claude-opus-5-5",
+      maxTurns: 12,
+      effort: "xhigh",
+      skills: ["code-review"],
+      color: "blue",
+      permissionMode: "plan",
+      background: true,
+      memory: "project",
+      initialPrompt: "Check git diff first",
+      omitClaudeMd: true,
+    })
+  })
 })

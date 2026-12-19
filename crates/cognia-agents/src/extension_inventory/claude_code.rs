@@ -62,12 +62,15 @@ fn parse_marketplaces(value: &Value) -> BTreeMap<String, KnownMarketplace> {
 }
 
 /// A marketplace `source` object (`{ "source": "github", "repo": "o/r" }`,
+/// `{ "source": "gitlab", "repo": "o/r" }`, `{ "source": "npm", "package": "pkg" }`,
 /// `{ "source": "git", "url": … }`, `{ "source": "url", "url": … }`,
 /// `{ "source": "directory" | "file", "path": … }`).
 fn marketplace_source(value: &Value) -> Option<MarketplaceSource> {
     let kind = text_field(value, "source")?;
     let (kind, spec) = match kind.as_str() {
         "github" => ("github", text_field(value, "repo")?),
+        "gitlab" => ("gitlab", text_field(value, "repo")?),
+        "npm" => ("npm", text_field(value, "package")?),
         "git" => ("git", text_field(value, "url")?),
         "url" => ("url", text_field(value, "url")?),
         "directory" | "file" | "local" => ("local", text_field(value, "path")?),
@@ -77,6 +80,17 @@ fn marketplace_source(value: &Value) -> Option<MarketplaceSource> {
         kind: kind.to_string(),
         spec,
     })
+}
+
+/// Fold one settings file's `pluginRedirects` (`old@mkt -> new@mkt`) into `into`.
+fn merge_redirects(value: &Value, into: &mut BTreeMap<String, String>) {
+    if let Some(map) = value.get("pluginRedirects").and_then(Value::as_object) {
+        for (from, to) in map {
+            if let Some(target) = to.as_str().filter(|s| !s.is_empty()) {
+                into.insert(from.clone(), target.to_string());
+            }
+        }
+    }
 }
 
 /// Fold one settings file's `enabledPlugins` into `into` (later files win).
@@ -206,13 +220,17 @@ pub(super) fn inventory(ctx: &HostContext<'_>) -> HostExtensionInventory {
     };
 
     let mut enabled = BTreeMap::new();
+    let mut redirects = BTreeMap::new();
     for file in [&user_settings, &project_settings, &local_settings]
         .into_iter()
         .flatten()
     {
         match base.read_optional(file, REGISTRY_CAP) {
             Ok(Some(text)) => match parse_jsonc(&text) {
-                Ok(value) => merge_enabled(&value, &mut enabled),
+                Ok(value) => {
+                    merge_enabled(&value, &mut enabled);
+                    merge_redirects(&value, &mut redirects);
+                }
                 Err(error) => warnings.push(format!("{}: {error}", path_string(file))),
             },
             Ok(None) => {}
@@ -293,6 +311,11 @@ pub(super) fn inventory(ctx: &HostContext<'_>) -> HostExtensionInventory {
             let is_enabled = enabled
                 .get(&id)
                 .copied()
+                .or_else(|| {
+                    redirects
+                        .iter()
+                        .find_map(|(from, to)| (to == &id).then(|| enabled.get(from).copied()).flatten())
+                })
                 .or_else(|| manifest.get("defaultEnabled").and_then(Value::as_bool));
             let marketplace = marketplace_name
                 .as_ref()
@@ -574,10 +597,26 @@ mod tests {
             src(serde_json::json!({"source":"url","url":"https://h/m.json"})),
             Some(("url".into(), "https://h/m.json".into()))
         );
-        assert_eq!(src(serde_json::json!({"source":"npm","package":"x"})), None);
+        assert_eq!(
+            src(serde_json::json!({"source":"npm","package":"x"})),
+            Some(("npm".into(), "x".into()))
+        );
+        assert_eq!(
+            src(serde_json::json!({"source":"gitlab","repo":"acme/plugins"})),
+            Some(("gitlab".into(), "acme/plugins".into()))
+        );
         assert_eq!(src(serde_json::json!({"source":"github"})), None);
         let mut enabled = BTreeMap::new();
         merge_enabled(&serde_json::json!({"enabledPlugins":["a@b"]}), &mut enabled);
         assert_eq!(enabled.get("a@b"), Some(&true));
+        let mut redirects = BTreeMap::new();
+        merge_redirects(
+            &serde_json::json!({"pluginRedirects":{"old@public":"vetted@corp"}}),
+            &mut redirects,
+        );
+        assert_eq!(
+            redirects.get("old@public").map(String::as_str),
+            Some("vetted@corp")
+        );
     }
 }

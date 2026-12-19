@@ -48,10 +48,20 @@ export type HookShell = "bash" | "powershell"
  */
 export type HookHandlerCommon = {
   /**
-   * Permission-rule filter supported by native Claude tool events.
-   * DORMANT — no runner evaluates it. See {@link DORMANT_HOOK_HANDLER_FIELDS}.
+   * Permission-rule filter evaluated on tool events (`PreToolUse`, `PostToolUse`,
+   * `PostToolUseFailure`, `PermissionRequest`, `PermissionDenied`,
+   * `PreSkillShellCommand`), e.g. `"Bash(git *)"`, `"Edit(*.ts)"`,
+   * `"WebFetch(domain:example.com)"`, or `"mcp__github__create_pr(repo:acme*)"`.
    */
   if?: string
+  /**
+   * Claude Code failure policy (`"continue"` default, `"block"` to fail closed
+   * when this hook cannot run or errors). Honored in the user scope on blocking
+   * events (ignored for `async` hooks and on `Stop`, `SubagentStop`,
+   * `TaskCompleted`, `TeammateIdle`, and for `mcp_tool` also `Setup`,
+   * `SessionStart`); managed and built-in hooks always fail closed.
+   */
+  onFailure?: "continue" | "block"
   /** Timeout in seconds, matching the upstream settings.json contract. */
   timeout?: number
   /** DORMANT — see {@link DORMANT_HOOK_HANDLER_FIELDS}. */

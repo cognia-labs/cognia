@@ -27,8 +27,8 @@ function fakeApi() {
 
 const STORE = { append: async () => {}, load: async () => null }
 
-test("only the eleven documented methods are reachable", () => {
-  assert.equal(Object.keys(SESSION_API_METHODS).length, 11)
+test("only the thirteen documented methods are reachable", () => {
+  assert.equal(Object.keys(SESSION_API_METHODS).length, 13)
   for (const name of Object.keys(SESSION_API_METHODS)) {
     assert.equal(isSessionApiMethod(name), true, name)
   }
@@ -40,17 +40,19 @@ test("only the eleven documented methods are reachable", () => {
 })
 
 test("mutating methods are flagged as such", () => {
-  // Four of these rewrite a user's transcripts; `deleteSession` removes one.
+  // Rewrite/archive/delete methods that mutate stored transcripts.
   const mutating = Object.entries(SESSION_API_METHODS)
     .filter(([, spec]) => spec.mutates)
     .map(([name]) => name)
     .sort()
   assert.deepEqual(mutating, [
+    "archiveSession",
     "deleteSession",
     "forkSession",
     "importSessionToStore",
     "renameSession",
     "tagSession",
+    "unarchiveSession",
   ])
 })
 
@@ -324,4 +326,55 @@ test("real SDK mutations, paging and deletes stay within the requested directory
   assert.deepEqual(await run("/projectA", "getSessionMessages"), [])
   const other = (await run("/projectB", "getSessionMessages")) as { message: { content: string } }[]
   assert.equal(other[0]!.message.content, "/projectB")
+})
+
+test("archiveSession, unarchiveSession, and listSessions flags validate and forward cleanly", async () => {
+  const calls: Array<{ method: string; args: unknown[] }> = []
+  const fakeApi = {
+    listSessions: async (opts: unknown) => {
+      calls.push({ method: "listSessions", args: [opts] })
+      return []
+    },
+    archiveSession: async (id: string, opts: unknown) => {
+      calls.push({ method: "archiveSession", args: [id, opts] })
+    },
+    unarchiveSession: async (id: string, opts: unknown) => {
+      calls.push({ method: "unarchiveSession", args: [id, opts] })
+    },
+  } as never
+  await callSessionApi({
+    method: "listSessions",
+    params: { dir: "/repo", includeWorktrees: false, includeProgrammatic: false },
+    api: fakeApi,
+  })
+  await callSessionApi({
+    method: "archiveSession",
+    params: { sessionId: "sess-1", dir: "/repo" },
+    api: fakeApi,
+  })
+  await callSessionApi({
+    method: "unarchiveSession",
+    params: { sessionId: "sess-1", dir: "/repo" },
+    api: fakeApi,
+  })
+  assert.deepEqual(calls, [
+    {
+      method: "listSessions",
+      args: [{ dir: "/repo", includeWorktrees: false, includeProgrammatic: false }],
+    },
+    { method: "archiveSession", args: ["sess-1", { dir: "/repo" }] },
+    { method: "unarchiveSession", args: ["sess-1", { dir: "/repo" }] },
+  ])
+  await assert.rejects(
+    callSessionApi({ method: "archiveSession", params: { sessionId: "" }, api: fakeApi }),
+    /invalid_session_id/
+  )
+  await assert.rejects(
+    callSessionApi({
+      method: "listSessions",
+      params: { includeWorktrees: "yes" as never },
+      api: fakeApi,
+    }),
+    /invalid_include_worktrees/
+  )
 })

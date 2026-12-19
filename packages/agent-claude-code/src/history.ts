@@ -61,8 +61,8 @@ import { CLAUDE_CODE_SESSION_SOURCE_ID } from "./manifest"
 /** The Claude Code version this reader was last verified against. */
 export const CLAUDE_CODE_HISTORY_FORMAT: HistoryFormatInfo = Object.freeze({
   sourceId: CLAUDE_CODE_SESSION_SOURCE_ID,
-  verifiedVersion: "2.1.251",
-  verifiedAt: "2026-08-29",
+  verifiedVersion: "2.1.352",
+  verifiedAt: "2026-12-19",
   acceptedExtensions: Object.freeze([".jsonl"]),
 })
 
@@ -76,6 +76,7 @@ export interface ClaudeUsage {
 
 export interface ClaudeLine {
   type?: string
+  subtype?: string
   uuid?: string
   parentUuid?: string | null
   sessionId?: string
@@ -98,6 +99,8 @@ export interface ClaudeLine {
   durationMs?: number
   toolUseResult?: unknown
   summary?: string
+  /** Present on `type: "custom-title"` records written by `/rename` / `renameSession`. */
+  customTitle?: string
 }
 
 function tsToMs(ts: string | undefined, fallback: number): number {
@@ -154,6 +157,8 @@ function blockToPart(b: Block): HistoryPart | null {
       return typeof b.text === "string" && b.text ? historyText(b.text) : null
     case "thinking":
       return typeof b.thinking === "string" && b.thinking ? historyReasoning(b.thinking) : null
+    case "redacted_thinking":
+      return historyReasoning("[redacted thinking]")
     case "tool_use":
       return historyTool({
         name: b.name || "tool",
@@ -179,13 +184,20 @@ function blockToPart(b: Block): HistoryPart | null {
 function resultToOutput(content: unknown): unknown {
   if (typeof content === "string") return content
   if (Array.isArray(content)) {
-    // Anthropic tool_result content is an array of {type:"text",text} blocks.
-    const texts = content
-      .map((c) =>
-        c && typeof c === "object" && typeof (c as Block).text === "string" ? (c as Block).text : ""
+    // Only collapse to plain text when EVERY block is a text block; preserve
+    // mixed arrays (e.g. text + image blocks) so attachments are never dropped.
+    const allText =
+      content.length > 0 &&
+      content.every(
+        (c) =>
+          c &&
+          typeof c === "object" &&
+          (c as Block).type === "text" &&
+          typeof (c as Block).text === "string"
       )
-      .filter(Boolean)
-    if (texts.length) return texts.join("\n")
+    if (allText) {
+      return content.map((c) => (c as Block).text as string).join("\n")
+    }
   }
   return content ?? ""
 }
@@ -303,10 +315,10 @@ export function claudeCodeRecordsToMessages(records: readonly ClaudeLine[]): Cla
   return { messages, firstUserText, model, uuidToMessageIndex }
 }
 
-/** A display name for a subagent from its spawning `Task` call. */
+/** A display name for a subagent from its spawning `Agent` / `Task` call. */
 function subagentNameFrom(message: HistoryMessage | undefined): string | undefined {
   for (const part of message?.parts ?? []) {
-    if (part.type !== "tool" || part.name !== "Task") continue
+    if (part.type !== "tool" || (part.name !== "Agent" && part.name !== "Task")) continue
     const input = part.input as { subagent_type?: string; description?: string } | undefined
     if (typeof input?.subagent_type === "string" && input.subagent_type) return input.subagent_type
     if (typeof input?.description === "string" && input.description) return input.description
@@ -347,7 +359,7 @@ export interface ParsedClaudeCodeTranscript {
   subagents: ClaudeCodeSubagentRun[]
 }
 
-const TRANSCRIPT_TYPES = new Set(["user", "assistant", "system", "summary"])
+const TRANSCRIPT_TYPES = new Set(["user", "assistant", "system", "summary", "custom-title"])
 
 /**
  * Read one Claude Code transcript. `locatorId` names the session when no
@@ -379,7 +391,8 @@ export function readClaudeCodeTranscript(
   }
 
   for (const [recordIndex, rec] of records.entries()) {
-    if (TRANSCRIPT_TYPES.has(rec.type ?? "")) continue
+    const isMetadataOnlySystem = rec.type === "system" && !systemText(rec)
+    if (TRANSCRIPT_TYPES.has(rec.type ?? "") && !isMetadataOnlySystem) continue
     recordedEvents.push({
       eventId: `claude-event-${eventSequence}`,
       sequence: eventSequence++,
@@ -388,13 +401,13 @@ export function readClaudeCodeTranscript(
         kind: "diagnostic",
         runtime: "claude-code",
         payload: {
-          type: rec.type ?? "unknown",
+          type: rec.subtype ? `${rec.type ?? "unknown"}:${rec.subtype}` : (rec.type ?? "unknown"),
           summary: host.redactText(JSON.stringify(rec)).slice(0, 2_000),
         },
       },
     })
     losses.push({
-      path: `records[${recordIndex}].${rec.type ?? "unknown"}`,
+      path: `records[${recordIndex}].${rec.subtype ? `${rec.type ?? "unknown"}.${rec.subtype}` : (rec.type ?? "unknown")}`,
       kind: "approximated",
       detail: "Preserved as a bounded redacted diagnostic event.",
     })
@@ -411,6 +424,7 @@ export function readClaudeCodeTranscript(
   let cwd: string | undefined
   let scanModel: string | undefined
   let summary = ""
+  let customTitle = ""
   let createdAt = 0
   let updatedAt = 0
   for (const rec of records) {
@@ -419,6 +433,12 @@ export function readClaudeCodeTranscript(
     if (rec.cwd && !cwd) cwd = rec.cwd
     if (rec.message?.model && !scanModel) scanModel = rec.message.model
     if (rec.type === "summary" && typeof rec.summary === "string" && !summary) summary = rec.summary
+    if (
+      rec.type === "custom-title" &&
+      typeof rec.customTitle === "string" &&
+      rec.customTitle.trim()
+    )
+      customTitle = rec.customTitle.trim()
     const ms = tsToMs(rec.timestamp, updatedAt || Date.now())
     if (!createdAt) createdAt = ms
     updatedAt = Math.max(updatedAt, ms)
@@ -460,7 +480,7 @@ export function readClaudeCodeTranscript(
       originalSessionId: agentId || sessionId || locatorId,
       cwd,
       model: built.model ?? scanModel,
-      title: deriveTitle(built.firstUserText || summary, "Claude Code session"),
+      title: deriveTitle(customTitle || built.firstUserText || summary, "Claude Code session"),
       messages: built.messages,
       createdAt: createdAt || now,
       updatedAt: updatedAt || now,
@@ -503,9 +523,18 @@ export function claudeCodeTaskStatus(value: unknown): CanonicalSessionLifecycleS
   return "running"
 }
 
-const TASK_TOOLS = new Set(["Task", "TaskCreate", "TaskUpdate", "TaskOutput"])
+const TASK_TOOLS = new Set([
+  "Agent",
+  "Task",
+  "TaskCreate",
+  "TaskUpdate",
+  "TaskOutput",
+  "TaskGet",
+  "TaskList",
+  "TaskStop",
+])
 
-/** The tasks a transcript's `Task*` tool calls record, latest call winning per task. */
+/** The tasks a transcript's `Agent`/`Task*` tool calls record, latest call winning per task. */
 export function claudeCodeTranscriptTasks(
   messages: readonly HistoryMessage[]
 ): CanonicalSessionTask[] {
@@ -523,17 +552,20 @@ export function claudeCodeTranscriptTasks(
       const existing = tasks.get(taskId)
       const background =
         input.run_in_background === true || input.background === true || existing?.background
+      const status =
+        part.result?.ok === false
+          ? "failed"
+          : part.name === "TaskStop"
+            ? "cancelled"
+            : claudeCodeTaskStatus(
+                input.status ?? (part.result?.ok === true ? "completed" : "running")
+              )
       tasks.set(taskId, {
         taskId,
         description:
           stringValue(input.description) || stringValue(input.subject) || existing?.description,
         summary: stringValue(input.activeForm) || existing?.summary,
-        status:
-          part.result?.ok === false
-            ? "failed"
-            : claudeCodeTaskStatus(
-                input.status ?? (part.result?.ok === true ? "completed" : "running")
-              ),
+        status,
         ...(background ? { background: true } : {}),
         toolCallId: stringValue(part.toolCallId) || existing?.toolCallId,
         parentTaskId: stringValue(input.parent_task_id) || existing?.parentTaskId,
@@ -649,6 +681,7 @@ export function summarizeClaudeCodeTranscript(
   let agentId = ""
   let cwd: string | undefined
   let summary = ""
+  let customTitle = ""
   let firstUserText = ""
   let createdAt = 0
   let updatedAt = 0
@@ -666,6 +699,12 @@ export function summarizeClaudeCodeTranscript(
     if (rec.agentId && !agentId) agentId = rec.agentId
     if (rec.cwd && !cwd) cwd = rec.cwd
     if (rec.type === "summary" && typeof rec.summary === "string" && !summary) summary = rec.summary
+    if (
+      rec.type === "custom-title" &&
+      typeof rec.customTitle === "string" &&
+      rec.customTitle.trim()
+    )
+      customTitle = rec.customTitle.trim()
     if (rec.timestamp) {
       const ms = Date.parse(rec.timestamp)
       if (!Number.isNaN(ms)) {
@@ -687,7 +726,7 @@ export function summarizeClaudeCodeTranscript(
       (independentSubagent ? claudeCodeFileStem(locator) : undefined) ||
       sessionId ||
       locator,
-    title: deriveTitle(firstUserText || summary, "Claude Code session"),
+    title: deriveTitle(customTitle || firstUserText || summary, "Claude Code session"),
     messageCount: count,
     updatedAt: updatedAt || createdAt || Date.now(),
     cwd,

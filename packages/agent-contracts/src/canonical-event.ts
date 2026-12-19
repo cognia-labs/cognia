@@ -210,6 +210,10 @@ export type CanonicalAgentEvent =
       delayMs?: number
       /** Server-advertised `Retry-After`, when one was honored. */
       retryAfterMs?: number
+      /** Usage-limit reset metadata when unattended retry waits for quota reset. */
+      usageLimit?: { rateLimitType?: string; resetsAt: number }
+      /** First-byte timeout metadata when the upstream sent no response headers. */
+      noResponse?: { waitedMs: number; retryWaitMs: number }
       message?: string
     }
   | {
@@ -351,6 +355,14 @@ export type CanonicalAgentEvent =
       taskId?: string
       heartbeat?: boolean
       subagentType?: string
+      description?: string
+      subagentRetry?: {
+        attempt: number
+        maxRetries: number
+        retryDelayMs: number
+        errorStatus?: number | null
+        error?: string
+      }
     }
   | {
       /** Model-authored prose summarising one or more completed tool calls. */
@@ -389,6 +401,11 @@ export type CanonicalAgentEvent =
       usage?: { totalTokens?: number; toolUses?: number; durationMs?: number }
       error?: string
       backgrounded?: boolean
+      taskType?: string
+      reason?: string
+      durationMs?: number
+      outputFile?: string
+      spawnDepth?: number
     }
   | {
       /** The full set of live background tasks. Replaces, never merges. */

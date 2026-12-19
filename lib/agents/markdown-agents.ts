@@ -181,27 +181,69 @@ export function parseMarkdownAgent(
   const color = normalizeAgentColor(data.color)
   if (color) def.color = color
 
+  // Native Claude Code subagent execution controls modeled by AgentDefinition.
+  const memory = typeof data.memory === "string" ? data.memory.trim() : ""
+  if (memory === "user" || memory === "project" || memory === "local") def.memory = memory
+
+  if (data.background === true || data.background === "true") def.background = true
+
+  const omitClaudeMd = data.omitClaudeMd ?? data["omit-claude-md"]
+  if (omitClaudeMd === true || omitClaudeMd === "true") def.omitClaudeMd = true
+
+  const permMode =
+    typeof (data.permissionMode ?? data["permission-mode"]) === "string"
+      ? String(data.permissionMode ?? data["permission-mode"]).trim()
+      : ""
+  if (
+    permMode === "default" ||
+    permMode === "acceptEdits" ||
+    permMode === "bypassPermissions" ||
+    permMode === "plan" ||
+    permMode === "dontAsk" ||
+    permMode === "auto"
+  ) {
+    def.permissionMode = permMode
+  }
+
+  const initialPrompt = data.initialPrompt ?? data["initial-prompt"]
+  if (typeof initialPrompt === "string" && initialPrompt.trim()) {
+    def.initialPrompt = initialPrompt.trim()
+  }
+
+  if (typeof data.observer === "string" && data.observer.trim()) {
+    def.observer = data.observer.trim()
+  }
+  const observerMessage = data.observerMessage ?? data["observer-message"]
+  if (typeof observerMessage === "string" && observerMessage.trim()) {
+    def.observerMessage = observerMessage.trim()
+  }
+
+  const rawMcpServers = data.mcpServers ?? data["mcp-servers"]
+  if (Array.isArray(rawMcpServers) && rawMcpServers.length > 0) {
+    const valid = rawMcpServers.filter(
+      (entry) =>
+        (typeof entry === "string" && entry.trim().length > 0) ||
+        (entry !== null && typeof entry === "object" && !Array.isArray(entry))
+    )
+    if (valid.length > 0) def.mcpServers = valid as AgentDefinition["mcpServers"]
+  } else if (typeof rawMcpServers === "string" && rawMcpServers.trim()) {
+    const names = normalizeToolList(rawMcpServers)
+    if (names) def.mcpServers = names
+  }
+
   // Fields other tools' agent files carry that Cognia cannot honour yet. They
   // are reported, never silently dropped, so an author learns why an agent
   // behaves differently here. `temperature`, `mode` and `permission` are
-  // OpenCode's, the rest are Claude Code's.
-  const unsupportedFields = [
-    "memory",
-    "background",
-    "isolation",
-    "hooks",
-    "mcpServers",
-    "permissionMode",
-    "temperature",
-    "mode",
-    "permission",
-  ].filter((key) => {
-    const value = data[key]
-    if (value === undefined || value === null || value === false) return false
-    if (typeof value === "string") return value.trim().length > 0
-    if (Array.isArray(value)) return value.length > 0
-    return true
-  })
+  // OpenCode's, `isolation` and `hooks` are Claude Code's.
+  const unsupportedFields = ["isolation", "hooks", "temperature", "mode", "permission"].filter(
+    (key) => {
+      const value = data[key]
+      if (value === undefined || value === null || value === false) return false
+      if (typeof value === "string") return value.trim().length > 0
+      if (Array.isArray(value)) return value.length > 0
+      return true
+    }
+  )
   const declaredName = typeof data.name === "string" ? data.name.trim() : ""
   return { id: declaredName || id, def, unsupportedFields }
 }

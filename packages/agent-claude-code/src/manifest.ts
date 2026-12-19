@@ -96,8 +96,25 @@ export const claudeCodeManifest: AgentIntegrationManifest = Object.freeze({
       },
       env: {
         prefixes: ["ANTHROPIC_", "CLAUDE_"],
-        // Bedrock and Vertex sign-in (`CLAUDE_CODE_USE_BEDROCK` / `_VERTEX`).
-        keys: ["AWS_REGION", "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK", "CLOUD_ML_REGION"],
+        // Bedrock, Vertex, and Microsoft Foundry sign-in / workload identity
+        // (`CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY`). Credential
+        // file-path pointers (`GOOGLE_APPLICATION_CREDENTIALS`,
+        // `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`) stay on the Rust
+        // denylist in `presets.rs` so config payloads cannot point at arbitrary
+        // host files.
+        keys: [
+          "AWS_REGION",
+          "AWS_DEFAULT_REGION",
+          "AWS_PROFILE",
+          "AWS_ROLE_ARN",
+          "AWS_WEB_IDENTITY_TOKEN_FILE",
+          "AWS_BEARER_TOKEN_BEDROCK",
+          "CLOUD_ML_REGION",
+          "AZURE_TENANT_ID",
+          "AZURE_CLIENT_ID",
+          "AZURE_FEDERATED_TOKEN_FILE",
+          "AZURE_AUTHORITY_HOST",
+        ],
       },
       stateRoots: [".claude", ".claude.json", ".claude.json.backup"],
       fileRoots: [".claude.json", ".claude.json.backup"],
@@ -105,6 +122,7 @@ export const claudeCodeManifest: AgentIntegrationManifest = Object.freeze({
         env: { CLAUDE_CONFIG_DIR: "claude" },
         denyReadable: [".claude", ".claude.json", ".claude.json.backup"],
       },
+      relocation: { env: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR"] },
       // The official harness runs on the person's own Claude Code sign-in.
       defaultStateIsolation: "shared",
     },

@@ -283,8 +283,20 @@ function draftToSummary(draft: SubagentImportDraft): AgentSummary {
       description,
       prompt: draft.systemPrompt,
       ...(draft.tools && draft.tools.length > 0 ? { tools: draft.tools } : {}),
+      ...(draft.disallowedTools && draft.disallowedTools.length > 0
+        ? { disallowedTools: draft.disallowedTools }
+        : {}),
       ...(draft.model ? { model: draft.model } : {}),
       ...(provider ? { provider } : {}),
+      ...(draft.maxTurns !== undefined ? { maxTurns: draft.maxTurns } : {}),
+      ...(draft.effort ? { effort: draft.effort } : {}),
+      ...(draft.skills && draft.skills.length > 0 ? { skills: draft.skills } : {}),
+      ...(draft.color ? { color: draft.color } : {}),
+      ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
+      ...(draft.background ? { background: true } : {}),
+      ...(draft.memory ? { memory: draft.memory } : {}),
+      ...(draft.initialPrompt ? { initialPrompt: draft.initialPrompt } : {}),
+      ...(draft.omitClaudeMd ? { omitClaudeMd: true } : {}),
     },
   }
 }

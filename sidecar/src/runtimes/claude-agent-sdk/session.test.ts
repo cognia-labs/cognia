@@ -62,7 +62,57 @@ test("only accepted user input earns a result and compaction keeps its focus", a
     messages.map((message) => message.uuid)
   )
   assert.equal(messages[0]!.priority, "now")
+  assert.deepEqual(messages[0]!.origin, { kind: "human" })
+  assert.equal(messages[0]!.isSynthetic, undefined)
   assert.equal(messages[1]!.message.content, "/compact preserve decisions")
+  assert.equal(messages[1]!.isSynthetic, true)
+  assert.equal(messages[1]!.origin, undefined)
+  assert.equal(messages[1]!.client_composed, undefined)
+})
+
+test("unattended and worker sends never stamp human origin; explicit origin is preserved", async () => {
+  for (const [label, sendOptions, expectedOrigin, expectedSynthetic, expectedComposed] of [
+    [
+      "unattended",
+      { permissionProfile: { workspace: "sandbox" } },
+      undefined,
+      undefined,
+      undefined,
+    ],
+    ["worker", { workerToolAdmission: true as const }, undefined, undefined, undefined],
+    [
+      "explicit channel",
+      {
+        permissionProfile: { workspace: "sandbox" },
+        messageOrigin: { kind: "channel" as const, server: "lark" },
+      },
+      { kind: "channel", server: "lark" },
+      undefined,
+      undefined,
+    ],
+    ["synthetic composed", { isSynthetic: true, clientComposed: true }, undefined, true, true],
+  ] as const) {
+    const inputStream = makeInputStream<SDKUserMessage>()
+    const { session } = createAnthropicSession({
+      q: { async *[Symbol.asyncIterator]() {}, interrupt() {} },
+      inputStream,
+      doomGuard: createDoomLoopGuard(),
+      sessionId: `session-${label}`,
+      emit: () => {},
+      pendingApprovals: new Map(),
+      pendingPluginToolCalls: new Map(),
+      pendingPluginHookCalls: new Map(),
+      sendOptions,
+    })
+    session.pushUserMessage("hello")
+    session.closeInput()
+    const messages: SDKUserMessage[] = []
+    for await (const entry of inputStream.iterable) messages.push(entry)
+    const [message] = messages
+    assert.deepEqual(message!.origin, expectedOrigin, label)
+    assert.equal(message!.isSynthetic, expectedSynthetic, label)
+    assert.equal(message!.client_composed, expectedComposed, label)
+  }
 })
 
 test("session drain notifies approvals before settling both pending channels", () => {

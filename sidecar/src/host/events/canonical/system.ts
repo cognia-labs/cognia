@@ -63,6 +63,28 @@ function map_status(evt: Record<string, unknown>): CanonicalEvent[] {
   ]
 }
 function map_api_retry(evt: Record<string, unknown>): CanonicalEvent[] {
+  const usageLimitRaw =
+    evt.usage_limit && typeof evt.usage_limit === "object" ? record(evt.usage_limit) : undefined
+  const usageLimit =
+    usageLimitRaw && asNumber(usageLimitRaw.resets_at) !== undefined
+      ? compact({
+          rateLimitType: asString(usageLimitRaw.rate_limit_type),
+          resetsAt: asNumber(usageLimitRaw.resets_at)!,
+        })
+      : undefined
+  const noResponseRaw =
+    evt.no_response && typeof evt.no_response === "object" ? record(evt.no_response) : undefined
+  const noResponse =
+    noResponseRaw &&
+    asNumber(noResponseRaw.waited_ms) !== undefined &&
+    asNumber(noResponseRaw.retry_wait_ms) !== undefined
+      ? {
+          waitedMs: asNumber(noResponseRaw.waited_ms)!,
+          retryWaitMs: asNumber(noResponseRaw.retry_wait_ms)!,
+        }
+      : undefined
+  const errorMessage =
+    typeof evt.error === "string" ? asString(evt.error) : asString(record(evt.error).message)
   return [
     compact({
       kind: "retry",
@@ -71,7 +93,9 @@ function map_api_retry(evt: Record<string, unknown>): CanonicalEvent[] {
       maxRetries: asNumber(evt.max_retries) ?? 0,
       code: evt.error_status == null ? "api_retry" : `http_${evt.error_status}`,
       delayMs: asNumber(evt.retry_delay_ms),
-      message: asString(record(evt.error).message),
+      usageLimit,
+      noResponse,
+      message: errorMessage,
     }),
   ]
 }
@@ -154,7 +178,16 @@ function map_task_started(evt: Record<string, unknown>): CanonicalEvent[] {
         usage: taskUsage(evt.usage),
         error: asString(patch.error),
         backgrounded:
-          typeof patch.is_backgrounded === "boolean" ? patch.is_backgrounded : undefined,
+          typeof evt.is_backgrounded === "boolean"
+            ? evt.is_backgrounded
+            : typeof patch.is_backgrounded === "boolean"
+              ? patch.is_backgrounded
+              : undefined,
+        taskType: asString(evt.task_type),
+        reason: asString(evt.reason),
+        durationMs: asNumber(evt.duration_ms),
+        outputFile: asString(evt.output_file),
+        spawnDepth: asNumber(evt.spawn_depth),
       }),
     ]
   }

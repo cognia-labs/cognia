@@ -4,11 +4,14 @@ import type {
   SessionSummaryEntry,
 } from "@anthropic-ai/claude-agent-sdk"
 import type { SessionStoreDeps } from "./session-store.ts"
+import { randomUUID } from "node:crypto"
 import test from "node:test"
 import assert from "node:assert/strict"
+import { runSessionStoreConformance } from "@anthropic-ai/claude-agent-sdk/testing"
 
 import {
   createHostSessionStore,
+  createMemorySessionStore,
   memorySessionScopeCount,
   sessionChainKey,
   serialize,
@@ -529,3 +532,25 @@ test("an in-memory conversation keeps its project key after the cwd moves", asyn
   assert.deepEqual(await first.load({ projectKey: "-work", sessionId }), [userEntry("moved")])
   await first.delete({ projectKey: "-work", sessionId })
 })
+
+runSessionStoreConformance(
+  () => {
+    const inner = createMemorySessionStore({
+      scope: { tenant: `conformance-${randomUUID()}`, workspace: "w" },
+    })
+    return {
+      ...inner,
+      // Cognia's store intentionally throws `session_not_found` on missing
+      // deletes (pinned by the test above); adapt only that one precondition
+      // so the remaining 14 SDK conformance invariants run verbatim.
+      async delete(key) {
+        try {
+          await inner.delete(key)
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== "session_not_found") throw error
+        }
+      },
+    }
+  },
+  { test: (name, run) => test(`SDK SessionStore conformance (memory): ${name}`, run) }
+)

@@ -46,7 +46,19 @@
       },
       "env": {
         "prefixes": ["ANTHROPIC_", "CLAUDE_"],
-        "keys": ["AWS_REGION", "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK", "CLOUD_ML_REGION"]
+        "keys": [
+          "AWS_REGION",
+          "AWS_DEFAULT_REGION",
+          "AWS_PROFILE",
+          "AWS_ROLE_ARN",
+          "AWS_WEB_IDENTITY_TOKEN_FILE",
+          "AWS_BEARER_TOKEN_BEDROCK",
+          "CLOUD_ML_REGION",
+          "AZURE_TENANT_ID",
+          "AZURE_CLIENT_ID",
+          "AZURE_FEDERATED_TOKEN_FILE",
+          "AZURE_AUTHORITY_HOST"
+        ]
       },
       "stateRoots": [".claude", ".claude.json", ".claude.json.backup"],
       "fileRoots": [".claude.json", ".claude.json.backup"],
@@ -56,6 +68,9 @@
         },
         "sharedRoots": [".claude", ".claude.json", ".claude.json.backup"],
         "denyReadable": [".claude", ".claude.json", ".claude.json.backup"]
+      },
+      "relocation": {
+        "env": ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR"]
       },
       "defaultStateIsolation": "shared"
     },
