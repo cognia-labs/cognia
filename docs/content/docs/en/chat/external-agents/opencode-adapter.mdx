@@ -260,7 +260,7 @@ and **early-returns on `done`**. The SSE stream is torn down by aborting the `Ab
 
 ## ACP vs OpenCode at a Glance
 
-| Dimension | ACP (`acp-client.ts`) | OpenCode (`opencode-client.ts`) |
+| Dimension | ACP (`packages/agent-acp/src/client.ts`) | OpenCode (`packages/agent-opencode/`) |
 | --- | --- | --- |
 | Wire | JSON-RPC 2.0, newline-delimited stdio | Typed SDK over HTTP + SSE |
 | Process | Cognia spawns the CLI (Rust bridge) | Connects to a running server **or auto-spawns `opencode serve` (desktop)** |

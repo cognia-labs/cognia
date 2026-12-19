@@ -67,20 +67,23 @@ The product-surface layer (see [Ecosystem & presets](./ecosystem-presets)) is ty
 
 ## The ACP Wire Surface
 
-Lines 325–1032 mirror the [Agent Client Protocol](https://agentclientprotocol.com) spec one-to-one,
-so [`acp-client.ts`](./acp-client) can stay a thin transport. The major groups:
+`@cognia/agent-contracts/external-agent` (`packages/agent-contracts/src/external-agent.ts`,
+re-exported by `types/agent/external-agent.ts`) mirrors the
+[Agent Client Protocol v1 (schema v1.38.0)](https://agentclientprotocol.com) spec alongside
+`@agentclientprotocol/sdk@2.15.0` so [`@cognia/agent-acp/client`](./acp-client) stays strictly
+typed across every host port. The major groups:
 
-| Group | Lines | Key types |
-| --- | --- | --- |
-| Permission modes & stop reasons | 325 / 336 | `AcpPermissionMode` (`default`/`acceptEdits`/`bypassPermissions`/`plan`/`dontAsk`), `AcpStopReason` |
-| Plan & slash commands | 347 / 360 | `AcpPlanEntry`, `AcpAvailableCommand` |
-| Session model / modes / config options | 373 / 387 / 753 | `AcpSessionModelState`, `AcpSessionModesState`, `AcpConfigOption` |
-| MCP server config | 401–443 | `AcpMcpServerStdio` / `Http` / `Sse` union (`AcpMcpServerConfig`) |
-| Initialization | 449 / 467 / 498 | `AcpClientCapabilities`, `AcpAgentCapabilities`, `AcpImplementationInfo` |
-| Session updates | 560 / 964 | `AcpSessionUpdateType` (10), the `AcpSessionUpdate` union |
-| Tool calls | 575 / 817 | `AcpToolCallStatus`, `AcpToolCallKind`, `AcpToolCallContent` (`content`/`diff`/`terminal`) |
-| File system & terminals | 836 / 851 | `AcpReadTextFileParams`, `AcpTerminalCreateParams`, `AcpTerminalOutputResult` |
-| Permission request/response | 1003 / 1024 | `AcpPermissionRequest`, `AcpPermissionResponse`, `AcpPermissionOption` |
+| Group | Key types |
+| --- | --- |
+| Permission modes & stop reasons | `AcpPermissionMode` (`default`/`acceptEdits`/`bypassPermissions`/`plan`/`dontAsk`), `AcpStopReason` |
+| Plan & slash commands | `AcpPlanEntry`, `AcpPlanUpdateContent` (`items` / `markdown` with optional `path`), `AcpAvailableCommand` |
+| Session model / modes / config options | `AcpSessionModelState`, `AcpSessionModesState`, `AcpConfigOption` (`select` + `boolean`), `AcpConfigOptionCategory` (`mode`/`model`/`model_config`/`speed`/`thought_level`) |
+| MCP server & stateless MCP-over-ACP | `AcpMcpServerStdio` / `Http` / `Sse` / `Acp` (`AcpMcpServerConfig`), `AcpStatelessMessageMcpRequest`, `AcpStatelessMessageMcpOutcome`, `AcpDynamicMcpHostController` |
+| Initialization & authentication | `AcpClientCapabilities`, `AcpAgentCapabilities`, `AcpImplementationInfo`, `AcpAuthMethod` (`agent`/`terminal`), `AcpAuthStatus`, `AcpAuthAccount` |
+| Session updates (19 stable) | `AcpSessionUpdateType` & `AcpSessionUpdate` union (including `plan_update`/`plan_removed`, `notice`, `compaction_*`, `subagent_update`, `session_message*`) |
+| Tool calls | `AcpToolCallStatus`, `AcpToolCallKind`, `AcpToolCallContent` (`content`/`diff`/`terminal`) |
+| File system & terminals | `AcpReadTextFileParams`, `AcpTerminalCreateParams`, `AcpTerminalOutputResult` (`exitStatus: AcpTerminalExitStatus \| null`) |
+| Permission & elicitation | `AcpPermissionRequest`, `AcpPermissionResponse`, `AcpPermissionOption`, `AcpElicitationRequest`, `AcpElicitationResponse` |
 
 The `AcpSessionUpdate` union (`:964`) is the one that matters most downstream — it is the raw stream
 [`translators.ts`](./translation) converts into canonical events.

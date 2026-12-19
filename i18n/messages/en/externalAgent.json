@@ -1408,7 +1408,16 @@
       "cancelled": "Login cancelled"
     },
     "outputUnavailable": "Could not read login output. Retry, or check the native login process.",
-    "openLoginPage": "Open {url}"
+    "openLoginPage": "Open {url}",
+    "agentCompleted": "Signed in",
+    "launchArgsPreview": "Args: {args}",
+    "launchEnvPreview": "Env: {keys}",
+    "authState": {
+      "authenticated": "Signed in",
+      "unauthenticated": "Sign-in required",
+      "not_required": "No sign-in required",
+      "unknown": "Account status unknown"
+    }
   },
   "supportTier": {
     "executable": "Runs directly",

@@ -21596,7 +21596,16 @@
       },
       "terminalOutput": "登录终端输出",
       "title": "Agent 账号",
-      "unknown": "账号状态由 Agent 登录流程报告；进程已连接不代表账号已登录。"
+      "unknown": "账号状态由 Agent 登录流程报告；进程已连接不代表账号已登录。",
+      "agentCompleted": "已登录",
+      "launchArgsPreview": "附加参数：{args}",
+      "launchEnvPreview": "环境变量：{keys}",
+      "authState": {
+        "authenticated": "已登录",
+        "unauthenticated": "需要登录",
+        "not_required": "无需登录",
+        "unknown": "账号状态未知"
+      }
     },
     "availableCommands": "可用命令",
     "builtIn": "内置",

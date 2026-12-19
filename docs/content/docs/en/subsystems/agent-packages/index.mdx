@@ -176,6 +176,6 @@ The full matrix, per ecosystem and satellite registry, is in
 | `pnpm sidecar:typecheck`, `pnpm sidecar:test` | strict sidecar types; a spawned host with the SDK unresolvable runs an AI SDK turn and refuses Claude-only work |
 | `pnpm audit:external-agent-runtimes` | the runtime and preset catalog, generated rows included (`--check`) |
 | `pnpm audit:agent-capabilities` | the capability manifest, generated rows included (`--check`), against the vocabulary, the registered protocols and the Rust allowlists |
-| `pnpm check:acp-v1-contract` | the pinned ACP v1 schema and SDK, and that the ACP client (`packages/agent-acp/src/client.ts`) and the companion's handler cover every stable method |
+| `pnpm check:acp-v1-contract` | the pinned ACP v1.38 schema and SDK 2.15.0, verifying the ACP client (`packages/agent-acp/src/client.ts`) and the companion server (`crates/cognia-companion/src/acp/handler.rs`) independently against every stable method, paired with the live SDK Zod conformance harness (`lib/ai/agent/external/runtimes/acp/acp-sdk-conformance-harness.ts`) |
 | `lib/workflow/nodes/teams/team-runtime-port.test.ts` | `lib/workflow` imports nothing from the Agent Team |
 | `pnpm test` | package suites run co-located in Jest's `node` project; `audit:colocated-tests` does not scan `packages/`, so that convention is held by review, not by a gate |

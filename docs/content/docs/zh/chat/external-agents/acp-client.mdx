@@ -1,6 +1,6 @@
 ---
 title: ACP 客户端
-description: AcpClientAdapter（acp-client.ts，2632 行）—— Agent Client Protocol 客户端。JSON-RPC 2.0 走换行分隔的 stdio、initialize/session.new/prompt-turn 流程、Agent 反调进来的客户端侧 fs 与 terminal 处理器、权限桥、不稳定的 session/list·fork·resume 扩展，以及 session/update 通知如何变成规范事件流。
+description: AcpClientAdapter（packages/agent-acp/src/client.ts）—— 基于宿主端口的 Agent Client Protocol v1（schema v1.38.0）客户端。经 JsonRpcPeer 传输 JSON-RPC 2.0、initialize/session/prompt 流程、客户端侧反转 fs/terminal/permission/elicitation 与无状态 MCP-over-ACP 处理器、subagent 子会话继承，以及全部 19 种规范 session/update 更新。
 ---
 
 # ACP 客户端
@@ -8,138 +8,133 @@ description: AcpClientAdapter（acp-client.ts，2632 行）—— Agent Client P
 <Status variant="stable" />
 
 <TLDR>
-  `AcpClientAdapter`（`acp-client.ts:286`）讲 [Agent Client Protocol](https://agentclientprotocol.com)：
-  **JSON-RPC 2.0** 以**换行分隔 JSON** 成帧（`:1747` 的 `split("\n")`）。在桌面上它经 Rust 桥拉起 Agent
-  CLI（`:397` 的 `spawn_external_agent` invoke），并监听 `external-agent://stdout|stderr|exit`；远程
-  Agent 走 http/ws/sse。连接握手发送 `initialize`，`protocolVersion: 1`（`:714`），并通告客户端的 `fs` +
-  `terminal` 能力（仅在 Tauri 下，`:704`）。ACP **反转**了通常的客户端/服务端角色：一旦会话运行，*Agent*
-  反过来调进 Cognia 执行 `fs/read_text_file`、`terminal/create` 与 `session/request_permission`——全部由
-  `handleAgentRequest`（`:1796`）派发。流式以 `session/update` 通知到达，`handleSessionUpdate`（`:2128`）
-  把它们变成 Manager 产出的规范 `ExternalAgentEvent` 流。
+  `AcpClientAdapter`（`packages/agent-acp/src/client.ts`，由
+  `lib/ai/agent/external/integrations/acp.ts` 接入应用）实现 **ACP v1（`schema-v1.38.0`，
+  `@agentclientprotocol/sdk@2.15.0`）**，通过共享的 `JsonRpcPeer`
+  （`packages/agent-runtime-kit/src/json-rpc-peer.ts`）传输 **JSON-RPC 2.0**。在桌面端、CLI 与
+  headless 宿主上通过 `AgentProcessHost` 端口拉起 stdio Agent 进程；远程 Agent 走 HTTP、WebSocket
+  或 SSE。握手阶段发送 `protocolVersion: 1`，并按宿主能力默认通告稳定能力（`fs`、`terminal`、
+  `auth.terminal`、`elicitation`、`plan`、`subagents` 以及
+  `session.{configOptions.boolean,compaction,notices}`）。ACP **反转**了通常的客户端/服务端角色：
+  会话运行期间，*Agent* 反调进 Cognia 执行 `fs/*`、`terminal/*`、`session/request_permission`、
+  `elicitation/create` 与 `mcp/message`——由 `routeAgentRequest` 派发。流式更新以
+  `session/update`（全部 19 种 v1.38 稳定变体）与 `auth/status_update` 到达，并归一化为规范
+  `ExternalAgentEvent` 流。
 </TLDR>
 
 <StatGrid>
-  <Stat label="文件体量" value="2632 行" hint="lib/ai/agent/external/runtimes/acp/acp-client.ts" />
-  <Stat label="协议版本" value="1" hint="initialize 中发送，acp-client.ts:714" />
-  <Stat label="客户端侧处理器" value="8" hint="fs ×2 · terminal ×5 · permission ×1 —— switch :1796" />
-  <Stat label="会话更新种类" value="11" hint="handleSessionUpdate switch :2128" />
-  <Stat label="请求超时" value="30s" hint="sendRequest 默认 :1630 · permission 300s :2001" />
-  <Stat label="最大重连" value="3" hint="指数退避，attemptReconnection :2602" />
+  <Stat label="所属包" value="@cognia/agent-acp" hint="packages/agent-acp/src/client.ts · ADR-0217 宿主端口" />
+  <Stat label="协议与 schema" value="v1 (1.38.0)" hint="SDK 2.15.0 · 由 check:acp-v1-contract 与 SDK Zod 套件校验" />
+  <Stat label="反转处理器" value="12" hint="fs ×2 · terminal ×5（含遗留 write）· permission · elicitation · mcp" />
+  <Stat label="稳定更新变体" value="19" hint="handleSessionUpdate 覆盖全部 v1.38 SessionUpdate 鉴别值" />
+  <Stat label="人工决策等待" value="30 分钟" hint="USER_DECISION_TIMEOUT_MS · 等待期间暂停回合非活跃超时" />
+  <Stat label="最大重连" value="3" hint="遵循 config.retryConfig 与快速崩溃熔断（RAPID_EXIT_THRESHOLD_MS）" />
 </StatGrid>
 
 ## 传输与成帧
 
-适配器继承 `BaseProtocolAdapter`，并声明 `protocol = "acp"`。`connect`（`:327`）根据传输方式选择不同路径：
+`AcpClientAdapter` 继承 `BaseProtocolAdapter`（`protocol = "acp"`），仅通过注入的 `AcpClientDeps`
+端口访问宿主能力（进程、受限工作区文件、原生终端、fetch、WebSocket 工厂、能力真值、审批策略、
+PII 出站闸门与可选动态 MCP 控制器）：
 
-- **stdio（桌面）** —— `connectViaStdio`（`:377`）以 `buildSpawnArgs`（`:271`，那个幂等追加 `--bare`/`--debug` 的导出纯辅助）给出的拉起参数 invoke `spawn_external_agent`（`:397`），然后订阅 `external-agent://stdout` → `handleIncomingMessage`（`:410`）。
-- **http / websocket / sse** —— `connectViaNetwork`（`:447`）用于远程 Agent，连接探测期间容忍 404/405（`:462`）。
+- **stdio（桌面 / CLI / headless / 配对 Host）** —— `connectViaStdio` 通过 `processHost.spawn`
+  拉起进程（`buildSpawnArgs` 幂等追加 `--bare`/`--debug`），重载时回收孤儿进程，并将按行切分的
+  `onStdoutLine` 喂给 `peer.ingest(...)`。
+- **http / websocket / sse** —— `connectViaNetwork` 先探测 `/health`（容忍 404/405），再经走代理且带
+  认证头的 `openWebSocket` 或 `streamFetch` SSE 流将帧送入 `JsonRpcPeer`。
 
-入站字节被缓冲，并在 `processMessageBuffer`（`:1739`/`:1747`）按 `\n` 切分；每行 JSON 解析后由 `routeMessage`（`:1752`）路由：一个带非空 `id` **且**带 `method` 的对象是**Agent→客户端请求**（见反转处理器）；带 `method` 而无 `id` 的是**通知**（见流式）；裸 `id` 是对我方某请求的**响应**（`handleResponse` `:1777`）。
+`JsonRpcPeer` 负责 JSON-RPC 2.0 请求关联、非活跃超时、并发 Agent→客户端请求
+（`concurrentServerRequests: true`）以及双向 `$/cancel_request` 隔离：收到的 `$/cancel_request`
+仅取消对端发起的入站请求（`cancelInboundRequest`），绝不会误取消客户端自己的出站请求 ID。入站信封
+由 `validateAcpV1Envelope`（`packages/agent-acp/src/wire-codec.ts`）校验，仅允许 JSON-RPC 错误响应携带
+`id: null`，同时保留未知 `_meta` 与未来字段。
 
-## 握手与 prompt turn
+## 握手、认证与会话生命周期
 
 ```mermaid
 sequenceDiagram
   participant M as ExternalAgentManager
   participant C as AcpClientAdapter
-  participant P as Rust spawn 桥
+  participant P as AgentProcessHost
   participant G as Agent CLI
 
-  M->>C: connect() :327
-  C->>P: spawn_external_agent :397
-  P->>G: exec (npx @zed-industries/codex-acp …)
-  C->>C: 监听 external-agent://stdout :410
-  C->>G: initialize {protocolVersion:1, clientCapabilities} :723
-  G-->>C: agentCapabilities + authMethods :729
-  M->>C: createSession() :837
-  C->>G: session/new {cwd, mcpServers, _meta} :854
-  G-->>C: {sessionId, models?, modes?} :864
-  M->>C: prompt(session, message) :926
-  C->>G: session/prompt {content blocks} :1134
-  loop 流式
-    G-->>C: session/update 通知 :2348
-    C->>C: handleSessionUpdate :2128
-    C-->>M: emit ExternalAgentEvent :2555
+  M->>C: connect()
+  C->>P: processHost.spawn(...)
+  P->>G: exec (ACP agent)
+  C->>G: initialize {protocolVersion:1, clientCapabilities}
+  G-->>C: agentCapabilities + authMethods
+  opt 通告 auth.status
+    C->>G: auth/status
+    G-->>C: {state, accounts}
   end
-  G-->>C: prompt 响应 resolve
-  C-->>M: emit done {stopReason} :1140
+  M->>C: createSession()
+  C->>G: session/new {cwd, additionalDirectories?, mcpServers, systemPrompt?}
+  G-->>C: {sessionId, configOptions?, modes?}
+  M->>C: prompt(session, message)
+  C->>G: session/prompt {sessionId, prompt}
+  loop 流式
+    G-->>C: session/update（19 种稳定变体）
+    C-->>M: emit ExternalAgentEvent
+  end
+  G-->>C: prompt 响应 {stopReason, usage?}
+  C-->>M: emit done {stopReason, tokenUsage?}
 ```
 
-| 方法 | 行 | 发送 / 接收 |
-| --- | --- | --- |
-| `initialize` | 702 | `{protocolVersion:1, clientCapabilities, clientInfo}`；存 `_protocolVersion`/`_agentCapabilities`/`_authMethods`（`:729`）。客户端能力 = `{fs:{read,write}, terminal:true}` 仅在 Tauri 下（`:704`）。 |
-| `session/new`（`createSession`） | 837 | `{cwd, mcpServers, _meta}`（meta 经 `buildSessionRequestMeta` `:590`）；从 `configOptions`/`modes` 推导初始模式（`:864`）。 |
-| `session/load`（`loadSession`） | 1286 | 由 `_agentCapabilities.loadSession` 把守（缺失则抛）；状态经后续 `session/update` 恢复。 |
-| `prompt`（本轮） | 926 | 异步生成器：构建内容块（text/image/resource + 注入文件，`:967`），发射后不管地发 `session/prompt`（`:1026`/`:1134`），产出排队事件，resolve 成 `done`（`:1140`）。 |
-| `cancel` | 1117 | 通知 `session/cancel`（`:1124`），仅在执行中。 |
-| `authenticate` | 741 | 对 `_authMethods` 校验，发 `authenticate {method, …credentials}`（`:753`）。 |
-
-`prompt` **不**内联等待 `session/prompt` 请求——其响应是*本轮结束*信号，而真正内容在请求与其 resolve 之间以通知形式流入。
+| 方法 | 客户端行为 |
+| --- | --- |
+| `initialize` | 协商 `protocolVersion: 1`（不通告 v2），发送 `resolveAcpFeatureProfile` 计算的能力（宿主支持时默认开启 `fs`、`terminal`、`auth.terminal`、`elicitation.{form,url}`、`plan`、`subagents`、`session.{configOptions.boolean,compaction,notices}`；`providers`/`dynamicMcp`/`nes`/`sessionFork` 需显式 opt-in）。 |
+| `authenticate` / `auth/status` / `logout` | 同时支持 `type: "agent"` 协议认证（`authenticate({ methodId })`）与 `type: "terminal"` 终端登录（按 ACP Launch Safety 拦截 `PATH`、`LD_*`、`DYLD_*`、`NODE_OPTIONS`、`HTTPS_PROXY`、`SSL_CERT_FILE` 等高危 env 覆盖）；支持 `getAuthStatus()`（`auth/status`）、实时 `auth/status_update` 通知与 `logout`。 |
+| `session/new` / `session/load` / `session/resume` | 发送绝对路径 `cwd`、归一化后的 `mcpServers`（始终带 `env`/`headers` 数组）、可选 `additionalDirectories`；当 Agent 通告 `sessionCapabilities.systemPrompt` 时，发送顶层 `systemPrompt: { mode: "append", content: [{ type: "text", text }] }`（含 `briefMode`），并避免首轮用户消息重复注入任务上下文。当 Agent 不支持 `session/resume` 但支持 `loadSession` 时自动回退到 `session/load`。 |
+| `session/list` / `session/close` / `session/delete` / `session/set_title` | 稳定 v1 生命周期方法（`session/list` 自动翻页；`session/set_title` 存储并返回 Agent 归一化后的 `{ title }`；`session/close` 级联清理子 subagent 会话与会话终端）。 |
+| `session/fork` | 受 `sessionCapabilities.fork` 把守的不稳定扩展，带不支持缓存与厂商 fork 策略。 |
+| `session/set_config_option` / `session/set_mode` | 支持 `select`（含 `mode`、`model`、`model_config`、`speed`、`thought_level` 分类与分组选项）与 `boolean` 配置项；保留遗留 `session/set_mode` / `session/set_model` 以兼容旧 Agent。 |
+| `session/prompt` / `session/cancel` | 拒绝空 `prompt: []`，所有出站帧经 PII 闸门检查；等待人工权限/elicitation 时暂停回合非活跃计时器；发送 `session/cancel` 后保持执行态直到权威 `session/prompt` 响应返回。 |
 
 ## 反转处理器 —— Agent 反调进来
 
-这是 ACP 区别于普通 RPC 客户端之处：一旦本轮运行，Agent 把请求发**给 Cognia**。`handleAgentRequest`（`:1796`）是那个 switch。
+会话激活后，Agent 经 `dispatchAgentRequest` → `routeAgentRequest` 向 Cognia 发起 JSON-RPC 请求。
+错误按 ACP 语义返回类型化错误码（`-32601` 不支持方法/端口、`-32602` 参数无效、`-32002` 未知会话/终端/资源、`-32800` 已取消），不再一律压平为 `-32603`。
 
-| ACP 方法 | 处理器（行） | 桥接到 |
+| ACP 方法 | 处理器 | 桥接到 |
 | --- | --- | --- |
-| `fs/read_text_file` | `handleReadTextFile`（1891） | Tauri `readTextFile`；遵循 `line`/`limit` 切片（`:1899`）；浏览器 → 抛错。 |
-| `fs/write_text_file` | `handleWriteTextFile`（1915） | Tauri `writeTextFile`。 |
-| `session/request_permission` | `handlePermissionRequest`（1931） | 权限桥（见下）。 |
-| `terminal/create` | `handleTerminalCreate`（2034） | `acpTerminalCreate` → `{terminalId}`。 |
-| `terminal/output` | `handleTerminalOutput`（2057） | `acpTerminalOutput`。 |
-| `terminal/kill` | `handleTerminalKill`（2072） | `acpTerminalKill`。 |
-| `terminal/release` | `handleTerminalRelease`（2084） | `acpTerminalRelease`。 |
-| `terminal/wait_for_exit` | `handleTerminalWaitForExit`（2096） | `acpTerminalWaitForExit` → `{exitCode, exitStatus}`。 |
-| `_` 前缀扩展 | `extensionHandlers.get(method)`（1839） | 插件经 `registerExtensionHandler`（`:1584`）登记；未知 → `-32601`。 |
-
-终端方法桥接到 `@/lib/native/external-agent`，后者调用 Rust 的 ACP-terminal 子协议（`src-tauri/src/external_agent/commands.rs` 里的 `acp_terminal_*`）。成功的处理器结果以 `sendResponse`（`:1862`）回传；抛错变成 `-32603`（`:1855`）。
+| `fs/read_text_file` | `handleReadTextFile` | 限制在 `[cwd, ...additionalDirectories]` 内的 `files.readText`；校验 1-based `line` 与非负 `limit`。 |
+| `fs/write_text_file` | `handleWriteTextFile` | 限制在会话根目录内的 `files.writeText`。 |
+| `session/request_permission` | `handlePermissionRequest` | 权限桥（模式格、配置 allow/ask 规则、30 分钟决策等待）。 |
+| `elicitation/create` | `handleElicitationRequest` | 经 `packages/agent-runtime-kit/src/elicitation.ts` 归一化并校验的表单与 HTTPS URL elicitation（拦截密钥类字段，校验 `minLength`/`maxLength`/`pattern`/`format`/严格 ISO 日历日期/`minimum`/`maximum`）；配套 `elicitation/complete` 通知结束已跟踪的 URL 流程。 |
+| `terminal/create` / `output` / `kill` / `release` / `wait_for_exit` | `handleTerminal*` | `AgentTerminalHost` → `crates/cognia-external-agent/src/terminal.rs`（桌面）或 `cli/src/runtime/external/pty-terminals.ts`（CLI）。运行中 `terminal/output` 返回 `exitStatus: null`，退出信号为 POSIX 名称，stdout/stderr 经分块 `VecDeque` `BoundedOutputBuffer` 持续排空并在退出时保留 250 ms EOF 刷新宽限。 |
+| `mcp/message`（含遗留 `mcp/connect`、`mcp/disconnect`） | `handleDynamicMcp*` | `CogniaAcpDynamicMcpController`（`lib/ai/agent/external/runtimes/acp/acp-dynamic-mcp-controller.ts`）：支持 ACP v1.24+ 无状态请求级 `mcp/message`（`serverId`、`requestId`、含后代 subagent 的 `sessionId`/`toolCallId` 归因、 `{ result } \| { error }` 载体），同时兼容遗留 `connectionId` 连接。 |
+| `_` 前缀扩展 | `extensionHandlers` / 厂商 elicitation | 经 `registerExtensionHandler` 注册；未知方法返回 `-32601`。 |
 
 ## 权限桥
 
-当 Agent 想跑一个工具时，它发 `session/request_permission`。`handlePermissionRequest`（`:1931`）是那座桥：
+`handlePermissionRequest` 强制执行宿主权限上限与厂商配置：
 
-1. **先自动判定。** `bypassPermissions` 模式自动选一个 allow 选项（`:1984`）；`acceptEdits` + 写类工具也自动选（`:1994`）。
-2. **否则把它呈上。** 它把参数归一化成一个 `AcpPermissionRequest`（`:1963`）、发射一个 `permission_request` 事件（`:2017`）、返回一个按 `requestId` 存进 `pendingPermissions` 的 Promise（`:2009`），并带一个 **5 分钟**超时 resolve 成 `cancelled`（`:2001`）。
-3. **解析。** `respondToPermission`（`:1067`）查到待决 Promise 并 resolve 成 `{outcome: granted ? "selected" : "cancelled", optionId}`（`:1071`），随后发射 `permission_response`（`:1077`）。
+1. **先做模式与策略判定。** `plan` 自动拒绝；配置的 `requireApprovalFor`（`"ask"`）始终弹窗；`dontAsk` 仅放行预批准 allow-list；`bypassPermissions` 自动允许；`acceptEdits` 自动放行读/写文件类工具，执行/网络类仍弹窗。
+2. **呈交人工决策。** 发出 `permission_request`（Agent 省略 `rawInput` 时恢复仅供展示的 `inputPreview`），并在最长 30 分钟等待窗口（`USER_DECISION_TIMEOUT_MS`）内暂停回合非活跃计时器。
+3. **解析。** `respondToPermission` 以 `{ outcome: "selected", optionId }` 或 `{ outcome: "cancelled" }` 结算，并广播 `permission_response`。
 
-挑哪个 allow 选项由 `pickAllowPermissionOption`（`:1605`）决定：优先 `allow_once`、再默认 `allow`、再任意 `allow`。这是 [hooks 闸门](./observability-hooks) 在 Manager 里拦截的接缝——一个 settings.json `PreToolUse` hook 能在用户看到请求*之前*就拒绝。
+## 流式 —— `session/update` → 事件
 
-## 会话扩展
+`handleSessionUpdate` 覆盖全部 19 种 ACP v1.38 稳定更新变体：
 
-`session/list`、`session/fork`、`session/resume` 是**不稳定**的 ACP 扩展。适配器追踪逐方法支持（`createDefaultSessionExtensionSupport` `:253`，探测前全为 `"unknown"`），并在 Agent 未实现某个时静默降级。
+| ACP 更新 | 客户端行为 |
+| --- | --- |
+| `agent_message_chunk` / `user_message_chunk` | 发出 `message_delta`（用户文本块带 `role: "user"`），非文本块发 `content_block_delta`。 |
+| `agent_thought_chunk`（含遗留 `thought_message_chunk`） | 发出 `thinking`（或思考通道 `content_block_delta`）。 |
+| `tool_call` / `tool_call_update` | 发出 `tool_use_start`、`tool_call_update` / `tool_use_delta` 与 `tool_result`，在起止事件中一致使用规范 `ToolCall.name`（缺省回退 `title`）。 |
+| `plan` / `plan_update` / `plan_removed` | 发出 `plan_update`，支持遗留 entries、带 ID 的 `items` 计划与带可选 `path` 的 `markdown` 计划（兼容接收遗留 `file`）。 |
+| `subagent_update` / `session_message` / `session_message_chunk` | 在 `_sessions` 中注册子会话，未设置时继承父会话 `cwd`/`additionalDirectories`/权限模式，支持子会话发起 `fs/*`/`terminal/*`/无状态 `mcp/message`，并在父会话关闭时级联清理。 |
+| `compaction_update` / `compaction_summary_chunk` | 在会话元数据中记录压缩状态并发出 `compaction_update` / `compaction_summary_chunk`。 |
+| `notice` | 将实时用户通知投影为 `extension_ui_update`。 |
+| `available_commands_update` / `current_mode_update` / `config_option_update` | 过滤无变化的镜像重发，发出 `commands_update`、`mode_update`、`config_options_update`。 |
+| `usage_update` / `session_info_update` | 记录上下文占用、费用与单轮 token 增量，按补丁语义更新标题/时间戳/元数据。 |
 
-| 扩展 | 方法（行） | 行为 |
-| --- | --- | --- |
-| `session/list` | `listSessions`（1324） | 若已缓存不支持则短路；遇 `-32601`/unsupported，缓存 `"unsupported"` 并抛一个类型化的 `UnsupportedSessionExtensionError`。 |
-| `session/fork` | `forkSession`（1372） | 由 `sessionCapabilities.fork === false` 把守；相同错误分类。 |
-| `session/resume` | `resumeSession`（1457） | 当存在 `loadSession` 能力时回退到 `session/load`（`:1466`、`:1538`）而非失败。 |
+## 校验与一致性测试
 
-错误分类委托给 [`session-extension-errors.ts`](./canonical-readiness)（`isExternalAgentMethodNotFoundError`、`isExternalAgentSessionExtensionUnsupportedForMethod`）。
-
-## 流式 —— session/update → 事件
-
-通知经 `handleNotification`（`:2117`）→ `notificationToEvent`（`:2341`）路由。主路径是 `session/update`（`:2348`）→ `handleSessionUpdate`（`:2128`），一个对 `update.sessionUpdate` 的 switch：
-
-| ACP 更新 | → 规范事件 | 行 |
-| --- | --- | --- |
-| `agent_message_chunk` | `message_delta`（文本） | 2139 |
-| `thought_message_chunk` | `thinking` | 2151 |
-| `user_message_chunk` | `message_delta` | 2159 |
-| `tool_call` | `tool_use_start` | 2171 |
-| `tool_call_update`（completed/error/failed） | `tool_result` | 2199 |
-| `tool_call_update`（其他） | `tool_call_update` / `tool_use_delta` | 2217 / 2232 |
-| `plan` | `plan_update`（带进度 %） | 2253 |
-| `available_commands_update` | `commands_update` | 2272 |
-| `current_mode_update` | `mode_update` | 2297 |
-| `config_options_update` | `config_options_update` | 2321 |
-
-`emitEvent`（`:2555`）把事件扇出到逐会话监听器；`prompt` 生成器已在 `:965` 注册了它的监听器，并产出落进其队列的一切。遗留通知方法（`message/*`、`tool/*`、`thinking`、`progress`、`error`）也在 `notificationToEvent`（`:2351`–`:2504`）里映射，以兼容早于统一 `session/update` 的 Agent。
-
-## 可靠性
-
-- **请求超时** —— `sendRequest` 默认 30 秒（`:1630`）；`healthCheck` 以 5 秒 ping（`:1574`）。
-- **进程退出** —— `handleProcessExit`（`:2575`）拒绝所有待决请求、标记会话关闭，并（若 `restartOnCrash`）触发 `attemptReconnection`（`:2602`），指数退避至多 3 次（`:2608`）。
-- **断开清理** —— 把待决权限清成 `cancelled`、待决请求，以及扩展支持缓存（`:821`–`:827`）。
+- **`pnpm check:acp-v1-contract`** 校验锁定的 `protocol/acp/v1/contract.json`（`schema-v1.38.0`、
+  `@agentclientprotocol/sdk@2.15.0`），并**分别**校验 ACP 客户端与 Companion 服务端覆盖率。
+- **`lib/ai/agent/external/runtimes/acp/acp-sdk-conformance-harness.ts`** 将真实的
+  `AcpClientAdapter` 直接连到 `@agentclientprotocol/sdk` 带 Zod 校验的 v1.38 `agent(...)` 运行时。
 
 ## 官方 Antigravity ACP
 

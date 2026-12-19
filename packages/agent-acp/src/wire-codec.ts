@@ -5,6 +5,8 @@ type AcpMethodStability = "stable" | "feature_gated" | "legacy" | "future"
 const STABLE_METHODS = new Set<string>([
   "initialize",
   "authenticate",
+  "auth/status",
+  "auth/status_update",
   "session/new",
   "session/load",
   "session/list",
@@ -13,6 +15,7 @@ const STABLE_METHODS = new Set<string>([
   "session/close",
   "session/set_mode",
   "session/set_config_option",
+  "session/set_title",
   "session/prompt",
   "session/cancel",
   "logout",
@@ -25,12 +28,12 @@ const STABLE_METHODS = new Set<string>([
   "terminal/release",
   "terminal/wait_for_exit",
   "terminal/kill",
+  "elicitation/create",
+  "elicitation/complete",
   "$/cancel_request",
 ])
 
 const FEATURE_GATED_METHODS = new Set<string>([
-  "elicitation/create",
-  "elicitation/complete",
   "providers/list",
   "providers/set",
   "providers/disable",
@@ -38,6 +41,14 @@ const FEATURE_GATED_METHODS = new Set<string>([
   "mcp/message",
   "mcp/disconnect",
   "session/fork",
+  "session/options",
+  "session/archive",
+  "session/unarchive",
+  "session/status",
+  "quota/status",
+  "quota/status_update",
+  "proxy/initialize",
+  "proxy/successor",
   "nes/start",
   "nes/suggest",
   "nes/accept",
@@ -50,7 +61,7 @@ const FEATURE_GATED_METHODS = new Set<string>([
   "document/didFocus",
 ])
 
-const LEGACY_METHODS = new Set(["session/set_model", "session/fork", "terminal/write"])
+const LEGACY_METHODS = new Set(["session/set_model", "terminal/write"])
 
 export const ACP_PROTOCOL_REGISTRY = Object.freeze({
   v1: Object.freeze({ protocolVersion: 1 satisfies ProtocolVersion, advertised: true }),
@@ -88,10 +99,6 @@ export function validateAcpV1Envelope(value: unknown): AnyMessage {
   }
 
   const hasId = Object.prototype.hasOwnProperty.call(message, "id")
-  if (hasId && typeof message.id !== "string" && typeof message.id !== "number") {
-    throw new AcpWireValidationError("ACP request/response id must be a string or number")
-  }
-
   const hasMethod = Object.prototype.hasOwnProperty.call(message, "method")
   if (hasMethod && typeof message.method !== "string") {
     throw new AcpWireValidationError("ACP method must be a string")
@@ -111,6 +118,18 @@ export function validateAcpV1Envelope(value: unknown): AnyMessage {
   }
   if (isResponse && "result" in message && "error" in message) {
     throw new AcpWireValidationError("ACP response cannot contain both result and error")
+  }
+  // JSON-RPC 2.0 & ACP v1 RequestId permit `id: null` exclusively on error
+  // responses (e.g. -32700 parse error / -32600 invalid request); requests and
+  // success responses must carry a string or numeric id.
+  if (hasId) {
+    const validId =
+      typeof message.id === "string" ||
+      typeof message.id === "number" ||
+      (message.id === null && isResponse && "error" in message)
+    if (!validId) {
+      throw new AcpWireValidationError("ACP request/response id must be a string or number")
+    }
   }
 
   return value as AnyMessage

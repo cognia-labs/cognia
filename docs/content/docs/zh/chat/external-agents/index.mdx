@@ -38,7 +38,7 @@ description: 第三种 Agent 运行时——Cognia 如何把外部 CLI Agent（C
 
 它们都实现 `ProtocolAdapter` 接口（`protocol-adapter.ts:32`），因此 Manager 及上层的聊天、插件和 Agent Teams 不按协议分别实现。这套架构满足以下三条约束：
 
-1. **Agent 是一个外来进程。** 它的文件系统、终端、权限模型都归它自己；Cognia 是*客户端*。ACP 反转了通常的方向——Agent 反过来调**进** Cognia 来执行 `fs/read_text_file`、`terminal/create`、`session/request_permission`（`acp-client.ts:1796`）。Cognia 必须作为一个守规矩的 ACP 客户端来应答。
+1. **Agent 是一个外来进程。** 它的文件系统、终端、权限模型都归它自己；Cognia 是*客户端*。ACP 反转了通常的方向——Agent 反过来调**进** Cognia 来执行 `fs/read_text_file`、`terminal/create`、`session/request_permission`、`elicitation/create` 与 `mcp/message`（`packages/agent-acp/src/client.ts`）。Cognia 必须作为一个守规矩的 ACP v1（schema v1.38.0）客户端来应答。
 2. **静态导出没有服务端。** `next.config.ts` 强制 `output: "export"`；拉起子进程需要进程宿主。桌面端是 `src-tauri/src/external_agent/` 里的纯透传；`cognia` CLI 与 headless Host 经 Node 拉起。与 Host 配对的浏览器或手机在该 Host 上运行对话（`external_agent_run_turn`），并渲染 Host 发布的帧；两者都没有的壳看到的是 `transport_blocked`。
 3. **每种运行时在下游都必须长得一样。** 聊天渲染器、trace 仪表盘、权限弹窗都不能关心一次对话来自 Claude-SDK 还是 Codex 子进程。于是外部运行时**把一切归一化**——事件、有效性、分支判定——成内置 Agent 已经在产出的相同形状。
 
@@ -67,7 +67,7 @@ flowchart TB
   subgraph PROTO["协议层 (ProtocolAdapter — protocol-adapter.ts:32)"]
     direction LR
     REG["registry.create<br/>protocol-adapter.ts:499"]
-    ACP["AcpClientAdapter<br/>acp-client.ts:286"]
+    ACP["AcpClientAdapter<br/>packages/agent-acp/src/client.ts"]
     OC["OpenCodeClientAdapter<br/>opencode-client.ts:122"]
   end
 

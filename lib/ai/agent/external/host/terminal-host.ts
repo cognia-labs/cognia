@@ -20,6 +20,13 @@ import {
 } from "@/lib/native/external-agent"
 import { supportsAgentTerminal } from "../agent-transport"
 
+/** Convert `AgentTerminalHost`'s millisecond timeout onto the native command's seconds parameter. */
+function timeoutMsToSeconds(timeoutMs?: number): number | undefined {
+  if (timeoutMs === undefined) return undefined
+  if (timeoutMs <= 0) return 0
+  return Math.ceil(timeoutMs / 1000)
+}
+
 /** The terminal host every app-side integration gets. */
 export function createNativeTerminalHost(): AgentTerminalHost {
   return {
@@ -40,7 +47,8 @@ export function createNativeTerminalHost(): AgentTerminalHost {
     kill: (terminalId) => acpTerminalKill(terminalId),
     isRunning: (terminalId) => acpTerminalIsRunning(terminalId, true),
     release: (terminalId) => acpTerminalRelease(terminalId),
-    waitForExit: (terminalId, timeoutMs) => acpTerminalWaitForExit(terminalId, timeoutMs),
+    waitForExit: (terminalId, timeoutMs) =>
+      acpTerminalWaitForExit(terminalId, timeoutMsToSeconds(timeoutMs)),
     closeSession: (sessionId) => cleanupSessionTerminals(sessionId),
   }
 }

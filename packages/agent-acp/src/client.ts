@@ -142,6 +142,7 @@ import type {
   AcpAgentCapabilities,
   AcpImplementationInfo,
   AcpAuthMethod,
+  AcpAuthStatus,
   AcpTerminalAuthState,
   AcpListProvidersResponse,
   AcpSetProviderRequest,
@@ -166,6 +167,8 @@ import type {
   AcpMessageMcpRequest,
   AcpMessageMcpResponse,
   AcpMessageMcpNotification,
+  AcpStatelessMessageMcpRequest,
+  AcpStatelessMessageMcpNotification,
   AcpDynamicMcpConnectionState,
   AcpDynamicMcpHostController,
   AcpSessionUpdate,
@@ -671,6 +674,42 @@ function createDefaultSessionExtensionSupport(): ExternalAgentSessionExtensionSu
   }
 }
 
+/**
+ * Env variables that ACP v1 Launch Safety (`authentication.mdx`) forbids an
+ * agent's `terminal` auth descriptor from overriding silently, because they
+ * alter executable resolution, dynamic linking, interpreter startup, or proxy
+ * / TLS trust.
+ */
+const TERMINAL_AUTH_FORBIDDEN_ENV_KEYS = new Set([
+  "PATH",
+  "PATHEXT",
+  "NODE_OPTIONS",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "RUBYOPT",
+  "PERL5OPT",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+])
+
+function isUnsafeTerminalAuthEnvKey(key: string): boolean {
+  const upper = key.toUpperCase()
+  return (
+    TERMINAL_AUTH_FORBIDDEN_ENV_KEYS.has(upper) ||
+    upper.startsWith("LD_") ||
+    upper.startsWith("DYLD_")
+  )
+}
+
 function normalizeAgentCapabilities(
   value: AcpInitializeResult["agentCapabilities"]
 ): AcpAgentCapabilities | undefined {
@@ -686,7 +725,11 @@ function normalizeAgentCapabilities(
         }
       : undefined,
     mcpCapabilities: value.mcpCapabilities
-      ? { http: value.mcpCapabilities.http, sse: value.mcpCapabilities.sse }
+      ? {
+          http: value.mcpCapabilities.http,
+          sse: value.mcpCapabilities.sse,
+          ...(value.mcpCapabilities.acp !== undefined ? { acp: value.mcpCapabilities.acp } : {}),
+        }
       : undefined,
     sessionCapabilities: session
       ? {
@@ -695,12 +738,20 @@ function normalizeAgentCapabilities(
           close: session.close ? { ...session.close } : undefined,
           delete: session.delete ? { ...session.delete } : undefined,
           list: session.list ? { ...session.list } : undefined,
+          title: session.title ? { ...session.title } : undefined,
+          options: session.options ? { ...session.options } : undefined,
+          systemPrompt: session.systemPrompt ? { ...session.systemPrompt } : undefined,
           additionalDirectories: session.additionalDirectories
             ? { ...session.additionalDirectories }
             : undefined,
         }
       : undefined,
-    auth: value.auth ? { logout: value.auth.logout != null ? {} : undefined } : undefined,
+    auth: value.auth
+      ? {
+          ...(value.auth.logout != null ? { logout: {} } : {}),
+          ...(value.auth.status != null ? { status: {} } : {}),
+        }
+      : undefined,
   }
 }
 
@@ -962,6 +1013,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   private ambiguousTerminalSessions = new Set<string>()
   private featureProfile?: AcpFeatureProfile
   private _authRequired = false
+  private _authStatus?: AcpAuthStatus
   private terminalAuthState?: AcpTerminalAuthState
   private terminalAuthPending = false
   /** Forks whose MCP servers are bound by reload when they first execute. */
@@ -970,6 +1022,28 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   private readonly pendingSessionResumes = new Map<string, symbol>()
   private dynamicMcpConnections = new Map<string, AcpDynamicMcpConnectionState>()
   private dynamicMcpServerSessions = new Map<string, string>()
+  /** Parent ownership of announced ACP subagent child sessions (`childId -> parentId`). */
+  private subagentParents = new Map<string, string>()
+
+  private isSessionOrDescendant(sessionId: string, ancestorId: string): boolean {
+    let current: string | undefined = sessionId
+    const seen = new Set<string>()
+    while (current) {
+      if (current === ancestorId) return true
+      if (seen.has(current)) return false
+      seen.add(current)
+      current = this.subagentParents.get(current)
+    }
+    return false
+  }
+
+  private ownedSubagentIds(parentSessionId: string): string[] {
+    const owned: string[] = []
+    for (const [childId, ownerId] of this.subagentParents) {
+      if (ownerId === parentSessionId) owned.push(childId)
+    }
+    return owned
+  }
 
   getDynamicMcpConnections(): AcpDynamicMcpConnectionState[] {
     return [...this.dynamicMcpConnections.values()].map((connection) => ({ ...connection }))
@@ -1000,6 +1074,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       throw new Error(
         "ACP-channel MCP requires the dynamicMcp preview flag and an attached host controller"
       )
+    }
+    if (this._agentCapabilities?.mcpCapabilities?.acp === false) {
+      throw new Error("Agent does not advertise ACP-channel MCP support")
     }
     const ids = new Set<string>()
     for (const server of dynamicServers) {
@@ -1772,7 +1849,13 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     if (clientInitiated) {
       this.planExitConfirmedSessions.delete(sessionId)
       if (isPermissionMode(canonical)) {
-        this.hostPermissionModes.set(sessionId, canonical)
+        // ACP client-side permission handling speaks ProtocolPermissionMode
+        // (no client-side classifier for "auto"); clamp "auto" to "default" so
+        // setConfigOption cannot diverge from setSessionMode.
+        this.hostPermissionModes.set(
+          sessionId,
+          (canonical as string) === "auto" ? "default" : canonical
+        )
       }
     } else if (hostMode) {
       // Pin the host-authorized ceiling if not yet recorded. Unsolicited agent
@@ -1960,8 +2043,57 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
     this._authMethods = normalizeAuthMethods(result.authMethods, this.vendor?.terminalAuth)
     this._authRequired = false
+    this._authStatus = undefined
 
     return result
+  }
+
+  /**
+   * Query the agent's current authentication status (ACP v1.36+ `auth/status`,
+   * gated by `agentCapabilities.auth.status`). Returns `undefined` when the
+   * agent does not advertise status reporting.
+   */
+  async getAuthStatus(): Promise<AcpAuthStatus | undefined> {
+    if (!this._agentCapabilities?.auth?.status) {
+      return undefined
+    }
+    const status = await this.sendRequest<AcpAuthStatus>("auth/status", {})
+    this._authStatus = status
+    if (status?.state === "unauthenticated") this._authRequired = true
+    else if (status?.state === "authenticated" || status?.state === "not_required")
+      this._authRequired = false
+    return status
+  }
+
+  /** Last observed authentication status from `auth/status` or `auth/status_update`. */
+  getCachedAuthStatus(): AcpAuthStatus | undefined {
+    return this._authStatus
+  }
+
+  /**
+   * Rename a session (ACP v1.37+ `session/set_title`, gated by
+   * `agentCapabilities.sessionCapabilities.title`). Returns the normalized
+   * title stored by the agent.
+   */
+  async setSessionTitle(sessionId: string, title: string): Promise<string> {
+    if (!this._agentCapabilities?.sessionCapabilities?.title) {
+      throw new Error("Agent does not advertise session title support")
+    }
+    const normalizedInput = title.trim()
+    if (!normalizedInput) {
+      throw new Error("ACP session title must not be empty")
+    }
+    const response = await this.sendRequest<{ title?: string }>("session/set_title", {
+      sessionId,
+      title: normalizedInput,
+    })
+    const storedTitle =
+      typeof response?.title === "string" && response.title ? response.title : normalizedInput
+    const session = this._sessions.get(sessionId)
+    if (session) {
+      session.metadata = { ...session.metadata, title: storedTitle }
+    }
+    return storedTitle
   }
 
   /**
@@ -1997,6 +2129,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       ...credentials,
     })
     this._authRequired = false
+    this.terminalAuthState = undefined
 
     this.log.info("Authenticated with agent", { method: methodId })
   }
@@ -2043,6 +2176,13 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
     if (this.terminalAuthPending) {
       throw new Error("Terminal authentication is already in progress")
+    }
+
+    const unsafeEnvKeys = Object.keys(method.env ?? {}).filter(isUnsafeTerminalAuthEnvKey)
+    if (unsafeEnvKeys.length > 0) {
+      throw new Error(
+        `Terminal authentication refused unsafe environment overrides: ${unsafeEnvKeys.join(", ")}`
+      )
     }
 
     this.terminalAuthPending = true
@@ -2274,15 +2414,18 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
   private getSessionWorkspaceRoots(sessionId: string | undefined): string[] {
     if (!sessionId) {
-      throw new Error("ACP file requests require a sessionId")
+      throw new JsonRpcMethodError(-32602, "ACP file requests require a sessionId")
     }
     const session = this._sessions.get(sessionId)
     if (!session) {
-      throw new Error(`Unknown ACP session: ${sessionId}`)
+      throw new JsonRpcMethodError(-32002, `Unknown ACP session: ${sessionId}`)
     }
     const cwd = session.metadata?.cwd
     if (typeof cwd !== "string" || !isAbsoluteWorkspacePath(cwd)) {
-      throw new Error(`ACP session ${sessionId} has no authoritative workspace root`)
+      throw new JsonRpcMethodError(
+        -32602,
+        `ACP session ${sessionId} has no authoritative workspace root`
+      )
     }
     const additionalDirectories = Array.isArray(session.metadata?.additionalDirectories)
       ? session.metadata.additionalDirectories.filter(
@@ -2291,6 +2434,25 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         )
       : []
     return [cwd, ...additionalDirectories]
+  }
+
+  /**
+   * Build the official ACP v1.30+ top-level `systemPrompt` payload when the
+   * agent advertises `sessionCapabilities.systemPrompt`.
+   */
+  private buildNativeSystemPrompt(
+    options?: SessionCreateOptions
+  ): { mode: "append"; content: Array<{ type: "text"; text: string }> } | undefined {
+    if (!this._agentCapabilities?.sessionCapabilities?.systemPrompt) return undefined
+    const briefSnippet =
+      "Respond concisely. Skip preamble, headers, and bullet-list filler. Direct answers only — match length to the question."
+    const base = this.cogniaInstructionContext(options)
+    const text = options?.briefMode ? (base ? `${briefSnippet}\n\n${base}` : briefSnippet) : base
+    if (!text) return undefined
+    if (!this.outboundGate(text)) {
+      throw new Error("ACP outbound payload blocked by the PII gate")
+    }
+    return { mode: "append", content: [{ type: "text", text }] }
   }
 
   /**
@@ -2338,6 +2500,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const cwd = this.resolveSessionCwd(options)
     const mcpServers = normalizeMcpServers(options?.mcpServers)
     this.assertDynamicMcpServersSupported(mcpServers)
+    const nativeSystemPrompt = this.buildNativeSystemPrompt(options)
     // Build session params according to ACP spec
     const params: AcpNewSessionParams = {
       cwd,
@@ -2346,6 +2509,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       this._agentCapabilities?.sessionCapabilities?.additionalDirectories
         ? { additionalDirectories }
         : {}),
+      ...(nativeSystemPrompt ? { systemPrompt: nativeSystemPrompt } : {}),
       _meta: this.buildSessionRequestMeta(options),
     }
 
@@ -2395,6 +2559,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           modes: sessionModes,
           configOptions: sessionConfigOptions,
         }),
+        ...(nativeSystemPrompt
+          ? { cogniaSentInstructionContext: nativeSystemPrompt.content[0]?.text }
+          : {}),
         ...this.sessionWorkspaceMetadata(cwd, additionalDirectories),
       },
     }
@@ -2458,6 +2625,11 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
     this.cancelPendingElicitations(sessionId)
 
+    for (const childId of this.ownedSubagentIds(sessionId)) {
+      this.subagentParents.delete(childId)
+      await this.sessionCtxCleanup(childId)
+    }
+    this.subagentParents.delete(sessionId)
     this.toolCallStates.delete(sessionId)
     this.turnMessageId.delete(sessionId)
     await this.cleanupDynamicMcpConnections(sessionId)
@@ -2502,6 +2674,11 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       }
     }
     this.cancelPendingElicitations(sessionId)
+    for (const childId of this.ownedSubagentIds(sessionId)) {
+      this.subagentParents.delete(childId)
+      await this.sessionCtxCleanup(childId)
+    }
+    this.subagentParents.delete(sessionId)
     await this.cleanupDynamicMcpConnections(sessionId)
     await this.cleanupNativeSessionTerminals(sessionId)
     this._sessions.delete(sessionId)
@@ -2712,6 +2889,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     }
     await this.sendRequest("logout", {})
     this.terminalAuthState = undefined
+    this._authStatus = undefined
     this.log.info("Logged out of agent")
   }
 
@@ -2844,6 +3022,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         session.metadata = { ...session.metadata, cogniaInstructionContext: context }
         deliveredCogniaContext = context
       }
+    }
+    if (promptBlocks.length === 0) {
+      throw new Error("ACP prompt must contain at least one content block")
     }
 
     // A new prompt may reopen admission after a completed cancellation. The
@@ -3750,6 +3931,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     const cwd = this.resolveSessionCwd(options)
     const mcpServers = normalizeMcpServers(options?.mcpServers)
     this.assertDynamicMcpServersSupported(mcpServers)
+    const nativeSystemPrompt = this.buildNativeSystemPrompt(options)
     const params = {
       sessionId,
       cwd,
@@ -3758,6 +3940,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       this._agentCapabilities?.sessionCapabilities?.additionalDirectories
         ? { additionalDirectories }
         : {}),
+      ...(nativeSystemPrompt ? { systemPrompt: nativeSystemPrompt } : {}),
       _meta: this.buildSessionRequestMeta(options),
     }
 
@@ -3798,6 +3981,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
       const restored = this._sessions.get(sessionId) ?? session
       const metadata = {
         ...restored.metadata,
+        ...(nativeSystemPrompt
+          ? { cogniaSentInstructionContext: nativeSystemPrompt.content[0]?.text }
+          : {}),
         ...(result?.models ? { models: result.models } : {}),
         ...(result?.modes ? { modes: result.modes } : {}),
         ...(result?.configOptions ? { configOptions: result.configOptions } : {}),
@@ -4280,6 +4466,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         sessionId,
         options?.permissionMode === "plan" ? "plan" : "default"
       )
+      const nativeSystemPrompt = this.buildNativeSystemPrompt(options)
       const result = await this.sendRequest<AcpNewSessionResult>(method, {
         sessionId,
         cwd,
@@ -4288,6 +4475,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         this._agentCapabilities?.sessionCapabilities?.additionalDirectories
           ? { additionalDirectories }
           : {}),
+        ...(nativeSystemPrompt ? { systemPrompt: nativeSystemPrompt } : {}),
         _meta: this.buildSessionRequestMeta(options),
       } as Record<string, unknown>)
 
@@ -4323,6 +4511,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
               configOptions: result.configOptions,
             }
           ),
+          ...(nativeSystemPrompt
+            ? { cogniaSentInstructionContext: nativeSystemPrompt.content[0]?.text }
+            : {}),
           ...this.sessionWorkspaceMetadata(cwd, additionalDirectories),
         },
       }
@@ -4809,11 +5000,58 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
   }
 
   private async handleDynamicMcpMessage(
-    request: AcpMessageMcpRequest | AcpMessageMcpNotification,
+    request:
+      | AcpMessageMcpRequest
+      | AcpMessageMcpNotification
+      | AcpStatelessMessageMcpRequest
+      | AcpStatelessMessageMcpNotification,
     signal: AbortSignal | undefined,
     notification: boolean
   ): Promise<AcpMessageMcpResponse | void> {
     const controller = this.assertDynamicMcpController()
+    // ACP v1.24+ stateless request-scoped MCP-over-ACP (`serverId` + `requestId`).
+    if ("serverId" in request && "requestId" in request) {
+      if (notification) return
+      const stateless = request as AcpStatelessMessageMcpRequest
+      if (!controller.statelessMessage) {
+        throw new JsonRpcMethodError(-32601, "Host does not support stateless MCP-over-ACP")
+      }
+      if (!stateless.serverId || !stateless.requestId || !stateless.method) {
+        throw new JsonRpcMethodError(
+          -32602,
+          "Stateless mcp/message requires serverId, requestId, and method"
+        )
+      }
+      if (stateless.toolCallId && !stateless.sessionId) {
+        throw new JsonRpcMethodError(
+          -32602,
+          "Stateless mcp/message toolCallId must not be sent without sessionId"
+        )
+      }
+      const registeredSession = this.dynamicMcpServerSessions.get(stateless.serverId)
+      if (!registeredSession) {
+        throw new JsonRpcMethodError(
+          -32002,
+          `Unknown ACP-channel MCP server: ${stateless.serverId}`
+        )
+      }
+      if (
+        stateless.sessionId &&
+        !this.isSessionOrDescendant(stateless.sessionId, registeredSession)
+      ) {
+        throw new JsonRpcMethodError(
+          -32602,
+          `MCP server ${stateless.serverId} does not belong to session ${stateless.sessionId}`
+        )
+      }
+      return controller.statelessMessage(stateless, {
+        sessionId: stateless.sessionId ?? registeredSession,
+        toolCallId: stateless.toolCallId ?? undefined,
+        signal,
+        notify: (out) =>
+          this.sendNotification("mcp/message", out as unknown as Record<string, unknown>),
+      })
+    }
     const connection = this.dynamicMcpConnections.get(request.connectionId)
     if (!connection || connection.status !== "connected" || !connection.sessionId) {
       throw new JsonRpcMethodError(
@@ -4913,6 +5151,15 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
    * @see https://agentclientprotocol.com/protocol/file-system
    */
   private async handleReadTextFile(params: AcpReadTextFileParams): Promise<{ content: string }> {
+    if (typeof params.line === "number" && (!Number.isInteger(params.line) || params.line < 1)) {
+      throw new JsonRpcMethodError(-32602, "fs/read_text_file `line` must be a 1-based integer")
+    }
+    if (typeof params.limit === "number" && (!Number.isInteger(params.limit) || params.limit < 0)) {
+      throw new JsonRpcMethodError(
+        -32602,
+        "fs/read_text_file `limit` must be a non-negative integer"
+      )
+    }
     const fullContent = await this.files.readText(
       params.path,
       this.getSessionWorkspaceRoots(params.sessionId)
@@ -5198,13 +5445,29 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     params: AcpTerminalCreateParams
   ): Promise<{ terminalId: string }> {
     if (isIsolatedLaunch(this._config?.process?.env)) {
-      throw new Error("An isolated agent's commands must execute inside its own process")
+      throw new JsonRpcMethodError(
+        -32601,
+        "An isolated agent's commands must execute inside its own process"
+      )
     }
     if (!this.terminals.available) {
-      throw new Error("Terminal support requires the Tauri desktop environment")
+      throw new JsonRpcMethodError(
+        -32601,
+        "Terminal support requires the Tauri desktop environment"
+      )
     }
-    if (!this._sessions.has(params.sessionId) || this.closedTerminalSessions.has(params.sessionId))
-      throw new Error(`ACP session ${params.sessionId} process admission is closed`)
+    if (!this._sessions.has(params.sessionId)) {
+      throw new JsonRpcMethodError(
+        -32002,
+        `ACP session ${params.sessionId} process admission is closed`
+      )
+    }
+    if (this.closedTerminalSessions.has(params.sessionId)) {
+      throw new JsonRpcMethodError(
+        -32602,
+        `ACP session ${params.sessionId} process admission is closed`
+      )
+    }
     const admissions = this.terminalAdmissions.get(params.sessionId) ?? new Set<Promise<unknown>>()
     this.terminalAdmissions.set(params.sessionId, admissions)
     const origin = this._sessions.get(params.sessionId)?.metadata?.processOrigin as
@@ -5248,7 +5511,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
 
   private assertTerminalOwnership(sessionId: string, terminalId: string): void {
     if (this.terminalSessions.get(terminalId)?.sessionId !== sessionId) {
-      throw new Error(`Terminal ${terminalId} does not belong to ACP session ${sessionId}`)
+      throw new JsonRpcMethodError(
+        -32002,
+        `Terminal ${terminalId} does not belong to ACP session ${sessionId}`
+      )
     }
   }
 
@@ -5260,12 +5526,24 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     params: AcpTerminalOutputParams
   ): Promise<AcpTerminalOutputResult> {
     if (!this.terminals.available) {
-      throw new Error("Terminal support requires the Tauri desktop environment")
+      throw new JsonRpcMethodError(
+        -32601,
+        "Terminal support requires the Tauri desktop environment"
+      )
     }
 
     this.assertTerminalOwnership(params.sessionId, params.terminalId)
     const result = await this.terminals.output(params.terminalId)
-    return result
+    // Per ACP TerminalOutputResponse, `exitStatus` must be null while the
+    // process is still running (never `{ exitCode: null, signal: null }`).
+    const rawStatus = result.exitStatus
+    const exitStatus =
+      rawStatus && (rawStatus.exitCode !== null || rawStatus.signal !== null) ? rawStatus : null
+    return {
+      output: result.output,
+      truncated: result.truncated,
+      exitStatus,
+    }
   }
 
   /**
@@ -5277,7 +5555,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     terminalId: string
   }): Promise<void> {
     if (!this.terminals.available) {
-      throw new Error("Terminal support requires the Tauri desktop environment")
+      throw new JsonRpcMethodError(
+        -32601,
+        "Terminal support requires the Tauri desktop environment"
+      )
     }
 
     this.assertTerminalOwnership(params.sessionId, params.terminalId)
@@ -5293,7 +5574,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     terminalId: string
   }): Promise<void> {
     if (!this.terminals.available) {
-      throw new Error("Terminal support requires the Tauri desktop environment")
+      throw new JsonRpcMethodError(
+        -32601,
+        "Terminal support requires the Tauri desktop environment"
+      )
     }
 
     this.assertTerminalOwnership(params.sessionId, params.terminalId)
@@ -5320,7 +5604,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     data: string
   }): Promise<void> {
     if (!this.terminals.available) {
-      throw new Error("Terminal support requires the Tauri desktop environment")
+      throw new JsonRpcMethodError(
+        -32601,
+        "Terminal support requires the Tauri desktop environment"
+      )
     }
 
     this.assertTerminalOwnership(params.sessionId, params.terminalId)
@@ -5337,7 +5624,10 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
     timeout?: number
   }): Promise<{ exitCode: number | null; signal: string | null }> {
     if (!this.terminals.available) {
-      throw new Error("Terminal support requires the Tauri desktop environment")
+      throw new JsonRpcMethodError(
+        -32601,
+        "Terminal support requires the Tauri desktop environment"
+      )
     }
 
     this.assertTerminalOwnership(params.sessionId, params.terminalId)
@@ -5364,6 +5654,16 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
         undefined,
         true
       ).catch((error) => this.log.warn("ACP-channel MCP notification failed", { error }))
+      return
+    }
+    if (notification.method === "auth/status_update") {
+      const status = notification.params as unknown as AcpAuthStatus | undefined
+      if (status && typeof status.state === "string") {
+        this._authStatus = status
+        if (status.state === "unauthenticated") this._authRequired = true
+        else if (status.state === "authenticated" || status.state === "not_required")
+          this._authRequired = false
+      }
       return
     }
     if (notification.method === "elicitation/complete") {
@@ -5492,6 +5792,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           sessionId,
           timestamp,
           messageId,
+          role: "user",
           delta: {
             type: "text",
             text: update.content.text,
@@ -5514,13 +5815,13 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
             sessionUpdate: "tool_call_update",
           })
         }
-        const previewToolNames = this.featureProfile?.preview.previewToolNames.advertised === true
+        const useToolName = this.featureProfile?.preview.previewToolNames.advertised !== false
         return {
           type: "tool_use_start",
           sessionId,
           timestamp,
           toolUseId: update.toolCallId,
-          toolName: previewToolNames && update.name ? update.name : update.title,
+          toolName: useToolName && update.name ? update.name : update.title,
           title: update.title,
           kind: update.kind,
           rawInput: update.rawInput,
@@ -5567,6 +5868,14 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           toolUpdate.status === "failed"
         ) {
           states.delete(toolUpdate.toolCallId)
+          const useToolName = this.featureProfile?.preview.previewToolNames.advertised !== false
+          const resolvedToolName =
+            useToolName &&
+            "name" in toolUpdate &&
+            typeof toolUpdate.name === "string" &&
+            toolUpdate.name
+              ? toolUpdate.name
+              : toolUpdate.title
           return {
             type: "tool_result",
             sessionId,
@@ -5574,7 +5883,7 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
             toolUseId: toolUpdate.toolCallId,
             result,
             isError: toolUpdate.status === "error" || toolUpdate.status === "failed",
-            toolName: toolUpdate.title,
+            toolName: resolvedToolName,
             title: toolUpdate.title,
             kind: toolUpdate.kind,
             rawInput: toolUpdate.rawInput,
@@ -5676,7 +5985,9 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           step: current,
           totalSteps: entries.length,
           ...(plan.type === "file" ? { uri: plan.uri } : {}),
-          ...(plan.type === "markdown" ? { content: plan.content } : {}),
+          ...(plan.type === "markdown"
+            ? { content: plan.content, ...(plan.path !== undefined ? { path: plan.path } : {}) }
+            : {}),
           removed: false,
         }
       }
@@ -6025,6 +6336,107 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           ...(update.updatedAt !== undefined ? { updatedAt: update.updatedAt } : {}),
           ...(update._meta !== undefined ? { metadata: update._meta } : {}),
         }
+      }
+
+      case "subagent_update": {
+        const parentSession = this._sessions.get(sessionId)
+        if (parentSession && typeof update.sessionId === "string" && update.sessionId) {
+          const childId = update.sessionId
+          const existingMap =
+            (parentSession.metadata?.subagents as
+              Record<string, Record<string, unknown>> | undefined) ?? {}
+          const prev = existingMap[childId] ?? {}
+          // Apply ACP v1.34 patch semantics: omitted = unchanged, null = cleared, value = replaced.
+          const merged: Record<string, unknown> = { ...prev, sessionId: childId }
+          for (const key of [
+            "title",
+            "description",
+            "capabilities",
+            "state",
+            "cwd",
+            "additionalDirectories",
+            "_meta",
+          ] as const) {
+            if (Object.prototype.hasOwnProperty.call(update, key)) {
+              const nextValue = (update as Record<string, unknown>)[key]
+              if (nextValue === null) delete merged[key]
+              else if (nextValue !== undefined) merged[key] = nextValue
+            }
+          }
+          parentSession.metadata = {
+            ...parentSession.metadata,
+            subagents: { ...existingMap, [childId]: merged },
+          }
+          // First update announces ownership; register child session inheriting
+          // parent workspace roots & permission policy so child fs/*, terminal/*,
+          // and stateless mcp/message calls succeed per ACP v1.34 subagents spec.
+          if (!this.subagentParents.has(childId)) {
+            this.subagentParents.set(childId, sessionId)
+          }
+          const parentCwd =
+            typeof parentSession.metadata?.cwd === "string" ? parentSession.metadata.cwd : undefined
+          const parentExtra = Array.isArray(parentSession.metadata?.additionalDirectories)
+            ? (parentSession.metadata.additionalDirectories as string[])
+            : []
+          const effectiveCwd =
+            typeof merged.cwd === "string" && isAbsoluteWorkspacePath(merged.cwd)
+              ? merged.cwd
+              : parentCwd
+          const effectiveExtra = Array.isArray(merged.additionalDirectories)
+            ? (merged.additionalDirectories as unknown[]).filter(
+                (dir): dir is string => typeof dir === "string" && isAbsoluteWorkspacePath(dir)
+              )
+            : parentExtra
+          const existingChild = this._sessions.get(childId)
+          const childSession: ExternalAgentSession = existingChild
+            ? {
+                ...existingChild,
+                metadata: {
+                  ...existingChild.metadata,
+                  parentSessionId: this.subagentParents.get(childId),
+                  ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+                  additionalDirectories: effectiveExtra,
+                  ...(typeof merged.title === "string" ? { title: merged.title } : {}),
+                },
+              }
+            : {
+                id: childId,
+                agentId: parentSession.agentId,
+                status: "active",
+                permissionMode: parentSession.permissionMode,
+                allowedTools: parentSession.allowedTools,
+                capabilities: parentSession.capabilities,
+                tools: parentSession.tools,
+                messages: [],
+                createdAt: new Date(),
+                lastActivityAt: new Date(),
+                metadata: {
+                  parentSessionId: this.subagentParents.get(childId),
+                  ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+                  additionalDirectories: effectiveExtra,
+                  ...(typeof merged.title === "string" ? { title: merged.title } : {}),
+                },
+              }
+          this._sessions.set(childId, childSession)
+          if (!this.hostPermissionModes.has(childId)) {
+            const parentHostMode = this.hostPermissionModes.get(sessionId)
+            if (parentHostMode) this.hostPermissionModes.set(childId, parentHostMode)
+          }
+        }
+        return null
+      }
+
+      case "session_message":
+      case "session_message_chunk": {
+        const targetSession = this._sessions.get(sessionId)
+        if (targetSession) {
+          const messages = Array.isArray(targetSession.metadata?.sessionMessages)
+            ? [...(targetSession.metadata.sessionMessages as unknown[])]
+            : []
+          messages.push(update)
+          targetSession.metadata = { ...targetSession.metadata, sessionMessages: messages }
+        }
+        return null
       }
 
       default:

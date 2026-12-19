@@ -216,6 +216,33 @@ function matchesType(value: AcpElicitationValue, schema: AcpElicitationPropertyS
   )
 }
 
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const ISO_DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
+
+function matchesStringFormat(value: string, format: string): boolean {
+  switch (format) {
+    case "email":
+      return SIMPLE_EMAIL_RE.test(value)
+    case "uri":
+      try {
+        new URL(value)
+        return true
+      } catch {
+        return false
+      }
+    case "date": {
+      if (!ISO_DATE_RE.test(value)) return false
+      const parsed = new Date(`${value}T00:00:00.000Z`)
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+    }
+    case "date-time":
+      return ISO_DATE_TIME_RE.test(value) && !Number.isNaN(Date.parse(value))
+    default:
+      return true
+  }
+}
+
 export function validateAcpElicitationResponse(
   request: AcpElicitationRequest,
   response: AcpElicitationResponse
@@ -239,6 +266,36 @@ export function validateAcpElicitationResponse(
       const property = Object.hasOwn(schema.properties, name) ? schema.properties[name] : undefined
       if (!property || !matchesType(value, property)) {
         throw new Error(`Invalid elicitation field: ${name}`)
+      }
+      if (typeof value === "string") {
+        if (typeof property.minLength === "number" && value.length < property.minLength) {
+          throw new Error(`Elicitation field too short: ${name}`)
+        }
+        if (typeof property.maxLength === "number" && value.length > property.maxLength) {
+          throw new Error(`Elicitation field too long: ${name}`)
+        }
+        if (typeof property.format === "string" && !matchesStringFormat(value, property.format)) {
+          throw new Error(`Invalid elicitation format (${property.format}): ${name}`)
+        }
+        if (typeof property.pattern === "string") {
+          let regex: RegExp
+          try {
+            regex = new RegExp(property.pattern)
+          } catch {
+            throw new Error(`Invalid elicitation schema pattern: ${name}`)
+          }
+          if (!regex.test(value)) {
+            throw new Error(`Elicitation field does not match pattern: ${name}`)
+          }
+        }
+      }
+      if (typeof value === "number") {
+        if (typeof property.minimum === "number" && value < property.minimum) {
+          throw new Error(`Elicitation field below minimum: ${name}`)
+        }
+        if (typeof property.maximum === "number" && value > property.maximum) {
+          throw new Error(`Elicitation field above maximum: ${name}`)
+        }
       }
       const choices = property.type === "array" ? property.items : property
       const allowed = choices?.enum ?? choices?.oneOf?.map((option) => option.const)

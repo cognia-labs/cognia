@@ -28,6 +28,8 @@ export interface AcpRegistryAgent {
   website?: string
   authors?: string[]
   license?: string
+  /** License or terms-of-service URL (required by ACP Registry FORMAT.md except DimCode). */
+  license_url?: string
   icon?: string
   distribution: {
     binary?: Record<string, AcpRegistryBinaryArtifact>
@@ -238,11 +240,25 @@ function exactPythonPackage(value: string, version: string): string {
   return `${match[1]}==${version}`
 }
 
+export interface ResolveAcpRegistryDistributionOptions {
+  /**
+   * Host Linux libc family. Per ACP Registry FORMAT.md, musl hosts MUST select
+   * the corresponding `-musl` binary target and treat binary distribution as
+   * unavailable when absent rather than falling back to a glibc binary.
+   */
+  libc?: "glibc" | "musl"
+}
+
 export function resolveAcpRegistryDistribution(
   agent: AcpRegistryAgent,
-  platform: string
+  platform: string,
+  options?: ResolveAcpRegistryDistributionOptions
 ): AcpResolvedDistribution {
-  const artifact = agent.distribution.binary?.[platform]
+  const effectivePlatform =
+    options?.libc === "musl" && platform.startsWith("linux-") && !platform.endsWith("-musl")
+      ? `${platform}-musl`
+      : platform
+  const artifact = agent.distribution.binary?.[effectivePlatform]
   if (artifact) {
     const archive = new URL(artifact.archive)
     if (archive.protocol !== "https:") throw new Error("ACP Registry binary archive must use HTTPS")

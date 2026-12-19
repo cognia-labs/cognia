@@ -37,6 +37,7 @@ import {
   fetchAcpRegistry,
   resolveAcpRegistryDistribution,
   type AcpRegistryAgent,
+  type ResolveAcpRegistryDistributionOptions,
 } from "@cognia/agent-acp/registry"
 import type {
   ExternalAgentBinaryDistribution,
@@ -79,14 +80,15 @@ export function registryRuntimeId(agentId: string): string {
  */
 export function classifyRegistryAgent(
   agent: AcpRegistryAgent,
-  platformKey: string
+  platformKey: string,
+  options?: ResolveAcpRegistryDistributionOptions
 ): RegistryDiscovery {
   const runtimeId = registryRuntimeId(agent.id)
   const docsUrl = agent.website ?? agent.repository
 
   let resolved
   try {
-    resolved = resolveAcpRegistryDistribution(agent, platformKey)
+    resolved = resolveAcpRegistryDistribution(agent, platformKey, options)
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     return {
@@ -114,6 +116,33 @@ export function classifyRegistryAgent(
     }
   }
 
+  const lowerArchive = new URL(resolved.archive).pathname.toLowerCase()
+  const archiveKind: "zip" | "tar.gz" | "none" | "unsupported" = lowerArchive.endsWith(".zip")
+    ? "zip"
+    : lowerArchive.endsWith(".tar.gz") || lowerArchive.endsWith(".tgz")
+      ? "tar.gz"
+      : lowerArchive.endsWith(".tar.bz2") ||
+          lowerArchive.endsWith(".tbz2") ||
+          lowerArchive.endsWith(".dmg") ||
+          lowerArchive.endsWith(".pkg") ||
+          lowerArchive.endsWith(".deb") ||
+          lowerArchive.endsWith(".rpm") ||
+          lowerArchive.endsWith(".msi") ||
+          lowerArchive.endsWith(".appimage")
+        ? "unsupported"
+        : "none"
+
+  if (archiveKind === "unsupported") {
+    return {
+      kind: "user-managed",
+      agent,
+      runtimeId,
+      reason: "invalid-distribution",
+      detail: `Unsupported binary archive format for managed install: ${resolved.archive}`,
+      docsUrl,
+    }
+  }
+
   return {
     kind: "managed",
     agent,
@@ -127,9 +156,7 @@ export function classifyRegistryAgent(
           platformKey,
           url: resolved.archive,
           integrity: { sha256: resolved.checksum },
-          // The registry ships archives; a bare executable would have no
-          // `archive` field to resolve in the first place.
-          archive: resolved.archive.endsWith(".zip") ? "zip" : "tar.gz",
+          archive: archiveKind,
           entrypoint: resolved.executable,
         },
       ],
@@ -181,6 +208,7 @@ export interface RegistryDiscoveryResult {
  */
 export async function discoverRegistryAgents(options: {
   platformKey: string
+  libc?: "glibc" | "musl"
   /** Injected for tests; production uses the app's proxy-aware fetch. */
   fetcher: typeof fetch
 }): Promise<RegistryDiscoveryResult> {
@@ -188,7 +216,9 @@ export async function discoverRegistryAgents(options: {
   return {
     sourceUrl: ACP_REGISTRY_URL,
     registryVersion: catalog.version,
-    entries: catalog.agents.map((agent) => classifyRegistryAgent(agent, options.platformKey)),
+    entries: catalog.agents.map((agent) =>
+      classifyRegistryAgent(agent, options.platformKey, { libc: options.libc })
+    ),
   }
 }
 

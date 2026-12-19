@@ -711,6 +711,48 @@ export interface AcpDisconnectMcpRequest {
 export interface AcpDisconnectMcpResponse {
   _meta?: Record<string, unknown> | null
 }
+export interface AcpAuthAccount {
+  label: string
+  description?: string | null
+  active?: boolean | null
+  name?: string | null
+  email?: string | null
+  organization?: string | null
+}
+
+export type AcpAuthState = "authenticated" | "unauthenticated" | "not_required" | "unknown" | string
+
+export interface AcpAuthStatus {
+  state: AcpAuthState
+  accounts?: AcpAuthAccount[] | null
+  _meta?: Record<string, unknown> | null
+}
+
+export interface AcpStatelessMessageMcpRequest {
+  serverId: string
+  requestId: string
+  method: string
+  params?: Record<string, unknown> | null
+  sessionId?: string | null
+  toolCallId?: string | null
+  _meta?: Record<string, unknown> | null
+}
+
+export interface AcpStatelessMessageMcpNotification {
+  serverId: string
+  requestId: string
+  method: string
+  params?: Record<string, unknown> | null
+  _meta?: Record<string, unknown> | null
+}
+
+export type AcpStatelessMessageMcpOutcome =
+  | { result: unknown; _meta?: Record<string, unknown> | null }
+  | {
+      error: { code: number; message: string; data?: unknown }
+      _meta?: Record<string, unknown> | null
+    }
+
 export interface AcpMessageMcpRequest {
   connectionId: string
   method: string
@@ -744,6 +786,16 @@ export interface AcpDynamicMcpHostController {
     request: AcpMessageMcpRequest | AcpMessageMcpNotification,
     context: { sessionId: string; signal?: AbortSignal; notification: boolean }
   ): Promise<AcpMessageMcpResponse | void>
+  /** Stateless request-scoped MCP-over-ACP (`v1.24+` `mcp/message` with `serverId`/`requestId`). */
+  statelessMessage?(
+    request: AcpStatelessMessageMcpRequest,
+    context: {
+      sessionId?: string
+      toolCallId?: string
+      signal?: AbortSignal
+      notify: (notification: AcpStatelessMessageMcpNotification) => void
+    }
+  ): Promise<AcpStatelessMessageMcpOutcome>
   disconnect(
     request: AcpDisconnectMcpRequest,
     context: { sessionId: string; signal?: AbortSignal }
@@ -844,6 +896,9 @@ export type AcpSessionUpdateType =
   | "notice"
   | "compaction_update"
   | "compaction_summary_chunk"
+  | "subagent_update"
+  | "session_message"
+  | "session_message_chunk"
 
 /**
  * ACP Tool call status
@@ -1002,7 +1057,7 @@ export interface AcpPlanUpdate {
 export type AcpPlanUpdateContent =
   | { type: "items"; planId: string; entries: AcpPlanEntry[] }
   | { type: "file"; planId: string; uri: string }
-  | { type: "markdown"; planId: string; content: string }
+  | { type: "markdown"; planId: string; content: string; path?: string | null }
 
 /** Current ACP identified-plan update notification. */
 export interface AcpPlanContentUpdate {
@@ -1059,7 +1114,8 @@ export interface AcpCurrentModeUpdate {
  * Config option category for semantic UX hints
  * Categories starting with '_' are for custom use
  */
-export type AcpConfigOptionCategory = "mode" | "model" | "model_config" | "thought_level" | string
+export type AcpConfigOptionCategory =
+  "mode" | "model" | "model_config" | "speed" | "thought_level" | string
 
 /**
  * Config option type supported by ACP v1.
@@ -1306,9 +1362,21 @@ export interface AcpTerminalExitStatus {
 export interface AcpTerminalOutputResult {
   output: string
   truncated: boolean
-  exitStatus: AcpTerminalExitStatus
+  exitStatus: AcpTerminalExitStatus | null
   /** Backward-compatible field */
   exitCode?: number | null
+}
+
+/** Stabilized ACP v1.34 subagent session updates. */
+export interface AcpSubagentUpdate {
+  sessionUpdate: "subagent_update"
+  sessionId: string
+  [key: string]: unknown
+}
+
+export interface AcpSessionMessageUpdate {
+  sessionUpdate: "session_message" | "session_message_chunk"
+  [key: string]: unknown
 }
 
 /**
@@ -1332,6 +1400,8 @@ export type AcpSessionUpdate =
   | AcpSessionInfoUpdate
   | AcpCompactionUpdate
   | AcpCompactionSummaryChunk
+  | AcpSubagentUpdate
+  | AcpSessionMessageUpdate
 
 /**
  * ACP session/update notification params
@@ -2429,6 +2499,7 @@ export interface ExternalAgentMessageStartEvent extends ExternalAgentEventBase {
 export interface ExternalAgentMessageDeltaEvent extends ExternalAgentEventBase {
   type: "message_delta"
   messageId?: string
+  role?: "user" | "assistant"
   delta: {
     type: "text" | "thinking"
     text: string
@@ -2647,6 +2718,8 @@ export interface ExternalAgentPlanUpdateEvent extends ExternalAgentEventBase {
   kind?: "items" | "file" | "markdown"
   /** File URI when `kind` is `file`. */
   uri?: string
+  /** Optional filesystem path when `kind` is `markdown` (ACP v1.34 `PlanMarkdown.path`). */
+  path?: string | null
   /** Raw markdown when `kind` is `markdown`. */
   content?: string
   /** True when the identified plan was removed. */
@@ -2658,6 +2731,7 @@ export interface ExternalAgentPlanDocument {
   planId: string
   kind: "file" | "markdown"
   uri?: string
+  path?: string | null
   content?: string
 }
 

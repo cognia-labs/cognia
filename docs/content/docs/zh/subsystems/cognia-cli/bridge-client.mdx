@@ -227,15 +227,15 @@ sequenceDiagram
 
 `cognia acp` 是顶层工具命令，不属于 `cognia plugin` 子命令。会通过换行分隔 stdio 讲 Agent Client Protocol 的编辑器，可以配置 `{"command": "cognia", "args": ["acp"]}`；CLI 会解析 companion WebSocket 端点，然后把 stdin 中的 JSON-RPC 行转成 WebSocket text frame，并把服务端 frame 打回 stdout。
 
-目标解析（`cmd_acp.rs`）刻意严格：
+目标解析（`crates/cognia-cli/src/commands/acp.rs`）刻意严格：
 
-1. 只有当 `COGNIA_ACP_URL` + `COGNIA_ACP_TOKEN` 两者都非空时才覆盖自动发现。只提供其中一个会立即失败，并在错误消息里点名缺失的变量。
-2. 没有 override 时，命令读取普通的 `cli-endpoint.json`，再 POST `/api/v1/dev/acp/token` 以铸造 scoped token 并取得 `ws://` / `wss://` URL。
-3. broker 返回的 URL 必须是 loopback（`localhost`、`127.0.0.1` 或 `::1`）。非 loopback URL 只在显式 env override 下接受。
+1. 只有当 `COGNIA_ACP_URL` + `COGNIA_ACP_TICKET` 两者都非空时才覆盖自动发现。只提供其中一个会立即失败，并在错误消息里点名缺失的变量；`ticket` 会经 percent-encode 拼入 WebSocket 查询参数。
+2. 没有 override 时，命令读取普通的 `cli-endpoint.json`，再 POST `/api/dev/acp/ticket` 以铸造绑定路径的单次 ticket 并取得 `ws://` / `wss://` URL。
+3. broker 返回的 URL 必须是 loopback（`localhost`、`127.0.0.1` 或 `::1`）。非 loopback URL 只在显式 env override 下接受，且强制完整 TLS 校验。
 
-状态文本写入 stderr，因此 stdout 始终保持为干净的 ACP JSON-RPC 流；`--quiet` 会压制这条状态线，方便把 stderr 当信号处理的编辑器集成。
+状态文本写入 stderr，因此 stdout 始终保持为干净的 NDJSON ACP JSON-RPC 流（服务端帧内嵌换行会被规整，stdin I/O 错误直接向上传播）；`--quiet` 会压制这条状态线，方便把 stderr 当信号处理的编辑器集成。
 
-该 bridge 提供采用 v1.21 schema 的稳定 ACP v1。只有对应 Cognia 服务端开关和当前 host runtime 同时支持时才会出现预览能力；不会通告 ACP v2。
+该 bridge 提供采用 **v1.38 schema** 的稳定 ACP v1（含 `auth/status`、`session/set_title`、`sessionCapabilities.systemPrompt` `append` 模式、`ToolCall.name`、`category: "model"`、16 MiB WebSocket 帧上限、`-32002` 未知会话错误、幂等 `session/close` 与 sidecar 清理，以及发送方作用域 `$/cancel_request`）。只有对应 Cognia 服务端开关和当前 host runtime 同时支持时才会出现预览能力；不会通告 ACP v2。
 
 ### 可选的真实 agent smoke
 
@@ -256,5 +256,5 @@ pnpm smoke:agent --installed
 1. 启动 Cognia desktop，确认 Companion endpoint 正常，并把编辑器 agent command 配置为 `cognia acp --quiet`。
 2. 在 Zed 中新建 session、发送文本 prompt、分别允许和拒绝一次 tool call、取消一个活动 turn，然后依次 close、resume、load、delete。确认 load 会回放历史，而 resume 不会。
 3. 在支持 ACP 的 JetBrains IDE 中重复生命周期，并验证带名称的 resource link、base64 image、additional root、model config 变更、usage 与 session title/activity update。
-4. 在两个编辑器中验证 stdio MCP 透传；当 Cognia 未通告 HTTP/SSE MCP 时应明确拒绝。provider、dynamic MCP、compaction、NES 的预览开关关闭时，对应控制项必须完全不可见。
+4. 在两个编辑器中验证 stdio MCP 透传；当 Cognia 未通告 HTTP/SSE MCP 时应明确拒绝。provider、dynamic MCP、NES 的预览开关关闭时，对应控制项必须完全不可见（compaction、notices、identified plans 与 subagents 等已稳定 v1.38 能力遵循默认开启配置）。
 5. 检查 stderr/log：provider header、MCP environment value、transport ticket 和 terminal-auth environment value 都不得输出。

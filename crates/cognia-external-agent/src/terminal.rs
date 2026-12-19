@@ -4,15 +4,200 @@
 //! Handles spawning, output collection, and lifecycle management
 //! of terminal processes requested by external agents.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
-use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::sync::{Arc, Mutex as StdMutex};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::{timeout, Duration};
+
+/// Default upper bound on retained terminal output bytes when the caller
+/// omits `outputByteLimit` (4 MiB). Prevents unbounded RAM growth while still
+/// capturing large tool outputs.
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Bounded grace window after process exit to finish draining stdout/stderr
+/// reader tasks before `wait_for_exit` returns (prevents lost tail output on
+/// fast-exiting commands without hanging if an orphaned child keeps a pipe open).
+const EXIT_OUTPUT_FLUSH_GRACE: Duration = Duration::from_millis(250);
+
+/// Map a Unix signal number to its POSIX signal name (per ACP `TerminalExitStatus.signal`).
+#[cfg(unix)]
+fn posix_signal_name(sig: i32) -> String {
+    match sig {
+        libc::SIGHUP => "SIGHUP".into(),
+        libc::SIGINT => "SIGINT".into(),
+        libc::SIGQUIT => "SIGQUIT".into(),
+        libc::SIGILL => "SIGILL".into(),
+        libc::SIGTRAP => "SIGTRAP".into(),
+        libc::SIGABRT => "SIGABRT".into(),
+        libc::SIGBUS => "SIGBUS".into(),
+        libc::SIGFPE => "SIGFPE".into(),
+        libc::SIGKILL => "SIGKILL".into(),
+        libc::SIGUSR1 => "SIGUSR1".into(),
+        libc::SIGSEGV => "SIGSEGV".into(),
+        libc::SIGUSR2 => "SIGUSR2".into(),
+        libc::SIGPIPE => "SIGPIPE".into(),
+        libc::SIGALRM => "SIGALRM".into(),
+        libc::SIGTERM => "SIGTERM".into(),
+        other => format!("SIG{other}"),
+    }
+}
+
+/// Bounded UTF-8 tail buffer shared between stdout/stderr reader tasks and the
+/// terminal handle. Uses a chunked `VecDeque<String>` so high-throughput writes
+/// trim in O(1) amortized time instead of shifting a multi-megabyte buffer on
+/// every chunk, and never blocks child pipes behind a bounded channel.
+struct BoundedOutputBuffer {
+    chunks: VecDeque<String>,
+    total_bytes: usize,
+    truncated: bool,
+    max_bytes: usize,
+}
+
+impl BoundedOutputBuffer {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            total_bytes: 0,
+            truncated: false,
+            max_bytes,
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.max_bytes == 0 {
+            self.truncated = true;
+            return;
+        }
+        if text.len() >= self.max_bytes {
+            self.chunks.clear();
+            let (tail, cut) = AcpTerminal::truncate_output_tail(text, self.max_bytes);
+            self.total_bytes = tail.len();
+            if !tail.is_empty() {
+                self.chunks.push_back(tail);
+            }
+            if cut || self.total_bytes > 0 {
+                self.truncated = true;
+            }
+            return;
+        }
+        self.total_bytes += text.len();
+        self.chunks.push_back(text.to_string());
+        while self.total_bytes > self.max_bytes {
+            let excess = self.total_bytes - self.max_bytes;
+            let Some(front) = self.chunks.front_mut() else {
+                self.total_bytes = 0;
+                break;
+            };
+            if front.len() <= excess {
+                self.total_bytes -= front.len();
+                self.chunks.pop_front();
+                self.truncated = true;
+            } else {
+                let mut cut = excess;
+                while cut < front.len() && !front.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                front.drain(..cut);
+                self.total_bytes -= cut;
+                if front.is_empty() {
+                    self.chunks.pop_front();
+                }
+                self.truncated = true;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.total_bytes = 0;
+        self.truncated = false;
+    }
+
+    fn snapshot(&self, requested_limit: Option<usize>) -> (String, bool) {
+        let mut combined = String::with_capacity(self.total_bytes);
+        for chunk in &self.chunks {
+            combined.push_str(chunk);
+        }
+        if let Some(max_bytes) = requested_limit {
+            let (out, cut) = AcpTerminal::truncate_output_tail(&combined, max_bytes);
+            (out, self.truncated || cut)
+        } else {
+            (combined, self.truncated)
+        }
+    }
+}
+
+/// Drain an async byte stream into `target` using lossy UTF-8 decoding while
+/// preserving incomplete multi-byte UTF-8 sequences across chunk boundaries.
+async fn pump_stream_to_buffer<R: AsyncRead + Unpin>(
+    mut reader: R,
+    target: Arc<StdMutex<BoundedOutputBuffer>>,
+) {
+    let mut chunk = [0u8; 8192];
+    let mut pending = Vec::<u8>::new();
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => {
+                if !pending.is_empty() {
+                    let tail = String::from_utf8_lossy(&pending);
+                    if let Ok(mut guard) = target.lock() {
+                        guard.push_str(&tail);
+                    }
+                    pending.clear();
+                }
+                break;
+            }
+            Ok(n) => {
+                pending.extend_from_slice(&chunk[..n]);
+                let mut decoded = String::new();
+                let mut pos = 0;
+                while pos < pending.len() {
+                    match std::str::from_utf8(&pending[pos..]) {
+                        Ok(valid) => {
+                            decoded.push_str(valid);
+                            pos = pending.len();
+                        }
+                        Err(err) => {
+                            let valid_len = err.valid_up_to();
+                            if valid_len > 0 {
+                                // SAFETY: `from_utf8` verified `..valid_len` is valid UTF-8.
+                                decoded.push_str(
+                                    std::str::from_utf8(&pending[pos..pos + valid_len])
+                                        .unwrap_or_default(),
+                                );
+                                pos += valid_len;
+                            }
+                            if let Some(invalid_len) = err.error_len() {
+                                decoded.push('\u{FFFD}');
+                                pos += invalid_len;
+                            } else {
+                                // Incomplete UTF-8 sequence at chunk end; retain for next read.
+                                break;
+                            }
+                        }
+                    }
+                }
+                if pos > 0 {
+                    pending.drain(..pos);
+                }
+                if !decoded.is_empty() {
+                    if let Ok(mut guard) = target.lock() {
+                        guard.push_str(&decoded);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
 
 /// Terminal output line
 #[derive(Debug, Clone, serde::Serialize)]
@@ -67,8 +252,8 @@ pub struct AcpTerminal {
     exit_observed: Option<std::process::ExitStatus>,
     identity_owned: bool,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
-    output_rx: mpsc::Receiver<TerminalOutput>,
-    output_buffer: Vec<TerminalOutput>,
+    output: Arc<StdMutex<BoundedOutputBuffer>>,
+    output_tasks: Vec<tokio::task::JoinHandle<()>>,
     default_output_byte_limit: Option<usize>,
     last_exit_code: Option<i32>,
     last_exit_signal: Option<String>,
@@ -76,16 +261,21 @@ pub struct AcpTerminal {
 
 impl AcpTerminal {
     fn update_exit_status_from_process_status(&mut self, status: std::process::ExitStatus) {
-        self.last_exit_code = status.code();
+        self.last_exit_code = status.code().filter(|&code| code >= 0);
         #[cfg(unix)]
         {
-            self.last_exit_signal = status.signal().map(|s| s.to_string());
+            self.last_exit_signal = status.signal().map(posix_signal_name);
         }
         #[cfg(not(unix))]
         {
             self.last_exit_signal = None;
         }
         self.state = TerminalState::Exited(self.last_exit_code.unwrap_or(-1));
+    }
+
+    fn has_exited(&self) -> bool {
+        self.exit_observed.is_some()
+            || matches!(self.state, TerminalState::Exited(_) | TerminalState::Killed)
     }
 
     fn current_exit_status(&self) -> TerminalExitStatus {
@@ -95,11 +285,18 @@ impl AcpTerminal {
         }
     }
 
-    fn record_kill(&mut self, leader_was_running: bool) {
+    fn record_kill(&mut self, leader_was_running: bool, escalated_sigkill: bool) {
         if leader_was_running {
             self.state = TerminalState::Killed;
             self.last_exit_code = None;
-            self.last_exit_signal = Some("killed".into());
+            self.last_exit_signal = Some(
+                if escalated_sigkill {
+                    "SIGKILL"
+                } else {
+                    "SIGTERM"
+                }
+                .into(),
+            );
         }
     }
 
@@ -118,36 +315,16 @@ impl AcpTerminal {
         (output[start..].to_string(), true)
     }
 
-    /// Collect output from the terminal
-    pub async fn collect_output(&mut self) -> Vec<TerminalOutput> {
-        // Drain any pending output from the channel
-        while let Ok(output) = self.output_rx.try_recv() {
-            self.output_buffer.push(output);
-        }
-        self.output_buffer.clone()
-    }
-
-    /// Get accumulated output as string
-    pub async fn get_output_string(&mut self) -> String {
-        let outputs = self.collect_output().await;
-        outputs
-            .iter()
-            .map(|o| o.text.as_str())
-            .collect::<Vec<_>>()
-            .join("")
-    }
-
     /// Get accumulated output with optional byte limit
     pub async fn get_output_with_limit(
         &mut self,
         requested_limit: Option<usize>,
     ) -> (String, bool) {
-        let output = self.get_output_string().await;
         let limit = requested_limit.or(self.default_output_byte_limit);
-        if let Some(max_bytes) = limit {
-            return Self::truncate_output_tail(&output, max_bytes);
-        }
-        (output, false)
+        self.output
+            .lock()
+            .map(|guard| guard.snapshot(limit))
+            .unwrap_or_else(|_| (String::new(), false))
     }
 
     fn observe_exit(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
@@ -247,9 +424,9 @@ impl AcpTerminal {
         self.last_exit_code
     }
 
-    /// Get terminal exit status
-    pub fn exit_status(&self) -> TerminalExitStatus {
-        self.current_exit_status()
+    /// Get terminal exit status (`None` while the process is still running, per ACP spec).
+    pub fn exit_status(&self) -> Option<TerminalExitStatus> {
+        self.has_exited().then(|| self.current_exit_status())
     }
 
     /// Wait for the terminal to exit with optional timeout
@@ -388,51 +565,25 @@ impl AcpTerminalManager {
         // Take ownership of stdin
         let stdin = child.stdin.take();
 
-        // Create output channel
-        let (output_tx, output_rx) = mpsc::channel::<TerminalOutput>(1000);
+        // Bounded output buffer drained continuously by stdout/stderr tasks.
+        let retention_cap = output_byte_limit.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES);
+        let output = Arc::new(StdMutex::new(BoundedOutputBuffer::new(retention_cap)));
+        let mut output_tasks = Vec::new();
 
         // Spawn stdout reader
         if let Some(stdout) = child.stdout.take() {
-            let tx = output_tx.clone();
-            tokio::spawn(async move {
-                let reader = BufReader::new(stdout);
-                let mut lines = reader.lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let output = TerminalOutput {
-                        text: format!("{}\n", line),
-                        is_stderr: false,
-                        timestamp: std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64,
-                    };
-                    if tx.send(output).await.is_err() {
-                        break;
-                    }
-                }
-            });
+            output_tasks.push(tokio::spawn(pump_stream_to_buffer(
+                stdout,
+                Arc::clone(&output),
+            )));
         }
 
         // Spawn stderr reader
         if let Some(stderr) = child.stderr.take() {
-            let tx = output_tx;
-            tokio::spawn(async move {
-                let reader = BufReader::new(stderr);
-                let mut lines = reader.lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let output = TerminalOutput {
-                        text: format!("{}\n", line),
-                        is_stderr: true,
-                        timestamp: std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64,
-                    };
-                    if tx.send(output).await.is_err() {
-                        break;
-                    }
-                }
-            });
+            output_tasks.push(tokio::spawn(pump_stream_to_buffer(
+                stderr,
+                Arc::clone(&output),
+            )));
         }
 
         // Create terminal instance
@@ -449,8 +600,8 @@ impl AcpTerminalManager {
             exit_observed: None,
             identity_owned: true,
             stdin: Arc::new(Mutex::new(stdin)),
-            output_rx,
-            output_buffer: Vec::new(),
+            output,
+            output_tasks,
             default_output_byte_limit: output_byte_limit,
             last_exit_code: None,
             last_exit_signal: None,
@@ -474,7 +625,7 @@ impl AcpTerminalManager {
         &self,
         terminal_id: &str,
         requested_limit: Option<usize>,
-    ) -> Result<(String, bool, TerminalExitStatus), String> {
+    ) -> Result<(String, bool, Option<TerminalExitStatus>), String> {
         let terminals = self.terminals.read().await;
         let terminal = terminals
             .get(terminal_id)
@@ -515,11 +666,11 @@ impl AcpTerminalManager {
                 let mut terminal = handle.lock().await;
                 let running = terminal.is_running().await;
                 if !self.group_proof_supported && !running {
-                    terminal.record_kill(leader_was_running);
+                    terminal.record_kill(leader_was_running, final_teardown);
                     return Ok(());
                 }
                 if !terminal.group_is_running() {
-                    terminal.record_kill(leader_was_running);
+                    terminal.record_kill(leader_was_running, final_teardown);
                     return Ok(());
                 }
                 if start.elapsed() >= Duration::from_millis(500) {
@@ -530,7 +681,7 @@ impl AcpTerminalManager {
                     }
                     terminal.reap_for_teardown();
                     if !terminal.group_is_running() {
-                        terminal.record_kill(leader_was_running);
+                        terminal.record_kill(leader_was_running, final_teardown);
                         return Ok(());
                     }
                 }
@@ -555,9 +706,9 @@ impl AcpTerminalManager {
         #[cfg(unix)]
         terminal.signal_group(libc::SIGKILL);
         terminal.stdin = Arc::new(Mutex::new(None));
-        terminal.output_rx.close();
-        while terminal.output_rx.try_recv().is_ok() {}
-        terminal.output_buffer.clear();
+        if let Ok(mut guard) = terminal.output.lock() {
+            guard.clear();
+        }
         let pending = terminal.group_is_running();
         if self.group_proof_supported && pending {
             self.released_groups.write().await.insert(
@@ -608,23 +759,42 @@ impl AcpTerminalManager {
         // Poll/reap with short lock acquisitions. An unbounded ACP wait must
         // never hold the terminal mutex and prevent concurrent kill/release.
         let wait = async {
-            loop {
+            let (exit_status, tasks) = loop {
                 {
                     let mut terminal = terminal.lock().await;
                     if terminal.state == TerminalState::Killed {
-                        return Ok(terminal.current_exit_status());
+                        break (
+                            terminal.current_exit_status(),
+                            std::mem::take(&mut terminal.output_tasks),
+                        );
                     }
                     match terminal.observe_exit() {
                         Ok(Some(status)) => {
                             terminal.update_exit_status_from_process_status(status);
-                            return Ok(terminal.current_exit_status());
+                            break (
+                                terminal.current_exit_status(),
+                                std::mem::take(&mut terminal.output_tasks),
+                            );
                         }
                         Ok(None) => {}
                         Err(error) => return Err(format!("Failed to wait for terminal: {error}")),
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            // Wait briefly for stdout/stderr readers to flush EOF into the
+            // buffer so an immediate `terminal/output` call never misses tail
+            // bytes on fast-exiting commands (bounded so orphaned grandchildren
+            // holding an inherited pipe FD cannot stall `wait_for_exit`).
+            if !tasks.is_empty() {
+                let _ = timeout(EXIT_OUTPUT_FLUSH_GRACE, async move {
+                    for task in tasks {
+                        let _ = task.await;
+                    }
+                })
+                .await;
             }
+            Ok(exit_status)
         };
         match timeout_secs {
             Some(secs) => timeout(Duration::from_secs(secs), wait)
@@ -1283,8 +1453,81 @@ mod tests {
 
         let info = mgr.get_info(&id).await.expect("info after kill");
         assert_eq!(info["state"], serde_json::json!("Killed"));
-        assert_eq!(info["exitStatus"]["signal"], serde_json::json!("killed"));
+        assert!(
+            info["exitStatus"]["signal"] == serde_json::json!("SIGTERM")
+                || info["exitStatus"]["signal"] == serde_json::json!("SIGKILL"),
+            "expected POSIX signal name, got {:?}",
+            info["exitStatus"]["signal"]
+        );
 
+        mgr.release(&id).await.expect("release");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn running_terminal_reports_null_exit_status_until_exit() {
+        let mgr = AcpTerminalManager::new();
+        let id = mgr
+            .create("sess", "cat", &[], None, None, None)
+            .await
+            .expect("spawn cat");
+
+        let (_out, _trunc, status) = mgr.get_output(&id, None).await.expect("output while running");
+        assert!(status.is_none(), "running terminal must report exitStatus = None");
+
+        mgr.kill(&id).await.expect("kill");
+        let (_out, _trunc, status_after) = mgr.get_output(&id, None).await.expect("output after kill");
+        assert!(status_after.is_some());
+        mgr.release(&id).await.expect("release");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn chatty_command_over_1000_lines_does_not_deadlock_before_output_poll() {
+        let mgr = AcpTerminalManager::new();
+        let id = mgr
+            .create(
+                "sess",
+                "/bin/sh",
+                &["-c".into(), "i=0; while [ $i -lt 2500 ]; do echo line-$i; i=$((i+1)); done".into()],
+                None,
+                None,
+                Some(1024),
+            )
+            .await
+            .expect("spawn chatty");
+
+        let status = mgr.wait_for_exit(&id, Some(10)).await.expect("must not deadlock");
+        assert_eq!(status.exit_code, Some(0));
+        let (out, truncated, out_status) = mgr.get_output(&id, None).await.expect("output");
+        assert!(truncated);
+        assert!(out.len() <= 1024);
+        assert!(out_status.is_some());
+        mgr.release(&id).await.expect("release");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalid_utf8_bytes_do_not_drop_subsequent_output() {
+        let mgr = AcpTerminalManager::new();
+        let id = mgr
+            .create(
+                "sess",
+                "/bin/sh",
+                &["-c".into(), "printf 'before\\377\\376after\\n'".into()],
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("spawn invalid utf8");
+
+        let status = mgr.wait_for_exit(&id, Some(5)).await.expect("wait");
+        assert_eq!(status.exit_code, Some(0));
+        // Immediately calling get_output after wait_for_exit must observe full flushed output (no sleep!).
+        let (out, _truncated, _status) = mgr.get_output(&id, None).await.expect("output");
+        assert!(out.contains("before"), "got: {out:?}");
+        assert!(out.contains("after"), "got: {out:?}");
         mgr.release(&id).await.expect("release");
     }
 

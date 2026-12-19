@@ -50,16 +50,22 @@ describe("ExternalAgentPlan", () => {
     expect(screen.getByText("file:///work/PLAN.md")).toBeInTheDocument()
   })
 
-  it("renders identified Markdown plan content", () => {
+  it("renders identified Markdown plan content and optional path", () => {
     render(
       wrap(
         <ExternalAgentPlan
           entries={[]}
-          document={{ planId: "markdown", kind: "markdown", content: "# Ship it" }}
+          document={{
+            planId: "markdown",
+            kind: "markdown",
+            content: "# Ship it",
+            path: "/work/PLAN.md",
+          }}
         />
       )
     )
     expect(screen.getByText("# Ship it")).toBeInTheDocument()
+    expect(screen.getByText("/work/PLAN.md")).toBeInTheDocument()
   })
 
   it("renders null when entries is undefined-like (null guard)", () => {

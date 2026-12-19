@@ -2,18 +2,18 @@
   "protocolVersion": 1,
   "schema": {
     "stable": {
-      "version": "1.21.0",
-      "url": "https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.21.0/schema.json",
-      "sha256": "caf62ff962ada396878372ced11efb2c6764e59d90919a38583c319948931a42",
-      "metaUrl": "https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.21.0/meta.json",
-      "metaSha256": "061edb6efa8fb2aa2792459a86ec7268de5fe665bba48b2ffe7939df01481f88"
+      "version": "1.38.0",
+      "url": "https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.38.0/schema.json",
+      "sha256": "20733502ca057586f264ace225f4ce8145fbf2ad7eeef7634cdd09bc86223fd2",
+      "metaUrl": "https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.38.0/meta.json",
+      "metaSha256": "06dd5363b23e01659e0a9e4b40a72e08eb79d4289c383c8fac39db550a05bdba"
     },
     "preview": {
-      "version": "1.21.0",
-      "url": "https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.21.0/schema.unstable.json",
-      "sha256": "7f77702b34e0a0558e77220e9007bf8ee161a976bb8ac5021aba1b7e7b2c5708",
-      "metaUrl": "https://raw.githubusercontent.com/agentclientprotocol/agent-client-protocol/schema-v1.21.0/schema/v1/meta.unstable.json",
-      "metaSha256": "3026898232badf413624010d1343e20bef853e6705c62d6b56387cf9de6b0543"
+      "version": "1.38.0",
+      "url": "https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.38.0/schema.unstable.json",
+      "sha256": "2a6ae9243dacafe971d4372915bed60b77742f2c5452f562a94798856506d1b7",
+      "metaUrl": "https://raw.githubusercontent.com/agentclientprotocol/agent-client-protocol/schema-v1.38.0/schema/v1/meta.unstable.json",
+      "metaSha256": "32fee30ef68e2686cf252d06c965cefe5d2e8dea49e7ce6fc55606801625a82d"
     }
   },
   "sdk": {
@@ -25,10 +25,12 @@
     "clientToAgent": [
       "initialize",
       "authenticate",
+      "auth/status",
       "session/new",
       "session/load",
       "session/set_mode",
       "session/set_config_option",
+      "session/set_title",
       "session/prompt",
       "session/cancel",
       "session/list",
@@ -48,7 +50,8 @@
       "terminal/wait_for_exit",
       "terminal/kill",
       "elicitation/create",
-      "elicitation/complete"
+      "elicitation/complete",
+      "auth/status_update"
     ],
     "protocol": ["$/cancel_request"],
     "updates": [
@@ -58,13 +61,21 @@
       "tool_call",
       "tool_call_update",
       "plan",
+      "plan_update",
+      "plan_removed",
       "available_commands_update",
       "current_mode_update",
       "config_option_update",
       "usage_update",
-      "session_info_update"
+      "session_info_update",
+      "notice",
+      "compaction_update",
+      "compaction_summary_chunk",
+      "subagent_update",
+      "session_message",
+      "session_message_chunk"
     ],
-    "clientCapabilities": ["auth", "elicitation", "fs", "session", "terminal"],
+    "clientCapabilities": ["auth", "elicitation", "fs", "plan", "session", "subagents", "terminal"],
     "agentCapabilities": [
       "auth",
       "loadSession",
@@ -80,24 +91,31 @@
       "providers/disable",
       "mcp/message",
       "session/fork",
-      "nes/start",
-      "nes/suggest",
-      "nes/accept",
-      "nes/reject",
-      "nes/close",
-      "document/didOpen",
-      "document/didChange",
-      "document/didClose",
-      "document/didSave",
-      "document/didFocus"
+      "session/rewind",
+      "session/archive",
+      "session/unarchive",
+      "session/status",
+      "session/options",
+      "quota/status",
+      "proxy/initialize",
+      "proxy/successor"
     ],
-    "agentToClient": ["mcp/connect", "mcp/message", "mcp/disconnect"],
+    "agentToClient": ["mcp/message", "quota/status_update"],
     "protocol": [],
-    "updates": ["plan_update", "plan_removed", "compaction_update", "compaction_summary_chunk"],
-    "clientCapabilities": ["nes", "plan", "positionEncodings", "session.compaction"],
-    "agentCapabilities": ["nes", "positionEncoding", "providers", "sessionCapabilities.fork"],
+    "updates": ["prompt_suggestions_update", "cursor_update", "session_rewound"],
+    "clientCapabilities": ["session.promptSuggestions", "session.cursors", "session.rewind"],
+    "agentCapabilities": [
+      "providers",
+      "quota",
+      "mcpCapabilities.acp",
+      "sessionCapabilities.fork",
+      "sessionCapabilities.archive",
+      "sessionCapabilities.status",
+      "sessionCapabilities.options"
+    ],
     "featureFlags": [
       "compaction",
+      "notices",
       "providers",
       "dynamicMcp",
       "nes",
@@ -108,7 +126,7 @@
   },
   "compatibility": {
     "agentMethods": ["session/set_model"],
-    "clientMethods": ["terminal/write"],
+    "clientMethods": ["terminal/write", "mcp/connect", "mcp/disconnect"],
     "updates": ["thought_message_chunk", "config_options_update"],
     "toolKinds": ["file_read", "file_write", "write", "terminal", "browser", "mcp"]
   },

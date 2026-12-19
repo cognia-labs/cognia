@@ -16,11 +16,28 @@ describe("ACP v1 wire codec", () => {
     expect(classifyAcpV1Method("session/new")).toBe("stable")
     expect(classifyAcpV1Method("session/update")).toBe("stable")
     expect(classifyAcpV1Method("$/cancel_request")).toBe("stable")
-    expect(classifyAcpV1Method("elicitation/create")).toBe("feature_gated")
-    expect(classifyAcpV1Method("mcp/connect")).toBe("feature_gated")
-    expect(classifyAcpV1Method("nes/suggest")).toBe("feature_gated")
+    expect(classifyAcpV1Method("elicitation/create")).toBe("stable")
+    expect(classifyAcpV1Method("elicitation/complete")).toBe("stable")
+    expect(classifyAcpV1Method("auth/status")).toBe("stable")
+    expect(classifyAcpV1Method("auth/status_update")).toBe("stable")
+    expect(classifyAcpV1Method("session/set_title")).toBe("stable")
+    expect(classifyAcpV1Method("mcp/message")).toBe("feature_gated")
+    expect(classifyAcpV1Method("session/fork")).toBe("feature_gated")
+    expect(classifyAcpV1Method("session/options")).toBe("feature_gated")
     expect(classifyAcpV1Method("session/set_model")).toBe("legacy")
     expect(classifyAcpV1Method("vendor/future_method")).toBe("future")
+  })
+
+  it("accepts JSON-RPC error responses with id: null while rejecting null ids on requests and success responses", () => {
+    const parseErr = {
+      jsonrpc: "2.0" as const,
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    }
+    expect(validateAcpV1Envelope(parseErr)).toBe(parseErr)
+    expect(() => validateAcpV1Envelope({ jsonrpc: "2.0", id: null, result: {} })).toThrow(
+      AcpWireValidationError
+    )
   })
 
   it("preserves unknown metadata and fields while validating the JSON-RPC envelope", () => {

@@ -40,6 +40,8 @@ pub struct SessionEntry {
     pub additional_directories: Vec<String>,
     /// Stable ACP MCP declarations projected into the sidecar map shape.
     pub mcp_servers: Value,
+    /// Client-provided system prompt (`append` mode) from session setup.
+    pub append_system_prompt: Option<String>,
     /// Ordered stable ACP updates retained for `session/load` replay.
     pub history: Vec<Value>,
     /// Approximate serialized size of `history`, used to enforce the replay

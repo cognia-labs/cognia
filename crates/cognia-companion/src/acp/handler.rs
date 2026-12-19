@@ -59,9 +59,10 @@ const HEARTBEAT_SECS: u64 = 25;
 /// socket open across long idle stretches; ping/pong keeps the timer fresh.
 const IDLE_TIMEOUT_SECS: u64 = 90;
 
-/// Inbound frame cap. Prompts can embed base64 images/resources, so this is
-/// larger than the events channel's 64 KiB but still bounds a hostile peer.
-const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
+/// Inbound frame cap (16 MiB, matching tungstenite's default frame size).
+/// Prompts can embed base64 screenshots and PDF documents, which routinely
+/// exceed 256 KiB; 16 MiB accommodates real attachments while bounding abuse.
+const MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// Bound persisted replay state while retaining enough ordered updates for a
 /// long interactive session. Older entries are removed from the front.
@@ -219,6 +220,10 @@ struct AcpConnection {
     authorization_capabilities: Option<Vec<String>>,
     sessions: ConnectionSessions,
     initialized: bool,
+    /// True once any non-`initialize` request has been processed; per ACP spec
+    /// (#2711) `initialize` may be repeated before other requests (e.g. v2→v1
+    /// fallback) but is rejected afterwards.
+    has_non_init_request: bool,
     negotiated_protocol_version: Option<u64>,
     client_capabilities: Value,
     /// Next id for server→client requests (`session/request_permission`).
@@ -244,6 +249,7 @@ impl AcpConnection {
             authorization_capabilities,
             sessions: ConnectionSessions::new(),
             initialized: false,
+            has_non_init_request: false,
             negotiated_protocol_version: None,
             client_capabilities: Value::Null,
             next_out_id: 1,
@@ -251,12 +257,17 @@ impl AcpConnection {
         }
     }
 
+    /// Gate only identified-plan updates (`plan_update` / `plan_removed`) on
+    /// `clientCapabilities.plan`. Baseline `plan` updates are ungated in ACP v1.
     fn client_allows_session_update(&self, update: &Value) -> bool {
-        update.get("sessionUpdate").and_then(Value::as_str) != Some("plan")
-            || self
+        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        if matches!(kind, Some("plan_update" | "plan_removed")) {
+            return self
                 .client_capabilities
                 .get("plan")
-                .is_some_and(Value::is_object)
+                .is_some_and(Value::is_object);
+        }
+        true
     }
 
     /// Run one companion RPC through the shared dispatch surface, flattening
@@ -400,18 +411,24 @@ impl AcpConnection {
     }
 
     async fn handle_request(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Value> {
-        match method {
-            "initialize" => self.handle_initialize(id, params),
-            _ if !self.initialized => vec![types::rpc_error(
+        if method == "initialize" {
+            return self.handle_initialize(id, params);
+        }
+        if !self.initialized {
+            return vec![types::rpc_error(
                 id,
                 rpc_error_code::INVALID_REQUEST,
                 "initialize must be called first",
-            )],
+            )];
+        }
+        self.has_non_init_request = true;
+        match method {
             "session/new"
             | "session/close"
             | "session/delete"
             | "session/set_mode"
             | "session/set_config_option"
+            | "session/set_title"
             | "session/set_model" => {
                 // ACP WebSocket upgrades via HTTP GET and writes
                 // directly to the SQLite session catalog, so enforce the shared
@@ -434,6 +451,7 @@ impl AcpConnection {
                     "session/set_config_option" => {
                         self.handle_session_set_config_option(id, params).await
                     }
+                    "session/set_title" => self.handle_session_set_title(id, params).await,
                     "session/set_model" => self.handle_session_set_model(id, params).await,
                     _ => unreachable!(),
                 }
@@ -442,6 +460,10 @@ impl AcpConnection {
             "session/list" => self.handle_session_list(id, params).await,
             "session/resume" => self.handle_session_resume(id, params).await,
             "session/prompt" => self.handle_session_prompt(id, params).await,
+            "auth/status" => vec![types::rpc_response(
+                id,
+                json!({ "state": "not_required", "accounts": [] }),
+            )],
             "authenticate" => vec![types::rpc_error(
                 id,
                 rpc_error_code::INVALID_PARAMS,
@@ -457,11 +479,11 @@ impl AcpConnection {
     }
 
     fn handle_initialize(&mut self, id: &Value, params: &Value) -> Vec<Value> {
-        if self.initialized {
+        if self.has_non_init_request {
             return vec![types::rpc_error(
                 id,
                 rpc_error_code::INVALID_REQUEST,
-                "initialize may only be called once",
+                "initialize cannot be called after other requests",
             )];
         }
         let Some(protocol_version) = params.get("protocolVersion").and_then(Value::as_u64) else {
@@ -538,11 +560,22 @@ impl AcpConnection {
                 )]
             }
         };
+        let append_system_prompt = match types::parse_system_prompt(params.get("systemPrompt")) {
+            Ok(prompt) => prompt,
+            Err(message) => {
+                return vec![types::rpc_error(
+                    id,
+                    rpc_error_code::INVALID_PARAMS,
+                    &message,
+                )]
+            }
+        };
         let session_id = uuid::Uuid::new_v4().to_string();
         let entry = SessionEntry {
             cwd: Some(cwd.clone()),
             additional_directories: additional_directories.clone(),
             mcp_servers: mcp_servers.clone(),
+            append_system_prompt,
             ..Default::default()
         };
         self.sessions.insert(&session_id, entry);
@@ -605,7 +638,7 @@ impl AcpConnection {
         let Some(entry) = self.sessions.get_mut(session_id) else {
             return vec![types::rpc_error(
                 id,
-                rpc_error_code::INVALID_PARAMS,
+                rpc_error_code::RESOURCE_NOT_FOUND,
                 &format!("unknown session \"{session_id}\""),
             )];
         };
@@ -632,7 +665,7 @@ impl AcpConnection {
             self.persist_history(session_id).await;
         }
         vec![
-            types::rpc_response(id, Value::Null),
+            types::rpc_response(id, json!({})),
             types::session_update_notification(session_id, &update),
         ]
     }
@@ -659,6 +692,15 @@ impl AcpConnection {
                 &format!("unknown config option \"{config_id}\""),
             )];
         }
+        if let Some(opt_type) = params.get("type") {
+            if opt_type.as_str() != Some("select") {
+                return vec![types::rpc_error(
+                    id,
+                    rpc_error_code::INVALID_PARAMS,
+                    "model config option requires select type",
+                )];
+            }
+        }
         let Some(model_id) = params.get("value").and_then(Value::as_str) else {
             return vec![types::rpc_error(
                 id,
@@ -676,7 +718,7 @@ impl AcpConnection {
         let Some(entry) = self.sessions.get_mut(session_id) else {
             return vec![types::rpc_error(
                 id,
-                rpc_error_code::INVALID_PARAMS,
+                rpc_error_code::RESOURCE_NOT_FOUND,
                 &format!("unknown session \"{session_id}\""),
             )];
         };
@@ -709,6 +751,83 @@ impl AcpConnection {
         ]
     }
 
+    async fn handle_session_set_title(&mut self, id: &Value, params: &Value) -> Vec<Value> {
+        let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+            return vec![types::rpc_error(
+                id,
+                rpc_error_code::INVALID_PARAMS,
+                "session/set_title requires `sessionId`",
+            )];
+        };
+        let Some(raw_title) = params.get("title").and_then(Value::as_str) else {
+            return vec![types::rpc_error(
+                id,
+                rpc_error_code::INVALID_PARAMS,
+                "session/set_title requires a non-empty string `title`",
+            )];
+        };
+        let title = raw_title.trim().to_string();
+        if title.is_empty() {
+            return vec![types::rpc_error(
+                id,
+                rpc_error_code::INVALID_PARAMS,
+                "session/set_title `title` must not be empty after trimming",
+            )];
+        }
+        if !self.sessions.contains(session_id) {
+            match lookup_catalog(
+                session_id.to_string(),
+                self.account_id.clone(),
+                self.scope.clone(),
+            )
+            .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return vec![types::rpc_error(
+                        id,
+                        rpc_error_code::RESOURCE_NOT_FOUND,
+                        &format!("unknown session \"{session_id}\""),
+                    )];
+                }
+                Err(error) => {
+                    return vec![types::rpc_error(id, rpc_error_code::INTERNAL_ERROR, &error)];
+                }
+            }
+        }
+        let updated_at = chrono::Utc::now().to_rfc3339();
+        if let Err(error) = update_catalog(
+            session_id.to_string(),
+            self.account_id.clone(),
+            self.scope.clone(),
+            {
+                let title = title.clone();
+                let updated_at = updated_at.clone();
+                move |catalog| {
+                    catalog.title = Some(title);
+                    catalog.updated_at = updated_at;
+                }
+            },
+        )
+        .await
+        {
+            return vec![types::rpc_error(id, rpc_error_code::INTERNAL_ERROR, &error)];
+        }
+        let mut out = vec![types::rpc_response(id, json!({ "title": title }))];
+        if self.sessions.contains(session_id) {
+            let update = types::SessionUpdate::SessionInfoUpdate {
+                title: Some(title),
+                updated_at: Some(updated_at),
+            };
+            if let Ok(history_update) = serde_json::to_value(&update) {
+                self.append_history(session_id, history_update);
+                self.persist_history(session_id).await;
+            }
+            out.push(types::session_update_notification(session_id, &update));
+        }
+        out
+    }
+
     async fn handle_session_set_model(&mut self, id: &Value, params: &Value) -> Vec<Value> {
         let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
             return vec![types::rpc_error(
@@ -734,7 +853,7 @@ impl AcpConnection {
         let Some(entry) = self.sessions.get_mut(session_id) else {
             return vec![types::rpc_error(
                 id,
-                rpc_error_code::INVALID_PARAMS,
+                rpc_error_code::RESOURCE_NOT_FOUND,
                 &format!("unknown session \"{session_id}\""),
             )];
         };
@@ -753,12 +872,13 @@ impl AcpConnection {
             return vec![types::rpc_error(id, rpc_error_code::INTERNAL_ERROR, &error)];
         }
         entry.selected_model_id = Some(model_id);
-        vec![types::rpc_response(id, Value::Null)]
+        vec![types::rpc_response(id, json!({}))]
     }
 
     async fn handle_session_list(&self, id: &Value, params: &Value) -> Vec<Value> {
         let cursor = match params.get("cursor") {
             None | Some(Value::Null) => 0,
+            Some(Value::String(cursor)) if cursor.is_empty() => 0,
             Some(Value::String(cursor)) => match cursor.parse::<usize>() {
                 Ok(cursor) => cursor,
                 Err(_) => {
@@ -777,10 +897,33 @@ impl AcpConnection {
                 )]
             }
         };
-        let cwd = params
-            .get("cwd")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let cwd = match params.get("cwd") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(raw)) => {
+                let candidate = Path::new(raw);
+                if !candidate.is_absolute() {
+                    return vec![types::rpc_error(
+                        id,
+                        rpc_error_code::INVALID_PARAMS,
+                        "session/list `cwd` must be an absolute path",
+                    )];
+                }
+                Some(
+                    candidate
+                        .canonicalize()
+                        .unwrap_or_else(|_| candidate.to_path_buf())
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+            Some(_) => {
+                return vec![types::rpc_error(
+                    id,
+                    rpc_error_code::INVALID_PARAMS,
+                    "session/list `cwd` must be a string",
+                )];
+            }
+        };
         let (sessions, next) = match list_catalog(
             self.account_id.clone(),
             self.scope.clone(),
@@ -874,6 +1017,16 @@ impl AcpConnection {
                 )]
             }
         };
+        let append_system_prompt = match types::parse_system_prompt(params.get("systemPrompt")) {
+            Ok(prompt) => prompt,
+            Err(message) => {
+                return vec![types::rpc_error(
+                    id,
+                    rpc_error_code::INVALID_PARAMS,
+                    &message,
+                )]
+            }
+        };
         if self.sessions.contains(session_id) {
             let (history, selected_mode_id, selected_model_id) = {
                 let entry = self.sessions.get_mut(session_id).unwrap();
@@ -886,6 +1039,9 @@ impl AcpConnection {
                 }
                 entry.additional_directories = additional_directories.clone();
                 entry.mcp_servers = mcp_servers.clone();
+                if append_system_prompt.is_some() {
+                    entry.append_system_prompt = append_system_prompt.clone();
+                }
                 (
                     entry.history.clone(),
                     entry.selected_mode_id.clone(),
@@ -953,7 +1109,7 @@ impl AcpConnection {
                 let Some(info) = legacy_resume.clone() else {
                     return vec![types::rpc_error(
                         id,
-                        rpc_error_code::INVALID_PARAMS,
+                        rpc_error_code::RESOURCE_NOT_FOUND,
                         &format!("unknown session \"{session_id}\""),
                     )];
                 };
@@ -977,7 +1133,7 @@ impl AcpConnection {
             Ok(None) => {
                 return vec![types::rpc_error(
                     id,
-                    rpc_error_code::INVALID_PARAMS,
+                    rpc_error_code::RESOURCE_NOT_FOUND,
                     &format!("unknown session \"{session_id}\""),
                 )]
             }
@@ -1001,6 +1157,7 @@ impl AcpConnection {
                 cwd: Some(catalog.cwd),
                 additional_directories: additional_directories.clone(),
                 mcp_servers,
+                append_system_prompt,
                 history: history.clone(),
                 sdk_session_id: resume.clone(),
                 resume_session_id: resume,
@@ -1066,12 +1223,10 @@ impl AcpConnection {
         if self.sessions.contains(session_id) {
             self.persist_history(session_id).await;
         }
+        // Per ACP v1 spec (`session/close`), closing an unknown or already-closed
+        // session is idempotent and responds with an empty result object `{}`.
         let Some(entry) = self.sessions.remove(session_id) else {
-            return vec![types::rpc_error(
-                id,
-                rpc_error_code::INVALID_PARAMS,
-                &format!("unknown session \"{session_id}\""),
-            )];
+            return vec![types::rpc_response(id, json!({}))];
         };
         let mut messages = Vec::new();
         self.deny_session_permissions(session_id).await;
@@ -1084,6 +1239,11 @@ impl AcpConnection {
                 rpc_error_code::REQUEST_CANCELLED,
                 "request cancelled because the session was closed",
             ));
+        }
+        if entry.prompted {
+            let _ = self
+                .dispatch("agent_close_session", json!({ "session_id": session_id }))
+                .await;
         }
         if let Err(error) = update_catalog(
             session_id.to_string(),
@@ -1173,6 +1333,7 @@ impl AcpConnection {
             cwd,
             additional_directories,
             mcp_servers,
+            append_system_prompt,
             resume_session_id,
             selected_mode_id,
             selected_model_id,
@@ -1180,7 +1341,7 @@ impl AcpConnection {
             let Some(entry) = self.sessions.get_mut(&session_id) else {
                 return vec![types::rpc_error(
                     id,
-                    rpc_error_code::INVALID_PARAMS,
+                    rpc_error_code::RESOURCE_NOT_FOUND,
                     &format!("unknown session \"{session_id}\""),
                 )];
             };
@@ -1195,7 +1356,10 @@ impl AcpConnection {
                 entry.cwd.clone(),
                 entry.additional_directories.clone(),
                 entry.mcp_servers.clone(),
-                entry.resume_session_id.take(),
+                entry.append_system_prompt.clone(),
+                // Clone instead of `.take()` so a transient `agent_send` error
+                // preserves the resume target for retry.
+                entry.resume_session_id.clone(),
                 entry.selected_mode_id.clone(),
                 entry.selected_model_id.clone(),
             )
@@ -1216,6 +1380,9 @@ impl AcpConnection {
             .is_some_and(|servers| !servers.is_empty())
         {
             options.insert("mcpServers".to_string(), mcp_servers);
+        }
+        if let Some(system_prompt) = append_system_prompt {
+            options.insert("appendSystemPrompt".to_string(), json!(system_prompt));
         }
         if let Some(resume) = resume_session_id {
             options.insert("resumeSessionId".to_string(), json!(resume));
@@ -1253,11 +1420,15 @@ impl AcpConnection {
             )];
         }
 
+        let prompt_message_id = id
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| id.to_string());
         if let Some(blocks) = prompt.as_array() {
             for block in blocks {
                 if let Ok(update) = serde_json::to_value(types::SessionUpdate::UserMessageChunk {
-                    content: block.clone(),
-                    message_id: Some(id.to_string()),
+                    content: types::normalize_prompt_block_for_history(block),
+                    message_id: Some(prompt_message_id.clone()),
                 }) {
                     self.append_history(&session_id, update);
                 }
@@ -1265,8 +1436,10 @@ impl AcpConnection {
             self.persist_history(&session_id).await;
         }
 
-        // Park the request; the EventBus branch resolves it at turn end.
+        // Park the request and consume the one-shot resume target only after
+        // `agent_send` has accepted the turn.
         if let Some(entry) = self.sessions.get_mut(&session_id) {
+            entry.resume_session_id = None;
             entry.turn.reset();
             entry.prompted = true;
             entry.pending_prompt = Some(PendingPrompt {
@@ -1310,6 +1483,10 @@ impl AcpConnection {
             return Vec::new();
         };
 
+        // Per ACP bidirectional request-ID rules (#2687), client-sent
+        // `$/cancel_request` names only requests the client issued (never
+        // server-originated `pending_permissions`, whose IDs live in a separate
+        // namespace).
         let mut cancelled_prompt = None;
         for (session_id, entry) in self.sessions.iter_mut() {
             let matches = entry
@@ -1331,32 +1508,12 @@ impl AcpConnection {
             {
                 log::warn!("companion-api acp: request cancellation interrupt failed: {message}");
             }
+            self.deny_session_permissions(&session_id).await;
             return vec![types::rpc_error(
                 &rpc_id,
                 rpc_error_code::REQUEST_CANCELLED,
                 "Request cancelled",
             )];
-        }
-
-        let Some(out_id) = as_response_id(request_id) else {
-            return Vec::new();
-        };
-        let Some((session_id, sidecar_request_id)) = self.pending_permissions.remove(&out_id)
-        else {
-            return Vec::new();
-        };
-        if let Err(message) = self
-            .dispatch(
-                "agent_resolve_permission",
-                json!({
-                    "session_id": session_id,
-                    "request_id": sidecar_request_id,
-                    "decision": "deny",
-                }),
-            )
-            .await
-        {
-            log::warn!("companion-api acp: cancelled permission denial failed: {message}");
         }
         Vec::new()
     }
@@ -1818,22 +1975,32 @@ mod tests {
     }
 
     #[test]
-    fn gates_plan_updates_on_the_client_plan_capability() {
+    fn gates_only_identified_plan_updates_on_client_plan_capability() {
         let mut conn = test_conn();
-        let plan = json!({ "sessionUpdate": "plan", "entries": [] });
+        let legacy_plan = json!({ "sessionUpdate": "plan", "entries": [] });
+        let identified_plan = json!({
+            "sessionUpdate": "plan_update",
+            "plan": { "type": "items", "planId": "p1", "entries": [] }
+        });
+        let removed_plan = json!({ "sessionUpdate": "plan_removed", "planId": "p1" });
         let text = json!({
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": "ok" }
         });
 
-        assert!(!conn.client_allows_session_update(&plan));
+        // Baseline `plan` is always allowed even when clientCapabilities.plan is absent.
+        assert!(conn.client_allows_session_update(&legacy_plan));
         assert!(conn.client_allows_session_update(&text));
+        assert!(!conn.client_allows_session_update(&identified_plan));
+        assert!(!conn.client_allows_session_update(&removed_plan));
         for unsupported in [Value::Null, Value::Bool(false)] {
             conn.client_capabilities = json!({ "plan": unsupported });
-            assert!(!conn.client_allows_session_update(&plan));
+            assert!(conn.client_allows_session_update(&legacy_plan));
+            assert!(!conn.client_allows_session_update(&identified_plan));
         }
         conn.client_capabilities = json!({ "plan": {} });
-        assert!(conn.client_allows_session_update(&plan));
+        assert!(conn.client_allows_session_update(&identified_plan));
+        assert!(conn.client_allows_session_update(&removed_plan));
     }
 
     async fn new_session(conn: &mut AcpConnection) -> String {
@@ -1871,7 +2038,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_validates_params_and_is_single_use() {
+    async fn initialize_allows_repeat_before_other_requests_and_rejects_after() {
         let mut conn = test_conn();
         let missing = conn
             .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
@@ -1880,13 +2047,26 @@ mod tests {
         assert!(!conn.initialized);
 
         initialize(&mut conn).await;
-        let repeated = conn
+        // Repeated initialize before any other request succeeds (ACP #2711).
+        let repeated_before = conn
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":1}}"#,
             )
             .await;
+        assert_eq!(repeated_before[0]["result"]["protocolVersion"], 1);
+
+        // Once another request runs, initialize is rejected.
+        let status = conn
+            .handle_message(r#"{"jsonrpc":"2.0","id":3,"method":"auth/status","params":{}}"#)
+            .await;
+        assert_eq!(status[0]["result"]["state"], "not_required");
+        let repeated_after = conn
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":1}}"#,
+            )
+            .await;
         assert_eq!(
-            repeated[0]["error"]["code"],
+            repeated_after[0]["error"]["code"],
             rpc_error_code::INVALID_REQUEST
         );
     }
@@ -2036,12 +2216,12 @@ mod tests {
         initialize(&mut conn).await;
         let session_id = new_session(&mut conn).await;
 
-        // Valid mode is stored on the session entry.
+        // Valid mode is stored on the session entry and returns `{}` (not null).
         let msg = format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"session/set_mode","params":{{"sessionId":"{session_id}","modeId":"plan"}}}}"#
         );
         let out = conn.handle_message(&msg).await;
-        assert!(out[0].get("result").is_some());
+        assert_eq!(out[0]["result"], json!({}));
         assert_eq!(
             conn.sessions.get_mut(&session_id).unwrap().selected_mode_id,
             Some("plan".to_string())
@@ -2054,13 +2234,13 @@ mod tests {
         let out = conn.handle_message(&msg).await;
         assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
 
-        // Unknown session → INVALID_PARAMS.
+        // Unknown session → RESOURCE_NOT_FOUND (-32002).
         let out = conn
             .handle_message(
                 r#"{"jsonrpc":"2.0","id":4,"method":"session/set_mode","params":{"sessionId":"nope","modeId":"plan"}}"#,
             )
             .await;
-        assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+        assert_eq!(out[0]["error"]["code"], rpc_error_code::RESOURCE_NOT_FOUND);
 
         // Missing modeId → INVALID_PARAMS.
         let msg = format!(
@@ -2080,7 +2260,7 @@ mod tests {
             r#"{{"jsonrpc":"2.0","id":2,"method":"session/set_model","params":{{"sessionId":"{session_id}","modelId":"claude-opus-4-8"}}}}"#
         );
         let out = conn.handle_message(&msg).await;
-        assert!(out[0].get("result").is_some());
+        assert_eq!(out[0]["result"], json!({}));
         assert_eq!(
             conn.sessions
                 .get_mut(&session_id)
@@ -2156,9 +2336,61 @@ mod tests {
         let resumed = conn.handle_message(&resume).await;
         assert_eq!(
             resumed[0]["result"]["configOptions"][0]["category"],
-            "model_config"
+            "model"
         );
         assert!(conn.sessions.contains(&session_id));
+
+        // Relative cwd on session/list is rejected with INVALID_PARAMS (-32602).
+        let relative_list = conn
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":411,"method":"session/list","params":{"cwd":"relative/dir"}}"#,
+            )
+            .await;
+        assert_eq!(relative_list[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+
+        // Empty-string cursor is valid on session/list (#2673).
+        let empty_cursor = conn
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":41,"method":"session/list","params":{"cursor":""}}"#,
+            )
+            .await;
+        assert!(empty_cursor[0]["result"]["sessions"].is_array());
+
+        // session/set_title trims/persists title, returns `{ title }`, rejects empty, and emits session_info_update.
+        let titled = conn
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 42,
+                    "method": "session/set_title",
+                    "params": { "sessionId": session_id, "title": "  Fix ACP  " },
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(titled[0]["result"], json!({ "title": "Fix ACP" }));
+        assert_eq!(titled[1]["params"]["update"]["title"], "Fix ACP");
+
+        let empty_title = conn
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 420,
+                    "method": "session/set_title",
+                    "params": { "sessionId": session_id, "title": "   " },
+                })
+                .to_string(),
+            )
+            .await;
+        assert_eq!(empty_title[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+
+        // Closing an already-closed session is idempotent (`{}`).
+        let close_unknown = conn
+            .handle_message(
+                r#"{"jsonrpc":"2.0","id":43,"method":"session/close","params":{"sessionId":"already-gone"}}"#,
+            )
+            .await;
+        assert_eq!(close_unknown[0]["result"], json!({}));
 
         let delete = format!(
             r#"{{"jsonrpc":"2.0","id":5,"method":"session/delete","params":{{"sessionId":"{session_id}"}}}}"#
@@ -2321,12 +2553,12 @@ mod tests {
         })
         .to_string();
         let denied = other_account.handle_message(&resume).await;
-        assert_eq!(denied[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+        assert_eq!(denied[0]["error"]["code"], rpc_error_code::RESOURCE_NOT_FOUND);
 
         let mut other_workspace = scoped_test_conn("account-owner", "workspace-b");
         initialize(&mut other_workspace).await;
         let denied = other_workspace.handle_message(&resume).await;
-        assert_eq!(denied[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+        assert_eq!(denied[0]["error"]["code"], rpc_error_code::RESOURCE_NOT_FOUND);
     }
 
     #[test]
@@ -2372,7 +2604,7 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"ghost","prompt":[{"type":"text","text":"hi"}]}}"#,
             )
             .await;
-        assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+        assert_eq!(out[0]["error"]["code"], rpc_error_code::RESOURCE_NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2442,7 +2674,7 @@ mod tests {
                 .to_string(),
             )
             .await;
-        assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
+        assert_eq!(out[0]["error"]["code"], rpc_error_code::RESOURCE_NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2526,6 +2758,74 @@ mod tests {
             .unwrap()
             .pending_prompt
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn client_cancel_request_never_cancels_server_originated_permission_request() {
+        let mut conn = test_conn();
+        initialize(&mut conn).await;
+        let session_id = new_session(&mut conn).await;
+        conn.pending_permissions
+            .insert(1, (session_id.clone(), "perm-req-1".to_string()));
+
+        // Client sends $/cancel_request for its own finished request id 1; must
+        // not touch server-originated permission request id 1.
+        let out = conn
+            .handle_message(
+                r#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}"#,
+            )
+            .await;
+        assert!(out.is_empty());
+        assert!(conn.pending_permissions.contains_key(&1));
+    }
+
+    #[tokio::test]
+    async fn failed_prompt_dispatch_preserves_resume_session_id_for_retry() {
+        let mut conn = test_conn();
+        initialize(&mut conn).await;
+        let session_id = new_session(&mut conn).await;
+        conn.sessions
+            .get_mut(&session_id)
+            .unwrap()
+            .resume_session_id = Some("sdk-resume-1".to_string());
+
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "session/prompt",
+            "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": "retry me" }] },
+        })
+        .to_string();
+        let out = conn.handle_message(&msg).await;
+        assert_eq!(out[0]["error"]["code"], rpc_error_code::INTERNAL_ERROR);
+        assert_eq!(
+            conn.sessions
+                .get_mut(&session_id)
+                .unwrap()
+                .resume_session_id,
+            Some("sdk-resume-1".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn set_config_option_rejects_boolean_type_for_select_option() {
+        let mut conn = test_conn();
+        initialize(&mut conn).await;
+        let session_id = new_session(&mut conn).await;
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "session/set_config_option",
+            "params": {
+                "sessionId": session_id,
+                "configId": "model",
+                "type": "boolean",
+                "value": "claude-opus-4-8",
+            },
+        })
+        .to_string();
+        let out = conn.handle_message(&msg).await;
+        assert_eq!(out[0]["error"]["code"], rpc_error_code::INVALID_PARAMS);
     }
 
     #[tokio::test]

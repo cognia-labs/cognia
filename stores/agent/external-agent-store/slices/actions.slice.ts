@@ -857,7 +857,7 @@ export const createExternalAgentActionsSlice = (
 
     set((state) => {
       const terminal = state.terminals[terminalId]
-      const nextExitCode = result.exitCode ?? result.exitStatus.exitCode ?? null
+      const nextExitCode = result.exitCode ?? result.exitStatus?.exitCode ?? null
       if (terminal) {
         return {
           terminals: {
@@ -928,7 +928,7 @@ export const createExternalAgentActionsSlice = (
 
     try {
       const waitResult = await acpTerminalWaitForExit(terminalId, timeout)
-      const exitCode = waitResult.exitCode ?? waitResult.exitStatus.exitCode ?? null
+      const exitCode = waitResult.exitCode ?? waitResult.exitStatus?.exitCode ?? null
       set((state) => {
         const terminal = state.terminals[terminalId]
         if (terminal) {
@@ -1025,7 +1025,7 @@ export const createExternalAgentActionsSlice = (
           const output = await acpTerminalOutput(id)
           const isRunning = await acpTerminalIsRunning(id)
           const existing = get().terminals[id]
-          const exitCode = output.exitCode ?? output.exitStatus.exitCode ?? null
+          const exitCode = output.exitCode ?? output.exitStatus?.exitCode ?? null
 
           terminals[id] = {
             id,

@@ -1408,7 +1408,16 @@
       "cancelled": "登录已取消"
     },
     "outputUnavailable": "无法读取登录输出。请重试或检查原生登录进程。",
-    "openLoginPage": "打开 {url}"
+    "openLoginPage": "打开 {url}",
+    "agentCompleted": "已登录",
+    "launchArgsPreview": "附加参数：{args}",
+    "launchEnvPreview": "环境变量：{keys}",
+    "authState": {
+      "authenticated": "已登录",
+      "unauthenticated": "需要登录",
+      "not_required": "无需登录",
+      "unknown": "账号状态未知"
+    }
   },
   "supportTier": {
     "executable": "可直接运行",

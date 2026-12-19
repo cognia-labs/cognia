@@ -164,7 +164,7 @@ export interface AgentTerminalExitStatus {
 export interface AgentTerminalOutput {
   output: string
   truncated: boolean
-  exitStatus: AgentTerminalExitStatus
+  exitStatus: AgentTerminalExitStatus | null
   exitCode?: number | null
 }
 

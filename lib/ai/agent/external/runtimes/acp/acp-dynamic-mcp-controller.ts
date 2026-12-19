@@ -1,4 +1,5 @@
 import type { McpServer } from "@cognia/agent-config-types"
+import { JsonRpcMethodError } from "@cognia/agent-runtime-kit/json-rpc-error"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { z } from "zod"
 
@@ -15,6 +16,9 @@ import type {
   AcpMessageMcpNotification,
   AcpMessageMcpRequest,
   AcpMessageMcpResponse,
+  AcpStatelessMessageMcpNotification,
+  AcpStatelessMessageMcpOutcome,
+  AcpStatelessMessageMcpRequest,
 } from "@/types/agent/external-agent"
 
 interface DynamicMcpConnection {
@@ -77,7 +81,7 @@ export class CogniaAcpDynamicMcpController implements AcpDynamicMcpHostControlle
       signal: context.signal,
       surface: "agent-sync",
       interactive: false,
-      clientInfo: { name: "cognia-acp", version: "1.21.0" },
+      clientInfo: { name: "cognia-acp", version: "1.38.0" },
     })
     const connectionId = (this.deps.createConnectionId ?? defaultConnectionId)()
     if (!connectionId || this.connections.has(connectionId)) {
@@ -170,6 +174,106 @@ export class CogniaAcpDynamicMcpController implements AcpDynamicMcpHostControlle
       await connection.opened.close().catch(() => undefined)
     }
     throw new Error(denial.message)
+  }
+
+  /**
+   * Stateless request-scoped MCP-over-ACP (`v1.24+` `mcp/message`).
+   * Outer ACP errors (`JsonRpcMethodError`) report binding failures (`-32002`
+   * server unavailable, `-32602` policy/param rejection, `-32603` backend
+   * transport failure); inner MCP protocol errors are wrapped in the outcome
+   * carrier `{ error }` so MCP and ACP error codes never collide.
+   */
+  async statelessMessage(
+    request: AcpStatelessMessageMcpRequest,
+    context: {
+      sessionId?: string
+      toolCallId?: string
+      signal?: AbortSignal
+      notify: (notification: AcpStatelessMessageMcpNotification) => void
+    }
+  ): Promise<AcpStatelessMessageMcpOutcome> {
+    if (!hasNoLeakingPiiDeep({ method: request.method, params: request.params })) {
+      throw new JsonRpcMethodError(
+        -32602,
+        "MCP-over-ACP payload was blocked by the PII egress gate"
+      )
+    }
+    const getServer =
+      this.deps.getServer ??
+      (async (serverId: string) => (await import("@/lib/db/mcp-servers")).getMcpServer(serverId))
+    const server = await getServer(request.serverId)
+    if (!server || !server.enabled) {
+      throw new JsonRpcMethodError(-32002, `Enabled MCP server ${request.serverId} was not found`)
+    }
+    const params = (request.params ?? {}) as { name?: unknown }
+    const toolCall = request.method === "tools/call" && typeof params.name === "string"
+    const denial = gatewayDenial(
+      {
+        server,
+        surface: "agent-sync",
+        interactive: false,
+        toolName: toolCall ? (params.name as string) : request.method,
+      },
+      toolCall
+    )
+    if (denial) {
+      throw new JsonRpcMethodError(-32602, denial.message)
+    }
+    let opened: OpenedMcp | undefined
+    try {
+      if (context.signal?.aborted) {
+        throw new JsonRpcMethodError(-32800, "Request cancelled")
+      }
+      const credential = await resolveMcpRuntimeCredential(server, {
+        credentialContext: { sessionId: context.sessionId, externalEngine: true },
+      })
+      opened = await (this.deps.open ?? openMcpClient)(credential.server, {
+        signal: context.signal,
+        surface: "agent-sync",
+        interactive: false,
+        clientInfo: { name: "cognia-acp", version: "1.38.0" },
+      })
+      opened.client.fallbackNotificationHandler = async (notification) => {
+        context.notify({
+          serverId: request.serverId,
+          requestId: request.requestId,
+          method: notification.method,
+          ...(notification.params ? { params: notification.params } : {}),
+        })
+      }
+      if (!opened.client.request) {
+        throw new JsonRpcMethodError(-32603, "MCP client does not support raw requests")
+      }
+      const message = {
+        method: request.method,
+        ...(request.params ? { params: request.params } : {}),
+      }
+      const result = await opened.client.request(message, z.unknown(), { signal: context.signal })
+      return { result }
+    } catch (error) {
+      if (error instanceof JsonRpcMethodError) throw error
+      if (context.signal?.aborted) {
+        throw new JsonRpcMethodError(-32800, "Request cancelled")
+      }
+      const mcpCode =
+        typeof (error as { code?: unknown })?.code === "number"
+          ? (error as { code: number }).code
+          : undefined
+      if (mcpCode !== undefined) {
+        return {
+          error: {
+            code: mcpCode,
+            message: error instanceof Error ? error.message : String(error),
+            ...((error as { data?: unknown }).data !== undefined
+              ? { data: (error as { data: unknown }).data }
+              : {}),
+          },
+        }
+      }
+      throw new JsonRpcMethodError(-32603, error instanceof Error ? error.message : String(error))
+    } finally {
+      await opened?.close().catch(() => undefined)
+    }
   }
 
   async disconnect(

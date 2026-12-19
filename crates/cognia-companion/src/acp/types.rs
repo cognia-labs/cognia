@@ -62,6 +62,8 @@ pub mod rpc_error_code {
     pub const REQUEST_CANCELLED: i64 = -32800;
     /// ACP auth-required error (spec-defined).
     pub const AUTH_REQUIRED: i64 = -32000;
+    /// ACP resource-not-found error (unknown session or file).
+    pub const RESOURCE_NOT_FOUND: i64 = -32002;
 }
 
 /// Serialize a JSON-RPC success response.
@@ -112,7 +114,14 @@ pub fn initialize_result() -> Value {
                 "delete": {},
                 "resume": {},
                 "close": {},
+                "title": {},
                 "additionalDirectories": {},
+                "systemPrompt": {
+                    "mode": {},
+                },
+            },
+            "auth": {
+                "status": {},
             },
         },
         // Auth is out-of-band: the ACP socket redeems a path-bound one-time
@@ -223,7 +232,7 @@ pub fn session_config_options(current_model_id: &str) -> Value {
         "id": "model",
         "name": "Model",
         "description": "Model used for subsequent turns",
-        "category": "model_config",
+        "category": "model",
         "type": "select",
         "currentValue": current_model_id,
         "options": options,
@@ -328,6 +337,73 @@ pub fn prompt_blocks_to_send_content(prompt: &Value) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
+/// Parse ACP v1.30+ client-provided `systemPrompt` on session setup requests.
+/// This server advertises `append` mode only (`mode: {}`); any other mode,
+/// empty content list, or non-text block is rejected with an error string.
+pub fn parse_system_prompt(value: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "systemPrompt must be an object".to_string())?;
+    let mode = object
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "systemPrompt requires `mode`".to_string())?;
+    if mode != "append" {
+        return Err(format!(
+            "systemPrompt mode \"{mode}\" is not advertised by this host"
+        ));
+    }
+    let blocks = object
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "systemPrompt requires a `content` array".to_string())?;
+    if blocks.is_empty() {
+        return Err("systemPrompt `content` must not be empty".to_string());
+    }
+    let mut parts = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) != Some("text") {
+            return Err("systemPrompt `content` supports only `text` blocks".to_string());
+        }
+        let text = block
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "systemPrompt text block missing `text`".to_string())?;
+        parts.push(text);
+    }
+    Ok(Some(parts.join("\n\n")))
+}
+
+/// Normalize a prompt content block before storing it in `UserMessageChunk`
+/// history so replaying via `session/load` satisfies strict ACP schemas (e.g.
+/// ensuring `resource_link` carries a `name`).
+pub fn normalize_prompt_block_for_history(block: &Value) -> Value {
+    if block.get("type").and_then(Value::as_str) == Some("resource_link")
+        && block.get("name").and_then(Value::as_str).is_none()
+    {
+        let mut normalized = block.clone();
+        let uri = block.get("uri").and_then(Value::as_str).unwrap_or("");
+        let fallback_name = uri
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(uri)
+            .rsplit(['/', '\\'])
+            .find(|segment| !segment.is_empty())
+            .unwrap_or(if uri.is_empty() { "resource" } else { uri });
+        if let Some(obj) = normalized.as_object_mut() {
+            obj.insert("name".to_string(), json!(fallback_name));
+        }
+        return normalized;
+    }
+    block.clone()
+}
+
 /// Validate stable ACP MCP declarations and project stdio servers to the
 /// sidecar's `mcpServers` map. Network transports remain unavailable until
 /// the active runtime exposes a governed implementation.
@@ -368,19 +444,26 @@ pub fn parse_mcp_servers(value: Option<&Value>) -> Result<Value, String> {
             .and_then(Value::as_str)
             .filter(|command| !command.is_empty())
             .ok_or_else(|| format!("stdio MCP server \"{name}\" requires `command`"))?;
-        let args = object
-            .get("args")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("stdio MCP server \"{name}\" requires `args`"))?;
+        if !std::path::Path::new(command).is_absolute() {
+            return Err(format!(
+                "stdio MCP server \"{name}\" command must be an absolute path"
+            ));
+        }
+        let args = match object.get("args") {
+            Some(Value::Array(args)) => args.clone(),
+            Some(Value::Null) => Vec::new(),
+            _ => return Err(format!("stdio MCP server \"{name}\" requires `args`")),
+        };
         if args.iter().any(|arg| !arg.is_string()) {
             return Err(format!(
                 "stdio MCP server \"{name}\" args must contain only strings"
             ));
         }
-        let env = object
-            .get("env")
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("stdio MCP server \"{name}\" requires `env`"))?;
+        let env = match object.get("env") {
+            Some(Value::Array(env)) => env.as_slice(),
+            Some(Value::Null) => &[],
+            _ => return Err(format!("stdio MCP server \"{name}\" requires `env`")),
+        };
         let mut env_map = serde_json::Map::new();
         for variable in env {
             let variable = variable.as_object().ok_or_else(|| {
@@ -395,6 +478,11 @@ pub fn parse_mcp_servers(value: Option<&Value>) -> Result<Value, String> {
                 .get("value")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("stdio MCP server \"{name}\" env entry requires `value`"))?;
+            if env_map.contains_key(env_name) {
+                return Err(format!(
+                    "stdio MCP server \"{name}\" contains duplicate env variable \"{env_name}\""
+                ));
+            }
             env_map.insert(env_name.to_string(), json!(env_value));
         }
         out.insert(
@@ -439,6 +527,8 @@ pub enum SessionUpdate {
         #[serde(rename = "toolCallId")]
         tool_call_id: String,
         title: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         kind: String,
         status: String,
         #[serde(rename = "rawInput", skip_serializing_if = "Option::is_none")]
@@ -645,9 +735,11 @@ mod tests {
         // Auth is out-of-band — advertise an explicit empty method set.
         assert_eq!(v["authMethods"], json!([]));
         let session = &v["agentCapabilities"]["sessionCapabilities"];
-        for capability in ["list", "delete", "resume", "close", "additionalDirectories"] {
+        for capability in ["list", "delete", "resume", "close", "title", "additionalDirectories"] {
             assert_eq!(session[capability], json!({}));
         }
+        assert_eq!(session["systemPrompt"]["mode"], json!({}));
+        assert_eq!(v["agentCapabilities"]["auth"]["status"], json!({}));
     }
 
     #[test]
@@ -679,7 +771,7 @@ mod tests {
 
         let model_config = &v["configOptions"][0];
         assert_eq!(model_config["id"], "model");
-        assert_eq!(model_config["category"], "model_config");
+        assert_eq!(model_config["category"], "model");
         assert_eq!(model_config["type"], "select");
     }
 
@@ -776,6 +868,46 @@ mod tests {
             "name": "missing", "command": "/bin/y", "args": [], "env": []
         }])))
         .is_err());
+        assert!(parse_mcp_servers(Some(&json!([{
+            "name": "rel", "command": "relative-bin", "args": [], "env": []
+        }])))
+        .unwrap_err()
+        .contains("absolute"));
+        assert!(parse_mcp_servers(Some(&json!([{
+            "name": "dup-env", "command": "/bin/x", "args": [], "env": [
+                { "name": "A", "value": "1" },
+                { "name": "A", "value": "2" }
+            ]
+        }])))
+        .unwrap_err()
+        .contains("duplicate env"));
+        assert!(parse_mcp_servers(Some(&json!([{
+            "name": "nullable", "command": "/bin/x", "args": null, "env": null
+        }])))
+        .is_ok());
+
+        assert_eq!(
+            parse_system_prompt(Some(&json!({
+                "mode": "append",
+                "content": [{ "type": "text", "text": "Be concise." }]
+            })))
+            .unwrap(),
+            Some("Be concise.".to_string())
+        );
+        assert!(parse_system_prompt(Some(&json!({
+            "mode": "override",
+            "content": [{ "type": "text", "text": "nope" }]
+        })))
+        .is_err());
+        assert!(parse_system_prompt(Some(&json!({
+            "mode": "append",
+            "content": []
+        })))
+        .is_err());
+
+        let normalized_link =
+            normalize_prompt_block_for_history(&json!({ "type": "resource_link", "uri": "file:///repo/README.md" }));
+        assert_eq!(normalized_link["name"], "README.md");
     }
 
     #[test]
@@ -791,6 +923,7 @@ mod tests {
         let tool = SessionUpdate::ToolCall {
             tool_call_id: "t1".into(),
             title: "Bash".into(),
+            name: Some("Bash".into()),
             kind: "execute".into(),
             status: "pending".into(),
             raw_input: Some(json!({"command": "ls"})),
@@ -799,6 +932,7 @@ mod tests {
         let v = serde_json::to_value(&tool).unwrap();
         assert_eq!(v["sessionUpdate"], "tool_call");
         assert_eq!(v["toolCallId"], "t1");
+        assert_eq!(v["name"], "Bash");
         assert_eq!(v["rawInput"]["command"], "ls");
 
         let upd = SessionUpdate::ToolCallUpdate {

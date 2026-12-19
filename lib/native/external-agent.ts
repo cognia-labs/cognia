@@ -198,15 +198,19 @@ export async function acpTerminalRelease(terminalId: string): Promise<void> {
   return invoke<void>("acp_terminal_release", { terminalId })
 }
 
+/**
+ * Wait for an ACP terminal to exit.
+ * @param timeoutSeconds Optional wait timeout in **seconds** (matching the Rust command contract).
+ */
 export async function acpTerminalWaitForExit(
   terminalId: string,
-  timeout?: number
+  timeoutSeconds?: number
 ): Promise<TerminalWaitResult> {
   const installed = installedTerminals()
-  if (installed) return installed.waitForExit(terminalId, timeout)
+  if (installed) return installed.waitForExit(terminalId, timeoutSeconds)
   return invoke<TerminalWaitResult>("acp_terminal_wait_for_exit", {
     terminalId,
-    timeout,
+    timeout: timeoutSeconds,
   })
 }
 

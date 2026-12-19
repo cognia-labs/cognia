@@ -80,7 +80,7 @@ crates/cognia-cli/                  # the standalone binary (Cargo.toml: bin nam
   src/cmd_sign.rs · cmd_verify.rs · cmd_keygen.rs · signing.rs   # Ed25519 author signing
   src/cmd_info.rs                   # bundle/directory inspection (manifest, files, signature, api-version)
   src/cmd_status.rs · cmd_install.rs · cmd_uninstall.rs · cmd_list.rs · cmd_reload.rs · cmd_dev.rs · http_client.rs   # bridge client
-  src/cmd_acp.rs                    # stdio <-> companion ACP WebSocket bridge
+  src/commands/acp.rs               # stdio <-> companion ACP WebSocket bridge
   src/cmd_release_key.rs · cmd_release_verify.rs · release_key.rs   # release key inspection + artifact verification
   src/ui/                           # RuntimeUi, Prompter trait, spinners, palette, color-eyre
   tests/integration.rs              # spawns the compiled binary (96 tests)

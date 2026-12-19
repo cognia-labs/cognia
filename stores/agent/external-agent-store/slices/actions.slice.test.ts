@@ -1,6 +1,35 @@
 /**
  * @jest-environment jsdom
  */
+let mockTauriOverride: boolean | undefined
+const mockTerminals = {
+  acpTerminalList: jest.fn(),
+  acpTerminalGetInfo: jest.fn(),
+  acpTerminalIsRunning: jest.fn(),
+  acpTerminalOutput: jest.fn(),
+}
+
+jest.mock("@/lib/utils", () => {
+  const actual = jest.requireActual<typeof import("@/lib/utils")>("@/lib/utils")
+  return {
+    ...actual,
+    isTauri: () => (mockTauriOverride !== undefined ? mockTauriOverride : actual.isTauri()),
+  }
+})
+
+jest.mock("@/lib/native/external-agent", () => {
+  const actual = jest.requireActual<typeof import("@/lib/native/external-agent")>(
+    "@/lib/native/external-agent"
+  )
+  return {
+    ...actual,
+    acpTerminalList: (...args: unknown[]) => mockTerminals.acpTerminalList(...args),
+    acpTerminalGetInfo: (...args: unknown[]) => mockTerminals.acpTerminalGetInfo(...args),
+    acpTerminalIsRunning: (...args: unknown[]) => mockTerminals.acpTerminalIsRunning(...args),
+    acpTerminalOutput: (...args: unknown[]) => mockTerminals.acpTerminalOutput(...args),
+  }
+})
+
 import { useExternalAgentStore } from "../store"
 
 jest.mock("@cognia/logging", () => {
@@ -11,10 +40,14 @@ jest.mock("@cognia/logging", () => {
     error: jest.fn(),
     child: () => child,
   }
+  const logger = { ...child, child: () => child }
   return {
-    loggers: {
-      agent: { ...child, child: () => child },
-    },
+    loggers: new Proxy<Record<string, typeof logger>>(
+      {},
+      {
+        get: () => logger,
+      }
+    ),
   }
 })
 
@@ -941,6 +974,50 @@ describe("useExternalAgentStore Tauri-only no-op guards", () => {
   it("refreshTerminals no-ops", async () => {
     await useExternalAgentStore.getState().refreshTerminals()
     expect(useExternalAgentStore.getState().terminalIds).toEqual([])
+  })
+})
+
+describe("running terminals with null exitStatus (ACP v1)", () => {
+  beforeEach(() => {
+    reset()
+    jest.clearAllMocks()
+    mockTauriOverride = true
+  })
+
+  afterEach(() => {
+    mockTauriOverride = undefined
+  })
+
+  it("handles exitStatus: null in getTerminalOutput and refreshTerminals without crashing", async () => {
+    mockTerminals.acpTerminalList.mockResolvedValueOnce(["t-live"])
+    mockTerminals.acpTerminalGetInfo.mockResolvedValueOnce({
+      id: "t-live",
+      sessionId: "s1",
+      command: "cat",
+      state: "Running",
+      exitCode: null,
+      exitStatus: { exitCode: null, signal: null },
+    })
+    mockTerminals.acpTerminalIsRunning.mockResolvedValueOnce(true)
+    mockTerminals.acpTerminalOutput.mockResolvedValue({
+      output: "streaming...",
+      truncated: false,
+      exitStatus: null,
+      exitCode: null,
+    })
+
+    await useExternalAgentStore.getState().refreshTerminals()
+    expect(useExternalAgentStore.getState().terminalIds).toEqual(["t-live"])
+    expect(useExternalAgentStore.getState().terminals["t-live"]).toMatchObject({
+      output: "streaming...",
+      isRunning: true,
+      exitCode: null,
+    })
+
+    await expect(
+      useExternalAgentStore.getState().getTerminalOutput("t-live")
+    ).resolves.toMatchObject({ output: "streaming...", exitStatus: null })
+    expect(useExternalAgentStore.getState().terminals["t-live"]?.exitCode).toBeNull()
   })
 })
 

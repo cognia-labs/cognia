@@ -19,7 +19,7 @@ describe("resolveAcpFeatureProfile", () => {
     },
   }
 
-  it("enables stable host-backed capabilities by default", () => {
+  it("enables stable host-backed capabilities by default (including v1.22–v1.38 stabilized features)", () => {
     const profile = resolveAcpFeatureProfile({ role: "client", host: desktopHost })
 
     expect(profile.clientCapabilities).toMatchObject({
@@ -27,8 +27,23 @@ describe("resolveAcpFeatureProfile", () => {
       terminal: true,
       auth: { terminal: true },
       elicitation: { form: {}, url: {} },
-      session: { configOptions: { boolean: {} } },
+      subagents: {},
+      plan: {},
+      session: {
+        configOptions: { boolean: {} },
+        compaction: {},
+        notices: {},
+      },
     })
+    expect(profile.preview.previewToolNames.advertised).toBe(true)
+    expect(profile.preview.identifiedPlans.advertised).toBe(true)
+    expect(profile.preview.compaction.advertised).toBe(true)
+    expect(profile.preview.notices.advertised).toBe(true)
+    // Still-unstable features remain opt-in.
+    expect(profile.preview.providers.advertised).toBe(false)
+    expect(profile.preview.dynamicMcp.advertised).toBe(false)
+    expect(profile.preview.nes.advertised).toBe(false)
+    expect(profile.preview.sessionFork.advertised).toBe(false)
   })
 
   it.each([false, null])("treats explicit elicitation %s as a kill switch", (enabled) => {
@@ -59,14 +74,14 @@ describe("resolveAcpFeatureProfile", () => {
     expect(profile.clientCapabilities.elicitation).toBeUndefined()
   })
 
-  it("advertises each preview capability only when enabled and host-backed", () => {
+  it("advertises each preview capability only when enabled and host-backed, honoring kill switches", () => {
     const profile = resolveAcpFeatureProfile({
       role: "client",
       host: {
         ...desktopHost,
         preview: { ...desktopHost.preview, providers: false },
       },
-      preview: { compaction: true, providers: true, nes: true },
+      preview: { compaction: true, providers: true, nes: true, identifiedPlans: false },
     })
 
     expect(profile.preview.compaction.advertised).toBe(true)
@@ -77,15 +92,15 @@ describe("resolveAcpFeatureProfile", () => {
     expect(profile.clientCapabilities.plan).toBeUndefined()
   })
 
-  it("negotiates notices only with explicit preview opt-in and a presentation host", () => {
+  it("advertises notices by default on presentation hosts and respects host support and kill switches", () => {
     expect(
       resolveAcpFeatureProfile({ role: "client", host: desktopHost }).clientCapabilities.session
         ?.notices
-    ).toBeUndefined()
-    expect(
-      resolveAcpFeatureProfile({ role: "client", host: desktopHost, preview: { notices: true } })
-        .clientCapabilities.session?.notices
     ).toEqual({})
+    expect(
+      resolveAcpFeatureProfile({ role: "client", host: desktopHost, preview: { notices: false } })
+        .clientCapabilities.session?.notices
+    ).toBeUndefined()
     expect(
       resolveAcpFeatureProfile({
         role: "client",
@@ -97,7 +112,7 @@ describe("resolveAcpFeatureProfile", () => {
 
   it("never advertises ACP v2 from the v1 feature profile", () => {
     const profile = resolveAcpFeatureProfile({ role: "agent", host: desktopHost })
-    expect(profile.protocol).toEqual({ wireVersion: 1, schemaVersion: "1.21.0" })
+    expect(profile.protocol).toEqual({ wireVersion: 1, schemaVersion: "1.38.0" })
     expect(profile.advertisedVersions).toEqual([1])
   })
 })

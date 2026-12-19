@@ -61,19 +61,22 @@ description: types/agent/external-agent.ts（2168 行）—— 外部 Agent 运�
 
 ## ACP 线缆面
 
-325–1032 行一比一镜像 [Agent Client Protocol](https://agentclientprotocol.com) 规范，从而让 [`acp-client.ts`](./acp-client) 能保持为一层薄传输。主要分组：
+`@cognia/agent-contracts/external-agent`（`packages/agent-contracts/src/external-agent.ts`，由
+`types/agent/external-agent.ts` 重导出）与 `@agentclientprotocol/sdk@2.15.0` 一同镜像
+[Agent Client Protocol v1（schema v1.38.0）](https://agentclientprotocol.com) 规范，让
+[`@cognia/agent-acp/client`](./acp-client) 在所有宿主端口上保持严格强类型。主要分组：
 
-| 分组 | 行 | 关键类型 |
-| --- | --- | --- |
-| 权限模式与停止原因 | 325 / 336 | `AcpPermissionMode`（`default`/`acceptEdits`/`bypassPermissions`/`plan`/`dontAsk`）、`AcpStopReason` |
-| 计划与斜杠命令 | 347 / 360 | `AcpPlanEntry`、`AcpAvailableCommand` |
-| 会话模型 / 模式 / 配置项 | 373 / 387 / 753 | `AcpSessionModelState`、`AcpSessionModesState`、`AcpConfigOption` |
-| MCP server 配置 | 401–443 | `AcpMcpServerStdio` / `Http` / `Sse` 联合（`AcpMcpServerConfig`） |
-| 初始化 | 449 / 467 / 498 | `AcpClientCapabilities`、`AcpAgentCapabilities`、`AcpImplementationInfo` |
-| 会话更新 | 560 / 964 | `AcpSessionUpdateType`（10）、`AcpSessionUpdate` 联合 |
-| 工具调用 | 575 / 817 | `AcpToolCallStatus`、`AcpToolCallKind`、`AcpToolCallContent`（`content`/`diff`/`terminal`） |
-| 文件系统与终端 | 836 / 851 | `AcpReadTextFileParams`、`AcpTerminalCreateParams`、`AcpTerminalOutputResult` |
-| 权限请求/响应 | 1003 / 1024 | `AcpPermissionRequest`、`AcpPermissionResponse`、`AcpPermissionOption` |
+| 分组 | 关键类型 |
+| --- | --- |
+| 权限模式与停止原因 | `AcpPermissionMode`（`default`/`acceptEdits`/`bypassPermissions`/`plan`/`dontAsk`）、`AcpStopReason` |
+| 计划与斜杠命令 | `AcpPlanEntry`、`AcpPlanUpdateContent`（`items` / 带可选 `path` 的 `markdown`）、`AcpAvailableCommand` |
+| 会话模型 / 模式 / 配置项 | `AcpSessionModelState`、`AcpSessionModesState`、`AcpConfigOption`（`select` + `boolean`）、`AcpConfigOptionCategory`（`mode`/`model`/`model_config`/`speed`/`thought_level`） |
+| MCP server 与无状态 MCP-over-ACP | `AcpMcpServerStdio` / `Http` / `Sse` / `Acp`（`AcpMcpServerConfig`）、`AcpStatelessMessageMcpRequest`、`AcpStatelessMessageMcpOutcome`、`AcpDynamicMcpHostController` |
+| 初始化与认证 | `AcpClientCapabilities`、`AcpAgentCapabilities`、`AcpImplementationInfo`、`AcpAuthMethod`（`agent`/`terminal`）、`AcpAuthStatus`、`AcpAuthAccount` |
+| 会话更新（19 种稳定变体） | `AcpSessionUpdateType` 与 `AcpSessionUpdate` 联合（含 `plan_update`/`plan_removed`、`notice`、`compaction_*`、`subagent_update`、`session_message*`） |
+| 工具调用 | `AcpToolCallStatus`、`AcpToolCallKind`、`AcpToolCallContent`（`content`/`diff`/`terminal`） |
+| 文件系统与终端 | `AcpReadTextFileParams`、`AcpTerminalCreateParams`、`AcpTerminalOutputResult`（`exitStatus: AcpTerminalExitStatus \| null`） |
+| 权限与 elicitation | `AcpPermissionRequest`、`AcpPermissionResponse`、`AcpPermissionOption`、`AcpElicitationRequest`、`AcpElicitationResponse` |
 
 `AcpSessionUpdate` 联合（`:964`）是下游最关键的那个——它就是 [`translators.ts`](./translation) 转换成规范事件的原始流。
 

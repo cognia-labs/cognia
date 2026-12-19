@@ -61,6 +61,7 @@ it("runs through the bounded Tauri terminal bridge", async () => {
     { LARK_APP_ID: "cli_test" },
     4_096
   )
+  expect(acpTerminalWaitForExit).toHaveBeenCalledWith("terminal-1", 1)
   expect(acpTerminalRelease).toHaveBeenCalledWith("terminal-1")
 })
 

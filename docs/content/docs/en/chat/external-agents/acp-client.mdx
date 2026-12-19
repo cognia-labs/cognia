@@ -1,6 +1,6 @@
 ---
 title: ACP Client
-description: AcpClientAdapter (acp-client.ts, 2632 lines) — the Agent Client Protocol client. JSON-RPC 2.0 over newline-delimited stdio, the initialize/session.new/prompt-turn flow, the inverted client-side fs & terminal handlers the agent calls back into, the permission bridge, the unstable session/list·fork·resume extensions, and how session/update notifications become the canonical event stream.
+description: AcpClientAdapter (packages/agent-acp/src/client.ts) — the Agent Client Protocol v1 (schema v1.38.0) client over host-provided ports. JSON-RPC 2.0 via JsonRpcPeer, initialize/session/prompt flows, inverted client-side fs, terminal, permission, elicitation & stateless MCP-over-ACP handlers, subagent child-session inheritance, and the 19 canonical session/update variants.
 ---
 
 # ACP Client
@@ -8,174 +8,153 @@ description: AcpClientAdapter (acp-client.ts, 2632 lines) — the Agent Client P
 <Status variant="stable" />
 
 <TLDR>
-  `AcpClientAdapter` (`acp-client.ts:286`) speaks the [Agent Client Protocol](https://agentclientprotocol.com):
-  **JSON-RPC 2.0** framed as **newline-delimited JSON** (`split("\n")` at `:1747`). On the desktop it
-  spawns the agent CLI through the Rust bridge (`spawn_external_agent` invoke at `:397`) and listens
-  on `external-agent://stdout|stderr|exit`; remote agents use http/ws/sse. The connect handshake
-  sends `initialize` with `protocolVersion: 1` (`:714`) and advertises the client's `fs` + `terminal`
-  capabilities (only under Tauri, `:704`). ACP **inverts** the usual client/server roles: once a
-  session is running, the *agent* calls back into Cognia for `fs/read_text_file`, `terminal/create`,
-  and `session/request_permission` — all dispatched by `handleAgentRequest` (`:1796`). Streaming
-  arrives as `session/update` notifications, which `handleSessionUpdate` (`:2128`) turns into the
-  canonical `ExternalAgentEvent` stream the manager yields.
+  `AcpClientAdapter` (`packages/agent-acp/src/client.ts`, wired into the app by
+  `lib/ai/agent/external/integrations/acp.ts`) speaks **ACP v1 (`schema-v1.38.0`,
+  `@agentclientprotocol/sdk@2.15.0`)** over **JSON-RPC 2.0** framed by the shared
+  `JsonRpcPeer` (`packages/agent-runtime-kit/src/json-rpc-peer.ts`). On desktop,
+  CLI, and headless hosts it spawns stdio agent processes through the host's
+  `AgentProcessHost` port; remote agents use HTTP, WebSocket, or SSE. During
+  `initialize`, it advertises `protocolVersion: 1` and host-backed stable
+  capabilities (`fs`, `terminal`, `auth.terminal`, `elicitation`, `plan`,
+  `subagents`, and `session.{configOptions.boolean,compaction,notices}`). ACP
+  **inverts** the usual client/server roles: once running, the *agent* calls
+  back into Cognia for `fs/*`, `terminal/*`, `session/request_permission`,
+  `elicitation/create`, and `mcp/message` — dispatched through
+  `routeAgentRequest`. Streaming updates arrive via `session/update` (all 19
+  stable v1.38 discriminators) and `auth/status_update`, turning into canonical
+  `ExternalAgentEvent` records.
 </TLDR>
 
 <StatGrid>
-  <Stat label="File size" value="2632 lines" hint="lib/ai/agent/external/runtimes/acp/acp-client.ts" />
-  <Stat label="Protocol version" value="1" hint="sent in initialize, acp-client.ts:714" />
-  <Stat label="Client-side handlers" value="8" hint="fs ×2 · terminal ×5 · permission ×1 — switch :1796" />
-  <Stat label="Session-update kinds" value="11" hint="handleSessionUpdate switch :2128" />
-  <Stat label="Request timeout" value="30s" hint="sendRequest default :1630 · permission 300s :2001" />
-  <Stat label="Max reconnects" value="3" hint="exponential backoff, attemptReconnection :2602" />
+  <Stat label="Package" value="@cognia/agent-acp" hint="packages/agent-acp/src/client.ts · host ports via ADR-0217" />
+  <Stat label="Protocol & schema" value="v1 (1.38.0)" hint="SDK 2.15.0 · verified by check:acp-v1-contract & SDK Zod harness" />
+  <Stat label="Inverted handlers" value="12" hint="fs ×2 · terminal ×5 (+legacy write) · permission · elicitation · mcp" />
+  <Stat label="Stable updates" value="19" hint="handleSessionUpdate covers all v1.38 SessionUpdate discriminators" />
+  <Stat label="Decision wait" value="30 min" hint="USER_DECISION_TIMEOUT_MS · turn inactivity clock pauses while waiting" />
+  <Stat label="Max reconnects" value="3" hint="config.retryConfig + rapid-crash circuit breaker (RAPID_EXIT_THRESHOLD_MS)" />
 </StatGrid>
 
 ## Transport & Framing
 
-The adapter extends `BaseProtocolAdapter` and declares `protocol = "acp"`. `connect` (`:327`)
-branches by transport:
+`AcpClientAdapter` extends `BaseProtocolAdapter` (`protocol = "acp"`) and reaches
+the machine strictly through injected `AcpClientDeps` ports (process, workspace
+files, native terminals, fetches, WebSocket factory, capability truth, approval
+policy, PII egress gate, and optional dynamic-MCP host controller):
 
-- **stdio (desktop)** — `connectViaStdio` (`:377`) invokes `spawn_external_agent` (`:397`) with the
-  spawn args from `buildSpawnArgs` (`:271`, the exported pure helper that appends `--bare`/`--debug`
-  idempotently), then subscribes to `external-agent://stdout` → `handleIncomingMessage` (`:410`).
-- **http / websocket / sse** — `connectViaNetwork` (`:447`) for remote agents, tolerating 404/405
-  during the connect probe (`:462`).
+- **stdio (desktop / CLI / headless / paired Host)** — `connectViaStdio` spawns
+  the agent via `processHost.spawn` with args from `buildSpawnArgs` (appending
+  `--bare`/`--debug` idempotently), reclaiming orphaned processes across reloads,
+  and subscribes to line-delimited `onStdoutLine` → `peer.ingest(...)`.
+- **http / websocket / sse** — `connectViaNetwork` probes `/health` (tolerating
+  404/405), opens a proxy- and auth-aware `openWebSocket` or `streamFetch` SSE
+  stream, and feeds frames into `JsonRpcPeer`.
 
-`processMessageBuffer` (`:1739`/`:1747`) buffers incoming bytes and splits them on `\n`.
-Each line is parsed as JSON and dispatched by `routeMessage` (`:1752`).
-An object with a non-null `id` **and** a `method` is an **agent→client request** (§ Inverted handlers).
-An object with a `method` but no `id` is a **notification** (§ Streaming).
-An object with a bare `id` is a **response** to one of our requests (`handleResponse` `:1777`).
+`JsonRpcPeer` handles JSON-RPC 2.0 correlation, inactivity deadlines, concurrent
+agent→client requests (`concurrentServerRequests: true`), and bidirectional
+`$/cancel_request` isolation: inbound `$/cancel_request` notifications cancel
+only peer-originated inbound requests (`cancelInboundRequest`), never colliding
+with client-originated outbound request IDs. Inbound envelopes are validated by
+`validateAcpV1Envelope` (`packages/agent-acp/src/wire-codec.ts`), which permits
+`id: null` exclusively on JSON-RPC error responses while preserving unknown
+`_meta` and future fields.
 
-## The Handshake & Prompt Turn
+## Handshake, Authentication & Session Lifecycle
 
 ```mermaid
 sequenceDiagram
   participant M as ExternalAgentManager
   participant C as AcpClientAdapter
-  participant P as Rust spawn bridge
-  participant G as agent CLI
+  participant P as AgentProcessHost
+  participant G as Agent CLI
 
-  M->>C: connect() :327
-  C->>P: spawn_external_agent :397
-  P->>G: exec (npx @zed-industries/codex-acp …)
-  C->>C: listen external-agent://stdout :410
-  C->>G: initialize {protocolVersion:1, clientCapabilities} :723
-  G-->>C: agentCapabilities + authMethods :729
-  M->>C: createSession() :837
-  C->>G: session/new {cwd, mcpServers, _meta} :854
-  G-->>C: {sessionId, models?, modes?} :864
-  M->>C: prompt(session, message) :926
-  C->>G: session/prompt {content blocks} :1134
-  loop streaming
-    G-->>C: session/update notification :2348
-    C->>C: handleSessionUpdate :2128
-    C-->>M: emit ExternalAgentEvent :2555
+  M->>C: connect()
+  C->>P: processHost.spawn(...)
+  P->>G: exec (ACP agent)
+  C->>G: initialize {protocolVersion:1, clientCapabilities}
+  G-->>C: agentCapabilities + authMethods
+  opt auth.status advertised
+    C->>G: auth/status
+    G-->>C: {state, accounts}
   end
-  G-->>C: prompt response resolves
-  C-->>M: emit done {stopReason} :1140
+  M->>C: createSession()
+  C->>G: session/new {cwd, additionalDirectories?, mcpServers, systemPrompt?}
+  G-->>C: {sessionId, configOptions?, modes?}
+  M->>C: prompt(session, message)
+  C->>G: session/prompt {sessionId, prompt}
+  loop streaming
+    G-->>C: session/update (19 stable variants)
+    C-->>M: emit ExternalAgentEvent
+  end
+  G-->>C: prompt response {stopReason, usage?}
+  C-->>M: emit done {stopReason, tokenUsage?}
 ```
 
-| Method | Line | Sends / receives |
-| --- | --- | --- |
-| `initialize` | 702 | `{protocolVersion:1, clientCapabilities, clientInfo}`; stores `_protocolVersion`/`_agentCapabilities`/`_authMethods` (`:729`). Client caps = `{fs:{read,write}, terminal:true}` only under Tauri (`:704`). |
-| `session/new` (`createSession`) | 837 | `{cwd, mcpServers, _meta}` (meta via `buildSessionRequestMeta` `:590`); derives the initial mode from `configOptions`/`modes` (`:864`). |
-| `session/load` (`loadSession`) | 1286 | Guarded by `_agentCapabilities.loadSession` (throws if absent); state restored via later `session/update`s. |
-| `prompt` (the turn) | 926 | Async generator: builds content blocks (text/image/resource + injected files, `:967`), fires `session/prompt` fire-and-forget (`:1026`/`:1134`), yields queued events, resolves to `done` (`:1140`). |
-| `cancel` | 1117 | Notification `session/cancel` (`:1124`), only if executing. |
-| `authenticate` | 741 | Validates against `_authMethods`, sends `authenticate {method, …credentials}` (`:753`). |
-
-`prompt` does **not** await the `session/prompt` request inline — the response is the *end-of-turn*
-signal, while the actual content streams in as notifications between the request and its resolution.
+| Method | Client behavior |
+| --- | --- |
+| `initialize` | Negotiates `protocolVersion: 1` (v2 remains unadvertised), sends `resolveAcpFeatureProfile` capabilities (`fs`, `terminal`, `auth.terminal`, `elicitation.{form,url}`, `plan`, `subagents`, `session.{configOptions.boolean,compaction,notices}` by default when host-backed; `providers`/`dynamicMcp`/`nes`/`sessionFork` opt-in). |
+| `authenticate` / `auth/status` / `logout` | Supports both `type: "agent"` protocol-driven `authenticate({ methodId })` and `type: "terminal"` interactive login (blocking unsafe env overrides like `PATH`, `LD_*`, `DYLD_*`, `NODE_OPTIONS`, `HTTPS_PROXY`, `SSL_CERT_FILE` per ACP Launch Safety). Supports `getAuthStatus()` (`auth/status`), live `auth/status_update` notifications, and `logout`. |
+| `session/new` / `session/load` / `session/resume` | Sends absolute `cwd`, normalized `mcpServers` (always carrying `env`/`headers` arrays), optional `additionalDirectories`, and — when `sessionCapabilities.systemPrompt` is advertised — top-level `systemPrompt: { mode: "append", content: [{ type: "text", text }] }` (including `briefMode`), avoiding duplicate user-turn context injection. Falls back from `session/resume` to `session/load` when only `loadSession` is advertised. |
+| `session/list` / `session/close` / `session/delete` / `session/set_title` | Stable v1 lifecycle operations (`session/list` paginates cursors; `session/set_title` stores and returns the agent's normalized `{ title }`; `session/close` tears down child subagent sessions and session terminals). |
+| `session/fork` | Unstable extension gated on `sessionCapabilities.fork` with unsupported-method caching and vendor fork policies. |
+| `session/set_config_option` / `session/set_mode` | Supports both `select` (including `mode`, `model`, `model_config`, `speed`, `thought_level` categories and option groups) and `boolean` config options; legacy `session/set_mode` / `session/set_model` remain for older agents. |
+| `session/prompt` / `session/cancel` | Rejects empty `prompt: []`, enforces PII egress gating on every outbound payload, pauses the turn inactivity window while waiting on human permission/elicitation responses, and keeps the turn executing after `session/cancel` until the authoritative `session/prompt` response arrives. |
 
 ## Inverted Handlers — the Agent Calls Back
 
-This is what makes ACP different from a normal RPC client: once a turn is running, the agent issues
-requests **to Cognia**. `handleAgentRequest` (`:1796`) is the switch.
+Once a session is active, the agent issues JSON-RPC requests to Cognia, routed by
+`dispatchAgentRequest` → `routeAgentRequest`. Protocol errors return typed ACP
+codes (`-32601` unsupported method/port, `-32602` invalid params, `-32002` unknown
+session/terminal/resource, `-32800` cancelled) rather than collapsing into `-32603`.
 
-| ACP method | Handler (line) | Bridges to |
+| ACP method | Handler | Bridges to |
 | --- | --- | --- |
-| `fs/read_text_file` | `handleReadTextFile` (1891) | Tauri `readTextFile`; honors `line`/`limit` slicing (`:1899`); browser → throws. |
-| `fs/write_text_file` | `handleWriteTextFile` (1915) | Tauri `writeTextFile`. |
-| `session/request_permission` | `handlePermissionRequest` (1931) | The permission bridge (below). |
-| `terminal/create` | `handleTerminalCreate` (2034) | `acpTerminalCreate` → `{terminalId}`. |
-| `terminal/output` | `handleTerminalOutput` (2057) | `acpTerminalOutput`. |
-| `terminal/kill` | `handleTerminalKill` (2072) | `acpTerminalKill`. |
-| `terminal/release` | `handleTerminalRelease` (2084) | `acpTerminalRelease`. |
-| `terminal/wait_for_exit` | `handleTerminalWaitForExit` (2096) | `acpTerminalWaitForExit` → `{exitCode, exitStatus}`. |
-| `_`-prefixed extension | `extensionHandlers.get(method)` (1839) | Plugin-registered via `registerExtensionHandler` (`:1584`); unknown → `-32601`. |
+| `fs/read_text_file` | `handleReadTextFile` | Confined `files.readText` within `[cwd, ...additionalDirectories]`; validates 1-based `line` and non-negative `limit`. |
+| `fs/write_text_file` | `handleWriteTextFile` | Confined `files.writeText` within session roots. |
+| `session/request_permission` | `handlePermissionRequest` | Permission bridge (mode lattice, config allow/ask policy, 30-min decision wait). |
+| `elicitation/create` | `handleElicitationRequest` | Form & HTTPS URL elicitation normalized and validated by `packages/agent-runtime-kit/src/elicitation.ts` (blocking secret-like fields and validating `minLength`/`maxLength`/`pattern`/`format`/ISO calendar dates/`minimum`/`maximum`). Companion `elicitation/complete` notification closes tracked URL flows. |
+| `terminal/create` / `output` / `kill` / `release` / `wait_for_exit` | `handleTerminal*` | `AgentTerminalHost` → `crates/cognia-external-agent/src/terminal.rs` (desktop) or `cli/src/runtime/external/pty-terminals.ts` (CLI). `terminal/output` returns `exitStatus: null` while running, POSIX signal names on termination, and drains stdout/stderr continuously through a chunked `VecDeque` `BoundedOutputBuffer` with a 250 ms EOF flush grace on exit. |
+| `mcp/message` (+ legacy `mcp/connect`, `mcp/disconnect`) | `handleDynamicMcp*` | `CogniaAcpDynamicMcpController` (`lib/ai/agent/external/runtimes/acp/acp-dynamic-mcp-controller.ts`): supports stateless request-scoped ACP v1.24+ `mcp/message` (`serverId`, `requestId`, `sessionId`/`toolCallId` attribution including descendant subagents, `{ result } \| { error }` outcome carrier) alongside legacy `connectionId` sessions. |
+| `_`-prefixed extension | `extensionHandlers` / vendor elicitation | Registered via `registerExtensionHandler`; unknown → `-32601`. |
 
-The terminal methods bridge to `@/lib/native/external-agent`, which calls the Rust ACP-terminal
-sub-protocol (`acp_terminal_*` in `src-tauri/src/external_agent/commands.rs`). Successful handler
-results go back as `sendResponse` (`:1862`); a throw becomes `-32603` (`:1855`).
+## Permission Bridge
 
-## The Permission Bridge
+`handlePermissionRequest` enforces the host's permission ceiling and vendor
+profiles:
 
-When the agent wants to run a tool, it sends `session/request_permission`.
-`handlePermissionRequest` (`:1931`) is the bridge:
+1. **Mode & policy first.** `plan` auto-denies; configuration `requireApprovalFor`
+   (`"ask"`) always prompts; `dontAsk` approves only pre-approved allow-list
+   matches; `bypassPermissions` auto-selects allow; `acceptEdits` auto-approves
+   read/edit kinds while prompting on execute/fetch/other.
+2. **Surface for human decision.** Emits `permission_request` (with recovered
+   display-only `inputPreview` when agents omit `rawInput`) and pauses the turn
+   inactivity deadline for up to 30 minutes (`USER_DECISION_TIMEOUT_MS`).
+3. **Resolve.** `respondToPermission` settles `{ outcome: "selected", optionId }`
+   or `{ outcome: "cancelled" }` and emits `permission_response`.
 
-1. **Auto-decide first.** `bypassPermissions` mode auto-selects an allow option (`:1984`);
-   `acceptEdits` + a write-kind tool auto-selects too (`:1994`).
-2. **Otherwise surface it.** It normalizes the params into an `AcpPermissionRequest` (`:1963`),
-   emits a `permission_request` event (`:2017`), and returns a Promise stored in
-   `pendingPermissions` keyed by `requestId` (`:2009`), with a **5-minute** timeout that resolves
-   `cancelled` (`:2001`).
-3. **Resolve.** `respondToPermission` (`:1067`) looks up the pending Promise and resolves it to
-   `{outcome: granted ? "selected" : "cancelled", optionId}` (`:1071`), then emits
-   `permission_response` (`:1077`).
+## Streaming — `session/update` → Events
 
-Which allow option gets picked is `pickAllowPermissionOption` (`:1605`): prefer
-`allow_once`, then the default `allow`, then any `allow`. This is the seam the
-[hooks gate](./observability-hooks) intercepts in the manager — a settings.json `PreToolUse` hook
-can deny *before* the user ever sees the request.
+`handleSessionUpdate` covers all 19 stable ACP v1.38 discriminators:
 
-## Session Extensions
+| ACP update | Client behavior |
+| --- | --- |
+| `agent_message_chunk` / `user_message_chunk` | `message_delta` (with `role: "user"` on user text chunks) or `content_block_delta` for non-text blocks. |
+| `agent_thought_chunk` (+ legacy `thought_message_chunk`) | `thinking` (or thought `content_block_delta`). |
+| `tool_call` / `tool_call_update` | `tool_use_start`, `tool_call_update` / `tool_use_delta`, and `tool_result`, consistently using canonical `ToolCall.name` (falling back to `title`). |
+| `plan` / `plan_update` / `plan_removed` | `plan_update` events supporting legacy entries, identified `items` plans, and `markdown` plans with optional `path` (plus receive-only `file` compatibility). |
+| `subagent_update` / `session_message` / `session_message_chunk` | Registers announced child sessions in `_sessions`, inherits parent `cwd`/`additionalDirectories`/permission policy when unset, supports child `fs/*`/`terminal/*`/stateless `mcp/message`, and cleans up children when the parent closes. |
+| `compaction_update` / `compaction_summary_chunk` | Tracks compaction state on session metadata and emits `compaction_update` / `compaction_summary_chunk`. |
+| `notice` | Projects live user-facing notices into `extension_ui_update`. |
+| `available_commands_update` / `current_mode_update` / `config_option_update` | Deduplicates unchanged mirrors and emits `commands_update`, `mode_update`, `config_options_update`. |
+| `usage_update` / `session_info_update` | Records context occupancy, cost, and turn token deltas; patches title/timestamps/metadata. |
 
-`session/list`, `session/fork`, and `session/resume` are **unstable** ACP extensions. The adapter
-tracks per-method support (`createDefaultSessionExtensionSupport` `:253`, all `"unknown"` until
-probed) and degrades silently when an agent doesn't implement one.
+## Verification & Conformance
 
-| Extension | Method (line) | Behavior |
-| --- | --- | --- |
-| `session/list` | `listSessions` (1324) | Short-circuits if cached-unsupported; on `-32601`/unsupported, caches `"unsupported"` and throws a typed `UnsupportedSessionExtensionError`. |
-| `session/fork` | `forkSession` (1372) | Gated on `sessionCapabilities.fork === false`; same error classification. |
-| `session/resume` | `resumeSession` (1457) | Falls back to `session/load` when `loadSession` capability is present (`:1466`, `:1538`) instead of failing. |
-
-Error classification is delegated to [`session-extension-errors.ts`](./canonical-readiness)
-(`isExternalAgentMethodNotFoundError`, `isExternalAgentSessionExtensionUnsupportedForMethod`).
-
-## Streaming — session/update → Events
-
-Notifications route through `handleNotification` (`:2117`) → `notificationToEvent` (`:2341`). The
-primary path is `session/update` (`:2348`) → `handleSessionUpdate` (`:2128`), a switch on
-`update.sessionUpdate`:
-
-| ACP update | → canonical event | Line |
-| --- | --- | --- |
-| `agent_message_chunk` | `message_delta` (text) | 2139 |
-| `thought_message_chunk` | `thinking` | 2151 |
-| `user_message_chunk` | `message_delta` | 2159 |
-| `tool_call` | `tool_use_start` | 2171 |
-| `tool_call_update` (completed/error/failed) | `tool_result` | 2199 |
-| `tool_call_update` (other) | `tool_call_update` / `tool_use_delta` | 2217 / 2232 |
-| `plan` | `plan_update` (with progress %) | 2253 |
-| `available_commands_update` | `commands_update` | 2272 |
-| `current_mode_update` | `mode_update` | 2297 |
-| `config_options_update` | `config_options_update` | 2321 |
-
-`emitEvent` (`:2555`) fans the event out to per-session listeners; the `prompt` generator registered
-its listener at `:965` and yields whatever lands in its queue. Legacy notification methods
-(`message/*`, `tool/*`, `thinking`, `progress`, `error`) are also mapped in `notificationToEvent`
-(`:2351`–`:2504`) for agents that predate the unified `session/update`.
-
-## Reliability
-
-- **Request timeout** — `sendRequest` defaults to 30 s (`:1630`); `healthCheck` pings at 5 s
-  (`:1574`).
-- **Process exit** — `handleProcessExit` (`:2575`) rejects all pending requests, marks sessions
-  closed, and (if `restartOnCrash`) triggers `attemptReconnection` (`:2602`) with exponential
-  backoff up to 3 attempts (`:2608`).
-- **Disconnect cleanup** — clears pending permissions to `cancelled`, pending requests, and the
-  extension-support cache (`:821`–`:827`).
+- **`pnpm check:acp-v1-contract`** verifies the pinned `protocol/acp/v1/contract.json`
+  (`schema-v1.38.0`, `@agentclientprotocol/sdk@2.15.0`) and checks ACP client
+  and companion server coverage independently.
+- **`lib/ai/agent/external/runtimes/acp/acp-sdk-conformance-harness.ts`** runs
+  Cognia's real `AcpClientAdapter` directly against `@agentclientprotocol/sdk`'s
+  Zod-validated v1.38 `agent(...)` runtime.
 
 ## Official Antigravity ACP
 

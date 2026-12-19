@@ -72,7 +72,8 @@ async function runTauriProcess(
     let timedOut = false
     let exitCode: number | undefined
     try {
-      const wait = await acpTerminalWaitForExit(terminalId, options.timeoutMs)
+      const timeoutSeconds = options.timeoutMs <= 0 ? 0 : Math.ceil(options.timeoutMs / 1000)
+      const wait = await acpTerminalWaitForExit(terminalId, timeoutSeconds)
       exitCode = wait.exitStatus.exitCode ?? undefined
     } catch {
       timedOut = true

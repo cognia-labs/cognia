@@ -179,6 +179,7 @@ describe("ExternalAgentConfigOptions", () => {
     )
 
     fireEvent.click(screen.getByRole("combobox"))
+    expect(await screen.findByText("Recommended")).toBeInTheDocument()
     expect(await screen.findByText("GPT-5")).toBeInTheDocument()
   })
 
@@ -236,17 +237,18 @@ describe("ExternalAgentConfigOptions", () => {
     triggers.forEach((t) => expect(t).toBeDisabled())
   })
 
-  it("renders all four category icons without crashing (mode, model, thought_level, custom)", () => {
+  it("renders all five category icons without crashing (mode, model, speed, thought_level, custom)", () => {
     const opts: AcpConfigOption[] = [
       makeOption({ id: "a", name: "ModeOpt", category: "mode" }),
       makeOption({ id: "b", name: "ModelOpt", category: "model" }),
+      makeOption({ id: "s", name: "SpeedOpt", category: "speed" }),
       makeOption({ id: "c", name: "ThoughtOpt", category: "thought_level" }),
       makeOption({ id: "d", name: "CustomOpt", category: "_custom" }),
     ]
     const { container } = render(
       wrap(<ExternalAgentConfigOptions configOptions={opts} onSetConfigOption={noop} />)
     )
-    expect(container.querySelectorAll("svg").length).toBeGreaterThanOrEqual(4)
+    expect(container.querySelectorAll("svg").length).toBeGreaterThanOrEqual(5)
   })
 
   it("renders option descriptions inside the dropdown", async () => {

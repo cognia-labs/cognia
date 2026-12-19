@@ -115,6 +115,13 @@ import {
   type ConnectionDraft,
 } from "./inspector-draft"
 
+const ACP_DEFAULT_ON_FEATURES = new Set<AcpPreviewFeature>([
+  "compaction",
+  "notices",
+  "identifiedPlans",
+  "previewToolNames",
+])
+
 const ACP_PREVIEW_FEATURES: readonly AcpPreviewFeature[] = [
   "compaction",
   "providers",
@@ -167,7 +174,11 @@ function AcpFeatureSettings({
           </Label>
           <Switch
             id={`acp-preview-${agent.id}-${feature}`}
-            checked={preview[feature] === true}
+            checked={
+              ACP_DEFAULT_ON_FEATURES.has(feature)
+                ? preview[feature] !== false && preview[feature] !== null
+                : preview[feature] === true
+            }
             onCheckedChange={(checked) => {
               void updateMetadata({
                 acpPreviewFeatures: { ...preview, [feature]: checked },

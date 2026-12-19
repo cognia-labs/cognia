@@ -198,7 +198,7 @@ OpenCode 会话时间戳本来就是 Unix 毫秒（`Date.now()`）；适配器�
 
 ## ACP vs OpenCode 一览
 
-| 维度 | ACP（`acp-client.ts`） | OpenCode（`opencode-client.ts`） |
+| 维度 | ACP（`packages/agent-acp/src/client.ts`） | OpenCode（`packages/agent-opencode/`） |
 | --- | --- | --- |
 | 线缆 | JSON-RPC 2.0，换行分隔 stdio | 带类型 SDK 走 HTTP + SSE |
 | 进程 | Cognia 拉起 CLI（Rust 桥） | 连到运行中的服务端**或在桌面端自动拉起 `opencode serve`** |

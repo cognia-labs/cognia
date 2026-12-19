@@ -51,8 +51,9 @@ to satisfy three constraints:
 
 1. **The agent is a foreign process.** Its filesystem, terminal, and permission model are its own;
    Cognia is the *client*. ACP inverts the usual direction — the agent calls back **into** Cognia
-   for `fs/read_text_file`, `terminal/create`, and `session/request_permission`
-   (`acp-client.ts:1796`). Cognia must answer those as a well-behaved ACP client.
+   for `fs/read_text_file`, `terminal/create`, `session/request_permission`, `elicitation/create`,
+   and `mcp/message` (`packages/agent-acp/src/client.ts`). Cognia must answer those as a
+   well-behaved ACP v1 (schema v1.38.0) client.
 2. **Static export has no server.** `next.config.ts` forces `output: "export"`; spawning a child
    process needs a process host. The desktop's is a pure pass-through in
    `src-tauri/src/external_agent/`; the `cognia` CLI and the headless Host spawn through Node. A
@@ -89,7 +90,7 @@ flowchart TB
   subgraph PROTO["Protocol layer (ProtocolAdapter — protocol-adapter.ts:32)"]
     direction LR
     REG["registry.create<br/>protocol-adapter.ts:499"]
-    ACP["AcpClientAdapter<br/>acp-client.ts:286"]
+    ACP["AcpClientAdapter<br/>packages/agent-acp/src/client.ts"]
     OC["OpenCodeClientAdapter<br/>opencode-client.ts:122"]
   end
 

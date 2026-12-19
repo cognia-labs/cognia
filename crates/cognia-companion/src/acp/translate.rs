@@ -283,6 +283,7 @@ fn tool_use_to_update(block: &Value, turn: &mut TurnState, status: &str) -> Opti
     Some(SessionUpdate::ToolCall {
         tool_call_id: id.to_string(),
         title: name.to_string(),
+        name: Some(name.to_string()),
         kind: tool_kind(name).to_string(),
         status: status.to_string(),
         raw_input: block.get("input").cloned(),
@@ -631,6 +632,7 @@ mod tests {
             vec![AcpOutbound::Update(SessionUpdate::ToolCall {
                 tool_call_id: "toolu_1".into(),
                 title: "Bash".into(),
+                name: Some("Bash".into()),
                 kind: "execute".into(),
                 status: "pending".into(),
                 raw_input: Some(json!({ "command": "ls" })),
@@ -695,6 +697,7 @@ mod tests {
             vec![AcpOutbound::Update(SessionUpdate::ToolCall {
                 tool_call_id: "toolu_9".into(),
                 title: "WebSearch".into(),
+                name: Some("WebSearch".into()),
                 kind: "fetch".into(),
                 status: "in_progress".into(),
                 raw_input: Some(json!({ "query": "x" })),

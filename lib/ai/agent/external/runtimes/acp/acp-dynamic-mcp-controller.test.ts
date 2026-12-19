@@ -143,6 +143,55 @@ describe("CogniaAcpDynamicMcpController", () => {
   })
 })
 
+it("supports stateless ACP v1.24+ mcp/message with outcome carrier and ACP binding error codes", async () => {
+  const request = jest
+    .fn()
+    .mockResolvedValueOnce({ tools: [{ name: "echo" }] })
+    .mockRejectedValueOnce(Object.assign(new Error("Unknown tool"), { code: -32602 }))
+  const close = jest.fn(async () => undefined)
+  const controller = new CogniaAcpDynamicMcpController({
+    getServer: async (id) => (id === "server-1" ? server : undefined),
+    open: async () => ({ client: { request } as never, transport: {}, close }),
+  })
+  const notify = jest.fn()
+
+  await expect(
+    controller.statelessMessage(
+      {
+        serverId: "server-1",
+        requestId: "mcp-req-1",
+        method: "tools/list",
+        sessionId: "session-1",
+      },
+      { sessionId: "session-1", notify }
+    )
+  ).resolves.toEqual({ result: { tools: [{ name: "echo" }] } })
+  expect(close).toHaveBeenCalledTimes(1)
+
+  // Inner MCP error is returned inside the `{ error }` carrier (outer ACP success).
+  await expect(
+    controller.statelessMessage(
+      {
+        serverId: "server-1",
+        requestId: "mcp-req-2",
+        method: "tools/call",
+        params: { name: "missing" },
+        sessionId: "session-1",
+        toolCallId: "tc-1",
+      },
+      { sessionId: "session-1", toolCallId: "tc-1", notify }
+    )
+  ).resolves.toEqual({ error: { code: -32602, message: "Unknown tool" } })
+
+  // Unknown server fails with outer ACP binding error -32002 (Resource not found).
+  await expect(
+    controller.statelessMessage(
+      { serverId: "missing-server", requestId: "mcp-req-3", method: "tools/list" },
+      { notify }
+    )
+  ).rejects.toMatchObject({ code: -32002 })
+})
+
 it("does not open a personal OAuth connection for an external engine", async () => {
   const { resolveMcpRuntimeCredential } = await import("@/lib/mcp/credential-resolver")
   const resolve = jest.mocked(resolveMcpRuntimeCredential)

@@ -21596,7 +21596,16 @@
       },
       "terminalOutput": "Login terminal output",
       "title": "Agent account",
-      "unknown": "Account status is reported by the agent during login; a connected process alone does not confirm authentication."
+      "unknown": "Account status is reported by the agent during login; a connected process alone does not confirm authentication.",
+      "agentCompleted": "Signed in",
+      "launchArgsPreview": "Args: {args}",
+      "launchEnvPreview": "Env: {keys}",
+      "authState": {
+        "authenticated": "Signed in",
+        "unauthenticated": "Sign-in required",
+        "not_required": "No sign-in required",
+        "unknown": "Account status unknown"
+      }
     },
     "availableCommands": "Available Commands",
     "builtIn": "Built-in",

@@ -3,16 +3,16 @@ import test from "node:test"
 
 import { ACP_V1_CONTRACT, validateAcpV1Coverage } from "./lib/acp-v1-contract.mjs"
 
-test("pins the stable and preview ACP v1.21 schema plus SDK 2.15 artifacts", () => {
+test("pins the stable and preview ACP v1.38 schema plus SDK 2.15 artifacts", () => {
   assert.equal(ACP_V1_CONTRACT.protocolVersion, 1)
-  assert.equal(ACP_V1_CONTRACT.schema.stable.version, "1.21.0")
+  assert.equal(ACP_V1_CONTRACT.schema.stable.version, "1.38.0")
   assert.equal(
     ACP_V1_CONTRACT.schema.stable.sha256,
-    "caf62ff962ada396878372ced11efb2c6764e59d90919a38583c319948931a42"
+    "20733502ca057586f264ace225f4ce8145fbf2ad7eeef7634cdd09bc86223fd2"
   )
   assert.equal(
     ACP_V1_CONTRACT.schema.preview.sha256,
-    "7f77702b34e0a0558e77220e9007bf8ee161a976bb8ac5021aba1b7e7b2c5708"
+    "2a6ae9243dacafe971d4372915bed60b77742f2c5452f562a94798856506d1b7"
   )
   assert.equal(ACP_V1_CONTRACT.sdk.version, "2.15.0")
   assert.equal(
@@ -23,11 +23,18 @@ test("pins the stable and preview ACP v1.21 schema plus SDK 2.15 artifacts", () 
 
 test("keeps stable, preview-gated, and receive-only compatibility paths separate", () => {
   assert.ok(ACP_V1_CONTRACT.stable.clientToAgent.includes("session/list"))
+  assert.ok(ACP_V1_CONTRACT.stable.clientToAgent.includes("auth/status"))
+  assert.ok(ACP_V1_CONTRACT.stable.clientToAgent.includes("session/set_title"))
   assert.ok(ACP_V1_CONTRACT.stable.agentToClient.includes("elicitation/create"))
+  assert.ok(ACP_V1_CONTRACT.stable.agentToClient.includes("auth/status_update"))
+  assert.ok(ACP_V1_CONTRACT.stable.updates.includes("compaction_update"))
+  assert.ok(ACP_V1_CONTRACT.stable.updates.includes("plan_update"))
+  assert.ok(ACP_V1_CONTRACT.stable.updates.includes("notice"))
+  assert.ok(ACP_V1_CONTRACT.stable.updates.includes("subagent_update"))
   assert.ok(ACP_V1_CONTRACT.preview.clientToAgent.includes("providers/list"))
-  assert.ok(ACP_V1_CONTRACT.preview.agentToClient.includes("mcp/connect"))
-  assert.ok(ACP_V1_CONTRACT.preview.updates.includes("compaction_update"))
+  assert.ok(ACP_V1_CONTRACT.preview.agentToClient.includes("mcp/message"))
   assert.ok(ACP_V1_CONTRACT.compatibility.agentMethods.includes("session/set_model"))
+  assert.ok(ACP_V1_CONTRACT.compatibility.clientMethods.includes("mcp/connect"))
   assert.ok(!ACP_V1_CONTRACT.stable.clientToAgent.includes("providers/list"))
   assert.ok(!ACP_V1_CONTRACT.stable.clientToAgent.includes("session/set_model"))
   assert.equal(ACP_V1_CONTRACT.reserved.v2.advertised, false)

@@ -1,6 +1,6 @@
 import type { AcpClientCapabilities as ClientCapabilities } from "@cognia/agent-contracts/external-agent"
 
-export const ACP_V1_SCHEMA_VERSION = "1.21.0" as const
+export const ACP_V1_SCHEMA_VERSION = "1.38.0" as const
 
 export type AcpRole = "client" | "agent"
 export type AcpHostKind = "desktop" | "cli" | "headless" | "server"
@@ -13,6 +13,18 @@ export type AcpPreviewFeature =
   | "identifiedPlans"
   | "previewToolNames"
   | "sessionFork"
+
+/**
+ * Features that originated as ACP v1 preview flags and have since stabilized in
+ * `schema/v1/schema.json` (v1.22–v1.34): enabled by default whenever the host
+ * supports them, while still honoring an explicit `false`/`null` kill switch.
+ */
+const STABILIZED_DEFAULT_ON_FEATURES = new Set<AcpPreviewFeature>([
+  "compaction",
+  "notices",
+  "identifiedPlans",
+  "previewToolNames",
+])
 
 export type AcpPreviewEnablement = Partial<Record<AcpPreviewFeature, boolean | null>>
 
@@ -76,7 +88,10 @@ export function resolveAcpFeatureProfile({
 
   const previewState = Object.fromEntries(
     PREVIEW_FEATURES.map((feature) => {
-      const enabled = preview?.[feature] === true
+      const override = preview?.[feature]
+      const enabled = STABILIZED_DEFAULT_ON_FEATURES.has(feature)
+        ? override !== false && override !== null
+        : override === true
       const supported = host.preview[feature]
       return [feature, { enabled, supported, advertised: enabled && supported }]
     })
@@ -88,6 +103,7 @@ export function resolveAcpFeatureProfile({
       ...(previewState.notices.advertised ? { notices: {} } : {}),
       ...(previewState.compaction.advertised ? { compaction: {} } : {}),
     },
+    subagents: {},
     ...(host.fs.read || host.fs.write
       ? { fs: { readTextFile: host.fs.read, writeTextFile: host.fs.write } }
       : {}),

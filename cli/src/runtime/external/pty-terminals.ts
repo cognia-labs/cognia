@@ -170,10 +170,11 @@ export async function acpTerminalOutput(
     terminal.output,
     outputByteLimit ?? terminal.defaultOutputByteLimit
   )
+  const running = terminalState(terminal).type === "Running"
   return {
     ...limited,
-    exitStatus: { ...terminal.exitStatus },
-    exitCode: terminal.exitStatus.exitCode,
+    exitStatus: (running ? null : { ...terminal.exitStatus }) as TerminalOutputResult["exitStatus"],
+    exitCode: running ? null : terminal.exitStatus.exitCode,
   }
 }
 

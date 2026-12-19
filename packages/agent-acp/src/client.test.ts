@@ -4225,7 +4225,9 @@ describe("AcpClientAdapter — JsonRpcPeer integration over stdio", () => {
     expect(init.id).toBe(1)
     expect(init.params).toMatchObject({
       clientCapabilities: {
-        session: { configOptions: { boolean: {} } },
+        session: { configOptions: { boolean: {} }, compaction: {}, notices: {} },
+        subagents: {},
+        plan: {},
         fs: { readTextFile: true, writeTextFile: true },
         terminal: true,
         auth: { terminal: true },
@@ -4234,7 +4236,7 @@ describe("AcpClientAdapter — JsonRpcPeer integration over stdio", () => {
     })
     expect(
       (init.params as { clientCapabilities: Record<string, unknown> }).clientCapabilities
-    ).not.toHaveProperty("plan")
+    ).not.toHaveProperty("nes")
     expect(adapter.isConnected()).toBe(true)
     await adapter.disconnect()
   })
@@ -8283,5 +8285,213 @@ describe("AcpClientAdapter — oh-my-pi plan mode, approval ceilings, and per-tu
     ).resolves.toMatchObject({ multiTurn: false })
 
     await expect(runConnect({ loadSession: true })).resolves.toMatchObject({ multiTurn: true })
+  })
+
+  it("supports ACP v1.30–v1.38 stabilized features: systemPrompt, auth/status, session/set_title, user_message_chunk role, tool name, markdown plan path, subagents, terminal/output null exitStatus, and terminal auth env safety", async () => {
+    const adapter = new AcpClientAdapter(acpDeps())
+    const internal = adapter as unknown as {
+      _connectionStatus: string
+      _config: ReturnType<typeof stdioConfig>
+      _agentCapabilities: Record<string, unknown>
+      _authMethods: Array<Record<string, unknown>>
+      sendRequest: jest.Mock
+      handleNotification: (notification: {
+        jsonrpc: "2.0"
+        method: string
+        params?: Record<string, unknown>
+      }) => void
+      handleSessionUpdate: (
+        sessionId: string,
+        timestamp: Date,
+        update: Record<string, unknown>
+      ) => unknown
+      dispatchAgentRequest: (
+        method: string,
+        params: Record<string, unknown>,
+        id: number,
+        signal: AbortSignal
+      ) => Promise<unknown>
+      terminalSessions: Map<string, { sessionId: string }>
+    }
+    internal._connectionStatus = "connected"
+    internal._config = stdioConfig()
+    internal._agentCapabilities = {
+      sessionCapabilities: { systemPrompt: { mode: {} }, title: {} },
+      auth: { status: {} },
+    }
+    internal._authMethods = [
+      {
+        id: "bad-term",
+        name: "Unsafe",
+        type: "terminal",
+        args: ["--login"],
+        env: { LD_PRELOAD: "/tmp/evil.so" },
+      },
+    ]
+    internal.sendRequest = jest.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session/new") return { sessionId: "s-v138" }
+      if (method === "auth/status") return { state: "unauthenticated", accounts: [] }
+      if (method === "session/set_title") return { title: String(params?.title ?? "").trim() }
+      return {}
+    })
+
+    // 1. Official top-level systemPrompt on session/new
+    const session = await adapter.createSession({ cwd: "/repo", systemPrompt: "Be strict." })
+    expect(internal.sendRequest).toHaveBeenCalledWith(
+      "session/new",
+      expect.objectContaining({
+        cwd: "/repo",
+        systemPrompt: { mode: "append", content: [{ type: "text", text: "Be strict." }] },
+      })
+    )
+    expect(session.metadata?.cogniaSentInstructionContext).toBe("Be strict.")
+
+    // 2. auth/status & auth/status_update
+    await expect(adapter.getAuthStatus()).resolves.toEqual({
+      state: "unauthenticated",
+      accounts: [],
+    })
+    expect(adapter.isAuthenticationRequired()).toBe(true)
+    internal.handleNotification({
+      jsonrpc: "2.0",
+      method: "auth/status_update",
+      params: { state: "authenticated", accounts: [{ label: "Max", active: true }] },
+    })
+    expect(adapter.isAuthenticationRequired()).toBe(false)
+    expect(adapter.getCachedAuthStatus()).toMatchObject({ state: "authenticated" })
+
+    // 3. session/set_title
+    await adapter.setSessionTitle("s-v138", "Audit ACP")
+    expect(internal.sendRequest).toHaveBeenCalledWith("session/set_title", {
+      sessionId: "s-v138",
+      title: "Audit ACP",
+    })
+    expect(session.metadata?.title).toBe("Audit ACP")
+
+    // 4. user_message_chunk text includes role: "user"
+    const userChunk = internal.handleSessionUpdate("s-v138", new Date(), {
+      sessionUpdate: "user_message_chunk",
+      messageId: "u1",
+      content: { type: "text", text: "hello" },
+    })
+    expect(userChunk).toMatchObject({ type: "message_delta", role: "user", messageId: "u1" })
+
+    // 5. tool_call & tool_result propagate canonical tool name consistently
+    const tcStart = internal.handleSessionUpdate("s-v138", new Date(), {
+      sessionUpdate: "tool_call",
+      toolCallId: "tc-1",
+      name: "read_file",
+      title: "Reading README.md",
+      kind: "read",
+      status: "in_progress",
+    })
+    expect(tcStart).toMatchObject({
+      type: "tool_use_start",
+      toolName: "read_file",
+      title: "Reading README.md",
+    })
+    const tcDone = internal.handleSessionUpdate("s-v138", new Date(), {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "tc-1",
+      status: "completed",
+      rawOutput: "ok",
+    })
+    expect(tcDone).toMatchObject({
+      type: "tool_result",
+      toolName: "read_file",
+      title: "Reading README.md",
+    })
+
+    // 6. plan_update markdown forwards path
+    const planEv = internal.handleSessionUpdate("s-v138", new Date(), {
+      sessionUpdate: "plan_update",
+      plan: { type: "markdown", planId: "p1", content: "# Plan", path: "/repo/PLAN.md" },
+    })
+    expect(planEv).toMatchObject({ type: "plan_update", kind: "markdown", path: "/repo/PLAN.md" })
+
+    // 7. subagent_update registers child session inheriting parent cwd & cleans up on parent close
+    expect(
+      internal.handleSessionUpdate("s-v138", new Date(), {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-1",
+        title: "Worker",
+      })
+    ).toBeNull()
+    expect(session.metadata?.subagents).toMatchObject({ "child-1": { title: "Worker" } })
+    expect(adapter.getSession("child-1")?.metadata?.cwd).toBe("/repo")
+    await expect(
+      internal.dispatchAgentRequest(
+        "fs/read_text_file",
+        { sessionId: "child-1", path: "/repo/a.ts" },
+        21,
+        new AbortController().signal
+      )
+    ).resolves.toHaveProperty("content")
+
+    // 8. fs/read_text_file rejects line=0 with -32602 and unknown session with -32002
+    await expect(
+      internal.dispatchAgentRequest(
+        "fs/read_text_file",
+        { sessionId: "s-v138", path: "/repo/a.ts", line: 0 },
+        1,
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ code: -32602 })
+    await expect(
+      internal.dispatchAgentRequest(
+        "fs/read_text_file",
+        { sessionId: "missing", path: "/repo/a.ts" },
+        2,
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ code: -32002 })
+
+    await adapter.closeSession("s-v138")
+    expect(adapter.getSession("child-1")).toBeUndefined()
+
+    // 9. terminal/output normalizes running { exitCode: null, signal: null } to exitStatus: null
+    mockIsTauri.mockReturnValue(true)
+    const termAdapter = new AcpClientAdapter({
+      ...acpDeps(),
+      terminals: {
+        available: true,
+        create: jest.fn(),
+        output: jest.fn(async () => ({
+          output: "running...",
+          truncated: false,
+          exitStatus: { exitCode: null, signal: null },
+          exitCode: null,
+        })),
+        write: jest.fn(),
+        kill: jest.fn(),
+        release: jest.fn(),
+        waitForExit: jest.fn(),
+        closeSession: jest.fn(),
+      },
+    })
+    ;(
+      termAdapter as unknown as { terminalSessions: Map<string, { sessionId: string }> }
+    ).terminalSessions.set("t-run", { sessionId: "s-v138" })
+    const outRes = await (
+      termAdapter as unknown as {
+        dispatchAgentRequest: (
+          m: string,
+          p: Record<string, unknown>,
+          id: number,
+          s: AbortSignal
+        ) => Promise<unknown>
+      }
+    ).dispatchAgentRequest(
+      "terminal/output",
+      { sessionId: "s-v138", terminalId: "t-run" },
+      3,
+      new AbortController().signal
+    )
+    expect(outRes).toEqual({ output: "running...", truncated: false, exitStatus: null })
+
+    // 10. terminal auth refuses unsafe env overrides
+    await expect(adapter.authenticate("bad-term")).rejects.toThrow(
+      /unsafe environment overrides: LD_PRELOAD/
+    )
   })
 })

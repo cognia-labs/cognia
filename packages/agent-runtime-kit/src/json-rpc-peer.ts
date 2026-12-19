@@ -210,6 +210,16 @@ export class JsonRpcPeer {
       return true
     }
 
+    return this.cancelInboundRequest(requestId)
+  }
+
+  /**
+   * Cancel only an active inbound request originated by the peer.
+   * Per JSON-RPC 2.0 / ACP bidirectional ID-space rules, `$/cancel_request`
+   * received from the peer names a request the peer issued — never an outbound
+   * request this side issued, even when numeric IDs collide.
+   */
+  cancelInboundRequest(requestId: number | string): boolean {
     const inbound = this.inbound.get(requestId)
     if (!inbound) return false
     inbound.abort()
@@ -229,8 +239,8 @@ export class JsonRpcPeer {
   }
 
   /**
-   * Reject every in-flight request — call on disconnect so callers don't hang
-   * on a dead transport.
+   * Reject every in-flight outbound request and abort every in-flight inbound
+   * handler — call on disconnect so neither side hangs on a dead transport.
    */
   rejectAll(reason: string): void {
     for (const [, pending] of this.pending) {
@@ -238,6 +248,10 @@ export class JsonRpcPeer {
       pending.reject(new Error(reason))
     }
     this.pending.clear()
+    for (const [, controller] of this.inbound) {
+      controller.abort()
+    }
+    this.inbound.clear()
   }
 
   private async process(): Promise<void> {
@@ -268,8 +282,9 @@ export class JsonRpcPeer {
           if (parsed.method === "$/cancel_request") {
             const requestId = parsed.params?.requestId
             if (typeof requestId === "number" || typeof requestId === "string") {
-              this.cancelRequest(requestId)
+              this.cancelInboundRequest(requestId)
             }
+            continue
           }
           this.opts.onNotification?.(parsed.method, parsed.params)
         }

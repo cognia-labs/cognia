@@ -1,12 +1,16 @@
 # @cognia/agent-acp
 
-Agent Client Protocol integration (ADR-0217): the `acp` client (`./client`:
-stdio, HTTP, SSE and WebSocket transports; session setup, prompt turns,
-permissions, elicitation, `fs/*` and `terminal/*` requests, terminal
-authentication, resume, fork, compaction and dynamic MCP), the wire codec
-(`./wire-codec`), the negotiated feature profile (`./feature-profile`),
-permission-input recovery (`./permission-input`), the ACP Registry v1 client
-(`./registry`), the per-conversation Devin adapter and model axis
+Agent Client Protocol v1 (`schema-v1.38.0`, `@agentclientprotocol/sdk@2.15.0`)
+integration (ADR-0217): the `acp` client (`./client`: stdio, HTTP, SSE and
+WebSocket transports; session setup with official `systemPrompt`, `auth/status`
+and `auth/status_update`, `session/set_title`, prompt turns, permissions,
+elicitation, `fs/*` and `terminal/*` requests, terminal authentication with
+launch-safety env guards, subagent child-session inheritance, `markdown.path`
+plans, resume, fork, compaction, notices, and stateless + legacy dynamic MCP),
+the wire codec (`./wire-codec`), the negotiated feature profile
+(`./feature-profile`), permission-input recovery (`./permission-input`), the
+ACP Registry v1 client (`./registry`: `license_url`, `linux-*-musl` selection,
+archive verification), the per-conversation Devin adapter and model axis
 (`./devin-adapter`, `./devin-model-axis`), the shared isolated lifecycle
 (`./isolated-adapter`) and MiniMax Code adapter (`./minimax-adapter`), the vendor profiles
 (`./vendor-profile`, `./vendor-profiles`, `./vendors/<id>`) and the protocol

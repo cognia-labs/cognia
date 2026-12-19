@@ -99,10 +99,24 @@ pub(crate) fn resolve_target(endpoint_file: Option<&std::path::Path>) -> Result<
     })
 }
 
-/// Append the canonical single-use `?ticket=` query parameter.
+/// Percent-encode a query parameter value (RFC 3986 unreserved characters kept raw).
+fn percent_encode_query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Append the canonical single-use `?ticket=` query parameter, percent-encoding
+/// the ticket so env overrides with `+`, `&`, `#`, or `=` never corrupt the URL.
 pub(crate) fn url_with_ticket(ws_url: &str, ticket: &str) -> String {
     let sep = if ws_url.contains('?') { '&' } else { '?' };
-    format!("{ws_url}{sep}ticket={ticket}")
+    format!("{ws_url}{sep}ticket={}", percent_encode_query_value(ticket))
 }
 
 /// Parse `host:port` out of a `ws://` / `wss://` URL. Returns
@@ -215,21 +229,24 @@ fn pump<S>(mut socket: WebSocket<S>) -> Result<()>
 where
     S: std::io::Read + std::io::Write,
 {
-    let (stdin_tx, stdin_rx) = mpsc::channel::<Option<String>>();
+    let (stdin_tx, stdin_rx) = mpsc::channel::<Result<Option<String>, String>>();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
             match line {
                 Ok(line) => {
-                    if stdin_tx.send(Some(line)).is_err() {
+                    if stdin_tx.send(Ok(Some(line))).is_err() {
                         return;
                     }
                 }
-                Err(_) => break,
+                Err(err) => {
+                    let _ = stdin_tx.send(Err(err.to_string()));
+                    return;
+                }
             }
         }
         // EOF — editor closed our stdin; signal shutdown.
-        let _ = stdin_tx.send(None);
+        let _ = stdin_tx.send(Ok(None));
     });
 
     let mut stdout = std::io::stdout();
@@ -237,7 +254,7 @@ where
         // 1. Drain pending stdin lines → socket.
         loop {
             match stdin_rx.try_recv() {
-                Ok(Some(line)) => {
+                Ok(Ok(Some(line))) => {
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -246,11 +263,16 @@ where
                         .send(Message::Text(trimmed.to_string().into()))
                         .context("forward stdin message to cognia")?;
                 }
-                Ok(None) => {
+                Ok(Ok(None)) => {
                     // stdin EOF → close the socket gracefully and stop.
                     let _ = socket.close(None);
                     let _ = socket.flush();
                     return Ok(());
+                }
+                Ok(Err(err)) => {
+                    let _ = socket.close(None);
+                    let _ = socket.flush();
+                    return Err(anyhow!("ACP stdin read failed: {err}"));
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -263,8 +285,14 @@ where
         // 2. Poll the socket (returns within READ_POLL_INTERVAL on silence).
         match socket.read() {
             Ok(Message::Text(text)) => {
+                // Guarantee one NDJSON message per line even if a remote
+                // endpoint emits embedded line breaks inside a text frame.
+                let sanitized: String = text
+                    .chars()
+                    .map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch })
+                    .collect();
                 stdout
-                    .write_all(text.as_bytes())
+                    .write_all(sanitized.as_bytes())
                     .and_then(|_| stdout.write_all(b"\n"))
                     .and_then(|_| stdout.flush())
                     .context("write frame to stdout")?;
@@ -298,7 +326,7 @@ mod tests {
     // ── URL helpers ─────────────────────────────────────────────────────
 
     #[test]
-    fn url_with_ticket_appends_query() {
+    fn url_with_ticket_appends_and_percent_encodes_query() {
         assert_eq!(
             url_with_ticket("wss://127.0.0.1:7890/ws/acp", "abc"),
             "wss://127.0.0.1:7890/ws/acp?ticket=abc"
@@ -306,6 +334,10 @@ mod tests {
         assert_eq!(
             url_with_ticket("wss://127.0.0.1:7890/ws/acp?x=1", "abc"),
             "wss://127.0.0.1:7890/ws/acp?x=1&ticket=abc"
+        );
+        assert_eq!(
+            url_with_ticket("wss://127.0.0.1:7890/ws/acp", "a+b=c&d#e"),
+            "wss://127.0.0.1:7890/ws/acp?ticket=a%2Bb%3Dc%26d%23e"
         );
     }
 

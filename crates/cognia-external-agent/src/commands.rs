@@ -295,9 +295,9 @@ pub async fn kill_all_external_agents(state: State<'_, ExternalAgentState>) -> R
 fn build_terminal_output_response(
     output: String,
     truncated: bool,
-    exit_status: TerminalExitStatus,
+    exit_status: Option<TerminalExitStatus>,
 ) -> serde_json::Value {
-    let exit_code = exit_status.exit_code;
+    let exit_code = exit_status.as_ref().and_then(|status| status.exit_code);
     serde_json::json!({
         "output": output,
         "truncated": truncated,
@@ -530,15 +530,22 @@ mod tests {
     }
 
     #[test]
-    fn terminal_output_response_round_trips_exit_code() {
+    fn terminal_output_response_round_trips_exit_code_and_null_when_running() {
+        let running = build_terminal_output_response("live".to_string(), false, None);
+        assert_eq!(running["output"], serde_json::json!("live"));
+        assert_eq!(running["truncated"], serde_json::json!(false));
+        assert_eq!(running["exitStatus"], serde_json::Value::Null);
+        assert_eq!(running["exitCode"], serde_json::Value::Null);
+
         let status = TerminalExitStatus {
             exit_code: Some(7),
             signal: None,
         };
-        let value = build_terminal_output_response("out".to_string(), true, status);
+        let value = build_terminal_output_response("out".to_string(), true, Some(status));
         assert_eq!(value["output"], serde_json::json!("out"));
         assert_eq!(value["truncated"], serde_json::json!(true));
         assert_eq!(value["exitCode"], serde_json::json!(7));
+        assert_eq!(value["exitStatus"]["exitCode"], serde_json::json!(7));
     }
 
     #[test]

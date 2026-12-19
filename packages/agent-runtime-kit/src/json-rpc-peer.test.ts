@@ -402,6 +402,46 @@ describe("JsonRpcPeer", () => {
       })
     })
 
+    it("aborts only the peer-originated inbound request when numeric IDs collide with an outbound request", async () => {
+      const writes: string[] = []
+      const notifications: string[] = []
+      let receivedSignal: AbortSignal | undefined
+      const peer = new JsonRpcPeer({
+        concurrentServerRequests: true,
+        writeRaw: (message) => {
+          writes.push(message)
+        },
+        onNotification: (method) => {
+          notifications.push(method)
+        },
+        onServerRequest: (_method, _params, _id, signal) => {
+          receivedSignal = signal
+          return new Promise(() => {})
+        },
+      })
+
+      // Outbound client request gets id: 1
+      const outbound = peer.sendRequest<{ ok: boolean }>("session/prompt")
+      // Peer also mints id: 1 for an inbound agent→client request
+      peer.ingest(JSON.stringify({ id: 1, method: "session/request_permission" }))
+      await Promise.resolve()
+
+      // Peer cancels its own inbound request id: 1
+      peer.ingest(JSON.stringify({ method: "$/cancel_request", params: { requestId: 1 } }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      // Inbound request 1 was aborted with -32800; no echo $/cancel_request; no unknown notification leak.
+      expect(receivedSignal?.aborted).toBe(true)
+      expect(notifications).toEqual([])
+      const parsedWrites = writes.map((w) => JSON.parse(w))
+      expect(parsedWrites.filter((m) => m.method === "$/cancel_request")).toEqual([])
+      expect(parsedWrites.at(-1)).toMatchObject({ id: 1, error: { code: -32800 } })
+
+      // Outbound client request id: 1 is still alive and resolves normally.
+      peer.ingest(JSON.stringify({ id: 1, result: { ok: true } }))
+      await expect(outbound).resolves.toEqual({ ok: true })
+    })
+
     it("blocks later notifications behind a pending request by default", async () => {
       const notifications: string[] = []
       let resolveHandler!: (value: unknown) => void
@@ -447,11 +487,24 @@ describe("JsonRpcPeer", () => {
   })
 
   describe("rejectAll", () => {
-    it("rejects every in-flight request", async () => {
-      const { peer } = makePeer()
+    it("rejects every in-flight request and aborts active inbound handlers", async () => {
+      let inboundSignal: AbortSignal | undefined
+      const peer = new JsonRpcPeer({
+        concurrentServerRequests: true,
+        writeRaw: () => {},
+        onServerRequest: (_method, _params, _id, signal) => {
+          inboundSignal = signal
+          return new Promise(() => {})
+        },
+      })
       const p = peer.sendRequest("x")
+      peer.ingest(JSON.stringify({ id: "srv-1", method: "elicitation/create" }))
+      await Promise.resolve()
+      expect(inboundSignal?.aborted).toBe(false)
+
       peer.rejectAll("disconnected")
       await expect(p).rejects.toThrow("disconnected")
+      expect(inboundSignal?.aborted).toBe(true)
     })
   })
 })

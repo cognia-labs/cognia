@@ -160,6 +160,50 @@ describe("ExternalAgentAuthentication", () => {
     expect(screen.queryByTestId("logout-shared-state-warning")).not.toBeInTheDocument()
   })
 
+  it("renders protocol-driven agent auth methods, terminal launch previews, and live authStatus", async () => {
+    const { props } = setup({
+      methods: [
+        { id: "oauth", name: "OAuth", type: "agent" },
+        {
+          id: "cli-login",
+          name: "CLI",
+          type: "terminal",
+          args: ["--login"],
+          env: { ACP_LOGIN: "1" },
+        },
+      ],
+      supportsLogout: false,
+      authStatus: {
+        state: "authenticated",
+        accounts: [{ label: "Claude Max", active: true }],
+      },
+    })
+    expect(screen.getByRole("status")).toHaveTextContent("Signed in (Claude Max)")
+    expect(screen.getByText(/Args: --login/)).toBeInTheDocument()
+    expect(screen.getByText(/Env: ACP_LOGIN/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with OAuth" }))
+    await waitFor(() => expect(props.authenticate).toHaveBeenCalledWith("oauth"))
+    expect(screen.getByRole("status")).toHaveTextContent("Signed in")
+  })
+
+  it("overrides a prior failed terminalAuthState when a subsequent agent sign-in succeeds", async () => {
+    const { props } = setup({
+      methods: [
+        { id: "oauth", name: "OAuth", type: "agent" },
+        { id: "cli-login", name: "CLI", type: "terminal", args: ["--login"] },
+      ],
+      getTerminalAuthState: () => ({
+        methodId: "cli-login",
+        status: "failed",
+        error: "previous failure",
+      }),
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with OAuth" }))
+    await waitFor(() => expect(props.authenticate).toHaveBeenCalledWith("oauth"))
+    expect(screen.getByRole("status")).toHaveTextContent("Signed in")
+  })
+
   it("shows a readable error when the login terminal cannot be read", async () => {
     jest.useFakeTimers()
     jest.mocked(acpTerminalOutput).mockRejectedValue(new Error("terminal unavailable"))

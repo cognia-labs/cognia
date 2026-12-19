@@ -99,6 +99,47 @@ describe("ACP Registry v1", () => {
     ).toMatchObject({ command: "uvx", args: ["python-agent==2.0.0", "serve"] })
   })
 
+  it("selects linux-*-musl on musl hosts and never falls back to glibc binaries", () => {
+    const linuxOnly = {
+      ...catalog.agents[0],
+      distribution: {
+        binary: {
+          "linux-x86_64": {
+            archive: "https://example.com/agent-glibc.tar.gz",
+            sha256: "a".repeat(64),
+            cmd: "./agent",
+          },
+        },
+        npx: { package: "@agentclientprotocol/codex-acp@1.1.9" },
+      },
+    }
+    // On musl, absent linux-x86_64-musl must not pick glibc binary; falls back to npx.
+    expect(
+      resolveAcpRegistryDistribution(linuxOnly, "linux-x86_64", { libc: "musl" })
+    ).toMatchObject({ kind: "npx" })
+
+    const withMusl = {
+      ...linuxOnly,
+      distribution: {
+        binary: {
+          ...linuxOnly.distribution.binary,
+          "linux-x86_64-musl": {
+            archive: "https://example.com/agent-musl.tar.gz",
+            sha256: "c".repeat(64),
+            cmd: "./agent",
+          },
+        },
+      },
+    }
+    expect(
+      resolveAcpRegistryDistribution(withMusl, "linux-x86_64", { libc: "musl" })
+    ).toMatchObject({
+      kind: "binary",
+      archive: "https://example.com/agent-musl.tar.gz",
+      checksum: "c".repeat(64),
+    })
+  })
+
   it("requires binary checksums and rejects traversal in commands", () => {
     const binary = {
       ...catalog.agents[0],

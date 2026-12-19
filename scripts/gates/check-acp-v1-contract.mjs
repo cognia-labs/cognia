@@ -50,24 +50,37 @@ function implemented(expected, ...sources) {
   return expected.filter((value) => sources.some((source) => source.includes(`"${value}"`)))
 }
 
-const coverage = {
-  clientToAgent: implemented(
-    ACP_V1_CONTRACT.stable.clientToAgent,
-    acpClientSource,
-    serverHandlerSource
-  ),
+const clientCoverage = {
+  clientToAgent: implemented(ACP_V1_CONTRACT.stable.clientToAgent, acpClientSource),
   agentToClient: implemented(ACP_V1_CONTRACT.stable.agentToClient, acpClientSource),
-  protocol: implemented(ACP_V1_CONTRACT.stable.protocol, jsonRpcPeerSource, serverHandlerSource),
+  protocol: implemented(ACP_V1_CONTRACT.stable.protocol, jsonRpcPeerSource),
   updates: implemented(ACP_V1_CONTRACT.stable.updates, acpClientSource),
 }
-const result = validateAcpV1Coverage(coverage)
+const clientResult = validateAcpV1Coverage(clientCoverage)
 
-if (!result.complete) {
-  throw new Error(`ACP v1 contract drift: ${JSON.stringify(result.missing)}`)
+if (!clientResult.complete) {
+  throw new Error(`ACP v1 client contract drift: ${JSON.stringify(clientResult.missing)}`)
+}
+
+// Independently verify the Rust ACP server implements every stable clientToAgent
+// method and protocol method (so client presence never masks a missing server handler).
+const serverMissingClientToAgent = ACP_V1_CONTRACT.stable.clientToAgent.filter(
+  (method) => !serverHandlerSource.includes(`"${method}"`)
+)
+const serverMissingProtocol = ACP_V1_CONTRACT.stable.protocol.filter(
+  (method) => !serverHandlerSource.includes(`"${method}"`)
+)
+if (serverMissingClientToAgent.length > 0 || serverMissingProtocol.length > 0) {
+  throw new Error(
+    `ACP v1 server contract drift: ${JSON.stringify({
+      clientToAgent: serverMissingClientToAgent,
+      protocol: serverMissingProtocol,
+    })}`
+  )
 }
 
 if (ACP_V1_CONTRACT.reserved.v2.advertised) {
-  throw new Error("ACP v2 must not be advertised while the protocol is Draft")
+  throw new Error("ACP v2 must not be advertised by default while the protocol is Preview")
 }
 
 console.log(

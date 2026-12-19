@@ -15,7 +15,11 @@ import {
 } from "@/components/ui/alert-dialog"
 import { acpTerminalOutput } from "@/lib/native/external-agent"
 import { openUrl } from "@/lib/native/opener"
-import type { AcpAuthMethod, AcpTerminalAuthState } from "@/types/agent/external-agent"
+import type {
+  AcpAuthMethod,
+  AcpAuthStatus,
+  AcpTerminalAuthState,
+} from "@/types/agent/external-agent"
 
 export interface ExternalAgentAuthenticationProps {
   agentId: string
@@ -23,6 +27,8 @@ export interface ExternalAgentAuthenticationProps {
   connected: boolean
   busy?: boolean
   supportsLogout?: boolean
+  /** Optional live status snapshot from ACP v1.36+ `auth/status` / `auth/status_update`. */
+  authStatus?: AcpAuthStatus
   /**
    * Other configurations that share this one's runtime state (ADR-0216): the
    * same CLI login, so signing out here signs them out too.
@@ -47,6 +53,7 @@ function AuthenticationSession(props: ExternalAgentAuthenticationProps) {
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState(false)
   const [signedOut, setSignedOut] = useState(false)
+  const [agentSignedIn, setAgentSignedIn] = useState(false)
   const [confirmLogout, setConfirmLogout] = useState(false)
   const generation = useRef(0)
   const authRunning = useRef(false)
@@ -98,7 +105,7 @@ function AuthenticationSession(props: ExternalAgentAuthenticationProps) {
     }
   }, [props.agentId])
 
-  const run = async (action: () => Promise<void>, authentication: boolean) => {
+  const run = async (action: () => Promise<void>, mode: "terminal" | "agent" | "logout") => {
     const scope = generation.current
     if (actionRunning.current || props.busy || !props.connected) return
     actionRunning.current = true
@@ -106,14 +113,18 @@ function AuthenticationSession(props: ExternalAgentAuthenticationProps) {
     setError(undefined)
     setOutput("")
     setState(undefined)
-    if (authentication) setSignedOut(false)
+    if (mode !== "logout") {
+      setSignedOut(false)
+      setAgentSignedIn(false)
+    }
     props.onBusyChange?.(true)
-    authRunning.current = authentication
+    authRunning.current = mode === "terminal"
     try {
       await action()
       if (generation.current !== scope) return
       setState(props.getTerminalAuthState())
-      setSignedOut(!authentication)
+      setSignedOut(mode === "logout")
+      setAgentSignedIn(mode === "agent")
     } catch (cause) {
       if (generation.current === scope)
         setError(cause instanceof Error ? cause.message : String(cause))
@@ -127,26 +138,62 @@ function AuthenticationSession(props: ExternalAgentAuthenticationProps) {
     }
   }
 
-  const terminalMethods = props.methods.filter((method) => method.type === "terminal")
-  if (!terminalMethods.length && !props.supportsLogout) return null
+  const supportedMethods = props.methods.filter(
+    (method) => method.type === "terminal" || method.type === "agent"
+  )
+  const terminalMethods = supportedMethods.filter(
+    (method): method is Extract<AcpAuthMethod, { type: "terminal" }> => method.type === "terminal"
+  )
+  if (!supportedMethods.length && !props.supportsLogout) return null
   const cancellable = state?.status === "starting" || state?.status === "running"
   const disabled = props.busy || pending || !props.connected
   const cleanOutput = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
   const loginUrls = [...new Set(cleanOutput.match(/https:\/\/[^\s<>"\x1b]+/g) ?? [])]
+  const knownAuthState =
+    props.authStatus?.state === "authenticated" ||
+    props.authStatus?.state === "unauthenticated" ||
+    props.authStatus?.state === "not_required" ||
+    props.authStatus?.state === "unknown"
+      ? props.authStatus.state
+      : props.authStatus
+        ? "unknown"
+        : undefined
+  const activeAccounts = (props.authStatus?.accounts ?? [])
+    .filter((account) => account.active !== false)
+    .map((account) => account.label)
+  const statusText = signedOut
+    ? t("signedOut")
+    : agentSignedIn
+      ? t("agentCompleted")
+      : state
+        ? t(`status.${state.status}`)
+        : knownAuthState
+          ? activeAccounts.length > 0
+            ? `${t(`authState.${knownAuthState}`)} (${activeAccounts.join(", ")})`
+            : t(`authState.${knownAuthState}`)
+          : t("unknown")
+  const terminalPreviewEntries = terminalMethods.filter(
+    (method) => (method.args?.length ?? 0) > 0 || Object.keys(method.env ?? {}).length > 0
+  )
   return (
     <section className="space-y-2 rounded-md border p-3" aria-label={t("title")}>
       <h3 className="text-sm font-medium">{t("title")}</h3>
       <p className="text-xs text-muted-foreground" role="status">
-        {signedOut ? t("signedOut") : state ? t(`status.${state.status}`) : t("unknown")}
+        {statusText}
       </p>
       <div className="flex flex-wrap gap-2">
-        {terminalMethods.map((method) => (
+        {supportedMethods.map((method) => (
           <Button
             key={method.id}
             size="sm"
             variant="outline"
             disabled={disabled}
-            onClick={() => void run(() => props.authenticate(method.id), true)}
+            onClick={() =>
+              void run(
+                () => props.authenticate(method.id),
+                method.type === "terminal" ? "terminal" : "agent"
+              )
+            }
           >
             {t("login", { method: method.name })}
           </Button>
@@ -177,6 +224,20 @@ function AuthenticationSession(props: ExternalAgentAuthenticationProps) {
           </Button>
         )}
       </div>
+      {terminalPreviewEntries.length > 0 && (
+        <div className="space-y-0.5 text-xs text-muted-foreground">
+          {terminalPreviewEntries.map((method) => {
+            const envKeys = Object.keys(method.env ?? {})
+            return (
+              <p key={`preview-${method.id}`} className="font-mono text-[11px]">
+                {method.args?.length ? t("launchArgsPreview", { args: method.args.join(" ") }) : ""}
+                {method.args?.length && envKeys.length ? " · " : ""}
+                {envKeys.length ? t("launchEnvPreview", { keys: envKeys.join(", ") }) : ""}
+              </p>
+            )
+          })}
+        </div>
+      )}
       {output && (
         <pre
           className="max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs"
@@ -226,7 +287,7 @@ function AuthenticationSession(props: ExternalAgentAuthenticationProps) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("keepAccount")}</AlertDialogCancel>
-            <AlertDialogAction disabled={disabled} onClick={() => void run(props.logout, false)}>
+            <AlertDialogAction disabled={disabled} onClick={() => void run(props.logout, "logout")}>
               {t("logout")}
             </AlertDialogAction>
           </AlertDialogFooter>

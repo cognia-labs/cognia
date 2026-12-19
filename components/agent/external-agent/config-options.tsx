@@ -11,11 +11,13 @@
 import { useCallback } from "react"
 import { toast } from "sonner"
 import { useTranslations } from "next-intl"
-import { Settings2, Brain, Cpu, Sparkles } from "lucide-react"
+import { Settings2, Brain, Cpu, Sparkles, Zap } from "lucide-react"
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
@@ -46,6 +48,8 @@ function getCategoryIcon(category?: AcpConfigOptionCategory) {
       return <Settings2 className="h-3.5 w-3.5" />
     case "model":
       return <Cpu className="h-3.5 w-3.5" />
+    case "speed":
+      return <Zap className="h-3.5 w-3.5" />
     case "thought_level":
       return <Brain className="h-3.5 w-3.5" />
     default:
@@ -112,7 +116,33 @@ function ConfigOptionSelector({
     )
   }
 
-  const values = option.options.flatMap((entry) => ("group" in entry ? entry.options : [entry]))
+  const renderSelectItems = () =>
+    option.options.map((entry) =>
+      "group" in entry ? (
+        <SelectGroup key={entry.group}>
+          <SelectLabel>{entry.name}</SelectLabel>
+          {entry.options.map((opt) => (
+            <SelectItem key={opt.value} value={opt.value}>
+              <div className="flex flex-col">
+                <span>{opt.name}</span>
+                {opt.description && (
+                  <span className="text-xs text-muted-foreground">{opt.description}</span>
+                )}
+              </div>
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      ) : (
+        <SelectItem key={entry.value} value={entry.value}>
+          <div className="flex flex-col">
+            <span>{entry.name}</span>
+            {entry.description && (
+              <span className="text-xs text-muted-foreground">{entry.description}</span>
+            )}
+          </div>
+        </SelectItem>
+      )
+    )
 
   const icon = getCategoryIcon(option.category)
 
@@ -130,18 +160,7 @@ function ConfigOptionSelector({
                 {icon}
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
-                {values.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    <div className="flex flex-col">
-                      <span>{opt.name}</span>
-                      {opt.description && (
-                        <span className="text-xs text-muted-foreground">{opt.description}</span>
-                      )}
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
+              <SelectContent>{renderSelectItems()}</SelectContent>
             </Select>
           </div>
         </TooltipTrigger>
@@ -165,18 +184,7 @@ function ConfigOptionSelector({
         <SelectTrigger className="h-8 flex-1">
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
-          {values.map((opt) => (
-            <SelectItem key={opt.value} value={opt.value}>
-              <div className="flex flex-col">
-                <span>{opt.name}</span>
-                {opt.description && (
-                  <span className="text-xs text-muted-foreground">{opt.description}</span>
-                )}
-              </div>
-            </SelectItem>
-          ))}
-        </SelectContent>
+        <SelectContent>{renderSelectItems()}</SelectContent>
       </Select>
     </div>
   )

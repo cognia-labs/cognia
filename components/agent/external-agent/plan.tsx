@@ -103,7 +103,14 @@ export function ExternalAgentPlan({
     return (
       <Plan className={className} defaultOpen>
         <PlanHeader className="border-b p-3">
-          <PlanTitle>{t("executionPlan")}</PlanTitle>
+          <div className="min-w-0 flex-1">
+            <PlanTitle>{t("executionPlan")}</PlanTitle>
+            {document.kind === "markdown" && document.path && (
+              <PlanDescription className="mt-0.5 truncate font-mono text-xs">
+                {document.path}
+              </PlanDescription>
+            )}
+          </div>
           <PlanAction>
             <PlanTrigger label={t("togglePlan")} />
           </PlanAction>

@@ -166,6 +166,6 @@ flowchart BT
 | `pnpm sidecar:typecheck`、`pnpm sidecar:test` | 严格的 sidecar 类型；在 SDK 无法解析时启动的宿主能跑完一次 AI SDK 回合，并拒绝仅限 Claude 的工作 |
 | `pnpm audit:external-agent-runtimes` | 运行时与预设目录，包括生成的行（`--check`） |
 | `pnpm audit:agent-capabilities` | 能力清单（包括生成的行，`--check`）与能力词汇、已注册协议和 Rust 白名单一致 |
-| `pnpm check:acp-v1-contract` | 锁定的 ACP v1 schema 与 SDK，以及 ACP 客户端（`packages/agent-acp/src/client.ts`）与 companion 处理器覆盖全部稳定方法 |
+| `pnpm check:acp-v1-contract` | 锁定的 ACP v1.38 schema 与 SDK 2.15.0，分别独立校验 ACP 客户端（`packages/agent-acp/src/client.ts`）与 companion 服务端（`crates/cognia-companion/src/acp/handler.rs`）覆盖全部稳定方法，并与真实 SDK Zod 一致性套件（`lib/ai/agent/external/runtimes/acp/acp-sdk-conformance-harness.ts`）配套 |
 | `lib/workflow/nodes/teams/team-runtime-port.test.ts` | `lib/workflow` 不从 Agent Team 导入任何内容 |
 | `pnpm test` | 包测试套件以就近方式在 Jest 的 `node` 项目中运行；`audit:colocated-tests` 不扫描 `packages/`，因此这条约定靠评审而非闸门维持 |

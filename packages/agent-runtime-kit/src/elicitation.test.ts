@@ -250,6 +250,51 @@ describe("ACP elicitation validation", () => {
     })
   })
 
+  it("enforces string length, format, pattern, and numeric bounds", () => {
+    const normalized = normalizeAcpElicitationRequest("rpc-constraints", {
+      mode: "form",
+      sessionId: "session-1",
+      message: "Provide constraints",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          slug: { type: "string", minLength: 3, maxLength: 8, pattern: "^[a-z]+$" },
+          email: { type: "string", format: "email" },
+          day: { type: "string", format: "date" },
+          retries: { type: "integer", minimum: 1, maximum: 5 },
+        },
+        required: ["slug", "email", "retries"],
+      },
+    })
+    if (!normalized.ok) throw new Error(normalized.reason)
+
+    expect(
+      validateAcpElicitationResponse(normalized.request, {
+        requestId: "rpc-constraints",
+        action: "accept",
+        content: { slug: "alpha", email: "a@b.com", day: "2026-02-28", retries: 3 },
+      }).content
+    ).toEqual({ slug: "alpha", email: "a@b.com", day: "2026-02-28", retries: 3 })
+
+    for (const bad of [
+      { slug: "ab", email: "a@b.com", retries: 3 },
+      { slug: "abcdefghi", email: "a@b.com", retries: 3 },
+      { slug: "BAD_1", email: "a@b.com", retries: 3 },
+      { slug: "alpha", email: "not-an-email", retries: 3 },
+      { slug: "alpha", email: "a@b.com", day: "2026-02-31", retries: 3 },
+      { slug: "alpha", email: "a@b.com", retries: 0 },
+      { slug: "alpha", email: "a@b.com", retries: 6 },
+    ]) {
+      expect(() =>
+        validateAcpElicitationResponse(normalized.request, {
+          requestId: "rpc-constraints",
+          action: "accept",
+          content: bad,
+        })
+      ).toThrow()
+    }
+  })
+
   it("drops required names the schema never declares", () => {
     const result = normalizeAcpElicitationRequest("rpc-11", {
       mode: "form",
