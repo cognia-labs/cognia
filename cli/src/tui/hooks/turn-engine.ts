@@ -29,6 +29,7 @@ import type { AttachmentSummary } from "../../agent/session-runner"
 import type { CliDbSnapshotError } from "../../db/bootstrap"
 import type { PermissionResponder } from "../../agent/permission-gate"
 import type { TuiAction } from "../state/types"
+import type { AgentMessageOrigin } from "@cognia/agent-contracts/message-origin"
 import { applyCanonicalTaskEnvelope } from "../../agent/subagent-live-output"
 import { isWorkspaceCaptureRefusal, type WorkerTurnCapture } from "../../worker/workspace-client"
 
@@ -48,6 +49,7 @@ export interface TurnSession {
       onRestoreNotice?: (message: string) => void
       onDatabaseError?: (error: CliDbSnapshotError) => void
       canonicalPrompt?: string
+      messageOrigin?: AgentMessageOrigin
       signal?: AbortSignal
       timeoutMs?: number
     }
@@ -277,6 +279,8 @@ export interface RunTurnOptions {
   prompt: string
   /** Original user text when `prompt` carries injected context (e.g. `<shell_output>`). */
   canonicalPrompt?: string
+  /** Set only when a person typed this turn's text; absent, it is unattributed. */
+  messageOrigin?: AgentMessageOrigin
   dispatch: (action: TuiAction) => void
   gate: PermissionResponder
   /** Held by the tool host so nothing else runs while an approval is on screen. */
@@ -378,6 +382,7 @@ export async function runTurn(
     const result = await opts.session.send(opts.prompt, {
       gate: opts.gate,
       ...(opts.canonicalPrompt !== undefined ? { canonicalPrompt: opts.canonicalPrompt } : {}),
+      ...(opts.messageOrigin ? { messageOrigin: opts.messageOrigin } : {}),
       ...(opts.awaitApprovals ? { awaitApprovals: opts.awaitApprovals } : {}),
       onEnvelope: (envelope) => {
         // A stopped turn can finish delivering buffered account events after

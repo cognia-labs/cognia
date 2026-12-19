@@ -314,6 +314,7 @@ import {
   type SendOptions,
 } from "@cognia/agent-config-types"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
+import { HUMAN_MESSAGE_ORIGIN } from "@cognia/agent-contracts/message-origin"
 import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,
@@ -4713,16 +4714,21 @@ export async function runChatSend(
         const pairedMessage = turnMessage && paired ? { messageId: turnMessage } : {}
         if (!paired)
           await bindDirectWindowTurn(sessionId, executionRunId, sendOptions, callOptions, !!opts)
+        // Only a turn a person started here is keyboard input to the SDK;
+        // automated and background-delivered turns stay unattributed.
+        const personOrigin = localAuthorization ? { messageOrigin: HUMAN_MESSAGE_ORIGIN } : {}
         if (dispatchClaim === "claimed") {
           await sendPrompt(sessionId, effectiveContent, sendOptions, {
             commandId: chatSubmissionId(executionRunId),
             transcriptRuntime: "prepared",
             ...pairedMessage,
+            ...personOrigin,
           })
         } else {
           await sendPrompt(sessionId, effectiveContent, sendOptions, {
             transcriptRuntime: "prepared",
             ...pairedMessage,
+            ...personOrigin,
           })
         }
       }

@@ -133,7 +133,9 @@ describe("steerRun: a conversation's turn", () => {
     await expect(
       steerRun({ target: { sessionId: "s1" }, origin: "derived", content: "b", derived: WAKEUP })
     ).resolves.toEqual({ status: "delivered", receiptIds: [] })
-    expect(mockSteerSession).toHaveBeenCalledWith("s1", "b", undefined, {})
+    // Flagged derived: the sidecar joins it to the turn unattributed, never
+    // under the person's human origin.
+    expect(mockSteerSession).toHaveBeenCalledWith("s1", "b", undefined, { derived: true })
   })
 
   it("never lets a person's input wait in the derived queue", async () => {

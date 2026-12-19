@@ -1151,3 +1151,21 @@ it("forwards canonicalPrompt to session.send and TURN_START while sending the pr
     expect.objectContaining({ canonicalPrompt: "Build it" })
   )
 })
+
+it("forwards a typed turn's origin to session.send and leaves other turns unattributed", async () => {
+  const send = jest.fn(async (_prompt: string, _opts: unknown) => okResult())
+  const session: TurnSession = { send }
+  const base = {
+    session,
+    dispatch: () => {},
+    gate: async () => ({ decision: "allow" as const }),
+  }
+  await runTurn({ ...base, prompt: "typed", messageOrigin: { kind: "human" } })
+  await runTurn({ ...base, prompt: "automated" })
+  expect(send).toHaveBeenNthCalledWith(
+    1,
+    "typed",
+    expect.objectContaining({ messageOrigin: { kind: "human" } })
+  )
+  expect(send.mock.calls[1]?.[1]).not.toHaveProperty("messageOrigin")
+})

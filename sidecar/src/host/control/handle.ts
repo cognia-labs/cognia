@@ -258,9 +258,11 @@ export function routeSteer(
     priority?: unknown
     sourceMessageId?: unknown
     contentSafety?: unknown
+    /** A derived input (an automation's brief), never a person's typing. */
+    derived?: unknown
   }
 ): Outcome {
-  const { sessionId, prompt, priority, sourceMessageId } = msg
+  const { sessionId, prompt, priority, sourceMessageId, derived } = msg
   const session = sessionsMap.get(sessionId!)
   if (!session) return { ok: false, error: "no_active_session" }
   const adapter = session.runtimeAdapterId ?? session.sendOptions?.execution?.runtimeAdapter
@@ -276,6 +278,9 @@ export function routeSteer(
   if (sourceMessageId !== undefined && typeof sourceMessageId !== "string") {
     return { ok: false, error: "invalid_source_message_id" }
   }
+  if (derived !== undefined && typeof derived !== "boolean") {
+    return { ok: false, error: "invalid_derived" }
+  }
   if (typeof session.pushUserMessage !== "function") {
     return { ok: false, error: "unsupported_provider" }
   }
@@ -289,7 +294,12 @@ export function routeSteer(
         return { ok: false, error: "runtime_content_safety_changed" }
     }
     assertSafeModelInput(prompt, session.sendOptions?.contentSafety?.injectionProtection === true)
-    const accepted = session.pushUserMessage(prompt as Prompt, priority as string | undefined)
+    // A person's steer joins the running turn under that turn's provenance; a
+    // derived one carries none, so it never reaches the SDK as human input.
+    const accepted =
+      derived === true
+        ? session.pushUserMessage(prompt as Prompt, priority as string | undefined, {})
+        : session.pushUserMessage(prompt as Prompt, priority as string | undefined)
     if (accepted === false) return { ok: false, error: "input_closed" }
     session.scheduleSteerInputClose?.()
     return {

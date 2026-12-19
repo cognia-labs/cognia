@@ -253,6 +253,30 @@ describe("AppOverlays", () => {
     expect((container.textContent ?? "").trim()).toBe("")
   })
 
+  it("sends plan feedback the person typed as human input", () => {
+    const send = jest.fn(async () => null)
+    const onPlanDecision = jest.fn()
+    wrap(
+      <TuiInputProvider>
+        <AppOverlays
+          {...propsFor(
+            { kind: "plan", index: 0, raw: "# Plan\n- a", savedTo: "/plans/a.md" },
+            { agent: { ...agent, send } as AgentSessionApi, onPlanDecision }
+          )}
+        />
+      </TuiInputProvider>
+    )
+    act(() => __fireInput("f", {}))
+    act(() => __fireInput("Split step 2", {}))
+    act(() => __fireInput("", { return: true }))
+    expect(onPlanDecision).toHaveBeenCalledWith("keep")
+    expect(send).toHaveBeenCalledWith(
+      "Revise the plan based on this feedback:\nSplit step 2",
+      undefined,
+      { kind: "human" }
+    )
+  })
+
   it("renders the help overlay", () => {
     const { container } = wrap(<AppOverlays {...propsFor({ kind: "help" })} />)
     // The help panel lists keyboard shortcuts; assert it produced output.

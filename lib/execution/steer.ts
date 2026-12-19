@@ -376,6 +376,8 @@ async function steerSidecarSession(
     await steerSession(sessionId, request.content, request.sourceMessageId, {
       ...(request.priority ? { priority: request.priority } : {}),
       ...(request.commandId ? { commandId: request.commandId } : {}),
+      // Only a person's input may join a turn under its human provenance.
+      ...(request.origin === "derived" ? { derived: true } : {}),
     })
     return { status: "delivered", receiptIds: [] }
   } catch (error) {

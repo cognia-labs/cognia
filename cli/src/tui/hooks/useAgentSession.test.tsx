@@ -276,6 +276,19 @@ it("prepares manual subagents on the owned cold session without a main turn", as
   }
 })
 
+it("hands a typed turn's origin to the session and leaves an untagged send unattributed", async () => {
+  const h = harness()
+  await act(async () => {
+    await h.api().send("typed", undefined, { kind: "human" })
+  })
+  await act(async () => {
+    await h.api().send("automated")
+  })
+  expect(h.send).toHaveBeenCalledTimes(2)
+  expect(h.send.mock.calls[0]?.[1].messageOrigin).toEqual({ kind: "human" })
+  expect(h.send.mock.calls[1]?.[1]).not.toHaveProperty("messageOrigin")
+})
+
 it("binds each workspace capture to the actual session, cwd and backend with a fresh logical run", async () => {
   const previousDataDir = process.env.COGNIA_DATA_DIR
   process.env.COGNIA_DATA_DIR = "/capture-data"

@@ -1723,6 +1723,7 @@ describe("useAgentChat — actions", () => {
     expect(claimChatTurnForDispatchMock).toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "durable", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
       commandId: expect.stringMatching(/^work:/),
     })
     // The storage is recorded with the conversation id the engine reports, not before dispatch.
@@ -2160,6 +2161,7 @@ describe("useAgentChat — actions", () => {
 
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "legacy", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
     expect(consoleError).toHaveBeenCalledWith(
       expect.stringContaining("acceptChatTurn failed"),
@@ -2495,7 +2497,7 @@ describe("useAgentChat — actions", () => {
         "sess-1",
         expect.anything(),
         expect.objectContaining({ taskWorkspace }),
-        { transcriptRuntime: "prepared" }
+        { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
       )
     })
 
@@ -2551,7 +2553,7 @@ describe("useAgentChat — actions", () => {
           "sess-1",
           expect.anything(),
           expect.objectContaining({ cwd: "/repo" }),
-          { transcriptRuntime: "prepared" }
+          { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
         )
         expect(ensureExecutionPortLeaseMock).toHaveBeenCalledTimes(1)
       }
@@ -2852,7 +2854,7 @@ describe("useAgentChat — actions", () => {
           additionalDirectories: ["/managed/docs"],
           trustedWorkspaceRoots: ["/managed/sess-1"],
         }),
-        { transcriptRuntime: "prepared" }
+        { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
       )
       expect(sendPromptMock.mock.calls[0][2]).not.toHaveProperty("taskWorkspace")
       expect(updateSessionMock).toHaveBeenCalledWith(
@@ -2960,7 +2962,7 @@ describe("useAgentChat — actions", () => {
         cwd: "/managed/sess-1",
         trustedWorkspaceRoots: ["/managed/sess-1"],
       }),
-      { transcriptRuntime: "prepared" }
+      { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
     )
   })
 
@@ -3002,7 +3004,7 @@ describe("useAgentChat — actions", () => {
         cwd: "/isolated/legacy",
         trustedWorkspaceRoots: ["/isolated/legacy"],
       }),
-      { transcriptRuntime: "prepared" }
+      { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
     )
   })
 
@@ -3618,7 +3620,7 @@ describe("useAgentChat — actions", () => {
       "sess-1",
       expect.stringContaining("private@example.com"),
       expect.any(Object),
-      { transcriptRuntime: "prepared" }
+      { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
     )
     const persistedMessages = persistMessagesMock.mock.calls.at(-1)?.[1]
     expect(JSON.stringify(persistedMessages)).toContain("fix this")
@@ -4813,7 +4815,7 @@ describe("useAgentChat — actions", () => {
       expect.objectContaining({
         appendSystemPrompt: expect.stringContaining("Keep the full task requirements"),
       }),
-      { transcriptRuntime: "prepared" }
+      { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
     )
     expect(sendPromptMock.mock.calls[0][2].resumeSessionId).toBeUndefined()
     expect(updateSessionMock).toHaveBeenCalledWith(
@@ -4858,7 +4860,7 @@ describe("useAgentChat — actions", () => {
         expect.objectContaining({
           appendSystemPrompt: expect.stringContaining("Full original requirements"),
         }),
-        { transcriptRuntime: "prepared" }
+        { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
       )
       expect(sendPromptMock.mock.calls[0][2].appendSystemPrompt).toContain("Never deploy")
       expect(clearBranchSeedMock).toHaveBeenCalledWith(id)
@@ -6521,6 +6523,7 @@ describe("useAgentChat — actions", () => {
     })
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "rewritten", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
   })
 
@@ -6538,7 +6541,7 @@ describe("useAgentChat — actions", () => {
       "sess-1",
       "hello",
       expect.objectContaining({ appendSystemPrompt: "extra system note" }),
-      { transcriptRuntime: "prepared" }
+      { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
     )
   })
 
@@ -7587,7 +7590,7 @@ describe("useAgentChat — actions", () => {
           "sess-1",
           "Continue the interrupted task",
           expect.any(Object),
-          { transcriptRuntime: "prepared" }
+          { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
         )
         expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
       }
@@ -10354,6 +10357,7 @@ describe("useAgentChat — concurrent sessions", () => {
     })
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", expect.anything(), expect.anything(), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
     expect(chatState.setSessionStatus).toHaveBeenCalledWith("sess-1", "streaming")
   })
@@ -11974,6 +11978,7 @@ describe("useAgentChat — @agent turn routing", () => {
     expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "explain", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
     // The reply is sealed as the builtin engine's answer to `@claude`.
     expect((chatState.lastSendBySession["sess-1"] as { routeStamp?: unknown }).routeStamp).toEqual({
@@ -12321,7 +12326,7 @@ describe("useAgentChat — @agent turn routing", () => {
         "sess-1",
         "what happens next?",
         expect.any(Object),
-        { transcriptRuntime: "prepared" }
+        { transcriptRuntime: "prepared", messageOrigin: { kind: "human" } }
       )
     })
 
@@ -12547,6 +12552,7 @@ describe("useAgentChat — @agent turn routing", () => {
     expect(enqueueHostStateIntentMock).not.toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "hi", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
     expect(writtenUserRows().at(-1)!.metadata?.turnRoute).toEqual(CLAUDE)
   })
@@ -12639,6 +12645,7 @@ describe("useAgentChat — @agent turn routing", () => {
     expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "quick question", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
   })
 
@@ -12677,6 +12684,7 @@ describe("useAgentChat — @agent turn routing", () => {
     })
     expect(sendPromptMock).toHaveBeenCalledWith("sess-1", "review this", expect.any(Object), {
       transcriptRuntime: "prepared",
+      messageOrigin: { kind: "human" },
     })
     expect((chatState.lastSendBySession["sess-1"] as { routeStamp?: unknown }).routeStamp).toEqual(
       expect.objectContaining({
@@ -13480,6 +13488,8 @@ describe("paused project (ADR-0204)", () => {
       automatedTurn: { producer: "project-coordinator" },
     })
     await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(1))
+    // An automated turn is not keyboard input: it reaches the SDK unattributed.
+    expect(sendPromptMock.mock.calls[0]?.[3]).not.toHaveProperty("messageOrigin")
     dispatched()
     await flush()
   })

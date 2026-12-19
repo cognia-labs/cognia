@@ -154,13 +154,18 @@ afterAll(async () => {
  */
 function scripted(opts: { steer?: (text: string) => Promise<void> } = {}) {
   const prompts: string[] = []
+  const origins: unknown[] = []
   const holds = new Map<number, Promise<void>>()
   const create = ((params: Parameters<CreateSession>[0]) => {
     const sessionId = params.sessionId ?? "unbound"
     return {
       sessionId,
-      async send(prompt: string, sendOpts: { onEvent?: (event: unknown) => void }) {
+      async send(
+        prompt: string,
+        sendOpts: { onEvent?: (event: unknown) => void; messageOrigin?: unknown }
+      ) {
         prompts.push(`${sessionId}:${prompt}`)
+        origins.push(sendOpts.messageOrigin)
         const hold = holds.get(prompts.length)
         if (hold) await hold
         sendOpts.onEvent?.({ type: "text-delta", delta: "done" })
@@ -173,6 +178,7 @@ function scripted(opts: { steer?: (text: string) => Promise<void> } = {}) {
   return {
     create,
     prompts,
+    origins,
     hold(n: number) {
       const gate = deferred()
       holds.set(n, gate.promise)
@@ -198,6 +204,22 @@ function mount(create: CreateSession, extra: Partial<React.ComponentProps<typeof
 }
 
 describe("App turn ownership", () => {
+  it("sends typed lines, and follow-ups drained at the boundary, as human input", async () => {
+    const agent = scripted()
+    const first = agent.hold(1)
+    mount(agent.create)
+    type("first")
+    submit()
+    await waitFor(() => expect(agent.prompts).toHaveLength(1))
+    type("followup")
+    submit()
+    await act(async () => {
+      first.resolve()
+    })
+    await waitFor(() => expect(agent.prompts).toHaveLength(2))
+    expect(agent.origins).toEqual([{ kind: "human" }, { kind: "human" }])
+  })
+
   it("delivers a follow-up typed during /retry right after the retry turn (T18)", async () => {
     const agent = scripted()
     const retry = agent.hold(2)

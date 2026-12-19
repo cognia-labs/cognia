@@ -162,7 +162,11 @@ describe("chatCommand", () => {
       readLine: scriptedReader(["hello", "/exit"]),
     })
     expect(code).toBe(0)
-    expect(f.sessions[0].send).toHaveBeenCalledWith("hello", expect.any(Object))
+    // A line read from the terminal is a person's typing.
+    expect(f.sessions[0].send).toHaveBeenCalledWith(
+      "hello",
+      expect.objectContaining({ messageOrigin: { kind: "human" } })
+    )
     expect(s.stdout()).toMatch(/reply/)
     expect(f.sessions[0].close).toHaveBeenCalled()
     expect(mockOpenCapture).toHaveBeenCalledWith(

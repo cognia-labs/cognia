@@ -14,36 +14,26 @@ export interface UserMessageMeta {
 }
 
 /**
- * Default SDK user-message provenance for a send.
+ * SDK user-message provenance for a send, exactly as the host declared it.
  *
  * The Claude Agent SDK treats an omitted `origin` as unattributed and fails
- * closed at strict `isHuman()` trust gates (including auto mode). Stamp
- * `{ kind: "human" }` only on interactive turns (neither an unattended
- * `permissionProfile` run nor a headless worker-dispatch run nor a synthetic
- * prompt) unless the caller explicitly supplied `messageOrigin`.
+ * closed at strict `isHuman()` trust gates (including auto mode); a host must
+ * stamp `{ kind: "human" }` explicitly, and only on keyboard input a person
+ * typed. So nothing here invents an origin: an automated, derived, scheduled
+ * or replayed turn that names none stays unattributed. As a second fence, an
+ * unattended `permissionProfile` run or a worker-fenced run never carries a
+ * human origin, whatever its options say.
  */
 export function defaultUserMessageMeta(sendOptions: SendOptions | undefined): UserMessageMeta {
-  if (sendOptions?.isSynthetic === true) {
-    return {
-      isSynthetic: true,
-      ...(sendOptions.messageOrigin ? { origin: sendOptions.messageOrigin } : {}),
-      ...(sendOptions.clientComposed === true ? { clientComposed: true } : {}),
-    }
-  }
-  if (sendOptions?.messageOrigin) {
-    return {
-      origin: sendOptions.messageOrigin,
-      ...(sendOptions.clientComposed === true ? { clientComposed: true } : {}),
-    }
-  }
+  const composed = sendOptions?.clientComposed === true ? { clientComposed: true } : {}
+  const declared = sendOptions?.messageOrigin
   const unattendedOrWorker =
     sendOptions?.permissionProfile !== undefined || sendOptions?.workerToolAdmission === true
-  if (unattendedOrWorker) {
-    return sendOptions?.clientComposed === true ? { clientComposed: true } : {}
-  }
+  const origin = declared?.kind === "human" && unattendedOrWorker ? undefined : declared
   return {
-    origin: { kind: "human" },
-    ...(sendOptions?.clientComposed === true ? { clientComposed: true } : {}),
+    ...(origin ? { origin } : {}),
+    ...(sendOptions?.isSynthetic === true ? { isSynthetic: true } : {}),
+    ...composed,
   }
 }
 

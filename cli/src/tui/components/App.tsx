@@ -232,6 +232,7 @@ import {
 } from "../../handoff/host-state-client"
 import { createAttachedProjection } from "../state/event-mapper"
 import type { AllowedHostStateIntent } from "@cognia/agent-config-types/host-state"
+import { HUMAN_MESSAGE_ORIGIN } from "@cognia/agent-contracts/message-origin"
 
 // Register the feature-command clusters (Cognia runtime, MCP, plugins, skills)
 // on top of the core catalog. Idempotent — safe at module load.
@@ -1043,10 +1044,10 @@ function SessionPane({
       sendInFlight() {
         return projectionRef.current?.busy ?? standaloneAgent.sendInFlight()
       },
-      async send(prompt, preparePrompt) {
+      async send(prompt, preparePrompt, messageOrigin) {
         const connection = attachedHostConnectionRef.current
         const projection = projectionRef.current
-        if (!projection) return standaloneAgent.send(prompt, preparePrompt)
+        if (!projection) return standaloneAgent.send(prompt, preparePrompt, messageOrigin)
         if (!connection?.record.sessionId) {
           dispatch({
             type: "TURN_ERROR",
@@ -2966,7 +2967,8 @@ function SessionPane({
           return
         const steer = takeSteer()
         if (steer !== null) {
-          await agent.send(frameSteer(steer))
+          // Steers are lines the person typed during the previous turn.
+          await agent.send(frameSteer(steer), undefined, HUMAN_MESSAGE_ORIGIN)
           continue
         }
         const background = takeBackgroundResults()
@@ -2998,13 +3000,18 @@ function SessionPane({
       let taken = undefined as TakenBashContext | undefined
       let result: unknown = null
       try {
-        result = await agent.send(text, async () => {
-          const { prompt, enabledSkills } = await runMentionPreprocess(text)
-          // Apply newly enabled skills to the backend after displaying the input.
-          if (enabledSkills.length > 0) agent.invalidate()
-          taken = takePendingBashContext()
-          return taken.notes.length > 0 ? `${taken.notes.join("\n\n")}\n\n${prompt}` : prompt
-        })
+        result = await agent.send(
+          text,
+          async () => {
+            const { prompt, enabledSkills } = await runMentionPreprocess(text)
+            // Apply newly enabled skills to the backend after displaying the input.
+            if (enabledSkills.length > 0) agent.invalidate()
+            taken = takePendingBashContext()
+            return taken.notes.length > 0 ? `${taken.notes.join("\n\n")}\n\n${prompt}` : prompt
+          },
+          // Typed at this terminal: the one kind of turn the SDK may read as human.
+          HUMAN_MESSAGE_ORIGIN
+        )
       } catch (err) {
         taken?.restore()
         throw err
@@ -3019,7 +3026,7 @@ function SessionPane({
   // the turn, surface any newly-staged proposal as an Apply/Discard overlay.
   const sendCopilot = useCallback(
     async (workflowId: string, text: string) => {
-      await agent.send(text)
+      await agent.send(text, undefined, HUMAN_MESSAGE_ORIGIN)
       copilotCheckProposal(workflowId, { dispatch })
     },
     [agent, dispatch]

@@ -19,6 +19,7 @@ import {
   FrozenModelBindingError,
   type AgentExecutionHandle,
 } from "@/lib/ai/agent/execution/agent-execution-handle"
+import type { AgentMessageOrigin } from "@cognia/agent-contracts/message-origin"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
 import { WORKFLOW_COPILOT_ALLOWED_TOOLS } from "@/lib/workflow/editor/copilot-prompts"
 
@@ -147,7 +148,12 @@ export interface AgentSessionApi {
   /** Stream one turn into the transcript. Resolves the captured reply (text +
    * usage) on success, or `null` when the turn errored. Plain chat ignores the
    * return; `/goal` + `/loop` feed it to their turn-drivers. */
-  send(prompt: string, preparePrompt?: () => Promise<string>): Promise<RunAndCaptureResult | null>
+  send(
+    prompt: string,
+    preparePrompt?: () => Promise<string>,
+    /** Set only for text a person typed here; absent, the turn is unattributed. */
+    messageOrigin?: AgentMessageOrigin
+  ): Promise<RunAndCaptureResult | null>
   /** True while a send is running OR queued behind the in-flight one. */
   sendInFlight(): boolean
   /** Deliver mid-turn steering into the live session when the active runtime
@@ -987,7 +993,11 @@ export function useAgentSession({
   }, [dropCopilotSession])
 
   const sendInner = useCallback(
-    async (prompt: string, preparePrompt?: () => Promise<string>) => {
+    async (
+      prompt: string,
+      preparePrompt?: () => Promise<string>,
+      messageOrigin?: AgentMessageOrigin
+    ) => {
       const controller = new AbortController()
       let copilotTarget: string | null
       // The turn belongs to the conversation it started in. Once a RESET
@@ -1063,6 +1073,7 @@ export function useAgentSession({
         turnStarted: true,
         prompt,
         ...(submittedPrompt !== prompt ? { canonicalPrompt: submittedPrompt } : {}),
+        ...(messageOrigin ? { messageOrigin } : {}),
         dispatch: turnDispatch,
         gate: gate.responder,
         // The tool host holds this before authorizing anything, so a call that
@@ -1231,7 +1242,7 @@ export function useAgentSession({
   )
 
   const send = useCallback(
-    (prompt: string, preparePrompt?: () => Promise<string>) => {
+    (prompt: string, preparePrompt?: () => Promise<string>, messageOrigin?: AgentMessageOrigin) => {
       if (closingRef.current) return Promise.resolve(null)
       sendInFlightCountRef.current += 1
       // A send queued behind a running turn was meant for the conversation on
@@ -1243,11 +1254,11 @@ export function useAgentSession({
         sendInFlightCountRef.current === 1
           ? // Idle: call `sendInner` directly so TURN_START still dispatches
             // synchronously in this tick, exactly as an unchained send did.
-            sendInner(prompt, preparePrompt)
+            sendInner(prompt, preparePrompt, messageOrigin)
           : sendChainRef.current.then(() =>
               closingRef.current || conversationEpochRef.current !== epoch
                 ? null
-                : sendInner(prompt, preparePrompt)
+                : sendInner(prompt, preparePrompt, messageOrigin)
             )
       // A failed turn must not wedge every send chained behind it.
       sendChainRef.current = chained.catch(() => undefined)

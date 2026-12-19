@@ -35,6 +35,7 @@ import {
   setSessionMode as defaultSetSessionMode,
 } from "@/lib/ai/agent/execution/sidecar-client"
 import type { SendOptions } from "@cognia/agent-config-types"
+import { applyMessageOrigin, type AgentMessageOrigin } from "@cognia/agent-contracts/message-origin"
 import { runtimeSurfaceDigest } from "@cognia/agent-contracts/session-operations"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import type { ResolvedAgentExecutionSpec } from "@cognia/agent-config-types/agent-execution"
@@ -322,6 +323,13 @@ export interface SendTurnOptions {
    * never hand a later turn an earlier one's parent.
    */
   trace?: TraceContext
+  /**
+   * SDK provenance of THIS turn's message. Set only for text a person typed
+   * at this terminal; absent, the turn goes out unattributed. Stamped onto
+   * the reused SendOptions per turn, so it never carries into a later,
+   * automated turn.
+   */
+  messageOrigin?: AgentMessageOrigin
   /** Set only by the runtime service after this session received a fence. */
   workerToolAdmission?: boolean
   /**
@@ -1113,6 +1121,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       }
       sendOptions.turnId = turnIdentity.turnId
       applyTurnTrace(sendOptions, opts.trace)
+      applyMessageOrigin(sendOptions, opts.messageOrigin)
       if (sendOptions.execution) {
         sendOptions.execution = {
           ...sendOptions.execution,

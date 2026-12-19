@@ -18,6 +18,7 @@ import type {
   AgentSettingSource,
 } from "@cognia/agent-config-types/agent-modes"
 import type { EngineMode, RuntimeMeterOptions } from "@cognia/agent-contracts/engine-mode"
+import type { AgentMessageOrigin } from "@cognia/agent-contracts/message-origin"
 import type {
   AgentDefinition,
   ClaudeAgentSdkOptionsV1,
@@ -213,14 +214,11 @@ export interface SendOptions {
   telemetry?: { child?: boolean; enhanced?: boolean }
   /**
    * Provenance of the user message sent into the Claude Agent SDK
-   * (`SDKUserMessage.origin`). Interactive human turns default to
-   * `{ kind: "human" }` unless unattended (`permissionProfile`) or worker-fenced;
-   * automated/channel/peer turns may pass an explicit origin or `isSynthetic`.
+   * (`SDKUserMessage.origin`), per turn. Absent means unattributed: the host
+   * stamps `{ kind: "human" }` only on keyboard input a person typed, and an
+   * unattended (`permissionProfile`) or worker-fenced run never carries it.
    */
-  messageOrigin?:
-    | { kind: "human" }
-    | { kind: "channel"; server: string }
-    | { kind: "peer"; from: string; permission_class?: "bypass" | "prompting" }
+  messageOrigin?: AgentMessageOrigin
   isSynthetic?: boolean
   clientComposed?: boolean
   /**

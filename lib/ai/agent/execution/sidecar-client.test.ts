@@ -1201,6 +1201,20 @@ describe("steerSession", () => {
       "claude_session_control",
       expect.objectContaining({ method: "runtimeStatus" })
     )
+    // A derived steer is flagged so the sidecar never attributes it to the person.
+    await expect(
+      steerSession("cli-owned", "derived brief", undefined, {
+        hostOwnedTranscriptControl: HOST_OWNED_TRANSCRIPT_CONTROL,
+        derived: true,
+      })
+    ).resolves.toEqual({ accepted: true })
+    expect(callSpy).toHaveBeenLastCalledWith(
+      "claude_session_control",
+      expect.objectContaining({
+        method: "steer",
+        params: { prompt: "derived brief", priority: "now", derived: true },
+      })
+    )
   })
 
   it("fails closed before transport and cannot be bypassed through generic controls", async () => {
@@ -1495,6 +1509,37 @@ describe("Claude session commands", () => {
       },
       { traceparent }
     )
+  })
+
+  it("sendPrompt stamps the SDK origin from the delivery alone", async () => {
+    callSpy.mockResolvedValue(undefined)
+    await sendPrompt(
+      "sess-1",
+      "typed",
+      { model: "claude-opus-4-7" },
+      { messageOrigin: { kind: "human" } }
+    )
+    expect(callSpy).toHaveBeenLastCalledWith("agent_send", {
+      sessionId: "sess-1",
+      prompt: "typed",
+      options: { model: "claude-opus-4-7", messageOrigin: { kind: "human" } },
+    })
+    await sendPrompt("sess-1", "typed", undefined, { messageOrigin: { kind: "human" } })
+    expect(callSpy).toHaveBeenLastCalledWith("agent_send", {
+      sessionId: "sess-1",
+      prompt: "typed",
+      options: { messageOrigin: { kind: "human" } },
+    })
+    // Reused or cached options cannot smuggle a human origin into a send
+    // whose caller declared none.
+    const stale = { model: "claude-opus-4-7", messageOrigin: { kind: "human" } }
+    await sendPrompt("sess-1", "replayed", stale as Parameters<typeof sendPrompt>[2])
+    expect(callSpy).toHaveBeenLastCalledWith("agent_send", {
+      sessionId: "sess-1",
+      prompt: "replayed",
+      options: { model: "claude-opus-4-7" },
+    })
+    expect(stale.messageOrigin).toEqual({ kind: "human" })
   })
 
   it("sendPrompt accepts undefined options", async () => {

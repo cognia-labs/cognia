@@ -133,6 +133,7 @@ import {
   type PendingEdit,
 } from "../../runtime/edit-branch"
 import { userMessageStats } from "./app-helpers"
+import { HUMAN_MESSAGE_ORIGIN } from "@cognia/agent-contracts/message-origin"
 
 export interface AppOverlaysProps {
   state: TuiState
@@ -1676,7 +1677,12 @@ export function AppOverlays(props: AppOverlaysProps): React.ReactElement {
           onSelect={onPlanDecision}
           onRefine={(feedback) => {
             onPlanDecision("keep")
-            void agent.send(`Revise the plan based on this feedback:\n${feedback}`)
+            // The feedback is the person's own typing.
+            void agent.send(
+              `Revise the plan based on this feedback:\n${feedback}`,
+              undefined,
+              HUMAN_MESSAGE_ORIGIN
+            )
           }}
           onCancel={() => dispatch({ type: "OVERLAY_CLOSE" })}
         />

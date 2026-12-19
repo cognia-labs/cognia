@@ -34,6 +34,7 @@ import { boolFlag, type ParsedArgs } from "./args"
 import { configureCliLogging as defaultConfigureLogging } from "../config/cli-logging"
 import { realOutput, type OutputSink } from "./output"
 import { withCliProductionEnvironment } from "./entry-runtime"
+import { HUMAN_MESSAGE_ORIGIN } from "@cognia/agent-contracts/message-origin"
 
 /**
  * Read the REPL's input one line at a time, without dropping the rest.
@@ -331,6 +332,8 @@ export async function chatCommand(args: ParsedArgs, deps: ChatDeps = {}): Promis
         let streamed = false
         const result = await session.send(action.text, {
           gate,
+          // A line read from the terminal is a person's typing.
+          messageOrigin: HUMAN_MESSAGE_ORIGIN,
           onEvent: (event) => {
             if (event.type === "text-delta" && event.delta) {
               out.write(event.delta)

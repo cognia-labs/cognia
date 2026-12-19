@@ -2,6 +2,7 @@
  * Core type definitions shared across host session lifecycle, command routing, and emitters.
  */
 
+import type { AgentMessageOrigin } from "@cognia/agent-contracts/message-origin"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
 import type {
   AgentExtensionReloadOptions,
@@ -54,7 +55,16 @@ export interface HostSession {
     setModel?(model: string): unknown
     setPermissionMode?(mode: string): unknown
   }
-  pushUserMessage?(prompt: Prompt, priority?: string): unknown
+  /**
+   * Hand the runtime a user message. `meta` replaces the provenance the
+   * session's current turn declared (the Claude runtime honors it; a derived
+   * steer passes `{}` so it is never attributed to the person).
+   */
+  pushUserMessage?(
+    prompt: Prompt,
+    priority?: string,
+    meta?: { origin?: AgentMessageOrigin; isSynthetic?: boolean; clientComposed?: boolean }
+  ): unknown
   setNextTurnLedger?(ledger: unknown, remoteExecutionContext?: unknown): void
   /** The trace and execution identity (trace, parent, run, turn, attempt) of the next turn. */
   setNextTurnTelemetry?(options: SendOptions | undefined): void

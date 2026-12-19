@@ -396,6 +396,18 @@ export async function routeSendIntoLiveLoop(
   if (options?.permissionMode !== undefined && existing.sendOptions) {
     existing.sendOptions.permissionMode = options.permissionMode
   }
+  // Provenance is per turn: the loop reads it from these options for every
+  // message it is handed, so an automated follow-up into a loop a person
+  // started must not inherit the person's origin, nor the reverse.
+  if (existing.sendOptions) {
+    const target = existing.sendOptions
+    if (options?.messageOrigin) target.messageOrigin = options.messageOrigin
+    else delete target.messageOrigin
+    if (options?.isSynthetic === true) target.isSynthetic = true
+    else delete target.isSynthetic
+    if (options?.clientComposed === true) target.clientComposed = true
+    else delete target.clientComposed
+  }
   // The send's own trace context and execution identity: without it the
   // loop's model calls kept the first send's traceparent, run, turn and
   // attempt, and every later turn was traced as part of the first.

@@ -4,6 +4,7 @@
  * through `@/lib/tauri` so UI code does not call `@tauri-apps/api` directly.
  */
 import { isPermissionMode } from "@cognia/agent-contracts/permission-lattice"
+import { withMessageOrigin, type AgentMessageOrigin } from "@cognia/agent-contracts/message-origin"
 import {
   personalOperationToolIds,
   personalOperationScope,
@@ -311,6 +312,12 @@ type PromptDelivery = {
    * session's later interrupt and close follow it (postfix review P05).
    */
   route?: ExecutionRoute
+  /**
+   * The SDK provenance of this turn's message. Set only by a caller holding a
+   * local person's authorization for the turn (keyboard input typed here);
+   * every other send goes out unattributed, whatever its options carry.
+   */
+  messageOrigin?: AgentMessageOrigin
 }
 
 // An AI-SDK runtime retains MCP clients across turns. A changed credential map
@@ -682,6 +689,13 @@ async function dispatchPrompt(
     const { routerFusionRouting: _renderOnly, ...rest } = options
     wireOptions = rest
   }
+  // Provenance comes from this send's delivery alone: reused or cached options
+  // (a fallback replay, a scheduled send) must never carry an earlier turn's
+  // human origin into an automated one.
+  if (wireOptions && ("messageOrigin" in wireOptions || delivery?.messageOrigin))
+    wireOptions = withMessageOrigin(wireOptions, delivery?.messageOrigin)
+  else if (!wireOptions && delivery?.messageOrigin)
+    wireOptions = withMessageOrigin<SendOptions>({}, delivery.messageOrigin)
   const mcpConfiguration = stableHash(JSON.stringify(wireOptions?.mcpServers ?? {}))
   // ADR-0243: reserve from the run tree's ledger at dispatch, after preparation.
   const budget = await reserveTurnBudget(
@@ -1190,6 +1204,8 @@ export async function steerSession(
     priority?: "now" | "next"
     commandId?: string
     hostOwnedTranscriptControl?: typeof HOST_OWNED_TRANSCRIPT_CONTROL
+    /** An automation's brief, not a person's typing: joins the turn unattributed. */
+    derived?: boolean
   }
 ): Promise<{ accepted: true }> {
   if (!hasNoLeakingPiiDeep(prompt)) {
@@ -1207,6 +1223,7 @@ export async function steerSession(
       priority: options?.priority ?? "now",
       ...(protection !== undefined ? { contentSafety: { injectionProtection: protection } } : {}),
       ...(sourceMessageId ? { sourceMessageId } : {}),
+      ...(options?.derived === true ? { derived: true } : {}),
     },
     options
   )

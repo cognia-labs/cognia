@@ -473,6 +473,31 @@ test("routeSteer acknowledges an Anthropic live-input push without changing the 
   assert.equal(session.turnRef!.id, "turn-original")
 })
 
+test("routeSteer keeps a derived steer unattributed and refuses a malformed flag", () => {
+  const pushed: unknown[][] = []
+  const session: HostSession = {
+    sendOptions: { messageOrigin: { kind: "human" } },
+    pushUserMessage: (...args: unknown[]) => {
+      pushed.push(args)
+      return true
+    },
+  }
+  const sessions = new Map([["s1", session]])
+  assert.equal(routeSteer(sessions, { sessionId: "s1", prompt: "typed" }).ok, true)
+  assert.equal(routeSteer(sessions, { sessionId: "s1", prompt: "brief", derived: true }).ok, true)
+  // A person's steer inherits the turn's provenance (no meta); a derived one
+  // pushes explicit empty provenance, so it can never read as human input.
+  assert.deepEqual(pushed, [
+    ["typed", undefined],
+    ["brief", undefined, {}],
+  ])
+  assert.deepEqual(routeSteer(sessions, { sessionId: "s1", prompt: "x", derived: "yes" }), {
+    ok: false,
+    error: "invalid_derived",
+  })
+  assert.equal(pushed.length, 2)
+})
+
 test("routeSteer applies retained protection and privacy before the SDK input queue", () => {
   const pushed: unknown[] = []
   const session = {

@@ -381,6 +381,28 @@ describe("createAgentSession", () => {
     expect(shutdown).toHaveBeenCalledTimes(1)
   })
 
+  it("stamps a typed turn human and never carries that origin into a later turn", async () => {
+    const seen: unknown[] = []
+    const shutdown = jest.fn().mockResolvedValue(undefined)
+    const session = createAgentSession({
+      config: cfg(),
+      home: HOME,
+      transcriptFs: memFs().fsx,
+      bootstrap: async () => ({ transport: {}, shutdown }) as never,
+      resolveOptions: async () => ({ provider: "anthropic", model: "m" }) as never,
+      capture: (async (_id: string, _content: unknown, options: SendOptions) => {
+        seen.push((options as { messageOrigin?: unknown }).messageOrigin)
+        return result("ok")
+      }) as never,
+    })
+    const gate = createPermissionGate({ yes: true })
+    await session.send("typed", { gate, messageOrigin: { kind: "human" } })
+    // The reused SendOptions must not hand the automated turn the human origin.
+    await session.send("automated", { gate })
+    expect(seen).toEqual([{ kind: "human" }, undefined])
+    await session.close()
+  })
+
   it("shuts down failed relay startup and retries before dispatching a prompt", async () => {
     const shutdown = jest.fn().mockResolvedValue(undefined)
     const bootstrap = jest.fn().mockResolvedValue({ transport: {}, shutdown })

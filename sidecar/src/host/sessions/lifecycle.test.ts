@@ -580,6 +580,30 @@ test("routeSendIntoLiveLoop records a fully visible digest without replacing the
   assert.deepEqual(pushed, ["continue"])
 })
 
+test("routeSendIntoLiveLoop hands each turn its own provenance", async () => {
+  const seen: unknown[] = []
+  const sendOptions: Record<string, unknown> = {
+    messageOrigin: { kind: "human" },
+    clientComposed: true,
+  }
+  const existing = {
+    multiTurn: true,
+    q: { active: false },
+    sendOptions,
+    // The Claude runtime reads provenance from these same options per message.
+    pushUserMessage: () => {
+      seen.push({ ...sendOptions })
+    },
+  }
+  assert.equal(await routeSendIntoLiveLoop(existing, {}, "automated follow-up"), true)
+  assert.equal(
+    await routeSendIntoLiveLoop(existing, { messageOrigin: { kind: "human" } }, "typed"),
+    true
+  )
+  assert.equal(await routeSendIntoLiveLoop(existing, { isSynthetic: true }, "synthetic"), true)
+  assert.deepEqual(seen, [{}, { messageOrigin: { kind: "human" } }, { isSynthetic: true }])
+})
+
 test("routeSendIntoLiveLoop hands the send's trace and execution identity to the next turn (F10)", async () => {
   const handed: unknown[] = []
   const existing = {

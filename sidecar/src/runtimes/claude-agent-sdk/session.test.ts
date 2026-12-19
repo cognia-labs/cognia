@@ -62,7 +62,8 @@ test("only accepted user input earns a result and compaction keeps its focus", a
     messages.map((message) => message.uuid)
   )
   assert.equal(messages[0]!.priority, "now")
-  assert.deepEqual(messages[0]!.origin, { kind: "human" })
+  // A send that declares no origin is unattributed, never assumed human.
+  assert.equal(messages[0]!.origin, undefined)
   assert.equal(messages[0]!.isSynthetic, undefined)
   assert.equal(messages[1]!.message.content, "/compact preserve decisions")
   assert.equal(messages[1]!.isSynthetic, true)
@@ -70,8 +71,30 @@ test("only accepted user input earns a result and compaction keeps its focus", a
   assert.equal(messages[1]!.client_composed, undefined)
 })
 
-test("unattended and worker sends never stamp human origin; explicit origin is preserved", async () => {
+test("only a declared origin is stamped; unattended and worker sends never carry human", async () => {
   for (const [label, sendOptions, expectedOrigin, expectedSynthetic, expectedComposed] of [
+    ["undeclared interactive", {}, undefined, undefined, undefined],
+    [
+      "declared human",
+      { messageOrigin: { kind: "human" as const } },
+      { kind: "human" },
+      undefined,
+      undefined,
+    ],
+    [
+      "human on an unattended run",
+      { permissionProfile: { workspace: "sandbox" }, messageOrigin: { kind: "human" as const } },
+      undefined,
+      undefined,
+      undefined,
+    ],
+    [
+      "human on a worker run",
+      { workerToolAdmission: true as const, messageOrigin: { kind: "human" as const } },
+      undefined,
+      undefined,
+      undefined,
+    ],
     [
       "unattended",
       { permissionProfile: { workspace: "sandbox" } },
