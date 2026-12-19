@@ -182,10 +182,20 @@ function usePromiseQueue<TOptions extends BaseDialogOptions, TResult>(negative: 
   return { request, settle, open: head !== null, shown, onCloseAutoFocus }
 }
 
-export function useConfirmDialog(): {
+export function useConfirmDialog(
+  placement: {
+    /**
+     * Where the dialog renders; defaults to `document.body`. A caller drawn in
+     * the browser's top layer (a fullscreen popover) passes itself, or the
+     * dialog would sit beneath it.
+     */
+    container?: HTMLElement | null
+  } = {}
+): {
   confirm: (options: ConfirmDialogOptions) => Promise<boolean>
   dialog: ReactElement
 } {
+  const { container } = placement
   const tCommon = useTranslations("common")
   const { request, settle, open, shown, onCloseAutoFocus } = usePromiseQueue<
     ConfirmDialogOptions,
@@ -209,6 +219,7 @@ export function useConfirmDialog(): {
       }}
     >
       <AlertDialogContent
+        container={container}
         className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
         {...(!options?.description ? { "aria-describedby": undefined } : {})}
         onCloseAutoFocus={onCloseAutoFocus}

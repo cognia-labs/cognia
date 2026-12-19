@@ -1,5 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react"
 
+import type { McpUiDisplayMode } from "@modelcontextprotocol/ext-apps/app-bridge"
+
 import { McpAppFrame } from "./mcp-app-frame"
 
 const bridges: MockBridge[] = []
@@ -113,6 +115,31 @@ describe("McpAppFrame", () => {
     await waitFor(() => expect(bridges).toHaveLength(2))
     expect(bridge.close).toHaveBeenCalledTimes(1)
     expect(screen.getByTitle("App from Figma")).not.toBe(original)
+  })
+
+  it("tells the app only the display modes the host can render and refuses the rest", async () => {
+    const onRequestDisplayMode = jest.fn((mode: McpUiDisplayMode) => mode)
+    render(
+      <McpAppFrame
+        {...baseProps()}
+        availableDisplayModes={["inline"]}
+        onRequestDisplayMode={onRequestDisplayMode}
+      />
+    )
+    await waitFor(() => expect(bridges).toHaveLength(1))
+    const bridge = bridges[0]
+    act(() => bridge.oninitialized?.())
+    expect(bridge.setHostContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ availableDisplayModes: ["inline"] })
+    )
+    await expect(bridge.onrequestdisplaymode?.({ mode: "fullscreen" })).resolves.toEqual({
+      mode: "inline",
+    })
+    expect(onRequestDisplayMode).not.toHaveBeenCalled()
+    await expect(bridge.onrequestdisplaymode?.({ mode: "inline" })).resolves.toEqual({
+      mode: "inline",
+    })
+    expect(onRequestDisplayMode).toHaveBeenCalledWith("inline")
   })
 
   it("requires confirmation for links and sends downloads to quarantine", async () => {

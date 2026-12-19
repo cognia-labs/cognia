@@ -66,8 +66,12 @@ export interface McpAppFrameProps {
   }) => boolean | Promise<boolean>
   quarantineDownload?: (contents: unknown[]) => void | Promise<void>
   displayMode?: McpUiDisplayMode
+  /** The modes the host can render; told to the app and enforced on its requests. */
+  availableDisplayModes?: readonly McpUiDisplayMode[]
   onRequestDisplayMode?: (mode: McpUiDisplayMode) => McpUiDisplayMode | Promise<McpUiDisplayMode>
 }
+
+const DEFAULT_DISPLAY_MODES: readonly McpUiDisplayMode[] = ["inline", "fullscreen"]
 
 function readDocumentTheme(): "light" | "dark" {
   if (typeof document === "undefined") return "light"
@@ -114,6 +118,7 @@ function McpAppSession(
   const [runtimeError, setRuntimeError] = useState(false)
   const [theme, setTheme] = useState<"light" | "dark">(() => readDocumentTheme())
   const displayMode: McpUiDisplayMode = props.displayMode ?? "inline"
+  const availableDisplayModes = props.availableDisplayModes ?? DEFAULT_DISPLAY_MODES
 
   useEffect(() => {
     localeRef.current = locale
@@ -145,9 +150,9 @@ function McpAppSession(
       theme,
       locale,
       displayMode,
-      availableDisplayModes: ["inline", "fullscreen"],
+      availableDisplayModes: [...availableDisplayModes],
     })
-  }, [theme, locale, displayMode])
+  }, [theme, locale, displayMode, availableDisplayModes])
 
   useEffect(() => {
     if (!policy.allowed || !iframeRef.current?.contentWindow) return
@@ -162,7 +167,9 @@ function McpAppSession(
           theme: readDocumentTheme(),
           locale: localeRef.current,
           displayMode: latest.current.displayMode ?? "inline",
-          availableDisplayModes: ["inline", "fullscreen"] as McpUiDisplayMode[],
+          availableDisplayModes: [
+            ...(latest.current.availableDisplayModes ?? DEFAULT_DISPLAY_MODES),
+          ],
         }
         bridge = new AppBridge(
           null,
@@ -209,7 +216,7 @@ function McpAppSession(
           if (requestedHeight) setHeight(Math.min(1_200, Math.max(120, requestedHeight)))
         }
         bridge.onrequestdisplaymode = async ({ mode }) => {
-          const supported: McpUiDisplayMode[] = ["inline", "fullscreen"]
+          const supported = latest.current.availableDisplayModes ?? DEFAULT_DISPLAY_MODES
           const current = latest.current.displayMode ?? "inline"
           if (!supported.includes(mode)) return { mode: current }
           const next = latest.current.onRequestDisplayMode
@@ -232,7 +239,9 @@ function McpAppSession(
             theme: readDocumentTheme(),
             locale: localeRef.current,
             displayMode: latest.current.displayMode ?? "inline",
-            availableDisplayModes: ["inline", "fullscreen"],
+            availableDisplayModes: [
+              ...(latest.current.availableDisplayModes ?? DEFAULT_DISPLAY_MODES),
+            ],
           })
           const { toolInput, toolResult } = latest.current
           if (toolInput) void bridge?.sendToolInput({ arguments: toolInput })

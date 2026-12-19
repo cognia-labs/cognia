@@ -18,8 +18,7 @@ import type {
 import type { ToolUIPart } from "ai"
 import { Maximize2Icon, Minimize2Icon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useMemo, useState } from "react"
-import { createPortal } from "react-dom"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react"
 
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
@@ -38,6 +37,26 @@ import type { McpResultBlock } from "@/lib/chat/parts-extensions"
 import { McpAppFrame } from "./mcp-app-frame"
 
 const CSP_KEYS = ["connectDomains", "resourceDomains", "frameDomains", "baseUriDomains"] as const
+const INLINE_ONLY: readonly McpUiDisplayMode[] = ["inline"]
+const INLINE_AND_FULLSCREEN: readonly McpUiDisplayMode[] = ["inline", "fullscreen"]
+
+/**
+ * Fullscreen lifts the card into the browser's top layer (Popover API), which
+ * escapes ancestor transforms and stacking without moving the node: moving it
+ * (a portal) would remount the sandboxed iframe and lose the app's state. A
+ * WebView without the API (iOS 16) offers only inline.
+ */
+function supportsTopLayer(): boolean {
+  return typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype
+}
+
+function isPopoverOpen(element: HTMLElement): boolean {
+  try {
+    return element.matches(":popover-open")
+  } catch {
+    return false
+  }
+}
 const PERMISSION_KEYS = ["camera", "microphone", "geolocation", "clipboardWrite"] as const
 
 /** Props for `ManagedMcpAppCard`. */
@@ -61,9 +80,16 @@ export function ManagedMcpAppCard({
   const [approved, setApproved] = useState<Set<string>>(() => new Set())
   const [quarantine, setQuarantine] = useState<unknown[][]>([])
   const [displayMode, setDisplayMode] = useState<McpUiDisplayMode>("inline")
+  const [fullscreenAvailable] = useState(supportsTopLayer)
+  const [section, setSection] = useState<HTMLElement | null>(null)
+  const isFullscreen = displayMode === "fullscreen"
   // Every request the sandboxed app makes is answered on its own, in order, by
   // the same themed dialog; unmounting the card denies anything still pending.
-  const { confirm, dialog: approvalDialog } = useConfirmDialog()
+  // In fullscreen the dialog renders inside the top-layer card, or it would
+  // sit beneath it.
+  const { confirm, dialog: approvalDialog } = useConfirmDialog({
+    container: isFullscreen ? section : null,
+  })
 
   useEffect(() => {
     let disposed = false
@@ -170,20 +196,34 @@ export function ManagedMcpAppCard({
     setQuarantine((current) => [...current, contents])
   }, [])
 
-  const handleRequestDisplayMode = useCallback((mode: McpUiDisplayMode): McpUiDisplayMode => {
-    const next: McpUiDisplayMode = mode === "fullscreen" ? "fullscreen" : "inline"
-    setDisplayMode(next)
-    return next
-  }, [])
+  const handleRequestDisplayMode = useCallback(
+    (mode: McpUiDisplayMode): McpUiDisplayMode => {
+      const next: McpUiDisplayMode =
+        mode === "fullscreen" && fullscreenAvailable ? "fullscreen" : "inline"
+      setDisplayMode(next)
+      return next
+    },
+    [fullscreenAvailable]
+  )
+
+  useLayoutEffect(() => {
+    if (!isFullscreen || !section) return
+    if (!isPopoverOpen(section)) section.showPopover()
+    return () => {
+      // Dropping the attribute already hides it; an unmount mid-fullscreen does not.
+      if (section.hasAttribute("popover") && isPopoverOpen(section)) section.hidePopover()
+    }
+  }, [isFullscreen, section])
 
   useEffect(() => {
-    if (displayMode !== "fullscreen") return
+    if (!isFullscreen) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDisplayMode("inline")
+      // An open dialog inside the card consumes its own Escape first.
+      if (event.key === "Escape" && !event.defaultPrevented) setDisplayMode("inline")
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [displayMode])
+  }, [isFullscreen])
 
   if (!app) {
     return loadError ? (
@@ -193,13 +233,14 @@ export function ManagedMcpAppCard({
     ) : null
   }
 
-  const isFullscreen = displayMode === "fullscreen"
-
-  const cardBody = (
+  return (
     <section
+      ref={setSection}
+      {...(isFullscreen ? { popover: "manual" as const } : {})}
       className={
         isFullscreen
-          ? "fixed inset-4 z-50 flex flex-col space-y-3 overflow-auto rounded-lg border bg-background p-4 shadow-2xl"
+          ? // Author styles replace the UA popover box (fit-content, centered, Canvas colors).
+            "fixed inset-4 m-0 flex h-auto max-h-none w-auto max-w-none flex-col space-y-3 overflow-auto rounded-lg border bg-background p-4 text-foreground shadow-2xl"
           : "space-y-3 rounded-md border p-3"
       }
       data-testid="managed-mcp-app"
@@ -209,7 +250,7 @@ export function ManagedMcpAppCard({
         <div className="text-xs text-muted-foreground">
           {t("provenance", { server: app.server.name, uri: app.resourceUri })}
         </div>
-        {allApproved && (
+        {allApproved && fullscreenAvailable && (
           <Button
             type="button"
             variant="ghost"
@@ -267,6 +308,7 @@ export function ManagedMcpAppCard({
           confirmDownload={confirmDownload}
           quarantineDownload={quarantineDownload}
           displayMode={displayMode}
+          availableDisplayModes={fullscreenAvailable ? INLINE_AND_FULLSCREEN : INLINE_ONLY}
           onRequestDisplayMode={handleRequestDisplayMode}
         />
       ) : null}
@@ -306,12 +348,6 @@ export function ManagedMcpAppCard({
       {approvalDialog}
     </section>
   )
-
-  // Portal fullscreen mode to document.body so ancestor CSS transforms in
-  // virtualized / animated chat lists do not trap `position: fixed`.
-  return isFullscreen && typeof document !== "undefined"
-    ? createPortal(cardBody, document.body)
-    : cardBody
 }
 
 function requestedApprovals(

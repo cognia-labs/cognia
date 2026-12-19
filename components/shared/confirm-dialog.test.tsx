@@ -13,8 +13,14 @@ import {
 type ConfirmFn = (options: ConfirmDialogOptions) => Promise<boolean>
 type ChooseFn = (options: ChoiceDialogOptions) => Promise<string | null>
 
-function ConfirmHarness({ onReady }: { onReady: (confirm: ConfirmFn) => void }) {
-  const { confirm, dialog } = useConfirmDialog()
+function ConfirmHarness({
+  onReady,
+  container,
+}: {
+  onReady: (confirm: ConfirmFn) => void
+  container?: HTMLElement | null
+}) {
+  const { confirm, dialog } = useConfirmDialog({ container })
   onReady(confirm)
   return (
     <>
@@ -30,9 +36,9 @@ function ChoiceHarness({ onReady }: { onReady: (choose: ChooseFn) => void }) {
   return dialog
 }
 
-function renderConfirm() {
+function renderConfirm(container?: HTMLElement) {
   let confirm: ConfirmFn = () => Promise.resolve(false)
-  const utils = render(<ConfirmHarness onReady={(fn) => (confirm = fn)} />)
+  const utils = render(<ConfirmHarness container={container} onReady={(fn) => (confirm = fn)} />)
   return { ...utils, confirm: (options: ConfirmDialogOptions) => confirm(options) }
 }
 
@@ -53,6 +59,18 @@ describe("useConfirmDialog", () => {
     await user.click(screen.getByRole("button", { name: "Delete" }))
     await expect(answer).resolves.toBe(true)
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+  })
+
+  it("renders inside a given container instead of the document body", async () => {
+    const host = document.createElement("section")
+    document.body.appendChild(host)
+    const { confirm } = renderConfirm(host)
+    act(() => {
+      void confirm({ title: "Allow it?" })
+    })
+    const dialog = await screen.findByRole("alertdialog", { name: "Allow it?" })
+    expect(host).toContainElement(dialog)
+    host.remove()
   })
 
   it("resolves false on cancel and on Escape, with the common labels by default", async () => {
