@@ -255,7 +255,7 @@ export async function createHostRuntimeHost(): Promise<LifecycleRuntimeHost | un
  * Falls back to the Node-style platform when the OS plugin is unavailable
  * (the headless host runs in Node and has no Tauri plugins).
  */
-async function resolvePlatformKey(): Promise<string> {
+export async function resolvePlatformKey(): Promise<string> {
   try {
     const { getOsInfo } = await import("@/lib/tauri/os")
     const info = await getOsInfo()

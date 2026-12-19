@@ -7,10 +7,13 @@ import {
   ACP_EXECUTION_SEMANTICS,
   ACP_PROTOCOL,
   ACP_REMOTE_EXECUTION_SEMANTICS,
+  AMP_ACP_EXECUTION_SEMANTICS,
   DEVIN_ACP_EXECUTION_SEMANTICS,
+  ISOLATED_ACP_EXECUTION_SEMANTICS,
   ACP_CAPABILITIES,
   acpProtocolIntegration,
 } from "./manifest"
+import { ampAcpProfile } from "./vendors/catalog-expansion"
 
 describe("ACP manifest", () => {
   it("leaves steering open for extension negotiation before connecting", () => {
@@ -51,4 +54,22 @@ it("declares MiniMax's conversation-owned process model", () => {
   expect(semanticsForPreset(acpProtocolIntegration, "minimax-code").processModel).toBe(
     "per-session"
   )
+})
+
+it("declares per-session isolation for workspace-scoped ACP presets", () => {
+  for (const presetId of ["command-code", "zcode", "hermes-agent"]) {
+    expect(semanticsForPreset(acpProtocolIntegration, presetId)).toBe(
+      ISOLATED_ACP_EXECUTION_SEMANTICS
+    )
+    expect(semanticsForPreset(acpProtocolIntegration, presetId).processModel).toBe("per-session")
+  }
+})
+
+it("exposes Amp's weaker approval and fork semantics statically", () => {
+  const ampSemantics = semanticsForPreset(acpProtocolIntegration, "amp")
+  expect(ampSemantics).toBe(AMP_ACP_EXECUTION_SEMANTICS)
+  expect(ampSemantics).toEqual(ampAcpProfile.semantics)
+  expect(ampSemantics.approvals).toBe("none")
+  expect(ampSemantics.fork).toBe("unsupported")
+  expect(Object.isFrozen(AMP_ACP_EXECUTION_SEMANTICS)).toBe(true)
 })

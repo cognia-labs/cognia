@@ -68,7 +68,7 @@ const OPENCODE_SERVER_PRESET: ExternalAgentPresetConfig = {
   metadata: { autoSpawnServer: true },
   setupHint:
     "Requires an OpenCode V1 CLI and a Cognia process host. Use OpenCode V2 for the current service API.",
-  docsUrl: "https://opencode.ai/docs/server/",
+  docsUrl: "https://opencode.ai/docs/cli/web/",
   supportTier: "executable",
   defaultPermissionMode: "default",
   tags: ["opencode", "sdk", "local"],
@@ -81,7 +81,7 @@ const OPENCODE_REMOTE_PRESET: ExternalAgentPresetConfig = {
   transport: "sse",
   network: { endpoint: "http://127.0.0.1:4096" },
   setupHint: "Start a server with `opencode serve` (optionally OPENCODE_SERVER_PASSWORD).",
-  docsUrl: "https://opencode.ai/docs/server/",
+  docsUrl: "https://opencode.ai/docs/cli/web/",
   supportTier: "documented-only",
   defaultPermissionMode: "default",
   tags: ["opencode", "sdk", "remote"],
@@ -95,7 +95,7 @@ const OPENCODE_ACP_PRESET: ExternalAgentPresetConfig = {
   process: { command: "opencode", args: ["acp"] },
   setupHint:
     "Requires the current @opencode/cli (2.0.0 or newer) on PATH; authenticate in OpenCode.",
-  docsUrl: "https://opencode.ai/docs/acp/",
+  docsUrl: "https://opencode.ai/docs/cli/acp/",
   supportTier: "executable",
   defaultPermissionMode: "default",
   tags: ["opencode", "acp", "stdio", "local"],
@@ -110,7 +110,7 @@ const OPENCODE_V2_SERVICE_PRESET: ExternalAgentPresetConfig = {
   metadata: { localServiceDiscovery: true },
   setupHint:
     "Run the current OpenCode service, or configure its endpoint. Local discovery requires the Cognia desktop service bridge.",
-  docsUrl: "https://opencode.ai/v2/docs/build/client",
+  docsUrl: "https://opencode.ai/docs/build/client/",
   supportTier: "executable",
   defaultPermissionMode: "default",
   tags: ["opencode", "v2", "local-service"],
@@ -210,6 +210,8 @@ export const EXTERNAL_AGENT_PRESETS: Record<
   muse: buildPresetConfig("muse"),
   amp: buildPresetConfig("amp"),
   zcode: buildPresetConfig("zcode"),
+  "trae-cli": buildPresetConfig("trae-cli"),
+  "glm-acp": buildPresetConfig("glm-acp"),
   codex: buildPresetConfig("codex"),
   "codex-acp": {
     ...buildPresetConfig("codex-acp"),

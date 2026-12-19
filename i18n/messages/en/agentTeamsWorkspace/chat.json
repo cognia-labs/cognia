@@ -76,6 +76,8 @@
     "muse": "Muse",
     "amp": "Amp",
     "zcode": "ZCode",
+    "traeCli": "TRAE CLI",
+    "glmAcp": "GLM Agent",
     "openclaude": "OpenClaude",
     "crush": "Charm Crush",
     "continueDev": "Continue",

@@ -219,6 +219,8 @@ it.each([
   "muse",
   "amp",
   "zcode",
+  "trae-cli",
+  "glm-acp",
 ])("uses matching localized setup, credentials and description for %s", (id) => {
   expect(presetSetupHint(t, id, preset(), t)).toBe(`t:additionalAgents.${id}.setup`)
   expect(presetEnvVarHint(t, id, preset())).toBe(`t:additionalAgents.${id}.environment`)

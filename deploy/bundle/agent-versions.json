@@ -36,7 +36,7 @@
   },
   "installScripts": {
     "@anthropic-ai/claude-code": "Its postinstall links the platform's native claude binary (glibc or musl, chosen at install time) into bin/claude.exe.",
-    "opencode-ai": "Its postinstall links the platform's native opencode binary into bin/opencode.exe."
+    "@opencode/cli": "Its postinstall links the platform's native opencode binary into bin/opencode.exe."
   },
   "runtimes": [
     {
@@ -155,25 +155,16 @@
     },
     {
       "id": "opencode",
-      "version": "1.19.6",
-      "libc": ["glibc", "musl"],
-      "commands": [
-        {
-          "name": "opencode",
-          "package": "opencode-ai",
-          "bin": "opencode",
-          "smoke": "version"
-        }
-      ]
+      "unavailable": "Legacy OpenCode V1 server cannot coexist in the bundle with OpenCode V2 (@opencode/cli) because both install the opencode binary; use opencode-acp or opencode-v2-service inside sandboxes."
     },
     {
       "id": "opencode-acp",
-      "version": "1.19.6",
+      "version": "2.6.4",
       "libc": ["glibc", "musl"],
       "commands": [
         {
           "name": "opencode",
-          "package": "opencode-ai",
+          "package": "@opencode/cli",
           "bin": "opencode",
           "smoke": "version"
         }
@@ -319,7 +310,7 @@
     },
     {
       "id": "muse",
-      "unavailable": "A system runtime: Cognia ships no distribution of the Meta Muse Code ACP adapter (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
+      "unavailable": "A system runtime: Cognia ships no distribution of the Meta Muse Code CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "amp",
@@ -327,7 +318,15 @@
     },
     {
       "id": "zcode",
-      "unavailable": "A macOS-only system runtime: its catalog entry lists no Linux platform and no distribution, so no copy can run in a Linux sandbox."
+      "unavailable": "A system runtime: Cognia ships no distribution of ZCode or zcode-acp-server (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
+    },
+    {
+      "id": "trae-cli",
+      "unavailable": "A system runtime: Cognia ships no distribution of TRAE CLI (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
+    },
+    {
+      "id": "glm-acp",
+      "unavailable": "A system runtime: Cognia ships no distribution of glm-acp-agent (its catalog entry has none), so the user installs it on the host and the bundle has no pinned copy to carry."
     },
     {
       "id": "openclaude",

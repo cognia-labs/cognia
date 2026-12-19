@@ -26,6 +26,8 @@ describe("ACP_VENDOR_PROFILES", () => {
       "muse",
       "amp",
       "zcode",
+      "trae-cli",
+      "glm-acp",
     ])
     expect(Object.isFrozen(ACP_VENDOR_PROFILES)).toBe(true)
     for (const profile of ACP_VENDOR_PROFILES) expect(Object.isFrozen(profile)).toBe(true)

@@ -569,6 +569,8 @@ it.each([
   "muse",
   "amp",
   "zcode",
+  "trae-cli",
+  "glm-acp",
 ])("quick-add %s reaches launch preparation with a supported state choice", (id) => {
   const applied = addAgentFormForPreset(form({}), id)!
   const input = buildCreateExternalAgentInput({ ...applied.data, preset: id })

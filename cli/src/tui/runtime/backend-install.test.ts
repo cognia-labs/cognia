@@ -33,31 +33,31 @@ describe("resolveInstallPlan", () => {
     expect(observe("kimi 3.0.0").verdict).toBe("unsupported")
   })
 
-  it("installs the current Node Kimi Code package at the researched version", () => {
+  it("installs the current Node Kimi Code package at the reviewed version", () => {
     const plan = resolveInstallPlan("kimi")!
     expect(plan.runtimeId).toBe("kimi")
     expect(plan.methods[0]).toMatchObject({
       ownership: "user-managed",
       command: "npm",
-      args: ["install", "-g", "@moonshot-ai/kimi-code@2.1.1"],
+      args: ["install", "-g", "@moonshot-ai/kimi-code@2.2.0"],
     })
     expect(installOfferFor(plan).ownership).toBe("user-managed")
   })
 
-  it("installs the tested official Cline CLI pin as user-owned bytes", () => {
+  it("installs the current official Cline CLI pin as user-owned bytes", () => {
     const plan = resolveInstallPlan("cline")!
     expect(plan.runtimeId).toBe("cline")
     expect(plan.methods[0]).toMatchObject({
       ownership: "user-managed",
       command: "npm",
-      args: ["install", "-g", "cline@3.0.67"],
+      args: ["install", "-g", "cline@3.0.77"],
     })
   })
 
-  it("offers Qoder's recommended native installer as a user-owned system installation", () => {
+  it("offers Qoder's native installer with official npm fallback as user-owned installations", () => {
     const plan = resolveInstallPlan("qoder")!
     expect(plan.runtimeId).toBe("qoder")
-    expect(plan.methods).toHaveLength(1)
+    expect(plan.methods).toHaveLength(2)
     expect(plan.methods[0]).toMatchObject({
       kind: "curl",
       ownership: "user-managed",
@@ -65,7 +65,54 @@ describe("resolveInstallPlan", () => {
       args: ["-o", "pipefail", "-c", "curl -fsSL https://qoder.com/install | bash"],
       requires: ["curl", "bash"],
     })
+    expect(plan.methods[1]).toMatchObject({
+      kind: "npm",
+      ownership: "user-managed",
+      command: "npm",
+      args: ["install", "-g", "@qoder-ai/qodercli"],
+    })
     expect(plan.docsUrl).toBe("https://docs.qoder.com/cli/installation")
+  })
+
+  it("offers curated official install plans for domestic and long-tail runtimes", () => {
+    expect(resolveInstallPlan("mcode")?.methods[0]?.display).toBe("npm install -g @minimax-ai/code")
+    expect(resolveInstallPlan("codebuddy")?.methods[0]?.display).toBe(
+      "npm install -g @tencent-ai/codebuddy-code"
+    )
+    expect(resolveInstallPlan("zcode-acp-server")?.methods[0]?.display).toBe(
+      "npm install -g zcode-acp-server"
+    )
+    expect(resolveInstallPlan("traecli")?.methods[0]?.display).toBe(
+      "curl -fsSL https://trae.cn/trae-cli/install_v2.sh | sh"
+    )
+    expect(resolveInstallPlan("glm-acp-agent")?.methods[0]?.display).toBe(
+      "npm install -g glm-acp-agent"
+    )
+    expect(resolveInstallPlan("grok")?.methods[0]?.display).toBe(
+      "npm install -g @xai-official/grok@1.0.116"
+    )
+    expect(resolveInstallPlan("auggie")?.methods[0]?.display).toBe(
+      "npm install -g @augmentcode/auggie"
+    )
+    expect(resolveInstallPlan("autohand")?.methods[0]?.display).toBe("npm install -g autohand-cli")
+    expect(resolveInstallPlan("commandcode")?.methods[0]?.display).toBe(
+      "npm install -g command-code"
+    )
+    expect(resolveInstallPlan("kilo")?.methods[0]?.display).toBe("npm install -g @kilocode/cli")
+    expect(resolveInstallPlan("vibe-acp")?.methods[0]?.display).toBe("uv tool install mistral-vibe")
+    expect(resolveInstallPlan("hermes")?.methods[0]?.display).toBe(
+      "uv tool install hermes-agent[acp]"
+    )
+    expect(resolveInstallPlan("omp")?.methods[0]?.display).toBe(
+      "npm install -g @oh-my-pi/pi-coding-agent@19.8.2"
+    )
+    expect(resolveInstallPlan("amp-acp")?.methods[0]?.display).toBe("npm install -g amp-acp")
+    expect(resolveInstallPlan("openclaude")?.methods[0]?.display).toBe(
+      "npm install -g @twigpine/openclaude@0.39.0"
+    )
+    expect(resolveInstallPlan("cn")?.methods[0]?.display).toBe(
+      "npm install -g @continuedev/cli@1.5.47"
+    )
   })
 
   it("offers pinned Aider in an isolated uv environment and keeps ownership external", async () => {
@@ -467,7 +514,7 @@ describe("managed runtime install plan (A38)", () => {
 })
 
 it("uses the catalog documentation for unconfigured commands without inventing install methods", () => {
-  for (const command of ["mcode", "agy_acp_server.par", "auggie", "grok"]) {
+  for (const command of ["agy_acp_server.par", "mimo", "muse", "crush", "acli"]) {
     const runtime = EXTERNAL_AGENT_RUNTIMES.find((item) => item.systemCommand === command)!
     expect(resolveInstallPlan(command)).toEqual({
       command,

@@ -11,3 +11,9 @@ it("keeps native permission and plan axes distinct", () => {
   expect(() => modes.toNative("acceptEdits")).toThrow("cannot enforce")
   expect(() => modes.toNative("dontAsk")).toThrow("cannot enforce")
 })
+
+it("admits MINIMAX_PROFILE alongside data directory and provider env keys", () => {
+  expect(minimaxAcpProfile.launch?.env?.keys).toContain("MINIMAX_PROFILE")
+  expect(minimaxAcpProfile.launch?.env?.keys).toContain("MINIMAX_DATA_DIR")
+  expect(minimaxAcpProfile.launch?.env?.keys).toContain("MAVIS_DATA_DIR")
+})

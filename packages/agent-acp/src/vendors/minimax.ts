@@ -12,6 +12,7 @@ export const minimaxAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfil
       keys: [
         "MINIMAX_DATA_DIR",
         "MAVIS_DATA_DIR",
+        "MINIMAX_PROFILE",
         "MCODE_PROVIDER_API_KEY",
         "MCODE_LLM_FIRST_EVENT_TIMEOUT_MS",
         "MCODE_LLM_STREAM_IDLE_TIMEOUT_MS",

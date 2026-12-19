@@ -231,6 +231,11 @@ export const autohandCodeAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorP
       prefixes: ["AUTOHAND_"],
     },
     stateRoots: [".autohand"],
+    isolation: {
+      env: { AUTOHAND_HOME: "autohand" },
+      denyReadable: [".autohand"],
+    },
+    relocation: { env: ["AUTOHAND_HOME"], default: ".autohand", temp: "tmp" },
   },
   validateConfiguration: rejectUnmediatedMandatoryApprovals("Autohand Code"),
   permissionModes: brokerModes("default"),
@@ -248,6 +253,11 @@ export const codebuddyAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProf
       prefixes: ["CODEBUDDY_"],
     },
     stateRoots: [".codebuddy"],
+    isolation: {
+      env: { CODEBUDDY_CONFIG_DIR: "codebuddy" },
+      denyReadable: [".codebuddy"],
+    },
+    relocation: { env: ["CODEBUDDY_CONFIG_DIR"], default: ".codebuddy", temp: "tmp" },
   },
   validateConfiguration: rejectUnmediatedMandatoryApprovals("CodeBuddy"),
   // Upstream plan inherits the preceding native policy. Cognia's plan broker
@@ -402,10 +412,10 @@ export const ohMyPiAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile
 export const museAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile>({
   id: "muse",
   label: "Muse Code",
-  commandNames: ["muse-acp"],
+  commandNames: ["muse", "muse-acp"],
   launch: {
     id: "muse",
-    match: { kind: "base", values: ["muse-acp"] },
+    match: { kind: "base", values: ["muse", "muse-acp"] },
     env: {
       prefixes: ["MUSE_"],
     },
@@ -416,6 +426,7 @@ export const museAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile>(
   terminalAuth: { methodId: "muse-login", command: "muse", args: ["login"] },
   requiresSessionMcpHttpGrant: true,
   launchEnv: {
+    MUSE_EXPERIMENTAL_ACP: "on",
     MUSE_APPROVAL_MODE: "promptUnmatched",
     MUSE_EDITOR_TOOLS: "1",
     MUSE_ALLOW_UNSCOPED_READS: "0",
@@ -470,27 +481,122 @@ export const ampAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile>({
 export const zcodeAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile>({
   id: "zcode",
   label: "ZCode",
-  commandNames: ["zcode-acp"],
+  commandNames: ["zcode-acp-server", "zcode-acp"],
   launch: {
     id: "zcode",
-    match: { kind: "base", values: ["zcode-acp"] },
+    match: { kind: "base", values: ["zcode-acp-server", "zcode-acp"] },
     env: {
       prefixes: ["ZCODE_"],
     },
-    stateRoots: [".zcode", ".zcode-acp"],
+    stateRoots: [".zcode", ".config/zcode-acp", ".zcode-acp"],
+    // Upstream `zcode-acp-server` requires `ZCODE_HOME` to end in `.zcode` so
+    // the underlying ZCode CLI shares the exact isolated root without split-brain.
+    isolation: {
+      env: { ZCODE_HOME: ".zcode" },
+      denyReadable: [".zcode", ".config/zcode-acp", ".zcode-acp"],
+    },
+    relocation: { env: ["ZCODE_HOME"], default: ".zcode", temp: "tmp" },
   },
-  permissionModes: brokerModes("default", "plan", [
-    "default",
-    "acceptEdits",
-    "dontAsk",
-    "bypassPermissions",
-    "plan",
-  ]),
+  permissionModes: {
+    supportedCanonicalModes: ["default", "acceptEdits", "dontAsk", "bypassPermissions", "plan"],
+    toNative: (mode) => {
+      if (mode === "plan") return "plan"
+      if (mode === "acceptEdits") return "edit"
+      if (mode === "bypassPermissions") return "yolo"
+      return "build"
+    },
+    toCanonical: (native, current) => {
+      if (native === "plan") return "plan"
+      if (native === "edit") return "acceptEdits"
+      if (native === "yolo") return "bypassPermissions"
+      if (native === "build" || native === "default") {
+        return current === "dontAsk" ? "dontAsk" : "default"
+      }
+      // `guarded` and unrecognized native modes stay restricted in the broker.
+      return "default"
+    },
+    requireAdvertised: { fallback: ["build", "plan", "edit", "yolo", "default"] },
+  },
   reapplySessionMode: true,
-  terminalAuth: { methodId: "zcode-login", args: ["--login"] },
-  promptCapabilityOverrides: { image: false },
-  // The standard stdio path owns approval replies; file and one-shot bridges do not.
+  // Disable legacy file/one-shot approval bridges when running over stdio.
   launchEnv: { ZCODE_ACP_APPROVAL_BRIDGE: "0", ZCODE_ACP_APPROVAL_DIR: "" },
+})
+export const traeCliAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile>({
+  id: "trae-cli",
+  label: "TRAE CLI",
+  commandNames: ["traecli"],
+  launch: {
+    id: "trae-cli",
+    match: { kind: "base", values: ["traecli"] },
+    env: {
+      prefixes: ["TRAE_"],
+    },
+    stateRoots: [".trae"],
+  },
+  permissionModes: {
+    supportedCanonicalModes: ["default", "acceptEdits", "dontAsk", "bypassPermissions", "plan"],
+    toNative: (mode) => {
+      if (mode === "plan") return "plan"
+      if (mode === "bypassPermissions") return "bypass_permissions"
+      // Route edit-only and deny-unapproved through `default` so Cognia's
+      // permission broker enforces them instead of TRAE's native auto reviewer.
+      return "default"
+    },
+    toCanonical: (native, current) => {
+      if (native === "plan") return "plan"
+      if (native === "bypass_permissions") return "bypassPermissions"
+      if (native === "default") {
+        return current && current !== "plan" && current !== "bypassPermissions"
+          ? current
+          : "default"
+      }
+      return "default"
+    },
+    requireAdvertised: { fallback: ["default", "plan", "bypass_permissions"] },
+  },
+  reapplySessionMode: true,
+  launchEnv: { RUST_LOG: "error" },
+  sseMcpServersUnsupported:
+    "TRAE CLI does not accept legacy SSE MCP servers; use stdio or streamable HTTP",
+})
+export const glmAcpProfile: AcpVendorProfile = Object.freeze<AcpVendorProfile>({
+  id: "glm-acp",
+  label: "GLM Agent",
+  commandNames: ["glm-acp-agent"],
+  launch: {
+    id: "glm-acp",
+    match: { kind: "base", values: ["glm-acp-agent"] },
+    env: {
+      keys: ["Z_AI_API_KEY", "Z_AI_ORGANIZATION_ID", "Z_AI_PROJECT_ID"],
+      prefixes: ["ACP_GLM_"],
+    },
+    stateRoots: [".config/glm-acp-agent", ".local/state/glm-acp-agent"],
+    isolation: {
+      env: { XDG_CONFIG_HOME: "config", XDG_STATE_HOME: "state" },
+      denyReadable: [".config/glm-acp-agent", ".local/state/glm-acp-agent"],
+    },
+  },
+  permissionModes: {
+    supportedCanonicalModes: ["default", "acceptEdits", "dontAsk", "bypassPermissions"],
+    toNative: (mode) => {
+      if (mode === "plan") {
+        throw new Error(
+          "GLM Agent cannot enforce plan; use default, acceptEdits, dontAsk or bypassPermissions"
+        )
+      }
+      if (mode === "acceptEdits") return "accept_edits"
+      if (mode === "bypassPermissions") return "bypass_permissions"
+      return "default"
+    },
+    toCanonical: (native, current) => {
+      if (native === "accept_edits") return "acceptEdits"
+      if (native === "bypass_permissions") return "bypassPermissions"
+      if (native === "default") return current === "dontAsk" ? "dontAsk" : "default"
+      return "default"
+    },
+    requireAdvertised: { fallback: ["default", "accept_edits", "bypass_permissions"] },
+  },
+  reapplySessionMode: true,
 })
 
 export const CATALOG_EXPANSION_ACP_PROFILES = Object.freeze([
@@ -506,4 +612,6 @@ export const CATALOG_EXPANSION_ACP_PROFILES = Object.freeze([
   museAcpProfile,
   ampAcpProfile,
   zcodeAcpProfile,
+  traeCliAcpProfile,
+  glmAcpProfile,
 ])

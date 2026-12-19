@@ -19,6 +19,13 @@ describe("brand assets", () => {
     ["xiaomi-mimo", "/icons/lobe/xiaomimimo.svg", true],
     ["mimo", "/icons/lobe/xiaomimimo.svg", true],
     ["mimo-code", "/icons/lobe/xiaomimimo.svg", true],
+    ["codebuddy", "/icons/lobe/tencentcloud-color.svg", false],
+    ["zcode", "/icons/lobe/zhipu-color.svg", false],
+    ["mistral-vibe", "/icons/lobe/mistral-color.svg", false],
+    ["oh-my-pi", "/icons/lobe/pi.svg", true],
+    ["trae-cli", "/icons/lobe/trae-color.svg", false],
+    ["glm-acp", "/icons/lobe/zhipu-color.svg", false],
+    ["glm-acp-agent", "/icons/lobe/zhipu-color.svg", false],
   ])("resolves the supported cross-domain brand %s", (id, src, mono) => {
     expect(brandIconAsset(id)).toEqual({ src, mono })
     expect(hasBrandIcon(id)).toBe(true)

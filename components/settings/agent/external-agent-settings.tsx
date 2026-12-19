@@ -48,6 +48,7 @@ import {
 import { PROCESS_PLANE_COMMANDS } from "@/lib/ai/agent/external/capability/process-plane"
 import { useExternalAgentProcessPlane } from "@/hooks/agent/use-external-agent-process-plane"
 import { RuntimeGovernancePanel } from "@/components/agent/external-agent/runtime-governance-panel"
+import { AcpRegistryDiscoverySection } from "@/components/agent/external-agent/acp-registry-discovery-section"
 import type { InstanceTrait } from "@/components/agent/external-agent/instance-traits"
 import { EXTERNAL_AGENTS_ROUTE } from "@/components/mobile/external-agents/routes"
 import { HostExternalAgentConfigs } from "./host-external-agent-configs"
@@ -721,6 +722,7 @@ export function ExternalAgentSettings() {
                 {view.kind === "runtimes" && (
                   <div className="space-y-4">
                     <RuntimeGovernancePanel title={tRail("runtimesAndInstalls")} />
+                    <AcpRegistryDiscoverySection onConfigurePreset={openEditorForNew} />
                     <AiSdkRuntimeCard />
                     <DeepSeekHarnessCard />
                   </div>

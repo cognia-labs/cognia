@@ -32,6 +32,8 @@ export const RUNTIME_LABEL_KEYS: Record<TeammateRuntime, string> = {
   muse: "muse",
   amp: "amp",
   zcode: "zcode",
+  "trae-cli": "traeCli",
+  "glm-acp": "glmAcp",
   openclaude: "openclaude",
   crush: "crush",
   "continue-dev": "continueDev",

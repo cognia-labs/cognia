@@ -49,8 +49,23 @@ describe("agentStateWritableRoots", () => {
       ".local/state/kilo",
       ".cache/kilo",
     ])
+    expect(agentStateWritableRoots("muse")).toEqual([".config/muse", ".local/state/muse-acp"])
     expect(agentStateWritableRoots("muse-acp")).toEqual([".config/muse", ".local/state/muse-acp"])
-    expect(agentStateWritableRoots("zcode-acp")).toEqual([".zcode", ".zcode-acp"])
+    expect(agentStateWritableRoots("zcode-acp-server")).toEqual([
+      ".zcode",
+      ".config/zcode-acp",
+      ".zcode-acp",
+    ])
+    expect(agentStateWritableRoots("zcode-acp")).toEqual([
+      ".zcode",
+      ".config/zcode-acp",
+      ".zcode-acp",
+    ])
+    expect(agentStateWritableRoots("traecli")).toEqual([".trae"])
+    expect(agentStateWritableRoots("glm-acp-agent")).toEqual([
+      ".config/glm-acp-agent",
+      ".local/state/glm-acp-agent",
+    ])
     expect(agentStateWritableRoots("not-omp")).toEqual([])
     expect(agentStateWritableRoots("not-mimo")).toEqual([])
   })

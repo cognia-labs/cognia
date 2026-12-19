@@ -34,6 +34,7 @@ describe("EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS", () => {
       "devin",
       "droid",
       "gemini-cli",
+      "glm-acp",
       "goose",
       "grok",
       "hermes-agent",
@@ -50,6 +51,7 @@ describe("EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS", () => {
       "qoder",
       "qwen-code",
       "rovo-dev",
+      "trae-cli",
       "zcode",
     ])
   })
@@ -217,6 +219,7 @@ describe("listExternalAgentEcosystemAdapters", () => {
       "devin",
       "droid",
       "gemini-cli",
+      "glm-acp",
       "goose",
       "grok",
       "hermes-agent",
@@ -233,6 +236,7 @@ describe("listExternalAgentEcosystemAdapters", () => {
       "qoder",
       "qwen-code",
       "rovo-dev",
+      "trae-cli",
       "zcode",
     ])
   })
@@ -413,4 +417,45 @@ it("offers only the MiniMax stdio ACP surface", () => {
       process: { command: "mcode", args: ["acp"] },
     }),
   ])
+})
+
+it("keeps domestic agent env and installer guidance accurate across surface and i18n copy", () => {
+  const codebuddy = findExternalAgentSurfaceByPresetId("codebuddy")!.surface
+  for (const hint of [
+    codebuddy.envVarHint,
+    en.manager.additionalAgents.codebuddy.environment,
+    zhCN.manager.additionalAgents.codebuddy.environment,
+  ]) {
+    expect(hint).toContain("CODEBUDDY_INTERNET_ENVIRONMENT")
+  }
+
+  const minimax = findExternalAgentSurfaceByPresetId("minimax-code")!.surface
+  for (const hint of [
+    minimax.envVarHint,
+    en.manager.minimaxCodeEnvVarHint,
+    zhCN.manager.minimaxCodeEnvVarHint,
+  ]) {
+    expect(hint).toContain("MINIMAX_PROFILE")
+  }
+
+  const zcode = findExternalAgentSurfaceByPresetId("zcode")!.surface
+  for (const hint of [
+    zcode.setupHint,
+    en.manager.additionalAgents.zcode.setup,
+    zhCN.manager.additionalAgents.zcode.setup,
+  ]) {
+    expect(hint).toContain("zcode-acp-server")
+  }
+
+  const trae = findExternalAgentSurfaceByPresetId("trae-cli")!.surface
+  expect(trae.process).toEqual({ command: "traecli", args: ["acp", "serve"] })
+  const glm = findExternalAgentSurfaceByPresetId("glm-acp")!.surface
+  expect(glm.process).toEqual({ command: "glm-acp-agent", args: [] })
+  const muse = findExternalAgentSurfaceByPresetId("muse")!.surface
+  expect(muse.process).toEqual({ command: "muse", args: ["acp"] })
+
+  const kimi = findExternalAgentSurfaceByPresetId("kimi")!.surface
+  for (const hint of [kimi.setupHint, en.manager.kimiSetupHint, zhCN.manager.kimiSetupHint]) {
+    expect(hint).toContain("24.15+")
+  }
 })

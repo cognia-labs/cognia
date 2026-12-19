@@ -35,9 +35,13 @@ describe("allowlists", () => {
       "mimo",
       "hermes",
       "omp",
+      "muse",
       "muse-acp",
       "amp-acp",
       "zcode-acp",
+      "zcode-acp-server",
+      "traecli",
+      "glm-acp-agent",
     ]) {
       expect(EXTERNAL_AGENT_BINARY_ALLOWLIST).toContain(command)
     }

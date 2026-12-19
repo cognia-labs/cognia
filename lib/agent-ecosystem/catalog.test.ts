@@ -23,6 +23,8 @@ describe("lookups", () => {
     "muse",
     "amp",
     "zcode",
+    "trae-cli",
+    "glm-acp",
   ])("links the %s ACP runtime without inventing a portable history importer", (id) => {
     expect(findEcosystemByRuntimeId(id)?.id).toBe(id)
     expect(findEcosystemById(id)).toMatchObject({

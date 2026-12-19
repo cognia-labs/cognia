@@ -37,9 +37,11 @@ describe("EXTERNAL_AGENT_PRESETS", () => {
     ["mimo-code", "mimo", ["acp"]],
     ["hermes-agent", "hermes", ["acp"]],
     ["oh-my-pi", "omp", ["acp"]],
-    ["muse", "muse-acp", []],
+    ["muse", "muse", ["acp"]],
     ["amp", "amp-acp", []],
-    ["zcode", "zcode-acp", []],
+    ["zcode", "zcode-acp-server", []],
+    ["trae-cli", "traecli", ["acp", "serve"]],
+    ["glm-acp", "glm-acp-agent", []],
   ] as const)("materializes %s into its actual inspected ACP executable", (id, command, args) => {
     const config = createAgentFromPreset(id)
     expect(config).toMatchObject({
@@ -161,7 +163,7 @@ describe("EXTERNAL_AGENT_PRESETS", () => {
   it("materializes the native Pi preset onto the pi-rpc protocol", () => {
     const piRpc = EXTERNAL_AGENT_PRESETS["pi-rpc"]!
     expect(piRpc.protocol).toBe("pi-rpc")
-    expect(piRpc.setupHint).toContain("@earendil-works/pi-coding-agent@1.0.2")
+    expect(piRpc.setupHint).toContain("@earendil-works/pi-coding-agent@1.10.0")
     expect(piRpc.adapterId).toBe("pi")
     expect(piRpc.surfaceId).toBe("rpc-stdio")
     expect(piRpc.process).toEqual({ command: "pi", args: ["--mode", "rpc"] })

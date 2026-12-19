@@ -231,6 +231,7 @@
         "keys": [
           "MINIMAX_DATA_DIR",
           "MAVIS_DATA_DIR",
+          "MINIMAX_PROFILE",
           "MCODE_PROVIDER_API_KEY",
           "MCODE_LLM_FIRST_EVENT_TIMEOUT_MS",
           "MCODE_LLM_STREAM_IDLE_TIMEOUT_MS"
@@ -515,7 +516,19 @@
       "env": {
         "prefixes": ["AUTOHAND_"]
       },
-      "stateRoots": [".autohand"]
+      "stateRoots": [".autohand"],
+      "isolation": {
+        "env": {
+          "AUTOHAND_HOME": "autohand"
+        },
+        "sharedRoots": [".autohand"],
+        "denyReadable": [".autohand"]
+      },
+      "relocation": {
+        "env": ["AUTOHAND_HOME"],
+        "default": ".autohand",
+        "temp": "tmp"
+      }
     },
     {
       "id": "codebuddy",
@@ -526,7 +539,19 @@
       "env": {
         "prefixes": ["CODEBUDDY_"]
       },
-      "stateRoots": [".codebuddy"]
+      "stateRoots": [".codebuddy"],
+      "isolation": {
+        "env": {
+          "CODEBUDDY_CONFIG_DIR": "codebuddy"
+        },
+        "sharedRoots": [".codebuddy"],
+        "denyReadable": [".codebuddy"]
+      },
+      "relocation": {
+        "env": ["CODEBUDDY_CONFIG_DIR"],
+        "default": ".codebuddy",
+        "temp": "tmp"
+      }
     },
     {
       "id": "command-code",
@@ -643,7 +668,7 @@
       "id": "muse",
       "match": {
         "kind": "base",
-        "values": ["muse-acp"]
+        "values": ["muse", "muse-acp"]
       },
       "env": {
         "prefixes": ["MUSE_"]
@@ -665,12 +690,55 @@
       "id": "zcode",
       "match": {
         "kind": "base",
-        "values": ["zcode-acp"]
+        "values": ["zcode-acp-server", "zcode-acp"]
       },
       "env": {
         "prefixes": ["ZCODE_"]
       },
-      "stateRoots": [".zcode", ".zcode-acp"]
+      "stateRoots": [".zcode", ".config/zcode-acp", ".zcode-acp"],
+      "isolation": {
+        "env": {
+          "ZCODE_HOME": ".zcode"
+        },
+        "sharedRoots": [".zcode", ".config/zcode-acp", ".zcode-acp"],
+        "denyReadable": [".zcode", ".config/zcode-acp", ".zcode-acp"]
+      },
+      "relocation": {
+        "env": ["ZCODE_HOME"],
+        "default": ".zcode",
+        "temp": "tmp"
+      }
+    },
+    {
+      "id": "trae-cli",
+      "match": {
+        "kind": "base",
+        "values": ["traecli"]
+      },
+      "env": {
+        "prefixes": ["TRAE_"]
+      },
+      "stateRoots": [".trae"]
+    },
+    {
+      "id": "glm-acp",
+      "match": {
+        "kind": "base",
+        "values": ["glm-acp-agent"]
+      },
+      "env": {
+        "keys": ["Z_AI_API_KEY", "Z_AI_ORGANIZATION_ID", "Z_AI_PROJECT_ID"],
+        "prefixes": ["ACP_GLM_"]
+      },
+      "stateRoots": [".config/glm-acp-agent", ".local/state/glm-acp-agent"],
+      "isolation": {
+        "env": {
+          "XDG_CONFIG_HOME": "config",
+          "XDG_STATE_HOME": "state"
+        },
+        "sharedRoots": [".config/glm-acp-agent", ".local/state/glm-acp-agent"],
+        "denyReadable": [".config/glm-acp-agent", ".local/state/glm-acp-agent"]
+      }
     },
     {
       "id": "gemini",

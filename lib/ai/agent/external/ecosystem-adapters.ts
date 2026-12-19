@@ -60,6 +60,7 @@ function nativeAgentAdapter(definition: {
   defaultPermissionMode?: AcpPermissionMode
   protocol?: ExternalAgentProtocol
   transport?: ExternalAgentTransport
+  icon?: string
   metadata?: Record<string, unknown>
 }): ExternalAgentEcosystemAdapterDefinition {
   const {
@@ -194,7 +195,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Augment's native ACP agent using its own login and negotiated session capabilities.",
     setupHint:
-      "Install @augmentcode/auggie@0.36.0, then run auggie login. Cognia starts the installed CLI with automatic updates disabled. Update outside hosted sessions.",
+      "Install @augmentcode/auggie@1.3.0 (Node.js 22.19+), then run auggie login. Cognia starts the installed CLI with automatic updates disabled. Update outside hosted sessions.",
     envVarHint:
       "Use the native Auggie login or explicitly supply AUGMENT_SESSION_AUTH session JSON. Cognia never prints the credential.",
   }),
@@ -207,7 +208,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Autohand Code's native ACP with streamed turns, host tool decisions and negotiated session recovery.",
     setupHint:
-      "Install autohand-cli@0.9.8, then run autohand --setup for the native account/provider configuration. Cognia uses native ACP, not the older separate ACP bridge.",
+      "Install autohand-cli@0.9.15, then run autohand --setup for the native account/provider configuration. Cognia uses native ACP, not the older separate ACP bridge.",
     envVarHint:
       "Reuse the native configuration under ~/.autohand. Provider credentials stay in the native configuration or an explicitly configured process environment.",
   }),
@@ -220,9 +221,9 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Tencent CodeBuddy's native ACP with session, tool and model controls negotiated from the installed CLI.",
     setupHint:
-      "Install @tencent-ai/codebuddy-code@2.177.0 and complete native CodeBuddy login. Cognia uses codebuddy --acp. Sandbox permission-bypass environment switches are not accepted.",
+      "Install @tencent-ai/codebuddy-code@2.191.3 and complete native CodeBuddy login. Cognia uses codebuddy --acp. Sandbox permission-bypass environment switches are not accepted.",
     envVarHint:
-      "CODEBUDDY_API_KEY is a model credential; CODEBUDDY_AUTH_TOKEN is a platform credential. Use only the credential required by the selected native setup.",
+      "CODEBUDDY_API_KEY is a model credential (set CODEBUDDY_INTERNET_ENVIRONMENT=internal for China or ioa for enterprise; omit for international); CODEBUDDY_AUTH_TOKEN is a platform credential. Use only the credential required by the selected native setup.",
   }),
   "command-code": nativeAgentAdapter({
     id: "command-code",
@@ -233,7 +234,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Command Code's native ACP with an isolated process per conversation and host tool decisions.",
     setupHint:
-      "Install command-code@1.88.0 and run commandcode login. Cognia uses the package's commandcode alias to avoid the Windows system cmd name. Each conversation owns its project process.",
+      "Install command-code@1.100.1 and run commandcode login. Cognia uses the package's commandcode alias to avoid the Windows system cmd name. Each conversation owns its project process.",
     envVarHint:
       "Native authentication and custom providers are configured under ~/.commandcode. The Windows system cmd executable is not this agent.",
     limitationNote:
@@ -248,7 +249,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Kilo Code's native ACP for streaming, tools, model selection and advertised native sessions.",
     setupHint:
-      "Install @kilocode/cli@7.8.18 and authenticate in Kilo. Cognia launches kilo acp and preserves the system installation when removing its saved configuration.",
+      "Install @kilocode/cli@7.10.0 and authenticate in Kilo. Cognia launches kilo acp and preserves the system installation when removing its saved configuration.",
     envVarHint:
       "Use native login or explicitly supply KILO_API_KEY and optional KILO_ORG_ID. KILO_AUTH_CONTENT contains native auth JSON and must remain private.",
   }),
@@ -261,7 +262,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Mistral Vibe's official ACP executable with native authentication and negotiated tools and sessions.",
     setupHint:
-      "Install mistral-vibe 3.0.1 using the official installer or uv. Cognia launches the separate vibe-acp executable and uses its advertised authentication methods.",
+      "Install mistral-vibe 3.2.7 using the official installer or uv. Cognia launches the separate vibe-acp executable and uses its advertised authentication methods.",
     envVarHint:
       "MISTRAL_API_KEY can configure the native provider. VIBE_HOME selects native configuration and credential storage; default ~/.vibe.",
   }),
@@ -312,17 +313,17 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
   muse: nativeAgentAdapter({
     id: "muse",
     name: "Meta Muse Code",
-    command: "muse-acp",
-    args: [],
-    docsUrl: "https://github.com/BrokkAi/muse-acp",
+    command: "muse",
+    args: ["acp"],
+    docsUrl: "https://meta-models.github.io/muse-code-sdk/next/guides/editors-acp/",
     description:
-      "Meta Muse Code through the BrokkAi ACP bridge to its native Muse Session Protocol.",
+      "Meta Muse Code over its official native `muse acp` server with streamed turns, images, tool decisions and persisted sessions.",
     setupHint:
-      "Install and authenticate native Muse Code with muse login, then install @brokkai/muse-acp. The unscoped muse-acp package is a different project. Cognia requires prompt-based tool approval and negotiated Muse session grants.",
+      "Install official Meta Muse Code (1.5.1+ from the ACP Registry or vendor installer) and run `muse login`. Cognia launches native `muse acp` with MUSE_EXPERIMENTAL_ACP=on. Existing hand-configured `muse-acp` community bridge setups remain supported.",
     envVarHint:
-      "MUSE_CLI can locate the installed vendor CLI. Native Muse credentials and state remain Muse-owned.",
+      "Native Muse Code login and settings under ~/.config/muse remain Muse-owned. Only Muse Code accounts are supported; third-party API keys are unavailable.",
     limitationNote:
-      "Community adapter. Client MCP requires the native sessionMcp grant; missing grants and unsupported SSE are refused explicitly.",
+      "Native ACP is experimental upstream. Read-only/plan mode, audio input, session close/delete and SSE MCP are unavailable; stdio and HTTP MCP require session MCP to be enabled.",
   }),
   amp: nativeAgentAdapter({
     id: "amp",
@@ -333,7 +334,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Amp through its local ACP bridge, with explicit launch authority and host process containment.",
     setupHint:
-      "Install and authenticate native Amp, then install amp-acp 0.10.0. This community bridge does not relay per-tool host approvals. Explicit automatic authority and the host sandbox are required; Orb execution is unavailable.",
+      "Install and authenticate native Amp, then install amp-acp 0.13.0. This community bridge does not relay per-tool host approvals. Explicit automatic authority and the host sandbox are required; Orb execution is unavailable.",
     envVarHint:
       "AMP_API_KEY or native Amp login; AMP_CLI_PATH can select the installed executable. AMP_ACP_STATE_DIR stores exact native thread mappings.",
     limitationNote:
@@ -343,16 +344,50 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
   zcode: nativeAgentAdapter({
     id: "zcode",
     name: "ZCode",
-    command: "zcode-acp",
+    command: "zcode-acp-server",
     args: [],
-    docsUrl: "https://github.com/Liang-HZ/zcode-acp",
-    description: "Z.ai ZCode through the macOS ACP bridge with one process per conversation.",
+    icon: "zcode",
+    docsUrl: "https://github.com/william0wang/zcode-acp",
+    description:
+      "Z.ai ZCode over the cross-platform `zcode-acp-server` bridge (macOS/Linux) with one process per conversation, images/PDF attachments and forms.",
     setupHint:
-      "Install and sign into the official ZCode macOS application, then install zcode-acp 0.9.1. Cognia launches the bridge without the auto-approving run subcommand. Native terminal use is also available.",
+      "Install and sign into the official ZCode app (or CLI), then run `npm install -g zcode-acp-server` (Node.js 24+). Cognia isolates one process per conversation. Legacy PyPI `zcode-acp` configurations remain manually usable; native terminal use is also available.",
     envVarHint:
-      "ZCODE_CJS selects the installed desktop engine; native state remains under ~/.zcode. The adapter keeps diagnostics under ~/.zcode-acp.",
+      "ZCODE_BIN selects a custom ZCode CLI/zcode.cjs entry; ZCODE_HOME selects state (must end in `.zcode`, default ~/.zcode); optional ZCODE_PROVIDER pins a single provider at launch.",
     limitationNote:
-      "Community bridge for the signed-in macOS desktop engine. Text input only; native resume is distinct from legacy session/load.",
+      "Community ACP bridge over ZCode's `app-server` protocol while official ZCode ACP (#286) remains open upstream. For headless API-key usage without the ZCode app, use the GLM Agent preset.",
+  }),
+  "trae-cli": nativeAgentAdapter({
+    id: "trae-cli",
+    name: "TRAE CLI",
+    command: "traecli",
+    args: ["acp", "serve"],
+    icon: "trae",
+    docsUrl: "https://docs.trae.cn/cli_agent-client-protocol",
+    description:
+      "ByteDance TRAE CLI over its official native ACP server with streaming, images, tool approvals, elicitation forms and session management.",
+    setupHint:
+      'Install TRAE CLI 2.0 (`sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"`) and sign in with your TRAE or enterprise account. Cognia launches `traecli acp serve` with stderr logging constrained to error level.',
+    envVarHint:
+      "Uses native TRAE CLI authentication and configuration under ~/.trae/traecli.toml. Optional RUST_LOG adjusts stderr diagnostics.",
+    limitationNote:
+      "Client stdio and streamable HTTP MCP servers are supported; legacy SSE MCP is refused by TRAE CLI. `session/fork` does not accept additional directories.",
+  }),
+  "glm-acp": nativeAgentAdapter({
+    id: "glm-acp",
+    name: "GLM Agent",
+    command: "glm-acp-agent",
+    args: [],
+    icon: "zhipu",
+    docsUrl: "https://github.com/stefandevo/glm-acp-agent",
+    description:
+      "Z.AI / Zhipu GLM Coding Plan ACP agent (from the official ACP Registry) with streaming, images, mid-session model switching and persisted sessions.",
+    setupHint:
+      "Install `npm install -g glm-acp-agent` (Node.js 20.19+), then set Z_AI_API_KEY or run `glm-acp-agent --setup`. Works cross-platform without installing the ZCode desktop app.",
+    envVarHint:
+      "Set Z_AI_API_KEY (for Z.AI GLM Coding Plan) or configure via `glm-acp-agent --setup` under ~/.config/glm-acp-agent. Optional ACP_GLM_MODEL and ACP_GLM_BASE_URL customize model and endpoint.",
+    limitationNote:
+      "Built for Z.AI GLM Coding Plan endpoints. Supports Default, Accept Edits, Don't ask and Full access; read-only Plan mode is not implemented upstream.",
   }),
   antigravity: {
     id: "antigravity",
@@ -436,9 +471,9 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "minimax", "acp"],
         docsUrl: "https://github.com/MiniMax-AI/minimax-code",
         setupHint:
-          "Install @minimax-ai/code@0.6.12 with Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, including optional dependencies and the MiniMax/SQLite install scripts. Run mcode login in the configuration's state directory. Cognia launches mcode acp and preserves the system installation and login when removing a configuration.",
+          "Install @minimax-ai/code@0.8.9 with Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, including optional dependencies and the MiniMax/SQLite install scripts. Run mcode login in the configuration's state directory. Cognia launches mcode acp and preserves the system installation and login when removing a configuration.",
         envVarHint:
-          "MINIMAX_DATA_DIR selects state; MAVIS_DATA_DIR is its fallback. Default state is ~/.minimax. Native Default may preapprove edits and classified shell operations. Accept Edits, Don't ask and mandatory host approval rules are unavailable; native Auto is hidden.",
+          "MINIMAX_DATA_DIR selects state; MAVIS_DATA_DIR is its fallback; MINIMAX_PROFILE selects an account profile. Default state is ~/.minimax. Native Default may preapprove edits and classified shell operations. Accept Edits, Don't ask and mandatory host approval rules are unavailable; native Auto is hidden.",
         process: { command: "mcode", args: ["acp"] },
         icon: "minimax",
       },
@@ -465,7 +500,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "kimi", "acp"],
         docsUrl: "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html",
         setupHint:
-          "Install npm install -g @moonshot-ai/kimi-code@2.2.0 with Node.js 22.19 or newer, then run kimi login for your Kimi Code subscription. Cognia launches kimi acp using the existing login. KIMI_CODE_HOME selects separate state; update outside hosted sessions with kimi upgrade. Removing this configuration preserves the system installation and Kimi data. The archived Python kimi-cli is not this runtime.",
+          "Install npm install -g @moonshot-ai/kimi-code@2.2.0 with Node.js 22.19 or newer (upgrading to 2.10+ requires Node.js 24.15+), then run kimi login for your Kimi Code subscription. Cognia launches kimi acp using the existing login. KIMI_CODE_HOME selects separate state; update outside hosted sessions with kimi upgrade. Removing this configuration preserves the system installation and Kimi data. The archived Python kimi-cli is not this runtime.",
         envVarHint:
           "Subscription login needs no API key. Optional KIMI_CODE_HOME selects state (default ~/.kimi-code). For a custom provider use KIMI_MODEL_NAME, KIMI_MODEL_PROVIDER_TYPE, KIMI_MODEL_BASE_URL and KIMI_MODEL_API_KEY; these replace subscription model selection.",
         process: { command: "kimi", args: ["acp"] },
@@ -494,11 +529,11 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "cline", "acp"],
         docsUrl: "https://docs.cline.bot/usage/acp",
         setupHint:
-          "Install npm install -g cline@3.0.76. Use cline auth for Cline, ClinePass or ChatGPT login, or set CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally for BYOK. --config or CLINE_DIR selects ACP state; --data-dir is ignored upstream in ACP and is rejected here. Auto-update is disabled while hosted. Remove only Cognia configuration; system installation and Cline data remain.",
+          "Install npm install -g cline@3.0.77. Use cline auth for Cline, ClinePass or ChatGPT login, or set CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally for BYOK. --config or CLINE_DIR selects ACP state; --data-dir is ignored upstream in ACP and is rejected here. Auto-update is disabled while hosted. Remove only Cognia configuration; system installation and Cline data remain.",
         envVarHint:
           "CLINE_PROVIDER, CLINE_MODEL, CLINE_API_KEY; optional CLINE_DIR. A pinned provider disables provider switching. ACP restores saved OAuth credentials; other provider keys must be supplied through CLINE_API_KEY.",
         limitationNote:
-          "Cline 3.0.67 ACP accepts but does not forward images or per-session MCP servers. Session listing/deletion is not advertised. Configure native MCP with cline mcp; authenticated model, edit and MCP acceptance is pending.",
+          "Cline 3.0.77 ACP still drops images and per-session MCP servers upstream (cline#15716). Session listing/deletion is not advertised. Configure native MCP with cline mcp; authenticated model, edit and MCP acceptance is pending.",
         process: { command: "cline", args: ["--acp", "--auto-approve", "false"] },
       },
     ],

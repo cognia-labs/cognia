@@ -53,6 +53,20 @@ export const ISOLATED_ACP_EXECUTION_SEMANTICS: AgentExecutionSemantics = Object.
 export const DEVIN_ACP_EXECUTION_SEMANTICS = ISOLATED_ACP_EXECUTION_SEMANTICS
 export const MINIMAX_ACP_EXECUTION_SEMANTICS = ISOLATED_ACP_EXECUTION_SEMANTICS
 
+/**
+ * Amp's community ACP bridge does not relay per-tool host approval requests or
+ * support session forking; expose that weaker contract statically rather than
+ * waiting for a live adapter instance.
+ */
+export const AMP_ACP_EXECUTION_SEMANTICS: AgentExecutionSemantics = Object.freeze({
+  cancel: Object.freeze({ scope: "turn", reconnectsAfterCancel: false }),
+  resume: "native",
+  fork: "unsupported",
+  approvals: "none",
+  processModel: "shared",
+  usageReport: "turn",
+}) as AgentExecutionSemantics
+
 /** The Devin preset id; a hand-pointed `devin` binary runs the same adapter. */
 export const DEVIN_PRESET_ID = "devin"
 
@@ -62,6 +76,10 @@ export const acpProtocolIntegration: AgentProtocolIntegration = Object.freeze({
   presetSemantics: Object.freeze({
     [DEVIN_PRESET_ID]: DEVIN_ACP_EXECUTION_SEMANTICS,
     "minimax-code": MINIMAX_ACP_EXECUTION_SEMANTICS,
+    "command-code": ISOLATED_ACP_EXECUTION_SEMANTICS,
+    zcode: ISOLATED_ACP_EXECUTION_SEMANTICS,
+    "hermes-agent": ISOLATED_ACP_EXECUTION_SEMANTICS,
+    amp: AMP_ACP_EXECUTION_SEMANTICS,
   }),
 }) as AgentProtocolIntegration
 

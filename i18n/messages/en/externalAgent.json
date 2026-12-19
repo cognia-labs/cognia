@@ -227,11 +227,11 @@
         "docs-failed": "Unable to open the setup documentation. Try again."
       }
     },
-    "clineSetupHint": "Install npm install -g cline@3.0.67, then run cline auth for Cline/ClinePass/ChatGPT login, or supply CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally. Use --config or CLINE_DIR for separate ACP state; --data-dir is unsupported in ACP. Hosted auto-update is disabled. Removing this configuration preserves your system installation and Cline data. Cline 3.0.67 ACP does not forward images or session MCP servers; native MCP uses cline mcp.",
+    "clineSetupHint": "Install npm install -g cline@3.0.77, then run cline auth for Cline/ClinePass/ChatGPT login, or supply CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally. Use --config or CLINE_DIR for separate ACP state; --data-dir is unsupported in ACP. Hosted auto-update is disabled. Removing this configuration preserves your system installation and Cline data. Cline 3.0.77 ACP still does not forward images or session MCP servers upstream; native MCP uses cline mcp.",
     "clineEnvVarHint": "Saved OAuth login, or CLINE_API_KEY with CLINE_PROVIDER and CLINE_MODEL. Optional CLINE_DIR selects state. Pinning CLINE_PROVIDER disables provider switching.",
-    "minimaxCodeSetupHint": "Install @minimax-ai/code@0.6.12 with supported Node.js and optional SQLite dependencies enabled. Run mcode login using the state directory selected for this configuration. Cognia launches mcode acp in a separate process for each conversation. Supported modes: Default, Plan and Full access. MiniMax may preapprove operations in Default. Accept Edits, Don’t ask and mandatory host approval rules are unavailable. Removing a configuration preserves the system installation and login.",
+    "minimaxCodeSetupHint": "Install @minimax-ai/code@0.8.9 with supported Node.js and optional SQLite dependencies enabled. Run mcode login using the state directory selected for this configuration. Cognia launches mcode acp in a separate process for each conversation. Supported modes: Default, Plan and Full access. MiniMax may preapprove operations in Default. Accept Edits, Don’t ask and mandatory host approval rules are unavailable. Removing a configuration preserves the system installation and login.",
     "gooseSetupHint": "Install Goose with `brew install block-goose-cli` on macOS, or the official CLI installer on Linux. Run `goose configure` to choose a provider and model, or set GOOSE_PROVIDER, GOOSE_MODEL, and the provider API key in the agent environment. Cognia launches `goose acp --with-builtin developer`; approval stays in Cognia. Update with `brew upgrade block-goose-cli` for Homebrew installs, or `goose update` for script installs. Removing a saved agent keeps your system installation and Goose sessions.",
-    "minimaxCodeEnvVarHint": "MINIMAX_DATA_DIR selects state (default ~/.minimax); MAVIS_DATA_DIR is its fallback. Native Default can preapprove edits and classified shell operations. Cognia handles the approval requests MiniMax sends. Native Auto is unavailable.",
+    "minimaxCodeEnvVarHint": "MINIMAX_DATA_DIR selects state (default ~/.minimax); MAVIS_DATA_DIR is its fallback; MINIMAX_PROFILE selects an account profile. Native Default can preapprove edits and classified shell operations. Cognia handles the approval requests MiniMax sends. Native Auto is unavailable.",
     "gooseEnvVarHint": "Use your existing Goose configuration, or GOOSE_PROVIDER, GOOSE_MODEL, and your provider API key. For DeepSeek use the OpenAI-compatible provider: GOOSE_PROVIDER=openai, OPENAI_BASE_URL=https://api.deepseek.com/v1, and your DeepSeek key as OPENAI_API_KEY.",
     "a2aProtocol": "A2A",
     "addAgentFailed": "Failed to add external agent.",
@@ -394,7 +394,7 @@
     "aiderEnvVarHint": "DeepSeek example: args --model deepseek/deepseek-flash and environment variable DEEPSEEK_API_KEY. Use your provider’s Aider model ID and key for other services.",
     "qoderSetupHint": "Install with curl -fsSL https://qoder.com/install | bash, then run qoder login or supply QODER_PERSONAL_ACCESS_TOKEN here. Cognia launches native ACP with explicit default permissions and per-session MCP. Background auto-update is disabled for this process; update separately with qoder update. Removing an agent keeps your system installation and Qoder data. Cognia supports local Qoder hosting on macOS and Linux.",
     "qoderEnvVarHint": "Use an existing Qoder CLI login or QODER_PERSONAL_ACCESS_TOKEN. QODER_CONFIG_DIR selects a separate configuration directory. A provider API key alone does not replace Qoder authentication; BYOK models depend on your account.",
-    "kimiSetupHint": "Install npm install -g @moonshot-ai/kimi-code@2.2.0 with Node.js 22.19 or newer, then run kimi login for your Kimi Code subscription. Cognia launches kimi acp and reuses the CLI login. KIMI_CODE_HOME selects separate state (default ~/.kimi-code). Update separately with kimi upgrade. Removing this configuration preserves the system installation and Kimi data. Use the current Node CLI, not the archived Python kimi-cli.",
+    "kimiSetupHint": "Install npm install -g @moonshot-ai/kimi-code@2.2.0 with Node.js 22.19 or newer (upgrading to 2.10+ requires Node.js 24.15+), then run kimi login for your Kimi Code subscription. Cognia launches kimi acp and reuses the CLI login. KIMI_CODE_HOME selects separate state (default ~/.kimi-code). Update separately with kimi upgrade. Removing this configuration preserves the system installation and Kimi data. Use the current Node CLI, not the archived Python kimi-cli.",
     "kimiEnvVarHint": "Subscription login needs no API key. Optional KIMI_CODE_HOME selects state. For a custom provider use KIMI_MODEL_NAME, KIMI_MODEL_PROVIDER_TYPE, KIMI_MODEL_BASE_URL and KIMI_MODEL_API_KEY; these replace subscription model selection.",
     "deleteNativeSession": "Delete native history",
     "deleteNativeSessionConfirm": "Permanently delete this session from the agent’s stored history? This cannot be undone. Project files are kept.",
@@ -416,27 +416,27 @@
     "grokEnvVarHint": "Use your Grok Build login or XAI_API_KEY. Optional GROK_HOME selects the shared state directory (default ~/.grok). Isolated configurations use a separate state directory.",
     "additionalAgents": {
       "auggie": {
-        "setup": "Install @augmentcode/auggie@0.36.0, then run auggie login. Cognia starts the installed CLI with automatic updates disabled. Update outside hosted sessions.",
+        "setup": "Install @augmentcode/auggie@1.3.0 (Node.js 22.19+), then run auggie login. Cognia starts the installed CLI with automatic updates disabled. Update outside hosted sessions.",
         "environment": "Use the native Auggie login or explicitly supply AUGMENT_SESSION_AUTH session JSON. Cognia never prints the credential."
       },
       "autohand-code": {
-        "setup": "Install autohand-cli@0.9.8, then run autohand --setup for the native account/provider configuration. Cognia uses native ACP, not the older separate ACP bridge.",
+        "setup": "Install autohand-cli@0.9.15, then run autohand --setup for the native account/provider configuration. Cognia uses native ACP, not the older separate ACP bridge.",
         "environment": "Reuse the native configuration under ~/.autohand. Provider credentials stay in the native configuration or an explicitly configured process environment."
       },
       "codebuddy": {
-        "setup": "Install @tencent-ai/codebuddy-code@2.177.0 and complete native CodeBuddy login. Cognia uses codebuddy --acp. Sandbox permission-bypass environment switches are not accepted.",
-        "environment": "CODEBUDDY_API_KEY is a model credential; CODEBUDDY_AUTH_TOKEN is a platform credential. Use only the credential required by the selected native setup."
+        "setup": "Install @tencent-ai/codebuddy-code@2.191.3 and complete native CodeBuddy login. Cognia uses codebuddy --acp. Sandbox permission-bypass environment switches are not accepted.",
+        "environment": "CODEBUDDY_API_KEY is a model credential (set CODEBUDDY_INTERNET_ENVIRONMENT=internal for China or ioa for enterprise; omit for international); CODEBUDDY_AUTH_TOKEN is a platform credential. Use only the credential required by the selected native setup."
       },
       "command-code": {
-        "setup": "Install command-code@1.88.0 and run commandcode login. Cognia uses the package's commandcode alias to avoid the Windows system cmd name. Each conversation owns its project process.",
+        "setup": "Install command-code@1.100.1 and run commandcode login. Cognia uses the package's commandcode alias to avoid the Windows system cmd name. Each conversation owns its project process.",
         "environment": "Native authentication and custom providers are configured under ~/.commandcode. The Windows system cmd executable is not this agent."
       },
       "kilocode": {
-        "setup": "Install @kilocode/cli@7.8.18 and authenticate in Kilo. Cognia launches kilo acp and preserves the system installation when removing its saved configuration.",
+        "setup": "Install @kilocode/cli@7.10.0 and authenticate in Kilo. Cognia launches kilo acp and preserves the system installation when removing its saved configuration.",
         "environment": "Use native login or explicitly supply KILO_API_KEY and optional KILO_ORG_ID. KILO_AUTH_CONTENT contains native auth JSON and must remain private."
       },
       "mistral-vibe": {
-        "setup": "Install mistral-vibe 3.0.1 using the official installer or uv. Cognia launches the separate vibe-acp executable and uses its advertised authentication methods.",
+        "setup": "Install mistral-vibe 3.2.7 using the official installer or uv. Cognia launches the separate vibe-acp executable and uses its advertised authentication methods.",
         "environment": "MISTRAL_API_KEY can configure the native provider. VIBE_HOME selects native configuration and credential storage; default ~/.vibe."
       },
       "mimo-code": {
@@ -452,23 +452,31 @@
         "environment": "Native OMP configuration is under ~/.omp/agent. Pi's account and state are a separate product; Cognia does not copy them into OMP."
       },
       "muse": {
-        "setup": "Install and authenticate native Muse Code with muse login, then install @brokkai/muse-acp. The unscoped muse-acp package is a different project. Cognia requires prompt-based tool approval and negotiated Muse session grants.",
-        "environment": "MUSE_CLI can locate the installed vendor CLI. Native Muse credentials and state remain Muse-owned."
+        "setup": "Install official Meta Muse Code (1.5.1+ from the ACP Registry or vendor installer) and run `muse login`. Cognia launches native `muse acp` with MUSE_EXPERIMENTAL_ACP=on. Existing hand-configured `muse-acp` community bridge setups remain supported.",
+        "environment": "Native Muse Code login and settings under ~/.config/muse remain Muse-owned. Only Muse Code accounts are supported; third-party API keys are unavailable."
       },
       "amp": {
-        "setup": "Install and authenticate native Amp, then install amp-acp 0.10.0. This community bridge does not relay per-tool host approvals. Explicit automatic authority and the host sandbox are required; Orb execution is unavailable.",
+        "setup": "Install and authenticate native Amp, then install amp-acp 0.13.0. This community bridge does not relay per-tool host approvals. Explicit automatic authority and the host sandbox are required; Orb execution is unavailable.",
         "environment": "AMP_API_KEY or native Amp login; AMP_CLI_PATH can select the installed executable. AMP_ACP_STATE_DIR stores exact native thread mappings."
       },
       "zcode": {
-        "setup": "Install and sign into the official ZCode macOS application, then install zcode-acp 0.9.1. Cognia launches the bridge without the auto-approving run subcommand. Native terminal use is also available.",
-        "environment": "ZCODE_CJS selects the installed desktop engine; native state remains under ~/.zcode. The adapter keeps diagnostics under ~/.zcode-acp."
+        "setup": "Install and sign into the official ZCode app (or CLI), then run `npm install -g zcode-acp-server` (Node.js 24+). Cognia isolates one process per conversation. Legacy PyPI `zcode-acp` configurations remain manually usable; native terminal use is also available.",
+        "environment": "ZCODE_BIN selects a custom ZCode CLI/zcode.cjs entry; ZCODE_HOME selects state (must end in `.zcode`, default ~/.zcode); optional ZCODE_PROVIDER pins a single provider at launch."
+      },
+      "trae-cli": {
+        "setup": "Install TRAE CLI 2.0 (`sh -c \"$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)\"`) and sign in with your TRAE or enterprise account. Cognia launches `traecli acp serve` with stderr logging constrained to error level.",
+        "environment": "Uses native TRAE CLI authentication and configuration under ~/.trae/traecli.toml. Optional RUST_LOG adjusts stderr diagnostics."
+      },
+      "glm-acp": {
+        "setup": "Install `npm install -g glm-acp-agent` (Node.js 20.19+), then set Z_AI_API_KEY or run `glm-acp-agent --setup`. Works cross-platform without installing the ZCode desktop app.",
+        "environment": "Set Z_AI_API_KEY (for Z.AI GLM Coding Plan) or configure via `glm-acp-agent --setup` under ~/.config/glm-acp-agent. Optional ACP_GLM_MODEL and ACP_GLM_BASE_URL customize model and endpoint."
       },
       "openclaude": {
-        "setup": "Install @twigpine/openclaude@0.33.0 and authenticate using its own CLI. Cognia uses OpenClaude's native protocol with mandatory tool hooks; Claude Code credentials are separate.",
+        "setup": "Install @twigpine/openclaude@0.39.0 and authenticate using its own CLI. Cognia uses OpenClaude's native protocol with mandatory tool hooks; Claude Code credentials are separate.",
         "environment": "Use native OpenClaude authentication and OPENCLAUDE_CONFIG_DIR when selecting a private configuration root."
       },
       "crush": {
-        "setup": "Install Crush 0.98.2 and configure its native provider. Cognia owns the private Unix socket server and verifies its bundled host bridge.",
+        "setup": "Install Crush 1.0.0 and configure its native provider. Cognia owns the private Unix socket server and verifies its bundled host bridge.",
         "environment": "Native Crush credentials and configuration stay with Crush. Configure provider credentials in the native setup or explicit process environment."
       },
       "continue-dev": {
@@ -615,6 +623,30 @@
     }
   },
   "runCommand": "Run /{name}",
+  "registry": {
+    "title": "ACP Registry discovery",
+    "description": "Browse official Agent Client Protocol Registry agents on demand, see verified archive vs. user-managed status, and jump straight to built-in presets.",
+    "discover": "Browse registry",
+    "refresh": "Refresh",
+    "idleTitle": "Explore the official ACP Registry",
+    "idleDescription": "Fetch the latest catalog on demand to inspect upstream ACP agents and versions for this platform.",
+    "summary": "{total} registry agents ({managed} verified archive, {userManaged} user-managed)",
+    "searchPlaceholder": "Filter registry agents…",
+    "noMatches": "No registry agents match this filter.",
+    "loadFailed": "Failed to fetch the ACP Registry.",
+    "builtinPreset": "Built-in preset",
+    "configurePreset": "Configure",
+    "openDocs": "Docs",
+    "kind": {
+      "managed": "Verified archive",
+      "userManaged": "User-managed"
+    },
+    "reason": {
+      "no-approved-lock": "Distributed via npx/uvx without a Cognia-pinned dependency lock; install with your own package manager.",
+      "no-distribution-for-platform": "No verified binary archive published for this platform.",
+      "invalid-distribution": "Published distribution metadata cannot be verified for managed installation."
+    }
+  },
   "runtimes": {
     "title": "Installed engines",
     "description": "What your configured agents actually run, and whether Cognia has certified that version.",
@@ -1247,13 +1279,19 @@
         "description": "oh-my-pi's official ACP with guarded host files and terminals, tool decisions and native session management."
       },
       "muse": {
-        "description": "Meta Muse Code through the BrokkAi ACP bridge to its native Muse Session Protocol."
+        "description": "Meta Muse Code over its official native `muse acp` server with streamed turns, images, tool decisions and persisted sessions."
       },
       "amp": {
         "description": "Amp through its local ACP bridge, with explicit launch authority and host process containment."
       },
       "zcode": {
-        "description": "Z.ai ZCode through the macOS ACP bridge with one process per conversation."
+        "description": "Z.ai ZCode over the cross-platform `zcode-acp-server` bridge (macOS/Linux) with one process per conversation, images/PDF attachments and forms."
+      },
+      "trae-cli": {
+        "description": "ByteDance TRAE CLI over its official native ACP server with streaming, images, tool approvals, elicitation forms and session management."
+      },
+      "glm-acp": {
+        "description": "Z.AI / Zhipu GLM Coding Plan ACP agent (from the official ACP Registry) with streaming, images, mid-session model switching and persisted sessions."
       },
       "openclaude": {
         "description": "OpenClaude's bidirectional native stream protocol with host permission hooks and exact session recovery."

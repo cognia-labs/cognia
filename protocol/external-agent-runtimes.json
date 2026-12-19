@@ -439,13 +439,13 @@
         "timeoutMs": 10000
       },
       "supportedRange": ">=0.85.1",
-      "certifiedVersions": ["1.0.2"],
+      "certifiedVersions": ["1.10.0"],
       "distributions": [],
       "sandbox": {
         "required": true,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://pi.dev/docs/latest/rpc"
+      "docsUrl": "https://docs.pi.dev/latest/rpc"
     },
     {
       "runtimeId": "droid",
@@ -506,12 +506,13 @@
         "parser": "semver-anywhere",
         "timeoutMs": 10000
       },
+      "supportedRange": "<2.0.0",
       "distributions": [],
       "sandbox": {
         "required": true,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://opencode.ai/docs/server/"
+      "docsUrl": "https://opencode.ai/docs/cli/web/"
     },
     {
       "runtimeId": "opencode-acp",
@@ -534,7 +535,7 @@
         "required": true,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://opencode.ai/docs/acp/"
+      "docsUrl": "https://opencode.ai/docs/cli/acp/"
     },
     {
       "runtimeId": "opencode-remote",
@@ -549,7 +550,7 @@
         "required": false,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://opencode.ai/docs/server/"
+      "docsUrl": "https://opencode.ai/docs/cli/web/"
     },
     {
       "runtimeId": "opencode-v2-service",
@@ -564,7 +565,7 @@
         "required": false,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://opencode.ai/v2/docs/build/client"
+      "docsUrl": "https://opencode.ai/docs/build/client/"
     },
     {
       "runtimeId": "deepseek-harness",
@@ -801,8 +802,8 @@
       "protocol": "acp",
       "transport": "stdio",
       "platforms": ["darwin", "linux"],
-      "systemCommand": "muse-acp",
-      "launchArgs": [],
+      "systemCommand": "muse",
+      "launchArgs": ["acp"],
       "versionProbe": {
         "args": ["--version"],
         "parser": "semver-anywhere",
@@ -813,7 +814,7 @@
         "required": true,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://github.com/BrokkAi/muse-acp"
+      "docsUrl": "https://meta-models.github.io/muse-code-sdk/next/guides/editors-acp/"
     },
     {
       "runtimeId": "amp",
@@ -844,8 +845,8 @@
       "ownership": "system",
       "protocol": "acp",
       "transport": "stdio",
-      "platforms": ["darwin"],
-      "systemCommand": "zcode-acp",
+      "platforms": ["darwin", "linux"],
+      "systemCommand": "zcode-acp-server",
       "launchArgs": [],
       "versionProbe": {
         "args": ["--version"],
@@ -857,7 +858,51 @@
         "required": true,
         "windowsExceptionEligible": false
       },
-      "docsUrl": "https://github.com/Liang-HZ/zcode-acp"
+      "docsUrl": "https://github.com/william0wang/zcode-acp"
+    },
+    {
+      "runtimeId": "trae-cli",
+      "presetIds": ["trae-cli"],
+      "displayName": "TRAE CLI",
+      "ownership": "system",
+      "protocol": "acp",
+      "transport": "stdio",
+      "platforms": ["darwin", "linux"],
+      "systemCommand": "traecli",
+      "launchArgs": ["acp", "serve"],
+      "versionProbe": {
+        "args": ["--version"],
+        "parser": "semver-anywhere",
+        "timeoutMs": 15000
+      },
+      "distributions": [],
+      "sandbox": {
+        "required": true,
+        "windowsExceptionEligible": false
+      },
+      "docsUrl": "https://docs.trae.cn/cli_agent-client-protocol"
+    },
+    {
+      "runtimeId": "glm-acp",
+      "presetIds": ["glm-acp"],
+      "displayName": "GLM Agent",
+      "ownership": "system",
+      "protocol": "acp",
+      "transport": "stdio",
+      "platforms": ["darwin", "linux"],
+      "systemCommand": "glm-acp-agent",
+      "launchArgs": [],
+      "versionProbe": {
+        "args": ["--version"],
+        "parser": "semver-anywhere",
+        "timeoutMs": 15000
+      },
+      "distributions": [],
+      "sandbox": {
+        "required": true,
+        "windowsExceptionEligible": false
+      },
+      "docsUrl": "https://github.com/stefandevo/glm-acp-agent"
     },
     {
       "runtimeId": "openclaude",

@@ -46,7 +46,7 @@ it("preserves a plugin's client, including a subclass of the built-in client", (
   expect(isolateNativeAcp(config("devin"), undefined, host)).toBeUndefined()
 })
 
-it.each(["hermes", "commandcode", "zcode-acp"])(
+it.each(["hermes", "commandcode", "zcode-acp-server", "zcode-acp"])(
   "refuses a project-less discovery for %s before starting any child",
   async (command) => {
     const client = host.createClient()

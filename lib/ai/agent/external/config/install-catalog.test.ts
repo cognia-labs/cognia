@@ -78,6 +78,8 @@ describe("catalog shape", () => {
     "muse",
     "amp",
     "zcode",
+    "trae-cli",
+    "glm-acp",
   ])("binds %s to its inspected system runtime without fabricating certification", (id) => {
     const preset = getPresetForCatalogTest(id)!
     const runtime = findRuntimeByPresetId(id)!

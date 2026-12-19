@@ -127,7 +127,7 @@ it("wires a real controlled Hermes daemon acquisition hook", () => {
 })
 it.each([
   ["command-code", "commandcode", ["acp"]],
-  ["zcode", "zcode-acp", []],
+  ["zcode", "zcode-acp-server", []],
   ["hermes-agent", "hermes", ["acp"]],
 ])("isolates %s viewers while retaining the configured workspace", (preset, command, args) => {
   const config = {

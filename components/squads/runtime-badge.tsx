@@ -39,6 +39,8 @@ const RUNTIME_CLASSES: Record<TeammateRuntime, string> = {
   muse: "bg-blue-500/15 text-blue-700 dark:text-blue-300 ring-blue-500/30",
   amp: "bg-red-500/15 text-red-700 dark:text-red-300 ring-red-500/30",
   zcode: "bg-violet-500/15 text-violet-700 dark:text-violet-300 ring-violet-500/30",
+  "trae-cli": "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-emerald-500/30",
+  "glm-acp": "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 ring-indigo-500/30",
   openclaude: "bg-orange-500/15 text-orange-700 dark:text-orange-300 ring-orange-500/30",
   crush: "bg-pink-500/15 text-pink-700 dark:text-pink-300 ring-pink-500/30",
   "continue-dev": "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-emerald-500/30",

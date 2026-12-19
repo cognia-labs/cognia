@@ -4,6 +4,8 @@ import { resetAcpRegistryCacheForTests, type AcpRegistryAgent } from "@cognia/ag
 import {
   classifyRegistryAgent,
   discoverRegistryAgents,
+  matchRegistryAgentToPresetId,
+  normalizeRegistryPlatformKey,
   partitionDiscoveries,
   registryCatalogEntry,
   registryRuntimeId,
@@ -250,6 +252,27 @@ describe("partitionDiscoveries", () => {
 
   it("handles an empty listing", () => {
     expect(partitionDiscoveries([])).toEqual({ managed: [], userManaged: [] })
+  })
+})
+
+describe("normalizeRegistryPlatformKey and preset matching", () => {
+  it("normalizes Tauri and Node platform strings to ACP Registry triples", () => {
+    expect(normalizeRegistryPlatformKey("macos-aarch64")).toBe("darwin-aarch64")
+    expect(normalizeRegistryPlatformKey("darwin-arm64")).toBe("darwin-aarch64")
+    expect(normalizeRegistryPlatformKey("linux-x64")).toBe("linux-x86_64")
+    expect(normalizeRegistryPlatformKey("win32-x64")).toBe("windows-x86_64")
+    expect(normalizeRegistryPlatformKey("darwin-aarch64")).toBe("darwin-aarch64")
+  })
+
+  it("matches official ACP Registry entries to shipped Cognia presets", () => {
+    expect(matchRegistryAgentToPresetId("minimax-code")).toBe("minimax-code")
+    expect(matchRegistryAgentToPresetId("codebuddy-code")).toBe("codebuddy")
+    expect(matchRegistryAgentToPresetId("kimi-code")).toBe("kimi")
+    expect(matchRegistryAgentToPresetId("muse-code")).toBe("muse")
+    expect(matchRegistryAgentToPresetId("glm-acp-agent")).toBe("glm-acp")
+    expect(matchRegistryAgentToPresetId("qoder")).toBe("qoder")
+    expect(matchRegistryAgentToPresetId("qwen-code")).toBe("qwen-code")
+    expect(matchRegistryAgentToPresetId("unknown-third-party-agent")).toBeNull()
   })
 })
 

@@ -33,6 +33,8 @@ const ADDITIONAL_AGENT_IDS = new Set([
   "muse",
   "amp",
   "zcode",
+  "trae-cli",
+  "glm-acp",
 ])
 
 const SETUP_HINT_KEYS: Readonly<Record<string, string>> = {

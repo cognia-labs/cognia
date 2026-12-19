@@ -227,11 +227,11 @@
         "docs-failed": "无法打开配置文档，请重试。"
       }
     },
-    "clineSetupHint": "安装 npm install -g cline@3.0.67，运行 cline auth 登录 Cline/ClinePass/ChatGPT，或在本地设置 CLINE_PROVIDER、CLINE_MODEL 和 CLINE_API_KEY。独立 ACP 状态请用 --config 或 CLINE_DIR；ACP 不支持 --data-dir。托管运行关闭自动更新。删除配置会保留系统安装与 Cline 数据。Cline 3.0.67 ACP 未转发图片和会话 MCP；原生 MCP 使用 cline mcp 配置。",
+    "clineSetupHint": "安装 npm install -g cline@3.0.77，运行 cline auth 登录 Cline/ClinePass/ChatGPT，或在本地设置 CLINE_PROVIDER、CLINE_MODEL 和 CLINE_API_KEY。独立 ACP 状态请用 --config 或 CLINE_DIR；ACP 不支持 --data-dir。托管运行关闭自动更新。删除配置会保留系统安装与 Cline 数据。Cline 3.0.77 ACP 上游仍未转发图片和会话 MCP；原生 MCP 使用 cline mcp 配置。",
     "clineEnvVarHint": "使用已有 OAuth 登录，或配合 CLINE_PROVIDER、CLINE_MODEL 设置 CLINE_API_KEY。CLINE_DIR 可指定状态目录。固定 CLINE_PROVIDER 后不能在会话中切换服务商。",
-    "minimaxCodeSetupHint": "安装 @minimax-ai/code@0.6.12，使用受支持的 Node.js，并启用可选的 SQLite 依赖。在此配置所选的状态目录中执行 mcode login。Cognia 为每个对话单独启动 mcode acp 进程。支持默认、计划和完全访问模式。默认模式下 MiniMax 可能自动批准操作；不支持仅接受编辑、不询问及强制主机审批规则。移除配置会保留系统安装和登录信息。",
+    "minimaxCodeSetupHint": "安装 @minimax-ai/code@0.8.9，使用受支持的 Node.js，并启用可选的 SQLite 依赖。在此配置所选的状态目录中执行 mcode login。Cognia 为每个对话单独启动 mcode acp 进程。支持默认、计划和完全访问模式。默认模式下 MiniMax 可能自动批准操作；不支持仅接受编辑、不询问及强制主机审批规则。移除配置会保留系统安装和登录信息。",
     "gooseSetupHint": "macOS 使用 `brew install block-goose-cli`，Linux 使用官方 CLI 安装脚本。运行 `goose configure` 选择 provider 和 model，或在 Agent 环境变量中设置 GOOSE_PROVIDER、GOOSE_MODEL 和 provider API key。Cognia 调用 `goose acp --with-builtin developer`，工具审批由 Cognia 处理。Homebrew 安装通过 `brew upgrade block-goose-cli` 更新，脚本安装通过 `goose update` 更新。删除 Agent 配置会保留系统安装及 Goose 会话。",
-    "minimaxCodeEnvVarHint": "MINIMAX_DATA_DIR 指定状态目录（默认 ~/.minimax），MAVIS_DATA_DIR 为备用变量。原生默认模式可能自动批准编辑和已分类的 Shell 操作；Cognia 处理 MiniMax 发出的审批请求。原生 Auto 不可选。",
+    "minimaxCodeEnvVarHint": "MINIMAX_DATA_DIR 指定状态目录（默认 ~/.minimax），MAVIS_DATA_DIR 为备用变量，MINIMAX_PROFILE 可切换账号配置。原生默认模式可能自动批准编辑和已分类的 Shell 操作；Cognia 处理 MiniMax 发出的审批请求。原生 Auto 不可选。",
     "gooseEnvVarHint": "可以使用已有 Goose 配置，或设置 GOOSE_PROVIDER、GOOSE_MODEL 和 provider API key。DeepSeek 使用 OpenAI 兼容 provider：GOOSE_PROVIDER=openai、OPENAI_BASE_URL=https://api.deepseek.com/v1，并将 DeepSeek key 设置为 OPENAI_API_KEY。",
     "a2aProtocol": "A2A",
     "addAgentFailed": "添加外部 Agent 失败。",
@@ -394,7 +394,7 @@
     "aiderEnvVarHint": "DeepSeek 示例：参数 --model deepseek/deepseek-flash，环境变量 DEEPSEEK_API_KEY。其他服务请使用对应的 Aider model ID 和 key。",
     "qoderSetupHint": "使用 curl -fsSL https://qoder.com/install | bash 安装，再运行 qoder login，或在此配置 QODER_PERSONAL_ACCESS_TOKEN。Cognia 通过原生 ACP 调用，显式启用默认权限，并为每个会话配置 MCP。此进程禁用后台自动更新；请单独使用 qoder update 更新。删除 Agent 会保留系统安装及 Qoder 数据。Cognia 支持在 macOS 和 Linux 上本地运行 Qoder。",
     "qoderEnvVarHint": "可复用已有 Qoder CLI 登录，或配置 QODER_PERSONAL_ACCESS_TOKEN。QODER_CONFIG_DIR 可指定独立配置目录。模型服务的 API key 不能替代 Qoder 认证；BYOK 模型是否可用取决于你的账号。",
-    "kimiSetupHint": "使用 Node.js 22.19 或更高版本执行 npm install -g @moonshot-ai/kimi-code@2.2.0，再执行 kimi login 登录 Kimi Code 订阅。Cognia 启动 kimi acp 并复用 CLI 登录。KIMI_CODE_HOME 可选择独立状态目录（默认 ~/.kimi-code）。请在托管会话之外执行 kimi upgrade 更新。删除此配置会保留系统安装和 Kimi 数据。请使用当前 Node CLI，不要使用已归档的 Python kimi-cli。",
+    "kimiSetupHint": "使用 Node.js 22.19 或更高版本执行 npm install -g @moonshot-ai/kimi-code@2.2.0（升级到 2.10+ 需 Node.js 24.15+），再执行 kimi login 登录 Kimi Code 订阅。Cognia 启动 kimi acp 并复用 CLI 登录。KIMI_CODE_HOME 可选择独立状态目录（默认 ~/.kimi-code）。请在托管会话之外执行 kimi upgrade 更新。删除此配置会保留系统安装和 Kimi 数据。请使用当前 Node CLI，不要使用已归档的 Python kimi-cli。",
     "kimiEnvVarHint": "订阅登录不需要 API key。可选 KIMI_CODE_HOME 指定状态目录。自定义服务可设置 KIMI_MODEL_NAME、KIMI_MODEL_PROVIDER_TYPE、KIMI_MODEL_BASE_URL 和 KIMI_MODEL_API_KEY；这些设置会替代订阅模型选择。",
     "deleteNativeSession": "删除原生记录",
     "deleteNativeSessionConfirm": "永久删除 Agent 保存的此会话记录？此操作无法撤销，项目文件会保留。",
@@ -416,27 +416,27 @@
     "grokEnvVarHint": "使用 Grok Build 登录或 XAI_API_KEY。可选 GROK_HOME 指定共享状态目录（默认 ~/.grok）；隔离配置使用单独的状态目录。",
     "additionalAgents": {
       "auggie": {
-        "setup": "安装 @augmentcode/auggie@0.36.0，然后运行 auggie login。托管会话禁用自动更新；请在会话之外更新。",
+        "setup": "安装 @augmentcode/auggie@1.3.0（需 Node.js 22.19+），然后运行 auggie login。托管会话禁用自动更新；请在会话之外更新。",
         "environment": "使用原生登录，或显式提供 AUGMENT_SESSION_AUTH 会话 JSON。凭据不会写入诊断日志。"
       },
       "autohand-code": {
-        "setup": "安装 autohand-cli@0.9.8，然后运行 autohand --setup 配置账号和模型提供商。此入口使用原生 ACP。",
+        "setup": "安装 autohand-cli@0.9.15，然后运行 autohand --setup 配置账号和模型提供商。此入口使用原生 ACP。",
         "environment": "复用 ~/.autohand 下的原生配置。凭据保留在原生配置或显式设置的进程环境中。"
       },
       "codebuddy": {
-        "setup": "安装 @tencent-ai/codebuddy-code@2.177.0 并完成原生登录。使用 codebuddy --acp；不接受绕过工具权限的沙箱环境开关。",
-        "environment": "CODEBUDDY_API_KEY 用于模型调用，CODEBUDDY_AUTH_TOKEN 用于平台调用，请按原生配置选择所需凭据。"
+        "setup": "安装 @tencent-ai/codebuddy-code@2.191.3 并完成原生登录。使用 codebuddy --acp；不接受绕过工具权限的沙箱环境开关。",
+        "environment": "CODEBUDDY_API_KEY 用于模型调用（中国版需配合 CODEBUDDY_INTERNET_ENVIRONMENT=internal，企业版设为 ioa，国际版留空）；CODEBUDDY_AUTH_TOKEN 用于平台调用，请按原生配置选择所需凭据。"
       },
       "command-code": {
-        "setup": "安装 command-code@1.88.0，然后运行 commandcode login。使用官方 commandcode 别名避免与 Windows 系统 cmd 混淆。",
+        "setup": "安装 command-code@1.100.1，然后运行 commandcode login。使用官方 commandcode 别名避免与 Windows 系统 cmd 混淆。",
         "environment": "原生账号和自定义提供商保留在 ~/.commandcode。支持客户端 stdio、HTTP MCP，不支持旧 SSE；原生同名服务器优先。"
       },
       "kilocode": {
-        "setup": "安装 @kilocode/cli@7.8.18 并在 Kilo 中登录。移除 Cognia 配置会保留系统安装。",
+        "setup": "安装 @kilocode/cli@7.10.0 并在 Kilo 中登录。移除 Cognia 配置会保留系统安装。",
         "environment": "使用原生登录或显式提供 KILO_API_KEY、KILO_ORG_ID。KILO_AUTH_CONTENT 是敏感原生认证 JSON。"
       },
       "mistral-vibe": {
-        "setup": "使用官方安装器或 uv 安装 mistral-vibe 3.0.1。启动独立的 vibe-acp，并使用其公布的认证方式。",
+        "setup": "使用官方安装器或 uv 安装 mistral-vibe 3.2.7。启动独立的 vibe-acp，并使用其公布的认证方式。",
         "environment": "MISTRAL_API_KEY 可配置提供商；VIBE_HOME 可调整原生状态和凭据目录，默认 ~/.vibe。"
       },
       "mimo-code": {
@@ -452,23 +452,31 @@
         "environment": "OMP 原生配置位于 ~/.omp/agent。Pi 是独立产品，不会复制其账号和状态。此入口不使用实验性原生 RPC 包。"
       },
       "muse": {
-        "setup": "先安装 Muse Code 并运行 muse login，再安装 @brokkai/muse-acp。未加作用域的 muse-acp 是不同项目。工具审批和会话授权必须可用。",
-        "environment": "MUSE_CLI 可定位原生程序。MCP 需要 Muse 的 sessionMcp 授权；缺少授权或使用不支持的 SSE 会明确报错。"
+        "setup": "安装官方 Meta Muse Code（1.5.1+，通过 ACP Registry 或官方安装器）并运行 `muse login`。Cognia 会携带 MUSE_EXPERIMENTAL_ACP=on 启动原生 `muse acp`。已手动配置的旧版 `muse-acp` 社区桥仍可继续使用。",
+        "environment": "Muse Code 原生登录和 ~/.config/muse 配置由 Muse 自行管理。仅支持 Muse Code 账号，不支持第三方 API Key。"
       },
       "amp": {
-        "setup": "先安装并登录 Amp，再安装 amp-acp 0.10.0。此社区 bridge 不转发逐工具审批，需要显式自动权限及宿主沙箱，不支持 Orb。",
+        "setup": "先安装并登录 Amp，再安装 amp-acp 0.13.0。此社区 bridge 不转发逐工具审批，需要显式自动权限及宿主沙箱，不支持 Orb。",
         "environment": "使用 AMP_API_KEY 或原生登录；AMP_CLI_PATH 定位程序，AMP_ACP_STATE_DIR 保存精确会话映射，不会恢复无关的最近会话。"
       },
       "zcode": {
-        "setup": "安装并登录官方 ZCode macOS 应用，再安装 zcode-acp 0.9.1。不会使用自动批准所有操作的 run 子命令，也可选择原生终端入口。",
-        "environment": "ZCODE_CJS 定位已安装的桌面引擎。原生状态位于 ~/.zcode，bridge 诊断位于 ~/.zcode-acp；此入口仅支持文本。"
+        "setup": "先安装并登录官方 ZCode 应用（或 CLI），再执行 `npm install -g zcode-acp-server`（需 Node.js 24+）。Cognia 为每个对话隔离独立进程。旧版 PyPI `zcode-acp` 配置仍可手动使用，也可选择原生终端入口。",
+        "environment": "ZCODE_BIN 可指定自定义 ZCode CLI 或 zcode.cjs 路径；ZCODE_HOME 指定状态目录（必须以 `.zcode` 结尾，默认 ~/.zcode）；可选 ZCODE_PROVIDER 在启动时固定单一提供商。"
+      },
+      "trae-cli": {
+        "setup": "安装 TRAE CLI 2.0（`sh -c \"$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)\"`）并登录 TRAE 或企业账号。Cognia 会启动 `traecli acp serve` 并将 stderr 日志限制为 error 级别。",
+        "environment": "复用 ~/.trae/traecli.toml 中的原生 TRAE CLI 登录与配置。可选 RUST_LOG 调整 stderr 诊断级别。"
+      },
+      "glm-acp": {
+        "setup": "执行 `npm install -g glm-acp-agent`（需 Node.js 20.19+），然后设置 Z_AI_API_KEY 或运行 `glm-acp-agent --setup`。跨平台可用，无需安装 ZCode 桌面应用。",
+        "environment": "设置 Z_AI_API_KEY（用于 Z.AI GLM Coding Plan），或通过 `glm-acp-agent --setup` 保存在 ~/.config/glm-acp-agent。可选 ACP_GLM_MODEL 与 ACP_GLM_BASE_URL 自定义模型和端点。"
       },
       "openclaude": {
-        "setup": "安装 @twigpine/openclaude@0.33.0 并通过其原生 CLI 登录。Cognia 使用独立的 stream-json 协议和强制工具审批钩子，凭据与 Claude Code 分开。",
+        "setup": "安装 @twigpine/openclaude@0.39.0 并通过其原生 CLI 登录。Cognia 使用独立的 stream-json 协议和强制工具审批钩子，凭据与 Claude Code 分开。",
         "environment": "使用 OpenClaude 原生登录；OPENCLAUDE_CONFIG_DIR 可选择其独立配置目录。"
       },
       "crush": {
-        "setup": "安装 Crush 0.98.2 并配置原生模型服务。Cognia 启动私有 Unix socket 服务，通过校验后的内置桥接通信。",
+        "setup": "安装 Crush 1.0.0 并配置原生模型服务。Cognia 启动私有 Unix socket 服务，通过校验后的内置桥接通信。",
         "environment": "使用 Crush 原生配置，或在进程环境中明确设置其模型服务凭据。"
       },
       "continue-dev": {
@@ -615,6 +623,30 @@
     }
   },
   "runCommand": "运行 /{name}",
+  "registry": {
+    "title": "ACP Registry 生态发现",
+    "description": "按需拉取官方 Agent Client Protocol Registry 目录，查看校验归档与用户自管状态，并直达已有内置预设。",
+    "discover": "浏览官方目录",
+    "refresh": "刷新目录",
+    "idleTitle": "探索官方 ACP Registry",
+    "idleDescription": "点击按需获取最新官方目录，查看当前平台可用的上游 ACP Agent 与版本。",
+    "summary": "共 {total} 个目录项（{managed} 个校验归档，{userManaged} 个用户自管）",
+    "searchPlaceholder": "筛选目录中的 Agent…",
+    "noMatches": "没有匹配当前筛选条件的目录项。",
+    "loadFailed": "拉取 ACP Registry 失败。",
+    "builtinPreset": "内置预设",
+    "configurePreset": "去配置",
+    "openDocs": "文档",
+    "kind": {
+      "managed": "校验归档",
+      "userManaged": "用户自管"
+    },
+    "reason": {
+      "no-approved-lock": "通过 npx/uvx 分发且无 Cognia 固定依赖锁，请使用自己的包管理器安装。",
+      "no-distribution-for-platform": "尚未为当前平台发布带校验和的二进制归档。",
+      "invalid-distribution": "该条目的分发元数据无法通过托管安装校验。"
+    }
+  },
   "runtimes": {
     "title": "已安装的引擎",
     "description": "你配置的 Agent 实际运行的是什么，以及 Cognia 是否认证过该版本。",
@@ -1247,13 +1279,19 @@
         "description": "通过 oh-my-pi 官方 ACP 使用受权限控制的文件、终端和原生会话。"
       },
       "muse": {
-        "description": "通过 BrokkAi 社区 ACP bridge 连接 Meta Muse Code 原生协议。"
+        "description": "通过 Meta Muse Code 官方原生 `muse acp` 服务接入，支持流式输出、图片、工具审批与持久化会话。"
       },
       "amp": {
         "description": "通过本地 ACP bridge 运行 Amp，并明确授予当前启动的工具权限。"
       },
       "zcode": {
-        "description": "通过 macOS 社区 ACP bridge 运行 ZCode，每个对话独立进程。"
+        "description": "通过跨平台 `zcode-acp-server` 桥接运行 Z.ai ZCode（macOS/Linux），每对话独立进程并支持图片/PDF 与表单。"
+      },
+      "trae-cli": {
+        "description": "通过字节跳动 TRAE CLI 官方原生 ACP 服务接入，支持流式回复、图片、工具审批、交互表单与会话管理。"
+      },
+      "glm-acp": {
+        "description": "通过官方 ACP Registry 收录的 Z.AI / 智谱 GLM Coding Plan Agent 接入，支持流式、图片、会话中切换模型与持久化会话。"
       },
       "openclaude": {
         "description": "通过原生流式协议接入 OpenClaude，支持工具审批和精确会话恢复。"

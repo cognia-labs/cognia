@@ -3,11 +3,13 @@ import {
   ampAcpProfile,
   autohandCodeAcpProfile,
   codebuddyAcpProfile,
+  glmAcpProfile,
   kilocodeAcpProfile,
   mistralVibeAcpProfile,
   mimoCodeAcpProfile,
   museAcpProfile,
   ohMyPiAcpProfile,
+  traeCliAcpProfile,
   zcodeAcpProfile,
 } from "./catalog-expansion"
 
@@ -26,6 +28,8 @@ describe("audited ACP integrations", () => {
       "muse",
       "amp",
       "zcode",
+      "trae-cli",
+      "glm-acp",
     ])
       expect(ACP_VENDOR_PROFILES.some((profile) => profile.id === id)).toBe(true)
     expect(ohMyPiAcpProfile.commandNames).toEqual(["omp"])
@@ -225,17 +229,60 @@ describe("audited ACP integrations", () => {
     }
   })
 
-  it("corrects MiMo terminal auth and retains Muse's per-tool boundary", () => {
+  it("corrects MiMo terminal auth and retains Muse's native ACP gate & per-tool boundary", () => {
     expect(mimoCodeAcpProfile.terminalAuth).toEqual({
       methodId: "opencode-login",
       command: "mimo",
       args: ["auth", "login"],
     })
+    expect(museAcpProfile.commandNames).toEqual(["muse", "muse-acp"])
     expect(museAcpProfile.launchEnv).toMatchObject({
+      MUSE_EXPERIMENTAL_ACP: "on",
       MUSE_APPROVAL_MODE: "promptUnmatched",
       MUSE_EDITOR_TOOLS: "1",
       MUSE_ALLOW_UNSCOPED_READS: "0",
     })
-    expect(zcodeAcpProfile.promptCapabilityOverrides).toEqual({ image: false })
+    expect(zcodeAcpProfile.commandNames).toEqual(["zcode-acp-server", "zcode-acp"])
+    expect(zcodeAcpProfile.promptCapabilityOverrides).toBeUndefined()
+    expect(zcodeAcpProfile.launch?.isolation?.env).toEqual({ ZCODE_HOME: ".zcode" })
+    expect(zcodeAcpProfile.permissionModes!.toNative("default")).toBe("build")
+    expect(zcodeAcpProfile.permissionModes!.toNative("acceptEdits")).toBe("edit")
+    expect(zcodeAcpProfile.permissionModes!.toNative("bypassPermissions")).toBe("yolo")
+    expect(zcodeAcpProfile.permissionModes!.toNative("plan")).toBe("plan")
+    expect(zcodeAcpProfile.permissionModes!.toCanonical("guarded", "bypassPermissions")).toBe(
+      "default"
+    )
+  })
+
+  it("wires verified state isolation for CodeBuddy and Autohand Code", () => {
+    expect(codebuddyAcpProfile.launch?.isolation).toEqual({
+      env: { CODEBUDDY_CONFIG_DIR: "codebuddy" },
+      denyReadable: [".codebuddy"],
+    })
+    expect(autohandCodeAcpProfile.launch?.isolation).toEqual({
+      env: { AUTOHAND_HOME: "autohand" },
+      denyReadable: [".autohand"],
+    })
+  })
+
+  it("wires TRAE CLI and GLM Agent with honest permission and MCP boundaries", () => {
+    expect(traeCliAcpProfile.commandNames).toEqual(["traecli"])
+    expect(traeCliAcpProfile.launchEnv).toEqual({ RUST_LOG: "error" })
+    expect(traeCliAcpProfile.sseMcpServersUnsupported).toMatch(/SSE/)
+    expect(traeCliAcpProfile.permissionModes!.toNative("plan")).toBe("plan")
+    expect(traeCliAcpProfile.permissionModes!.toNative("bypassPermissions")).toBe(
+      "bypass_permissions"
+    )
+    expect(traeCliAcpProfile.permissionModes!.toNative("acceptEdits")).toBe("default")
+
+    expect(glmAcpProfile.commandNames).toEqual(["glm-acp-agent"])
+    expect(glmAcpProfile.launch?.isolation?.env).toEqual({
+      XDG_CONFIG_HOME: "config",
+      XDG_STATE_HOME: "state",
+    })
+    expect(() => glmAcpProfile.permissionModes!.toNative("plan")).toThrow("cannot enforce")
+    expect(glmAcpProfile.permissionModes!.toNative("acceptEdits")).toBe("accept_edits")
+    expect(glmAcpProfile.permissionModes!.toNative("bypassPermissions")).toBe("bypass_permissions")
+    expect(glmAcpProfile.permissionModes!.toCanonical("default", "dontAsk")).toBe("dontAsk")
   })
 })

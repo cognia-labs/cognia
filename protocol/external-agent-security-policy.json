@@ -32,6 +32,7 @@
       "devin",
       "droid",
       "gemini",
+      "glm-acp-agent",
       "goose",
       "grok",
       "hermes",
@@ -40,6 +41,7 @@
       "kiro-cli",
       "mcode",
       "mimo",
+      "muse",
       "muse-acp",
       "omp",
       "openclaude",
@@ -47,13 +49,17 @@
       "pi",
       "qoder",
       "qwen",
+      "traecli",
       "vibe-acp",
-      "zcode-acp"
+      "zcode-acp",
+      "zcode-acp-server"
     ],
     "manualOnly": {
       "claude": "The Claude Code CLI itself. No preset spawns it (the `claude-code` preset uses the ACP adapter binary), but hand-configured agents and the container/kube backends do.",
       "claude-code-acp": "Zed's ACP bridge, installed globally by users who prefer it over the first-party adapter. It is also the default command in `container_backend.rs` / `kube_backend.rs`.",
-      "agy_acp_server": "Official Antigravity ACP Windows basename; native resolver maps the preset .par name to .exe. Windows hosting still requires a supported sandbox."
+      "agy_acp_server": "Official Antigravity ACP Windows basename; native resolver maps the preset .par name to .exe. Windows hosting still requires a supported sandbox.",
+      "muse-acp": "Legacy BrokkAi community ACP bridge for Meta Muse Code, retained so existing saved configurations keep working after the preset switched to native `muse acp`.",
+      "zcode-acp": "Legacy macOS PyPI ACP bridge (Liang-HZ/zcode-acp) and unified CLI binary for ZCode, retained for existing saved configurations after the preset moved to cross-platform `zcode-acp-server`."
     }
   },
   "npxPackageAllowlist": {

@@ -48,6 +48,8 @@ export type ExternalAgentPresetId =
   | "muse"
   | "amp"
   | "zcode"
+  | "trae-cli"
+  | "glm-acp"
   | "codex"
   | "codex-acp"
   | "codex-app-server"

@@ -224,6 +224,8 @@ const LOCAL_EXECUTOR_REGISTRIES = {
   qoder: "external",
   goose: "external",
   aider: "external",
+  "trae-cli": "external",
+  "glm-acp": "external",
   "opencode-acp": "external",
   "opencode-server": "external",
 } as const satisfies Record<TeammateRuntime | "claude-agent-sdk" | "ai-sdk", "sidecar" | "external">
