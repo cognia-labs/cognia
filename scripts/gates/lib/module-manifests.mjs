@@ -736,22 +736,90 @@ function welcomeStarterErrors(
   return errors
 }
 
+/** The module a port contract augments: `declare module "@/lib/modules/ports"`. */
+const PORTS_MODULE = "@/lib/modules/ports"
+
 /**
- * The ports the kernel's contracts declare (`types/modules/ports/<id>.ts`,
- * tests aside), each `"one"` (`PortMap`: one provider) or `"many"`
- * (`PortCollectionMap`: every providing module adds a member). Without `read`
- * every port counts as `"one"`.
+ * The ids a contract file adds to `PortMap` (`one`) and to `PortCollectionMap`
+ * (`many`) inside its `declare module "@/lib/modules/ports"` block.
  */
-export function declaredPorts(files, read) {
-  const ports = new Map()
+export function portEntries(source) {
+  const file = ts.createSourceFile("contract.ts", source, ts.ScriptTarget.Latest, true)
+  const entries = { one: new Set(), many: new Set() }
+  for (const statement of file.statements) {
+    if (
+      !ts.isModuleDeclaration(statement) ||
+      !ts.isStringLiteral(statement.name) ||
+      statement.name.text !== PORTS_MODULE ||
+      !statement.body ||
+      !ts.isModuleBlock(statement.body)
+    )
+      continue
+    for (const member of statement.body.statements) {
+      if (!ts.isInterfaceDeclaration(member)) continue
+      const target =
+        member.name.text === "PortMap"
+          ? entries.one
+          : member.name.text === "PortCollectionMap"
+            ? entries.many
+            : null
+      if (!target) continue
+      for (const property of member.members)
+        if (
+          ts.isPropertySignature(property) &&
+          (ts.isStringLiteral(property.name) || ts.isIdentifier(property.name))
+        )
+          target.add(property.name.text)
+    }
+  }
+  return entries
+}
+
+/** The contract files: `types/modules/ports/<id>.ts`, tests and declarations aside. */
+function contractFiles(files) {
+  const found = []
   for (const file of files) {
     if (!file.startsWith(PORTS_DIR)) continue
     const name = file.slice(PORTS_DIR.length)
     if (!/^[^/]+\.ts$/.test(name) || /\.(?:test|d)\.ts$/.test(name)) continue
-    const collection = read ? /\binterface\s+PortCollectionMap\b/.test(read(file)) : false
-    ports.set(name.slice(0, -3), collection ? "many" : "one")
+    found.push({ file, id: name.slice(0, -3) })
+  }
+  return found
+}
+
+/**
+ * The ports the kernel's contracts declare, each `"one"` (`PortMap`: one
+ * provider) or `"many"` (`PortCollectionMap`: every providing module adds a
+ * member). A file is a contract only when it adds its own id to one of the two
+ * maps: a file of the right name that does not declares no port, because
+ * `loadPort` could not name it.
+ */
+export function declaredPorts(files, read) {
+  const ports = new Map()
+  for (const { file, id } of contractFiles(files)) {
+    const { one, many } = portEntries(read(file))
+    if (one.has(id) && !many.has(id)) ports.set(id, "one")
+    else if (many.has(id) && !one.has(id)) ports.set(id, "many")
   }
   return ports
+}
+
+/** A contract file adds exactly its own id, to exactly one of the two maps. */
+export function portContractErrors(files, read) {
+  const errors = []
+  for (const { file, id } of contractFiles(files)) {
+    const { one, many } = portEntries(read(file))
+    if (one.has(id) && many.has(id))
+      errors.push(`${file}: adds "${id}" to both PortMap and PortCollectionMap`)
+    else if (!one.has(id) && !many.has(id))
+      errors.push(
+        `${file}: adds no "${id}" entry to PortMap or PortCollectionMap in \`declare module "${PORTS_MODULE}"\`, so it declares no port`
+      )
+    for (const other of [...one, ...many])
+      if (other !== id)
+        errors.push(`${file}: adds "${other}"; a contract file declares only its own port, "${id}"`)
+  }
+  return errors
 }
 
 /**

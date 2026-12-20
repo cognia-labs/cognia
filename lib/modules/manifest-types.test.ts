@@ -11,6 +11,11 @@ import type {
   ToolSurfaceContext,
   UiModuleManifest,
 } from "./manifest-types"
+import type { BackgroundRunsPort } from "@/types/modules/ports/background-runs"
+import type { DocsProviderPort } from "@/types/modules/ports/docs-provider"
+
+// A collection member is only ever loaded, never built, in these cases.
+declare const docsMember: DocsProviderPort
 
 // The schema is types only; these cases pin it through the typecheck, and the
 // runtime assertions keep the suite honest about what each case builds.
@@ -31,7 +36,9 @@ describe("manifest-types", () => {
       owns: ["lib/db/pet-models.ts"],
       dependsOn: ["chat"],
       api: ["lib/pet/api/status.ts"],
-      provides: [{ port: "glance.slice", load: async () => ({ port: {} }) }],
+      provides: [
+        { port: "background-runs", load: async () => ({ port: { settleWaiting: () => false } }) },
+      ],
       requires: ["ocr?"],
       runtimes: [
         {
@@ -214,5 +221,28 @@ describe("manifest-types", () => {
     const stages: ModuleStage[] = ["kernel", "stable", "beta", "experimental", "deprecated"]
     expect(hosts).toHaveLength(3)
     expect(stages).toHaveLength(5)
+  })
+
+  it("binds a provision's file to the contract its port id names", () => {
+    const runs: BackgroundRunsPort = { settleWaiting: () => false }
+    const manifest: HostModuleManifest = {
+      id: "background-tasks",
+      kind: "module",
+      stage: "stable",
+      provides: [
+        { port: "background-runs", load: async () => ({ port: runs }) },
+        { port: "docs-provider", load: async () => ({ port: docsMember }) },
+        // @ts-expect-error -- the id picks the contract, and 123 is no BackgroundRunsPort.
+        { port: "background-runs", load: async () => ({ port: 123 }) },
+        // @ts-expect-error -- a file of the same name declares no port without a PortMap entry.
+        { port: "sample", load: async () => ({ port: runs }) },
+      ],
+    }
+    expect(manifest.provides?.map((provision) => provision.port)).toEqual([
+      "background-runs",
+      "docs-provider",
+      "background-runs",
+      "sample",
+    ])
   })
 })

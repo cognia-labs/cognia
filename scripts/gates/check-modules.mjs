@@ -22,7 +22,8 @@
  *                  missing from the baseline fails. A shell's contribution kit
  *                  (the settings section parts, the search provider helpers)
  *                  is listed as that shell's `api` in the ownership table, and
- *                  importing it is not an edge. The generated registries are
+ *                  a module importing it is not an edge; foundation and the
+ *                  kernel importing it still are. The generated registries are
  *                  the sanctioned inversion and are not source files here.
  *   G3 public API  an import between two modules where either has a manifest
  *                  reaches only a file the target lists as `api` (its
@@ -58,9 +59,11 @@
  *                  declared by one module, and every per-call tool is on the
  *                  sidecar's `PER_CALL_PLUGIN_TOOL_NAMES`; one module at most
  *                  places a context section in the `identity` slot.
- *   G6 cycles      `dependsOn` across manifests is acyclic (blocking), and the
+ *   G6 cycles      `dependsOn` across manifests is acyclic (blocking), the
  *                  largest strongly connected component of the lib/ owner
- *                  graph may only shrink.
+ *                  graph may only shrink, and no node joins a cycle: every
+ *                  member of every cycle is recorded (`cycleMembers`), so a
+ *                  new cycle smaller than the largest fails too.
  *   G7 size        module count, experimental modules, Dexie tables, tables
  *                  no manifest claims, data modules with a single user,
  *                  `SettingsState` members, settings-store importers and the
@@ -88,6 +91,7 @@ import {
   GENERATED_FILES,
   GENERATOR,
   declaredPorts,
+  portContractErrors,
   lazyEntries,
   manifestKind,
   readManifest,
@@ -209,6 +213,52 @@ const sorted = (values) => [...new Set(values)].sort()
 // ------------------------------------------------------------- manifests
 
 /** `@handle` tokens CODEOWNERS assigns anywhere. */
+/**
+ * A CODEOWNERS pattern as a regular expression over a repo-relative path,
+ * with GitHub's rules: a pattern with a slash before its end is anchored to
+ * the root, one without matches at any depth; `*` and `?` stay inside one
+ * segment and `**` crosses them; a pattern naming a directory covers
+ * everything under it, but a last segment with a wildcard (`docs/*`) matches
+ * only at that depth.
+ */
+export function codeownersPattern(pattern) {
+  let body = pattern.startsWith("/") ? pattern.slice(1) : pattern
+  const directory = body.endsWith("/")
+  if (directory) body = body.slice(0, -1)
+  const anchored = pattern.startsWith("/") || body.includes("/")
+  let source = ""
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i]
+    if (char === "*" && body[i + 1] === "*") {
+      if (body[i + 2] === "/") {
+        source += "(?:.*/)?"
+        i += 2
+      } else {
+        source += ".*"
+        i += 1
+      }
+    } else if (char === "*") source += "[^/]*"
+    else if (char === "?") source += "[^/]"
+    else source += char.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+  }
+  const lastSegment = body.slice(body.lastIndexOf("/") + 1)
+  const suffix = directory ? "/.*" : /[*?]/.test(lastSegment) ? "" : "(?:/.*)?"
+  return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${source}${suffix}$`)
+}
+
+/** The owners CODEOWNERS assigns `path`: the last matching rule's, possibly none. */
+export function codeownersFor(text, path) {
+  let owners = new Set()
+  for (const line of text.split("\n")) {
+    const content = line.replace(/#.*/, "").trim()
+    if (!content) continue
+    const [pattern, ...rest] = content.split(/\s+/)
+    if (codeownersPattern(pattern).test(path))
+      owners = new Set(rest.filter((token) => token.startsWith("@")))
+  }
+  return owners
+}
+
 export function codeownerHandles(text) {
   const handles = new Set()
   for (const line of text.split("\n")) {
@@ -245,9 +295,8 @@ function collectManifests(ctx, files) {
   const host = new Map()
   const ui = new Map()
   const identityModules = []
-  const handles = ctx.exists(CODEOWNERS_FILE)
-    ? codeownerHandles(ctx.read(CODEOWNERS_FILE))
-    : new Set()
+  const codeowners = ctx.exists(CODEOWNERS_FILE) ? ctx.read(CODEOWNERS_FILE) : ""
+  const handles = codeownerHandles(codeowners)
   const vocabulary = {
     iconNames: ctx.exists(LUCIDE_NAMES_FILE)
       ? new Set(JSON.parse(ctx.read(LUCIDE_NAMES_FILE)).iconNames)
@@ -260,6 +309,7 @@ function collectManifests(ctx, files) {
     appSettingsPaths: ctx.exists(APP_SETTINGS_FILE) ? appSettingsPaths(ctx) : undefined,
     ...pluginContractVocabulary(ctx),
   }
+  errors.push(...portContractErrors(files, (file) => ctx.read(file)))
   for (const file of files) {
     const kind = manifestKind(file)
     if (!kind) continue
@@ -292,8 +342,17 @@ function collectManifests(ctx, files) {
     if (hostMatch) {
       if (value.owner && !handles.has(value.owner))
         errors.push(`${file}: owner ${value.owner} is not a handle in ${CODEOWNERS_FILE}`)
+      else if (value.owner) {
+        // The handle must own the module's path, not merely appear in the file.
+        const assigned = codeownersFor(codeowners, file)
+        if (!assigned.has(value.owner))
+          errors.push(
+            `${file}: owner ${value.owner} does not own ${file} in ${CODEOWNERS_FILE} (it assigns ${[...assigned].join(" ") || "nobody"})`
+          )
+      }
       for (const api of value.api ?? [])
         if (!ctx.exists(api)) errors.push(`${file}: api file ${api} does not exist`)
+      errors.push(...providerApiErrors(ctx, file, value))
       if (
         value.stage === "stable" &&
         !String(value.acceptance?.realSmoke ?? "").startsWith("passed:")
@@ -485,6 +544,26 @@ function provisionExportErrors(ctx, file, manifest) {
   return errors
 }
 
+/**
+ * A port provider file is never `api` (G3): other modules reach the
+ * implementation through the port, which loads it lazily and only when the
+ * providing module is active. Importing the file would skip both.
+ */
+function providerApiErrors(ctx, file, manifest) {
+  const api = new Set(Array.isArray(manifest.api) ? manifest.api : [])
+  const errors = []
+  for (const provision of Array.isArray(manifest.provides) ? manifest.provides : []) {
+    const spec = provision?.load?.$lazy
+    if (typeof spec !== "string") continue
+    const target = resolveModule(ctx, spec, file)
+    if (target && api.has(target))
+      errors.push(
+        `G3 ${file}: api lists ${target}, the provider of port "${provision.port}"; other modules ask the port for it`
+      )
+  }
+  return errors
+}
+
 /** A module's `prompts` file exports its definitions as `prompts`. */
 function promptsExportErrors(ctx, file, manifest) {
   const spec = manifest.prompts?.$lazy
@@ -651,26 +730,8 @@ export function promptContributionErrors(ctx, manifests, owners) {
   return errors
 }
 
-/**
- * The port ids a file asks for: `loadPort("…")`, `readPort("…")`, `usePort("…")`,
- * and for a collection port `loadPortCollection("…")` or `readPortCollection("…")`.
- */
-export function portsAskedFor(sourceFile) {
-  const asked = new Set()
-  const visit = (node) => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      PORT_READERS.has(node.expression.text) &&
-      node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0])
-    )
-      asked.add(node.arguments[0].text)
-    ts.forEachChild(node, visit)
-  }
-  visit(sourceFile)
-  return asked
-}
+/** The files that export the port readers. */
+export const PORT_READER_FILES = new Set(["lib/modules/ports.ts", "hooks/modules/use-port.ts"])
 
 const PORT_READERS = new Set([
   "loadPort",
@@ -679,6 +740,253 @@ const PORT_READERS = new Set([
   "loadPortCollection",
   "readPortCollection",
 ])
+
+const READER_NAME = /\b(?:loadPort|readPort|usePort|loadPortCollection|readPortCollection)\b/
+const READER_SPEC = /(?:^|\/)(?:ports|use-port)(?:\.[cm]?[jt]sx?)?$/
+
+const FUNCTION_LIKE = (node) =>
+  ts.isFunctionDeclaration(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isArrowFunction(node) ||
+  ts.isMethodDeclaration(node) ||
+  ts.isConstructorDeclaration(node) ||
+  ts.isGetAccessorDeclaration(node) ||
+  ts.isSetAccessorDeclaration(node)
+
+/** The identifiers a binding name declares, destructuring included. */
+function bindingIdentifiers(name, out = []) {
+  if (ts.isIdentifier(name)) out.push(name)
+  else
+    for (const element of name.elements)
+      if (!ts.isOmittedExpression(element)) bindingIdentifiers(element.name, out)
+  return out
+}
+
+/** Whether `node` opens a scope that can declare a name. */
+function isScope(node) {
+  return (
+    ts.isSourceFile(node) ||
+    ts.isBlock(node) ||
+    ts.isModuleBlock(node) ||
+    ts.isCaseBlock(node) ||
+    ts.isForStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isCatchClause(node) ||
+    FUNCTION_LIKE(node)
+  )
+}
+
+/** `var` declarations hoisted to `root`: inside it, not inside a nested function. */
+function hoistedVars(root, out) {
+  const visit = (node) => {
+    if (node !== root && FUNCTION_LIKE(node)) return
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped))
+      for (const declaration of node.declarations) bindingIdentifiers(declaration.name, out)
+    ts.forEachChild(node, visit)
+  }
+  ts.forEachChild(root, visit)
+}
+
+/** The names `scope` itself declares, each to its declaring identifier. */
+function scopeDeclarations(scope) {
+  const names = []
+  const statements = (list) => {
+    for (const statement of list) {
+      if (ts.isVariableStatement(statement)) {
+        if (statement.declarationList.flags & ts.NodeFlags.BlockScoped)
+          for (const declaration of statement.declarationList.declarations)
+            bindingIdentifiers(declaration.name, names)
+      } else if (
+        (ts.isFunctionDeclaration(statement) ||
+          ts.isClassDeclaration(statement) ||
+          ts.isEnumDeclaration(statement)) &&
+        statement.name
+      )
+        names.push(statement.name)
+      else if (ts.isImportDeclaration(statement)) {
+        const clause = statement.importClause
+        if (!clause || clause.isTypeOnly) continue
+        if (clause.name) names.push(clause.name)
+        const bindings = clause.namedBindings
+        if (bindings && ts.isNamespaceImport(bindings)) names.push(bindings.name)
+        else if (bindings)
+          for (const element of bindings.elements) if (!element.isTypeOnly) names.push(element.name)
+      }
+    }
+  }
+  if (ts.isSourceFile(scope)) {
+    statements(scope.statements)
+    hoistedVars(scope, names)
+  } else if (ts.isBlock(scope) || ts.isModuleBlock(scope)) statements(scope.statements)
+  else if (ts.isCaseBlock(scope)) for (const clause of scope.clauses) statements(clause.statements)
+  else if (ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) {
+    const init = scope.initializer
+    if (init && ts.isVariableDeclarationList(init) && init.flags & ts.NodeFlags.BlockScoped)
+      for (const declaration of init.declarations) bindingIdentifiers(declaration.name, names)
+  } else if (ts.isCatchClause(scope)) {
+    if (scope.variableDeclaration) bindingIdentifiers(scope.variableDeclaration.name, names)
+  } else {
+    // A function: its parameters, its hoisted vars, and a function expression's own name.
+    for (const parameter of scope.parameters) bindingIdentifiers(parameter.name, names)
+    if (ts.isFunctionExpression(scope) && scope.name) names.push(scope.name)
+    if (scope.body) hoistedVars(scope, names)
+  }
+  // The first declaration wins, as it does for a redeclared `var`.
+  const map = new Map()
+  for (const name of names) if (!map.has(name.text)) map.set(name.text, name)
+  return map
+}
+
+/** Strip parentheses, `await`, `as`, `satisfies` and `!` around an expression. */
+function unwrapExpression(node) {
+  for (;;) {
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAwaitExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      node = node.expression
+    else return node
+  }
+}
+
+/**
+ * The port ids a file asks for: `loadPort("…")`, `readPort("…")`, `usePort("…")`,
+ * and for a collection port `loadPortCollection("…")` or `readPortCollection("…")`.
+ * A call counts when its callee is bound to a reader the ports module or the
+ * `usePort` hook exports, however the file reached it: a named import (renamed
+ * too), a namespace import, or destructuring a dynamic `import()` (awaited, in
+ * `Promise.all`, or a `.then` callback's parameter). A function of the same
+ * name the file declares itself is not a reader. `isReaderModule(spec)` tells
+ * whether a module specifier names one of `PORT_READER_FILES`.
+ */
+export function portsAskedFor(sourceFile, isReaderModule) {
+  if (!READER_NAME.test(sourceFile.text)) return new Set()
+  // Only a specifier ending in `ports` or `use-port` can name a reader file.
+  const readerModule = (spec) => READER_SPEC.test(spec) && isReaderModule(spec)
+  const declarations = new Map()
+  const declarationsOf = (scope) => {
+    if (!declarations.has(scope)) declarations.set(scope, scopeDeclarations(scope))
+    return declarations.get(scope)
+  }
+  /** The identifier that declares `identifier`'s name where it is used, if any. */
+  const resolveIdentifier = (identifier) => {
+    for (let node = identifier.parent; node; node = node.parent)
+      if (isScope(node)) {
+        const found = declarationsOf(node).get(identifier.text)
+        if (found) return found
+      }
+    return undefined
+  }
+  const readerOf = new Map() // declaring identifier → reader name
+  const namespaces = new Set() // declaring identifiers bound to a reader module's namespace
+
+  const isDynamicReaderImport = (node) =>
+    ts.isCallExpression(node) &&
+    node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    node.arguments[0] !== undefined &&
+    ts.isStringLiteralLike(node.arguments[0]) &&
+    readerModule(node.arguments[0].text)
+  /** Whether `expression` evaluates to a reader module's namespace. */
+  const isNamespace = (expression) => {
+    const node = unwrapExpression(expression)
+    if (isDynamicReaderImport(node)) return true
+    if (ts.isIdentifier(node)) {
+      const declared = resolveIdentifier(node)
+      return declared !== undefined && namespaces.has(declared)
+    }
+    return false
+  }
+  /** Record what `name` binds when it receives the value of `source`. */
+  const bind = (name, source) => {
+    if (!source) return
+    if (ts.isIdentifier(name)) {
+      if (isNamespace(source)) namespaces.add(name)
+      return
+    }
+    if (ts.isObjectBindingPattern(name)) {
+      if (!isNamespace(source)) return
+      for (const element of name.elements) {
+        if (element.dotDotDotToken) continue
+        const key = element.propertyName ?? element.name
+        if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) continue
+        if (PORT_READERS.has(key.text) && ts.isIdentifier(element.name))
+          readerOf.set(element.name, key.text)
+      }
+      return
+    }
+    // `const [{ loadPort }] = await Promise.all([import("…"), …])`
+    const value = unwrapExpression(source)
+    if (
+      ts.isCallExpression(value) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      value.expression.name.text === "all" &&
+      value.arguments[0] &&
+      ts.isArrayLiteralExpression(value.arguments[0])
+    )
+      name.elements.forEach((element, index) => {
+        if (!ts.isOmittedExpression(element)) bind(element.name, value.arguments[0].elements[index])
+      })
+  }
+
+  const asked = new Set()
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause
+      if (
+        clause &&
+        !clause.isTypeOnly &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        readerModule(node.moduleSpecifier.text)
+      ) {
+        const bindings = clause.namedBindings
+        if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name)
+        else if (bindings)
+          for (const element of bindings.elements) {
+            const imported = (element.propertyName ?? element.name).text
+            if (!element.isTypeOnly && PORT_READERS.has(imported))
+              readerOf.set(element.name, imported)
+          }
+      }
+    } else if (ts.isVariableDeclaration(node)) bind(node.name, node.initializer)
+    else if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "then" &&
+      isNamespace(node.expression.expression)
+    ) {
+      // `import("…").then(({ loadPort }) => …)`: the callback's parameter is the namespace.
+      const callback = node.arguments[0]
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
+        const parameter = callback.parameters[0]
+        if (parameter) {
+          if (ts.isIdentifier(parameter.name)) namespaces.add(parameter.name)
+          else bind(parameter.name, node.expression.expression)
+        }
+      }
+    }
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments[0] &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      const callee = unwrapExpression(node.expression)
+      let reads = false
+      if (ts.isIdentifier(callee)) {
+        const declared = resolveIdentifier(callee)
+        reads = declared !== undefined && readerOf.has(declared)
+      } else if (ts.isPropertyAccessExpression(callee))
+        reads = PORT_READERS.has(callee.name.text) && isNamespace(callee.expression)
+      if (reads) asked.add(node.arguments[0].text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  return asked
+}
 
 /**
  * Ports (G4, G5). A manifest module's `requires` names exactly the ports its
@@ -694,7 +1002,8 @@ export function portErrors(ctx, manifests, owners) {
   const asked = new Map()
   for (const [file, { owner }] of owners) {
     if (!manifests.host.has(owner) || manifestKind(file)) continue
-    for (const port of portsAskedFor(ctx.ast(file))) {
+    const isReaderModule = (spec) => PORT_READER_FILES.has(resolveModule(ctx, spec, file))
+    for (const port of portsAskedFor(ctx.ast(file), isReaderModule)) {
       if (!asked.has(owner)) asked.set(owner, new Map())
       if (!asked.get(owner).has(port)) asked.get(owner).set(port, file)
     }
@@ -765,11 +1074,39 @@ export function registryErrors(ctx, manifests) {
 }
 
 /**
+ * Whether code at `node` runs when its module is evaluated: no function body
+ * stands between it and the file, unless that function is called on the spot
+ * (an IIFE). A class's static initializers and static blocks run when the
+ * class is defined; its methods, accessors, constructor and instance fields
+ * do not. A callback handed to something else (`setTimeout(() => import(…))`)
+ * counts as deferred: whether it runs is up to the callee.
+ */
+export function runsAtLoad(node) {
+  for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (ts.isSourceFile(parent)) return true
+    if (ts.isFunctionExpression(parent) || ts.isArrowFunction(parent)) {
+      let callee = parent
+      while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent
+      if (!(ts.isCallExpression(callee.parent) && callee.parent.expression === callee)) return false
+    } else if (FUNCTION_LIKE(parent)) return false
+    else if (
+      ts.isPropertyDeclaration(parent) &&
+      parent.initializer === child &&
+      !parent.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword)
+    )
+      return false
+  }
+  return true
+}
+
+/**
  * G7: files a host loads when it imports the generated registries, besides
  * the manifests themselves: what the manifests import eagerly. Lazy entries and
  * type imports do not count; a manifest is data, so this should stay at
  * `lib/modules/define.ts` however many modules there are. (Counting the
- * manifests too would make every new module look like growth.)
+ * manifests too would make every new module look like growth.) An `import()`
+ * or `require()` that runs as the module is evaluated is eager too: the load
+ * starts with the registry, whatever the syntax.
  */
 export function registryEagerFiles(ctx, manifests) {
   const seen = new Set()
@@ -780,7 +1117,7 @@ export function registryEagerFiles(ctx, manifests) {
     if (seen.has(file) || !ctx.exists(file)) continue
     seen.add(file)
     for (const record of importsIn(ctx, file)) {
-      if (record.typeOnly || record.kind !== "static") continue
+      if (record.typeOnly || (record.kind === "dynamic" && !runsAtLoad(record.node))) continue
       const target = resolveModule(ctx, record.spec, file)
       if (target && !seen.has(target)) queue.push(target)
     }
@@ -855,6 +1192,17 @@ export function resolveOwnership(ctx, files, table, manifests) {
   for (const [key, entry] of registry)
     if (entry.source === "table" && !used.has(key))
       errors.push(`${OWNERSHIP_FILE}: "${key}" owns no file — remove the row`)
+  // An override may split a directory off a module, never take its manifest:
+  // the files beside it would follow to an owner the manifest does not declare.
+  for (const layer of [manifests.host, manifests.ui])
+    for (const [id, { file }] of layer) {
+      const owned = owners.get(file)?.owner
+      if (owned === undefined || owned === id) continue
+      const override = prefixes.find((row) => file.startsWith(row.prefix))
+      errors.push(
+        `${file}: the manifest of "${id}" is owned by "${owned}"${override ? ` through ${override.prefix} (${override.source})` : ""}; a module owns its own manifest`
+      )
+    }
 
   // A shell's contribution kit: files modules build their contributions with.
   // A module's `api` (its manifest's, or its table row's): the files other
@@ -892,16 +1240,68 @@ export function resolveOwnership(ctx, files, table, manifests) {
 }
 
 /**
- * A file that only re-exports, from two or more modules: a barrel, which an
- * `api` list never names (G3). One re-export is a forwarder, such as the shim a
- * move into a package leaves at the old path, and pulls in nothing extra.
+ * The modules a file re-exports from: `export … from "m"`, and an import
+ * binding it exports again (`import { a } from "m"; export { a }`).
  */
-export function isBarrel(sourceFile) {
-  const statements = sourceFile.statements
-  return (
-    statements.length > 1 &&
-    statements.every((statement) => ts.isExportDeclaration(statement) && statement.moduleSpecifier)
-  )
+export function reexportSources(sourceFile) {
+  const imported = new Map()
+  for (const statement of sourceFile.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !statement.importClause ||
+      !ts.isStringLiteral(statement.moduleSpecifier)
+    )
+      continue
+    const spec = statement.moduleSpecifier.text
+    const { name, namedBindings } = statement.importClause
+    if (name) imported.set(name.text, spec)
+    if (namedBindings && ts.isNamespaceImport(namedBindings))
+      imported.set(namedBindings.name.text, spec)
+    else if (namedBindings)
+      for (const element of namedBindings.elements) imported.set(element.name.text, spec)
+  }
+  const sources = new Set()
+  for (const statement of sourceFile.statements) {
+    if (ts.isExportDeclaration(statement)) {
+      if (statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier))
+        sources.add(statement.moduleSpecifier.text)
+      else if (statement.exportClause && ts.isNamedExports(statement.exportClause))
+        for (const element of statement.exportClause.elements) {
+          const local = (element.propertyName ?? element.name).text
+          if (imported.has(local)) sources.add(imported.get(local))
+        }
+    } else if (
+      ts.isExportAssignment(statement) &&
+      ts.isIdentifier(statement.expression) &&
+      imported.has(statement.expression.text)
+    )
+      sources.add(imported.get(statement.expression.text))
+  }
+  return sources
+}
+
+/**
+ * The app files `file` re-exports. A package (`@cognia/*`, npm) and `types/**`
+ * are public to every module already, so passing them on widens nothing.
+ */
+export function barrelSources(ctx, file) {
+  const sources = new Set()
+  for (const spec of reexportSources(ctx.ast(file))) {
+    const target = resolveModule(ctx, spec, file)
+    if (target && !target.startsWith("packages/") && !target.startsWith("types/"))
+      sources.add(target)
+  }
+  return [...sources].sort()
+}
+
+/**
+ * A file that re-exports two or more app files: a barrel, which an `api` list
+ * never names (G3), whatever else the file declares. It would make every file
+ * it passes on public through one entry. One re-exported file is a forwarder,
+ * such as the shim a move leaves at the old path, and adds no file to the API.
+ */
+export function isBarrel(ctx, file) {
+  return barrelSources(ctx, file).length > 1
 }
 
 // ---------------------------------------------------------------- graphs
@@ -941,6 +1341,17 @@ export function largestComponent(graph) {
   }
   for (const node of graph.keys()) if (!indices.has(node)) connect(node)
   return { largest, components }
+}
+
+/**
+ * Every node of a cycle (a strongly connected component of two or more), sorted.
+ * The largest component's size alone would miss a new cycle smaller than it.
+ */
+export function cycleMembers(graph) {
+  return largestComponent(graph)
+    .components.filter((component) => component.length > 1)
+    .flat()
+    .sort()
 }
 
 function dependsOnErrors(manifests, registry) {
@@ -1479,9 +1890,9 @@ export function computeModules(ctx) {
 
   for (const [id, files] of moduleApi)
     for (const file of files)
-      if (isBarrel(ctx.ast(file)))
+      if (isBarrel(ctx, file))
         errors.push(
-          `G3 ${file}: "${id}" lists a barrel as api; list the files it re-exports instead`
+          `G3 ${file}: "${id}" lists a barrel as api (it re-exports ${barrelSources(ctx, file).join(", ")}); import those files directly and list them instead`
         )
 
   const direction = []
@@ -1555,7 +1966,10 @@ export function computeModules(ctx) {
         if (!moduleApi.get(destination.owner)?.has(target)) publicApi.push(`${file} -> ${target}`)
       }
       if (record.typeOnly) continue
-      const contributionKit = destination.class === "shell" && shellApi.has(target)
+      // The kit is for modules building their contributions; foundation and the
+      // kernel import no shell file, listed or not.
+      const contributionKit =
+        source.class === "module" && destination.class === "shell" && shellApi.has(target)
       if (RANK[source.class] < RANK[destination.class] && !contributionKit)
         direction.push(`${file} -> ${destination.node}`)
       if (source.layer === "lib" && destination.layer === "lib") {
@@ -1614,6 +2028,7 @@ export function computeModules(ctx) {
       tableAccess: sorted(tableAccess),
       settingsAccess: sorted(settingsAccess),
       cycles: { largestLibComponent: largestComponent(libGraph).largest },
+      cycleMembers: cycleMembers(libGraph),
       size: {
         modules: classCount("module"),
         experimental: [...manifests.host.values()].filter(
@@ -1636,7 +2051,7 @@ export function computeModules(ctx) {
 }
 
 const BASELINE_NOTE =
-  "Measures of the module gate (scripts/gates/check-modules.mjs, ADR-0250 §14). Every one may only fall: `direction` (G2, blocking since M1), `publicApi` (G3, blocking since M1), `tableAccess` (G4, blocking since M2), `settingsAccess` (G4, blocking since M3), `cycles` (G6), `size` (G7) and `vendorNeutral` (G8). scripts/gates/check-baseline-growth.mjs compares this file against the merge base. Rewrite it with `--write-baseline` only after paying a measure down."
+  "Measures of the module gate (scripts/gates/check-modules.mjs, ADR-0250 §14). Every one may only fall: `direction` (G2, blocking since M1), `publicApi` (G3, blocking since M1), `tableAccess` (G4, blocking since M2), `settingsAccess` (G4, blocking since M3), `cycles` and `cycleMembers` (G6), `size` (G7) and `vendorNeutral` (G8). scripts/gates/check-baseline-growth.mjs compares this file against the merge base. Rewrite it with `--write-baseline` only after paying a measure down."
 
 /** Compare the computed measures with the baseline. */
 export function compare(measures, baseline) {
@@ -1690,7 +2105,14 @@ export function compare(measures, baseline) {
         .map((item) => `  ${item}`)
         .join("\n")}`
     )
-  for (const delta of [direction, publicApi, tableAccess, settingsAccess, vendor])
+  const cycles = listDelta("cycleMembers", measures.cycleMembers ?? [], baseline.cycleMembers)
+  if (cycles.added.length)
+    failures.push(
+      `G6 cycles: ${cycles.added.length} node(s) joined a lib cycle — break the import that closes it (a port, a contribution, or moving the code to its owner); a member that must stay needs a record under scripts/gates/baseline-exceptions/\n${cycles.added
+        .map((node) => `  ${node}`)
+        .join("\n")}`
+    )
+  for (const delta of [direction, publicApi, tableAccess, settingsAccess, vendor, cycles])
     if (delta.repaid.length)
       hints.push(`${delta.name}: ${delta.repaid.length} baselined item(s) repaid`)
   const numbers = [
@@ -1713,6 +2135,7 @@ export function baselineDocument(measures) {
     version: 1,
     note: BASELINE_NOTE,
     cycles: measures.cycles,
+    cycleMembers: measures.cycleMembers,
     size: measures.size,
     direction: measures.direction,
     publicApi: measures.publicApi,

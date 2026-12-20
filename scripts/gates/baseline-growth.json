@@ -554,6 +554,11 @@
           "path": "cycles"
         },
         {
+          "id": "cycle-members",
+          "kind": "length",
+          "path": "cycleMembers"
+        },
+        {
           "id": "size",
           "kind": "eachValue",
           "path": "size"

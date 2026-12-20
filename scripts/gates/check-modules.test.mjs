@@ -16,11 +16,15 @@ import {
   SLASH_COMMAND_FIELDS,
   UI_FIELDS,
   codeownerHandles,
+  codeownersFor,
   compare,
   computeModules,
+  cycleMembers,
   largestComponent,
   main,
+  portsAskedFor,
   readManifest,
+  runsAtLoad,
   settingsKeyUses,
   settingsViewCalls,
   tableAccesses,
@@ -53,6 +57,7 @@ import {
   TOOL_DECLARATION_FIELDS,
   TOOL_EFFECTS,
   declaredPorts,
+  portContractErrors,
   renderRegistries,
 } from "./lib/module-manifests.mjs"
 import { createContext } from "./convergence/counter.mjs"
@@ -190,6 +195,46 @@ test("codeownerHandles reads every assigned handle and ignores comments", () => 
   assert.deepEqual([...handles].sort(), ["@AstroAir", "@MaxQian888", "@team/x"])
 })
 
+test("codeownersFor applies GitHub's pattern rules and lets the last match win", () => {
+  const text = [
+    "* @default",
+    "*.md @docs",
+    "/lib/pet/ @pet",
+    "lib/pet/legacy @legacy",
+    "docs/* @top-docs",
+    "**/fixtures/** @fixtures",
+    "/lib/pet/nobody.ts",
+    "/lib/crew/plan?.ts @plans",
+  ].join("\n")
+  const owners = (path) => [...codeownersFor(text, path)].sort()
+  assert.deepEqual(owners("lib/chat/a.ts"), ["@default"])
+  assert.deepEqual(owners("lib/chat/README.md"), ["@docs"])
+  assert.deepEqual(owners("lib/pet/module.ts"), ["@pet"])
+  assert.deepEqual(owners("lib/pet/legacy/old.ts"), ["@legacy"])
+  assert.deepEqual(owners("docs/intro.ts"), ["@top-docs"])
+  // A wildcard last segment matches at that depth only.
+  assert.deepEqual(owners("docs/guide/intro.ts"), ["@default"])
+  assert.deepEqual(owners("tests/e2e/fixtures/a/b.ts"), ["@fixtures"])
+  // A rule without owners leaves the path to nobody.
+  assert.deepEqual(owners("lib/pet/nobody.ts"), [])
+  assert.deepEqual(owners("lib/crew/plan1.ts"), ["@plans"])
+  assert.deepEqual(owners("lib/crew/plan12.ts"), ["@default"])
+})
+
+test("G1: a manifest owner must own the module's path, not merely appear in CODEOWNERS", () => {
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ modules: "kernel" }),
+    ".github/CODEOWNERS": "* @MaxQian888\n/lib/pet/ @pet-team\n/lib/crew/ @crew-team\n",
+    "lib/modules/define.ts": DEFINE,
+    "lib/pet/module.ts": hostManifest("pet", 'owner: "@crew-team"'),
+    "lib/crew/module.ts": hostManifest("crew", 'owner: "@crew-team"'),
+  })
+  const owners = result.errors.filter((error) => error.includes("CODEOWNERS"))
+  assert.deepEqual(owners, [
+    "lib/pet/module.ts: owner @crew-team does not own lib/pet/module.ts in .github/CODEOWNERS (it assigns @pet-team)",
+  ])
+})
+
 // ------------------------------------------------------------ ownership
 
 test("G1: every file needs a known owner, and a stale row is an error", () => {
@@ -247,6 +292,32 @@ test("G1: the longest path prefix wins", () => {
   assert.equal(result.owners.get("lib/ai/core.ts").owner, "ai")
 })
 
+test("G1: an override may split a directory off a module, never take its manifest", () => {
+  const table = ownership({ modules: "kernel", chat: "kernel" }, [
+    { prefix: "lib/pet/", owner: "chat", why: "takes the whole module" },
+    { prefix: "components/crew/", owner: "chat", why: "takes the UI manifest" },
+    { prefix: "lib/crew/legacy/", owner: "chat", why: "a split, which is fine" },
+  ])
+  const result = run({
+    [OWNERSHIP_FILE]: table,
+    "lib/modules/define.ts": DEFINE,
+    "lib/chat/a.ts": "export const a = 1\n",
+    "lib/pet/module.ts": hostManifest("pet"),
+    "lib/pet/feed.ts": "export const feed = 1\n",
+    "lib/crew/module.ts": hostManifest("crew"),
+    "lib/crew/legacy/old.ts": "export const old = 1\n",
+    "components/crew/module.ui.ts": `import { defineUiModule } from "@/lib/modules/define"
+export default defineUiModule({ id: "crew" })
+`,
+  })
+  const taken = result.errors.filter((error) => error.includes("owns its own manifest"))
+  assert.deepEqual(taken.sort(), [
+    `components/crew/module.ui.ts: the manifest of "crew" is owned by "chat" through components/crew/ (${OWNERSHIP_FILE}); a module owns its own manifest`,
+    `lib/pet/module.ts: the manifest of "pet" is owned by "chat" through lib/pet/ (${OWNERSHIP_FILE}); a module owns its own manifest`,
+  ])
+  assert.equal(result.owners.get("lib/crew/legacy/old.ts").owner, "chat")
+})
+
 // ------------------------------------------------------------ direction
 
 test("G2: the kernel importing a module is an edge; types and the reverse are not", () => {
@@ -263,6 +334,17 @@ test("G2: the kernel importing a module is an edge; types and the reverse are no
   assert.equal(result.owners.get("components/chat/v.ts").node, "chat:ui")
 })
 
+test("G2: an import spelled with .js reaches the .ts source, as TypeScript resolves it", () => {
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ chat: "kernel", pet: "module" }),
+    "lib/chat/a.ts": `import { p } from "@/lib/pet/p.js"\nexport const a = p\n`,
+    "lib/chat/b.ts": `import { q } from "../pet/q.js"\nexport const b = q\n`,
+    "lib/pet/p.ts": "export const p = 1\n",
+    "lib/pet/q.tsx": "export const q = 1\n",
+  })
+  assert.deepEqual(result.measures.direction, ["lib/chat/a.ts -> pet", "lib/chat/b.ts -> pet"])
+})
+
 test("G2: a shell's listed contribution kit is not an edge; an unlisted shell file still is", () => {
   const table = ownership({ pet: "module", settings: "shell" })
   table.subsystems.settings.api = ["components/settings/common/block.tsx"]
@@ -277,6 +359,24 @@ export const S = [Block, shell]
   })
   assert.deepEqual(result.errors, [])
   assert.deepEqual(result.measures.direction, ["components/pet/section.tsx -> settings"])
+})
+
+test("G2: only a module may import a shell's contribution kit; foundation and the kernel may not", () => {
+  const table = ownership({ base: "foundation", chat: "kernel", pet: "module", settings: "shell" })
+  table.subsystems.settings.api = ["components/settings/common/block.tsx"]
+  const kit = `import { Block } from "@/components/settings/common/block"\nexport const S = Block\n`
+  const result = run({
+    [OWNERSHIP_FILE]: table,
+    "lib/base/use.ts": kit,
+    "lib/chat/use.ts": kit,
+    "components/pet/section.tsx": kit,
+    "components/settings/common/block.tsx": "export const Block = 1\n",
+  })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.measures.direction, [
+    "lib/base/use.ts -> settings",
+    "lib/chat/use.ts -> settings",
+  ])
 })
 
 test("api files: owned by the row, never foundation's, and a kernel member lists only its UI", () => {
@@ -358,7 +458,56 @@ test("G3: an api file may forward one module but never be a barrel", () => {
     "lib/pet/other.ts": "export const b = 1\n",
   })
   assert.deepEqual(declarationErrors(result), [
-    'G3 lib/pet/index.ts: "pet" lists a barrel as api; list the files it re-exports instead',
+    'G3 lib/pet/index.ts: "pet" lists a barrel as api (it re-exports lib/pet/impl.ts, lib/pet/other.ts); import those files directly and list them instead',
+  ])
+})
+
+test("G3: a barrel is two or more re-exported modules, whatever else the file declares", () => {
+  const table = ownership({ modules: "kernel", pet: "module" })
+  table.subsystems.pet.api = ["lib/pet/padded.ts", "lib/pet/rebound.ts", "lib/pet/types.ts"]
+  const result = run({
+    [OWNERSHIP_FILE]: table,
+    "lib/modules/define.ts": DEFINE,
+    // Two re-exports and one local export: still a barrel.
+    "lib/pet/padded.ts": `export * from "./impl"\nexport { b } from "./other"\nexport const local = 1\n`,
+    // Imported bindings exported again count as re-exports.
+    "lib/pet/rebound.ts": `import { a } from "./impl"\nimport other from "./other"\nexport { a }\nexport default other\n`,
+    // Several re-exports of one module, beside its own code: a forwarder.
+    "lib/pet/types.ts": `export type { A } from "./impl"\nexport { a } from "./impl"\nexport type Own = 1\n`,
+    "lib/pet/impl.ts": "export const a = 1\nexport type A = 1\n",
+    "lib/pet/other.ts": "export const b = 1\nexport default b\n",
+  })
+  assert.deepEqual(declarationErrors(result).sort(), [
+    'G3 lib/pet/padded.ts: "pet" lists a barrel as api (it re-exports lib/pet/impl.ts, lib/pet/other.ts); import those files directly and list them instead',
+    'G3 lib/pet/rebound.ts: "pet" lists a barrel as api (it re-exports lib/pet/impl.ts, lib/pet/other.ts); import those files directly and list them instead',
+  ])
+})
+
+test("G3: passing on a package or types/** is not a barrel; two app files are", () => {
+  const table = ownership({ modules: "kernel", pet: "module" })
+  table.subsystems.pet.api = ["lib/pet/contract.ts", "lib/pet/mixed.ts", "lib/pet/twice.ts"]
+  const result = run({
+    [OWNERSHIP_FILE]: table,
+    "lib/modules/define.ts": DEFINE,
+    // A package, types/** and one app file: one app file, so a forwarder.
+    "lib/pet/contract.ts": [
+      'export type { Shape } from "@cognia/plugin-contract/types/pet"',
+      'export type { T } from "@/types/pet/t"',
+      'export { a } from "./impl"',
+      'export { useState } from "react"',
+      "",
+    ].join("\n"),
+    // One app file spelled two ways is still one file.
+    "lib/pet/mixed.ts": `export { a } from "./impl"\nexport type { A } from "@/lib/pet/impl"\n`,
+    // Two app files, one of them another module's: a barrel.
+    "lib/pet/twice.ts": `export { a } from "./impl"\nexport { t } from "@/lib/twin/t"\n`,
+    "lib/pet/impl.ts": "export const a = 1\nexport type A = 1\n",
+    "lib/twin/t.ts": "export const t = 1\n",
+    "types/pet/t.ts": "export type T = 1\n",
+    "packages/plugin-contract/src/types/pet.ts": "export type Shape = 1\n",
+  })
+  assert.deepEqual(declarationErrors(result), [
+    'G3 lib/pet/twice.ts: "pet" lists a barrel as api (it re-exports lib/pet/impl.ts, lib/twin/t.ts); import those files directly and list them instead',
   ])
 })
 
@@ -967,19 +1116,63 @@ test("validateUiManifest checks effects: named once each, loaded lazily", () => 
   assert.ok(errors.some((error) => error.startsWith("effects[0].load is a lazy entry")))
 })
 
+/** A port contract file: an interface, and its own id added to `map`. */
+const contract = (id, map = "PortMap") =>
+  `export interface Port { x: 1 }\ndeclare module "@/lib/modules/ports" {\n  interface ${map} {\n    "${id}": Port\n  }\n}\n`
+
 test("declaredPorts reads one port per contract file under types/modules/ports/", () => {
+  const sources = {
+    "types/modules/ports/speech.ts": contract("speech"),
+    "types/modules/ports/ocr.ts": contract("ocr"),
+    "types/modules/ports/speech.test.ts": contract("speech"),
+    "types/modules/ports/nested/x.ts": contract("x"),
+    "types/modules/other.ts": contract("other"),
+  }
   assert.deepEqual(
-    [
-      ...declaredPorts([
-        "types/modules/ports/speech.ts",
-        "types/modules/ports/ocr.ts",
-        "types/modules/ports/speech.test.ts",
-        "types/modules/ports/nested/x.ts",
-        "types/modules/other.ts",
-      ]).keys(),
-    ].sort(),
+    [...declaredPorts(Object.keys(sources), (file) => sources[file]).keys()].sort(),
     ["ocr", "speech"]
   )
+})
+
+test("a contract file declares a port only by adding its own id to PortMap or PortCollectionMap", () => {
+  const sources = {
+    "types/modules/ports/speech.ts": contract("speech"),
+    // The right name, an interface, and no PortMap entry: loadPort cannot name it.
+    "types/modules/ports/sample.ts": "export interface SamplePort { run(): void }\n",
+    // An entry outside the ports module's augmentation does not count either.
+    "types/modules/ports/stray.ts": "interface PortMap { stray: 1 }\n",
+    "types/modules/ports/twice.ts":
+      'declare module "@/lib/modules/ports" {\n  interface PortMap { twice: T }\n  interface PortCollectionMap { twice: T }\n}\n',
+    "types/modules/ports/greedy.ts":
+      'declare module "@/lib/modules/ports" {\n  interface PortMap { greedy: G; "other-port": O }\n}\n',
+  }
+  const read = (file) => sources[file]
+  assert.deepEqual([...declaredPorts(Object.keys(sources), read)].sort(), [
+    ["greedy", "one"],
+    ["speech", "one"],
+  ])
+  assert.deepEqual(portContractErrors(Object.keys(sources), read).sort(), [
+    'types/modules/ports/greedy.ts: adds "other-port"; a contract file declares only its own port, "greedy"',
+    'types/modules/ports/sample.ts: adds no "sample" entry to PortMap or PortCollectionMap in `declare module "@/lib/modules/ports"`, so it declares no port',
+    'types/modules/ports/stray.ts: adds no "stray" entry to PortMap or PortCollectionMap in `declare module "@/lib/modules/ports"`, so it declares no port',
+    'types/modules/ports/twice.ts: adds "twice" to both PortMap and PortCollectionMap',
+  ])
+  // A provider registered against the file of the same name is refused.
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ modules: "kernel" }),
+    "lib/modules/define.ts": DEFINE,
+    "types/modules/ports/sample.ts": sources["types/modules/ports/sample.ts"],
+    "lib/pet/module.ts": hostManifest(
+      "pet",
+      'provides: [{ port: "sample", load: () => import("./sample") }]'
+    ),
+    "lib/pet/sample.ts": "export const port = 123\n",
+  })
+  for (const expected of [
+    'types/modules/ports/sample.ts: adds no "sample" entry to PortMap or PortCollectionMap in `declare module "@/lib/modules/ports"`, so it declares no port',
+    'lib/pet/module.ts: provides[0].port "sample" has no contract types/modules/ports/sample.ts',
+  ])
+    assert.ok(result.errors.includes(expected), `missing: ${expected}\n${result.errors.join("\n")}`)
 })
 
 test("declaredPorts tells a collection port (PortCollectionMap) from a one-provider port", () => {
@@ -992,8 +1185,6 @@ test("declaredPorts tells a collection port (PortCollectionMap) from a one-provi
   const ports = declaredPorts(Object.keys(sources), (file) => sources[file])
   assert.equal(ports.get("speech"), "one")
   assert.equal(ports.get("docs-provider"), "many")
-  // Without a reader every port counts as one-provider.
-  assert.equal(declaredPorts(Object.keys(sources)).get("docs-provider"), "one")
 })
 
 test("validateHostManifest checks provides and requires against the declared ports", () => {
@@ -1030,14 +1221,62 @@ test("validateHostManifest checks provides and requires against the declared por
   assert.deepEqual(check({ provides: "speech" }), ["provides is a list of port provisions"])
 })
 
+test("portsAskedFor follows the reader's binding, not its name", () => {
+  const source = `import { loadPort as ask, usePort } from "@/lib/modules/ports"
+import * as ports from "@/lib/modules/ports"
+import { usePort as useIt } from "@/hooks/modules/use-port"
+import { readPort as notAReader } from "@/lib/elsewhere"
+
+export const renamed = () => ask("speech")
+export const viaNamespace = () => ports.readPort("ocr")
+export const hook = () => useIt("vision")
+
+// A function of the same name the file declares itself reads no port.
+function readPort(value) {
+  return value
+}
+export const local = () => readPort("not-a-port")
+export const elsewhere = () => notAReader("also-not")
+
+export async function dynamic() {
+  const { loadPort: lp } = await import("@/lib/modules/ports")
+  const [{ readPortCollection }, other] = await Promise.all([
+    import("@/lib/modules/ports"),
+    import("@/lib/elsewhere"),
+  ])
+  const namespace = await import("@/lib/modules/ports")
+  await import("@/lib/modules/ports").then(({ loadPortCollection }) => loadPortCollection("docs"))
+  await import("@/lib/modules/ports").then((m) => m.loadPort("forge"))
+  return [lp("speech-2"), readPortCollection("voices"), namespace.readPort("tts"), other]
+}
+
+// A parameter shadows the import inside its function.
+export function shadowed(ask) {
+  return ask("shadowed")
+}
+`
+  const file = ts.createSourceFile("lib/pet/use.ts", source, ts.ScriptTarget.Latest, true)
+  const readers = new Set(["@/lib/modules/ports", "@/hooks/modules/use-port"])
+  assert.deepEqual([...portsAskedFor(file, (spec) => readers.has(spec))].sort(), [
+    "docs",
+    "forge",
+    "ocr",
+    "speech",
+    "speech-2",
+    "tts",
+    "vision",
+    "voices",
+  ])
+})
+
 test("ports: a provider exports `port`, one module provides each, and requires equals what files ask for", () => {
   const result = run({
     [OWNERSHIP_FILE]: ownership({ modules: "kernel" }),
     "lib/modules/define.ts": DEFINE,
     "lib/modules/ports.ts": "export async function loadPort(id) { return id }\n",
-    "types/modules/ports/speech.ts": "export interface SpeechPort { x: 1 }\n",
-    "types/modules/ports/ocr.ts": "export interface OcrPort { x: 1 }\n",
-    "types/modules/ports/vision.ts": "export interface VisionPort { x: 1 }\n",
+    "types/modules/ports/speech.ts": contract("speech"),
+    "types/modules/ports/ocr.ts": contract("ocr"),
+    "types/modules/ports/vision.ts": contract("vision"),
     // Provides speech, but its file exports no `port`.
     "lib/speech/module.ts": hostManifest(
       "speech",
@@ -1996,6 +2235,23 @@ test("the tool registry carries each module's declarations and lazily imports it
   assert.ok(!files[GENERATED_HOST].includes("generated/tools"))
 })
 
+test("G3: a port provider file is never api, so no module imports the implementation", () => {
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({ modules: "kernel" }),
+    "lib/modules/define.ts": DEFINE,
+    "types/modules/ports/speech.ts": contract("speech"),
+    "lib/speech/module.ts": hostManifest(
+      "speech",
+      'provides: [{ port: "speech", load: () => import("./port") }], api: ["lib/speech/port.ts", "lib/speech/voices.ts"]'
+    ),
+    "lib/speech/port.ts": "export const port = { say: () => undefined }\n",
+    "lib/speech/voices.ts": "export const voices = []\n",
+  })
+  assert.deepEqual(declarationErrors(result), [
+    'G3 lib/speech/module.ts: api lists lib/speech/port.ts, the provider of port "speech"; other modules ask the port for it',
+  ])
+})
+
 test("ports: a collection port takes a member from every module, and its framework asks without requires", () => {
   const result = run({
     [OWNERSHIP_FILE]: ownership({ modules: "kernel", docs: "kernel" }),
@@ -2128,6 +2384,54 @@ test("G7: the registries load what the manifests import eagerly, nothing lazy", 
   assert.equal(result.measures.size.registryEagerFiles, 1)
 })
 
+test("G7: an import() that runs as the module loads is eager", () => {
+  const tree = moduleTree()
+  tree["lib/modules/define.ts"] = `void import("./eager")\n${tree["lib/modules/define.ts"]}`
+  tree["lib/modules/eager.ts"] = "export const eager = 1\n"
+  assert.equal(run(tree).measures.size.registryEagerFiles, 2)
+})
+
+test("runsAtLoad: top level, IIFEs and static initializers run; function bodies wait", () => {
+  const source = [
+    'void import("./top")',
+    'await import("./awaited")',
+    'const required = require("./required");',
+    '(async () => { await import("./iife") })();',
+    'void (function () { return import("./named-iife") })()',
+    'export const later = () => import("./arrow")',
+    'function hoisted() { return import("./declared") }',
+    'setTimeout(() => import("./callback"), 0)',
+    'class Holder { static field = import("./static"); instance = import("./instance"); static { void import("./block") } method() { return import("./method") } }',
+    "",
+  ].join("\n")
+  const ast = ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true)
+  const calls = new Map()
+  const walk = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    )
+      calls.set(node.arguments[0].text, runsAtLoad(node))
+    ts.forEachChild(node, walk)
+  }
+  walk(ast)
+  assert.deepEqual(Object.fromEntries(calls), {
+    "./top": true,
+    "./awaited": true,
+    "./required": true,
+    "./iife": true,
+    "./named-iife": true,
+    "./arrow": false,
+    "./declared": false,
+    "./callback": false,
+    "./static": true,
+    "./instance": false,
+    "./block": true,
+    "./method": false,
+  })
+})
+
 test("G7: another data-only module does not count as eager growth", () => {
   const tree = moduleTree()
   tree["lib/second/module.ts"] = [
@@ -2240,6 +2544,7 @@ export const CONNECTOR_VENDORS: Contribution[] = [lark, slack, helper]
 const MEASURES = {
   direction: ["a -> b", "c -> d"],
   cycles: { largestLibComponent: 5 },
+  cycleMembers: ["a", "b", "c", "d", "e"],
   size: {
     modules: 2,
     experimental: 0,
@@ -2332,6 +2637,41 @@ test("G6, G7 and G8 fail on growth and hint when paid down", () => {
   assert.deepEqual(paid.failures, [])
   assert.ok(paid.hints.includes("size.tables: 2 < baseline 3"))
 })
+
+test("G6: a new cycle smaller than the largest fails; every member is recorded", () => {
+  // An existing three-node cycle, and a new independent two-node one.
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({
+      a: "kernel",
+      b: "kernel",
+      c: "kernel",
+      x: "kernel",
+      y: "kernel",
+    }),
+    "lib/a/m.ts": `import { b } from "@/lib/b/m"\nexport const a = b\n`,
+    "lib/b/m.ts": `import { c } from "@/lib/c/m"\nexport const b = c\n`,
+    "lib/c/m.ts": `import { a } from "@/lib/a/m"\nexport const c = a\n`,
+    "lib/x/m.ts": `import { y } from "@/lib/y/m"\nexport const x = y\n`,
+    "lib/y/m.ts": `import { x } from "@/lib/x/m"\nexport const y = x\n`,
+  })
+  assert.equal(result.measures.cycles.largestLibComponent, 3)
+  assert.deepEqual(result.measures.cycleMembers, ["a", "b", "c", "x", "y"])
+  const before = { ...MEASURES, cycles: { largestLibComponent: 3 }, cycleMembers: ["a", "b", "c"] }
+  const grown = compare({ ...MEASURES, ...pick(result.measures) }, before)
+  assert.ok(
+    grown.failures.some((f) => f.startsWith("G6 cycles: 2 node(s) joined a lib cycle")),
+    grown.failures.join("\n")
+  )
+  assert.ok(!grown.failures.some((f) => f.startsWith("G6 cycles.largestLibComponent")))
+  const paid = compare({ ...MEASURES, cycleMembers: ["a", "b"] }, MEASURES)
+  assert.deepEqual(paid.failures, [])
+  assert.ok(paid.hints.includes("cycleMembers: 3 baselined item(s) repaid"))
+  // A node's self-import is not a cycle.
+  assert.deepEqual(cycleMembers(new Map([["solo", new Set(["solo"])]])), [])
+})
+
+/** The G6 measures of a run, to lay over a baseline's. */
+const pick = (measures) => ({ cycles: measures.cycles, cycleMembers: measures.cycleMembers })
 
 test("main writes a baseline, then passes against it", () => {
   const root = fixture({

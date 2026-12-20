@@ -83,6 +83,8 @@ import type {
   SidebarNavMeta,
 } from "@cognia/plugin-contract/types/shell/sidebar"
 
+import type { PortCollectionId, PortCollectionMap, PortId, PortMap } from "@/lib/modules/ports"
+
 /** A lazy entry. The only kind of code a manifest may hold. */
 export type LazyModule<T = unknown> = () => Promise<T>
 
@@ -749,9 +751,19 @@ export interface ModuleToolsEntry {
   load: LazyModule<ModuleToolsModule>
 }
 
+/** A port id: one a contract adds to `PortMap` or, for a collection port, to `PortCollectionMap`. */
+export type AnyPortId = PortId | PortCollectionId
+
+/** The contract of port `K`: the implementation, or one member of a collection port. */
+export type PortContract<K extends AnyPortId> = K extends PortId
+  ? PortMap[K]
+  : K extends PortCollectionId
+    ? PortCollectionMap[K]
+    : never
+
 /** What a port provision's `load` resolves to: the implementation, as `port`. */
-export interface ModulePortModule {
-  port: unknown
+export interface ModulePortModule<K extends AnyPortId = AnyPortId> {
+  port: PortContract<K>
 }
 
 /**
@@ -762,10 +774,17 @@ export interface ModulePortModule {
  * except a collection port (`PortCollectionMap`, such as `docs-provider`),
  * where every providing module adds one member.
  */
-export interface ModulePortProvision {
-  port: string
-  load: LazyModule<ModulePortModule>
+export interface ModulePortProvision<K extends AnyPortId = AnyPortId> {
+  port: K
+  load: LazyModule<ModulePortModule<K>>
 }
+
+/**
+ * A provision as a manifest writes it: one member per declared port, so the
+ * id picks the contract and a file exporting anything else as `port` fails
+ * the typecheck.
+ */
+export type BoundPortProvision = { [K in AnyPortId]: ModulePortProvision<K> }[AnyPortId]
 
 /** A contribution the shell or kernel collects lazily. */
 export interface ModuleContribution {
@@ -820,7 +839,7 @@ export interface HostModuleManifest {
   dependsOn?: readonly string[]
   /** Concrete public files other modules may import (G3). Never a barrel. */
   api?: readonly string[]
-  provides?: readonly ModulePortProvision[]
+  provides?: readonly BoundPortProvision[]
   /**
    * Ports this module's files ask `lib/modules/ports.ts` for; a trailing `?`
    * marks one it copes without (`"ocr?"`). Exactly the ports its files ask

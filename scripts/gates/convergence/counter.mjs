@@ -184,6 +184,8 @@ export function resolveModule(ctx, spec, from) {
   } else return null
   if (base.startsWith("../")) return null
   for (const candidate of [
+    // `./x.js` names the `./x.ts` source, as TypeScript's resolution reads it.
+    ...reg.tsSourcesFor(base),
     base,
     ...[".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.tsx", "/index.js"].map(
       (ext) => base + ext

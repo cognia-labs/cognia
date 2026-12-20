@@ -1,4 +1,4 @@
-import type { HostModuleManifest } from "./manifest-types"
+import type { HostModuleManifest, ModulePortModule } from "./manifest-types"
 import {
   __resetPortsForTesting,
   __setPortForTesting,
@@ -37,7 +37,7 @@ function provider(
     id,
     kind: "module",
     stage,
-    provides: [{ port: "test.echo", load: load as () => Promise<{ port: unknown }> }],
+    provides: [{ port: "test.echo", load: load as () => Promise<ModulePortModule<"test.echo">> }],
   }
 }
 
@@ -147,7 +147,9 @@ describe("collection ports", () => {
       id,
       kind: "module",
       stage,
-      provides: [{ port: "test.voices", load: load as () => Promise<{ port: unknown }> }],
+      provides: [
+        { port: "test.voices", load: load as () => Promise<ModulePortModule<"test.voices">> },
+      ],
     }
   }
   const loud: EchoPort = { echo: (text) => text.toUpperCase() }

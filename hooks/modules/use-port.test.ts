@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import type { HostModuleManifest } from "@/lib/modules/manifest-types"
+import type { HostModuleManifest, ModulePortModule } from "@/lib/modules/manifest-types"
 import {
   __resetPortsForTesting,
   __setPortForTesting,
@@ -32,7 +32,9 @@ function providing(load: () => Promise<unknown>): HostModuleManifest[] {
       id: "greeting",
       kind: "module",
       stage: "stable",
-      provides: [{ port: "test.greeter", load: load as () => Promise<{ port: unknown }> }],
+      provides: [
+        { port: "test.greeter", load: load as () => Promise<ModulePortModule<"test.greeter">> },
+      ],
     },
   ]
 }

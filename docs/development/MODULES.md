@@ -40,12 +40,17 @@ only literals and lazy `() => import("…")` entries.
 
   A shell's contribution kit (settings section parts, search provider helpers)
   is listed as that shell's `api` in the ownership table, so modules may import
-  it.
+  it. Foundation and the kernel may not: for them a kit file is a shell file
+  like any other.
 
 - **G3, public API.** An import into or out of a manifest module must reach
   `types/**` or a file the target lists as `api`. An `api` file is never a
-  barrel. If you need another module's internal file, add it to the owner's
-  `api`; do not baseline the import.
+  barrel: a file that re-exports two or more of the app's own files, whatever
+  else it declares, because it would make every file it passes on public
+  through one entry. Passing on a package (`@cognia/*`, npm) or `types/**`,
+  which every module may import anyway, does not count. If you need another
+  module's internal file, add it to the owner's `api`; do not baseline the
+  import.
 - **G4, declared = actual.**
   - `dependsOn` names exactly the modules the files import, and `requires`
     exactly the ports they ask for.
@@ -336,13 +341,18 @@ A `per-call` tool must also be on `PER_CALL_PLUGIN_TOOL_NAMES`
     list.
   - At most one `identity` slot exists.
   - Every required port has a provider.
-- **G6 cycles.** `dependsOn` is acyclic, and the largest `lib/` cycle only
-  shrinks.
+- **G6 cycles.** `dependsOn` is acyclic, the largest `lib/` cycle only
+  shrinks, and no owner joins a `lib/` cycle: `cycleMembers` in the baseline
+  lists every member of every cycle, so a new cycle fails even when it is
+  smaller than the largest.
 - **G7 size.** These counts only shrink:
   - modules and experimental modules;
   - Dexie tables and unclaimed tables;
   - single-user data files;
   - `SettingsState` members and settings-store importers;
-  - eagerly loaded registry files.
+  - eagerly loaded registry files: what the manifests import statically, plus
+    any `import()` or `require()` that runs as a module is evaluated (top
+    level, an IIFE, a static initializer). A `() => import("…")` entry stays
+    lazy.
 - **G8 vendors.** Framework directories (IM connectors, cloud documents, issue
   sync, backup, scheduling) neither name nor import a vendor.

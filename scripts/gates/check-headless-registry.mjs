@@ -122,6 +122,8 @@ export function resolveSpecifier(spec, fromFile) {
   else if (spec.startsWith(".")) base = resolve(dirname(fromFile), spec)
   else return null
   for (const candidate of [
+    // TypeScript resolves `./x.js` to the `./x.ts` source it compiles to.
+    ...tsSourcesFor(base),
     `${base}.ts`,
     `${base}.tsx`,
     join(base, "index.ts"),
@@ -130,6 +132,19 @@ export function resolveSpecifier(spec, fromFile) {
     if (existsSync(candidate)) return candidate
   }
   return null
+}
+
+/**
+ * The TypeScript sources a JavaScript-extension specifier names, in the order
+ * TypeScript tries them: `x.js` → `x.ts`, `x.tsx`; `x.jsx` → `x.tsx`;
+ * `x.mjs` → `x.mts`; `x.cjs` → `x.cts`. Empty for any other path.
+ */
+export function tsSourcesFor(path) {
+  const match = /\.([cm]?)js(x?)$/.exec(path)
+  if (!match) return []
+  const stem = path.slice(0, -match[0].length)
+  if (match[1]) return [`${stem}.${match[1]}ts`]
+  return match[2] ? [`${stem}.tsx`] : [`${stem}.ts`, `${stem}.tsx`]
 }
 
 /**

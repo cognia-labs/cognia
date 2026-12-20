@@ -21,10 +21,22 @@ import {
   readExclusions,
   reconcile,
   stripComments,
+  tsSourcesFor,
   uiOnlyKey,
 } from "./check-headless-registry.mjs"
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
+
+describe("tsSourcesFor", () => {
+  it("names the TypeScript sources a JavaScript extension compiles from, in TypeScript's order", () => {
+    assert.deepEqual(tsSourcesFor("/r/lib/a.js"), ["/r/lib/a.ts", "/r/lib/a.tsx"])
+    assert.deepEqual(tsSourcesFor("/r/lib/a.jsx"), ["/r/lib/a.tsx"])
+    assert.deepEqual(tsSourcesFor("/r/lib/a.mjs"), ["/r/lib/a.mts"])
+    assert.deepEqual(tsSourcesFor("/r/lib/a.cjs"), ["/r/lib/a.cts"])
+    assert.deepEqual(tsSourcesFor("/r/lib/a"), [])
+    assert.deepEqual(tsSourcesFor("/r/lib/a.ts"), [])
+  })
+})
 
 describe("EFFECT_PATTERN", () => {
   it("matches effect-shaped names", () => {

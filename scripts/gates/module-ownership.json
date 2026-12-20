@@ -1164,6 +1164,11 @@
       "why": "The public route group's layout mounts the public document frame, so the shell owns it with the frame."
     },
     {
+      "prefix": "app/(window)/layout.",
+      "owner": "shell",
+      "why": "The secondary-window route group's layout mounts the lightweight provider frame (the initializers shell's kit) instead of the application frame, so the shell owns it with the frame."
+    },
+    {
       "prefix": "app/not-found.",
       "owner": "shell",
       "why": "The root not-found page picks a frame: the public one on the web, the application frame, loaded on demand, inside a native shell."
