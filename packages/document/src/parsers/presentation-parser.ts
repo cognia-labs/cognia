@@ -6,8 +6,10 @@
 import { DEFAULT_DOCUMENT_LIMITS, DocumentLimitError } from "../limits"
 import {
   childElements,
+  decodeXmlEntities,
   findElement,
   findElements,
+  formatTitleAuthorEmbeddableContent,
   isElement,
   parseXmlTree,
   textContent,
@@ -154,17 +156,7 @@ export async function parsePresentationFile(file: File): Promise<PresentationPar
  * Build embedding-friendly text from parsed presentation result.
  */
 export function extractPresentationEmbeddableContent(result: PresentationParseResult): string {
-  const parts: string[] = []
-
-  if (result.metadata.title) {
-    parts.push(`Title: ${result.metadata.title}`)
-  }
-  if (result.metadata.author) {
-    parts.push(`Author: ${result.metadata.author}`)
-  }
-
-  parts.push(result.text)
-  return parts.join("\n\n")
+  return formatTitleAuthorEmbeddableContent(result)
 }
 
 function getSlideNumber(path: string): number {
@@ -237,15 +229,4 @@ function parseXmlDate(value?: string): Date | undefined {
   }
   const parsed = new Date(value)
   return Number.isNaN(parsed.getTime()) ? undefined : parsed
-}
-
-function decodeXmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 }

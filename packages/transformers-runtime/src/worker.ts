@@ -135,6 +135,23 @@ async function getPipeline(
       // This is the only heavy runtime import. It runs after an explicit request,
       // never when the app, package, manager, or worker module starts.
       const runtime = await import("@huggingface/transformers")
+      // Keep Transformers.js's platform-specific ONNX variant and cache its
+      // files by version, but load them from the static export (desktop CSP).
+      const { wasm, versions } = runtime.env.backends.onnx
+      const paths = wasm?.wasmPaths
+      if (
+        wasm &&
+        typeof paths === "object" &&
+        paths.wasm &&
+        paths.mjs &&
+        !String(paths.mjs).startsWith("blob:")
+      ) {
+        const staged = (path: string | URL) => {
+          const file = new URL(path).pathname.split("/").pop()
+          return new URL(`/transformers/${file}?v=${versions?.web}`, self.location.href).href
+        }
+        wasm.wasmPaths = { wasm: staged(paths.wasm), mjs: staged(paths.mjs) }
+      }
       const pipeline = runtime.pipeline as unknown as PipelineFactory
       return await pipeline(task, modelId, {
         device,
@@ -229,6 +246,9 @@ const REMOTE_MEDIA_TASKS = new Set<TransformersTask>([
 
 function containsRemoteUrl(value: unknown): boolean {
   if (typeof value === "string") return /^https?:\/\//i.test(value.trim())
+  // Typed PCM has no URL fields. Enumerating every sample of a five-minute
+  // recording as object properties would allocate millions of boxed values.
+  if (ArrayBuffer.isView(value)) return false
   if (Array.isArray(value)) return value.some(containsRemoteUrl)
   if (value && typeof value === "object") return Object.values(value).some(containsRemoteUrl)
   return false

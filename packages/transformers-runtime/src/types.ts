@@ -66,6 +66,8 @@ export interface TransformersInferenceOptions extends TransformersRequestOptions
   maxLength?: number
   language?: string
   returnTimestamps?: boolean | "word"
+  /** Whisper window duration. The pipeline overlaps windows and merges tokens. */
+  chunkLengthSeconds?: number
   candidateLabels?: string[]
   hypothesisTemplate?: string
 }

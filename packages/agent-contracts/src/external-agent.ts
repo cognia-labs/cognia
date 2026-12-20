@@ -2578,11 +2578,15 @@ export interface ExternalAgentToolUseStartEvent extends ExternalAgentEventBase {
 export interface ExternalAgentToolMetadata {
   /** Native child navigation is read-only; execution remains owned by the parent. */
   nativeSubagent?: {
-    runtime: "goose"
+    runtime: "goose" | "opencode"
     parentSessionId: string
     sessionId: string
     readOnly: true
   }
+  /** Owning parent tool call id for nested executions (e.g. Pi codemode calls). */
+  parentToolCallId?: string
+  /** Monotonic tool execution time in milliseconds when reported by the runtime. */
+  durationMs?: number
   kind?: AcpToolCallKind
   readOnlyHint?: boolean | null
   locations?: AcpToolCallLocation[]

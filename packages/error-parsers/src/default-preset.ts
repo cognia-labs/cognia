@@ -17,7 +17,7 @@ import { networkErrorParser } from "./parsers/network-error-parser"
 import { apiStatusErrorParser } from "./parsers/api-status-error-parser"
 import { runtimeErrorParser } from "./parsers/runtime-error-parser"
 
-function processTextNodes(
+export function processTextNodes(
   nodes: ParsedNode[],
   parser: { parse(text: string): ParsedError | null }
 ): ParsedNode[] {

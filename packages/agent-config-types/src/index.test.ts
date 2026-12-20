@@ -108,3 +108,11 @@ it("reads every runtime surface digest input under a send option's own name", ()
     : false = true
   expect(everyInputIsASendOption).toBe(true)
 })
+
+it("uses the shared dictation settings type while tolerating legacy rows without a binding", () => {
+  type Shared = import("@cognia/plugin-contract/types/agent-config/index").AppSettings
+  const legacy: Shared["dictation"] = { source: "provider", allowUpload: true }
+  const granted: AppSettings["dictation"] = { ...legacy, uploadBinding: "endpoint" }
+  expect(legacy.uploadBinding).toBeUndefined()
+  expect(granted.uploadBinding).toBe("endpoint")
+})

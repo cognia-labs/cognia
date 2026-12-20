@@ -12,6 +12,7 @@
 
 import { bytesToDataUrl, isPdfMimeType, normalizeImage, parsePageRanges } from "../image-prep"
 import { OcrError } from "../errors"
+import { markdownToPlainText } from "./_llm-vision"
 import {
   MISTRAL_OCR_DEFAULT_MODEL,
   type OcrInput,
@@ -138,22 +139,6 @@ export async function mistralExtract(
           }
         : undefined,
   }
-}
-
-/**
- * Strip common Markdown decorations to produce plain text. Lightweight on
- * purpose — providers that return bbox / structured blocks ship their own
- * `text` field; for Mistral we synthesize it from the Markdown.
- */
-function markdownToPlainText(markdown: string): string {
-  return markdown
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .trim()
 }
 
 /** Default provider instance used by the shared registry. */

@@ -6319,7 +6319,16 @@ export class AcpClientAdapter extends BaseProtocolAdapter {
           // Native timestamps are nullable; local activity remains a required Date.
           if (update.updatedAt !== undefined) metadata.acpUpdatedAt = update.updatedAt
           if (update._meta === null) delete metadata.acpSessionInfo
-          else if (update._meta !== undefined) metadata.acpSessionInfo = { ...update._meta }
+          else if (update._meta !== undefined) {
+            const merged: Record<string, unknown> = {
+              ...((metadata.acpSessionInfo as Record<string, unknown> | undefined) ?? {}),
+            }
+            for (const [k, v] of Object.entries(update._meta)) {
+              if (v === null) delete merged[k]
+              else merged[k] = v
+            }
+            metadata.acpSessionInfo = merged
+          }
           infoSession.metadata = metadata
           if (typeof update.updatedAt === "string") {
             const ts = new Date(update.updatedAt)

@@ -381,6 +381,14 @@ export function installGlobalErrorHandlers(
   return makeDisposer()
 }
 
+/** Whether global error handlers are currently installed on `target` (or `window`). */
+export function isGlobalErrorCaptureInstalled(target?: GlobalErrorTarget): boolean {
+  const resolved =
+    target ?? (typeof window !== "undefined" ? (window as unknown as GlobalErrorTarget) : undefined)
+  if (!resolved) return activeHandlers.size > 0
+  return activeHandlers.has(resolved)
+}
+
 /** Test-only: tear down any active handlers (clearing pending timers) and reset state. */
 export function resetGlobalErrorHandlersForTest(): void {
   const entries = [...activeHandlers.values()]

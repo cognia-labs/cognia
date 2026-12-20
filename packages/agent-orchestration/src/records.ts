@@ -93,6 +93,17 @@ export interface AgentTeamResourceUsage {
   completionTokens: number
   totalTokens: number
   costUsd?: number
+  /**
+   * Completed turns whose tokens were not reported, or reported as a lower
+   * bound. While it is above zero the token counts are a floor, not a total.
+   */
+  unmeteredTurns?: number
+  /**
+   * Completed turns with no established cost: an unknown price, no usage, or
+   * spend another ledger books (a Cognia gateway). While it is above zero
+   * `costUsd` is a floor, not the run's bill.
+   */
+  unpricedTurns?: number
   wallTimeMs: number
   toolTimeMs: number
   attempts: number

@@ -427,10 +427,12 @@ function replaceMatches<T extends TextMatch>(
 function isLikelyBankCard(candidate: string): boolean {
   const digits = candidate.replace(/[ -]/g, "")
   if (digits.startsWith("1") && digits.length !== 15) return false
-  return luhn(digits)
+  return passesLuhn(digits)
 }
 
-function luhn(digits: string): boolean {
+/** Luhn mod-10 checksum over an ASCII digit string (non-empty). */
+export function passesLuhn(digits: string): boolean {
+  if (digits.length === 0) return false
   let sum = 0
   let alt = false
   for (let i = digits.length - 1; i >= 0; i--) {

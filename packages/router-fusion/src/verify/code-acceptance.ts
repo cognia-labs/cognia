@@ -26,6 +26,7 @@
  * - it must say which sandbox tier ran it.
  */
 
+import { aggregateVerificationChecks as aggregate } from "../workflows/shared"
 import {
   CONTRACT_SCHEMA_VERSION,
   VerificationReportSchema,
@@ -107,12 +108,6 @@ function runtimeCheck(
     executed_by: "runtime",
     artifact_refs: [...artifact_refs],
   }
-}
-
-function aggregate(checks: readonly VerificationCheck[]): VerificationReport["status"] {
-  if (checks.some((c) => c.status === "failed")) return "failed"
-  if (checks.some((c) => c.status === "inconclusive")) return "inconclusive"
-  return "passed"
 }
 
 function reportChecks(

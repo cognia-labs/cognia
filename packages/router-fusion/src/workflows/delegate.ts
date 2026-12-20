@@ -73,6 +73,12 @@ import {
   type VerificationReport,
   type WorkerResult,
 } from "../contracts/schemas"
+import {
+  aggregateVerificationChecks as aggregate,
+  createJsonFormatRepairCaller,
+  FORMAT_REPAIR_INSTRUCTION,
+  refusedReceipt,
+} from "./shared"
 import { DELEGATE_LIMIT_CEILINGS, SUBTASK_MAX_STEPS, type ActionLimits } from "../config/types"
 import type { RolePromptProfile } from "../prompts/roles"
 import { estimateTokens } from "../routing/features"
@@ -149,9 +155,6 @@ const REVIEW_EXCERPT_BYTES = 4_000
 /** Characters of the change the reviewer is shown in all. */
 const REVIEW_MATERIAL_CHARS = 40_000
 const COMPACTION_SUMMARY_TOKENS = 2_048
-
-const FORMAT_REPAIR_INSTRUCTION =
-  "The previous answer did not match the required JSON schema. Return only a JSON document that matches the schema; change nothing else."
 
 export type DelegateAttemptKind = "work" | "repair" | "takeover"
 export type DelegateDelivery = "patch_only" | "workspace_updated"
@@ -425,18 +428,6 @@ export class SideEffectOutcomeUnknownError extends WorkflowError {
   }
 }
 
-function refusedReceipt(intent: ToolIntent, code: string): ToolReceipt {
-  return {
-    operationId: `refused:${intent.id}`,
-    toolCallId: intent.id,
-    name: intent.name,
-    status: "refused",
-    refusalCode: code,
-    evidence: [],
-    summary: `refused: ${code}`,
-  }
-}
-
 function receiptText(receipts: readonly ToolReceipt[]): string {
   return receipts
     .map((receipt) =>
@@ -455,12 +446,6 @@ function runtimeCheck(
   summary: string
 ): VerificationCheck {
   return { check_id, kind, status, summary, executed_by: "runtime", artifact_refs: [] }
-}
-
-function aggregate(checks: readonly VerificationCheck[]): VerificationReport["status"] {
-  if (checks.some((c) => c.status === "failed")) return "failed"
-  if (checks.some((c) => c.status === "inconclusive")) return "inconclusive"
-  return "passed"
 }
 
 /** A verdict built from a runtime report the workflow may believe (passed, failed, or a believable inconclusive). */
@@ -769,41 +754,13 @@ export async function runDelegateWorkflow(
     })
 
   /** A structured call with the run's shared format repair. Null when it stayed invalid. */
-  const callForJson = async <T>(
-    role: string,
-    deploymentId: string,
-    logicalStepId: string,
-    messages: Message[],
-    schema: Record<string, unknown>,
-    parser: z.ZodType<T>,
-    options: { reserve: number; stageId?: string; maxOutputTokens: number }
-  ): Promise<T | null> => {
-    const parse = (text: string): T | null => {
-      const document = parseJsonDocument(text)
-      if (!document.ok) return null
-      const parsed = parser.safeParse(document.value)
-      return parsed.success ? parsed.data : null
-    }
-    const first = await call(role, deploymentId, logicalStepId, messages, {
-      ...options,
-      jsonSchema: schema,
-    })
-    const value = parse(first.text)
-    if (value !== null || formatRepairs >= limits.maxFormatRepairs) return value
-    formatRepairs++
-    const repaired = await call(
-      role,
-      deploymentId,
-      `${logicalStepId}:format_repair`,
-      [
-        ...messages,
-        { role: "assistant", content: first.text.length > 0 ? first.text : "(empty)" },
-        { role: "user", content: FORMAT_REPAIR_INSTRUCTION },
-      ],
-      { reserve: options.reserve, maxOutputTokens: options.maxOutputTokens, jsonSchema: schema }
-    )
-    return parse(repaired.text)
-  }
+  const callForJson = createJsonFormatRepairCaller({
+    call,
+    canRepair: () => formatRepairs < limits.maxFormatRepairs,
+    consumeRepair: () => {
+      formatRepairs++
+    },
+  })
 
   /** Ask a person, bound to a digest. The answer must be about this digest, or nothing proceeds. */
   const askApproval = async (

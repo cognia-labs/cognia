@@ -16,26 +16,40 @@ export const EMPTY_RESOURCE_USAGE: Readonly<AgentTeamResourceUsage> = Object.fre
   failures: 0,
 })
 
+/** A count that is only worth carrying when something was missing. */
+function missing(total: number | undefined, child: number | undefined) {
+  const sum = (total ?? 0) + (child ?? 0)
+  return sum > 0 ? sum : undefined
+}
+
 /**
  * Sum the children's usage. Children run concurrently, so wall time is the
  * longest child's, not the sum; cost appears only when some child reported it.
+ * The unmetered and unpriced turn counts travel with the sums, so a total
+ * that leaves a turn out says it is a floor.
  */
 export function sumChildUsage(
   children: readonly Pick<AgentTeamChildRun, "resourceUsage">[]
 ): AgentTeamResourceUsage {
   return children.reduce<AgentTeamResourceUsage>(
-    (total, { resourceUsage: child }) => ({
-      promptTokens: total.promptTokens + child.promptTokens,
-      completionTokens: total.completionTokens + child.completionTokens,
-      totalTokens: total.totalTokens + child.totalTokens,
-      ...(total.costUsd !== undefined || child.costUsd !== undefined
-        ? { costUsd: (total.costUsd ?? 0) + (child.costUsd ?? 0) }
-        : {}),
-      wallTimeMs: Math.max(total.wallTimeMs, child.wallTimeMs),
-      toolTimeMs: total.toolTimeMs + child.toolTimeMs,
-      attempts: total.attempts + child.attempts,
-      failures: total.failures + child.failures,
-    }),
+    (total, { resourceUsage: child }) => {
+      const unmeteredTurns = missing(total.unmeteredTurns, child.unmeteredTurns)
+      const unpricedTurns = missing(total.unpricedTurns, child.unpricedTurns)
+      return {
+        promptTokens: total.promptTokens + child.promptTokens,
+        completionTokens: total.completionTokens + child.completionTokens,
+        totalTokens: total.totalTokens + child.totalTokens,
+        ...(total.costUsd !== undefined || child.costUsd !== undefined
+          ? { costUsd: (total.costUsd ?? 0) + (child.costUsd ?? 0) }
+          : {}),
+        ...(unmeteredTurns ? { unmeteredTurns } : {}),
+        ...(unpricedTurns ? { unpricedTurns } : {}),
+        wallTimeMs: Math.max(total.wallTimeMs, child.wallTimeMs),
+        toolTimeMs: total.toolTimeMs + child.toolTimeMs,
+        attempts: total.attempts + child.attempts,
+        failures: total.failures + child.failures,
+      }
+    },
     { ...EMPTY_RESOURCE_USAGE }
   )
 }

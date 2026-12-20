@@ -31,6 +31,7 @@ import type {
   OllamaModelCapabilities,
   OllamaCapability,
 } from "@cognia/provider-types/ollama"
+import { normalizeBaseUrl } from "./local-providers"
 import { pullOllamaModelStreaming } from "./ollama-pull"
 import { proxyFetch } from "./runtime-adapters"
 
@@ -337,17 +338,6 @@ export async function stopOllamaModel(baseUrl: string, modelName: string): Promi
   }
 
   return true
-}
-
-/**
- * Normalize base URL - remove trailing slash and /v1 suffix
- */
-function normalizeBaseUrl(baseUrl: string): string {
-  let url = baseUrl.trim().replace(/\/+$/, "")
-  if (url.endsWith("/v1")) {
-    url = url.slice(0, -3)
-  }
-  return url
 }
 
 /**

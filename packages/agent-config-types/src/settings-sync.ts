@@ -179,6 +179,11 @@ export const SETTINGS_SYNC = {
   behaviorTelemetry: { category: "desktop-only" },
   terminal: { category: "desktop-only" },
   sttLanguage: { category: "shared" },
+  dictation: {
+    category: "device-local",
+    rationale:
+      "Audio upload consent, model availability and personal vocabulary belong to the recording device.",
+  },
   selectedMicId: {
     category: "device-local",
     rationale:
@@ -425,6 +430,7 @@ export const SETTINGS_SYNC = {
   // id plus a handful of numbers. The mobile touch floor is enforced at render
   // time by the composer resolver, not by withholding the preference.
   stylePack: { category: "shared" },
+  seasonalEffects: { category: "shared" },
   webrtcEnabled: {
     category: "device-local",
     rationale:

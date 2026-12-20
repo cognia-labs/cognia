@@ -465,3 +465,67 @@ describe("discoverLocalProviderModels", () => {
     expect(headers.get("x-tenant-id")).toBe("acme")
   })
 })
+
+describe("SystemOne / decision model discovery metadata", () => {
+  it("parses supported_endpoints, is_stream and multimodal and avoids false chat defaults", () => {
+    const parsed = parseProviderModelsWire({
+      data: [
+        {
+          id: "gemini-decision-2",
+          owned_by: "aiden-aiproxy",
+          display_name: "gemini-decision-2",
+          multimodal: true,
+          supported_endpoints: ["/api/v1/systemone"],
+          is_stream: false,
+          is_responses: false,
+        },
+        {
+          id: "gemini-4-neon",
+          owned_by: "aiden-aiproxy",
+          multimodal: true,
+          is_stream: true,
+        },
+      ],
+    })
+    const snapshot = buildCustomProviderModelDiscoverySnapshot({
+      providerId: "aiden-8788",
+      provider: { discoveredModels: parsed, discoveredModelsLastFetched: Date.now() },
+    })
+    const decision = snapshot.models.find((m) => m.id === "gemini-decision-2")
+    const chat = snapshot.models.find((m) => m.id === "gemini-4-neon")
+    expect(decision).toMatchObject({
+      id: "gemini-decision-2",
+      supportsDecisions: true,
+      supportedEndpoints: ["/api/v1/systemone"],
+      supportsStreaming: false,
+      supportsTools: false,
+      supportsVision: true,
+    })
+    expect(chat).toMatchObject({
+      id: "gemini-4-neon",
+      supportsStreaming: true,
+      supportsTools: true,
+      supportsVision: true,
+    })
+  })
+
+  it("ignores non-boolean vendor is_stream / multimodal shapes without throwing", () => {
+    const parsed = parseProviderModelsWire({
+      data: [
+        {
+          id: "vendor-quirk",
+          is_stream: 1,
+          multimodal: ["image", "audio"],
+          supported_endpoints: ["/api/v1/systemone/"],
+        },
+      ],
+    })
+    expect(parsed[0]).toMatchObject({
+      id: "vendor-quirk",
+      supportsDecisions: true,
+      supportedEndpoints: ["/api/v1/systemone/"],
+    })
+    expect(parsed[0].supportsStreaming).toBeUndefined()
+    expect(parsed[0].supportsVision).toBeUndefined()
+  })
+})

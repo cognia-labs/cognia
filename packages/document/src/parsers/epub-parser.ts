@@ -3,6 +3,8 @@
  * Uses JSZip for archive access with lightweight XML/HTML extraction.
  */
 
+import { decodeHtmlEntities, formatTitleAuthorEmbeddableContent } from "./xml-tree"
+
 export interface EPUBParseResult {
   text: string
   chapterCount: number
@@ -118,17 +120,7 @@ export async function parseEPUBFile(file: File): Promise<EPUBParseResult> {
  * Build embedding-friendly text from parsed EPUB result.
  */
 export function extractEPUBEmbeddableContent(result: EPUBParseResult): string {
-  const parts: string[] = []
-
-  if (result.metadata.title) {
-    parts.push(`Title: ${result.metadata.title}`)
-  }
-  if (result.metadata.author) {
-    parts.push(`Author: ${result.metadata.author}`)
-  }
-
-  parts.push(result.text)
-  return parts.join("\n\n")
+  return formatTitleAuthorEmbeddableContent(result)
 }
 
 function extractRootFilePath(containerXml: string): string | undefined {
@@ -232,16 +224,4 @@ function getDirectory(path: string): string {
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/{2,}/g, "/")
-}
-
-function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 }

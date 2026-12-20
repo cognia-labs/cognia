@@ -24,6 +24,7 @@ jest.mock("./sampling", () => ({
 import {
   OPAQUE_SCRIPT_ERROR_WINDOW_MS,
   installGlobalErrorHandlers,
+  isGlobalErrorCaptureInstalled,
   resetGlobalErrorHandlersForTest,
 } from "./global-error-handlers"
 import { loggers } from "./index"
@@ -440,8 +441,18 @@ describe("installGlobalErrorHandlers — reference counting", () => {
       const callsAfterReset = appLogger.error.mock.calls.length
       jest.advanceTimersByTime(OPAQUE_SCRIPT_ERROR_WINDOW_MS * 2)
       expect(appLogger.error).toHaveBeenCalledTimes(callsAfterReset)
+      expect(isGlobalErrorCaptureInstalled(targetA)).toBe(false)
     } finally {
       jest.useRealTimers()
     }
+  })
+
+  it("reports real registration state via isGlobalErrorCaptureInstalled", () => {
+    const target = new FakeTarget()
+    expect(isGlobalErrorCaptureInstalled(target)).toBe(false)
+    const dispose = installGlobalErrorHandlers({ target })
+    expect(isGlobalErrorCaptureInstalled(target)).toBe(true)
+    dispose()
+    expect(isGlobalErrorCaptureInstalled(target)).toBe(false)
   })
 })

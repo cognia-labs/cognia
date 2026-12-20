@@ -23,7 +23,11 @@
  * `terminal/*` handlers (a net simplification over ACP).
  */
 
-import type { CatalogModel, SessionCreateOptions } from "@cognia/agent-contracts/adapter"
+import type {
+  CatalogModel,
+  SessionCreateOptions,
+  SessionListOptions,
+} from "@cognia/agent-contracts/adapter"
 import { defineAdapterExtension } from "@cognia/agent-contracts/adapter-extension"
 import {
   SILENT_AGENT_LOGGER,
@@ -1510,7 +1514,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     }
   }
 
-  async listSessions(options?: { currentAccountOnly?: boolean }): Promise<
+  async listSessions(options?: SessionListOptions & { currentAccountOnly?: boolean }): Promise<
     Array<{
       sessionId: string
       title?: string
@@ -1532,6 +1536,7 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
           modelProviders: [],
           sortKey: "updated_at",
           sortDirection: "desc",
+          ...(options?.cwd ? { cwd: options.cwd } : {}),
           ...(options?.currentAccountOnly ? { currentAccountOnly: true } : {}),
           ...(archived ? { archived: true } : {}),
           ...(cursor ? { cursor } : {}),

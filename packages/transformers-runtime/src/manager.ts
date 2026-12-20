@@ -61,6 +61,7 @@ export class TransformersManager {
   private pending = new Map<string, PendingRequest>()
   private requestCounter = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private retireWhenIdle = false
 
   /** Returns whether the backing Web Worker is currently running. */
   get isWorkerAlive(): boolean {
@@ -217,15 +218,17 @@ export class TransformersManager {
         signal?.removeEventListener("abort", abort)
         this.pending.delete(id)
       }
-      const abort = () => {
+      const cancel = (reason: unknown) => {
         dispose()
-        reject(signal?.reason)
-        // The worker is shared. Only discard it when no sibling needs it.
-        if (!this.pending.size) this.terminateWorker()
+        reject(reason)
+        // Removing a request cannot interrupt its WASM call. Let other
+        // callers finish, then reclaim the worker even if the idle timer fired.
+        if (this.pending.size) this.retireWhenIdle = true
+        else this.terminateWorker()
       }
+      const abort = () => cancel(signal?.reason)
       const timeout = setTimeout(() => {
-        dispose()
-        reject(
+        cancel(
           new TransformersManagerError(
             `Transformers.js request timed out after ${timeoutMs}ms`,
             "request_timeout"
@@ -234,7 +237,11 @@ export class TransformersManager {
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, onProgress: options?.onProgress, dispose })
       signal?.addEventListener("abort", abort, { once: true })
-      worker.postMessage({ ...request, id })
+      try {
+        worker.postMessage({ ...request, id })
+      } catch (error) {
+        cancel(error)
+      }
     })
   }
 
@@ -264,6 +271,7 @@ export class TransformersManager {
       return
     }
     pending.dispose()
+    if (this.retireWhenIdle && !this.pending.size) this.terminateWorker()
     if (response.type === "error") {
       pending.reject(new TransformersManagerError(response.error, response.errorCode))
       return
@@ -289,6 +297,7 @@ export class TransformersManager {
   }
 
   private terminateWorker(error?: TransformersManagerError): void {
+    this.retireWhenIdle = false
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = null
     this.worker?.terminate()
@@ -330,6 +339,9 @@ function normalizeInferenceOptions(
   if (options?.maxNewTokens !== undefined) normalized.max_new_tokens = options.maxNewTokens
   if (options?.maxLength !== undefined) normalized.max_length = options.maxLength
   if (options?.language !== undefined) normalized.language = options.language
+  if (options?.chunkLengthSeconds !== undefined) {
+    normalized.chunk_length_s = options.chunkLengthSeconds
+  }
   if (options?.returnTimestamps !== undefined) {
     normalized.return_timestamps = options.returnTimestamps
   }

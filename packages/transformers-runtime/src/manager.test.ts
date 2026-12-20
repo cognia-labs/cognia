@@ -180,6 +180,66 @@ describe("TransformersManager", () => {
     expect(manager.isWorkerAlive).toBe(false)
   })
 
+  it("releases a timed-out worker immediately even when the idle timer fired first", async () => {
+    const manager = new TransformersManager()
+    const promise = manager.infer("automatic-speech-recognition", "model", new Float32Array(1), {
+      timeoutMs: 300_000,
+    })
+    const worker = FakeWorker.instances[0]
+
+    jest.advanceTimersByTime(300_000)
+    await expect(promise).rejects.toEqual(
+      expect.objectContaining<Partial<TransformersManagerError>>({ code: "request_timeout" })
+    )
+
+    expect(worker.terminated).toBe(true)
+    expect(manager.isWorkerAlive).toBe(false)
+    expect(jest.getTimerCount()).toBe(0)
+
+    const next = manager.generateEmbedding("hello", "model")
+    const replacement = FakeWorker.instances[1]
+    replacement.respond({
+      id: replacement.requests[0].id,
+      type: "embedding-result",
+      embeddings: [[2]],
+      duration: 2,
+    })
+    await expect(next).resolves.toMatchObject({ embedding: [2] })
+  })
+
+  it("lets pending siblings finish before terminating a timed-out worker", async () => {
+    const manager = new TransformersManager()
+    const timeout = manager.generateEmbedding("stalled", "model", { timeoutMs: 50 })
+    const live = manager.generateEmbedding("active", "model")
+    const worker = FakeWorker.instances[0]
+    jest.advanceTimersByTime(50)
+    await expect(timeout).rejects.toMatchObject({ code: "request_timeout" })
+    expect(worker.terminated).toBe(false)
+    worker.respond({
+      id: worker.requests[1].id,
+      type: "embedding-result",
+      embeddings: [[3]],
+      duration: 2,
+    })
+    await expect(live).resolves.toMatchObject({ embedding: [3] })
+    expect(worker.terminated).toBe(true)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it("removes a request immediately when posting to the worker throws", async () => {
+    const manager = new TransformersManager()
+    const post = jest.spyOn(FakeWorker.prototype, "postMessage").mockImplementationOnce(() => {
+      throw new Error("cannot clone")
+    })
+    try {
+      await expect(manager.infer("summarization", "model", "hello")).rejects.toThrow("cannot clone")
+      expect(jest.getTimerCount()).toBe(0)
+      expect(manager.isWorkerAlive).toBe(false)
+    } finally {
+      post.mockRestore()
+    }
+  })
+
   it("keeps the singleton lazy and resettable", () => {
     const first = getTransformersManager()
     expect(first).toBe(getTransformersManager())
@@ -277,6 +337,33 @@ describe("TransformersManager", () => {
     await expect(disposing).resolves.toBeUndefined()
     expect(worker.terminated).toBe(false)
     expect(manager.isWorkerAlive).toBe(true)
+  })
+
+  it("passes a Whisper chunk size for recordings longer than one model window", async () => {
+    const manager = new TransformersManager()
+    const promise = manager.infer(
+      "automatic-speech-recognition",
+      "Xenova/whisper-tiny",
+      new Float32Array(10),
+      {
+        chunkLengthSeconds: 30,
+        language: "zh",
+      }
+    )
+    const worker = FakeWorker.instances[0]
+    const request = worker.requests[0]
+    expect(request).toMatchObject({
+      payload: { inferenceOptions: { chunk_length_s: 30, language: "zh" } },
+    })
+    worker.respond({
+      id: request.id,
+      type: "inference-result",
+      task: "automatic-speech-recognition",
+      modelId: "Xenova/whisper-tiny",
+      output: { text: "你好" },
+      duration: 1,
+    })
+    await expect(promise).resolves.toMatchObject({ output: { text: "你好" } })
   })
 
   it("normalizes the complete inference and runtime option set", async () => {

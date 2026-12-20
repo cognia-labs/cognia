@@ -1,3 +1,4 @@
+import type { AcpElicitationValue } from "@cognia/agent-contracts/external-agent"
 import { normalizeAcpElicitationRequest, validateAcpElicitationResponse } from "./elicitation"
 
 describe("ACP elicitation validation", () => {
@@ -276,7 +277,7 @@ describe("ACP elicitation validation", () => {
       }).content
     ).toEqual({ slug: "alpha", email: "a@b.com", day: "2026-02-28", retries: 3 })
 
-    for (const bad of [
+    const invalidResponses: Record<string, AcpElicitationValue>[] = [
       { slug: "ab", email: "a@b.com", retries: 3 },
       { slug: "abcdefghi", email: "a@b.com", retries: 3 },
       { slug: "BAD_1", email: "a@b.com", retries: 3 },
@@ -284,7 +285,8 @@ describe("ACP elicitation validation", () => {
       { slug: "alpha", email: "a@b.com", day: "2026-02-31", retries: 3 },
       { slug: "alpha", email: "a@b.com", retries: 0 },
       { slug: "alpha", email: "a@b.com", retries: 6 },
-    ]) {
+    ]
+    for (const bad of invalidResponses) {
       expect(() =>
         validateAcpElicitationResponse(normalized.request, {
           requestId: "rpc-constraints",

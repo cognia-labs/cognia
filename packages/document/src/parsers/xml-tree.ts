@@ -78,3 +78,36 @@ export function textContent(node: XmlNode): string {
   if (node.type === "text") return node.data ?? ""
   return (node.children ?? []).map(textContent).join("")
 }
+
+/** Decode standard XML entities (named + decimal/hex numeric references). */
+export function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+}
+
+/** Decode standard XML entities plus `&nbsp;` for XHTML/HTML payloads. */
+export function decodeHtmlEntities(input: string): string {
+  return decodeXmlEntities(input.replace(/&nbsp;/g, " "))
+}
+
+/** Build embedding-friendly text from a document carrying optional title/author metadata. */
+export function formatTitleAuthorEmbeddableContent(result: {
+  text: string
+  metadata: { title?: string; author?: string }
+}): string {
+  const parts: string[] = []
+  if (result.metadata.title) {
+    parts.push(`Title: ${result.metadata.title}`)
+  }
+  if (result.metadata.author) {
+    parts.push(`Author: ${result.metadata.author}`)
+  }
+  parts.push(result.text)
+  return parts.join("\n\n")
+}

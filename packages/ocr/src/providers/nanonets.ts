@@ -18,7 +18,7 @@ import {
   type OcrProviderContext,
   type OcrResult,
 } from "../types"
-import { cloudFetch, parseJson, requireSecret } from "./_http"
+import { cloudFetch, encodeUtf8Base64, parseJson, requireSecret } from "./_http"
 
 const NANONETS_BASE = "https://app.nanonets.com/api/v2/OCR/Model"
 
@@ -85,7 +85,7 @@ export async function nanonetsExtract(
   const boundary = `------OcrBoundary${Date.now().toString(36)}`
   // Nanonets v2 LabelFile expects the multipart field to be named `file`.
   const body = buildMultipart(boundary, normalized.bytes, normalized.mimeType, "file")
-  const auth = "Basic " + base64(`${apiKey}:`)
+  const auth = "Basic " + encodeUtf8Base64(`${apiKey}:`)
 
   const start = Date.now()
   const res = await cloudFetch({
@@ -172,11 +172,6 @@ function buildMultipart(
   out.set(bytes, headerBytes.length)
   out.set(footerBytes, headerBytes.length + bytes.length)
   return out
-}
-
-function base64(input: string): string {
-  if (typeof Buffer !== "undefined") return Buffer.from(input, "utf-8").toString("base64")
-  return btoa(input)
 }
 
 export const nanonetsProvider = buildNanonetsProvider()

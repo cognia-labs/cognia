@@ -10,6 +10,7 @@ import {
   OPERATION_IDS_BY_MODALITY,
   buildProviderOperationProfile,
   builtInProviderSurfaceFacts,
+  transcriptionSupport,
 } from "./capability-matrix"
 
 function cell(providerId: string, operationId: string) {
@@ -20,6 +21,14 @@ function cell(providerId: string, operationId: string) {
 }
 
 describe("capability matrix", () => {
+  it("checks file transcription on both the provider and requested model", () => {
+    expect(transcriptionSupport("openai", "whisper-1")).toBe("supported")
+    expect(transcriptionSupport("openai", "chat")).toBe("unsupported")
+    expect(transcriptionSupport("anthropic")).toBe("unsupported")
+    expect(transcriptionSupport("fireworks")).toBe("unsupported")
+    expect(transcriptionSupport("custom:deployment", "private")).toBe("unknown")
+  })
+
   it.each(["qwen", "togetherai", "deepinfra"])(
     "offers both audio operations for %s",
     (providerId) => {

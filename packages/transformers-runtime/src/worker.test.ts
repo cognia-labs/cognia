@@ -8,6 +8,19 @@ const mockPipeline = jest.fn(async (..._args: unknown[]) =>
 
 jest.mock("@huggingface/transformers", () => ({
   pipeline: (...args: unknown[]) => mockPipeline(...args),
+  env: {
+    backends: {
+      onnx: {
+        versions: { web: "1.2.3" },
+        wasm: {
+          wasmPaths: {
+            wasm: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.2.3/dist/ort-wasm-simd-threaded.asyncify.wasm",
+            mjs: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.2.3/dist/ort-wasm-simd-threaded.asyncify.mjs",
+          },
+        },
+      },
+    },
+  },
 }))
 
 describe("Transformers.js embedding worker", () => {
@@ -25,6 +38,7 @@ describe("Transformers.js embedding worker", () => {
     Object.defineProperty(globalThis, "self", {
       configurable: true,
       value: {
+        location: { href: "https://app.example/_next/worker.js" },
         addEventListener: (_type: string, handler: typeof listener) => {
           listener = handler
         },
@@ -78,6 +92,50 @@ describe("Transformers.js embedding worker", () => {
     })
   })
 
+  it("uses staged ONNX assets and sends numeric audio to the local pipeline unchanged", async () => {
+    const input = new Float32Array([0, -0.4, 0.05])
+    mockExtractor.mockResolvedValue({ text: "hello" })
+    const payload = {
+      task: "automatic-speech-recognition",
+      modelId: "Xenova/whisper-tiny",
+      device: "wasm",
+      dtype: "q8",
+      input,
+      inferenceOptions: { chunk_length_s: 30 },
+    }
+    await listener?.({ data: { id: "1", type: "infer", payload } } as MessageEvent)
+    const { env } = await import("@huggingface/transformers")
+    expect(env.backends.onnx.wasm?.wasmPaths).toEqual({
+      mjs: "https://app.example/transformers/ort-wasm-simd-threaded.asyncify.mjs?v=1.2.3",
+      wasm: "https://app.example/transformers/ort-wasm-simd-threaded.asyncify.wasm?v=1.2.3",
+    })
+    expect(mockExtractor).toHaveBeenCalledWith(input, { chunk_length_s: 30 })
+    expect(responses.at(-1)).toMatchObject({ type: "inference-result", output: { text: "hello" } })
+  })
+
+  it("retains an already initialized ONNX blob URL", async () => {
+    const { env } = await import("@huggingface/transformers")
+    const wasm = env.backends.onnx.wasm!
+    const paths = {
+      wasm: "https://app.example/wasm.bin",
+      mjs: "blob:https://app.example/initialized",
+    }
+    wasm.wasmPaths = paths
+    await listener?.({
+      data: {
+        id: "1",
+        type: "load",
+        payload: {
+          task: "automatic-speech-recognition",
+          modelId: "Xenova/whisper-tiny",
+          device: "wasm",
+          dtype: "q8",
+        },
+      },
+    } as MessageEvent)
+    expect(mockPipeline).toHaveBeenCalled()
+    expect(wasm.wasmPaths).toEqual(paths)
+  })
   it("reuses a loaded pipeline and disposes it on request", async () => {
     mockExtractor.mockResolvedValue({ tolist: () => [[1]] })
     const payload = {

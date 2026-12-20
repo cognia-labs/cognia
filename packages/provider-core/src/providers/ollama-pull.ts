@@ -27,6 +27,7 @@
 
 import type { OllamaPullProgress } from "@cognia/provider-types/ollama"
 import { validateStaticHeaders } from "@cognia/provider-types/transport-header-policy"
+import { normalizeBaseUrl } from "./local-providers"
 import { isTauri } from "./runtime-adapters"
 
 export interface PullOllamaModelArgs {
@@ -45,15 +46,6 @@ export interface PullOllamaModelHandle {
    * see the cancellation note above.
    */
   unsubscribe: () => void
-}
-
-/** Strip a trailing slash and a trailing `/v1` so `/api/*` paths append cleanly. */
-function normalizeBaseUrl(baseUrl: string): string {
-  let url = baseUrl.trim().replace(/\/+$/, "")
-  if (url.endsWith("/v1")) {
-    url = url.slice(0, -3)
-  }
-  return url
 }
 
 /**

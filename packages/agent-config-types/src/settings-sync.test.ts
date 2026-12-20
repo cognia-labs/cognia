@@ -23,6 +23,12 @@ function keysOf(category: SettingsSyncCategory): Key[] {
 }
 
 describe("SETTINGS_SYNC", () => {
+  it("keeps dictation vocabulary and both transmission choices on the recording device", () => {
+    expect(SETTINGS_SYNC.dictation.category).toBe("device-local")
+    expect(CROSS_PLATFORM_SETTING_KEYS).not.toContain("dictation")
+    expect(MOBILE_WRITABLE_SETTING_KEYS).not.toContain("dictation")
+  })
+
   it("keeps workspace snapshot consent on the local desktop", () => {
     expect(SETTINGS_SYNC.workspaceSnapshotEnabled.category).toBe("desktop-only")
     expect(CROSS_PLATFORM_SETTING_KEYS).not.toContain("workspaceSnapshotEnabled")

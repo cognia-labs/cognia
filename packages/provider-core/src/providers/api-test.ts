@@ -5,6 +5,7 @@
 import type { ApiProtocol } from "@cognia/provider-types"
 import { validateStaticHeaders } from "@cognia/provider-types/transport-header-policy"
 import {
+  SDK_DEFAULT_BASE_URLS,
   getBuiltInProviderDefaultBaseURL,
   getBuiltInProviderDefaultModel,
   getBuiltInProviderProtocol,
@@ -624,12 +625,11 @@ function toAuthoritativeResult(result: ApiTestResult): ProviderConnectionProbeRe
  * their SDKs default to it).
  */
 const VENDOR_PROBE_BASE_URLS: Readonly<Record<string, string>> = {
-  openai: "https://api.openai.com/v1",
+  ...SDK_DEFAULT_BASE_URLS,
   anthropic: ANTHROPIC_PUBLIC_BASE_URL,
   google: "https://generativelanguage.googleapis.com/v1beta",
   deepseek: "https://api.deepseek.com/v1",
   groq: "https://api.groq.com/openai/v1",
-  mistral: "https://api.mistral.ai/v1",
 }
 const VENDOR_PROBE_PROVIDERS: ReadonlySet<string> = new Set(Object.keys(VENDOR_PROBE_BASE_URLS))
 

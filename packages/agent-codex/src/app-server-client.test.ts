@@ -6545,9 +6545,10 @@ describe("codex 0.178+ protocol upgrades", () => {
     const adapter = await connectedAdapter()
     try {
       const session = await adapter.createSession()
-      await adapter.listSessions({ currentAccountOnly: true })
+      await adapter.listSessions({ currentAccountOnly: true, cwd: "/repo" })
       expect(lastWritten((m) => m.method === "thread/list")?.params).toMatchObject({
         currentAccountOnly: true,
+        cwd: "/repo",
       })
 
       const plugins = await adapter.refreshPlugins()

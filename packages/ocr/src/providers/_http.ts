@@ -162,3 +162,9 @@ export function requireSecret(
   }
   return value
 }
+
+/** Encode a UTF-8 string as standard base64 (works in both Node and browser). */
+export function encodeUtf8Base64(input: string): string {
+  if (typeof Buffer !== "undefined") return Buffer.from(input, "utf-8").toString("base64")
+  return btoa(input)
+}

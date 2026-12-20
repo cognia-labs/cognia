@@ -28,6 +28,7 @@ import {
 } from "@cognia/provider-types/built-in-provider-catalog"
 import type { CatalogModality, ProviderOffering } from "@cognia/provider-types/model-catalog"
 import type { ApiProtocol } from "@cognia/provider-types/provider"
+import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
 
 import type { CatalogRepository } from "../providers/catalog-repository"
 import type { ProviderGuardResult, ProviderSetupChecklist } from "../providers/completeness"
@@ -840,4 +841,35 @@ export function buildProviderOperationProfile(
     })
   }
   return { providerId: input.providerId, deploymentRef: input.deploymentRef, computedAt, cells }
+}
+
+/**
+ * Whether a provider, and a model on it, can serve `transcription.create`.
+ *
+ * The pure ADR-0163 capability matrix answers for the vendor: a language-only
+ * vendor such as Anthropic is `unsupported`, which the model picker used to
+ * offer and the run then failed on a missing SDK factory. The built-in
+ * transcription model list answers for the model: OpenAI transcribes, but
+ * not with a chat model, and a vendor whose transcription this app cannot
+ * reach lists none. A custom deployment, or an id neither knows, is `unknown`
+ * and stays selectable: only the operation plane can answer for it at run
+ * time. Without `modelId` the answer is for the provider alone.
+ */
+export type TranscriptionSupport = "supported" | "unsupported" | "unknown"
+
+export function transcriptionSupport(providerId: string, modelId?: string): TranscriptionSupport {
+  if (!providerId.trim()) return "unknown"
+  const cell = buildProviderOperationProfile({ providerId }).cells.find(
+    (candidate) => candidate.operationId === "transcription.create"
+  )
+  if (cell?.support === "unsupported") return "unsupported"
+  const listed = builtInTranscriptionModels(providerId)
+  if (listed) {
+    if (listed.length === 0) return "unsupported"
+    const model = modelId?.trim()
+    if (model && !listed.includes(model)) return "unsupported"
+    return "supported"
+  }
+  if (!cell || cell.support === "unknown") return "unknown"
+  return "supported"
 }

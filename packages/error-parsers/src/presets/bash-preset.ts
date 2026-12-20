@@ -10,30 +10,9 @@ import { pathUrlParser } from "../parsers/path-url-parser"
 import { pythonTracebackParser } from "../parsers/python-traceback-parser"
 import { rustPanicParser } from "../parsers/rust-panic-parser"
 import { ansiParser } from "../parsers/ansi-parser"
+import { processTextNodes } from "../default-preset"
 
 const EXIT_CODE_RE = /(?:exit\s*code\s*[:=]?\s*|exited\s*with\s*code\s*)(\d+)/i
-
-function processNodes(
-  nodes: ParsedNode[],
-  parser: { parse(text: string): ReturnType<typeof logParser.parse> }
-): ParsedNode[] {
-  const result: ParsedNode[] = []
-  let changed = false
-  for (const node of nodes) {
-    if (node.kind !== "text" && node.kind !== "log") {
-      result.push(node)
-      continue
-    }
-    const parsed = parser.parse(node.content)
-    if (parsed && parsed.parsed) {
-      result.push(...parsed.nodes)
-      changed = true
-    } else {
-      result.push(node)
-    }
-  }
-  return changed ? result : nodes
-}
 
 export const bashPreset: ErrorPreset = {
   name: "bash",
@@ -67,7 +46,7 @@ export const bashPreset: ErrorPreset = {
       logParser,
       pathUrlParser,
     ]) {
-      const next = processNodes(nodes, parser)
+      const next = processTextNodes(nodes, parser)
       if (next !== nodes) {
         nodes = next
       }

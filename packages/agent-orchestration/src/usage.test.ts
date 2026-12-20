@@ -50,6 +50,30 @@ describe("sumChildUsage", () => {
   })
 })
 
+describe("sumChildUsage — a floor says it is one", () => {
+  it("carries the turns left out of the token and cost sums", () => {
+    const total = sumChildUsage([
+      { resourceUsage: usage({ totalTokens: 10, costUsd: 0.1 }) },
+      { resourceUsage: usage({ unmeteredTurns: 1, unpricedTurns: 1 }) },
+      { resourceUsage: usage({ totalTokens: 4, unpricedTurns: 1 }) },
+    ])
+    expect(total).toMatchObject({
+      totalTokens: 14,
+      costUsd: 0.1,
+      unmeteredTurns: 1,
+      unpricedTurns: 2,
+    })
+  })
+
+  it("leaves the counts off when every turn was metered and priced", () => {
+    const total = sumChildUsage([
+      { resourceUsage: usage({ totalTokens: 10, costUsd: 0.1, unpricedTurns: 0 }) },
+    ])
+    expect(total).not.toHaveProperty("unmeteredTurns")
+    expect(total).not.toHaveProperty("unpricedTurns")
+  })
+})
+
 describe("recordRunUsage", () => {
   it("stores the children's fold on the run", async () => {
     const store = createMemoryTeamRunStore()

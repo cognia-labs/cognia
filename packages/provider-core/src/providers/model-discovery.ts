@@ -1,7 +1,12 @@
 import { fetchModels as fetchCLIProxyAPIModels } from "./cliproxyapi"
 import { createLocalProviderService } from "./local-provider-service"
 import { listModels as listOpenRouterModels, parseModelPricing } from "./openrouter"
-import type { LocalProviderName, ModelConfig, ModelPricing } from "@cognia/provider-types"
+import {
+  isDecisionOnlyModel,
+  type LocalProviderName,
+  type ModelConfig,
+  type ModelPricing,
+} from "@cognia/provider-types"
 import { proxyFetch } from "./runtime-adapters"
 
 // The three pure vocabulary types moved to `@cognia/provider-types`
@@ -53,6 +58,7 @@ interface CustomProviderModelStateLike extends DiscoveredModelStateLike {
 }
 
 function candidateToModelConfig(candidate: ProviderModelCandidate): ModelConfig {
+  const decisionOnly = isDecisionOnlyModel(candidate)
   return {
     id: candidate.id,
     name: candidate.name || candidate.id,
@@ -62,16 +68,18 @@ function candidateToModelConfig(candidate: ProviderModelCandidate): ModelConfig 
     contextLength: candidate.contextLength ?? 0,
     maxInputTokens: candidate.maxInputTokens,
     maxOutputTokens: candidate.maxOutputTokens,
-    supportsTools: candidate.supportsTools ?? true,
+    supportsTools: candidate.supportsTools ?? !decisionOnly,
     supportsVision: candidate.supportsVision ?? false,
     supportsAudio: candidate.supportsAudio ?? false,
     supportsVideo: candidate.supportsVideo ?? false,
-    supportsStreaming: candidate.supportsStreaming ?? true,
+    supportsStreaming: candidate.supportsStreaming ?? !decisionOnly,
     supportsReasoning: candidate.supportsReasoning,
     supportsTemperature: candidate.supportsTemperature,
     supportsImageGeneration: candidate.supportsImageGeneration,
     supportsEmbedding: candidate.supportsEmbedding,
     supportsStructuredOutput: candidate.supportsStructuredOutput,
+    supportsDecisions: candidate.supportsDecisions,
+    supportedEndpoints: candidate.supportedEndpoints,
     pricing:
       candidate.pricing?.promptPer1M !== undefined &&
       candidate.pricing?.completionPer1M !== undefined
@@ -113,6 +121,8 @@ export function modelConfigToProviderModelCandidate(
     supportsImageGeneration: model.supportsImageGeneration,
     supportsEmbedding: model.supportsEmbedding,
     supportsStructuredOutput: model.supportsStructuredOutput,
+    supportsDecisions: model.supportsDecisions,
+    supportedEndpoints: model.supportedEndpoints,
     pricing:
       model.pricing?.promptPer1M !== undefined || model.pricing?.completionPer1M !== undefined
         ? { ...model.pricing }
@@ -487,7 +497,18 @@ export function parseProviderModelWire(value: unknown): ProviderModelCandidate {
     number("output_token_limit") ??
     number("outputTokenLimit") ??
     number("max_tokens")
-  const capabilityFields = {
+  const capabilityFields: Record<
+    | "supportsTools"
+    | "supportsVision"
+    | "supportsAudio"
+    | "supportsVideo"
+    | "supportsStreaming"
+    | "supportsReasoning"
+    | "supportsImageGeneration"
+    | "supportsEmbedding"
+    | "supportsStructuredOutput",
+    readonly [string, string, string?]
+  > = {
     supportsTools: ["supports_tools", "tool_use"],
     supportsVision: ["supports_vision", "image_input", "supports_image_in"],
     supportsAudio: ["supports_audio", "audio_input"],
@@ -497,16 +518,46 @@ export function parseProviderModelWire(value: unknown): ProviderModelCandidate {
     supportsImageGeneration: ["supports_image_generation", "image_generation"],
     supportsEmbedding: ["supports_embedding", "embedding"],
     supportsStructuredOutput: ["supports_structured_output", "structured_outputs"],
-  } as const
+  }
+  const looseBooleanAliases: Partial<Record<keyof typeof capabilityFields, string>> = {
+    supportsVision: "multimodal",
+    supportsStreaming: "is_stream",
+  }
   for (const [key, [field, capability, alias]] of Object.entries(capabilityFields)) {
     const nested = wireRecord(value.capabilities) ? value.capabilities[capability] : undefined
-    const flag =
+    let flag =
       value[field] ??
       (alias ? value[alias] : undefined) ??
       (wireRecord(nested) ? nested.supported : undefined)
+    if (flag === undefined || flag === null) {
+      const looseAlias = looseBooleanAliases[key as keyof typeof capabilityFields]
+      if (looseAlias && typeof value[looseAlias] === "boolean") {
+        flag = value[looseAlias]
+      }
+    }
     if (flag === undefined || flag === null) continue
     if (typeof flag !== "boolean") throw new Error(`Provider returned invalid model ${field}`)
     model[key as keyof typeof capabilityFields] = flag
+  }
+  const rawEndpoints = value.supported_endpoints ?? value.supportedEndpoints
+  if (rawEndpoints !== undefined && rawEndpoints !== null) {
+    if (!Array.isArray(rawEndpoints)) {
+      throw new Error("Provider returned invalid model supported_endpoints")
+    }
+    const endpoints = rawEndpoints
+      .map((entry) => {
+        if (typeof entry !== "string") {
+          throw new Error("Provider returned invalid model supported_endpoints")
+        }
+        return entry.trim()
+      })
+      .filter(Boolean)
+    if (endpoints.length > 0) {
+      model.supportedEndpoints = endpoints
+      if (endpoints.some((ep) => /\/(?:systemone|decisions)$/i.test(ep.replace(/\/+$/, "")))) {
+        model.supportsDecisions = true
+      }
+    }
   }
   return model
 }

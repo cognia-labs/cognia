@@ -135,13 +135,14 @@ function organicToResults(organic?: SerperOrganicResult[]): SearchResult[] {
   }))
 }
 
-export async function searchWithSerper(
+async function searchOrganicPath(
+  path: "/search" | "/scholar",
   query: string,
   apiKey: string,
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
-  const data = await requestSerper("/search", query, apiKey, options)
+  const data = await requestSerper(path, query, apiKey, options)
   const results = organicToResults(data.organic)
   const answer = extractAnswer(data)
 
@@ -155,16 +156,18 @@ export async function searchWithSerper(
   }
 }
 
-export async function searchNewsWithSerper(
+async function searchMediaListPath(
+  path: "/news" | "/videos",
+  field: "news" | "videos",
   query: string,
   apiKey: string,
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
   const startTime = Date.now()
-  const data = await requestSerper("/news", query, apiKey, options)
-  const news = data.news || []
+  const data = await requestSerper(path, query, apiKey, options)
+  const items = data[field] || []
 
-  const results: SearchResult[] = news.map((result, index) => ({
+  const results: SearchResult[] = items.map((result, index) => ({
     title: result.title,
     url: result.link,
     content: result.snippet || "",
@@ -181,6 +184,22 @@ export async function searchNewsWithSerper(
     responseTime: Date.now() - startTime,
     totalResults: results.length,
   }
+}
+
+export async function searchWithSerper(
+  query: string,
+  apiKey: string,
+  options: SerperSearchOptions = {}
+): Promise<SearchResponse> {
+  return searchOrganicPath("/search", query, apiKey, options)
+}
+
+export async function searchNewsWithSerper(
+  query: string,
+  apiKey: string,
+  options: SerperSearchOptions = {}
+): Promise<SearchResponse> {
+  return searchMediaListPath("/news", "news", query, apiKey, options)
 }
 
 export async function searchImagesWithSerper(
@@ -217,27 +236,7 @@ export async function searchVideosWithSerper(
   apiKey: string,
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
-  const startTime = Date.now()
-  const data = await requestSerper("/videos", query, apiKey, options)
-  const videos = data.videos || []
-
-  const results: SearchResult[] = videos.map((result, index) => ({
-    title: result.title,
-    url: result.link,
-    content: result.snippet || "",
-    score: rankScore(result.position, index),
-    publishedDate: result.date,
-    source: result.source,
-    thumbnail: result.imageUrl,
-  }))
-
-  return {
-    provider: "serper",
-    query,
-    results,
-    responseTime: Date.now() - startTime,
-    totalResults: results.length,
-  }
+  return searchMediaListPath("/videos", "videos", query, apiKey, options)
 }
 
 export async function searchScholarWithSerper(
@@ -245,19 +244,7 @@ export async function searchScholarWithSerper(
   apiKey: string,
   options: SerperSearchOptions = {}
 ): Promise<SearchResponse> {
-  const startTime = Date.now()
-  const data = await requestSerper("/scholar", query, apiKey, options)
-  const results = organicToResults(data.organic)
-  const answer = extractAnswer(data)
-
-  return {
-    provider: "serper",
-    query,
-    answer,
-    results,
-    responseTime: Date.now() - startTime,
-    totalResults: results.length,
-  }
+  return searchOrganicPath("/scholar", query, apiKey, options)
 }
 
 export async function testSerperConnection(apiKey: string): Promise<boolean> {

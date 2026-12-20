@@ -36,6 +36,12 @@
 
 import { z } from "zod"
 
+import {
+  aggregateVerificationChecks as aggregate,
+  createJsonFormatRepairCaller,
+  refusedReceipt,
+} from "./shared"
+
 import type {
   Claim,
   Contradiction,
@@ -350,9 +356,6 @@ const FinalCheckOutput = z.object({
   lost_citations: z.array(z.string()),
 })
 
-const FORMAT_REPAIR_INSTRUCTION =
-  "The previous answer did not match the required JSON schema. Return only a JSON document that matches the schema; change nothing else."
-
 /** The labels candidates are shown under; the run seed decides who gets which. */
 const LABELS = ["A", "B", "C"] as const
 
@@ -397,18 +400,6 @@ function isFatal(error: unknown): boolean {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-function refusedReceipt(intent: ToolIntent, code: string): ToolReceipt {
-  return {
-    operationId: `refused:${intent.id}`,
-    toolCallId: intent.id,
-    name: intent.name,
-    status: "refused",
-    refusalCode: code,
-    evidence: [],
-    summary: `refused: ${code}`,
-  }
-}
-
 function receiptText(receipts: readonly ToolReceipt[]): string {
   return receipts
     .map((receipt) =>
@@ -438,12 +429,6 @@ function checkOf(
   artifact_refs: string[] = []
 ): VerificationCheck {
   return { check_id, kind, status, summary, executed_by, artifact_refs }
-}
-
-function aggregate(checks: readonly VerificationCheck[]): VerificationReport["status"] {
-  if (checks.some((c) => c.status === "failed")) return "failed"
-  if (checks.some((c) => c.status === "inconclusive")) return "inconclusive"
-  return "passed"
 }
 
 // ── the workflow ──────────────────────────────────────────────────────────────
@@ -574,41 +559,13 @@ export async function runPanel(
     })
 
   /** A structured call with the run's shared format repair. Null when it stayed invalid. */
-  const callForJson = async <T>(
-    role: string,
-    deploymentId: string,
-    logicalStepId: string,
-    messages: Message[],
-    schema: Record<string, unknown>,
-    parser: z.ZodType<T>,
-    options: { reserve: number; stageId?: string; maxOutputTokens: number }
-  ): Promise<T | null> => {
-    const parse = (text: string): T | null => {
-      const document = parseJsonDocument(text)
-      if (!document.ok) return null
-      const parsed = parser.safeParse(document.value)
-      return parsed.success ? parsed.data : null
-    }
-    const first = await call(role, deploymentId, logicalStepId, messages, {
-      ...options,
-      jsonSchema: schema,
-    })
-    const value = parse(first.text)
-    if (value !== null || formatRepairs >= limits.maxFormatRepairs) return value
-    formatRepairs++
-    const repaired = await call(
-      role,
-      deploymentId,
-      `${logicalStepId}:format_repair`,
-      [
-        ...messages,
-        { role: "assistant", content: first.text.length > 0 ? first.text : "(empty)" },
-        { role: "user", content: FORMAT_REPAIR_INSTRUCTION },
-      ],
-      { reserve: options.reserve, maxOutputTokens: options.maxOutputTokens, jsonSchema: schema }
-    )
-    return parse(repaired.text)
-  }
+  const callForJson = createJsonFormatRepairCaller({
+    call,
+    canRepair: () => formatRepairs < limits.maxFormatRepairs,
+    consumeRepair: () => {
+      formatRepairs++
+    },
+  })
 
   // ── PANEL_PARALLEL ──
   const memberTools =

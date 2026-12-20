@@ -775,6 +775,10 @@ export interface ExternalAgentSessionShellResult {
   exitCode: number | null
   cancelled: boolean
   truncated: boolean
+  /** Temp file containing full output when truncated and saved by the runtime. */
+  fullOutputPath?: string
+  /** Reason full truncated output could not be saved (Pi 1.6.1+). */
+  fullOutputError?: string
 }
 
 /** A runtime may need to retire its process to guarantee a stopped shell. */

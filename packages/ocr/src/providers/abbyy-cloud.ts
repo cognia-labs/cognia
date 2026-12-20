@@ -24,7 +24,7 @@
 import { normalizeImage } from "../image-prep"
 import { OcrError } from "../errors"
 import { type OcrInput, type OcrProvider, type OcrProviderContext, type OcrResult } from "../types"
-import { cloudFetch, requireSecret } from "./_http"
+import { cloudFetch, encodeUtf8Base64, requireSecret } from "./_http"
 
 const ABBYY_DEFAULT_ENDPOINT = "https://cloud-eu.ocrsdk.com"
 
@@ -82,7 +82,7 @@ export async function abbyyCloudExtract(
   const pollIntervalMs = Math.max(0, config.pollIntervalMs ?? 1500)
   const maxPolls = Math.max(1, config.maxPolls ?? 40)
   const fetchFn = fetchImpl ?? config.fetchImpl
-  const authHeader = "Basic " + base64(`${applicationId}:${password}`)
+  const authHeader = "Basic " + encodeUtf8Base64(`${applicationId}:${password}`)
   const language = (input.languages ?? []).map(mapLanguage).join(",") || "English"
 
   const normalized = await normalizeImage(input.source)
@@ -178,11 +178,6 @@ function parseAbbyyTask(body: string): AbbyyTask {
     throw new OcrError("provider_failed", "abbyy-cloud", "Failed to parse ABBYY task response.")
   }
   return { id, status, resultUrl, error }
-}
-
-function base64(input: string): string {
-  if (typeof Buffer !== "undefined") return Buffer.from(input, "utf-8").toString("base64")
-  return btoa(input)
 }
 
 function mapLanguage(bcp47: string): string {
