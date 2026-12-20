@@ -22,6 +22,12 @@ beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
 
 describe("getSettings", () => {
+  it("does not opt a legacy settings row into either dictation upload", async () => {
+    const { dictation: _prefs, ...legacy } = DEFAULTS
+    await getDb().settings.put(legacy)
+    expect((await getSettings()).dictation).toBeUndefined()
+  })
+
   it("applies a queued metadata mutation against the latest saved preferences", async () => {
     const edit = saveSettings(
       { backupAutoSchedule: { enabled: false, intervalDays: 7, retainCount: 3, dirPath: "/new" } },

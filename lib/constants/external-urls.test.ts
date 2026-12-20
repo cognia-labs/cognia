@@ -10,8 +10,10 @@ import {
   RELEASES_URL,
   TERMS_URL,
   WEBSITE_URL,
+  privacyUrl,
   releaseChangelogUrl,
   releaseTagUrl,
+  termsUrl,
   websiteChangelogUrl,
 } from "./external-urls"
 
@@ -36,13 +38,17 @@ describe("external-urls", () => {
     expect(releaseChangelogUrl("1.2.0", "en")).toBe(`${WEBSITE_URL}/changelog/v1.2.0`)
     expect(releaseChangelogUrl("v1.2.0", "zh-CN")).toBe(`${WEBSITE_URL}/zh/changelog/v1.2.0`)
     expect(releaseTagUrl("1.2.0")).toBe(`${RELEASES_URL}/tag/v1.2.0`)
-    expect(LICENSE_URL.startsWith(`${GITHUB_URL}/blob/`)).toBe(true)
+    expect(LICENSE_URL).toBe(`${GITHUB_URL}/blob/dev/LICENSE`)
     expect(COMMUNITY_URL).toBe(`${GITHUB_URL}/discussions`)
   })
 
-  it("derives docs-hosted URLs from the docs root", () => {
+  it("derives docs-hosted URLs from the docs root with locale awareness", () => {
     expect(PRIVACY_URL).toBe(`${DOCS_URL}/en/docs/privacy`)
     expect(TERMS_URL).toBe(`${DOCS_URL}/en/docs/terms`)
+    expect(privacyUrl("zh-CN")).toBe(`${DOCS_URL}/zh/docs/privacy`)
+    expect(privacyUrl("en")).toBe(`${DOCS_URL}/en/docs/privacy`)
+    expect(termsUrl("zh")).toBe(`${DOCS_URL}/zh/docs/terms`)
+    expect(termsUrl("en-US")).toBe(`${DOCS_URL}/en/docs/terms`)
     expect(DOCS_COMPANION_SETUP_URL.startsWith(DOCS_URL)).toBe(true)
   })
 

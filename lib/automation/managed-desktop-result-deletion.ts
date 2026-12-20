@@ -6,6 +6,12 @@ import type { CogniaDB } from "@/lib/db/schema"
 import { getDb } from "@/lib/db/schema"
 import { getActiveRemoteEndpoint, getActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { localTransport, transport, onTransportChange } from "@/lib/tauri/transport-instance"
+import {
+  getAccountEpoch,
+  isCurrentAccountEpoch,
+  registerAccountTeardownHook,
+  registerActiveWorkloadProbe,
+} from "@/lib/accounts/switch-barrier"
 import { useAccountStore } from "@/stores/account/account-store"
 import { isTauri } from "@/lib/utils"
 import { isHeadlessHost } from "@/lib/platform/detect"
@@ -36,15 +42,39 @@ const REVOCATION_ERROR_CODES = new Set([
   "access_revoked",
 ])
 
+function extractStructuredErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined
+  const candidate = error as {
+    code?: unknown
+    errorCode?: unknown
+    data?: { code?: unknown }
+    cause?: { code?: unknown }
+  }
+  for (const field of [
+    candidate.code,
+    candidate.errorCode,
+    candidate.data?.code,
+    candidate.cause?.code,
+  ]) {
+    if (typeof field === "string" && field.trim().length > 0) {
+      return field.trim()
+    }
+  }
+  return undefined
+}
+
+const REVOCATION_CODE_TOKEN_RE =
+  /\b(?:standing_revoked|authorization_revoked|member_removed|org_membership_revoked|permission_denied|access_revoked)\b/
+
 function isRevocationError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false
-  const candidate = error as { code?: unknown; message?: unknown }
-  if (typeof candidate.code === "string" && REVOCATION_ERROR_CODES.has(candidate.code)) {
+  const structuredCode = extractStructuredErrorCode(error)
+  if (structuredCode && REVOCATION_ERROR_CODES.has(structuredCode)) {
     return true
   }
-  if (typeof candidate.message === "string") {
-    for (const code of REVOCATION_ERROR_CODES) {
-      if (candidate.message.includes(code)) return true
+  if (error instanceof Error || (error && typeof error === "object" && "message" in error)) {
+    const raw = (error as { message?: unknown }).message
+    if (typeof raw === "string") {
+      return REVOCATION_CODE_TOKEN_RE.test(raw)
     }
   }
   return false
@@ -59,6 +89,19 @@ interface DeletionReceipt {
 
 // A sweeper must not abort an intent whose database transaction is still live.
 let tail: Promise<void> = Promise.resolve()
+let activeDeletionOperations = 0
+let teardownGeneration = 0
+
+registerActiveWorkloadProbe("managed-desktop-result-deletion", () => ({
+  approvedBackgroundRuns: activeDeletionOperations,
+}))
+
+registerAccountTeardownHook("managed-desktop-result-deletion", () => {
+  // Bump teardownGeneration so in-flight deletions fail identityGuard without
+  // corrupting activeDeletionOperations (which `finally { release() }` tracks).
+  teardownGeneration += 1
+})
+
 async function acquire(): Promise<() => void> {
   const previous = tail
   let release!: () => void
@@ -66,6 +109,15 @@ async function acquire(): Promise<() => void> {
     release = resolve
   })
   await previous
+  activeDeletionOperations += 1
+  const releaseBase = release
+  let released = false
+  release = () => {
+    if (released) return
+    released = true
+    activeDeletionOperations = Math.max(0, activeDeletionOperations - 1)
+    releaseBase()
+  }
   // Cross-window coordination complements the in-process queue. A second
   // renderer must not treat another window's live prepare as a crashed one.
   if (typeof navigator !== "undefined" && navigator.locks) {
@@ -106,9 +158,19 @@ function announce(rows: readonly ManagedDesktopDeletionRow[]): void {
 }
 function identityGuard(db: CogniaDB, owner: string, assertPersistence: () => void) {
   let invalidated = false
+  const capturedEpoch = getAccountEpoch()
+  const capturedTeardown = teardownGeneration
   const check = () => {
     const account = useAccountStore.getState()
-    if (account.locked || account.unlockedAccountId !== owner || getDb() !== db) invalidated = true
+    if (
+      !isCurrentAccountEpoch(capturedEpoch) ||
+      teardownGeneration !== capturedTeardown ||
+      account.locked ||
+      account.unlockedAccountId !== owner ||
+      getDb() !== db
+    ) {
+      invalidated = true
+    }
   }
   const detach = useAccountStore.subscribe(check)
   return {

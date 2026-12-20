@@ -1,4 +1,8 @@
-import { ensureMicrophonePermission, type MicrophoneLoader } from "./microphone"
+import {
+  checkMicrophonePermission,
+  ensureMicrophonePermission,
+  type MicrophoneLoader,
+} from "./microphone"
 
 function loader(has: boolean, requested = false) {
   const request = jest.fn(async () => ({ value: requested }))
@@ -49,5 +53,21 @@ describe("ensureMicrophonePermission", () => {
         requestAudioRecordingPermission: async () => ({ value: false }),
       }))
     ).resolves.toEqual({ kind: "error", message: "bridge down" })
+  })
+
+  it("checks microphone permission read-only without prompting (S10)", async () => {
+    const allowed = loader(true)
+    await expect(checkMicrophonePermission(allowed.load)).resolves.toEqual({
+      kind: "ok",
+      value: "granted",
+    })
+    expect(allowed.request).not.toHaveBeenCalled()
+
+    const ungranted = loader(false)
+    await expect(checkMicrophonePermission(ungranted.load)).resolves.toEqual({
+      kind: "ok",
+      value: "prompt",
+    })
+    expect(ungranted.request).not.toHaveBeenCalled()
   })
 })

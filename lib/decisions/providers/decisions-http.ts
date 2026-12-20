@@ -57,6 +57,34 @@ function fail(kind: string, message: string, status?: number): DecisionProviderR
   return { ok: false, error: { kind, message, ...(status !== undefined ? { status } : {}) } }
 }
 
+/**
+ * SystemOne gateways can reject malformed requests inside HTTP 200 JSON such as
+ * `{ code: -4003, message: "request does not match configured schema" }`.
+ */
+function extractUpstreamErrorEnvelope(raw: unknown, key: string): string | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  const { code, message, error } = record
+  const isErrorCode =
+    (typeof code === "number" && Number.isFinite(code) && code !== 0) ||
+    (typeof code === "string" &&
+      code.trim().length > 0 &&
+      !["0", "ok"].includes(code.trim().toLowerCase()))
+  if (isErrorCode && typeof message === "string" && message.trim()) {
+    const cleanCode = String(code).trim().split(key).join("[REDACTED]").slice(0, 64)
+    const clean = message.trim().split(key).join("[REDACTED]").slice(0, MAX_ERROR_BODY_CHARS)
+    return `decisions endpoint rejected request (code ${cleanCode}): ${clean}`
+  }
+  if (typeof error === "object" && error !== null && !Array.isArray(error)) {
+    const nested = (error as Record<string, unknown>).message
+    if (typeof nested === "string" && nested.trim()) {
+      const clean = nested.trim().split(key).join("[REDACTED]").slice(0, MAX_ERROR_BODY_CHARS)
+      return `decisions endpoint rejected request: ${clean}`
+    }
+  }
+  return null
+}
+
 const ENDPOINT_PROBLEMS: Record<string, string> = {
   no_preset: "no remote decisions endpoint is selected",
   no_url: "the custom decisions endpoint has no URL",
@@ -163,6 +191,7 @@ export function createDecisionsHttpProvider(
               headers: {
                 "content-type": "application/json",
                 authorization: `Bearer ${key}`,
+                ...(endpoint.sessionId ? { "x-aiden-session-id": endpoint.sessionId } : {}),
                 ...attributionHeaders(endpoint.url),
               },
               body: JSON.stringify({
@@ -191,6 +220,8 @@ export function createDecisionsHttpProvider(
                 ? (parsed as { answers?: unknown }).answers
                 : undefined
             if (typeof answers !== "object" || answers === null || Array.isArray(answers)) {
+              const envelopeError = extractUpstreamErrorEnvelope(parsed, key)
+              if (envelopeError) return fail("invalid_request", envelopeError)
               return fail("provider_error", "decisions endpoint reply has no answers object")
             }
             return {
@@ -215,7 +246,7 @@ export function createDecisionsHttpProvider(
         }
         if (!sdkErrors)
           return fail("provider_error", "the decision adapter could not read the provider reply")
-        const { APICallError, InvalidArgumentError } = sdkErrors
+        const { APICallError, InvalidArgumentError, TypeValidationError } = sdkErrors
         // Gateway wraps APICallError; retain the originating HTTP status.
         let apiError: unknown = error
         for (let depth = 0; depth < 4 && !APICallError.isInstance(apiError); depth++) {
@@ -236,6 +267,19 @@ export function createDecisionsHttpProvider(
             `decisions endpoint returned HTTP ${apiError.statusCode}: ${detail}`,
             apiError.statusCode
           )
+        }
+        // Surface HTTP 200 `{ code, message }` schema-error envelopes (e.g. SystemOne -4003).
+        let cursor: unknown = error
+        for (let depth = 0; depth < 4 && cursor !== undefined; depth++) {
+          const candidate = TypeValidationError.isInstance(cursor)
+            ? cursor.value
+            : typeof cursor === "object" && cursor !== null && "data" in cursor
+              ? (cursor as { data?: unknown }).data
+              : undefined
+          const envelopeError = extractUpstreamErrorEnvelope(candidate, key)
+          if (envelopeError) return fail("invalid_request", envelopeError)
+          if (!(cursor instanceof Error) || !cursor.cause) break
+          cursor = cursor.cause
         }
         // The provider's marker also recognizes InvalidArgumentError from the AI SDK.
         if (InvalidArgumentError.isInstance(error)) {

@@ -49,20 +49,30 @@ export function releaseTagUrl(version: string): string {
 }
 
 /**
- * Repository licence page. The repo currently has no root `LICENSE` file, so
- * this deep-links to where it will live; see `LICENSE_NAME` in
- * `lib/app-metadata.ts` for the displayed licence label.
+ * Repository licence page (AGPL-3.0 at the repo root on the default `dev` branch).
  */
-export const LICENSE_URL = `${GITHUB_URL}/blob/master/LICENSE`
+export const LICENSE_URL = `${GITHUB_URL}/blob/dev/LICENSE`
 
 /** Community / discussions hub. */
 export const COMMUNITY_URL = `${GITHUB_URL}/discussions`
 
-/** Privacy policy (hosted on the docs site). */
-export const PRIVACY_URL = `${DOCS_URL}/en/docs/privacy`
+/** Locale-aware privacy policy URL (Fumadocs uses explicit `/zh` and `/en` prefixes). */
+export function privacyUrl(locale?: string): string {
+  const isZh = typeof locale === "string" && locale.toLowerCase().startsWith("zh")
+  return `${DOCS_URL}/${isZh ? "zh" : "en"}/docs/privacy`
+}
 
-/** Terms of service (hosted on the docs site). */
-export const TERMS_URL = `${DOCS_URL}/en/docs/terms`
+/** Locale-aware terms of service URL (Fumadocs uses explicit `/zh` and `/en` prefixes). */
+export function termsUrl(locale?: string): string {
+  const isZh = typeof locale === "string" && locale.toLowerCase().startsWith("zh")
+  return `${DOCS_URL}/${isZh ? "zh" : "en"}/docs/terms`
+}
+
+/** Default privacy policy (English fallback for locale-unaware call sites). */
+export const PRIVACY_URL = privacyUrl("en")
+
+/** Default terms of service (English fallback for locale-unaware call sites). */
+export const TERMS_URL = termsUrl("en")
 
 /**
  * Deep link to the "connect your phone to the desktop" guide. Used by the

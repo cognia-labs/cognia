@@ -10,7 +10,7 @@ import type {
 } from "@/types/decisions"
 
 export type DecisionSdkAdapter =
-  "typesafe" | "legacy" | "openai" | "anthropic" | "google" | "gateway"
+  "typesafe" | "systemone" | "legacy" | "openai" | "anthropic" | "google" | "gateway"
 
 export interface DecisionHttpPreset {
   adapter: DecisionSdkAdapter
@@ -54,9 +54,16 @@ export const DECISION_HTTP_PRESETS: Readonly<Record<DecisionHttpPresetId, Decisi
   zen: {
     id: "zen",
     adapter: "typesafe",
-    url: "https://opencode.ai/zen/v1/systemone",
+    url: "https://opencode.ai/inference/systemone/v1/systemone",
     defaultModel: "jev-1.13",
-    keyUrl: "https://opencode.ai/zen",
+    keyUrl: "https://opencode.ai/console",
+  },
+  systemone: {
+    id: "systemone",
+    adapter: "systemone",
+    url: null,
+    defaultModel: "gemini-decision-2",
+    keyUrl: null,
   },
   custom: { adapter: "legacy", id: "custom", url: null, defaultModel: null, keyUrl: null },
   openai: {
@@ -77,7 +84,7 @@ export const DECISION_HTTP_PRESETS: Readonly<Record<DecisionHttpPresetId, Decisi
     id: "google",
     adapter: "google",
     url: "https://generativelanguage.googleapis.com/v1beta",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-decision-2",
     keyUrl: "https://aistudio.google.com/apikey",
   },
   gateway: {
@@ -94,7 +101,7 @@ export function getDecisionProbabilityKind(
   http: DecisionSettings["http"]
 ): DecisionProbabilityKind {
   const adapter = http && DECISION_HTTP_PRESETS[http.preset]?.adapter
-  if (adapter === "typesafe") return "native"
+  if (adapter === "typesafe" || adapter === "systemone") return "native"
   if (adapter === "openai" || adapter === "anthropic" || adapter === "google") return "estimated"
   // A Gateway model may itself be native or LLM-backed; do not infer from its name.
   return "unknown"
@@ -113,8 +120,16 @@ export function isDecisionCopilotValidated(http: DecisionSettings["http"]): bool
 }
 
 export type ResolvedDecisionEndpoint =
-  | { ok: true; preset: DecisionHttpPresetId; url: string; model: string }
+  | { ok: true; preset: DecisionHttpPresetId; url: string; model: string; sessionId?: string }
   | { ok: false; reason: "no_preset" | "no_url" | "bad_url" | "no_model" }
+
+const SAFE_SESSION_ID_RE = /^[\x21-\x7e]{1,256}$/
+
+function sanitizeSessionId(value: string | undefined): string | undefined {
+  const trimmed = value?.trim()
+  if (!trimmed || trimmed.includes(",") || !SAFE_SESSION_ID_RE.test(trimmed)) return undefined
+  return trimmed
+}
 
 /** URL + model the built-in remote provider will call, from settings alone. */
 export function resolveDecisionEndpoint(
@@ -140,7 +155,14 @@ export function resolveDecisionEndpoint(
   if (parsed.username || parsed.password || parsed.hash) return { ok: false, reason: "bad_url" }
   const model = http.model?.trim() || preset.defaultModel
   if (!model) return { ok: false, reason: "no_model" }
-  return { ok: true, preset: preset.id, url: parsed.toString(), model }
+  const sessionId = sanitizeSessionId(http.sessionId)
+  return {
+    ok: true,
+    preset: preset.id,
+    url: parsed.toString(),
+    model,
+    ...(sessionId ? { sessionId } : {}),
+  }
 }
 
 /** OpenRouter asks callers for attribution headers; other hosts get none. */

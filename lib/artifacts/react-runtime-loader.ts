@@ -143,9 +143,13 @@ type PendingTransform = {
 let workerPromise: Promise<Worker> | null = null
 let inlinePromise: Promise<JsxTransformer> | null = null
 let nextRequestId = 0
+let runtimeGeneration = 0
 const pending = new Map<number, PendingTransform>()
+// One compiler per loader. Concurrent previews of the same source share the
+// compile only, leaving each caller's render and disposal independent.
+const compiling = new Map<string, Promise<ArtifactJsxTransformResult>>()
 
-function startWorker(): Promise<Worker> {
+function startWorker(generation: number): Promise<Worker> {
   return new Promise((resolve, reject) => {
     let worker: Worker
     try {
@@ -170,6 +174,7 @@ function startWorker(): Promise<Worker> {
         })
     })
     worker.addEventListener("error", (event) => {
+      if (generation !== runtimeGeneration) return
       // A worker that dies takes every in-flight request with it.
       const failure = new Error(event.message || "artifact JSX worker failed")
       for (const [id, entry] of pending) {
@@ -245,34 +250,56 @@ function scheduleWorkerIdleShutdown(): void {
  * React artifact tabs skips Babel recompilation, and the Worker terminates
  * after an idle period to reclaim its heap.
  */
-export async function transformArtifactJsx(code: string): Promise<ArtifactJsxTransformResult> {
+export function transformArtifactJsx(code: string): Promise<ArtifactJsxTransformResult> {
   const cached = transformCache.get(code)
-  if (cached) return cached
+  if (cached) return Promise.resolve(cached)
+  const active = compiling.get(code)
+  if (active) return active
 
+  const work = compileArtifactJsx(code)
+    .then((result) => {
+      if (compiling.get(code) === work) transformCache.set(code, result)
+      return result
+    })
+    .finally(() => {
+      if (compiling.get(code) === work) compiling.delete(code)
+    })
+  compiling.set(code, work)
+  return work
+}
+
+async function compileArtifactJsx(code: string): Promise<ArtifactJsxTransformResult> {
+  const generation = runtimeGeneration
   const startMs = typeof performance !== "undefined" ? performance.now() : 0
   if (typeof Worker === "function") {
     clearWorkerIdleTimer()
     let outcome: TransformOutcome | null = null
     try {
-      workerPromise ??= startWorker()
+      workerPromise ??= startWorker(generation)
       const worker = await workerPromise
+      if (generation !== runtimeGeneration) throw new Error("JSX runtime reset")
       const id = nextRequestId++
       outcome = await new Promise<TransformOutcome>((settle, fail) => {
         pending.set(id, { settle, fail })
-        worker.postMessage({ type: "cognia-artifact-jsx-transform", id, code })
+        try {
+          worker.postMessage({ type: "cognia-artifact-jsx-transform", id, code })
+        } catch (error) {
+          pending.delete(id)
+          throw error
+        }
       })
     } catch (error) {
+      if (generation !== runtimeGeneration) throw error
       loggers.ui.warn("artifacts.react-runtime.worker-unavailable", {
         message: error instanceof Error ? error.message : String(error),
       })
       workerPromise = null
     } finally {
-      scheduleWorkerIdleShutdown()
+      if (generation === runtimeGeneration) scheduleWorkerIdleShutdown()
     }
     // Outside the catch on purpose — the artifact's own syntax error must not
     // look like a broken worker and send us down the fallback path.
     if (outcome?.ok === true) {
-      transformCache.set(code, outcome.result)
       if (typeof performance !== "undefined") {
         measureRange("artifact:jsx-transform", startMs, performance.now())
       }
@@ -285,8 +312,8 @@ export async function transformArtifactJsx(code: string): Promise<ArtifactJsxTra
     inlinePromise = null
     throw error
   })
+  if (generation !== runtimeGeneration) throw new Error("JSX runtime reset")
   const result = transformer.transform(code)
-  transformCache.set(code, result)
   if (typeof performance !== "undefined") {
     measureRange("artifact:jsx-transform", startMs, performance.now())
   }
@@ -295,12 +322,16 @@ export async function transformArtifactJsx(code: string): Promise<ArtifactJsxTra
 
 /** Test seam — drops the memoized runtime, worker, cache and transformer. */
 export function resetArtifactReactRuntimeForTests(): void {
+  runtimeGeneration += 1
   runtimePromise = null
   inlinePromise = null
   clearWorkerIdleTimer()
   transformCache.clear()
+  compiling.clear()
+  for (const entry of pending.values()) {
+    entry.settle({ ok: false, message: "JSX runtime reset" })
+  }
   pending.clear()
-  nextRequestId = 0
   if (workerPromise) {
     void workerPromise.then((worker) => worker.terminate()).catch(() => undefined)
     workerPromise = null

@@ -48,7 +48,11 @@ import type { Goal } from "@/types/goal"
 import type { Loop } from "@/types/loop"
 import type { AgentPlan } from "@/types/agent/plan"
 import type { WorkflowApp } from "@/types/workflow/app"
-import { deepStripSecrets } from "@/lib/settings/profile-transfer"
+import {
+  deepStripSecrets,
+  stripSettingsRowSecrets,
+  withoutDeviceConsent,
+} from "@/lib/settings/profile-transfer"
 import { invalidateStorageStatsCache } from "@/lib/storage/storage-manager"
 import {
   carriesPetAppearance,
@@ -125,7 +129,6 @@ import {
   importProfiles as validateProfilesImport,
   PROFILE_STORE_SCHEMA_VERSION,
 } from "@cognia/provider-types"
-import { stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
 import { DEFAULT_BEHAVIOR_TELEMETRY_SETTINGS } from "@/lib/telemetry/events/settings"
 import { isEmptySecretSet, splitSettingsSecrets } from "@/lib/settings/provider-secret-split"
 import {
@@ -850,13 +853,7 @@ async function applyBackupPackageLocked(
         const incomingRaw: AppSettings = restoredWallpaperAssets.updatedWallpapers
           ? { ...baseIncoming, wallpapers: restoredWallpaperAssets.updatedWallpapers }
           : baseIncoming
-        // Telemetry consent is device-local and must never be silently enabled
-        // by restoring a backup package (audit F02).
-        const {
-          telemetryEnabled: _incomingTelemetryEnabled,
-          behaviorTelemetry: _incomingBehaviorTelemetry,
-          ...incomingWithoutConsent
-        } = incomingRaw
+        const incomingWithoutConsent = withoutDeviceConsent(incomingRaw)
         if (!existing) {
           await db.settings.put({
             ...incomingWithoutConsent,
@@ -882,10 +879,6 @@ async function applyBackupPackageLocked(
           await db.settings.put({
             ...existingWithoutDefaultModelPair,
             ...incomingWithoutConsent,
-            telemetryEnabled: existing.telemetryEnabled,
-            ...(existing.behaviorTelemetry !== undefined
-              ? { behaviorTelemetry: existing.behaviorTelemetry }
-              : {}),
           } as AppSettings)
           incrementCounter(summary.overwritten, "settings")
         }

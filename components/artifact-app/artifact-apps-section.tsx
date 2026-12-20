@@ -145,7 +145,12 @@ function InstallRow({ install, offered }: { install: ArtifactAppInstall; offered
           ) : null}
         </p>
       </div>
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open && settled && offered && source)
+            void import("./publish-dialog").catch(() => undefined)
+        }}
+      >
         <DropdownMenuTrigger asChild>
           <Button
             type="button"

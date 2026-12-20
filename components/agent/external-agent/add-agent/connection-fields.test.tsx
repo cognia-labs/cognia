@@ -105,9 +105,10 @@ describe("ConnectionFields", () => {
 
     expect(readout()).toMatchObject({ protocol: "opencode-v2", transport: "sse" })
     expect(screen.queryByRole("switch", { name: settings.passBareFlag })).not.toBeInTheDocument()
-    // V2 discovers its local service; asking for an endpoint (required, at
-    // that) would block a form the validator accepts.
-    expect(screen.queryByLabelText(settings.endpoint)).not.toBeInTheDocument()
+    // V2 discovers its local service by default, so endpoint is optional rather than required.
+    expect(screen.getByLabelText(settings.endpoint)).not.toBeRequired()
+    expect(screen.getByLabelText(manager.serverPassword)).toBeInTheDocument()
+    expect(screen.getByLabelText(manager.defaultModel)).toBeInTheDocument()
   })
 
   it("switches the transport to http when A2A is picked from the protocol select", async () => {

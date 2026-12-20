@@ -10,13 +10,16 @@ jest.mock("next-intl", () => ({
 }))
 jest.mock("@/lib/modules/ports", () => ({ loadPort: jest.fn(async () => null) }))
 jest.mock("@/lib/platform/window-role", () => ({ getWindowRole: jest.fn(() => "main") }))
+const mockPublishRender = jest.fn()
 jest.mock("./publish-dialog", () => ({
-  PublishDialog: ({ artifactId, onClose }: { artifactId: string | null; onClose: () => void }) =>
-    artifactId ? (
+  PublishDialog: ({ artifactId, onClose }: { artifactId: string | null; onClose: () => void }) => {
+    mockPublishRender(artifactId)
+    return artifactId ? (
       <button type="button" onClick={onClose}>
         {`publish ${artifactId}`}
       </button>
-    ) : null,
+    ) : null
+  },
 }))
 import { loadPort } from "@/lib/modules/ports"
 import { getWindowRole } from "@/lib/platform/window-role"
@@ -35,6 +38,7 @@ describe("<ArtifactAppDialogHost />", () => {
     const user = userEvent.setup()
     render(<ArtifactAppDialogHost />)
     expect(loadPort).toHaveBeenCalledWith("artifact-installs")
+    expect(mockPublishRender).not.toHaveBeenCalled()
     let answer!: Promise<string>
     act(() => {
       answer = askAgentDeletion("a1", "Todos")
@@ -60,6 +64,10 @@ describe("<ArtifactAppDialogHost />", () => {
   it("opens the publish dialog a port caller asked for, and clears it on close", async () => {
     const user = userEvent.setup()
     render(<ArtifactAppDialogHost />)
+    act(() => requestPublishDialog("a7"))
+    act(() => requestPublishDialog("a8"))
+    await user.click(await screen.findByRole("button", { name: "publish a8" }))
+    expect(readPublishRequest()).toBeNull()
     act(() => requestPublishDialog("a7"))
     await user.click(await screen.findByRole("button", { name: "publish a7" }))
     expect(readPublishRequest()).toBeNull()

@@ -125,9 +125,16 @@ async function scanSubagents(
   const rootKey = configRootKeyForMigrationVendor(vendor)
   const base = rootKey ? (Object.entries(roots).find(([key]) => key === rootKey)?.[1] ?? "") : ""
   const dirs: string[] = []
-  if (base) dirs.push(joinPath(base, "agents"))
+  if (base) {
+    dirs.push(joinPath(base, "agents"))
+    if (vendor === "opencode") dirs.push(joinPath(base, "agent"))
+  }
   if (vendor === "codex" && cwd?.trim()) dirs.push(joinPath(cwd, ".codex/agents"))
   if (vendor === "pi" && cwd?.trim()) dirs.push(joinPath(cwd, ".pi/agents"))
+  if (vendor === "opencode" && cwd?.trim()) {
+    dirs.push(joinPath(cwd, ".opencode/agents"))
+    dirs.push(joinPath(cwd, ".opencode/agent"))
+  }
   if (dirs.length === 0) return { drafts: [], warnings: ["Source root is unavailable."] }
   // Codex's importer is registered as `codex-cli`. Resolve the adapter before
   // walking so every vendor scans its own accepted extensions (e.g. Codex `.toml`).
@@ -250,8 +257,24 @@ async function defaultPreviewDeps(): Promise<ArtifactPreviewDeps> {
           }
           return merged
         }
-        case "opencode":
-          return hostSkills.skillsScanOpencode()
+        case "opencode": {
+          const globalSkills = await hostSkills.skillsScanOpencode()
+          if (!cwd?.trim()) return globalSkills
+          const { joinPath } = await import("@/lib/agents/instructions/paths")
+          const projectSkills = await Promise.all([
+            hostSkills.skillsScanDir(joinPath(cwd, ".opencode/skills")).catch(() => []),
+            hostSkills.skillsScanDir(joinPath(cwd, ".opencode/skill")).catch(() => []),
+          ])
+          const seen = new Set(globalSkills.map((skill) => skill.filePath))
+          return [
+            ...globalSkills,
+            ...projectSkills.flat().filter((skill) => {
+              if (seen.has(skill.filePath)) return false
+              seen.add(skill.filePath)
+              return true
+            }),
+          ]
+        }
         case "pi": {
           // Pi discovers skills from `<piAgentDir>/skills` (`~/.pi/agent/skills`),
           // the agent-neutral `~/.agents/skills`, and project `.pi/skills` / `.agents/skills`.

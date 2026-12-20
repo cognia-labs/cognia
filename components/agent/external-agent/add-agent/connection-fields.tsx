@@ -356,19 +356,43 @@ export function ConnectionFields({ form, planeWarning }: ConnectionFieldsProps) 
             </Surface>
           )}
         </>
-      ) : isOpenCodeV2 ? null : (
-        // OpenCode V2 discovers the local service through the sidecar: no
-        // endpoint is read or stored for it, so none is asked for.
-        <div className="grid gap-2">
-          <Label htmlFor="endpoint">{tSettings("endpoint")}</Label>
-          <Input
-            id="endpoint"
-            inputMode="url"
-            value={data.endpoint}
-            onChange={(e) => setField("endpoint", e.target.value)}
-            placeholder="http://localhost:8080"
-            required={!isStdio}
-          />
+      ) : (
+        <div className="grid gap-3">
+          <div className="grid gap-2">
+            <Label htmlFor="endpoint">{tSettings("endpoint")}</Label>
+            <Input
+              id="endpoint"
+              inputMode="url"
+              value={data.endpoint}
+              onChange={(e) => setField("endpoint", e.target.value)}
+              placeholder={isOpenCodeV2 ? "http://127.0.0.1:49374" : "http://localhost:8080"}
+              required={!isStdio && !isOpenCodeV2}
+            />
+          </div>
+          {isOpenCodeV2 && (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="serverPassword">{tManager("serverPassword")}</Label>
+                <Input
+                  id="serverPassword"
+                  type="password"
+                  value={data.serverPassword}
+                  onChange={(e) => setField("serverPassword", e.target.value)}
+                  placeholder={tManager("serverPasswordHint")}
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="defaultModel">{tManager("defaultModel")}</Label>
+                <Input
+                  id="defaultModel"
+                  value={data.model}
+                  onChange={(e) => setField("model", e.target.value)}
+                  // i18n-exempt: example model id, not UI prose
+                  placeholder="anthropic/claude-sonnet-5-5"
+                />
+              </div>
+            </>
+          )}
         </div>
       )}
 

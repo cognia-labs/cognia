@@ -3,22 +3,34 @@ import { chatColumnClass } from "@/components/chat/chat-column"
 import {
   CHAT_COLUMN_MAX_REM,
   SUMMARY_CARD_WIDTH_PX,
+  SUMMARY_DOCK_MIN_STAGE_PX,
+  SUMMARY_DOCK_WIDTH_PX,
   summaryCardPlacement,
 } from "./summary-card-placement"
 
 const COLUMN = 832
 
 describe("summaryCardPlacement", () => {
-  it("floats when the gutter beside the column holds the card and its margin", () => {
-    // (1440 − 832) / 2 = 304 = 288 + 16
-    expect(summaryCardPlacement(1440, COLUMN)).toEqual({
-      mode: "float",
+  it("docks as a 280px Codex-style right sidebar when the stage is wide enough and workbench is collapsed", () => {
+    expect(summaryCardPlacement(SUMMARY_DOCK_MIN_STAGE_PX, COLUMN)).toEqual({
+      mode: "dock",
+      width: SUMMARY_DOCK_WIDTH_PX,
+    })
+    expect(summaryCardPlacement(1440, COLUMN, { workbenchOpen: false })).toEqual({
+      mode: "dock",
+      width: SUMMARY_DOCK_WIDTH_PX,
+    })
+  })
+
+  it("yields immediately to the header popover card when the right workbench opens", () => {
+    expect(summaryCardPlacement(1440, COLUMN, { workbenchOpen: true })).toEqual({
+      mode: "popover",
       width: SUMMARY_CARD_WIDTH_PX,
     })
   })
 
-  it("becomes a popover one pixel short of that", () => {
-    expect(summaryCardPlacement(1439, COLUMN).mode).toBe("popover")
+  it("becomes a popover one pixel below the dock threshold", () => {
+    expect(summaryCardPlacement(SUMMARY_DOCK_MIN_STAGE_PX - 1, COLUMN).mode).toBe("popover")
   })
 
   it("never renders wider than the stage minus its margin", () => {
@@ -26,7 +38,7 @@ describe("summaryCardPlacement", () => {
     expect(summaryCardPlacement(10, COLUMN).width).toBe(0)
   })
 
-  it("does not float on an unmeasured stage", () => {
+  it("does not dock on an unmeasured stage", () => {
     expect(summaryCardPlacement(0, COLUMN)).toEqual({
       mode: "popover",
       width: SUMMARY_CARD_WIDTH_PX,

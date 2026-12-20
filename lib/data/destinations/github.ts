@@ -19,7 +19,6 @@
  */
 
 import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
-import { getSettings } from "@/lib/db/settings"
 import { loggers } from "@cognia/logging"
 import {
   getBackupDestinationsSettings,
@@ -29,13 +28,16 @@ import {
   type ResolvedGithubBackupConfig,
 } from "./config"
 import { backupHttpRequest, parseJsonBody, toBase64Utf8, type BackupHttpFn } from "./http"
-import { webdavSnapshotName, type SnapshotMeta } from "./webdav"
+import {
+  LATEST_POINTER,
+  resolveRetainCount,
+  SNAPSHOT_RE,
+  webdavSnapshotName,
+  type SnapshotMeta,
+} from "./webdav"
 
 const log = loggers.export
 const API_BASE = "https://api.github.com"
-const LATEST_POINTER = "latest.enc.cbk"
-const SNAPSHOT_RE = /^cognia-backup-.*\.enc\.cbk$/
-const DEFAULT_RETAIN = 5
 
 export type GithubUploadResult =
   | { ok: true; remotePath: string; commitSha?: string }
@@ -71,16 +73,6 @@ function headers(token: string): Record<string, string> {
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "cognia-backup/1.0",
     "Content-Type": "application/json",
-  }
-}
-
-async function resolveRetainCount(): Promise<number> {
-  try {
-    const settings = await getSettings()
-    const n = settings.backupAutoSchedule?.retainCount
-    return typeof n === "number" && n > 0 ? n : DEFAULT_RETAIN
-  } catch {
-    return DEFAULT_RETAIN
   }
 }
 

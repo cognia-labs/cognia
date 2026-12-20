@@ -1,6 +1,6 @@
 "use client"
 
-import { makeDefaultLoader, type ValueOutcome } from "./_shared"
+import { makeDefaultLoader, withPlugin, type ValueOutcome } from "./_shared"
 
 /**
  * `@capacitor/geolocation` wrapper. Used by location-aware workflow triggers
@@ -55,6 +55,21 @@ const defaultLoader: GeolocationLoader = makeDefaultLoader<GeolocationShape>(
 )
 
 export type LocationOutcome = ValueOutcome<GeoPosition> | { kind: "permission_denied" }
+
+export type GeolocationPermissionState = "granted" | "denied" | "prompt"
+
+/** Read-only check of native location permission without prompting (S10). */
+export async function checkGeolocationPermission(
+  loader: GeolocationLoader = defaultLoader
+): Promise<ValueOutcome<GeolocationPermissionState>> {
+  return withPlugin(loader, async (geo) => {
+    const perms = await geo.checkPermissions()
+    const state = perms.location ?? perms.coarseLocation
+    const mapped: GeolocationPermissionState =
+      state === "granted" ? "granted" : state === "denied" ? "denied" : "prompt"
+    return { kind: "ok" as const, value: mapped }
+  })
+}
 
 export async function getCurrentPosition(
   opts: {

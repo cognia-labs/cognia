@@ -24,16 +24,52 @@ import type { DecisionProviderResponse, DecisionRequest } from "@/types/decision
 
 type Endpoint = Extract<ResolvedDecisionEndpoint, { ok: true }>
 
+let fallbackSystemOneSessionId: string | undefined
+
+function resolveSystemOneSessionId(explicit?: string): string {
+  if (explicit) return explicit
+  if (!fallbackSystemOneSessionId) {
+    const id =
+      typeof globalThis.crypto?.randomUUID === "function"
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    fallbackSystemOneSessionId = `cognia-decisions-${id}`
+  }
+  return fallbackSystemOneSessionId
+}
+
 function createModel(endpoint: Endpoint, apiKey: string, fetch: PlatformFetch): DecisionModel {
+  const adapter = DECISION_HTTP_PRESETS[endpoint.preset].adapter
   const options = { apiKey, baseURL: endpoint.url, fetch }
-  switch (DECISION_HTTP_PRESETS[endpoint.preset].adapter) {
+  // Settings store the full POST URL for native TypeSafe and SystemOne gateways
+  // (including OpenRouter's alpha path and `/v1/systemone`). The SDKs append
+  // `/systemone` or `/decisions`; keep the user's exact endpoint and, for
+  // SystemOne gateways, translate Google's `x-goog-api-key` to Bearer + session.
+  const exactEndpoint: { fetch: PlatformFetch } = {
+    fetch: (_url, init) => {
+      let nextInit = init
+      if (adapter === "systemone") {
+        const headers = new Headers(init?.headers)
+        headers.delete("x-goog-api-key")
+        headers.set("authorization", `Bearer ${apiKey}`)
+        headers.set("x-aiden-session-id", resolveSystemOneSessionId(endpoint.sessionId))
+        nextInit = { ...init, headers }
+      }
+      return fetch(endpoint.url, nextInit)
+    },
+  }
+  switch (adapter) {
     case "typesafe": {
       return createTypeSafeAi({
         ...options,
         headers: attributionHeaders(endpoint.url),
-        // Settings historically store the full POST URL, including OpenRouter's
-        // alpha path. The SDK appends /systemone; keep the user's exact endpoint.
-        fetch: (_url, init) => fetch(endpoint.url, init),
+        fetch: exactEndpoint.fetch,
+      }).decisionModel(endpoint.model)
+    }
+    case "systemone": {
+      return createGoogleGenerativeAI({
+        ...options,
+        fetch: exactEndpoint.fetch,
       }).decisionModel(endpoint.model)
     }
     case "openai": {
@@ -84,7 +120,8 @@ export async function decideWithSdk(
     // Preserve the existing one-attempt policy; the host owns the time budget.
     maxRetries: 0,
   })
-  const confidence = result.providerMetadata?.typesafe?.confidence
+  const confidence =
+    result.providerMetadata?.typesafe?.confidence ?? result.providerMetadata?.google?.confidence
   return {
     ok: true,
     answers: Object.fromEntries(
@@ -93,11 +130,12 @@ export async function decideWithSdk(
           confidence && typeof confidence === "object" && !Array.isArray(confidence)
             ? (confidence as Record<string, unknown>)[id]
             : undefined
+        const confidenceField = typeof value === "number" ? { confidence: value } : {}
         return [
           id,
           answer.type === "boolean"
-            ? { type: "noul", noul: answer.probability }
-            : { ...answer, ...(typeof value === "number" ? { confidence: value } : {}) },
+            ? { type: "noul", noul: answer.probability, ...confidenceField }
+            : { ...answer, ...confidenceField },
         ]
       })
     ),

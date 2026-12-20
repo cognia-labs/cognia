@@ -626,7 +626,7 @@ describe("settings merge", () => {
     expect((await getSettings()).apiKey).toBe("secret")
   })
 
-  it("never enables telemetry consent from a restored backup package (audit F02)", async () => {
+  it("never enables telemetry or dictation consent from a restored backup package (audit F02)", async () => {
     const db = getDb()
     await db.settings.clear()
     await applyBackupPackage(
@@ -634,6 +634,7 @@ describe("settings merge", () => {
         settings: {
           id: "singleton",
           theme: "dark",
+          dictation: { allowUpload: true, autoFormat: true, hotwords: ["external"] },
           telemetryEnabled: true,
           behaviorTelemetry: {
             enabled: true,
@@ -655,6 +656,7 @@ describe("settings merge", () => {
       { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false }
     )
     const fresh = await db.settings.get("singleton")
+    expect(fresh?.dictation).toBeUndefined()
     expect(fresh?.theme).toBe("dark")
     expect(fresh?.telemetryEnabled).toBe(false)
     expect(fresh?.behaviorTelemetry?.enabled).toBe(false)
@@ -662,6 +664,7 @@ describe("settings merge", () => {
 
     // Overwriting an existing row also preserves the target machine's opted-out consent.
     await saveSettings({
+      dictation: { allowUpload: false, hotwords: ["local"] },
       telemetryEnabled: false,
       behaviorTelemetry: {
         enabled: false,
@@ -684,6 +687,7 @@ describe("settings merge", () => {
         settings: {
           id: "singleton",
           theme: "light",
+          dictation: { allowUpload: true, autoFormat: true, hotwords: ["external"] },
           telemetryEnabled: true,
           behaviorTelemetry: {
             enabled: true,
@@ -705,6 +709,7 @@ describe("settings merge", () => {
       { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false }
     )
     const overwritten = await db.settings.get("singleton")
+    expect(overwritten?.dictation).toEqual({ allowUpload: false, hotwords: ["local"] })
     expect(overwritten?.theme).toBe("light")
     expect(overwritten?.telemetryEnabled).toBe(false)
     expect(overwritten?.behaviorTelemetry?.enabled).toBe(false)

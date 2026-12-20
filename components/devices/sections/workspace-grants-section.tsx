@@ -38,6 +38,7 @@ import {
   type WorkspaceGrantDuration,
   type WorkspaceGrantRecord,
 } from "@/lib/devices/workspace-grants"
+import { ResourceGrantLedger, type ResourceGrantLedgerProps } from "./resource-grant-ledger"
 
 /**
  * A grant row as the Host lists it: with whether it is in effect on the
@@ -77,6 +78,8 @@ export interface WorkspaceGrantsSectionProps {
     workspaceId: string
     capability: WorkspaceCapability
   }) => Promise<boolean>
+  /** Optional ADR-0272 cross-member short-term resource grant ledger. */
+  resourceGrantLedger?: Omit<ResourceGrantLedgerProps, "className">
 }
 
 export function WorkspaceGrantsSection({
@@ -86,6 +89,7 @@ export function WorkspaceGrantsSection({
   listWorkspaces: listWorkspacesProp,
   grantCapability: grantCapabilityProp,
   revokeCapability: revokeCapabilityProp,
+  resourceGrantLedger,
 }: WorkspaceGrantsSectionProps) {
   const t = useTranslations("devices.access.workspaceGrants")
   const format = useFormatter()
@@ -509,6 +513,9 @@ export function WorkspaceGrantsSection({
           ))}
         </ul>
       )}
+      {resourceGrantLedger ? (
+        <ResourceGrantLedger {...resourceGrantLedger} className="mt-4" />
+      ) : null}
     </Surface>
   )
 }

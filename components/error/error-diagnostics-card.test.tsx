@@ -98,6 +98,15 @@ describe("ErrorDiagnosticsCard", () => {
     expect(screen.getByTestId("error-diagnostics-row-runtime")).toHaveTextContent("Browser")
   })
 
+  it("renders Mobile runtime label when running inside Capacitor (S11)", async () => {
+    renderCard(
+      { isTauri: false, isCapacitor: true, runtime: "mobile", appVersion: "1.0.0" },
+      { copy: { ...copy, runtimeMobile: "Mobile app" } }
+    )
+    await userEvent.click(screen.getByTestId("error-diagnostics-toggle"))
+    expect(screen.getByTestId("error-diagnostics-row-runtime")).toHaveTextContent("Mobile app")
+  })
+
   it("tolerates a getDiagnostics rejection without throwing", async () => {
     renderCard(null, { getDiagnostics: jest.fn().mockRejectedValue(new Error("nope")) })
     await userEvent.click(screen.getByTestId("error-diagnostics-toggle"))

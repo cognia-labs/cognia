@@ -17,7 +17,7 @@ import { commandNameFromPath, type CommandImportDraft, type CommandSourceFile } 
  * is imported verbatim with a warning rather than silently losing its
  * placeholders.
  */
-const PI_ARG_TOKEN = /\$(ARGUMENTS\b|\d)/
+const PI_ARG_TOKEN = /\$(?:\d+|@|ARGUMENTS\b)|\$\{(?:\d+|@)(?::[^}]*)?\}/
 
 export function commandsFromPiFiles(
   root: string,

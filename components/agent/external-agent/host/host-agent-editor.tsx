@@ -342,7 +342,8 @@ function HostEditorContent({
     remedyLabel = ts("remedies.edit-session-limit")
   }
   if (remedy === "edit-credentials" && config.transport !== "stdio") {
-    remedyItem = config.protocol === "opencode" ? "connection" : "apiKey"
+    remedyItem =
+      config.protocol === "opencode" || config.protocol === "opencode-v2" ? "connection" : "apiKey"
     remedyLabel = ts("remedies.edit-credentials")
   }
   if (remedy === "edit-credentials" && config.metadata?.requiresManagedRuntime === true) {
@@ -494,7 +495,11 @@ function HostEditorContent({
               row("arguments", saved.processArgs),
               row("cwd", saved.processCwd),
             ]
-          : config.transport !== "stdio" && config.protocol !== "opencode-v2"
+          : config.transport !== "stdio" &&
+              (config.protocol !== "opencode-v2" ||
+                Boolean(
+                  saved.networkEndpoint || config.credentialRefs?.apiKey || config.network?.apiKey
+                ))
             ? [
                 row("endpoint", saved.networkEndpoint),
                 row(

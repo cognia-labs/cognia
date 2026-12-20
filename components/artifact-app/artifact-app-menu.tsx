@@ -65,7 +65,18 @@ export default function ArtifactAppMenu({ context }: ModuleSlotProps) {
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (
+            open &&
+            install &&
+            install.state !== "installing" &&
+            install.state !== "removing" &&
+            offered
+          )
+            void import("./publish-dialog").catch(() => undefined)
+        }}
+      >
         <DropdownMenuTrigger asChild>
           <Button
             type="button"

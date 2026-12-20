@@ -18,8 +18,8 @@ import { loggers } from "@cognia/logging"
 import type { BackupPackageV3 } from "@/lib/data/types"
 
 const log = loggers.export
-const LATEST_POINTER = "latest.enc.cbk"
-const SNAPSHOT_RE = /^cognia-backup-.*\.enc\.cbk$/
+export const LATEST_POINTER = "latest.enc.cbk"
+export const SNAPSHOT_RE = /^cognia-backup-.*\.enc\.cbk$/
 const DEFAULT_RETAIN = 5
 
 export interface SnapshotMeta {
@@ -76,7 +76,7 @@ export async function encryptSnapshotBody(
 /** `latest.enc.cbk` before an upload replaces it. */
 type RemoteLatest = { state: "absent" } | { state: "tagged"; etag: string } | { state: "unknown" }
 
-async function resolveRetainCount(): Promise<number> {
+export async function resolveRetainCount(): Promise<number> {
   try {
     const settings = await getSettings()
     const n = settings.backupAutoSchedule?.retainCount

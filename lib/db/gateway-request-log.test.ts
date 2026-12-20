@@ -135,6 +135,53 @@ describe("gateway-request-log CRUD", () => {
     ])
   })
 
+  it("applies quickFilter (failover, stream, synth) inside the scan before limit", async () => {
+    await appendGatewayRequestLog(
+      row("old-failover", "2026-07-03T00:00:01Z", { fallbackReason: "429 retry" })
+    )
+    await appendGatewayRequestLog(row("new-stream", "2026-07-03T00:00:02Z", { stream: true }))
+    await appendGatewayRequestLog(row("new-synth", "2026-07-03T00:00:03Z", { synthesized: true }))
+
+    expect(
+      (await listGatewayRequestLog({ limit: 1, quickFilter: "failover" })).map((r) => r.id)
+    ).toEqual(["old-failover"])
+    expect(
+      (await listGatewayRequestLog({ limit: 1, quickFilter: "stream" })).map((r) => r.id)
+    ).toEqual(["new-stream"])
+    expect(
+      (await listGatewayRequestLog({ limit: 1, quickFilter: "synth" })).map((r) => r.id)
+    ).toEqual(["new-synth"])
+
+    // Combined sessionId + keyId + model filter exercises compound filter branches.
+    await appendGatewayRequestLog(
+      row("combo-hit", "2026-07-03T00:00:04Z", {
+        sessionId: "s-combo",
+        keyId: "k-combo",
+        model: "claude-sonnet-5",
+        streamOutcome: "cancelled",
+      })
+    )
+    expect(
+      (
+        await listGatewayRequestLog({
+          sessionId: "s-combo",
+          keyId: "k-combo",
+          model: "sonnet",
+          outcome: "ok",
+        })
+      ).map((r) => r.id)
+    ).toEqual([])
+    expect(
+      (
+        await listGatewayRequestLog({
+          sessionId: "s-combo",
+          keyId: "k-combo",
+          model: "sonnet",
+        })
+      ).map((r) => r.id)
+    ).toEqual(["combo-hit"])
+  })
+
   it("clears the table", async () => {
     await appendGatewayRequestLog(row("a", "2026-07-03T00:00:01Z"))
     await clearGatewayRequestLog()

@@ -42,28 +42,40 @@ export async function previewCommandsImport(
   if (!baseRoot) {
     return { source, shared: false, drafts: [], warnings: ["Source root is unavailable."] }
   }
-  // Codex and Pi both call the directory `prompts`; only OpenCode still
-  // uses `commands` (Pi migrated away from that name).
-  const root =
-    source === "opencode" ? joinPath(baseRoot, "commands") : joinPath(baseRoot, "prompts")
-  const paths = await resolved.walkFiles(resolved.fs, root, (name) =>
-    /\.(md|markdown)$/i.test(name)
-  )
+  // Codex and Pi both call the directory `prompts`; OpenCode uses `commands`
+  // (plus legacy singular `command`).
+  const rootsToScan =
+    source === "opencode"
+      ? [joinPath(baseRoot, "commands"), joinPath(baseRoot, "command")]
+      : [joinPath(baseRoot, "prompts")]
   const files: CommandSourceFile[] = []
   const warnings: string[] = []
-  for (const path of paths) {
-    try {
-      files.push({ path, content: await resolved.fs.readTextFile(path) })
-    } catch (error) {
-      warnings.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
+  const seen = new Set<string>()
+  const drafts = []
+  for (const root of rootsToScan) {
+    const paths = await resolved.walkFiles(resolved.fs, root, (name) =>
+      /\.(md|markdown)$/i.test(name)
+    )
+    const rootFiles: CommandSourceFile[] = []
+    for (const path of paths) {
+      if (seen.has(path)) continue
+      seen.add(path)
+      try {
+        const entry = { path, content: await resolved.fs.readTextFile(path) }
+        files.push(entry)
+        rootFiles.push(entry)
+      } catch (error) {
+        warnings.push(`${path}: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
+    drafts.push(
+      ...(source === "codex"
+        ? commandsFromCodexFiles(root, rootFiles)
+        : source === "pi"
+          ? commandsFromPiFiles(root, rootFiles)
+          : commandsFromOpencodeFiles(root, rootFiles))
+    )
   }
-  const drafts =
-    source === "codex"
-      ? commandsFromCodexFiles(root, files)
-      : source === "pi"
-        ? commandsFromPiFiles(root, files)
-        : commandsFromOpencodeFiles(root, files)
   return { source, shared: false, drafts, warnings }
 }
 

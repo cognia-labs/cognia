@@ -224,6 +224,51 @@ describe("looksLikeOpencodeAgentPath", () => {
     expect(looksLikeOpencodeAgentPath(PROJECT_PATH)).toBe(true)
     expect(looksLikeOpencodeAgentPath("C:\\Users\\u\\.config\\opencode\\agents\\x.md")).toBe(true)
     expect(looksLikeOpencodeAgentPath("/home/u/.config/opencode/agent/legacy.md")).toBe(true)
+    expect(looksLikeOpencodeAgentPath("/home/u/.config/opencode/modes/review.md")).toBe(true)
     expect(looksLikeOpencodeAgentPath("/home/u/.claude/agents/x.md")).toBe(false)
+  })
+})
+
+describe("OpenCode V2 frontmatter fields", () => {
+  it("strips #variant, supports object model, warns on V2 permissions[] and disabled", () => {
+    expect(splitNamespacedModel("anthropic/claude-sonnet-5-5#high")).toEqual({
+      model: "claude-sonnet-5-5",
+      providerHint: "anthropic",
+    })
+    expect(
+      splitNamespacedModel({ providerID: "google", model: "gemini-4-argon", variant: "high" })
+    ).toEqual({
+      model: "gemini-4-argon",
+      providerHint: "gemini",
+    })
+    const res = opencodeAdapter.parse({
+      files: [
+        {
+          filename: "reviewer.md",
+          sourcePath: "/proj/.opencode/agents/reviewer.md",
+          content: [
+            "---",
+            "description: Reviews code",
+            "mode: subagent",
+            "model: anthropic/claude-sonnet-5-5#high",
+            "disabled: true",
+            "permissions:",
+            "  - action: edit",
+            '    resource: "*"',
+            "    effect: deny",
+            "---",
+            "Review changes carefully.",
+          ].join("\n"),
+        },
+      ],
+    })
+    expect(res.errors).toEqual([])
+    expect(res.drafts[0]).toMatchObject({
+      name: "reviewer",
+      model: "claude-sonnet-5-5",
+      providerHint: "anthropic",
+    })
+    expect(res.drafts[0].warnings.some((w) => w.includes("disabled"))).toBe(true)
+    expect(res.drafts[0].warnings.some((w) => w.includes("permission rules"))).toBe(true)
   })
 })

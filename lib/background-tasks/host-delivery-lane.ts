@@ -27,6 +27,7 @@
  * settles its submission asynchronously, so the drain waits for that.
  */
 
+import type { UIMessage } from "ai"
 import type { ChatSession, ClaudeEvent, SendOptions } from "@cognia/agent-config-types"
 import type { WorkReceiptV1 } from "@cognia/agent-config-types/work-submission"
 import type { BackgroundDeliveryLane, BackgroundReplaySend } from "./result-delivery"
@@ -48,7 +49,7 @@ export interface HostAutomatedTurnDeps {
   markStarted: typeof import("@/lib/work-submission/chat-adapter").markChatTurnStarted
   heartbeat: (submissionId: string) => () => void
   /** Write the user row (the accepted turn's transcript write). */
-  writeUserRow: (sessionId: string, row: import("ai").UIMessage) => Promise<void>
+  writeUserRow: (sessionId: string, row: UIMessage) => Promise<void>
   /** Mark the row as answering the runs whose results it carries. */
   bindMessageRuns: (messageId: string, runIds: readonly string[]) => void
   prepareText: (

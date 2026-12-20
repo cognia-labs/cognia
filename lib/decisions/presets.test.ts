@@ -51,14 +51,32 @@ describe("resolveDecisionEndpoint", () => {
     expect(resolveDecisionEndpoint(http as never)).toEqual({ ok: false, reason })
   })
 
-  it("allows plain http only for loopback gateways", () => {
+  it("allows plain http only for loopback gateways and preserves valid sessionId", () => {
     expect(
       resolveDecisionEndpoint({
-        preset: "custom",
-        url: "http://127.0.0.1:8080/v1/systemone",
-        model: "m",
+        preset: "systemone",
+        url: "http://127.0.0.1:8788/v1/systemone",
+        sessionId: " sess-1 ",
       })
-    ).toMatchObject({ ok: true })
+    ).toEqual({
+      ok: true,
+      preset: "systemone",
+      url: "http://127.0.0.1:8788/v1/systemone",
+      model: "gemini-decision-2",
+      sessionId: "sess-1",
+    })
+    expect(
+      resolveDecisionEndpoint({
+        preset: "systemone",
+        url: "http://127.0.0.1:8788/v1/systemone",
+        sessionId: "bad,comma",
+      })
+    ).toEqual({
+      ok: true,
+      preset: "systemone",
+      url: "http://127.0.0.1:8788/v1/systemone",
+      model: "gemini-decision-2",
+    })
   })
 })
 
@@ -95,5 +113,17 @@ describe("decision adapter semantics", () => {
     ).toBe(false)
     expect(isDecisionCopilotValidated({ preset: "gateway" })).toBe(false)
     expect(getDecisionProbabilityKind({ preset: "gateway" })).toBe("unknown")
+    expect(
+      getDecisionProbabilityKind({
+        preset: "systemone",
+        url: "http://127.0.0.1:8788/v1/systemone",
+      })
+    ).toBe("native")
+    expect(
+      isDecisionCopilotValidated({
+        preset: "systemone",
+        url: "http://127.0.0.1:8788/v1/systemone",
+      })
+    ).toBe(false)
   })
 })

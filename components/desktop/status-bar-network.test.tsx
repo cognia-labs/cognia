@@ -203,4 +203,20 @@ describe("StatusBarNetwork", () => {
     expect(screen.getByTestId("status-network-error")).toHaveTextContent("timed out")
     expect(screen.getByTestId("status-network-summary")).toHaveTextContent("loss100%")
   })
+
+  it("renders active VPN/TUN tunnels, interface IPv4, and segmented DNS/TCP/TLS timings (N6/N8/N11)", async () => {
+    const user = userEvent.setup()
+    meter = makeMeter({
+      interfaces: [{ name: "en0", rxBytes: 10, txBytes: 5, kind: "wifi", ipv4: ["192.168.1.55"] }],
+      activeTunnels: [{ name: "utun4", kind: "tun", ipv4: ["198.18.0.1"] }],
+      latency: sample(142, { dnsMs: 12, tcpMs: 24, tlsMs: 48, ttfbMs: 58 }),
+    })
+    render(<StatusBarNetwork />)
+    await user.click(screen.getByTestId("status-network"))
+    expect(await screen.findByTestId("status-network-interfaces")).toHaveTextContent(
+      "en0 (192.168.1.55)"
+    )
+    expect(screen.getByTestId("status-network-tunnels")).toHaveTextContent("utun4 (tun)")
+    expect(screen.getByTestId("status-network-segments")).toBeInTheDocument()
+  })
 })

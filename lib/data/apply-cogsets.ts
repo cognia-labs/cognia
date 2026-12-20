@@ -81,7 +81,12 @@ export async function applyCogsetBackup(args: ApplyCogsetBackupArgs): Promise<vo
   const remapCogset = (id: string) => cogsetIdMap.get(id) ?? id
 
   for (const raw of (args.cogpackInstalls ?? []) as CogpackInstallRow[]) {
-    const row: CogpackInstallRow = { ...raw, cogsetId: remapCogset(raw.cogsetId) }
+    // An agent-only cogpack's import has no cogset (ADR-0271 §9).
+    const { cogsetId, ...rest } = raw
+    const row: CogpackInstallRow = {
+      ...rest,
+      ...(cogsetId ? { cogsetId: remapCogset(cogsetId) } : {}),
+    }
     const existing = await db.cogpackInstalls.get(row.id)
     if (!existing) {
       await db.cogpackInstalls.put(row)

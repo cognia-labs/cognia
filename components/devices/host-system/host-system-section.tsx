@@ -19,6 +19,7 @@ import type { DeviceRow } from "@/lib/devices/types"
 import { formatBytes, formatCount } from "@/lib/perf/backend/format"
 import type { SystemDetails } from "@/lib/perf/backend/types"
 import { hostOsLabel } from "@/lib/remote-host/host-system"
+import { formatSystemUptime } from "@/lib/system/system-profile"
 import { cn } from "@/lib/utils"
 
 import { DeviceSection } from "../device-section"
@@ -85,6 +86,38 @@ export function HostSystemSection({
                 })}
               </span>
             </DeviceFactRow>
+            {details.uptimeSec != null && (
+              <DeviceFactRow label={labels("host.uptime")} mono>
+                <span data-testid="host-system-uptime">
+                  {formatSystemUptime(details.uptimeSec)}
+                </span>
+              </DeviceFactRow>
+            )}
+            {(() => {
+              const primaryDisk = details.disks?.find((d) => d.isDataDirDisk) ?? details.disks?.[0]
+              return primaryDisk ? (
+                <DeviceFactRow label={labels("hardware.disk")} mono>
+                  <span data-testid="host-system-disk">
+                    {labels("hardware.diskFree", {
+                      available: formatBytes(primaryDisk.availableBytes),
+                      total: formatBytes(primaryDisk.totalBytes),
+                    })}
+                  </span>
+                </DeviceFactRow>
+              ) : null
+            })()}
+            {details.gpus?.[0] && (
+              <DeviceFactRow label={labels("hardware.gpu")}>
+                <span data-testid="host-system-gpu">{details.gpus[0].name}</span>
+              </DeviceFactRow>
+            )}
+            {details.loadAvg && (
+              <DeviceFactRow label={labels("host.loadAvg")} mono>
+                <span data-testid="host-system-loadavg">
+                  {details.loadAvg.map((v) => v.toFixed(2)).join(" / ")}
+                </span>
+              </DeviceFactRow>
+            )}
           </DeviceFactList>
           {error ? (
             <p className="text-xs text-destructive" data-testid="host-system-error">

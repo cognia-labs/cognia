@@ -174,6 +174,12 @@ const log = loggers.shell
  */
 const APPBAR_INBOX_QUERY = "(min-width: 26rem)"
 /**
+ * Global search on narrow phones (`< 26rem`, e.g. 390px): fold into the `⋮`
+ * menu so the right cluster stays at two controls (`✎` + `⋮`), giving the
+ * conversation title ~44px more room (`O1`).
+ */
+const APPBAR_SEARCH_QUERY = "(min-width: 26rem)"
+/**
  * The Glance button (ADR-0225 §9). Phones fold it into ⋮, dot and all (the ⋮
  * trigger carries the dot, so something waiting or failed is still one glance
  * away): the home screen under the bar already shows the pinned modules, and
@@ -295,6 +301,7 @@ export function AppShellMobile() {
   // a wider device widens it on mount — never the other way round, which is the
   // direction that would flash an overflowing row.
   const inboxInBar = useMediaQuery(APPBAR_INBOX_QUERY)
+  const searchInBar = useMediaQuery(APPBAR_SEARCH_QUERY)
   const glanceInBar = useMediaQuery(APPBAR_GLANCE_QUERY)
   const artifactsInBar = useMediaQuery(APPBAR_ARTIFACTS_QUERY)
   const keyLabelInBar = useMediaQuery(APPBAR_KEY_LABEL_QUERY)
@@ -622,8 +629,13 @@ export function AppShellMobile() {
 
   useEffect(() => {
     if (!pendingSettingsRequest) return
-    openSettings(pendingSettingsRequest.tab)
+    const tab = pendingSettingsRequest.tab
     clearPendingSettings()
+    if (tab === "updates" || tab === "about") {
+      router.push(tab === "updates" ? "/me/updates" : "/me/about")
+      return
+    }
+    openSettings(tab)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSettingsRequest])
 
@@ -944,17 +956,19 @@ export function AppShellMobile() {
               </Button>
             ) : null}
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="touch-target"
-              aria-label={tShell("search")}
-              onClick={() => setSearchOpen(true)}
-              data-testid="mobile-search-trigger"
-            >
-              <SearchIcon className="size-5" />
-            </Button>
+            {searchInBar ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="touch-target"
+                aria-label={tShell("search")}
+                onClick={() => setSearchOpen(true)}
+                data-testid="mobile-search-trigger"
+              >
+                <SearchIcon className="size-5" />
+              </Button>
+            ) : null}
 
             {/* New conversation, on every screen of this shell (ADR-0270 §12):
               the direct-chat welcome, where the first message creates it. */}
@@ -1037,6 +1051,15 @@ export function AppShellMobile() {
                 {/* The width-folded halves of the app bar. Rendered here ONLY when
                   the bar could not hold them, so neither control is ever
                   reachable twice on the same screen. */}
+                {searchInBar ? null : (
+                  <DropdownMenuItem
+                    onSelect={() => setTimeout(() => setSearchOpen(true), 0)}
+                    data-testid="mobile-action-search"
+                  >
+                    <SearchIcon className="size-4" />
+                    <span>{tShell("search")}</span>
+                  </DropdownMenuItem>
+                )}
                 {inboxInBar ? null : (
                   <DropdownMenuItem
                     onSelect={() => router.push("/inbox/all")}

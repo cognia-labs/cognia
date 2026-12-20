@@ -30,6 +30,24 @@ const defaultLoader: MicrophoneLoader = makeDefaultLoader<MicrophonePermissionSh
 )
 
 export type MicrophonePermission = "granted" | "denied"
+export type MicrophoneCheckStatus = "granted" | "prompt"
+
+/**
+ * Read-only check of microphone permission without triggering an OS prompt (S10).
+ * Used by `/me/device-info` so opening the permissions overview never pops up
+ * an unexpected microphone dialog.
+ */
+export async function checkMicrophonePermission(
+  loader: MicrophoneLoader = defaultLoader
+): Promise<ValueOutcome<MicrophoneCheckStatus>> {
+  return withPlugin(loader, async (recorder) => {
+    const has = await recorder.hasAudioRecordingPermission()
+    return {
+      kind: "ok" as const,
+      value: has.value ? ("granted" as const) : ("prompt" as const),
+    }
+  })
+}
 
 /**
  * Resolve the microphone permission, showing the system prompt when it has not

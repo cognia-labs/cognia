@@ -29,6 +29,11 @@ jest.mock("@/lib/artifact-app/data", () => ({
   ...jest.requireActual("@/lib/artifact-app/data"),
   exportAppData: jest.fn(async () => ({ kind: "cognia-artifact-app-data", entries: [] })),
 }))
+const mockPublishImport = jest.fn()
+jest.mock("./publish-dialog", () => {
+  mockPublishImport()
+  return { PublishDialog: () => null }
+})
 jest.mock("@/lib/artifact-app/requests", () => ({ requestPublishDialog: jest.fn() }))
 jest.mock("@/lib/files/file-bridge", () => ({ saveFileAs: jest.fn(async () => true) }))
 const installsRef: { current: readonly ArtifactAppInstall[] | null } = { current: [] }
@@ -113,7 +118,9 @@ describe("<ArtifactAppsSection />", () => {
   it("publishes, rolls back both ways and repairs", async () => {
     const user = userEvent.setup()
     render(<ArtifactAppsSection />)
+    expect(mockPublishImport).not.toHaveBeenCalled()
     await openActions(user)
+    expect(mockPublishImport).toHaveBeenCalled()
     await user.click(screen.getByRole("menuitem", { name: "section.publish" }))
     expect(requestPublishDialog).toHaveBeenCalledWith("a1")
     await openActions(user)

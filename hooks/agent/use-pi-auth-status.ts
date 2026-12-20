@@ -7,6 +7,85 @@ import {
   type PiAuthVerdict,
   type PiListedModel,
 } from "@cognia/agent-pi/auth"
+import type { ExternalAgentConfig } from "@/types/agent/external-agent"
+
+/**
+ * Extract non-secret provider hints from the agent config (`--provider`,
+ * `--model <provider>/<id>`, `metadata.selectedModel`) and Pi's `settings.json`
+ * `defaultProvider`.
+ *
+ * Never reads `auth.json` (ADR-0119). Probing these providers alongside
+ * `pi --list-models` lets the credential card surface broken stored
+ * `!command` / expired credentials that Pi 1.6.1+ omits from `--list-models`.
+ */
+export function extractConfiguredPiProviders(
+  config: Pick<ExternalAgentConfig, "process" | "metadata"> | undefined,
+  defaultProvider?: string
+): string[] {
+  const providers = new Set<string>()
+  const add = (raw: unknown) => {
+    if (typeof raw !== "string") return
+    const trimmed = raw.trim()
+    // First char must be alphanumeric so CLI flags (e.g. `--api-key`, `--credentials`)
+    // can never be injected into `pi auth check` / `pi auth login`.
+    if (trimmed && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed)) providers.add(trimmed)
+  }
+  const addFromQualifiedModel = (raw: unknown) => {
+    if (typeof raw !== "string") return
+    const slash = raw.indexOf("/")
+    if (slash > 0) add(raw.slice(0, slash))
+  }
+  add(defaultProvider)
+  addFromQualifiedModel(config?.metadata?.selectedModel)
+  const args = config?.process?.args ?? []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === "--") break
+    if (arg === "--provider") {
+      const next = args[i + 1]
+      if (next && !next.startsWith("-")) {
+        add(next)
+        i++
+      }
+    } else if (arg.startsWith("--provider=")) {
+      add(arg.slice("--provider=".length))
+    } else if (arg === "--model") {
+      const next = args[i + 1]
+      if (next && !next.startsWith("-")) {
+        addFromQualifiedModel(next)
+        i++
+      }
+    } else if (arg.startsWith("--model=")) {
+      addFromQualifiedModel(arg.slice("--model=".length))
+    }
+  }
+  return [...providers].sort()
+}
+
+function usesGlobalPiSettings(config: ExternalAgentConfig | undefined): boolean {
+  if (!config) return true
+  if (config.stateIsolation === "isolated") return false
+  if (config.process?.env?.PI_CODING_AGENT_DIR?.trim()) return false
+  const args = config.process?.args ?? []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--") break
+    if (args[i] === "--agent-dir" && args[i + 1]?.trim()) return false
+  }
+  return true
+}
+
+async function readPiDefaultProvider(): Promise<string | undefined> {
+  try {
+    const { readAgentConfig } = await import("@/lib/native/agent-config")
+    const result = await readAgentConfig("pi")
+    const parsed = result?.parsed
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
+    const value = (parsed as Record<string, unknown>).defaultProvider
+    return typeof value === "string" && value.trim() ? value.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * What the Pi credential diagnostic found (ADR-0119).
@@ -113,7 +192,8 @@ async function runProbe(agentId: string, connected: boolean, force: boolean): Pr
       import("@/lib/ai/agent/external/manager"),
       import("@cognia/agent-pi/rpc-client"),
     ])
-    const adapter = getExternalAgentManager().getAdapterExtension(agentId, piRpcExtension)
+    const manager = getExternalAgentManager()
+    const adapter = manager.getAdapterExtension(agentId, piRpcExtension)
     if (!adapter) {
       // Every agent except Pi. Settled, so the next mount does not look again.
       publishCurrent({ ...IDLE, settled: true })
@@ -121,7 +201,14 @@ async function runProbe(agentId: string, connected: boolean, force: boolean): Pr
     }
     publishCurrent({ ...probeOf(agentId), available: true, loading: true })
     try {
-      const listing = await adapter.listAgentModels()
+      const agentConfig = manager.getAgent?.(agentId)?.config
+      // Only read the user's global `~/.pi/agent/settings.json` when this agent
+      // actually uses it; isolated or `--agent-dir` / `PI_CODING_AGENT_DIR`
+      // agents must never inherit global provider state.
+      const [listing, defaultProvider] = await Promise.all([
+        adapter.listAgentModels(),
+        usesGlobalPiSettings(agentConfig) ? readPiDefaultProvider() : Promise.resolve(undefined),
+      ])
       if (listing.status !== "ok") {
         publishCurrent({
           status: { listing: "unreadable", verdicts: [], models: [] },
@@ -131,17 +218,22 @@ async function runProbe(agentId: string, connected: boolean, force: boolean): Pr
         })
         return
       }
-      const providers = [...new Set(listing.models.map((model) => model.provider))].sort()
+      const listedProviders = [...new Set(listing.models.map((model) => model.provider))].sort()
+      const configuredProviders = extractConfiguredPiProviders(agentConfig, defaultProvider)
+      const allProviders = [...new Set([...listedProviders, ...configuredProviders])].sort()
       // Sequential on purpose: each check is a process spawn under the sandbox
       // launcher, and a user with many providers should not fan out a dozen at
       // once just to render a list of badges.
       //
-      // Reconciled against the listing: `auth check` cannot see a provider an
-      // extension registers and answers `provider_not_found` for it, which
-      // rendered the user's working provider as "Not signed in".
+      // Reconciled ONLY against `listedProviders`: `auth check` cannot see a
+      // provider an extension registers and answers `provider_not_found` for
+      // it, whereas a configured provider hidden from `--list-models` (e.g. a
+      // failing `!command` or expired credential) must stay `not_ready`/`invalid`.
       const verdicts: PiAuthVerdict[] = []
-      for (const provider of providers) {
-        verdicts.push(reconcilePiAuthVerdict(await adapter.checkProviderAuth(provider), providers))
+      for (const provider of allProviders) {
+        verdicts.push(
+          reconcilePiAuthVerdict(await adapter.checkProviderAuth(provider), listedProviders)
+        )
       }
       publishCurrent({
         status: { listing: "ok", verdicts, models: listing.models },

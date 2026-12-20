@@ -1137,3 +1137,15 @@ it("backs up citation-bearing messages with sanitized provenance", async () => {
     /private-account|authorizationEpoch|accountBinding|connectionRef|identityKey|private-connection|private-identity/
   )
 })
+
+it.each([false, true])(
+  "keeps dictation consent and vocabulary local with includeApiKey=%s",
+  async (includeApiKey) => {
+    await saveSettings({
+      dictation: { allowUpload: true, autoFormat: true, hotwords: ["private"] },
+    })
+    const backup = await buildBackupPackage({ includeSessions: false, includeApiKey })
+    expect(backup.payload.settings).toBeDefined()
+    expect(backup.payload.settings).not.toHaveProperty("dictation")
+  }
+)

@@ -96,7 +96,10 @@ interface CustomModeEditorProps {
 export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomModeEditorProps) {
   const t = useTranslations("customMode")
   const tCommon = useTranslations("common")
-  const { createMode, updateMode, generateModeFromDescription, isGenerating } = useCustomModeStore()
+  const createMode = useCustomModeStore((s) => s.createMode)
+  const updateMode = useCustomModeStore((s) => s.updateMode)
+  const generateModeFromDescription = useCustomModeStore((s) => s.generateModeFromDescription)
+  const isGenerating = useCustomModeStore((s) => s.isGenerating)
 
   const isEditing = !!mode
 
@@ -389,7 +392,13 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                     placeholder={t("addTag")}
                     onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addTag())}
                   />
-                  <Button variant="outline" size="icon" onClick={addTag}>
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={addTag}
+                    aria-label={t("addTag")}
+                    title={t("addTag")}
+                  >
                     <Plus className="h-4 w-4" />
                   </Button>
                 </div>

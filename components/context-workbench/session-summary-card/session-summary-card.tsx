@@ -12,6 +12,7 @@ import {
   HandIcon,
   LayoutGridIcon,
   LockIcon,
+  PanelRightCloseIcon,
   PlusIcon,
   SearchIcon,
   Settings2Icon,
@@ -45,6 +46,13 @@ import type { Artifact } from "@/types"
 
 import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"
 import { SessionSummaryCardMenu } from "./session-summary-card-menu"
+import {
+  SummaryContextSection,
+  SummaryEnvironmentSection,
+  SummarySubagentsSection,
+  useSummaryInspectionModel,
+} from "./session-summary-context-sections"
+import type { SummaryCardMode } from "./summary-card-placement"
 
 /** How many source groups the card lists before deferring to the panel. */
 export const SUMMARY_CARD_SOURCE_LIMIT = 3
@@ -55,8 +63,8 @@ export interface SessionSummaryCardProps {
   session: ChatSession
   /** Rendered width; the trigger clamps it to the chat stage. */
   width: number
-  /** The card's presentation: floating beside the chat, or a popover. */
-  mode: "float" | "popover"
+  /** Presentation: docked right Codex sidebar, floating beside chat, or popover. */
+  mode: SummaryCardMode
   /** Tallest the card may grow before its body scrolls. */
   maxHeight?: number | string
   /** Called after a row hands the user somewhere else (closes a popover). */
@@ -65,7 +73,7 @@ export interface SessionSummaryCardProps {
   onManage: () => void
   /** Open the session settings sheet at the capabilities ("power") section. */
   onManageSources: () => void
-  /** Float mode only: put the card away for this conversation. */
+  /** Dock / float mode only: put the summary away for this conversation. */
   onHide?: () => void
 }
 
@@ -140,31 +148,36 @@ export function SessionSummaryCard({
     toast.info(t("needsYouNoMessage"))
   }
 
+  const inspection = useSummaryInspectionModel(session, messages, status)
+
   const running = status === "streaming"
   // A finished list folds away everywhere (the Tasks panel keeps it as "last
   // tasks"); the card shows the row only while there is open work.
   const progress = tasks && !tasks.finished ? tasks.progress : null
+  const showContext = isSummaryCardRowShown(
+    rows.context ?? "always",
+    inspection.reported || inspection.used > 0 || inspection.breakdown.groups.length > 0
+  )
   const showProgress = isSummaryCardRowShown(rows.progress, progress !== null)
   const showNeedsYou = isSummaryCardRowShown(rows.needsYou, needsYou.items.length > 0)
   const showChanges = isSummaryCardRowShown(rows.changes, changes.totals.files > 0)
+  const showSubagents = isSummaryCardRowShown(
+    rows.subagents ?? "auto",
+    inspection.subagentTotal > 0
+  )
   const showArtifacts = isSummaryCardRowShown(rows.artifacts, artifacts.length > 0)
   const showSources = isSummaryCardRowShown(rows.sources, sourceGroups.length > 0)
+  const showEnvironment = isSummaryCardRowShown(
+    rows.environment ?? "always",
+    inspection.hasEnvironmentContent
+  )
   const showSharing = isSummaryCardRowShown(
     rows.sharing,
     sharedChatEnabled || Boolean(session.collaboration)
   )
 
-  return (
-    <Surface
-      as="section"
-      layer="overlay"
-      radius="stage"
-      aria-label={t("card", { title: session.title || session.id })}
-      data-testid="session-summary-card"
-      data-mode={mode}
-      style={{ width, maxHeight }}
-      className="flex min-h-0 flex-col overflow-hidden border border-border/70 p-1.5 text-popover-foreground shadow-(--elevation-2)"
-    >
+  const body = (
+    <>
       <CardHeader
         session={session}
         mode={mode}
@@ -173,7 +186,24 @@ export function SessionSummaryCard({
         onHide={onHide}
       />
 
-      <div className="min-h-0 overflow-y-auto">
+      <div className={cn("min-h-0 flex-1 overflow-y-auto", mode === "dock" && "px-1.5 py-2")}>
+        {showNeedsYou && mode === "dock" && needsYou.items.length > 0 ? (
+          <Row
+            onClick={() => void jumpToWaiting()}
+            icon={HandIcon}
+            iconClassName="text-warning"
+            tone="warning"
+            testId="summary-row-needs-you"
+            className="mb-1.5"
+            label={t("needsYou", { count: needsYou.items.length })}
+            value={needsYou.items[0].label}
+          />
+        ) : null}
+
+        {showContext ? (
+          <SummaryContextSection sessionId={session.id} model={inspection} mode={mode} />
+        ) : null}
+
         {showProgress && tasks && progress ? (
           <Row
             onClick={() => navigate("plan")}
@@ -225,7 +255,7 @@ export function SessionSummaryCard({
           </Row>
         ) : null}
 
-        {showNeedsYou ? (
+        {showNeedsYou && !(mode === "dock" && needsYou.items.length > 0) ? (
           <Row
             onClick={() => void jumpToWaiting()}
             icon={HandIcon}
@@ -248,6 +278,14 @@ export function SessionSummaryCard({
             testId="summary-row-changes"
             label={t("rows.changes")}
             value={<ChangesValue changes={changes} />}
+          />
+        ) : null}
+
+        {showSubagents ? (
+          <SummarySubagentsSection
+            total={inspection.subagentTotal}
+            running={inspection.subagentRunning}
+            onOpenRunContext={() => navigate("run-context")}
           />
         ) : null}
 
@@ -306,8 +344,41 @@ export function SessionSummaryCard({
           </div>
         ) : null}
 
+        {showEnvironment ? (
+          <SummaryEnvironmentSection model={inspection} onManageSources={onManageSources} />
+        ) : null}
+
         {showSharing ? <SharingRow session={session} /> : null}
       </div>
+    </>
+  )
+
+  if (mode === "dock") {
+    return (
+      <aside
+        aria-label={t("card", { title: session.title || session.id })}
+        data-testid="session-summary-card"
+        data-mode="dock"
+        style={{ width }}
+        className="flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-l border-border/70 bg-background text-foreground"
+      >
+        {body}
+      </aside>
+    )
+  }
+
+  return (
+    <Surface
+      as="section"
+      layer="overlay"
+      radius="stage"
+      aria-label={t("card", { title: session.title || session.id })}
+      data-testid="session-summary-card"
+      data-mode={mode}
+      style={{ width, maxHeight }}
+      className="flex min-h-0 flex-col overflow-hidden border border-border/70 p-1.5 text-popover-foreground shadow-(--elevation-2)"
+    >
+      {body}
     </Surface>
   )
 }
@@ -355,7 +426,7 @@ function CardHeader({
   onHide,
 }: {
   session: ChatSession
-  mode: "float" | "popover"
+  mode: SummaryCardMode
   onManage: () => void
   onManageSources: () => void
   onHide?: () => void
@@ -371,7 +442,12 @@ function CardHeader({
   const branch =
     session.executionContext?.branch ?? (target.root && gitRoot === target.root ? gitBranch : null)
   return (
-    <div className="flex h-8 min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+    <div
+      className={cn(
+        "flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground",
+        mode === "dock" ? "h-10 border-b border-border/60 px-3" : "h-8 px-2"
+      )}
+    >
       <FolderIcon className="size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 shrink truncate">
         {projects.find((project) => project.id === target.project?.id)?.name ?? t("noWorkspace")}
@@ -403,6 +479,20 @@ function CardHeader({
         onManageSources={onManageSources}
         onHide={onHide}
       />
+      {mode === "dock" && onHide ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label={t("collapseSidebar")}
+          title={t("collapseSidebar")}
+          data-testid="summary-dock-collapse"
+          onClick={onHide}
+        >
+          <PanelRightCloseIcon className="size-3.5" aria-hidden />
+        </Button>
+      ) : null}
     </div>
   )
 }

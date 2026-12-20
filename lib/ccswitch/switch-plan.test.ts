@@ -58,6 +58,7 @@ describe("planSwitch", () => {
     expect(ac.targetPath).toBe("~/.local/share/opencode/auth.json")
     expect(ac.envUpdates).toEqual([
       { key: "OPENCODE_API_KEY", value: "sk-ant-x" },
+      { key: "OPENCODE_BASE_URL", value: "https://api.anthropic.com" },
       { key: "__provider", value: "anthropic" },
     ])
   })
@@ -147,9 +148,10 @@ describe("agent patch formats", () => {
     expect(updatesFor("codex", provider({}))).toEqual([])
   })
 
-  it("writes only the Anthropic credential entry for OpenCode", () => {
+  it("writes the Anthropic credential entry and base URL for OpenCode", () => {
     expect(updatesFor("opencode", provider({ apiKey: "sk-x" }))).toEqual([
       { key: "OPENCODE_API_KEY", value: "sk-x" },
+      { key: "OPENCODE_BASE_URL", value: "https://api.anthropic.com" },
       { key: "__provider", value: "anthropic" },
     ])
   })

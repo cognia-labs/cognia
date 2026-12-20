@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { cn } from "@/lib/utils"
 import { loggers } from "@cognia/logging"
+import { useShallow } from "zustand/react/shallow"
 import {
   useKeybindingStore,
   formatKeybinding,
@@ -63,7 +64,19 @@ export function KeybindingSettings({ trigger }: KeybindingSettingsProps) {
     importBindings,
     isModified,
     checkConflicts,
-  } = useKeybindingStore()
+  } = useKeybindingStore(
+    useShallow((s) => ({
+      bindings: s.bindings,
+      conflicts: s.conflicts,
+      setKeybinding: s.setKeybinding,
+      resetKeybinding: s.resetKeybinding,
+      resetAllBindings: s.resetAllBindings,
+      exportBindings: s.exportBindings,
+      importBindings: s.importBindings,
+      isModified: s.isModified,
+      checkConflicts: s.checkConflicts,
+    }))
+  )
 
   const handleStartEditing = useCallback(
     (action: string) => {

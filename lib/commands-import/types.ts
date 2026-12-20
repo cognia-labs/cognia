@@ -44,18 +44,28 @@ export function parseCommandMarkdown(
 ): CommandImportDraft {
   const parsed = parseFrontmatter(content)
   const warnings: string[] = []
-  for (const key of ["agent", "subtask"] as const) {
+  for (const key of ["agent", "subagent", "subtask"] as const) {
     if (parsed.data[key] !== undefined) {
       warnings.push(`OpenCode ${key} metadata is not represented by Cognia custom commands.`)
     }
   }
+  const rawModel = parsed.data.model
+  const model =
+    stringOrUndef(rawModel) ??
+    (rawModel &&
+    typeof rawModel === "object" &&
+    !Array.isArray(rawModel) &&
+    typeof (rawModel as Record<string, unknown>).providerID === "string" &&
+    typeof (rawModel as Record<string, unknown>).model === "string"
+      ? `${(rawModel as Record<string, string>).providerID}/${(rawModel as Record<string, string>).model}`
+      : undefined)
   return {
     id: `${source}:${name}`,
     source,
     sourcePath,
     name,
     description: stringOrUndef(parsed.data.description),
-    model: stringOrUndef(parsed.data.model),
+    model,
     body: parsed.body.trim(),
     warnings,
     shared: false,

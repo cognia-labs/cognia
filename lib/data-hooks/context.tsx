@@ -63,6 +63,20 @@ export function useOptionalCharacter(id: string | null | undefined) {
   return useResolvedCharacter(id)
 }
 
+function useNoopSkillsByIds(_ids: readonly string[] | null | undefined) {
+  return undefined
+}
+
+/**
+ * Like {@link useSkillsByIds}, returning `undefined` when no
+ * `DataAdapterProvider` is mounted (e.g. standalone summary tests/stories).
+ */
+export function useOptionalSkillsByIds(ids: readonly string[] | null | undefined) {
+  const adapter = useContext(DataAdapterContext)
+  const useResolvedSkills = adapter ? adapter.useSkillsByIds : useNoopSkillsByIds
+  return useResolvedSkills(ids)
+}
+
 export function useSkillsByIds(ids: readonly string[] | null | undefined) {
   return useDataAdapter().useSkillsByIds(ids)
 }

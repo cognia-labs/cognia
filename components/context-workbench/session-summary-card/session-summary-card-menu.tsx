@@ -9,7 +9,10 @@ import {
   Settings2Icon,
 } from "lucide-react"
 
-import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"
+import {
+  EXTENDED_SUMMARY_CARD_ROW_IDS,
+  useSessionSummaryCardPrefs,
+} from "@/components/shell/use-session-summary-card-prefs"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -26,16 +29,16 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import {
-  SUMMARY_CARD_ROW_IDS,
   SUMMARY_CARD_ROW_VISIBILITIES,
   type SummaryCardRowVisibility,
 } from "@/types/shell/session-summary-card"
+import type { SummaryCardMode } from "./summary-card-placement"
 
 export interface SessionSummaryCardMenuProps {
   sessionId: string
-  mode: "float" | "popover"
+  mode: SummaryCardMode
   onManageSources: () => void
-  /** Float mode: put the card away for this conversation. */
+  /** Dock / float mode: put the summary away for this conversation. */
   onHide?: () => void
 }
 
@@ -69,7 +72,7 @@ export function SessionSummaryCardMenu({
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
           {t("showOnCard")}
         </DropdownMenuLabel>
-        {SUMMARY_CARD_ROW_IDS.map((id) => (
+        {EXTENDED_SUMMARY_CARD_ROW_IDS.map((id) => (
           <DropdownMenuSub key={id}>
             <DropdownMenuSubTrigger className="text-[13px]">
               <span className="flex-1">{t(`rows.${id}`)}</span>
@@ -102,7 +105,7 @@ export function SessionSummaryCardMenu({
           <Settings2Icon className="size-4" aria-hidden />
           {t("addSource")}
         </DropdownMenuItem>
-        {mode === "float" && onHide ? (
+        {mode === "dock" && onHide ? (
           <DropdownMenuItem onSelect={onHide}>
             <EyeOffIcon className="size-4" aria-hidden />
             {t("unpinCard")}

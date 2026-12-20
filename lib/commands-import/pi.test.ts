@@ -42,8 +42,12 @@ describe("commandsFromPiFiles", () => {
     const [positional] = commandsFromPiFiles(ROOT, [
       { path: `${ROOT}/b.md`, content: "Diff $1 against $2" },
     ])
+    const [restArgs] = commandsFromPiFiles(ROOT, [
+      { path: `${ROOT}/rest.md`, content: "Run on $@ with ${1:-default} and ${@:2}" },
+    ])
     expect(args.warnings.join(" ")).toContain("Pi argument placeholders")
     expect(positional.warnings.join(" ")).toContain("Pi argument placeholders")
+    expect(restArgs.warnings.join(" ")).toContain("Pi argument placeholders")
   })
 
   it("does not warn about shell-style variables that Pi would not substitute", () => {

@@ -3,7 +3,11 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { PiAuthVerdict } from "@cognia/agent-pi/auth"
 
-import { __resetPiAuthStatusForTests, usePiAuthStatus } from "./use-pi-auth-status"
+import {
+  __resetPiAuthStatusForTests,
+  extractConfiguredPiProviders,
+  usePiAuthStatus,
+} from "./use-pi-auth-status"
 
 const VERDICTS: Record<string, PiAuthVerdict> = {
   deepseek: { status: "ready", provider: "deepseek", authType: "api_key" },
@@ -27,14 +31,24 @@ const fakeAdapter = {
 }
 let adapterForAgent: typeof fakeAdapter | null = fakeAdapter
 
+let agentConfigForTest:
+  | { process?: { command?: string; args?: string[] }; metadata?: Record<string, unknown> }
+  | undefined
+
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   getExternalAgentManager: () => ({
     getAdapterExtension: () => adapterForAgent,
+    getAgent: () => (agentConfigForTest ? { config: agentConfigForTest } : undefined),
   }),
+}))
+
+jest.mock("@/lib/native/agent-config", () => ({
+  readAgentConfig: jest.fn(async () => ({ exists: false, parsed: null })),
 }))
 
 beforeEach(() => {
   adapterForAgent = fakeAdapter
+  agentConfigForTest = undefined
   jest.clearAllMocks()
   // The probe is shared per agent across every mount, which is the point of
   // it. Each case here is about a fresh agent, so it starts from nothing.
@@ -233,4 +247,61 @@ it("keeps a pending first listing idle until Pi answers", async () => {
   })
   expect(result.current.status.listing).toBe("ok")
   expect(result.current.loading).toBe(false)
+})
+
+it("extracts configured provider hints and probes broken providers hidden from --list-models", async () => {
+  expect(
+    extractConfiguredPiProviders(
+      {
+        process: {
+          command: "pi",
+          args: [
+            "--mode",
+            "rpc",
+            "--provider",
+            "--model",
+            "anthropic/claude",
+            "--provider",
+            "deepseek",
+            "--model=google/gemini-4",
+            "--",
+            "--provider",
+            "ignored",
+          ],
+        },
+        metadata: { selectedModel: "openai/gpt-6.3-astra" },
+      },
+      "--credentials"
+    )
+  ).toEqual(["anthropic", "deepseek", "google", "openai"])
+
+  // Isolated or `--agent-dir` agents must never inherit global settings.json `defaultProvider`.
+  const { readAgentConfig } = jest.requireMock("@/lib/native/agent-config") as {
+    readAgentConfig: jest.Mock
+  }
+  readAgentConfig.mockResolvedValueOnce({
+    exists: true,
+    parsed: { defaultProvider: "global-only" },
+  })
+  agentConfigForTest = {
+    stateIsolation: "isolated",
+    process: { command: "pi", args: ["--mode", "rpc"] },
+  } as never
+  fakeAdapter.listAgentModels.mockResolvedValueOnce({ status: "ok", models: [] })
+  const isolated = renderHook(() => usePiAuthStatus("pi-isolated", true))
+  await waitFor(() => expect(isolated.result.current.status.listing).toBe("ok"))
+  expect(isolated.result.current.status.verdicts).toEqual([])
+  expect(readAgentConfig).not.toHaveBeenCalled()
+  readAgentConfig.mockReset().mockResolvedValue({ exists: false, parsed: null })
+
+  // Simulate a configured provider whose stored `!command` credential fails so
+  // Pi 1.6.1+ omits it from `--list-models`.
+  agentConfigForTest = {
+    process: { command: "pi", args: ["--mode", "rpc", "--provider", "openai"] },
+  }
+  fakeAdapter.listAgentModels.mockResolvedValueOnce({ status: "ok", models: [] })
+  const { result } = renderHook(() => usePiAuthStatus("pi-broken", true))
+  await waitFor(() => expect(result.current.status.verdicts).toHaveLength(1))
+  expect(fakeAdapter.checkProviderAuth).toHaveBeenCalledWith("openai")
+  expect(result.current.status.verdicts).toEqual([VERDICTS.openai])
 })

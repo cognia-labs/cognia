@@ -203,6 +203,7 @@ function CompactChangeRow({
 }) {
   const { dir, name } = splitPath(change.path)
   const { letter, colorClass } = statusDecoration(change.status)
+  const tActions = useTranslations("sourceControl.actions")
 
   return (
     <div
@@ -216,17 +217,38 @@ function CompactChangeRow({
       </span>
       <div className={cn("flex shrink-0 gap-0.5", HOVER_REVEAL_GROUP_CLASS)}>
         {onStage && (
-          <Button variant="ghost" size="icon" className="size-5" onClick={onStage}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-5"
+            onClick={onStage}
+            aria-label={tActions("stage")}
+            title={tActions("stage")}
+          >
             <CheckIcon className="size-3" />
           </Button>
         )}
         {onUnstage && (
-          <Button variant="ghost" size="icon" className="size-5" onClick={onUnstage}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-5"
+            onClick={onUnstage}
+            aria-label={tActions("unstage")}
+            title={tActions("unstage")}
+          >
             <MinusIcon className="size-3" />
           </Button>
         )}
         {onDiscard && (
-          <Button variant="ghost" size="icon" className="size-5" onClick={onDiscard}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-5"
+            onClick={onDiscard}
+            aria-label={tActions("discard")}
+            title={tActions("discard")}
+          >
             <Undo2Icon className="size-3" />
           </Button>
         )}

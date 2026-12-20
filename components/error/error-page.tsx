@@ -152,6 +152,7 @@ const STATIC_DIAGNOSTICS: ErrorDiagnosticsCopy = {
   category: "Category",
   runtimeDesktop: "Desktop app",
   runtimeBrowser: "Browser",
+  runtimeMobile: "Mobile app",
 }
 
 const STATIC_RECENT_ERRORS: RecentErrorsCopy = {
@@ -365,6 +366,7 @@ function ErrorPageIntl(props: ErrorPageProps) {
       category: t("diagnostics.category"),
       runtimeDesktop: t("diagnostics.runtimeDesktop"),
       runtimeBrowser: t("diagnostics.runtimeBrowser"),
+      runtimeMobile: t("diagnostics.runtimeMobile"),
     },
     recentErrors: {
       title: t("recentErrors.title"),

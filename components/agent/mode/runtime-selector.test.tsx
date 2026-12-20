@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, within } from "@testing-library/react"
+import { render, screen, fireEvent, within, waitFor } from "@testing-library/react"
 import { AgentRuntimeSelector } from "./runtime-selector"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
@@ -24,12 +24,14 @@ jest.mock("@/components/shared/responsive-picker", () => ({
   ResponsivePicker: ({
     trigger,
     children,
+    onOpenChange,
   }: {
+    onOpenChange: (open: boolean) => void
     trigger: React.ReactNode
     children: React.ReactNode
   }) => (
     <div>
-      {trigger}
+      <div onClick={() => onOpenChange(true)}>{trigger}</div>
       <div data-testid="agent-runtime-panel">{children}</div>
     </div>
   ),
@@ -120,22 +122,32 @@ jest.mock("@/components/ui/dialog", () => {
   }
 })
 
-jest.mock("@/components/agent/external-agent/manager", () => ({
-  ExternalAgentManager: ({
-    headerActions,
-    onOpenedInTerminal,
-  }: {
-    headerActions?: React.ReactNode
-    onOpenedInTerminal?: () => void
-  }) => (
-    <div data-testid="external-agent-manager">
-      {headerActions}
-      <button type="button" onClick={onOpenedInTerminal}>
-        Open native terminal fixture
-      </button>
-    </div>
-  ),
-}))
+const mockLoadManager = jest.fn()
+jest.mock("@/components/agent/external-agent/manager", () => {
+  const body = {
+    ExternalAgentManager: ({
+      headerActions,
+      onOpenedInTerminal,
+    }: {
+      headerActions?: React.ReactNode
+      onOpenedInTerminal?: () => void
+    }) => (
+      <div data-testid="external-agent-manager">
+        {headerActions}
+        <button type="button" onClick={onOpenedInTerminal}>
+          Open native terminal fixture
+        </button>
+      </div>
+    ),
+  }
+  return {
+    __esModule: true,
+    get ExternalAgentManager() {
+      mockLoadManager()
+      return body.ExternalAgentManager
+    },
+  }
+})
 jest.mock("@/components/agent/external-agent/connection-status-badge", () => ({
   ConnectionStatusBadge: ({ status }: { status: string }) => (
     <span data-testid={`status-${status}`} />
@@ -606,30 +618,38 @@ describe("AgentRuntimeSelector — one dropdown, one choice", () => {
     })
   })
 
-  it("opens the manager dialog from the menu footer", () => {
+  it("warms the manager from the picker without opening the dialog", async () => {
+    render(<AgentRuntimeSelector />)
+    expect(mockLoadManager).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("agent-runtime-trigger"))
+    await waitFor(() => expect(mockLoadManager).toHaveBeenCalled())
+    expect(screen.queryByTestId("manage-dialog")).toBeNull()
+  })
+
+  it("opens the manager dialog from the menu footer", async () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     expect(screen.queryByTestId("manage-dialog")).toBeNull()
     fireEvent.click(screen.getByTestId("runtime-manage-agents"))
-    expect(screen.getByTestId("external-agent-manager")).toBeInTheDocument()
+    expect(await screen.findByTestId("external-agent-manager")).toBeInTheDocument()
     expect(screen.getByTestId("manage-dialog-header")).toHaveClass("sr-only")
   })
 
-  it("closes the manager dialog from the close control in the body's header row", () => {
+  it("closes the manager dialog from the close control in the body's header row", async () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-manage-agents"))
-    const manager = screen.getByTestId("external-agent-manager")
+    const manager = await screen.findByTestId("external-agent-manager")
     // i18n is passthrough in this suite, so the aria-label is the raw key.
     fireEvent.click(within(manager).getByRole("button", { name: "close" }))
     expect(screen.queryByTestId("manage-dialog")).toBeNull()
   })
 
-  it("dismisses the manager after opening a native terminal so the user can interact with it", () => {
+  it("dismisses the manager after opening a native terminal so the user can interact with it", async () => {
     externalAgentState.agents = { a1: agent("a1", "Codex") }
     render(<AgentRuntimeSelector />)
     fireEvent.click(screen.getByTestId("runtime-manage-agents"))
-    fireEvent.click(screen.getByRole("button", { name: "Open native terminal fixture" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Open native terminal fixture" }))
     expect(screen.queryByTestId("manage-dialog")).toBeNull()
   })
 })

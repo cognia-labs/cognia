@@ -27,6 +27,10 @@ import { cn } from "@/lib/utils"
 
 import { DeviceSection } from "../device-section"
 import { CapabilityDot, capabilityToneClass, useDeviceRelativeTime } from "../device-visuals"
+import {
+  MultiTenantCapabilityProofs,
+  type MultiTenantCapabilityProofsProps,
+} from "./multi-tenant-capability-proofs"
 
 const GROUPS: readonly DeviceCapabilityGroup[] = ["platform", "host-execution", "host-proxy"]
 
@@ -148,7 +152,14 @@ function CapabilityGroup({
   )
 }
 
-export function CapabilitiesSection({ row }: { row: DeviceRow }) {
+export function CapabilitiesSection({
+  row,
+  capabilityProofs,
+}: {
+  row: DeviceRow
+  /** Optional ADR-0272 F14 live 5-path capability proof attestation summary. */
+  capabilityProofs?: Omit<MultiTenantCapabilityProofsProps, "className">
+}) {
   const t = useTranslations("devices")
   const relative = useDeviceRelativeTime()
 
@@ -204,6 +215,7 @@ export function CapabilitiesSection({ row }: { row: DeviceRow }) {
             showCount={byGroup.length > 1}
           />
         ))}
+        {capabilityProofs ? <MultiTenantCapabilityProofs {...capabilityProofs} /> : null}
       </div>
     </DeviceSection>
   )

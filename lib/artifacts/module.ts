@@ -50,6 +50,7 @@ export default defineHostModule({
     "components/artifacts/installed-apps-deletion.tsx",
     "components/artifacts/panel-version-history.tsx",
     "components/artifacts/review-hunk-item.tsx",
+    "components/artifacts/revision-review-surface.tsx",
     "components/artifacts/runtime-adapters.ts",
     "hooks/artifacts/use-session-panel-showing.ts",
     "lib/artifacts/agent-tools.ts",

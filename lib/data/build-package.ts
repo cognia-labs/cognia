@@ -37,7 +37,7 @@ import { collectMessageMediaHashes } from "@/lib/db/message-media-refs"
 import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { listAllCanvasCommentRows } from "@/lib/db/context-comments"
 import { exportStoredProfilesRedacted } from "@/lib/db/provider-profiles"
-import { deepStripSecrets, stripSettingsRowSecrets } from "@/lib/settings/profile-transfer"
+import { deepStripSecrets, settingsForBackup } from "@/lib/settings/profile-transfer"
 import { createPagedTableReader } from "./paged-table-reader"
 import { redactMcpServerForExport } from "@/lib/mcp/credentials"
 
@@ -255,13 +255,7 @@ export async function buildBackupPackage(
       : Promise.resolve([]),
   ])
 
-  // The setting face contains nested provider credentials. The row scrubber
-  // projects provider rows by schema, then scrubs every other nested key.
-  const settings = settingsRow
-    ? ((opts.includeApiKey
-        ? { ...settingsRow }
-        : stripSettingsRowSecrets(settingsRow)) as typeof settingsRow)
-    : undefined
+  const settings = settingsRow ? settingsForBackup(settingsRow, opts.includeApiKey) : undefined
   const wallpaperAssets = includeSettings
     ? await exportWallpaperAssets(settingsRow?.wallpapers)
     : []

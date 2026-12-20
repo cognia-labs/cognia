@@ -13,7 +13,6 @@
 
 import { runPersonalEgressOperation } from "@/lib/execution/personal-egress"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
-import { getSettings } from "@/lib/db/settings"
 import { loggers } from "@cognia/logging"
 import {
   getBackupDestinationsSettings,
@@ -28,16 +27,19 @@ import {
 } from "@/lib/plugin/auth/connection-manager"
 import type { BackupDestinationSnapshot } from "@cognia/plugin-contract/types/plugin/plugin-backup-destinations"
 import { backupHttpRequest, parseJsonBody, type BackupHttpFn } from "./http"
-import { webdavSnapshotName, type SnapshotMeta } from "./webdav"
+import {
+  LATEST_POINTER,
+  resolveRetainCount,
+  SNAPSHOT_RE,
+  webdavSnapshotName,
+  type SnapshotMeta,
+} from "./webdav"
 
 const log = loggers.export
 const DRIVE_API = "https://www.googleapis.com/drive/v3"
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3"
 const FOLDER_MIME = "application/vnd.google-apps.folder"
 const FILE_MIME = "application/octet-stream"
-const LATEST_POINTER = "latest.enc.cbk"
-const SNAPSHOT_RE = /^cognia-backup-.*\.enc\.cbk$/
-const DEFAULT_RETAIN = 5
 const MULTIPART_BOUNDARY = "cognia_backup_boundary_7f3a"
 
 export type GoogleDriveUploadResult =
@@ -65,16 +67,6 @@ function authHeaders(token: string): Record<string, string> {
 
 function escapeQuery(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")
-}
-
-async function resolveRetainCount(): Promise<number> {
-  try {
-    const settings = await getSettings()
-    const n = settings.backupAutoSchedule?.retainCount
-    return typeof n === "number" && n > 0 ? n : DEFAULT_RETAIN
-  } catch {
-    return DEFAULT_RETAIN
-  }
 }
 
 async function listFiles(

@@ -348,6 +348,7 @@ function useOverflow(element: HTMLElement | null, contentKey: string) {
   const [overflow, setOverflow] = useState({ start: false, end: false })
   useEffect(() => {
     if (!element) return
+    let rafId: number | null = null
     const measure = () => {
       const start = element.scrollLeft > 1
       const end = element.scrollLeft + element.clientWidth < element.scrollWidth - 1
@@ -355,12 +356,20 @@ function useOverflow(element: HTMLElement | null, contentKey: string) {
         previous.start === start && previous.end === end ? previous : { start, end }
       )
     }
+    const schedule = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        measure()
+      })
+    }
     measure()
-    element.addEventListener("scroll", measure, { passive: true })
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure)
+    element.addEventListener("scroll", schedule, { passive: true })
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule)
     observer?.observe(element)
     return () => {
-      element.removeEventListener("scroll", measure)
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      element.removeEventListener("scroll", schedule)
       observer?.disconnect()
     }
   }, [element, contentKey])

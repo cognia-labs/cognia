@@ -39,7 +39,9 @@ import {
   subscribeArtifactAppRequests,
 } from "@/lib/artifact-app/requests"
 
-import { PublishDialog } from "./publish-dialog"
+import { useDeferredPanel } from "@/hooks/ui/use-deferred-panel"
+
+const loadPublishDialog = () => import("./publish-dialog").then((m) => m.PublishDialog)
 
 const NO_DELETIONS: ReturnType<typeof readAgentDeletionRequests> = []
 
@@ -65,15 +67,19 @@ function MainWindowDialogs() {
     () => NO_DELETIONS
   )
   const deletion = deletions[0]
+  const closePublish = () => {
+    if (publishRequest) clearPublishRequest(publishRequest.requestId)
+  }
+  const publishDialog = useDeferredPanel(
+    publishRequest !== null,
+    loadPublishDialog,
+    { artifactId: publishRequest?.artifactId ?? null, onClose: closePublish },
+    closePublish
+  )
 
   return (
     <>
-      <PublishDialog
-        artifactId={publishRequest?.artifactId ?? null}
-        onClose={() => {
-          if (publishRequest) clearPublishRequest(publishRequest.requestId)
-        }}
-      />
+      {publishDialog}
       <AlertDialog
         open={deletion !== undefined}
         onOpenChange={(open) => {

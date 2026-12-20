@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, args?: Record<string, unknown>) =>
@@ -12,19 +13,22 @@ jest.mock("next-intl", () => ({
 import { RunStopReceiptStepper } from "./run-stop-receipt-stepper"
 
 describe("RunStopReceiptStepper", () => {
-  it("keeps quota held while Worker is unreachable and enforces disabled private content view for admins", () => {
+  it("keeps quota held while Worker is unreachable and enforces disabled private content view for admins", async () => {
+    const user = userEvent.setup()
     const onReclaim = jest.fn()
     render(
       <RunStopReceiptStepper
-        resourceRef="res_91f0a2c8"
-        stopRequestedAt="14:28:01"
-        channelsIsolated
-        workerConfirmed={false}
-        workerLost
-        quotaReleased={false}
-        heldCpuMillis={1000}
-        heldMemoryMib={2048}
-        adminMinimalProjection
+        receipt={{
+          resourceRef: "res_91f0a2c8",
+          stopRequestedAt: "14:28:01",
+          channelsIsolated: true,
+          workerConfirmed: false,
+          workerLost: true,
+          quotaReleased: false,
+          heldCpuMillis: 1000,
+          heldMemoryMib: 2048,
+        }}
+        viewerRole="org_admin_default"
         onReclaimCompute={onReclaim}
       />
     )
@@ -35,9 +39,9 @@ describe("RunStopReceiptStepper", () => {
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "adminViewContentForbidden" })).toBeDisabled()
 
-    fireEvent.click(screen.getByRole("button", { name: "adminReclaim" }))
+    await user.click(screen.getByRole("button", { name: "adminReclaim" }))
     expect(screen.getByRole("alertdialog")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "reclaimConfirmAction" }))
+    await user.click(screen.getByRole("button", { name: "reclaimConfirmAction" }))
     expect(onReclaim).toHaveBeenCalledWith("notify_5m")
   })
 })

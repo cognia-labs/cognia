@@ -96,6 +96,66 @@ describe("loadArtifactReactRuntime", () => {
 })
 
 describe("transformArtifactJsx", () => {
+  it("rejects an immediate reset before a Worker post and lets the same source retry", async () => {
+    const post = jest.fn()
+    class TestWorker {
+      reply!: (event: MessageEvent) => void
+      addEventListener(type: string, handler: (event: MessageEvent) => void) {
+        if (type === "message") this.reply = handler
+      }
+      postMessage({ id }: { id: number }) {
+        post()
+        this.reply({
+          data: { type: "cognia-artifact-jsx-result", id, code: "fresh" },
+        } as MessageEvent)
+      }
+      terminate() {}
+    }
+    globalThis.Worker = TestWorker as unknown as typeof Worker
+    const stale = transformArtifactJsx("pending")
+    resetArtifactReactRuntimeForTests()
+    const fresh = transformArtifactJsx("pending")
+    await expect(stale).rejects.toThrow("reset")
+    await expect(fresh).resolves.toMatchObject({ code: "fresh" })
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it("shares concurrent work by source and retries after a syntax failure", async () => {
+    const post = jest.fn()
+    class DeferredWorker {
+      addEventListener(type: string, handler: (event: MessageEvent) => void) {
+        if (type === "message") this.reply = handler
+      }
+      reply!: (event: MessageEvent) => void
+      postMessage(message: { id: number; code: string }) {
+        post(message.code)
+        this.reply({
+          data: {
+            type: "cognia-artifact-jsx-result",
+            id: message.id,
+            ...(message.code === "invalid" ? { error: "bad JSX" } : { code: message.code }),
+          },
+        } as MessageEvent)
+      }
+      terminate() {}
+    }
+    globalThis.Worker = DeferredWorker as unknown as typeof Worker
+    const calls = Array.from({ length: 8 }, () => transformArtifactJsx("first"))
+    calls.push(transformArtifactJsx("second"))
+    expect((await Promise.all(calls)).map((item) => item.code)).toEqual([
+      ...Array(8).fill("first"),
+      "second",
+    ])
+    expect(post.mock.calls).toEqual([["first"], ["second"]])
+    const failures = await Promise.allSettled([
+      transformArtifactJsx("invalid"),
+      transformArtifactJsx("invalid"),
+    ])
+    expect(failures.map((r) => r.status)).toEqual(["rejected", "rejected"])
+    await expect(transformArtifactJsx("invalid")).rejects.toThrow("bad JSX")
+    expect(post.mock.calls.slice(2)).toEqual([["invalid"], ["invalid"]])
+  })
+
   it("round-trips through a Worker so Babel never enters the preview frame", async () => {
     // 2.4 MB of @babel/standalone per frame — and 'unsafe-eval' to run it —
     // is exactly what putting the transform in the parent avoids.

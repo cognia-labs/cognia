@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { CheckCircle2, ShieldAlert, Clock, Ban } from "lucide-react"
+import { Ban, CheckCircle2, Clock, ShieldAlert } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import type {
@@ -26,7 +26,7 @@ const PATH_KEY_MAP: Record<F14CapabilityPath, string> = {
 
 /**
  * Displays deployment trust mode (`single-user` vs `multi-tenant`) and the five
- * independent time-bounded F14 live capability proofs (ADR-0272 F01/F14, Page 03).
+ * independent time-bounded F14 live capability proofs (ADR-0272 F01/F14).
  */
 export function MultiTenantCapabilityProofs({
   deploymentMode,
@@ -63,20 +63,22 @@ export function MultiTenantCapabilityProofs({
               className={cn(
                 "rounded-lg border p-2.5 text-xs",
                 isOk
-                  ? "border-emerald-500/30 bg-emerald-500/5"
+                  ? "border-success/30 bg-success/5"
                   : proof.status === "drifted"
                     ? "border-destructive/40 bg-destructive/10"
-                    : "border-border bg-muted/40"
+                    : proof.status === "expired"
+                      ? "border-warning/40 bg-warning/10"
+                      : "border-border bg-muted/40"
               )}
             >
               <div className="flex items-center justify-between gap-1 font-medium">
                 <span>{pathLabel}</span>
                 {isOk ? (
-                  <CheckCircle2 className="size-3.5 text-emerald-600" aria-hidden="true" />
+                  <CheckCircle2 className="size-3.5 text-success-ink" aria-hidden="true" />
                 ) : proof.status === "drifted" ? (
                   <ShieldAlert className="size-3.5 text-destructive" aria-hidden="true" />
                 ) : proof.status === "expired" ? (
-                  <Clock className="size-3.5 text-amber-600" aria-hidden="true" />
+                  <Clock className="size-3.5 text-warning-ink" aria-hidden="true" />
                 ) : (
                   <Ban className="size-3.5 text-muted-foreground" aria-hidden="true" />
                 )}

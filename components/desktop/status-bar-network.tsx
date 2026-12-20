@@ -118,7 +118,18 @@ export function StatusBarNetwork() {
           <RateRow label={t("upload")} value={up} points={meter.txHistory} />
           {meter.interfaces.length > 0 ? (
             <p className="truncate text-muted-foreground" data-testid="status-network-interfaces">
-              {t("interfaces", { names: meter.interfaces.map((i) => i.name).join(", ") })}
+              {t("interfaces", {
+                names: meter.interfaces
+                  .map((i) => (i.ipv4?.[0] ? `${i.name} (${i.ipv4[0]})` : i.name))
+                  .join(", "),
+              })}
+            </p>
+          ) : null}
+          {meter.activeTunnels && meter.activeTunnels.length > 0 ? (
+            <p className="truncate text-muted-foreground" data-testid="status-network-tunnels">
+              {t("tunnels", {
+                names: meter.activeTunnels.map((tun) => `${tun.name} (${tun.kind})`).join(", "),
+              })}
             </p>
           ) : null}
         </div>
@@ -146,6 +157,19 @@ export function StatusBarNetwork() {
           ) : null}
           {latency?.connectMs != null ? (
             <Figure label={t("connect")} value={ms(latency.connectMs)} />
+          ) : null}
+          {latency && (latency.dnsMs != null || latency.tcpMs != null || latency.tlsMs != null) ? (
+            <p
+              className="font-mono text-[11px] text-muted-foreground"
+              data-testid="status-network-segments"
+            >
+              {t("segments", {
+                dns: latency.dnsMs != null ? ms(latency.dnsMs) : "—",
+                tcp: latency.tcpMs != null ? ms(latency.tcpMs) : "—",
+                tls: latency.tlsMs != null ? ms(latency.tlsMs) : "—",
+                ttfb: latency.ttfbMs != null ? ms(latency.ttfbMs) : "—",
+              })}
+            </p>
           ) : null}
           {summary ? (
             <div className="grid grid-cols-2 gap-x-3 gap-y-1" data-testid="status-network-summary">

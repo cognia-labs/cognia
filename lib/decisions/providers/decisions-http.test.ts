@@ -242,6 +242,56 @@ describe("createDecisionsHttpProvider", () => {
     }
   })
 
+  it.each(["systemone", "typesafe", "custom"] as const)(
+    "surfaces HTTP 200 schema-error envelopes (code -4003) as invalid_request for %s",
+    async (preset) => {
+      const { provider } = setup({
+        settings: {
+          http: {
+            preset,
+            url: "http://127.0.0.1:8788/v1/systemone",
+            model: "gemini-decision-2",
+          },
+        },
+        fetch: jest.fn(async () =>
+          jsonResponse({ code: -4003, message: "request does not match configured schema sk-test" })
+        ),
+      })
+      const result = await provider.decide(request)
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          kind: "invalid_request",
+          message: expect.stringContaining("code -4003"),
+        },
+      })
+      expect(JSON.stringify(result)).not.toContain("sk-test")
+    }
+  )
+
+  it("redacts keys inside code and treats non-error code 0 without answers as provider_error", async () => {
+    const { provider: leakProv } = setup({
+      settings: {
+        http: { preset: "custom", url: "http://127.0.0.1:8788/v1/systemone", model: "m" },
+      },
+      fetch: jest.fn(async () => jsonResponse({ code: "ERR_sk-test", message: "bad" })),
+    })
+    const leakRes = await leakProv.decide(request)
+    expect(leakRes).toMatchObject({ ok: false, error: { kind: "invalid_request" } })
+    expect(JSON.stringify(leakRes)).not.toContain("sk-test")
+
+    const { provider: okCodeProv } = setup({
+      settings: {
+        http: { preset: "custom", url: "http://127.0.0.1:8788/v1/systemone", model: "m" },
+      },
+      fetch: jest.fn(async () => jsonResponse({ code: 0, message: "ok" })),
+    })
+    await expect(okCodeProv.decide(request)).resolves.toMatchObject({
+      ok: false,
+      error: { kind: "provider_error" },
+    })
+  })
+
   it("reports readiness from settings + keyring", async () => {
     await expect(setup().provider.status?.()).resolves.toEqual({ ready: true })
     await expect(setup({ key: null }).provider.status?.()).resolves.toMatchObject({ ready: false })

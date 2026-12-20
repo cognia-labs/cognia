@@ -11934,3 +11934,17 @@ it("stamps the enabled pre-compaction hook set at send time", async () => {
     hooks.mockRestore()
   }
 })
+
+it("applies ctx.temperature (including 0) to modelParams only on the ai-sdk engine", async () => {
+  const aiSdkOpts = await resolveSendOptions({
+    character: makeChar({ id: "temp-ai-sdk", providerId: "openai", model: "gpt-5.6" }),
+    temperature: 0,
+  })
+  expect(aiSdkOpts.modelParams?.temperature).toBe(0)
+
+  const claudeCodeOpts = await resolveSendOptions({
+    character: makeChar({ id: "temp-claude", providerId: "anthropic", model: "claude-sonnet-4-6" }),
+    temperature: 0.2,
+  })
+  expect(claudeCodeOpts.modelParams?.temperature).toBeUndefined()
+})

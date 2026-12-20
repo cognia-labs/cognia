@@ -153,4 +153,41 @@ describe("piAdapter.parse", () => {
     expect(errors).toHaveLength(1)
     expect(errors[0].filename).toBe("reviewer.md")
   })
+
+  it("honors frontmatter name, skips .chain.md files, and detects relocated agent directories", () => {
+    const named =
+      "---\nname: security-auditor\ndescription: Audit\nthinking: high\n---\nCheck security."
+    expect(
+      piAdapter.detect({
+        files: [
+          file({
+            filename: "custom.md",
+            sourcePath: "/custom/pi-dir/agents/custom.md",
+            content: named,
+          }),
+          file({
+            filename: "flow.chain.md",
+            sourcePath: "/custom/pi-dir/agents/flow.chain.md",
+            content: "chain body",
+          }),
+        ],
+      })
+    ).toBe("match")
+    const { drafts } = piAdapter.parse({
+      files: [
+        file({
+          filename: "custom.md",
+          sourcePath: "/custom/pi-dir/agents/custom.md",
+          content: named,
+        }),
+        file({
+          filename: "flow.chain.md",
+          sourcePath: "/custom/pi-dir/agents/flow.chain.md",
+          content: "---\ndescription: Chain\n---\nstep 1",
+        }),
+      ],
+    })
+    expect(drafts).toHaveLength(1)
+    expect(drafts[0].name).toBe("security-auditor")
+  })
 })

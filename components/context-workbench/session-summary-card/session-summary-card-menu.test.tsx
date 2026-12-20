@@ -11,6 +11,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 jest.mock("@/components/shell/use-session-summary-card-prefs", () => ({
+  ...jest.requireActual("@/components/shell/use-session-summary-card-prefs"),
   useSessionSummaryCardPrefs: jest.fn(),
 }))
 jest.mock("@/lib/artifacts/reveal", () => ({ revealSessionPanel: jest.fn() }))
@@ -20,7 +21,12 @@ const reset = jest.fn(async () => {})
 
 function prefs(isDefault = true) {
   jest.mocked(useSessionSummaryCardPrefs).mockReturnValue({
-    rows: { ...DEFAULT_SUMMARY_CARD_ROWS },
+    rows: {
+      ...DEFAULT_SUMMARY_CARD_ROWS,
+      context: "always",
+      subagents: "auto",
+      environment: "always",
+    },
     isDefault,
     setRow,
     reset,
@@ -51,7 +57,17 @@ async function openMenu(props: Partial<Parameters<typeof SessionSummaryCardMenu>
 
 it("lists every row with its current visibility", async () => {
   await openMenu()
-  for (const id of ["progress", "needsYou", "changes", "artifacts", "sources"]) {
+  for (const id of [
+    "context",
+    "progress",
+    "needsYou",
+    "changes",
+    "subagents",
+    "artifacts",
+    "sources",
+    "environment",
+    "sharing",
+  ]) {
     expect(screen.getByRole("menuitem", { name: new RegExp(`rows\\.${id}`) })).toBeInTheDocument()
   }
   expect(screen.getByRole("menuitem", { name: /rows\.changes.*visibility\.always/ })).toBeVisible()
@@ -87,8 +103,8 @@ it("opens the task overview and the capabilities settings", async () => {
   expect(onManageSources).toHaveBeenCalled()
 })
 
-it("offers hiding only for a floating card", async () => {
-  const { user, onHide } = await openMenu({ mode: "float" })
+it("offers hiding for both floating cards and docked sidebars", async () => {
+  const { user, onHide } = await openMenu({ mode: "dock" })
   await user.click(screen.getByRole("menuitem", { name: "unpinCard" }))
   expect(onHide).toHaveBeenCalled()
 })

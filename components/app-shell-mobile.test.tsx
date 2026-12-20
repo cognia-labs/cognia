@@ -1013,11 +1013,13 @@ describe("<AppShellMobile />", () => {
     const user = userEvent.setup()
     render(<AppShellMobile />)
     expect(screen.getByTestId("mobile-inbox-trigger")).toBeInTheDocument()
+    expect(screen.getByTestId("mobile-search-trigger")).toBeInTheDocument()
     expect(screen.getByTestId("chat-artifact-dock-toggle")).toBeInTheDocument()
 
     await user.click(screen.getByTestId("mobile-actions-trigger"))
     await screen.findByRole("menu")
     expect(screen.queryByTestId("mobile-action-inbox")).toBeNull()
+    expect(screen.queryByTestId("mobile-action-search")).toBeNull()
     expect(screen.queryByTestId("mobile-action-artifacts")).toBeNull()
   })
 
@@ -1238,7 +1240,10 @@ describe("<AppShellMobile />", () => {
     // picker that never came.
     const user = userEvent.setup()
     render(<AppShellMobile />)
-    await user.click(screen.getByTestId("mobile-search-trigger"))
+    // Below 26rem (390px phone), Search folds into the ⋮ menu (`O1`).
+    expect(screen.queryByTestId("mobile-search-trigger")).toBeNull()
+    await user.click(screen.getByTestId("mobile-actions-trigger"))
+    await user.click(await screen.findByTestId("mobile-action-search"))
     await waitFor(() => expect(screen.getByTestId("command-palette-stub")).toBeInTheDocument())
 
     const touch = (x: number, y: number) =>

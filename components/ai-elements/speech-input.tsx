@@ -59,6 +59,10 @@ export type SpeechInputMode = "speech-recognition" | "media-recorder" | "none"
 
 export type SpeechInputProps = Omit<ComponentProps<typeof Button>, "onError"> & {
   onTranscriptionChange?: (text: string) => void
+  /** Replaces the entire unstable suffix, including when the engine retracts it. */
+  onInterimChange?: (text: string) => void
+  /** Clean recognition end only, after all final results. */
+  onDictationEnd?: () => void
   /**
    * Callback for when audio is recorded using MediaRecorder fallback.
    * This is called in browsers that don't support the Web Speech API (Firefox, Safari).
@@ -66,7 +70,7 @@ export type SpeechInputProps = Omit<ComponentProps<typeof Button>, "onError"> & 
    * Return the transcribed text, which will be passed to onTranscriptionChange.
    */
   onAudioRecorded?: (audioBlob: Blob) => Promise<string>
-  /** Fires whenever recording starts/stops so consumers can surface state. */
+  /** Also reports false when a pending start ends, so callers can release focus. */
   onListeningChange?: (listening: boolean) => void
   /**
    * Fires with the SpeechRecognition error code ("not-allowed", "no-speech",
@@ -97,6 +101,8 @@ export const SpeechInput = ({
   className,
   disabled,
   onTranscriptionChange,
+  onInterimChange,
+  onDictationEnd,
   onAudioRecorded,
   onListeningChange,
   onError,
@@ -113,6 +119,8 @@ export const SpeechInput = ({
   const audioChunksRef = useRef<Blob[]>([])
   const onTranscriptionChangeRef =
     useRef<SpeechInputProps["onTranscriptionChange"]>(onTranscriptionChange)
+  const interimRef = useRef(onInterimChange)
+  const endRef = useRef(onDictationEnd)
   const onAudioRecordedRef = useRef<SpeechInputProps["onAudioRecorded"]>(onAudioRecorded)
   const onListeningChangeRef = useRef<SpeechInputProps["onListeningChange"]>(onListeningChange)
   const onErrorRef = useRef<SpeechInputProps["onError"]>(onError)
@@ -129,15 +137,20 @@ export const SpeechInput = ({
 
   // Keep refs in sync
   onTranscriptionChangeRef.current = onTranscriptionChange
+  interimRef.current = onInterimChange
+  endRef.current = onDictationEnd
   onAudioRecordedRef.current = onAudioRecorded
   onListeningChangeRef.current = onListeningChange
   onErrorRef.current = onError
   disabledRef.current = disabled === true
 
   const setIsListening = useCallback((next: boolean) => {
+    const starting = isStartingRef.current
+    isStartingRef.current = false
     setIsListeningState(next)
-    if (isListeningRef.current !== next) {
+    if (isListeningRef.current !== next || starting) {
       isListeningRef.current = next
+      if (!next) interimRef.current?.("")
       onListeningChangeRef.current?.(next)
     }
   }, [])
@@ -155,11 +168,13 @@ export const SpeechInput = ({
     speechRecognition.interimResults = true
     speechRecognition.lang = lang
 
+    let committed = 0
     const handleStart = () => {
-      isStartingRef.current = false
+      committed = 0
+      const requested = isStartingRef.current
       // A late `start` event after the control became disabled (AV25) must
       // abort the recognizer immediately rather than leaving the mic live.
-      if (disabledRef.current) {
+      if (disabledRef.current || !requested) {
         speechRecognition.abort()
         setIsListening(false)
         return
@@ -168,29 +183,32 @@ export const SpeechInput = ({
     }
 
     const handleEnd = () => {
-      isStartingRef.current = false
+      if (isListeningRef.current && !disabledRef.current) endRef.current?.()
       setIsListening(false)
     }
 
     const handleResult = (event: Event) => {
-      if (disabledRef.current) return
-      const speechEvent = event as SpeechRecognitionEvent
+      if (disabledRef.current || !isListeningRef.current) return
+      const { results } = event as SpeechRecognitionEvent
+      // Each event is a snapshot. Its final prefix is immutable, while the
+      // engine may revise, shorten or remove any part of the interim suffix.
+      let interim = ""
       let finalTranscript = ""
-
-      for (let i = speechEvent.resultIndex; i < speechEvent.results.length; i += 1) {
-        const result = speechEvent.results[i]
+      for (let i = committed; i < results.length; i++) {
+        const result = results[i]
+        const text = result[0]?.transcript ?? ""
         if (result.isFinal) {
-          finalTranscript += result[0]?.transcript ?? ""
-        }
+          finalTranscript += text
+          committed = i + 1
+        } else interim += text
       }
-
+      interimRef.current?.(interim)
       if (finalTranscript) {
         onTranscriptionChangeRef.current?.(finalTranscript)
       }
     }
 
     const handleError = (event: Event) => {
-      isStartingRef.current = false
       setIsListening(false)
       const errorCode = (event as SpeechRecognitionErrorEvent).error
       // "aborted" is the normal outcome of stop()/unmount — not an error.
@@ -217,7 +235,6 @@ export const SpeechInput = ({
       // result recognised under the old language) and reset here, or the
       // button stays "listening" over a fresh recognizer that never started
       // and the next click calls stop() instead of start().
-      isStartingRef.current = false
       speechRecognition.abort()
       recognitionRef.current = null
       setIsRecognitionReady(false)
@@ -230,7 +247,6 @@ export const SpeechInput = ({
   // active without a stop control or race with Live Voice (BV05).
   useEffect(() => {
     if (disabled !== true || (!isListeningRef.current && !isStartingRef.current)) return
-    isStartingRef.current = false
     if (mode === "speech-recognition") {
       recognitionRef.current?.abort()
       setIsListening(false)
@@ -378,16 +394,21 @@ export const SpeechInput = ({
       if (isListening) {
         isStartingRef.current = false
         recognitionRef.current.stop()
+      } else if (isStartingRef.current) {
+        // A second press before the browser grants access cancels startup.
+        setIsListening(false)
+        recognitionRef.current.abort()
       } else {
-        // `start()` throws InvalidStateError on a fast second click before the
-        // `start` event has landed and flipped `isListening` — the session is
-        // already running, so "already started" is success, not a failure.
         isStartingRef.current = true
         try {
           recognitionRef.current.start()
-        } catch {
-          // InvalidStateError — recognition already started; the pending
-          // `start`/`end` events own the listening state from here.
+        } catch (error) {
+          setIsListening(false)
+          onErrorRef.current?.(
+            error instanceof Error && error.name === "NotAllowedError"
+              ? "not-allowed"
+              : "audio-capture"
+          )
         }
       }
     } else if (mode === "media-recorder") {
@@ -397,7 +418,7 @@ export const SpeechInput = ({
         startMediaRecorder()
       }
     }
-  }, [mode, isListening, startMediaRecorder, stopMediaRecorder])
+  }, [mode, isListening, setIsListening, startMediaRecorder, stopMediaRecorder])
 
   // Determine if button should be disabled. The caller's own `disabled` is
   // destructured out of `props` and OR-ed in here — spreading it over

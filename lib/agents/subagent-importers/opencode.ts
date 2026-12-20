@@ -42,8 +42,8 @@ import {
 } from "./_parse-helpers"
 
 const ACCEPTED = [".md", ".markdown"]
-/** Current plural layout plus the pre-1.x singular layout. */
-const PATH_HINTS = ["opencode/agent/", "opencode/agents/"]
+/** Current plural layout plus the pre-1.x singular and mode directories. */
+const PATH_HINTS = ["opencode/agent/", "opencode/agents/", "opencode/mode/", "opencode/modes/"]
 
 /** Provider prefixes OpenCode uses, mapped to our coarse hint. */
 const PROVIDER_HINTS: Record<string, SubagentImportDraft["providerHint"]> = {
@@ -78,20 +78,33 @@ export function enabledToolsFromMap(value: unknown): string[] | undefined {
   return enabled.length > 0 ? enabled : undefined
 }
 
-/** Split `anthropic/claude-sonnet-4` into a provider hint + the bare model id. */
-export function splitNamespacedModel(model: string | undefined): {
+/** Split `anthropic/claude-sonnet-5-5#high` (or V2 `{ providerID, model }`) into a provider hint + bare model id. */
+export function splitNamespacedModel(model: unknown): {
   model?: string
   providerHint?: SubagentImportDraft["providerHint"]
 } {
-  if (!model) return {}
-  const slash = model.indexOf("/")
-  if (slash <= 0) return { model }
-  const provider = model.slice(0, slash).toLowerCase()
-  const bare = model.slice(slash + 1).trim()
+  if (model && typeof model === "object" && !Array.isArray(model)) {
+    const rec = model as Record<string, unknown>
+    const provider = typeof rec.providerID === "string" ? rec.providerID.trim().toLowerCase() : ""
+    const bare = typeof rec.model === "string" ? rec.model.trim() : ""
+    if (!bare) return {}
+    const hint = PROVIDER_HINTS[provider]
+    return hint
+      ? { model: bare, providerHint: hint }
+      : { model: provider ? `${provider}/${bare}` : bare }
+  }
+  if (typeof model !== "string" || !model.trim()) return {}
+  const trimmed = model.trim()
+  const hash = trimmed.indexOf("#")
+  const withoutVariant = hash > 0 ? trimmed.slice(0, hash) : trimmed
+  const slash = withoutVariant.indexOf("/")
+  if (slash <= 0) return { model: withoutVariant }
+  const provider = withoutVariant.slice(0, slash).toLowerCase()
+  const bare = withoutVariant.slice(slash + 1).trim()
   const hint = PROVIDER_HINTS[provider]
   // Keep the full namespaced id when we don't recognize the provider — a
   // half-parsed model id is worse than an opaque one.
-  return hint ? { model: bare || model, providerHint: hint } : { model }
+  return hint ? { model: bare || withoutVariant, providerHint: hint } : { model: withoutVariant }
 }
 
 export const opencodeAdapter: SubagentSourceAdapter = {
@@ -146,7 +159,8 @@ export const opencodeAdapter: SubagentSourceAdapter = {
       // honour an explicit `name` if a user hand-added one.
       const name = stringOrUndef(fm.name) ?? nameFromFilename(file.filename)
 
-      const minErr = ensureMinimum(file, name, parsed.body)
+      const body = parsed.body.trim() || stringOrUndef(fm.system) || ""
+      const minErr = ensureMinimum(file, name, body)
       if (minErr) {
         errors.push(minErr)
         continue
@@ -159,14 +173,18 @@ export const opencodeAdapter: SubagentSourceAdapter = {
         )
       }
 
+      if (fm.disabled === true || fm.disable === true) {
+        warnings.push(`"${name}" is marked disabled in OpenCode — imported anyway.`)
+      }
+
       const tools = enabledToolsFromMap(fm.tools)
       if (fm.tools && !tools) {
         warnings.push(`Every tool is disabled in "${name}" — importing with inherited tools.`)
       }
 
-      const { model, providerHint } = splitNamespacedModel(stringOrUndef(fm.model))
+      const { model, providerHint } = splitNamespacedModel(fm.model)
 
-      if (fm.permission) {
+      if (fm.permission || fm.permissions) {
         warnings.push(
           `OpenCode permission rules for "${name}" weren't imported — set them in Cognia's permission settings.`
         )
@@ -178,7 +196,7 @@ export const opencodeAdapter: SubagentSourceAdapter = {
           file,
           name,
           description: stringOrUndef(fm.description),
-          systemPrompt: parsed.body,
+          systemPrompt: body,
           tools,
           model,
           providerHint,

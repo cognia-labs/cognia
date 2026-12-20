@@ -82,8 +82,8 @@ export function useElementRect(
       layoutObserver.observe(ancestor, { attributes: true, childList: true })
       ancestor = ancestor.parentElement
     }
-    window.addEventListener("resize", schedule)
-    window.addEventListener("scroll", schedule, true)
+    window.addEventListener("resize", schedule, { passive: true })
+    window.addEventListener("scroll", schedule, { capture: true, passive: true })
     return () => {
       cancelAnimationFrame(frame)
       observer.disconnect()

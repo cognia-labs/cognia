@@ -40,6 +40,8 @@ export interface StructuredConfigEditorProps<T> {
   onApply: (value: T) => void | Promise<void>
   filename: string
   disabled?: boolean
+  /** Optional observer notified whenever the editor draft or format changes. */
+  onDraftChange?: (draft: string, format: StructuredConfigFormat) => void
   /**
    * The preview's highlight themes. The caller passes the app's
    * (`CHAT_CODE_BLOCK_THEMES`): this shared editor sits in the foundation layer
@@ -54,6 +56,7 @@ export function StructuredConfigEditor<T>({
   onApply,
   filename,
   disabled = false,
+  onDraftChange,
   codeThemes,
 }: StructuredConfigEditorProps<T>) {
   const t = useTranslations("structuredConfig")
@@ -67,6 +70,10 @@ export function StructuredConfigEditor<T>({
   const [dirty, setDirty] = useState(false)
   const [applying, setApplying] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    onDraftChange?.(draft, format)
+  }, [draft, format, onDraftChange])
 
   useEffect(() => {
     if (dirty) return
@@ -97,7 +104,6 @@ export function StructuredConfigEditor<T>({
     setFormat(next)
     setDraft(serializeStructuredConfig(parsed, next))
     setPreview(serializeStructuredConfig(parsed, next))
-    setDirty(false)
   }
 
   const apply = async () => {

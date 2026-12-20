@@ -26,10 +26,16 @@ import { useManagedDesktopResults } from "@/hooks/agent-runs/use-managed-desktop
 import type { ManagedDesktopResultsFilter } from "@/lib/automation/managed-desktop-results-client"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { managedDesktopAcceptanceRunId } from "@/lib/execution/managed-desktop-results"
+import { RunStopReceiptStepper, type RunStopReceiptStepperProps } from "./run-stop-receipt-stepper"
+
+export interface ManagedDesktopResultsProps extends ManagedDesktopResultsFilter {
+  /** Optional real ADR-0244 stop & quota release receipt from the Host (never fabricated). */
+  stopReceipt?: Omit<RunStopReceiptStepperProps, "className">
+}
 
 const noRemote = () => null
 /** Each account/Host receives fresh state; terminal parent controls are never reused for review. */
-export function ManagedDesktopResults(props: ManagedDesktopResultsFilter) {
+export function ManagedDesktopResults(props: ManagedDesktopResultsProps) {
   const account = useAccountStore((state) => (state.locked ? null : state.unlockedAccountId))
   const remote = useSyncExternalStore(
     subscribeActiveRemoteTransport,
@@ -44,7 +50,7 @@ export function ManagedDesktopResults(props: ManagedDesktopResultsFilter) {
     />
   )
 }
-function ResultHistory(props: ManagedDesktopResultsFilter) {
+function ResultHistory({ stopReceipt, ...props }: ManagedDesktopResultsProps) {
   const t = useTranslations("settings.managedDesktops.results")
   const state = useManagedDesktopResults(props)
   return (
@@ -152,6 +158,7 @@ function ResultHistory(props: ManagedDesktopResultsFilter) {
           </ul>
           {result.evidenceLimitReached ? <p>{t("limitReached")}</p> : null}
           {result.cleanupPending ? <p>{t("cleanupPending")}</p> : null}
+          {stopReceipt ? <RunStopReceiptStepper {...stopReceipt} /> : null}
           <div className="space-y-2 border-t pt-2">
             <h4 className="text-sm font-medium">{t("humanApproval")}</h4>
             <p className="text-xs text-muted-foreground">{t("independent")}</p>

@@ -208,4 +208,23 @@ describe("applyCogsetBackup", () => {
     expect(copy.source).toMatchObject({ kind: "cogpack", installId: copiedInstall.id })
     expect((await getDb().pluginCogsetState.get("host"))?.globalCogsetId).toBe(copy.id)
   })
+
+  it("restores an agent-only cogpack import, which has no cogset", async () => {
+    const { cogsetId: _cogsetId, ...agentOnly } = install({ id: "ci-agents" })
+    const s = summary()
+    await applyCogsetBackup({
+      db: getDb(),
+      cogsets: [],
+      cogpackInstalls: [agentOnly],
+      cogsetState: [],
+      pluginIdMap: new Map(),
+      opts: { mergeStrategy: "duplicate" },
+      summary: s,
+      newId,
+    })
+    const stored = await getDb().cogpackInstalls.get("ci-agents")
+    expect(stored).toBeDefined()
+    expect(stored).not.toHaveProperty("cogsetId")
+    expect(s.added).toMatchObject({ cogpackInstalls: 1 })
+  })
 })

@@ -27,6 +27,8 @@ export interface GatewayRequestLogFilter {
   sessionId?: string
   /** `"errors"` = status ≥ 400; `"ok"` = status < 400; default = all. */
   outcome?: "ok" | "errors"
+  /** Optional structural slice applied inside the log scan before `limit`. */
+  quickFilter?: "failover" | "stream" | "synth"
   limit?: number
 }
 
@@ -61,7 +63,9 @@ export async function listGatewayRequestLog(
           .between([filter.keyId, Dexie.minKey], [filter.keyId, Dexie.maxKey], true, true)
           .reverse()
       : table.orderBy("at").reverse()
-  const needsFilter = Boolean(filter.outcome || filter.model?.trim() || (sessionId && filter.keyId))
+  const needsFilter = Boolean(
+    filter.outcome || filter.quickFilter || filter.model?.trim() || (sessionId && filter.keyId)
+  )
   return (needsFilter ? collection.filter(requestLogPredicate(filter)) : collection)
     .limit(limit)
     .toArray()
@@ -101,6 +105,11 @@ function requestLogPredicate(filter: GatewayRequestLogFilter) {
     const cancelled = r.streamOutcome === "cancelled"
     if (filter.outcome === "errors" && !failed) return false
     if (filter.outcome === "ok" && (failed || cancelled)) return false
+    if (filter.quickFilter === "failover" && (r.attempts?.length ?? 0) <= 1 && !r.fallbackReason) {
+      return false
+    }
+    if (filter.quickFilter === "stream" && !r.stream) return false
+    if (filter.quickFilter === "synth" && !r.synthesized) return false
     if (filter.keyId && r.keyId !== filter.keyId) return false
     if (sessionId && r.sessionId !== sessionId) return false
     if (needle && !(r.model ?? "").toLowerCase().includes(needle)) return false

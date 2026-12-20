@@ -22,6 +22,11 @@ jest.mock("@/lib/artifact-app/operations", () => ({
   completeInstall: jest.fn(async () => undefined),
   uninstallApp: jest.fn(async () => undefined),
 }))
+const mockPublishImport = jest.fn()
+jest.mock("./publish-dialog", () => {
+  mockPublishImport()
+  return { PublishDialog: () => null }
+})
 jest.mock("@/lib/artifact-app/requests", () => ({ requestPublishDialog: jest.fn() }))
 jest.mock("./install-dialog", () => ({
   InstallDialog: ({ open }: { open: boolean }) => (open ? <div>install dialog</div> : null),
@@ -87,6 +92,7 @@ describe("<ArtifactAppMenu />", () => {
     installRef.current = { installId: "i1", state: "installed", displayName: "Todos" }
     renderMenu()
     await user.click(screen.getByTestId("artifact-app-menu-trigger"))
+    expect(mockPublishImport).toHaveBeenCalled()
     expect(screen.getByText('menu.installedAs:{"name":"Todos"}')).toBeInTheDocument()
     await user.click(screen.getByRole("menuitem", { name: "menu.publish" }))
     expect(requestPublishDialog).toHaveBeenCalledWith("a1")

@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { Cpu, HardDrive, Monitor, Wallet } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
+import { Progress } from "@/components/ui/progress"
 import {
   evaluateFourDimPoolHealth,
   type FourDimPoolSnapshot,
@@ -21,7 +22,7 @@ export interface FourDimQuotaPanelProps {
 
 /**
  * 4-dimension organization quota ledger and interactive-lane protection indicator
- * (ADR-0272 F10/F11/Q3 / Page 05).
+ * (ADR-0272 F10/F11/Q3).
  */
 export function FourDimQuotaPanel({
   snapshot,
@@ -36,14 +37,9 @@ export function FourDimQuotaPanel({
 
   const total = Math.max(1, snapshot.totalCpuMillis)
   const sysPct = Math.min(100, Math.round((snapshot.systemReserveCpuMillis / total) * 100))
-  const intPct = Math.min(
-    100 - sysPct,
-    Math.round((snapshot.interactiveReserveCpuMillis / total) * 100)
-  )
-  const derivedPct = Math.min(
-    100 - sysPct - intPct,
-    Math.round((snapshot.derivedUsedCpuMillis / total) * 100)
-  )
+  const intPct = Math.min(100, Math.round((snapshot.interactiveReserveCpuMillis / total) * 100))
+  // All three lanes use the same `totalCpuMillis` denominator so pool shares are directly comparable.
+  const derivedPct = Math.min(100, Math.round((snapshot.derivedUsedCpuMillis / total) * 100))
 
   return (
     <section
@@ -77,17 +73,37 @@ export function FourDimQuotaPanel({
         </div>
       </div>
 
-      <div
-        role="img"
-        aria-label={t("title")}
-        className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted"
-      >
-        <div className="bg-slate-500" style={{ width: `${sysPct}%` }} />
-        <div className="bg-emerald-500" style={{ width: `${intPct}%` }} />
-        <div
-          className={health.derivedSaturated ? "bg-amber-500" : "bg-sky-500"}
-          style={{ width: `${derivedPct}%` }}
-        />
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="space-y-1">
+          <div className="text-[11px] text-muted-foreground">
+            {t("laneSystemReserve", { percent: sysPct })}
+          </div>
+          <Progress
+            value={sysPct}
+            aria-label={t("laneSystemReserve", { percent: sysPct })}
+            indicatorClassName="bg-muted-foreground"
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="text-[11px] text-muted-foreground">
+            {t("laneInteractiveReserve", { percent: intPct })}
+          </div>
+          <Progress
+            value={intPct}
+            aria-label={t("laneInteractiveReserve", { percent: intPct })}
+            indicatorClassName="bg-success"
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="text-[11px] text-muted-foreground">
+            {t("laneDerivedUsed", { percent: derivedPct })}
+          </div>
+          <Progress
+            value={derivedPct}
+            aria-label={t("laneDerivedUsed", { percent: derivedPct })}
+            indicatorClassName={health.derivedSaturated ? "bg-warning" : "bg-info"}
+          />
+        </div>
       </div>
 
       <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">

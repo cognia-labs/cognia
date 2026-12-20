@@ -72,3 +72,34 @@ it("says why it could not read, and reads again on request", async () => {
   await waitFor(() => expect(screen.getByTestId("host-system")).toHaveTextContent("—"))
   expect(load).toHaveBeenCalledTimes(2)
 })
+
+it("renders uptime, data-dir disk priority, GPU, and loadAvg when reported (S7)", async () => {
+  const load = jest.fn().mockResolvedValue({
+    ...UBUNTU,
+    uptimeSec: 90_000,
+    disks: [
+      {
+        mountPoint: "/boot",
+        totalBytes: 1024 ** 3,
+        availableBytes: 500 * 1024 ** 2,
+        isDataDirDisk: false,
+      },
+      {
+        mountPoint: "/data",
+        totalBytes: 200 * 1024 ** 3,
+        availableBytes: 80 * 1024 ** 3,
+        isDataDirDisk: true,
+      },
+    ],
+    gpus: [{ name: "NVIDIA L4", backend: "cuda" }],
+    loadAvg: [0.42, 0.35, 0.28] as [number, number, number],
+  })
+  renderSection(load)
+  await waitFor(() =>
+    expect(screen.getByTestId("host-system-uptime")).toHaveTextContent("1d 1h 0m")
+  )
+  expect(screen.getByTestId("host-system-disk")).toHaveTextContent("80.0 GB")
+  expect(screen.getByTestId("host-system-disk")).toHaveTextContent("200.0 GB")
+  expect(screen.getByTestId("host-system-gpu")).toHaveTextContent("NVIDIA L4")
+  expect(screen.getByTestId("host-system-loadavg")).toHaveTextContent("0.42 / 0.35 / 0.28")
+})

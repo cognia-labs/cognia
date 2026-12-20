@@ -589,3 +589,22 @@ it("streams parent twins and projects canvasComments from contextComments like v
     expect.objectContaining({ id: "ctx_canvas_1", documentId: "doc_1", content: "Canvas note" }),
   ])
 })
+
+it.each([false, true])(
+  "keeps dictation consent and vocabulary local with includeApiKey=%s",
+  async (includeApiKey) => {
+    await saveSettings({
+      dictation: { allowUpload: true, autoFormat: true, hotwords: ["private"] },
+    })
+    for await (const section of buildBackupSections(
+      { includeSessions: false, includeApiKey },
+      { storage: null }
+    )) {
+      if (section.section === "settings") {
+        expect(section.rows[0]).not.toHaveProperty("dictation")
+        return
+      }
+    }
+    throw new Error("Missing settings section")
+  }
+)

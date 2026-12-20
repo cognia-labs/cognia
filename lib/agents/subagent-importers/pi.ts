@@ -22,10 +22,10 @@
 //
 // Two differences from every other adapter here matter:
 //
-//   - **There is no `name` field.** Pi identifies an agent by its filename and
-//     uses `display_name` only for presentation, so the filename is the
-//     identity rather than a fallback, and a missing `display_name` is not a
-//     warning.
+//   - **Frontmatter `name` overrides filename when present** (Nico's
+//     `pi-subagents` declares `name:`; built-in Pi agents omit it and identify
+//     by filename with optional `display_name`), so a missing `display_name` is
+//     never a warning.
 //   - **`permission` has no Cognia equivalent.** Pi enforces a per-tool
 //     allow/ask/deny map on the subagent; Cognia's subagent model carries a
 //     tool list, not a policy. Dropping it silently would import an agent that
@@ -45,9 +45,22 @@ import {
 
 const ACCEPTED = [".md", ".markdown"]
 const PATH_HINTS = [".pi/agents/", ".pi/agent/agents/"]
+const OTHER_VENDOR_AGENT_DIR = /(?:^|\/)\.(?:claude|codex|opencode|cursor|gemini|omp)\/agents\//
+const PI_FRONTMATTER_HINTS = [
+  "display_name",
+  "prompt_mode",
+  "inherit_context",
+  "run_in_background",
+  "thinking",
+]
 
 /** Pi's full 7-level thinking ladder; anything else is passed through with a warning. */
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
+
+function isChainFile(filename: string): boolean {
+  const lower = filename.toLowerCase()
+  return lower.endsWith(".chain.md") || lower.endsWith(".chain.markdown")
+}
 
 export const piAdapter: SubagentSourceAdapter = {
   id: "pi",
@@ -56,13 +69,33 @@ export const piAdapter: SubagentSourceAdapter = {
   acceptedExtensions: ACCEPTED,
 
   detect(input) {
-    const hits = input.files.filter((f) => {
-      if (!fileMatchesAnyExt(f.filename, ACCEPTED)) return false
+    const candidates = input.files.filter(
+      (f) => fileMatchesAnyExt(f.filename, ACCEPTED) && !isChainFile(f.filename)
+    )
+    if (candidates.length === 0) return "no"
+    const hits = candidates.filter((f) => {
       const normalized = f.sourcePath.replace(/\\/g, "/")
-      return PATH_HINTS.some((hint) => normalized.includes(hint))
+      if (PATH_HINTS.some((hint) => normalized.includes(hint))) return true
+      // Relocated `$PI_CODING_AGENT_DIR/agents/` files still live under `agents/`
+      // and carry Pi-specific frontmatter fields, excluding other vendors' dot-dirs.
+      if (
+        !OTHER_VENDOR_AGENT_DIR.test(normalized) &&
+        (normalized.includes("/agents/") || normalized.startsWith("agents/"))
+      ) {
+        try {
+          const fm = parseFrontmatter(f.content).data
+          return (
+            PI_FRONTMATTER_HINTS.some((key) => fm[key] !== undefined) ||
+            (fm.permission !== null && typeof fm.permission === "object")
+          )
+        } catch {
+          return false
+        }
+      }
+      return false
     })
     if (hits.length === 0) return "no"
-    if (hits.length === input.files.length) return "match"
+    if (hits.length === candidates.length) return "match"
     return "maybe"
   },
 
@@ -71,7 +104,7 @@ export const piAdapter: SubagentSourceAdapter = {
     const errors: ParseResult["errors"] = []
 
     for (const file of input.files) {
-      if (!fileMatchesAnyExt(file.filename, ACCEPTED)) continue
+      if (!fileMatchesAnyExt(file.filename, ACCEPTED) || isChainFile(file.filename)) continue
 
       let parsed
       try {
@@ -87,8 +120,9 @@ export const piAdapter: SubagentSourceAdapter = {
       const fm = parsed.data
       const warnings: string[] = []
 
-      // Filename is the identity in Pi, not a fallback for a missing field.
-      const name = nameFromFilename(file.filename)
+      // Honor explicit frontmatter `name` (used by Nico's pi-subagents);
+      // fall back to filename for built-in Pi agent definitions.
+      const name = stringOrUndef(fm.name) ?? nameFromFilename(file.filename)
 
       const minErr = ensureMinimum(file, name, parsed.body)
       if (minErr) {

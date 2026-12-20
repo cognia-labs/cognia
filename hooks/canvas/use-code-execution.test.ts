@@ -3,12 +3,15 @@
  */
 import { act, renderHook } from "@testing-library/react"
 
+jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+
 const executeMock = jest.fn()
 const availabilityMock = jest.fn(
   (..._args: unknown[]) =>
     ({ available: true, reason: null }) as { available: boolean; reason: string | null }
 )
 jest.mock("@/lib/native/code-execution-strategy", () => ({
+  isPythonLanguage: jest.requireActual("@/lib/native/code-execution-strategy").isPythonLanguage,
   executeCodeWithSandboxPriority: (args: unknown) => executeMock(args),
   codeExecutionAvailability: (...args: unknown[]) => availabilityMock(...args),
 }))
@@ -51,6 +54,93 @@ beforeEach(() => {
 })
 
 describe("useCodeExecution", () => {
+  it("keeps Python busy until Stop returns and shows the host exit and partial output", async () => {
+    isDesktopRef.current = true
+    let finish!: (value: unknown) => void
+    executeMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const { result } = renderHook(() => useCodeExecution())
+    let pending!: Promise<unknown>
+    act(() => {
+      pending = result.current.execute("pass", "Py")
+    })
+    act(() => {
+      result.current.cancel()
+      result.current.cancel()
+    })
+    expect(executeMock.mock.calls[0][0].signal.aborted).toBe(true)
+    expect(result.current.isExecuting).toBe(true)
+    const stopped = { success: false, sandbox: "tauri-python", stdout: "partial", exitCode: 130 }
+    await act(async () => {
+      finish(stopped)
+      await pending
+    })
+    expect(result.current.result).toEqual(stopped)
+    expect(result.current.isExecuting).toBe(false)
+  })
+
+  it("aborts the active interpreter on unmount", async () => {
+    executeMock.mockResolvedValueOnce({ sandbox: "tauri-python", exitCode: 130 })
+    const { result, unmount } = renderHook(() => useCodeExecution())
+    let pending!: Promise<unknown>
+    act(() => {
+      pending = result.current.execute("pass", "python")
+    })
+    unmount()
+    expect(executeMock.mock.calls[0][0].signal.aborted).toBe(true)
+    await pending
+  })
+
+  it("waits for an earlier Python run to exit before starting its replacement", async () => {
+    let finish!: (value: unknown) => void
+    const newer = { success: true, sandbox: "tauri-python", stdout: "new" }
+    executeMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      .mockResolvedValueOnce(newer)
+    const { result } = renderHook(() => useCodeExecution())
+    await act(async () => {
+      const first = result.current.execute("old", "python")
+      const second = result.current.execute("new", "py")
+      expect(executeMock.mock.calls[0][0].signal.aborted).toBe(true)
+      expect(executeMock).toHaveBeenCalledTimes(1)
+      finish({ success: false, sandbox: "tauri-python", exitCode: 130 })
+      await Promise.all([first, second])
+    })
+    expect(result.current.result).toEqual(newer)
+    expect(executeMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps a superseded run's late failure out of the current result", async () => {
+    let fail!: (error: Error) => void
+    const current = { success: true, sandbox: "iframe", stdout: "latest" }
+    executeMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject
+          })
+      )
+      .mockResolvedValueOnce(current)
+    const { result } = renderHook(() => useCodeExecution())
+    await act(async () => {
+      const prior = result.current.execute("old", "javascript")
+      await result.current.execute("latest", "javascript")
+      fail(new Error("late"))
+      await prior
+    })
+    expect(result.current.result).toEqual(current)
+    expect(result.current.error).toBeNull()
+  })
+
   it("executes successfully and stores the result", async () => {
     const ok = {
       success: true,

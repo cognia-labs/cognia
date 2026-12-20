@@ -11,11 +11,12 @@
  * read here, which is the only place they can mean anything.
  */
 
-import { useCallback, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { nanoid } from "nanoid"
 import {
   codeExecutionAvailability,
   executeCodeWithSandboxPriority,
+  isPythonLanguage,
   type CodeExecutionUnavailableReason,
   type UnifiedCodeExecutionResult,
 } from "@/lib/native/code-execution-strategy"
@@ -66,7 +67,15 @@ export function useCodeExecution(): UseCodeExecutionReturn {
   const [isExecuting, setIsExecuting] = useState(false)
   const [result, setResult] = useState<CodeSandboxExecutionResult | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
+  const active = useRef<{ controller: AbortController; python: boolean } | null>(null)
+  const pendingPython = useRef<Promise<CodeSandboxExecutionResult> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      active.current?.controller.abort()
+      active.current = null
+    }
+  }, [])
 
   const isDesktop = useNativeStore((state) => state.isDesktop)
   // Settings → Canvas → Execution. Every one of these had a control and no
@@ -89,27 +98,36 @@ export function useCodeExecution(): UseCodeExecutionReturn {
       // "Clear output on run" — the panel's Clear button was the only thing
       // that ever called `clear()`.
       if (execution.clearOutputOnRun) setResult(null)
-      abortRef.current?.abort()
+      active.current?.controller.abort()
       const controller = new AbortController()
-      abortRef.current = controller
+      const python = isPythonLanguage(language)
+      active.current = { controller, python }
       // The host needs a name for this run to be able to kill it.
       const runId = nanoid()
 
+      let pending: Promise<CodeSandboxExecutionResult> | undefined
       try {
-        const execResult = await executeCodeWithSandboxPriority({
-          code,
-          language,
-          isDesktop,
-          stdin: options.stdin,
-          // An explicit per-call timeout still wins, but the settings value is
-          // the default now rather than the hardcoded 30s in the strategy.
-          timeoutMs: options.timeout ?? execution.maxExecutionTime,
-          signal: controller.signal,
-          sandboxed: sandboxEnabled,
-          runId,
-        })
+        const start = () =>
+          executeCodeWithSandboxPriority({
+            code,
+            language,
+            isDesktop,
+            stdin: options.stdin,
+            // An explicit per-call timeout still wins, but the settings value is
+            // the default now rather than the hardcoded 30s in the strategy.
+            timeoutMs: options.timeout ?? execution.maxExecutionTime,
+            signal: controller.signal,
+            sandboxed: sandboxEnabled,
+            runId,
+          })
 
-        if (!controller.signal.aborted) {
+        // A keyboard or agent-triggered rerun may arrive while the prior
+        // interpreter is still being reaped. Queue it behind that result.
+        pending =
+          python && pendingPython.current ? pendingPython.current.then(start, start) : start()
+        if (python) pendingPython.current = pending
+        const execResult = await pending
+        if (active.current?.controller === controller) {
           setResult(execResult)
         }
 
@@ -121,7 +139,6 @@ export function useCodeExecution(): UseCodeExecutionReturn {
           language,
           error: errorMessage,
         })
-        setError(errorMessage)
 
         const errorResult: CodeSandboxExecutionResult = {
           success: false,
@@ -133,21 +150,28 @@ export function useCodeExecution(): UseCodeExecutionReturn {
           executionTime: 0,
           language,
         }
-        setResult(errorResult)
+        if (active.current?.controller === controller) {
+          setError(errorMessage)
+          setResult(errorResult)
+        }
         return errorResult
       } finally {
-        if (!controller.signal.aborted) {
+        if (pendingPython.current === pending) pendingPython.current = null
+        if (active.current?.controller === controller) {
+          active.current = null
           setIsExecuting(false)
         }
-        if (abortRef.current === controller) abortRef.current = null
       }
     },
     [execution.clearOutputOnRun, execution.maxExecutionTime, isDesktop, sandboxEnabled]
   )
 
   const cancel = useCallback(() => {
-    abortRef.current?.abort()
-    abortRef.current = null
+    const run = active.current
+    run?.controller.abort()
+    // The native result carries the real exit code and any partial output.
+    if (run?.python) return
+    active.current = null
     setIsExecuting(false)
   }, [])
 

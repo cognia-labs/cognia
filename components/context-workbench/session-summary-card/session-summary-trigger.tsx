@@ -6,25 +6,24 @@ import { ListTodoIcon } from "lucide-react"
 import { create } from "zustand"
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import {
-  SessionSettingsSheet,
-  type SessionSettingsSectionId,
-} from "@/components/chat/session-settings-sheet"
+import type { SessionSettingsSectionId } from "@/components/chat/session-settings-sheet"
+import { useDeferredPanel } from "@/hooks/ui/use-deferred-panel"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { useSessionNeedsYou } from "@/hooks/chat/use-session-needs-you"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
-import { useElementAxisSize } from "@/hooks/use-element-axis-size"
+import { useBreakpoint } from "@/hooks/ui"
+import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
 import { cn } from "@/lib/utils"
+import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useChatStore } from "@/stores/chat"
 import { useUIStore } from "@/stores/ui/ui-store"
 
 import { SessionSummaryCard } from "./session-summary-card"
 import {
   CHAT_COLUMN_MAX_REM,
-  SUMMARY_CARD_MARGIN_PX,
   SUMMARY_CARD_WIDTH_PX,
   summaryCardPlacement,
   type SummaryCardPlacement,
@@ -83,6 +82,13 @@ function remPx(): number {
   return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
 }
 
+const loadSettingsSheet = () =>
+  import("@/components/chat/session-settings-sheet").then((m) => m.SessionSettingsSheet)
+
+function warmSettingsSheet() {
+  void loadSettingsSheet().catch(() => undefined)
+}
+
 /** Session settings sheet state, opened whole or at one section. */
 function useSettingsSheet() {
   const [state, setState] = useState<{ open: boolean; focus?: SessionSettingsSectionId }>({
@@ -103,15 +109,18 @@ function SettingsSheetFor({
   session: ChatSession
   sheet: ReturnType<typeof useSettingsSheet>
 }) {
-  if (!sheet.state.open) return null
-  return (
-    <SessionSettingsSheet
-      session={session}
-      open={sheet.state.open}
-      focusSection={sheet.state.focus}
-      onOpenChange={sheet.onOpenChange}
-    />
+  const panel = useDeferredPanel(
+    sheet.state.open,
+    loadSettingsSheet,
+    {
+      session,
+      open: sheet.state.open,
+      focusSection: sheet.state.focus,
+      onOpenChange: sheet.onOpenChange,
+    },
+    () => sheet.onOpenChange(false)
   )
+  return sheet.state.open ? panel : null
 }
 
 export interface SessionSummaryButtonProps {
@@ -140,13 +149,22 @@ export function SessionSummaryButton({ session, className }: SessionSummaryButto
   const { items } = useSessionNeedsYou(session.id)
   const isActive = useChatStore((state) => state.activeSessionId === session.id)
 
-  const floating = placement.mode === "float"
-  const cardVisible = floating ? !hidden : popoverOpen
+  const inlineVisible = placement.mode === "dock"
+  const [prevInlineVisible, setPrevInlineVisible] = useState(inlineVisible)
+  // Clear stale popover state during render transition whenever the docked
+  // sidebar takes over, avoiding an effect cascade and ensuring dock → popover
+  // does not unexpectedly reopen the popover.
+  if (prevInlineVisible !== inlineVisible) {
+    setPrevInlineVisible(inlineVisible)
+    if (inlineVisible && popoverOpen) setPopoverOpen(false)
+  }
+  const cardVisible = inlineVisible ? !hidden : popoverOpen
 
   const toggle = useCallback(() => {
-    if (floating) setHidden(session.id, !hidden)
+    if (!cardVisible) warmSettingsSheet()
+    if (inlineVisible) setHidden(session.id, !hidden)
     else setPopoverOpen((open) => !open)
-  }, [floating, hidden, session.id, setHidden])
+  }, [cardVisible, inlineVisible, hidden, session.id, setHidden])
 
   // Split panes and embedded hosts can each render one; only the focused
   // conversation's answers the shortcut.
@@ -157,7 +175,7 @@ export function SessionSummaryButton({ session, className }: SessionSummaryButto
 
   return (
     <>
-      <Popover open={!floating && popoverOpen} onOpenChange={setPopoverOpen}>
+      <Popover open={!inlineVisible && popoverOpen} onOpenChange={setPopoverOpen}>
         <PopoverAnchor asChild>
           <Button
             type="button"
@@ -216,25 +234,25 @@ export function SessionSummaryButton({ session, className }: SessionSummaryButto
 export const CHAT_SURFACE_STAGE_SELECTOR = '[data-slot="chat-surface-stage"]'
 
 /**
- * Where the floating card's top edge sits inside the stage: its `top-3` inset.
- * Banners occupy the centred reading column within this stage; the card stays
- * in its side gutter without moving when a banner appears or changes height.
- */
-const FLOAT_TOP_OFFSET_PX = 12
-
-/**
  * Mounted inside a chat pane's stage: measures it, tells the button whether the
- * card floats, and draws the floating card at the stage's top-right — right
- * under the title bar's button, in the gutter beside the centred chat column.
- * Each split pane has one, so each summarises its own conversation.
+ * Codex-style right Summary sidebar is docked, and renders it as a real flex
+ * sibling beside the chat column (in natural DOM/Tab order, after the chat
+ * column). Yields back to the header popover card whenever the right Context
+ * Workbench opens or on narrow panes.
  */
 export function SessionSummaryStageHost({ session }: { session: ChatSession }) {
-  const [stage, setStage] = useState<HTMLElement | null>(null)
   const stageRef = useRef<HTMLElement | null>(null)
   const sidebarCollapsed = useUIStore((state) => state.sidebarCollapsed)
-  const stageWidth = useElementWidth(stageRef, sidebarCollapsed)
-  const stageHeight = useElementAxisSize(stage, "height")
-  const placement = summaryCardPlacement(stageWidth, CHAT_COLUMN_MAX_REM * remPx())
+  const compact = useCompactLayout()
+  const breakpoint = useBreakpoint()
+  const isDesktopDock = !compact && breakpoint === "desktop"
+  const workbenchOpen = useArtifactDockLayoutStore((state) =>
+    isDesktopDock ? !state.dockCollapsed : state.mobileSheetOpen
+  )
+  const stageWidth = useElementWidth(stageRef, `${sidebarCollapsed}:${workbenchOpen}`)
+  const placement = summaryCardPlacement(stageWidth, CHAT_COLUMN_MAX_REM * remPx(), {
+    workbenchOpen,
+  })
   const hidden = useSummaryCardRuntime((state) => Boolean(state.hidden[session.id]))
   const setHidden = useSummaryCardRuntime((state) => state.setHidden)
   const setPlacement = useSummaryCardRuntime((state) => state.setPlacement)
@@ -251,23 +269,26 @@ export function SessionSummaryStageHost({ session }: { session: ChatSession }) {
 
   const bindStage = useCallback((element: HTMLDivElement | null) => {
     stageRef.current = element?.closest<HTMLElement>(CHAT_SURFACE_STAGE_SELECTOR) ?? null
-    setStage(stageRef.current)
   }, [])
 
-  // Keep a real box across float/popover changes so the shell can capture both
-  // ends. A remounted card must not replay an entrance animation mid-resize.
+  const showDocked = placement.mode === "dock" && !hidden
+
   return (
     <div
       ref={bindStage}
-      className="absolute right-3 top-3 z-20 sm:right-4"
+      onPointerEnter={warmSettingsSheet}
+      onFocusCapture={warmSettingsSheet}
+      data-mode={placement.mode}
+      className={cn(
+        showDocked ? "flex h-full min-h-0 shrink-0" : "pointer-events-none size-0 overflow-hidden"
+      )}
       data-testid="session-summary-stage-host"
     >
-      {placement.mode === "float" && !hidden ? (
+      {showDocked ? (
         <SessionSummaryCard
           session={session}
           width={placement.width}
-          mode="float"
-          maxHeight={Math.max(0, stageHeight - FLOAT_TOP_OFFSET_PX - SUMMARY_CARD_MARGIN_PX)}
+          mode="dock"
           onNavigated={() => {}}
           onManage={sheet.openWhole}
           onManageSources={sheet.openSources}

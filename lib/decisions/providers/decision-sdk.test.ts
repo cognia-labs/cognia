@@ -7,8 +7,8 @@ import { decideWithSdk } from "./decision-sdk"
 import { DECISION_HTTP_PRESETS, resolveDecisionEndpoint } from "../presets"
 
 const nativePresets = ["typesafe", "openrouter", "bocha", "vercel", "zen"] as const
-const languagePresets = ["anthropic", "google"] as const
-const sdkPresets = [...nativePresets, "openai", ...languagePresets, "gateway"] as const
+const languagePresets = ["anthropic"] as const
+const sdkPresets = [...nativePresets, "openai", "google", ...languagePresets, "gateway"] as const
 const request: DecisionRequest = {
   state: { post: "Good morning!" },
   questions: {
@@ -61,8 +61,30 @@ function nativeResponse() {
   }
 }
 
-// The installed OpenAI adapter uses /decisions with named questions and
-// probability arrays. Anthropic and Google still use encoded JSON answers.
+// The installed OpenAI and Google adapters use native `/decisions` endpoints.
+// Anthropic still uses structured JSON tool-calling on `/v1/messages`.
+function googleDecision() {
+  return {
+    model: "gemini-decision-2",
+    answers: {
+      greeting: { type: "noul", noul: 0.8, confidence: 0.91 },
+      tone: {
+        type: "choice",
+        choice: "friendly",
+        probabilities: { friendly: 0.7, formal: 0.3 },
+        confidence: 0.88,
+      },
+      warmth: {
+        type: "score",
+        score: 1.5,
+        probabilities: { "0": 0, "1": 0.5, "2": 0.5 },
+        confidence: 0.76,
+      },
+    },
+    usage: { total_input_tokens: 24, total_output_tokens: 6, total_tokens: 30 },
+  }
+}
+
 function openAiDecision() {
   return {
     model: "resolved-openai",
@@ -92,10 +114,15 @@ function openAiDecision() {
   }
 }
 
-function languageResponse(preset: (typeof languagePresets)[number] | "openai", text: string) {
+function languageResponse(
+  preset: (typeof languagePresets)[number] | "openai" | "google",
+  text: string
+) {
   switch (preset) {
     case "openai":
       return openAiDecision()
+    case "google":
+      return googleDecision()
     case "anthropic":
       return {
         type: "message",
@@ -105,11 +132,6 @@ function languageResponse(preset: (typeof languagePresets)[number] | "openai", t
         stop_reason: "end_turn",
         stop_sequence: null,
         usage: { input_tokens: 24, output_tokens: 6 },
-      }
-    case "google":
-      return {
-        candidates: [{ content: { role: "model", parts: [{ text }] }, finishReason: "STOP" }],
-        usageMetadata: { promptTokenCount: 24, candidatesTokenCount: 6, totalTokenCount: 30 },
       }
   }
 }
@@ -233,8 +255,147 @@ describe("OpenAI Decisions adapter", () => {
   })
 })
 
+describe("Google & SystemOne Decisions adapters", () => {
+  it("maps native Google Decisions answers, usage and confidence (including noul)", async () => {
+    const fetch = transport(googleDecision())
+    const result = await call("google", fetch)
+    expect(result).toMatchObject({
+      ok: true,
+      answers: {
+        greeting: { type: "noul", noul: 0.8, confidence: 0.91 },
+        tone: {
+          type: "choice",
+          choice: "friendly",
+          probabilities: { friendly: 0.7, formal: 0.3 },
+          confidence: 0.88,
+        },
+        warmth: {
+          type: "score",
+          score: 1.5,
+          probabilities: { "0": 0, "1": 0.5, "2": 0.5 },
+          confidence: 0.76,
+        },
+      },
+      routing: { model: "gemini-decision-2" },
+      usage: { inputTokens: 24, outputTokens: 6, totalTokens: 30 },
+      probabilityKind: "estimated",
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/decisions")
+    expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("test-key")
+    expect(JSON.parse(init?.body as string)).toEqual({
+      model: "gemini-decision-2",
+      input: [{ type: "text", text: JSON.stringify(request.state) }],
+      questions: {
+        greeting: { type: "noul", instructions: "Is this a greeting?" },
+        tone: request.questions.tone,
+        warmth: request.questions.warmth,
+      },
+    })
+  })
+
+  it("posts SystemOne gateways to the exact URL with Bearer auth, session header and true_description criteria", async () => {
+    const fetch = transport(googleDecision())
+    const noulCriteriaRequest: DecisionRequest = {
+      ...request,
+      questions: {
+        ...request.questions,
+        greeting: {
+          type: "noul",
+          instructions: "Is this a greeting?",
+          criteria: { true: "Says hello", false: "Not a greeting" },
+        },
+      },
+    }
+    const result = await decideWithSdk(
+      noulCriteriaRequest,
+      endpoint("systemone", {
+        url: "http://127.0.0.1:8788/v1/systemone",
+        model: "gemini-decision-2",
+        sessionId: "sess-42",
+      }),
+      "local-key",
+      fetch,
+      new AbortController().signal
+    )
+    expect(result).toMatchObject({
+      ok: true,
+      answers: {
+        greeting: { type: "noul", noul: 0.8, confidence: 0.91 },
+        tone: { type: "choice", choice: "friendly", confidence: 0.88 },
+        warmth: { type: "score", score: 1.5, confidence: 0.76 },
+      },
+      routing: { model: "gemini-decision-2" },
+      usage: { inputTokens: 24, outputTokens: 6, totalTokens: 30 },
+      probabilityKind: "native",
+    })
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe("http://127.0.0.1:8788/v1/systemone")
+    const headers = new Headers(init?.headers)
+    expect(headers.get("authorization")).toBe("Bearer local-key")
+    expect(headers.has("x-goog-api-key")).toBe(false)
+    expect(headers.get("x-aiden-session-id")).toBe("sess-42")
+    expect(JSON.parse(init?.body as string).questions.greeting).toEqual({
+      type: "noul",
+      instructions: "Is this a greeting?",
+      criteria: { true_description: "Says hello", false_description: "Not a greeting" },
+    })
+  })
+
+  it("generates a stable session header for systemone when sessionId is omitted", async () => {
+    const fetch = transport(googleDecision())
+    const ep = endpoint("systemone", { url: "http://127.0.0.1:8788/v1/systemone" })
+    await decideWithSdk(request, ep, "local-key", fetch, new AbortController().signal)
+    await decideWithSdk(request, ep, "local-key", fetch, new AbortController().signal)
+    const first = new Headers(fetch.mock.calls[0][1]?.headers).get("x-aiden-session-id")
+    const second = new Headers(fetch.mock.calls[1][1]?.headers).get("x-aiden-session-id")
+    expect(first).toMatch(/^cognia-decisions-[\x21-\x7e]+$/)
+    expect(second).toBe(first)
+  })
+
+  it.each([
+    ["malformed payload", "not-json"],
+    [
+      "out of range probability",
+      {
+        ...googleDecision(),
+        answers: { ...googleDecision().answers, greeting: { type: "noul", noul: 1.1 } },
+      },
+    ],
+    [
+      "unknown choice",
+      {
+        ...googleDecision(),
+        answers: {
+          ...googleDecision().answers,
+          tone: { type: "choice", choice: "unknown", probabilities: { friendly: 1 } },
+        },
+      },
+    ],
+    [
+      "out of range score",
+      {
+        ...googleDecision(),
+        answers: {
+          ...googleDecision().answers,
+          warmth: { type: "score", score: 3, probabilities: { "0": 1 } },
+        },
+      },
+    ],
+    [
+      "incomplete answers",
+      { ...googleDecision(), answers: { greeting: googleDecision().answers.greeting } },
+    ],
+  ] as const)("rejects Google Decisions %s", async (_label, body) => {
+    const fetch = transport(body)
+    await expect(call("google", fetch)).rejects.toThrow()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("language-model SDK adapters", () => {
-  it.each(["openai", ...languagePresets] as const)(
+  it.each(["openai", "google", ...languagePresets] as const)(
     "uses an overridden %s API base URL and model",
     async (preset) => {
       const values = { q0: 0.8, q1: "c0", q2: 1 }
@@ -257,12 +418,7 @@ describe("language-model SDK adapters", () => {
         new AbortController().signal
       )
       const [url, init] = fetch.mock.calls[0]
-      const path =
-        preset === "openai"
-          ? "decisions"
-          : preset === "anthropic"
-            ? "messages"
-            : "models/custom-model:generateContent"
+      const path = preset === "anthropic" ? "messages" : "decisions"
       expect(url).toBe(`https://proxy.example.test/api/${path}`)
       const header =
         preset === "openai"
@@ -273,7 +429,7 @@ describe("language-model SDK adapters", () => {
       expect(new Headers(init?.headers).get(header)).toBe(
         preset === "openai" ? "Bearer proxy-key" : "proxy-key"
       )
-      if (preset !== "google") expect(JSON.parse(init?.body as string).model).toBe("custom-model")
+      expect(JSON.parse(init?.body as string).model).toBe("custom-model")
     }
   )
 
@@ -302,16 +458,9 @@ describe("language-model SDK adapters", () => {
       expect(fetch).toHaveBeenCalledTimes(1)
       const [url, init] = fetch.mock.calls[0]
       const headers = new Headers(init?.headers)
-      if (preset === "anthropic") {
-        expect(url).toBe("https://api.anthropic.com/v1/messages")
-        expect(headers.get("x-api-key")).toBe("test-key")
-        expect(result.routing).toEqual({ model: "resolved-anthropic" })
-      } else {
-        expect(url).toBe(
-          "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-        )
-        expect(headers.get("x-goog-api-key")).toBe("test-key")
-      }
+      expect(url).toBe("https://api.anthropic.com/v1/messages")
+      expect(headers.get("x-api-key")).toBe("test-key")
+      expect(result.routing).toEqual({ model: "resolved-anthropic" })
       expect(init?.body).toContain("Good morning!")
       expect(init?.body).toContain("q0")
       expect(init?.body).toContain("c0")

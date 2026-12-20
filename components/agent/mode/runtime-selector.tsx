@@ -61,7 +61,8 @@ import { BrandIcon } from "@/components/icons/brand-icon"
 import { ConnectionStatusBadge } from "@/components/agent/external-agent/connection-status-badge"
 import { useAgentConnectionStatus } from "@/hooks/agent/use-agent-connection-status"
 import { AgentCredentialBadge } from "@/components/agent/external-agent/credential-status-badge"
-import { ExternalAgentManager } from "@/components/agent/external-agent/manager"
+import { useDeferredPanel } from "@/hooks/ui/use-deferred-panel"
+import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { isMobile } from "@/lib/capacitor/_shared"
 import {
@@ -125,6 +126,9 @@ interface Props {
   variant?: "chip" | "field"
 }
 
+const loadManager = () =>
+  import("@/components/agent/external-agent/manager").then((m) => m.ExternalAgentManager)
+
 export function AgentRuntimeSelector({
   className,
   dense = false,
@@ -139,6 +143,24 @@ export function AgentRuntimeSelector({
   const tCommon = useTranslations("common")
   const [open, setOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
+  const closeManager = () => setManageOpen(false)
+  const manager = useDeferredPanel(
+    manageOpen,
+    loadManager,
+    {
+      className: "min-h-0 flex-1",
+      onOpenedInChat: closeManager,
+      onOpenedInTerminal: closeManager,
+      headerActions: (
+        <DialogClose asChild>
+          <Button variant="ghost" size="icon-sm" aria-label={tCommon("close")}>
+            <XIcon className="size-4" />
+          </Button>
+        </DialogClose>
+      ),
+    },
+    closeManager
+  )
 
   const runtimeRef = useLaneRuntimeRef(sessionId)
   // What the welcome starts on with no engine pick: its character's default
@@ -342,7 +364,10 @@ export function AgentRuntimeSelector({
       <Tooltip>
         <ResponsivePicker
           open={open}
-          onOpenChange={setOpen}
+          onOpenChange={(next) => {
+            setOpen(next)
+            if (next && !phone) void loadManager().catch(() => undefined)
+          }}
           title={t("label")}
           description={t("tooltip")}
           align="start"
@@ -534,24 +559,13 @@ export function AgentRuntimeSelector({
           // appears. Leave focus on the content instead.
           onOpenAutoFocus={(event) => event.preventDefault()}
           // The body's header row owns the close control (`headerActions`
-          // below), so the corner-floating default would duplicate it.
-          showCloseButton={false}
+          // above), so the corner-floating default would duplicate it.
+          showCloseButton={!manager}
         >
           <DialogHeader className="sr-only">
             <DialogTitle>{tExternal("manageAgents")}</DialogTitle>
           </DialogHeader>
-          <ExternalAgentManager
-            className="min-h-0 flex-1"
-            onOpenedInChat={() => setManageOpen(false)}
-            onOpenedInTerminal={() => setManageOpen(false)}
-            headerActions={
-              <DialogClose asChild>
-                <Button variant="ghost" size="icon-sm" aria-label={tCommon("close")}>
-                  <XIcon className="size-4" />
-                </Button>
-              </DialogClose>
-            }
-          />
+          {manager ?? <Spinner label={tCommon("loading")} />}
         </DialogContent>
       </Dialog>
     </>

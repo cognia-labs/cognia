@@ -52,6 +52,10 @@ const MicSelectorContext = createContext<MicSelectorContextType>({
 const hasMediaDevices = () =>
   typeof navigator !== "undefined" && typeof navigator.mediaDevices !== "undefined"
 
+/** Read the parent picker's current inputs without a second enumeration. */
+export const useMicSelectorDevices = (): readonly MediaDeviceInfo[] =>
+  useContext(MicSelectorContext).data
+
 export const useAudioDevices = () => {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [loading, setLoading] = useState(true)

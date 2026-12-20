@@ -156,6 +156,30 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
   })
 
   const [mounted, setMounted] = useState(false)
+  const pendingSettingsRequest = useUIStore((s) => s.pendingSettingsRequest)
+  const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
+
+  // Handle `requestOpenSettings(tab)` across non-chat desktop routes using live
+  // store state so `DesktopChatWorkspace` (child on `/`) never double-pushes.
+  useEffect(() => {
+    if (!mounted || compactShell || bypass || pathname.startsWith("/settings")) return
+    const live =
+      typeof useUIStore.getState === "function"
+        ? useUIStore.getState().pendingSettingsRequest
+        : pendingSettingsRequest
+    if (!live) return
+    const tab = live.tab
+    clearPendingSettings()
+    router.push(tab ? `/settings?section=${encodeURIComponent(tab)}` : "/settings")
+  }, [
+    mounted,
+    compactShell,
+    bypass,
+    pathname,
+    pendingSettingsRequest,
+    clearPendingSettings,
+    router,
+  ])
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setMounted(true)

@@ -41,6 +41,7 @@ export interface ErrorDiagnosticsCopy {
   category: string
   runtimeDesktop: string
   runtimeBrowser: string
+  runtimeMobile?: string
 }
 
 export interface ErrorDiagnosticsCardProps {
@@ -95,6 +96,14 @@ export function ErrorDiagnosticsCard({
   }, [getDiagnostics])
 
   const isTauri = diagnostics?.isTauri === true
+  const isMobile = diagnostics?.isCapacitor === true || diagnostics?.runtime === "mobile"
+  const runtimeLabel = diagnostics
+    ? isTauri
+      ? copy.runtimeDesktop
+      : isMobile
+        ? (copy.runtimeMobile ?? copy.runtimeBrowser)
+        : copy.runtimeBrowser
+    : EMPTY
   const rows: Array<{ key: string; label: string; value: React.ReactNode }> = [
     { key: "category", label: copy.category, value: categoryLabel },
     { key: "appVersion", label: copy.appVersion, value: asText(diagnostics?.appVersion) },
@@ -103,7 +112,7 @@ export function ErrorDiagnosticsCard({
     {
       key: "runtime",
       label: copy.runtime,
-      value: diagnostics ? (isTauri ? copy.runtimeDesktop : copy.runtimeBrowser) : EMPTY,
+      value: runtimeLabel,
     },
     {
       key: "online",

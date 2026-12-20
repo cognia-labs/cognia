@@ -229,4 +229,30 @@ describe("StructuredConfigEditor", () => {
       '"name": "edge"'
     )
   })
+
+  it("preserves unsaved edits when switching between JSON and YAML and notifies onDraftChange", async () => {
+    const user = userEvent.setup()
+    const onDraftChange = jest.fn()
+    render(
+      <StructuredConfigEditor
+        value={{ name: "edge", enabled: true }}
+        validate={(value) => schema.parse(value)}
+        onApply={jest.fn()}
+        onDraftChange={onDraftChange}
+        filename="gateway-config"
+        codeThemes={["github-light", "github-dark"]}
+      />
+    )
+
+    fireEvent.change(screen.getByLabelText("editorLabel"), {
+      target: { value: '{"name":"unsaved-edit","enabled":false}' },
+    })
+    await user.click(screen.getByRole("combobox", { name: "format" }))
+    await user.click(await screen.findByRole("option", { name: "yaml" }))
+
+    const textarea = screen.getByLabelText("editorLabel") as HTMLTextAreaElement
+    expect(textarea.value).toContain("name: unsaved-edit")
+    expect(textarea.value).toContain("enabled: false")
+    expect(onDraftChange).toHaveBeenLastCalledWith(expect.stringContaining("unsaved-edit"), "yaml")
+  })
 })

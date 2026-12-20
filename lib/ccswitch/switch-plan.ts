@@ -20,13 +20,12 @@ function envUpdatesForProvider(
 ): Array<{ key: string; value: string | null }> {
   switch (agent) {
     case "opencode":
-      // OpenCode auth.json keys entries by provider id. We carry the api key
-      // under OPENCODE_API_KEY plus an out-of-band `__provider` field (consumed
-      // by the Rust writer, never persisted) selecting the entry to patch.
-      // opencode reads base URLs from its own opencode.json, not auth.json, so
-      // baseUrl is not propagated here.
+      // Propagate both API key and base URL: OpenCode V2 stores active keys in
+      // `opencode.db` (`credential` table; legacy V1 reads `auth.json`) and
+      // relay base URLs in `opencode.json(c)` (`providers.<id>.settings.baseURL`).
       return [
         { key: "OPENCODE_API_KEY", value: provider.apiKey?.trim() || null },
+        { key: "OPENCODE_BASE_URL", value: provider.baseUrl?.trim() || null },
         { key: "__provider", value: "anthropic" },
       ]
     case "claude-code":

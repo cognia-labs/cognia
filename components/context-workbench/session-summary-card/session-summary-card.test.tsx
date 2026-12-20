@@ -4,7 +4,10 @@ import { toast } from "sonner"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { SessionSummaryCard } from "./session-summary-card"
-import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"
+import {
+  DEFAULT_EXTRA_SUMMARY_CARD_ROWS,
+  useSessionSummaryCardPrefs,
+} from "@/components/shell/use-session-summary-card-prefs"
 import { useSessionNeedsYou } from "@/hooks/chat/use-session-needs-you"
 import {
   summarizeResourceChanges,
@@ -26,6 +29,7 @@ jest.mock("next-intl", () => ({
     `${ns.split(".").at(-1)}.${key}${values ? JSON.stringify(values) : ""}`,
 }))
 jest.mock("@/components/shell/use-session-summary-card-prefs", () => ({
+  ...jest.requireActual("@/components/shell/use-session-summary-card-prefs"),
   useSessionSummaryCardPrefs: jest.fn(),
 }))
 jest.mock("@/hooks/chat/use-session-needs-you", () => ({ useSessionNeedsYou: jest.fn() }))
@@ -68,6 +72,36 @@ jest.mock("@/components/chat/shared-session-panel", () => ({
 }))
 jest.mock("./session-summary-card-menu", () => ({
   SessionSummaryCardMenu: () => <button type="button">menu</button>,
+}))
+jest.mock("./session-summary-context-sections", () => ({
+  useSummaryInspectionModel: () => ({
+    breakdown: {
+      groups: [],
+      free: null,
+      usedTokens: 0,
+      maxTokens: 200000,
+      source: "estimate",
+      denominator: "attributed",
+    },
+    used: 0,
+    max: 200000,
+    reported: false,
+    fraction: 0,
+    costUsd: 0,
+    autoCompactThreshold: 0.835,
+    compactionSupported: true,
+    assistantTurns: 0,
+    subagentTotal: 0,
+    subagentRunning: 0,
+    activeSkillRefs: [],
+    mcpServers: [],
+    mcpCount: 0,
+    sandboxAvailable: false,
+    hasEnvironmentContent: false,
+  }),
+  SummaryContextSection: () => <div data-testid="summary-row-context" />,
+  SummarySubagentsSection: () => <div data-testid="summary-row-subagents" />,
+  SummaryEnvironmentSection: () => <div data-testid="summary-row-environment" />,
 }))
 
 const session = {
@@ -128,7 +162,7 @@ beforeEach(() => {
   mockChatState.activeSessionId = "s1"
   sharedChatEnabled = false
   jest.mocked(useSessionSummaryCardPrefs).mockReturnValue({
-    rows: { ...DEFAULT_SUMMARY_CARD_ROWS },
+    rows: { ...DEFAULT_SUMMARY_CARD_ROWS, ...DEFAULT_EXTRA_SUMMARY_CARD_ROWS },
     isDefault: true,
     setRow: jest.fn(),
     reset: jest.fn(),
@@ -434,7 +468,13 @@ it("groups sources, caps the list and routes to the sources panel", () => {
 
 it("honours per-row visibility", () => {
   jest.mocked(useSessionSummaryCardPrefs).mockReturnValue({
-    rows: { ...DEFAULT_SUMMARY_CARD_ROWS, changes: "never", sources: "never", artifacts: "always" },
+    rows: {
+      ...DEFAULT_SUMMARY_CARD_ROWS,
+      ...DEFAULT_EXTRA_SUMMARY_CARD_ROWS,
+      changes: "never",
+      sources: "never",
+      artifacts: "always",
+    },
     isDefault: false,
     setRow: jest.fn(),
     reset: jest.fn(),
@@ -448,7 +488,7 @@ it("honours per-row visibility", () => {
 it("hides the sharing row when the user turned it off", () => {
   sharedChatEnabled = true
   jest.mocked(useSessionSummaryCardPrefs).mockReturnValue({
-    rows: { ...DEFAULT_SUMMARY_CARD_ROWS, sharing: "never" },
+    rows: { ...DEFAULT_SUMMARY_CARD_ROWS, ...DEFAULT_EXTRA_SUMMARY_CARD_ROWS, sharing: "never" },
     isDefault: false,
     setRow: jest.fn(),
     reset: jest.fn(),
@@ -462,6 +502,37 @@ it("names its subject and keeps the given size", () => {
   const card = screen.getByRole("region", { name: 'summaryCard.card{"title":"Rotate tokens"}' })
   expect(card).toHaveStyle({ width: "288px" })
   expect(card).toHaveAttribute("data-mode", "popover")
+})
+
+it("renders as an aside sidebar in dock mode with a collapse trigger and respects auto visibility on environment", () => {
+  const onHide = jest.fn()
+  jest.mocked(useSessionSummaryCardPrefs).mockReturnValue({
+    rows: { ...DEFAULT_SUMMARY_CARD_ROWS, ...DEFAULT_EXTRA_SUMMARY_CARD_ROWS, environment: "auto" },
+    isDefault: false,
+    setRow: jest.fn(),
+    reset: jest.fn(),
+  })
+  render(
+    <SessionSummaryCard
+      session={session}
+      width={280}
+      mode="dock"
+      onNavigated={onNavigated}
+      onManage={onManage}
+      onManageSources={onManageSources}
+      onHide={onHide}
+    />
+  )
+  const aside = screen.getByRole("complementary", {
+    name: 'summaryCard.card{"title":"Rotate tokens"}',
+  })
+  expect(aside).toHaveAttribute("data-mode", "dock")
+  expect(aside).toHaveStyle({ width: "280px" })
+  // Environment has no content in the stub, so "auto" hides it truthfully.
+  expect(screen.queryByTestId("summary-row-environment")).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByTestId("summary-dock-collapse"))
+  expect(onHide).toHaveBeenCalledTimes(1)
 })
 
 it("opens the task settings from its header", () => {

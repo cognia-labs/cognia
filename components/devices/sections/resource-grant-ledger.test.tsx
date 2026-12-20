@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, args?: Record<string, unknown>) =>
@@ -12,7 +13,8 @@ jest.mock("next-intl", () => ({
 import { ResourceGrantLedger } from "./resource-grant-ledger"
 
 describe("ResourceGrantLedger", () => {
-  it("supports outgoing revocation and incoming explicit recipient confirmation", () => {
+  it("supports outgoing revocation and incoming explicit recipient confirmation", async () => {
+    const user = userEvent.setup()
     const onConfirm = jest.fn()
     const onRevoke = jest.fn()
     render(
@@ -49,12 +51,12 @@ describe("ResourceGrantLedger", () => {
     )
 
     expect(screen.getByText("Risk regression run")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "revokeGrant" }))
+    await user.click(screen.getByRole("button", { name: "revokeGrant" }))
     expect(onRevoke).toHaveBeenCalledWith("gr_out_1")
 
-    fireEvent.click(screen.getByRole("tab", { name: 'tabIncoming:{"count":1}' }))
+    await user.click(screen.getByRole("tab", { name: 'tabIncoming:{"count":1}' }))
     expect(screen.getByText("Isolated Assist Guest")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "confirmGrant" }))
+    await user.click(screen.getByRole("button", { name: "confirmGrant" }))
     expect(onConfirm).toHaveBeenCalledWith("gr_in_1")
   })
 })

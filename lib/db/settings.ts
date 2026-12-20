@@ -142,6 +142,7 @@ export const DEFAULTS: AppSettings = {
   // one (`resolveSttLanguage` in @cognia/tts/speech). A fixed "en-US" here was
   // merged into every saved row and transcribed a zh-CN user's speech as English.
   sttLanguage: undefined,
+  dictation: undefined,
   selectedMicId: undefined,
   pinnedWorkflowIds: [],
   pinnedMeRowIds: [],

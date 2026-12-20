@@ -101,7 +101,8 @@ jest.mock("@/lib/agent/resolve-icon", () => ({
 
 // Stub PROMPT_TEMPLATE_VARIABLES.
 jest.mock("@/stores/agent/custom-mode-store", () => ({
-  useCustomModeStore: () => mockCustomModeStore,
+  useCustomModeStore: (selector?: (s: typeof mockCustomModeStore) => unknown) =>
+    selector ? selector(mockCustomModeStore) : mockCustomModeStore,
   checkToolAvailability: jest.fn(() => ({ available: [], unavailable: [] })),
   PROMPT_TEMPLATE_VARIABLES: {
     "{{date}}": "Current date",

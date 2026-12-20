@@ -7,7 +7,13 @@
  * the gallery, returning base64 or data URL payloads for upload or local ingest.
  */
 
-import { dataUrlToBase64, makeDefaultLoader, readFileAsDataUrl } from "./_shared"
+import {
+  dataUrlToBase64,
+  makeDefaultLoader,
+  readFileAsDataUrl,
+  withPlugin,
+  type ValueOutcome,
+} from "./_shared"
 import { beginCameraRecovery, type CameraRecoveryTarget } from "./camera-recovery"
 
 /** Media source passed to the native camera or photo library picker. */
@@ -47,6 +53,25 @@ interface CameraShape {
 export type CameraLoader = () => Promise<CameraShape>
 
 const defaultLoader: CameraLoader = makeDefaultLoader<CameraShape>("@capacitor/camera", "Camera")
+
+export type CameraPermissionState = "granted" | "denied" | "prompt"
+
+/** Read-only check of native camera permission without prompting (S10). */
+export async function checkCameraPermission(
+  loader: CameraLoader = defaultLoader
+): Promise<ValueOutcome<CameraPermissionState>> {
+  return withPlugin(loader, async (cam) => {
+    const perms = await cam.checkPermissions()
+    const state = perms.camera
+    const mapped: CameraPermissionState =
+      state === "granted" || state === "limited"
+        ? "granted"
+        : state === "denied"
+          ? "denied"
+          : "prompt"
+    return { kind: "ok" as const, value: mapped }
+  })
+}
 
 const SOURCE_MAP: Record<CameraSource, "CAMERA" | "PHOTOS" | "PROMPT"> = {
   camera: "CAMERA",

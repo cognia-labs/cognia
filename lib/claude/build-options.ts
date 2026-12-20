@@ -606,6 +606,12 @@ export interface BuildOptionsContext {
   }) => void
   /** Override the resolving character — used by team chat per-member sends. */
   character?: Character | null
+  /**
+   * Explicit per-turn sampling temperature (an explicit `0` included). Applied
+   * only when the resolved sidecar engine is `ai-sdk` (Claude Code takes no
+   * sampling temperature).
+   */
+  temperature?: number
   appSettings?: AppSettings | null
   /**
    * The active workspace (project). Its `rootDir` feeds the cwd resolution
@@ -2077,6 +2083,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     overrideProvider: grant?.provider ?? imProviderOverride,
     characterModel:
       memberOverride?.modelOverride ?? modeUpdate?.model ?? imDefaultModel ?? characterRoleModel,
+    characterProvider: imDefaultProvider,
   })
   const appDefault = effectiveSelection.appDefault
   let model: string | undefined = effectiveSelection.model
@@ -6729,6 +6736,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // The spec's adapter, or the turn's own when stamping failed: never one
   // derived from the provider (ADR-0268 §9).
   const adapter = opts.execution?.runtimeAdapter ?? turnRuntime
+  // Per-turn sampling temperature: carried only where the engine takes one
+  // (Claude Code has no sampling temperature).
+  if (
+    typeof ctx.temperature === "number" &&
+    Number.isFinite(ctx.temperature) &&
+    adapter === "ai-sdk"
+  ) {
+    opts.modelParams = { ...opts.modelParams, temperature: ctx.temperature }
+  }
   // Stamp this after plugin transforms. Project hooks and option patches cannot
   // opt a user into making local file names visible to the model.
   if (
