@@ -6,7 +6,7 @@
  * the Tauri runtime), so it is intentionally not exposed here.
  */
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
-import type { ScheduledTask } from "@/types/scheduler"
+import type { ScheduledTask } from "@cognia/plugin-contract/types/scheduler/index"
 
 import { ensureDbOf, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
