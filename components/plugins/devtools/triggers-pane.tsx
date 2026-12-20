@@ -101,7 +101,8 @@ export function TriggersPane() {
   )
 
   return (
-    <Card className="space-y-3 p-3" data-testid="triggers-pane">
+    <Card className="min-w-0 gap-3 p-4" data-testid="triggers-pane">
+      <h3 className="text-sm font-semibold tracking-tight">{t("title")}</h3>
       <div className="flex flex-wrap items-center gap-2">
         <Select value={pluginFilter} onValueChange={setPluginFilter}>
           <SelectTrigger className="h-8 w-44 text-xs" aria-label={t("filterPlugin")}>

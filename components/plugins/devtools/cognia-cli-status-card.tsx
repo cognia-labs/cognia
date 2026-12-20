@@ -42,12 +42,14 @@ export function CogniaCliStatusCard({ className }: { className?: string }) {
   return (
     <Card
       className={cn(
-        "gap-0 overflow-hidden border-border/70 py-0 shadow-sm transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-md",
+        "@container gap-0 overflow-hidden border-border/70 py-0 shadow-sm transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-md",
         className
       )}
       data-testid="cognia-cli-status-card"
     >
-      <div className="flex h-full flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
+      {/* Laid out by the card's own width: it shares a row with the launcher
+          on a wide pane and has the pane to itself on a narrow one. */}
+      <div className="flex h-full flex-col gap-4 p-4 @lg:flex-row @lg:items-center @lg:justify-between">
         <div className="flex min-w-0 items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-transparent bg-muted/70">
             <TerminalIcon className="size-4 text-muted-foreground" aria-hidden="true" />
@@ -60,7 +62,7 @@ export function CogniaCliStatusCard({ className }: { className?: string }) {
           </div>
         </div>
 
-        <div className="shrink-0 sm:max-w-[52%]">
+        <div className="min-w-0 shrink-0 @lg:max-w-[52%]">
           {!status.supported ? (
             <InstalledMarker desktopOnly />
           ) : status.loading ? (

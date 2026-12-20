@@ -86,6 +86,13 @@ describe("TriggersPane", () => {
     expect(screen.getByTestId("triggers-empty")).toBeInTheDocument()
   })
 
+  it("names itself, since it shares the diagnostics view with other panes", () => {
+    renderPane()
+    expect(
+      screen.getByRole("heading", { name: enMessages.plugins.triggers.devtools.title })
+    ).toBeInTheDocument()
+  })
+
   it("renders a row per audit entry with its status and workflow", () => {
     listAllTriggerAuditEntries.mockReturnValue([
       entry({ id: "a", status: "rejected", workflowId: "wf-rejected" }),

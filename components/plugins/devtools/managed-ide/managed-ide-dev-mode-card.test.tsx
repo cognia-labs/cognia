@@ -93,8 +93,22 @@ it("on, shows the trace with its payload opt-in, simulations and folders", async
   await waitFor(() =>
     expect(screen.getByTestId("trace-stub")).toHaveAttribute("data-include", "true")
   )
-  expect(screen.getByRole("tab", { name: "Permissions" })).toBeInTheDocument()
-  expect(screen.getByRole("tab", { name: "Plugin folders" })).toBeInTheDocument()
+  // The whole view at once: no nested tab bar hides two of its three parts.
+  expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
+  expect(screen.getByRole("heading", { name: "Broker trace" })).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "Permission simulation" })).toContainElement(
+    screen.getByTestId("simulation-stub")
+  )
+  expect(screen.getByRole("region", { name: "Trusted plugin folders" })).toContainElement(
+    screen.getByTestId("folders-stub")
+  )
+})
+
+it("off, shows neither the simulation nor the folders", () => {
+  renderCard()
+  expect(screen.queryByTestId("trace-stub")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("simulation-stub")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("folders-stub")).not.toBeInTheDocument()
 })
 
 it("turning it off reports the plugins it disabled and any it could not", async () => {

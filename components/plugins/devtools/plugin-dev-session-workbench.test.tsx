@@ -6,6 +6,7 @@ import { NextIntlClientProvider } from "next-intl"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { PluginRuntimeLogEntry } from "@/lib/plugin/devtools/runtime-log-stream"
+import { usePluginsStore } from "@/stores/plugins"
 import { useDevProjectStore } from "@/stores/plugins/dev-project-store"
 import { usePluginDevSessionStore } from "@/stores/plugins/plugin-dev-session-store"
 import { WASM_LOG_DRAIN_FAILURE_KIND } from "@/lib/plugin/wasm-bridge/log-buffer"
@@ -20,23 +21,11 @@ jest.mock("./cognia-cli-status-card", () => ({
 jest.mock("./cognia-cli-launcher", () => ({
   CogniaCliLauncher: () => <div data-testid="cli-launcher" />,
 }))
-jest.mock("./manifest-validator", () => ({
-  ManifestValidator: () => <div data-testid="manifest-validator" />,
+jest.mock("./hot-reload-diagnostics", () => ({
+  HotReloadDiagnostics: () => <div data-testid="hot-reload" />,
 }))
-jest.mock("./local-plugin-dropzone", () => ({
-  LocalPluginDropzone: () => <div data-testid="dropzone" />,
-}))
-jest.mock("../plugin-point-diagnostics-panel", () => ({
-  PluginPointDiagnosticsPanel: () => <div data-testid="point-diagnostics" />,
-}))
-jest.mock("./api-audit-pane", () => ({
-  ApiAuditPane: () => <div data-testid="api-audit" />,
-}))
-jest.mock("./lifecycle-pane", () => ({
-  LifecyclePane: () => <div data-testid="lifecycle" />,
-}))
-jest.mock("./triggers-pane", () => ({
-  TriggersPane: () => <div data-testid="triggers" />,
+jest.mock("./plugin-watch-card", () => ({
+  PluginWatchCard: () => <div data-testid="watch-card" />,
 }))
 
 const terminalWrite = jest.fn().mockResolvedValue(undefined)
@@ -67,7 +56,7 @@ jest.mock("@/stores/terminal/terminal-store", () => ({
   useTerminalStore: { getState: () => ({ sessions: {}, setPanelOpen, setActiveSession }) },
 }))
 
-import { PluginDevSessionWorkbench } from "./plugin-dev-session-workbench"
+import { filterRuntimeLogs, PluginDevSessionWorkbench } from "./plugin-dev-session-workbench"
 
 function renderWorkbench() {
   return render(
@@ -85,6 +74,7 @@ beforeEach(() => {
   mockOnLog.mockReturnValue(jest.fn())
   usePluginDevSessionStore.getState().clear()
   useDevProjectStore.getState().clearProject()
+  usePluginsStore.setState({ devtoolsView: "session" })
   mockStatus.mockReturnValue({ supported: true })
   relaunchAppMock.mockReset().mockResolvedValue(undefined)
 })
@@ -195,11 +185,28 @@ describe("PluginDevSessionWorkbench", () => {
     expect(screen.getByText(/External Plugin Project/)).toBeInTheDocument()
   })
 
-  it("keeps validation available while explaining that runtime activation needs Desktop", () => {
+  it("keeps validation available while explaining that runtime activation needs Desktop", async () => {
     mockStatus.mockReturnValue({ supported: false })
     renderWorkbench()
     expect(screen.getByTestId("dev-session-desktop-required")).toBeInTheDocument()
     expect(screen.getByTestId("plugin-dev-session-workbench")).toBeInTheDocument()
+    // Validation lives in its own view; the notice takes the author there.
+    await userEvent.click(screen.getByTestId("dev-session-open-validator"))
+    expect(usePluginsStore.getState().devtoolsView).toBe("manifest")
+  })
+
+  // These were tab panels nested under the section; a log written by a failed
+  // reload was a click away from the pipeline that showed the failure.
+  it("shows the reload loop and the runtime output together, with no nested tabs", () => {
+    renderWorkbench()
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
+    expect(screen.getByTestId("hot-reload")).toBeInTheDocument()
+    expect(screen.getByTestId("watch-card")).toBeInTheDocument()
+    expect(screen.getByTestId("dev-session-runtime-logs")).toBeInTheDocument()
+    expect(screen.getByTestId("dev-session-attempt-diagnostics")).toBeInTheDocument()
+    expect(screen.getByTestId("dev-session-activity")).toHaveTextContent(
+      enMessages.plugins.devSession.activity.title
+    )
   })
 
   describe("runtime logs", () => {
@@ -239,7 +246,6 @@ describe("PluginDevSessionWorkbench", () => {
         },
       ])
       renderWorkbench()
-      await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
       expect(await screen.findByText(/threw during activate/)).toBeInTheDocument()
       expect(screen.getByTestId("runtime-logs-scope")).toHaveTextContent(
         /No activation has been verified yet/
@@ -262,7 +268,6 @@ describe("PluginDevSessionWorkbench", () => {
         },
       ])
       renderWorkbench()
-      await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
       const line = await screen.findByText(/from the host/)
       expect(line.closest("li")).toHaveAttribute("data-runtime", "python")
     })
@@ -282,7 +287,6 @@ describe("PluginDevSessionWorkbench", () => {
         },
       ])
       renderWorkbench()
-      await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
       const line = await screen.findByText(/storage\s+cache miss/)
       expect(line.closest("li")).toHaveAttribute("data-runtime", "wasm")
       expect(mockGetLogs).toHaveBeenCalledWith("demo.plugin", { generation: null, limit: 200 })
@@ -303,7 +307,6 @@ describe("PluginDevSessionWorkbench", () => {
         },
       ])
       renderWorkbench()
-      await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
       expect(
         await screen.findByText(
           /Couldn't read the WASM host's log history: command plugin_wasm_logs/
@@ -328,18 +331,53 @@ describe("PluginDevSessionWorkbench", () => {
         },
       ])
       renderWorkbench()
-      await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
       const details = await screen.findByTestId("runtime-log-details")
       await userEvent.click(screen.getByText("Details"))
       expect(details).toHaveTextContent("at sync (plugin.js:10:5)")
       expect(details).toHaveTextContent('"attempt": 2')
     })
 
+    it("narrows the lines to one level and says when none match", async () => {
+      seedFailedReload("frontend")
+      mockGetLogs.mockReturnValue([
+        {
+          id: "log-1",
+          pluginId: "demo.plugin",
+          runtime: "frontend",
+          generation: "2",
+          level: "error",
+          message: "threw during activate",
+          timestamp: 1,
+        },
+        {
+          id: "log-2",
+          pluginId: "demo.plugin",
+          runtime: "frontend",
+          generation: "2",
+          level: "info",
+          message: "booting",
+          timestamp: 2,
+        },
+      ])
+      renderWorkbench()
+      expect(await screen.findByText(/booting/)).toBeInTheDocument()
+
+      await userEvent.click(screen.getByTestId("runtime-logs-level-error"))
+      expect(screen.getByText(/threw during activate/)).toBeInTheDocument()
+      expect(screen.queryByText(/booting/)).not.toBeInTheDocument()
+
+      await userEvent.click(screen.getByTestId("runtime-logs-level-debug"))
+      expect(screen.getByTestId("runtime-logs-no-match")).toBeInTheDocument()
+
+      // Clicking the active level again does not leave the filter empty.
+      await userEvent.click(screen.getByTestId("runtime-logs-level-debug"))
+      expect(screen.getByTestId("runtime-logs-level-debug")).toHaveAttribute("data-state", "on")
+    })
+
     it("says nothing was logged rather than leaving the card blank", async () => {
       seedFailedReload("frontend")
       mockGetLogs.mockReturnValue([])
       renderWorkbench()
-      await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
       expect(await screen.findByTestId("runtime-logs-empty")).toBeInTheDocument()
     })
   })
@@ -373,7 +411,6 @@ describe("PluginDevSessionWorkbench", () => {
     renderWorkbench()
 
     expect(screen.getByText("321 ms")).toBeInTheDocument()
-    await userEvent.click(screen.getByRole("tab", { name: "Diagnostics" }))
     expect(await screen.findByText("compile failed")).toBeInTheDocument()
     act(() => {
       usePluginDevSessionStore.getState().recordReloadResult({
@@ -406,14 +443,6 @@ describe("PluginDevSessionWorkbench", () => {
       onChange?.()
     })
     await waitFor(() => expect(screen.getByText(/runtime failed/)).toBeInTheDocument())
-
-    await userEvent.click(screen.getByRole("tab", { name: "Advanced diagnostics" }))
-    // Nothing else mounts the API audit reader, so an unmounted pane means
-    // the audit ring goes back to having only the sampled trace bridge.
-    expect(screen.getByTestId("api-audit")).toBeInTheDocument()
-    expect(screen.getByTestId("lifecycle")).toBeInTheDocument()
-    expect(screen.getByTestId("triggers")).toBeInTheDocument()
-    expect(screen.getByTestId("point-diagnostics")).toBeInTheDocument()
   })
 
   describe("restart-required", () => {
@@ -470,5 +499,27 @@ describe("PluginDevSessionWorkbench", () => {
       await waitFor(() => expect(mockToastError).toHaveBeenCalled())
       expect(screen.getByTestId("dev-session-restart-app")).not.toBeDisabled()
     })
+  })
+})
+
+describe("filterRuntimeLogs", () => {
+  const entry = (id: string, level: PluginRuntimeLogEntry["level"]): PluginRuntimeLogEntry => ({
+    id,
+    pluginId: "demo.plugin",
+    runtime: "frontend",
+    generation: null,
+    level,
+    message: id,
+    timestamp: 1,
+  })
+  const entries = [entry("a", "error"), entry("b", "warn"), entry("c", "error")]
+
+  it("keeps every line for all", () => {
+    expect(filterRuntimeLogs(entries, "all").map((e) => e.id)).toEqual(["a", "b", "c"])
+  })
+
+  it("keeps only the chosen level, in order", () => {
+    expect(filterRuntimeLogs(entries, "error").map((e) => e.id)).toEqual(["a", "c"])
+    expect(filterRuntimeLogs(entries, "debug")).toEqual([])
   })
 })

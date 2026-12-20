@@ -2,15 +2,15 @@
 
 /**
  * Offline manifest validator — lets a plugin author point at a
- * `plugin.json` (or the folder containing it) and see the host's schema
- * verdict without installing anything. Runs the exact same
- * `validatePluginManifest` the manager runs at install + load time, so
+ * `plugin.json` (or the folder containing it), or paste its contents, and
+ * see the host's schema verdict without installing anything. Runs the exact
+ * same `validatePluginManifest` the manager runs at install + load time, so
  * the verdict here is faithful to what an install would accept.
  *
  * Surfaces errors and warnings grouped by severity, plus a preview of
  * the declared permissions (the dimension authors most often get wrong).
- * Tauri-only — the file picker + manifest read both need the desktop
- * shell; on web the panel renders a disabled hint.
+ * Picking a file needs the desktop shell (the native dialog and the manifest
+ * read); pasting works everywhere, so the browser build can still validate.
  */
 
 import { useCallback, useState } from "react"
@@ -26,6 +26,8 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { validatePluginManifest } from "@/lib/plugin/core/validation"
 import { previewLocalManifest } from "@/lib/plugin/local/install-from-directory"
@@ -53,15 +55,60 @@ const INITIAL: ValidatorState = {
   readError: null,
 }
 
+/**
+ * The string entries of a manifest list. A pasted manifest is arbitrary JSON,
+ * and an object in `permissions` is something the validator reports, not
+ * something to render as a chip.
+ */
+function stringEntries(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : []
+}
+
+/** The verdict for one manifest value, whichever way it was read. */
+function verdict(manifest: unknown): ValidatorState {
+  const result = validatePluginManifest(manifest)
+  const fields = (manifest && typeof manifest === "object" ? manifest : {}) as Record<
+    string,
+    unknown
+  >
+  return {
+    status: "done",
+    valid: result.valid,
+    errors: result.errors,
+    warnings: result.warnings,
+    permissions: stringEntries(fields.permissions) as PluginPermission[],
+    capabilities: stringEntries(fields.capabilities),
+    readError: null,
+  }
+}
+
 export function ManifestValidator({ className }: { className?: string }) {
   const t = useTranslations("plugins.devtools.validator")
   const [state, setState] = useState<ValidatorState>(INITIAL)
+  const [pasted, setPasted] = useState("")
+  const canPick = canUseTauriInvoke()
 
-  const pickAndValidate = useCallback(async () => {
-    if (!canUseTauriInvoke()) {
-      setState({ ...INITIAL, status: "done", readError: t("tauriRequiredError") })
+  const validatePasted = useCallback(() => {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(pasted)
+    } catch (err) {
+      setState({
+        ...INITIAL,
+        status: "done",
+        readError: t("parseError", {
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      })
       return
     }
+    setState(verdict(parsed))
+  }, [pasted, t])
+
+  const pickAndValidate = useCallback(async () => {
+    if (!canUseTauriInvoke()) return
     try {
       const dialog = await import("@tauri-apps/plugin-dialog")
       const picked = await dialog.open({
@@ -90,16 +137,7 @@ export function ManifestValidator({ className }: { className?: string }) {
         return
       }
 
-      const result = validatePluginManifest(manifest)
-      setState({
-        status: "done",
-        valid: result.valid,
-        errors: result.errors,
-        warnings: result.warnings,
-        permissions: (manifest.permissions ?? []) as PluginPermission[],
-        capabilities: (manifest.capabilities ?? []) as string[],
-        readError: null,
-      })
+      setState(verdict(manifest))
     } catch (err) {
       setState({
         ...INITIAL,
@@ -114,9 +152,10 @@ export function ManifestValidator({ className }: { className?: string }) {
   return (
     <Card
       className={cn(
-        "gap-0 overflow-hidden border-border/70 py-0 shadow-sm transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-md",
+        "@container gap-0 overflow-hidden border-border/70 py-0 shadow-sm transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-md",
         className
       )}
+      data-testid="manifest-validator"
     >
       <div className="flex h-full flex-col gap-4 p-4">
         <div className="flex min-w-0 items-start gap-3">
@@ -129,13 +168,13 @@ export function ManifestValidator({ className }: { className?: string }) {
           </div>
         </div>
 
-        <div className="mt-auto">
+        <div className="space-y-1.5">
           <Button
-            className="w-full justify-center sm:w-auto"
+            className="w-full justify-center @md:w-auto"
             size="sm"
             variant="outline"
             onClick={() => void pickAndValidate()}
-            disabled={state.status === "validating"}
+            disabled={!canPick || state.status === "validating"}
             data-testid="manifest-validator-pick"
           >
             {state.status === "validating" ? (
@@ -144,6 +183,38 @@ export function ManifestValidator({ className }: { className?: string }) {
               <FileSearchIcon className="mr-2 size-4" aria-hidden="true" />
             )}
             {state.status === "validating" ? t("validating") : t("pickButton")}
+          </Button>
+          {!canPick && (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="manifest-validator-pick-desktop-only"
+            >
+              {t("pickDesktopOnly")}
+            </p>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="manifest-validator-paste" className="text-xs">
+            {t("pasteLabel")}
+          </Label>
+          <Textarea
+            id="manifest-validator-paste"
+            value={pasted}
+            onChange={(event) => setPasted(event.target.value)}
+            rows={8}
+            spellCheck={false}
+            className="max-h-80 font-mono text-xs"
+            data-testid="manifest-validator-paste"
+          />
+          <Button
+            className="w-full justify-center @md:w-auto"
+            size="sm"
+            onClick={validatePasted}
+            disabled={pasted.trim().length === 0}
+            data-testid="manifest-validator-validate-pasted"
+          >
+            {t("validatePasted")}
           </Button>
         </div>
 

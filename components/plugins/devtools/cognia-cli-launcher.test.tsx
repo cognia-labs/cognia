@@ -196,17 +196,16 @@ describe("CogniaCliLauncher", () => {
     expect(pickDirectoryMock).not.toHaveBeenCalled()
   })
 
-  it("points at the next step after scaffolding instead of guessing a directory", async () => {
-    // `plugin new` is interactive and creates a subdirectory whose name it
-    // asks for, so auto-chaining into `plugin dev` would start a dev loop in
-    // the wrong place.
+  it("leaves scaffolding to the scaffold form, which knows the id and template", () => {
+    // `plugin new` takes an id and a template, not a project, so a bare button
+    // here could only start the interactive wizard somewhere the app then
+    // could not find. The Manifest & scaffold view owns it.
     useDevProjectStore.getState().setProject("/proj", "Demo")
     renderLauncher()
-    await userEvent.click(screen.getByTestId("cognia-cli-run-new"))
-    expect(launchCognia).toHaveBeenCalledWith(expect.objectContaining({ command: "plugin new" }))
-    expect(launchCognia).not.toHaveBeenCalledWith(
-      expect.objectContaining({ command: expect.stringContaining("plugin dev") })
-    )
-    expect(toastInfo).toHaveBeenCalled()
+    expect(screen.queryByTestId("cognia-cli-run-new")).not.toBeInTheDocument()
+    expect(screen.getByTestId("cognia-cli-run-build")).toBeInTheDocument()
+    expect(screen.getByTestId("cognia-cli-run-dev")).toBeInTheDocument()
+    expect(screen.getByTestId("cognia-cli-run-lint")).toBeInTheDocument()
+    expect(screen.getByTestId("cognia-cli-run-install")).toBeInTheDocument()
   })
 })

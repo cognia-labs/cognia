@@ -6,10 +6,12 @@
  *
  * Extracted from the retired 9-tab `plugin-devtools-panel.tsx`. That panel had
  * no production mount, so this pane and `triggers-pane.tsx` were the only two
- * parts of it still reachable, through `PluginDevSessionWorkbench`.
+ * parts of it still reachable. Both live in the Devtools "API & lifecycle"
+ * view (`plugin-devtools-pane.tsx`).
  *
  * The manager is imported lazily inside the effect: it pulls in the whole
- * plugin runtime, and this pane sits behind a tab most sessions never open.
+ * plugin runtime, and this pane sits in a Devtools view most sessions never
+ * open.
  */
 
 import { useEffect, useState } from "react"
@@ -47,16 +49,27 @@ export function LifecyclePane() {
     return () => unsubscribe?.()
   }, [])
 
+  const header = (
+    <div className="min-w-0 space-y-1 px-4 pt-4">
+      <h3 className="text-sm font-semibold tracking-tight">{t("title")}</h3>
+      <p className="text-xs text-muted-foreground">{t("description")}</p>
+    </div>
+  )
+
   if (snapshots.length === 0) {
     return (
-      <Card className="p-6 text-center text-sm text-muted-foreground" data-testid="lifecycle-empty">
-        {t("empty")}
+      <Card className="min-w-0 gap-3 pb-4 pt-0">
+        {header}
+        <p className="px-4 text-center text-sm text-muted-foreground" data-testid="lifecycle-empty">
+          {t("empty")}
+        </p>
       </Card>
     )
   }
 
   return (
-    <Card className="p-0" data-testid="lifecycle-pane">
+    <Card className="min-w-0 gap-3 py-0" data-testid="lifecycle-pane">
+      {header}
       <ScrollArea className="max-h-[55vh]">
         <Table>
           <TableHeader>

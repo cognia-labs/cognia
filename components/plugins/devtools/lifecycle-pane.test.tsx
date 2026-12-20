@@ -53,6 +53,10 @@ describe("LifecyclePane", () => {
     renderPane()
     await waitFor(() => expect(screen.getByTestId("lifecycle-empty")).toBeInTheDocument())
     expect(screen.getByText(enMessages.plugins.devtools.lifecycle.empty)).toBeInTheDocument()
+    // It shares a view with the API audit and trigger panes, so it names itself.
+    expect(
+      screen.getByRole("heading", { name: enMessages.plugins.devtools.lifecycle.title })
+    ).toBeInTheDocument()
   })
 
   it("renders generation, intent/actual, services and effect counts", async () => {

@@ -9,6 +9,11 @@
  * the session's permission simulations, and manages the folders. Off, all of
  * that stops, committed proxies come back, and plugins trusted only for the
  * session are disabled (reported here).
+ *
+ * This is the whole Devtools "Managed IDE" view, so its three parts are laid
+ * out side by side rather than behind a nested tab bar: the trace gets the
+ * full width a table needs, and permission simulation and the trusted folders
+ * share the row under it once the pane is wide enough for both.
  */
 
 import { useCallback, useMemo, useState } from "react"
@@ -19,7 +24,6 @@ import { toast } from "sonner"
 import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Surface } from "@/components/surface/surface"
 import { useBrokerTrace } from "@/hooks/plugins/use-broker-trace"
 import { useManagedIdeDevMode } from "@/hooks/plugins/use-managed-ide-dev-mode"
@@ -88,65 +92,71 @@ export function ManagedIdeDevModeCard({ className }: { className?: string }) {
     [session, t]
   )
 
+  const on = desktop && status.enabled
+
   return (
-    <Card
-      className={cn("gap-0 overflow-hidden border-border/70 py-0", className)}
+    <div
+      className={cn("flex min-w-0 flex-col gap-4", className)}
       data-testid="managed-ide-dev-mode-card"
     >
-      <div className="flex h-full flex-col gap-3 p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <Surface
-              layer="raised"
-              className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-transparent bg-muted/50"
-            >
-              <BugIcon className="size-4 text-muted-foreground" aria-hidden="true" />
-            </Surface>
-            <div className="min-w-0 space-y-1">
-              <h3 className="truncate text-sm font-semibold tracking-tight">{t("title")}</h3>
-              <p className="text-xs text-muted-foreground">{t("description")}</p>
+      <Card className="min-w-0 gap-0 overflow-hidden border-border/70 py-0">
+        <div className="flex h-full flex-col gap-3 p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <Surface
+                layer="raised"
+                className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-transparent bg-muted/50"
+              >
+                <BugIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+              </Surface>
+              <div className="min-w-0 space-y-1">
+                <h3 className="truncate text-sm font-semibold tracking-tight">{t("title")}</h3>
+                <p className="text-xs text-muted-foreground">{t("description")}</p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Label htmlFor="managed-ide-dev-mode-toggle" className="sr-only">
+                {t("toggleLabel")}
+              </Label>
+              <Switch
+                id="managed-ide-dev-mode-toggle"
+                checked={status.enabled}
+                onCheckedChange={(next) => void toggle(next)}
+                disabled={!desktop || busy}
+                aria-label={t("toggleLabel")}
+              />
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Label htmlFor="managed-ide-dev-mode-toggle" className="sr-only">
-              {t("toggleLabel")}
-            </Label>
-            <Switch
-              id="managed-ide-dev-mode-toggle"
-              checked={status.enabled}
-              onCheckedChange={(next) => void toggle(next)}
-              disabled={!desktop || busy}
-              aria-label={t("toggleLabel")}
-            />
-          </div>
-        </div>
 
-        {!desktop ? (
-          <p className="text-xs text-muted-foreground" data-testid="managed-ide-desktop-only">
-            {t("desktopOnly")}
-          </p>
-        ) : !status.enabled ? (
-          <p className="text-xs text-muted-foreground" data-testid="managed-ide-off">
-            {t("off")}
-          </p>
-        ) : (
-          <Tabs defaultValue="trace" className="gap-3">
-            <TabsList>
-              <TabsTrigger value="trace">{t("tabs.trace")}</TabsTrigger>
-              <TabsTrigger value="simulation">{t("tabs.simulation")}</TabsTrigger>
-              <TabsTrigger value="folders">{t("tabs.folders")}</TabsTrigger>
-            </TabsList>
-            <TabsContent value="trace" className="space-y-2">
-              <div className="flex items-center gap-2">
-                <Switch
-                  id="managed-ide-trace-payloads"
-                  checked={includePayloads}
-                  onCheckedChange={(next) => void configurePayloads(next)}
-                  aria-label={t("trace.payloadsLabel")}
-                />
-                <Label htmlFor="managed-ide-trace-payloads" className="text-xs">
-                  {t("trace.payloadsLabel")}
-                </Label>
+          {!desktop ? (
+            <p className="text-xs text-muted-foreground" data-testid="managed-ide-desktop-only">
+              {t("desktopOnly")}
+            </p>
+          ) : !status.enabled ? (
+            <p className="text-xs text-muted-foreground" data-testid="managed-ide-off">
+              {t("off")}
+            </p>
+          ) : (
+            <section
+              className="min-w-0 space-y-2 border-t pt-3"
+              aria-labelledby="managed-ide-trace-heading"
+              data-testid="managed-ide-trace"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 id="managed-ide-trace-heading" className="text-sm font-semibold">
+                  {t("sections.trace")}
+                </h4>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id="managed-ide-trace-payloads"
+                    checked={includePayloads}
+                    onCheckedChange={(next) => void configurePayloads(next)}
+                    aria-label={t("trace.payloadsLabel")}
+                  />
+                  <Label htmlFor="managed-ide-trace-payloads" className="text-xs">
+                    {t("trace.payloadsLabel")}
+                  </Label>
+                </div>
               </div>
               <p className="text-xs text-muted-foreground">{t("trace.payloadsHint")}</p>
               <BrokerTraceTable
@@ -154,16 +164,35 @@ export function ManagedIdeDevModeCard({ className }: { className?: string }) {
                 includePayloads={includePayloads}
                 error={trace.error}
               />
-            </TabsContent>
-            <TabsContent value="simulation">
-              <PermissionSimulationSection plugins={plugins} simulations={simulations} />
-            </TabsContent>
-            <TabsContent value="folders">
-              <DevFoldersSection folders={folders} />
-            </TabsContent>
-          </Tabs>
-        )}
-      </div>
-    </Card>
+            </section>
+          )}
+        </div>
+      </Card>
+
+      {on && (
+        <div className="grid min-w-0 grid-cols-1 items-start gap-4 @4xl:grid-cols-2">
+          <Card
+            className="min-w-0 gap-3 p-4"
+            role="region"
+            aria-labelledby="managed-ide-simulation-heading"
+          >
+            <h4 id="managed-ide-simulation-heading" className="text-sm font-semibold">
+              {t("sections.simulation")}
+            </h4>
+            <PermissionSimulationSection plugins={plugins} simulations={simulations} />
+          </Card>
+          <Card
+            className="min-w-0 gap-3 p-4"
+            role="region"
+            aria-labelledby="managed-ide-folders-heading"
+          >
+            <h4 id="managed-ide-folders-heading" className="text-sm font-semibold">
+              {t("sections.folders")}
+            </h4>
+            <DevFoldersSection folders={folders} />
+          </Card>
+        </div>
+      )}
+    </div>
   )
 }

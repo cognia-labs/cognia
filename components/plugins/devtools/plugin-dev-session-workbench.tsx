@@ -1,12 +1,25 @@
 "use client"
 
+/**
+ * The Devtools "Session & hot reload" view: the Cognia CLI and its launcher,
+ * the current dev session with its eight-stage activation pipeline, and, side
+ * by side, the reload loop (hot-reload history and the file watcher) and what
+ * the running plugin said (runtime logs, attempt diagnostics, attempt
+ * history).
+ *
+ * Every part is on the page at once. These used to sit behind Activity /
+ * Diagnostics / Advanced tabs nested under the section, so the log a failed
+ * reload wrote was one click away from the pipeline that showed the failure.
+ * Manifest validation and the API / lifecycle diagnostics have views of their
+ * own in the section header.
+ */
+
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
-  ActivityIcon,
   AlertTriangleIcon,
-  BugIcon,
   ExternalLinkIcon,
+  FileJson2Icon,
   RotateCcwIcon,
   SquareIcon,
 } from "lucide-react"
@@ -17,25 +30,23 @@ import {
   type DesktopActiveWorkSummary,
 } from "@/lib/updates/desktop-readiness"
 
-import { PluginPointDiagnosticsPanel } from "../plugin-point-diagnostics-panel"
-import { ApiAuditPane } from "./api-audit-pane"
-import { LifecyclePane } from "./lifecycle-pane"
-import { TriggersPane } from "./triggers-pane"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Surface } from "@/components/surface/surface"
 import { useCogniaCliStatus } from "@/hooks/plugins/use-cognia-cli-status"
 import {
   clearPluginRuntimeLogs,
   getPluginRuntimeLogs,
   subscribePluginRuntimeLogs,
+  type PluginLogLevel,
   type PluginRuntimeLogEntry,
 } from "@/lib/plugin/devtools/runtime-log-stream"
 import { WASM_LOG_DRAIN_FAILURE_KIND } from "@/lib/plugin/wasm-bridge/log-buffer"
 import { getLiveSession } from "@/lib/terminal/session-registry"
 import { launchCognia } from "@/lib/terminal/run-cognia"
+import { usePluginsStore } from "@/stores/plugins"
 import { useDevProjectStore } from "@/stores/plugins/dev-project-store"
 import {
   type PluginDevAttemptStage,
@@ -45,11 +56,29 @@ import { useTerminalStore } from "@/stores/terminal/terminal-store"
 
 import { CogniaCliLauncher } from "./cognia-cli-launcher"
 import { CogniaCliStatusCard } from "./cognia-cli-status-card"
-import { LocalPluginDropzone } from "./local-plugin-dropzone"
-import { ManifestValidator } from "./manifest-validator"
+import { HotReloadDiagnostics } from "./hot-reload-diagnostics"
+import { PluginWatchCard } from "./plugin-watch-card"
 
 /** Newest lines kept in view. The rings themselves are larger. */
 const RUNTIME_LOG_LIMIT = 200
+
+/** The runtime-log level filter: every line, or one level. */
+export type RuntimeLogLevelFilter = "all" | PluginLogLevel
+export const RUNTIME_LOG_LEVEL_FILTERS: RuntimeLogLevelFilter[] = [
+  "all",
+  "error",
+  "warn",
+  "info",
+  "debug",
+]
+
+/** Pure, so the rule is pinned without driving the toggle group. */
+export function filterRuntimeLogs(
+  entries: readonly PluginRuntimeLogEntry[],
+  level: RuntimeLogLevelFilter
+): PluginRuntimeLogEntry[] {
+  return level === "all" ? [...entries] : entries.filter((entry) => entry.level === level)
+}
 
 const STAGES: PluginDevAttemptStage[] = [
   "detected",
@@ -65,6 +94,7 @@ const STAGES: PluginDevAttemptStage[] = [
 export function PluginDevSessionWorkbench() {
   const t = useTranslations("plugins.devSession")
   const status = useCogniaCliStatus()
+  const setDevtoolsView = usePluginsStore((state) => state.setDevtoolsView)
   const projectDir = useDevProjectStore((state) => state.projectDir)
   const sessions = usePluginDevSessionStore((state) => state.sessions)
   const [actionPending, setActionPending] = useState(false)
@@ -149,10 +179,10 @@ export function PluginDevSessionWorkbench() {
   }
 
   return (
-    <div className="space-y-4" data-testid="plugin-dev-session-workbench">
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <CogniaCliStatusCard className="xl:col-span-5" />
-        <CogniaCliLauncher className="xl:col-span-7" />
+    <div className="flex min-w-0 flex-col gap-4" data-testid="plugin-dev-session-workbench">
+      <div className="grid min-w-0 grid-cols-1 gap-4 @4xl:grid-cols-12">
+        <CogniaCliStatusCard className="min-w-0 @4xl:col-span-5" />
+        <CogniaCliLauncher className="min-w-0 @4xl:col-span-7" />
       </div>
 
       {!status.supported && (
@@ -160,21 +190,32 @@ export function PluginDevSessionWorkbench() {
           className="border-amber-500/40 bg-amber-500/5 p-4"
           data-testid="dev-session-desktop-required"
         >
-          <div className="flex gap-3">
+          <div className="flex flex-wrap items-start gap-3">
             <AlertTriangleIcon
               className="mt-0.5 size-4 shrink-0 text-amber-600"
               aria-hidden="true"
             />
-            <div className="space-y-1">
+            <div className="min-w-0 flex-1 space-y-1">
               <h3 className="text-sm font-semibold">{t("desktopRequired.title")}</h3>
               <p className="text-xs text-muted-foreground">{t("desktopRequired.description")}</p>
             </div>
+            {/* Validation is the one part that works in this shell, and it
+                lives in another view: take the author there. */}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setDevtoolsView("manifest")}
+              data-testid="dev-session-open-validator"
+            >
+              <FileJson2Icon aria-hidden="true" />
+              {t("desktopRequired.openValidator")}
+            </Button>
           </div>
         </Card>
       )}
 
-      <Card className="gap-4 p-4" data-testid="dev-session-current">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+      <Card className="@container min-w-0 gap-4 p-4" data-testid="dev-session-current">
+        <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold">{t("current.title")}</h2>
@@ -246,7 +287,7 @@ export function PluginDevSessionWorkbench() {
         </div>
 
         <ol
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8"
+          className="grid grid-cols-2 gap-2 @md:grid-cols-4 @4xl:grid-cols-8"
           aria-label={t("timeline.ariaLabel")}
         >
           {STAGES.map((stage) => (
@@ -254,8 +295,8 @@ export function PluginDevSessionWorkbench() {
               <li
                 className={
                   stageSet.has(stage)
-                    ? "border border-primary/40 bg-primary/5 px-2 py-2 text-xs font-medium"
-                    : "border border-dashed px-2 py-2 text-xs text-muted-foreground"
+                    ? "min-w-0 truncate border border-primary/40 bg-primary/5 px-2 py-2 text-xs font-medium"
+                    : "min-w-0 truncate border border-dashed px-2 py-2 text-xs text-muted-foreground"
                 }
                 data-active={stageSet.has(stage) || undefined}
               >
@@ -268,7 +309,7 @@ export function PluginDevSessionWorkbench() {
         {attempt?.activationProof && (
           <Surface
             layer="raised"
-            className="grid gap-2 rounded-md border p-3 text-xs sm:grid-cols-3"
+            className="grid gap-2 rounded-md border p-3 text-xs @lg:grid-cols-3"
             data-testid="dev-session-activation-proof"
           >
             <span>{t("proof.generation", { generation: attempt.activationProof.generation })}</span>
@@ -280,39 +321,20 @@ export function PluginDevSessionWorkbench() {
         )}
       </Card>
 
-      <Tabs defaultValue="activity">
-        <TabsList className="grid w-full grid-cols-3">
-          <TabsTrigger value="activity">
-            <ActivityIcon aria-hidden="true" />
-            {t("tabs.activity")}
-          </TabsTrigger>
-          <TabsTrigger value="diagnostics">
-            <AlertTriangleIcon aria-hidden="true" />
-            {t("tabs.diagnostics")}
-          </TabsTrigger>
-          <TabsTrigger value="advanced">
-            <BugIcon aria-hidden="true" />
-            {t("tabs.advanced")}
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="activity" className="space-y-3">
-          <ActivityList />
-        </TabsContent>
-        <TabsContent value="diagnostics" className="space-y-4">
-          <AttemptDiagnostics />
+      {/* The reload loop beside what the reloaded plugin said. One column
+          until the pane is wide enough for two readable ones. */}
+      <div className="grid min-w-0 grid-cols-1 items-start gap-4 @4xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-4">
+          <HotReloadDiagnostics />
+          <PluginWatchCard />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
           <RuntimeLogs />
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 [&>:only-child]:lg:col-span-12">
-            <ManifestValidator className="lg:col-span-7" />
-            <LocalPluginDropzone className="lg:col-span-5" />
-          </div>
-        </TabsContent>
-        <TabsContent value="advanced" className="space-y-4">
-          <ApiAuditPane />
-          <LifecyclePane />
-          <TriggersPane />
-          <PluginPointDiagnosticsPanel />
-        </TabsContent>
-      </Tabs>
+          <AttemptDiagnostics />
+          <ActivityList />
+        </div>
+      </div>
+
       <DesktopActiveWorkDialog
         summary={pendingActiveWork}
         onWait={() => setPendingActiveWork(null)}
@@ -332,11 +354,12 @@ function ActivityList() {
     session.attempts.map((attempt) => ({ sessionId: session.id, attempt }))
   )
   return (
-    <Card className="p-4">
+    <Card className="min-w-0 gap-0 p-4" data-testid="dev-session-activity">
+      <h3 className="text-sm font-semibold">{t("activity.title")}</h3>
       {attempts.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t("activity.empty")}</p>
+        <p className="mt-3 text-sm text-muted-foreground">{t("activity.empty")}</p>
       ) : (
-        <ul className="divide-y">
+        <ul className="mt-2 divide-y">
           {attempts.map(({ sessionId, attempt }) => (
             <li
               key={`${sessionId}:${attempt.attempt}`}
@@ -363,13 +386,16 @@ function AttemptDiagnostics() {
   const t = useTranslations("plugins.devSession")
   const attempt = usePluginDevSessionStore((state) => state.sessions[0]?.attempts[0])
   return (
-    <Card className="p-4">
+    <Card className="min-w-0 gap-0 p-4" data-testid="dev-session-attempt-diagnostics">
       <h3 className="text-sm font-semibold">{t("diagnostics.title")}</h3>
       <p className="mt-1 text-xs text-muted-foreground">{t("diagnostics.structuredOnly")}</p>
       {attempt?.diagnostics.length ? (
         <ul className="mt-3 space-y-2">
           {attempt.diagnostics.map((diagnostic, index) => (
-            <li key={`${index}:${diagnostic}`} className="rounded-md border p-2 font-mono text-xs">
+            <li
+              key={`${index}:${diagnostic}`}
+              className="break-words rounded-md border p-2 font-mono text-xs"
+            >
               {diagnostic}
             </li>
           ))}
@@ -388,6 +414,8 @@ function RuntimeLogs() {
   const proof = session?.attempts[0]?.activationProof
   const generation = proof?.generation ?? null
   const [entries, setEntries] = useState<PluginRuntimeLogEntry[]>([])
+  const [level, setLevel] = useState<RuntimeLogLevelFilter>("all")
+  const shown = useMemo(() => filterRuntimeLogs(entries, level), [entries, level])
 
   useEffect(() => {
     if (!pluginId) {
@@ -402,9 +430,9 @@ function RuntimeLogs() {
   }, [pluginId, generation])
 
   return (
-    <Card className="p-4" data-testid="dev-session-runtime-logs">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+    <Card className="min-w-0 gap-0 p-4" data-testid="dev-session-runtime-logs">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold">{t("runtimeLogs.title")}</h3>
           <p className="mt-1 text-xs text-muted-foreground" data-testid="runtime-logs-scope">
             {!pluginId
@@ -418,17 +446,44 @@ function RuntimeLogs() {
           </p>
         </div>
         {pluginId && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={entries.length === 0}
-            onClick={() => {
-              clearPluginRuntimeLogs(pluginId)
-              setEntries([])
-            }}
-          >
-            {t("runtimeLogs.clear")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              type="single"
+              size="sm"
+              variant="outline"
+              spacing={0}
+              value={level}
+              onValueChange={(value) => {
+                // Radix emits "" when the active item is re-clicked; a filter
+                // is never "none".
+                if (value) setLevel(value as RuntimeLogLevelFilter)
+              }}
+              aria-label={t("runtimeLogs.levelFilter")}
+              data-testid="runtime-logs-level"
+            >
+              {RUNTIME_LOG_LEVEL_FILTERS.map((value) => (
+                <ToggleGroupItem
+                  key={value}
+                  value={value}
+                  className="h-7 px-2 text-[11px] data-[state=on]:bg-accent data-[state=on]:text-accent-foreground"
+                  data-testid={`runtime-logs-level-${value}`}
+                >
+                  {t(`runtimeLogs.levels.${value}`)}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={entries.length === 0}
+              onClick={() => {
+                clearPluginRuntimeLogs(pluginId)
+                setEntries([])
+              }}
+            >
+              {t("runtimeLogs.clear")}
+            </Button>
+          </div>
         )}
       </div>
 
@@ -438,13 +493,20 @@ function RuntimeLogs() {
         </p>
       )}
 
-      {entries.length > 0 && (
+      {entries.length > 0 && shown.length === 0 && (
+        <p className="mt-3 text-sm text-muted-foreground" data-testid="runtime-logs-no-match">
+          {t("runtimeLogs.noMatch")}
+        </p>
+      )}
+
+      {shown.length > 0 && (
         <ul className="mt-3 max-h-72 divide-y overflow-y-auto rounded-md border">
-          {entries.map((entry) => (
+          {shown.map((entry) => (
             <li
               key={entry.id}
-              className="flex gap-2 px-3 py-2 font-mono text-xs"
+              className="flex min-w-0 gap-2 px-3 py-2 font-mono text-xs"
               data-runtime={entry.runtime}
+              data-level={entry.level}
             >
               <Badge variant={entry.level === "error" ? "destructive" : "outline"}>
                 {entry.level}
