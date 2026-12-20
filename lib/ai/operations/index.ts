@@ -7,6 +7,7 @@
  * with `createProviderOperationExecutor`.
  */
 
+import { buildProviderSnapshotFromSettings } from "@cognia/provider-core/providers/provider-persistence"
 import { createProviderSettingsSnapshot } from "@/lib/ai/provider-consumption"
 
 import { createProviderOperationExecutor, type ProviderOperationExecutor } from "./executor"
@@ -71,11 +72,7 @@ export function getProviderOperationExecutor(): ProviderOperationExecutor {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const settingsModule = require("@/stores/settings") as typeof import("@/stores/settings")
       const live = settingsModule.useSettingsStore.getState().settings
-      return createProviderSettingsSnapshot({
-        defaultProvider: live?.defaultProvider,
-        providerSettings: live?.providerSettings,
-        customProviders: live?.customProviders,
-      })
+      return createProviderSettingsSnapshot(buildProviderSnapshotFromSettings(live))
     },
   })
   return shared

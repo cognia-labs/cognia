@@ -11,9 +11,11 @@ describe("providerIdForPreset", () => {
     expect(providerIdForPreset("claude-code")).toBe("anthropic")
   })
 
-  it("maps both opencode surfaces to opencode", () => {
+  it("maps all opencode presets to opencode", () => {
     expect(providerIdForPreset("opencode-server")).toBe("opencode")
     expect(providerIdForPreset("opencode-remote")).toBe("opencode")
+    expect(providerIdForPreset("opencode-v2-service")).toBe("opencode")
+    expect(providerIdForPreset("opencode-acp")).toBe("opencode")
   })
 
   it("maps devin to its own subscription provider", () => {

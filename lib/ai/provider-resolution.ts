@@ -11,6 +11,7 @@ import {
   type LocalProviderName,
 } from "@cognia/provider-types/local-provider"
 import {
+  SDK_DEFAULT_BASE_URLS,
   getBuiltInProviderCatalogEntry,
   getBuiltInProviderDefaultBaseURL,
 } from "@cognia/provider-types/built-in-provider-catalog"
@@ -266,7 +267,8 @@ function pickNonEmpty(...vals: Array<string | undefined>): string | undefined {
 function resolveOne(
   providerId: string,
   snapshot: ProviderSettingsSnapshot,
-  viaPairedHost: boolean
+  viaPairedHost: boolean,
+  featureId: string
 ): ResolvedProvider | UnresolvedProvider {
   const custom = snapshot.customProviders.find((p) => p.id === providerId)
   const builtin = snapshot.providers[providerId]
@@ -309,7 +311,7 @@ function resolveOne(
     catalogProtocol === "openai" && sdkProtocol === "azure"
       ? sdkProtocol
       : (catalogProtocol ?? sdkProtocol ?? "openai")
-  const protocol: ResolvedProvider["protocol"] = normalizeProtocol(
+  let protocol: ResolvedProvider["protocol"] = normalizeProtocol(
     (custom ? (custom.protocol ?? builtin?.apiProtocol) : builtin?.apiProtocol) ?? defaultProtocol
   ) as ResolvedProvider["protocol"]
 
@@ -387,6 +389,20 @@ function resolveOne(
   // base URL so the request reaches the provider the user actually selected.
   if (!baseURL && !custom && (apiKey || headers || bedrock || hostCanSupplyKey)) {
     baseURL = getBuiltInProviderDefaultBaseURL(providerId)
+  }
+
+  // The Mistral catalog uses OpenAI-compatible chat, but its audio
+  // endpoints require the native SDK. Pin the same URL for the consent
+  // display and the operation, including when only an API key was saved.
+  if (
+    featureId === "transcription.create" &&
+    !custom &&
+    (providerId === "openai" || providerId === "mistral") &&
+    (protocol === "openai" || protocol === sdkProtocol)
+  ) {
+    protocol = providerId
+    if (!baseURL && (apiKey || headers || hostCanSupplyKey))
+      baseURL = SDK_DEFAULT_BASE_URLS[providerId]
   }
 
   const validBedrockCredentials =
@@ -517,7 +533,8 @@ export function resolveFeatureProvider(
       snapshot,
       args.viaPairedHost === true &&
         args.selectionMode === "explicit-provider" &&
-        args.providerId === providerId
+        args.providerId === providerId,
+      args.featureId
     )
     const selectedProtocol =
       snapshot.customProviders.find((provider) => provider.id === providerId)?.protocol ??
@@ -567,5 +584,18 @@ export function resolveFeatureProvider(
     routeProfile: args.routeProfile,
     code: lastCode,
     ...(attempted.length > 0 ? { providerId: attempted[attempted.length - 1] } : {}),
+  }
+}
+
+/** Only the native audio clients can authenticate a realtime handshake.
+ * A keyless HTTP relay cannot use the SDK's placeholder bearer on a socket. */
+export function supportsLiveTranscriptionRoute(provider: ResolvedProvider): boolean {
+  if (!provider.apiKey || provider.protocol !== provider.providerId || !provider.baseURL)
+    return false
+  try {
+    const url = new URL(provider.baseURL)
+    return url.protocol === "https:" && !url.username && !url.password
+  } catch {
+    return false
   }
 }

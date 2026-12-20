@@ -126,6 +126,8 @@ export interface EffectiveBuiltInModelSelectionInput {
   overrideProvider?: string
   /** Role-resolved character model (e.g. `resolveAgentModel(role, character, undefined)`). */
   characterModel?: string
+  /** Provider override sitting between session override and `character.providerId` (e.g. IM bot default). */
+  characterProvider?: string
   /** Optimistic UI selection while a write is in flight. */
   optimisticModel?: string | null
   optimisticProvider?: string | null
@@ -179,20 +181,27 @@ export function resolveEffectiveBuiltInModelSelection(
 
   const characterModel = input.characterModel ?? character?.model
   const explicitModel = input.overrideModel ?? sessionModel ?? characterModel
+  const effectiveAppDefaultProvider = appDefault.provider ?? "anthropic"
+  const explicitProvider =
+    input.overrideProvider ??
+    input.optimisticProvider ??
+    sessionProviderOverride ??
+    input.characterProvider ??
+    character?.providerId
+  const provider = explicitProvider ?? effectiveAppDefaultProvider
+  const inheritsAppDefaultProvider =
+    !explicitProvider || explicitProvider === effectiveAppDefaultProvider
   const autoRequested = Boolean(
     !externalRuntimeId &&
     autoEnabled &&
     (explicitModel === "auto" ||
-      (!explicitModel && appSettings?.autoRouting?.defaultSelection === "auto"))
+      (!explicitModel &&
+        inheritsAppDefaultProvider &&
+        appSettings?.autoRouting?.defaultSelection === "auto"))
   )
-  const model = autoRequested ? "auto" : (explicitModel ?? appDefault.model)
-  const provider =
-    input.overrideProvider ??
-    input.optimisticProvider ??
-    sessionProviderOverride ??
-    character?.providerId ??
-    appDefault.provider ??
-    "anthropic"
+  const model = autoRequested
+    ? "auto"
+    : (explicitModel ?? (inheritsAppDefaultProvider ? appDefault.model : undefined))
 
   return {
     appDefault,

@@ -319,3 +319,38 @@ describe("provider operation executor", () => {
     expect(handler).toHaveBeenCalledTimes(1)
   })
 })
+
+it("does not pass a host-only microphone request to an overriding plugin", async () => {
+  const { exec, registry } = executor({ hostSurfaces: ["renderer"] })
+  const operationId = "transcription.create" as const
+  const native = jest.fn(async () => ({ text: "result" }))
+  const plugin = jest.fn(async () => ({ text: "override" }))
+  registry.register({
+    operationId,
+    providerMatch: { kind: "any" },
+    support: "native",
+    handler: native,
+  })
+  const request = {
+    operationId,
+    providerId: "openai",
+    surface: "renderer" as const,
+    scopes: ["provider:invoke" as const],
+    input: { model: "whisper-1" },
+  }
+  expect(await exec.execute(request, { requireNativeHandler: true })).toMatchObject({ ok: true })
+  registry.register({
+    operationId,
+    providerMatch: { kind: "provider", providerId: "openai" },
+    support: "native",
+    via: "adapter.example",
+    handler: plugin,
+  })
+  expect(await exec.execute(request, { requireNativeHandler: true })).toMatchObject({
+    ok: false,
+    failure: { code: "permission" },
+  })
+  expect(plugin).not.toHaveBeenCalled()
+  expect(native).toHaveBeenCalledTimes(1)
+  expect(await exec.execute(request)).toMatchObject({ ok: true, output: { text: "override" } })
+})

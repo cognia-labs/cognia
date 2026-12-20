@@ -1745,3 +1745,17 @@ describe("createFeatureProviderClient — provider fetch instrumentation (F04)",
     }
   })
 })
+
+it("injects the native socket for live transcription into the same provider factory", () => {
+  const webSocket = jest.fn()
+  createFeatureProviderClient({
+    providerId: "openai",
+    protocol: "openai",
+    apiKey: "k",
+    baseURL: "https://a/v1",
+    isCustomProvider: false,
+    useProxy: false,
+    webSocket,
+  })
+  expect(createOpenAI).toHaveBeenLastCalledWith(expect.objectContaining({ webSocket }))
+})

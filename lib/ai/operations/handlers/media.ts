@@ -17,6 +17,8 @@
  * `seed`, `resolution`, `fps`) ride `extra`.
  */
 
+import { supportsLiveTranscriptionRoute } from "@/lib/ai/provider-resolution"
+import { liveTranscriptionRate } from "@cognia/provider-types/transcription-models"
 import type { z } from "zod"
 import type {
   imagesGenerateInput,
@@ -39,6 +41,7 @@ import {
   type VideoProviderId,
 } from "@/lib/ai/media/video-generation-sdk"
 import type { ResolvedProvider } from "@/lib/ai/provider-consumption"
+import { createPlatformFetch, platformFetchKind } from "@/lib/network/platform-fetch"
 
 import { ProviderOperationFailureError } from "../failure"
 import { providerJobRegistry } from "../job-handle"
@@ -49,6 +52,7 @@ import {
   generateSpeechGated,
   generateVideoGated,
   transcribeGated,
+  streamTranscribeGated,
   type GenerateImageArgs,
   type GenerateSpeechArgs,
   type GenerateVideoArgs,
@@ -64,6 +68,13 @@ export type VideosGenerateInput = z.infer<typeof videosGenerateInput>
 export type SpeechGenerateInput = z.infer<typeof speechGenerateInput>
 export type SpeechGenerateOutput = z.infer<typeof speechGenerateOutput>
 export type TranscriptionCreateInput = z.infer<typeof transcriptionCreateInput>
+/** In-process only. The serialized operation and plugin contract remain file-only. */
+export interface LiveTranscriptionInput {
+  model: string
+  language: string
+  audio: ReadableStream<string>
+  onInterim: (text: string) => void
+}
 export type TranscriptionCreateOutput = z.infer<typeof transcriptionCreateOutput>
 
 /**
@@ -350,15 +361,90 @@ function transcriptionLanguage(
   })
 }
 
+async function liveTranscription(
+  input: LiveTranscriptionInput,
+  provider: ResolvedProvider,
+  signal?: AbortSignal
+): Promise<TranscriptionCreateOutput> {
+  const rate = liveTranscriptionRate(provider.providerId, input.model)
+  if (
+    !rate ||
+    platformFetchKind() !== "tauri" ||
+    !supportsLiveTranscriptionRoute(provider) ||
+    typeof input.onInterim !== "function"
+  ) {
+    throw new ProviderOperationFailureError({
+      code: "capability-unsupported",
+      retryable: false,
+      message: "Live transcription requires a supported native provider and secure socket",
+    })
+  }
+  const { PlatformSdkWebSocket } = await import("@/lib/network/platform-websocket")
+  signal?.throwIfAborted()
+  const client = providerSdkClient(provider, undefined, PlatformSdkWebSocket)
+  const make = requireModelFactory<TranscribeArgs["model"]>(
+    client,
+    provider,
+    ["transcriptionModel"],
+    "transcription"
+  )
+  const result = streamTranscribeGated({
+    model: make(input.model),
+    audio: input.audio,
+    inputAudioFormat: { type: "audio/pcm", rate },
+    providerOptions: transcriptionLanguage(provider, input.model, input.language),
+    abortSignal: signal,
+  })
+  // Both supported adapters emit deltas for the pending segment. A segment
+  // final replaces that hypothesis. The SDK owns the authoritative full text.
+  let committed = ""
+  let pending = ""
+  for await (const part of result.fullStream) {
+    signal?.throwIfAborted()
+    switch (part.type) {
+      case "raw":
+        continue
+      case "error":
+        throw part.error
+      case "transcript-delta":
+        pending += part.delta
+        break
+      case "transcript-partial":
+        pending = part.text
+        break
+      case "transcript-final":
+        committed += part.text
+        pending = ""
+        break
+    }
+    input.onInterim(committed + pending)
+  }
+  return { text: await result.text }
+}
+
 export const transcriptionCreateHandler: ProviderOperationHandlerRegistration<
-  TranscriptionCreateInput,
+  TranscriptionCreateInput | LiveTranscriptionInput,
   TranscriptionCreateOutput
 > = {
   operationId: "transcription.create",
   providerMatch: { kind: "any" },
   support: "native",
   async handler({ provider, request, signal }) {
-    const client = providerSdkClient(provider)
+    if ("onInterim" in request.input && request.surface === "renderer")
+      return liveTranscription(request.input, provider, signal)
+    if ("onInterim" in request.input)
+      throw new ProviderOperationFailureError({
+        code: "permission",
+        retryable: false,
+        message: "Microphone streams are renderer-only",
+      })
+    // Desktop CSP restricts direct WebView requests. This single multipart
+    // upload can use the buffered native bridge while streaming keeps its transport.
+    const kind = platformFetchKind()
+    const client = providerSdkClient(
+      provider,
+      kind === "tauri" ? createPlatformFetch({ kind }) : undefined
+    )
     const make = requireModelFactory<TranscribeArgs["model"]>(
       client,
       provider,
@@ -370,6 +456,8 @@ export const transcriptionCreateHandler: ProviderOperationHandlerRegistration<
     const result = await transcribeGated({
       model: make(model),
       audio: transcriptionAudio(audio),
+      // A microphone recording is authorized for a single upload.
+      ...(request.input.extra?.maxRetries === 0 ? { maxRetries: 0 } : {}),
       ...(language ? { providerOptions: transcriptionLanguage(provider, model, language) } : {}),
       ...(signal ? { abortSignal: signal } : {}),
     })

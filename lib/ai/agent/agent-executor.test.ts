@@ -1,9 +1,25 @@
 const mockResolveConsumingRun = jest.fn(
   async (_sessionId: string) => undefined as { id: string } | undefined
 )
+const mockStartChildSessionRun = jest.fn(async (..._args: unknown[]) => ({
+  id: "bound",
+  parentRunId: "execution:job:child",
+  sessionId: "s1",
+  actingIdentity: { rootRunId: "root" },
+}))
+const mockFinishChildSessionRun = jest.fn(async (..._args: unknown[]) => {})
+const mockResolveJob = jest.fn(async (..._args: unknown[]) => ({
+  kind: "job",
+  id: "execution:job:child",
+  sessionId: "parent",
+  actingIdentity: { rootRunId: "root" },
+}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
-  resolveExecutingRun: (sessionId: string) => mockResolveConsumingRun(sessionId),
+  resolveExecutingRun: (sessionId: string, runId?: string) =>
+    runId ? mockResolveJob(sessionId, runId) : mockResolveConsumingRun(sessionId),
+  startToolExecutionRun: (...args: unknown[]) => mockStartChildSessionRun(...args),
+  finishToolExecutionRun: (...args: unknown[]) => mockFinishChildSessionRun(...args),
 }))
 jest.mock("@/lib/plugin/core/module-plugin-api", () => ({
   ...jest.requireActual("@/lib/plugin/core/module-plugin-api"),
@@ -292,6 +308,36 @@ describe("executeAgent", () => {
       await expect(runCompletionRail("hi")).rejects.toThrow("projection refused")
       expect(mockStreamText.mock.calls).toHaveLength(1)
       expect(mockStreamText.mock.calls[0][0].abortSignal?.aborted).toBe(true)
+    })
+
+    it("forwards effort as reasoning and temperature (including 0) to streamText", async () => {
+      primeTextChannel(["reasoned reply"])
+      const result = await runCompletionRail("solve", { effort: "high", temperature: 0 })
+      expect(result.text).toBe("reasoned reply")
+      expect(mockStreamText.mock.calls[0][0]).toMatchObject({
+        reasoning: "high",
+        temperature: 0,
+      })
+    })
+
+    it("omits temperature on Anthropic Claude 5.5 models that reject sampling parameters", async () => {
+      primeTextChannel(["reply"])
+      mockResolveProvider.mockReturnValue({
+        kind: "resolved",
+        providerId: "anthropic",
+        model: "claude-opus-5-5",
+        protocol: "anthropic",
+        isCustomProvider: false,
+        executionMode: "direct-model",
+        useProxy: false,
+        attemptedProviderIds: ["anthropic"],
+        fallbackProviderIds: [],
+      } as never)
+      mockPlanRoute.mockResolvedValueOnce(
+        routingPlan([{ providerId: "anthropic", modelId: "claude-opus-5-5" }])
+      )
+      await runCompletionRail("solve", { temperature: 0.4 })
+      expect(mockStreamText.mock.calls[0][0]).not.toHaveProperty("temperature")
     })
     it("gates the completion fallback before any provider dispatch or routing retry", async () => {
       primeTextChannel(["raw"])
@@ -1250,6 +1296,13 @@ describe("executeAgent", () => {
       expect(closeSession).toHaveBeenCalledWith("s1")
     })
 
+    it("forwards explicit temperature (including 0) into resolveSendOptions on the tool rail", async () => {
+      await executeAgent("work", { toolsEnabled: true, temperature: 0 })
+      expect(mockResolveSendOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ temperature: 0 })
+      )
+    })
+
     it.each(["error_max_turns", "error_max_budget_usd"])(
       "preserves the incomplete sidecar result %s",
       async (resultSubtype) => {
@@ -1508,6 +1561,45 @@ describe("executeAgent", () => {
       // Absent for a plain (non-dispatched) plugin run.
       await executeAgent("x", { toolsEnabled: true })
       expect(mockResolveSendOptions.mock.calls[1][0]).not.toHaveProperty("isDispatchedSubagent")
+    })
+
+    const childConfig = {
+      toolsEnabled: true,
+      isDispatchedSubagent: true,
+      executionIdentity: { runId: "execution:job:child" },
+      approvalRoute: {
+        parentSessionId: "parent",
+        runId: "child",
+        subagentId: "workflow-designer",
+        backgrounded: false,
+      },
+    }
+    it("opens and settles the ephemeral subagent under its own dispatch job", async () => {
+      await executeAgent("read", childConfig)
+      expect(mockResolveJob).toHaveBeenCalledWith("parent", "execution:job:child")
+      expect(mockStartChildSessionRun).toHaveBeenCalledWith(
+        "s1",
+        expect.objectContaining({ parentRunId: "execution:job:child" })
+      )
+      expect(mockResolveSendOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ executionIdentity: { runId: "bound", sessionId: "s1" } })
+      )
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", false)
+    })
+    it("rejects a mismatched job before dispatch", async () => {
+      await expect(
+        executeAgent("read", {
+          ...childConfig,
+          executionIdentity: { runId: "execution:job:other" },
+        })
+      ).rejects.toThrow()
+      expect(mockRunAndCapture).not.toHaveBeenCalled()
+      expect(mockDeleteSession).toHaveBeenCalledWith("s1")
+    })
+    it("settles child failure when preparation fails", async () => {
+      mockResolveSendOptions.mockRejectedValueOnce(new Error("preparation failed"))
+      await expect(executeAgent("read", childConfig)).rejects.toThrow("preparation failed")
+      expect(mockFinishChildSessionRun).toHaveBeenCalledWith("bound", true)
     })
 
     it("preserves the dispatched role identity for checkpoint delivery policy", async () => {

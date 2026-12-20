@@ -927,7 +927,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     id: "pi",
     name: "Pi",
     description: "Pi coding agent surfaces (native RPC)",
-    docsUrl: "https://pi.dev/docs/latest/rpc",
+    docsUrl: "https://docs.pi.dev/latest/rpc",
     tags: ["coding", "pi"],
     surfaces: [
       {
@@ -946,9 +946,9 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         executionMode: "direct",
         defaultPermissionMode: "default",
         tags: ["coding", "pi", "native", "preview"],
-        docsUrl: "https://pi.dev/docs/latest/rpc",
+        docsUrl: "https://docs.pi.dev/latest/rpc",
         setupHint:
-          "Requires Pi 1.0.2 (`npm install -g @earendil-works/pi-coding-agent@1.0.2`) on PATH and Node.js >= 22.19.0. Pi owns its own provider credentials in ~/.pi — Cognia never reads or injects them. Newer Pi versions run but are reported as unverified.",
+          "Requires Pi 1.10.0 (`npm install -g @earendil-works/pi-coding-agent@1.10.0` or `curl -fsSL https://pi.dev/install.sh | sh`) on PATH and Node.js >= 22.19.0. Pi owns its own provider credentials in ~/.pi — Cognia never reads or injects them. Other supported Pi versions (>= 0.85.1) run but are reported as unverified.",
         limitationNote:
           "Preview surface. macOS and Linux only: external agents always run inside the strict sandbox and there is no unsandboxed fallback.",
         process: {

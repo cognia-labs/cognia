@@ -831,4 +831,51 @@ describe("resolveSyncedDefaultModelForProvider & buildCoherentSessionModelPatch"
       providerOverride: undefined,
     })
   })
+
+  it("hides discovered SystemOne decision-only models from chat pickers unless explicitly pinned", () => {
+    const discoveredModels = [
+      {
+        id: "gemini-decision-2",
+        supportsDecisions: true,
+        supportedEndpoints: ["/api/v1/systemone"],
+        supportsStreaming: false,
+        supportsTools: false,
+        supportsVision: true,
+      },
+      {
+        id: "gemini-4-neon",
+        supportsStreaming: true,
+        supportsVision: true,
+      },
+    ]
+    const options = collectModelOptions(
+      {
+        openai: {
+          providerId: "openai",
+          enabled: true,
+          baseURL: "http://127.0.0.1:8788/v1",
+          apiKey: "k",
+          discoveredModels,
+        } as never,
+      },
+      [
+        {
+          id: "aiden-8788",
+          name: "Aiden 8788",
+          enabled: true,
+          protocol: "openai",
+          baseURL: "http://127.0.0.1:8788/v1",
+          apiKey: "k",
+          models: ["gemini-decision-2", "gemini-4-neon"],
+          discoveredModels,
+        } as never,
+      ]
+    )
+    const openaiIds = options.filter((m) => m.providerId === "openai").map((m) => m.modelId)
+    const customIds = options.filter((m) => m.providerId === "aiden-8788").map((m) => m.modelId)
+    expect(openaiIds).toContain("gemini-4-neon")
+    expect(openaiIds).not.toContain("gemini-decision-2")
+    expect(customIds).toContain("gemini-4-neon")
+    expect(customIds).not.toContain("gemini-decision-2")
+  })
 })

@@ -4,7 +4,7 @@
  * `components/chat/composer/model-picker.tsx` unchanged.
  */
 
-import { getAllProviders } from "@cognia/provider-types/provider"
+import { getAllProviders, isDecisionOnlyModel } from "@cognia/provider-types/provider"
 import type {
   UserProviderSettings,
   CustomProviderSettings,
@@ -152,6 +152,8 @@ export function resolveModelMeta(
     "supportsImageGeneration",
     "supportsEmbedding",
     "supportsStructuredOutput",
+    "supportsDecisions",
+    "supportedEndpoints",
     "pricing",
   ] as const
   const result: ModelMetadata = {}
@@ -556,6 +558,14 @@ export function collectModelOptions(
         providerId === "openrouter"
           ? openRouterCatalogEntry(modelId)
           : settings.discoveredModels?.find((model) => model.id === modelId)
+      const metadata = resolveModelMeta(
+        providerId,
+        modelId,
+        providerSettings,
+        customProviders,
+        catalog
+      )
+      if (!pins.has(modelId) && isDecisionOnlyModel(metadata)) continue
       const lifecycle = resolveModelLifecycle(providerId, modelId, discovered?.status)
       out.push({
         providerId,
@@ -568,7 +578,7 @@ export function collectModelOptions(
           customProviders,
           catalog
         ),
-        ...resolveModelMeta(providerId, modelId, providerSettings, customProviders, catalog),
+        ...metadata,
         lifecycle: lifecycle.lifecycle,
         disabled: !isModelLifecycleAllowed(lifecycle.lifecycle, "new"),
         replacementModelId: lifecycle.replacementModelId,
@@ -580,8 +590,11 @@ export function collectModelOptions(
     // Shared with the routing engine's candidate source. Reading `models` as
     // `{id}` objects here (which is what this loop used to do) silently
     // dropped every custom-provider model, because the field is `string[]`.
+    const customPins = new Set<string>(cp.customModels ?? [])
+    if (cp.defaultModel) customPins.add(cp.defaultModel)
     for (const modelId of customProviderModelIds(cp)) {
       const metadata = resolveModelMeta(cp.id, modelId, providerSettings, customProviders, catalog)
+      if (!customPins.has(modelId) && isDecisionOnlyModel(metadata)) continue
       const lifecycle = resolveProviderModelLifecycle(
         cp.id,
         modelId,

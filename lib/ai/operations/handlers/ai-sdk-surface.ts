@@ -13,7 +13,7 @@ import {
   embed,
   embedMany,
   experimental_generateVideo,
-  experimental_streamTranscribe,
+  streamTranscription,
   transcribe,
   generateImage,
   generateObject,
@@ -53,7 +53,7 @@ export type RerankArgs = Parameters<typeof rerank>[0]
 export type GenerateImageArgs = Parameters<typeof generateImage>[0]
 export type GenerateSpeechArgs = Parameters<typeof generateSpeech>[0]
 export type TranscribeArgs = Parameters<typeof transcribe>[0]
-export type StreamTranscribeArgs = Parameters<typeof experimental_streamTranscribe>[0]
+export type StreamTranscribeArgs = Parameters<typeof streamTranscription>[0]
 export type GenerateVideoArgs = Parameters<typeof experimental_generateVideo>[0]
 /** The messages form of a prompt, for handlers that must not import `ai`. */
 export type PromptMessages = NonNullable<GenerateTextArgs["messages"]>
@@ -92,7 +92,7 @@ export function transcribeGated(args: TranscribeArgs) {
 }
 
 export function streamTranscribeGated(args: StreamTranscribeArgs) {
-  return experimental_streamTranscribe(args)
+  return streamTranscription(args)
 }
 
 export function generateVideoGated(args: GenerateVideoArgs) {

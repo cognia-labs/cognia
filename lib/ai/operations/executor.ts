@@ -67,6 +67,8 @@ export interface ProviderOperationExecutorDeps {
 
 export interface ProviderOperationExecuteOptions {
   signal?: AbortSignal
+  /** Device permissions granted to the host do not extend to a plugin adapter. */
+  requireNativeHandler?: boolean
 }
 
 export interface ProviderOperationExecutor {
@@ -285,6 +287,17 @@ export function createProviderOperationExecutor(
             message: `no handler bound for ${descriptor.id} on ${provider.providerId} (${provider.protocol})`,
           },
           "needs-host",
+          { providerId: provider.providerId }
+        )
+      }
+      if (options.requireNativeHandler && (registration.support !== "native" || registration.via)) {
+        return fail(
+          {
+            code: "permission",
+            retryable: false,
+            message: "This request requires a native provider handler",
+          },
+          "unavailable",
           { providerId: provider.providerId }
         )
       }

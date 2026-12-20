@@ -91,7 +91,11 @@ function providerFetch(baseFetch: typeof globalThis.fetch) {
   )
 }
 
-export function createFeatureProviderClient(config: FeatureClientConfig) {
+export type ProviderSocket = typeof import("@/lib/network/platform-websocket").PlatformSdkWebSocket
+
+export function createFeatureProviderClient(
+  config: FeatureClientConfig & { webSocket?: ProviderSocket }
+) {
   const {
     providerId,
     protocol,
@@ -211,7 +215,9 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
     case "cohere":
       return createCohere(settings)
     case "mistral":
-      return createMistral(settings)
+      return createMistral(
+        config.webSocket ? { ...settings, webSocket: config.webSocket } : settings
+      )
     case "azure":
       return createAzure(settings)
     case "bedrock":
@@ -236,7 +242,9 @@ export function createFeatureProviderClient(config: FeatureClientConfig) {
       })
     case "openai":
     default:
-      return createOpenAI(settings)
+      return createOpenAI(
+        config.webSocket ? { ...settings, webSocket: config.webSocket } : settings
+      )
   }
 }
 

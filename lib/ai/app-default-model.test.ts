@@ -163,4 +163,60 @@ describe("resolveEffectiveBuiltInModelSelection", () => {
     expect(res.sessionModel).toBeUndefined()
     expect(res.model).toBe("claude-sonnet-4-6")
   })
+
+  it("never pairs a pinned character provider with another provider's app default model or global Auto", () => {
+    const res = resolveEffectiveBuiltInModelSelection({
+      session: {},
+      character: { providerId: "openai" },
+      appSettings: {
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+        autoRouting: { enabled: true, defaultSelection: "auto" } as never,
+      },
+    })
+    expect(res.provider).toBe("openai")
+    expect(res.autoRequested).toBe(false)
+    expect(res.model).toBeUndefined()
+  })
+
+  it("does not inherit appDefault.model when defaultProvider is omitted (implicit anthropic) and character pins another provider", () => {
+    const res = resolveEffectiveBuiltInModelSelection({
+      session: {},
+      character: { providerId: "openai" },
+      appSettings: {
+        defaultModel: "claude-sonnet-4-6",
+      },
+    })
+    expect(res.provider).toBe("openai")
+    expect(res.model).toBeUndefined()
+  })
+
+  it("treats characterProvider (IM bot default) as an explicit provider pin", () => {
+    const res = resolveEffectiveBuiltInModelSelection({
+      session: {},
+      character: {},
+      characterProvider: "openai",
+      appSettings: {
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+        autoRouting: { enabled: true, defaultSelection: "auto" } as never,
+      },
+    })
+    expect(res.provider).toBe("openai")
+    expect(res.autoRequested).toBe(false)
+    expect(res.model).toBeUndefined()
+  })
+
+  it("still inherits the app default model when the pinned provider matches the app default provider", () => {
+    const res = resolveEffectiveBuiltInModelSelection({
+      session: {},
+      character: { providerId: "anthropic" },
+      appSettings: {
+        defaultModel: "claude-sonnet-4-6",
+        defaultProvider: "anthropic",
+      },
+    })
+    expect(res.provider).toBe("anthropic")
+    expect(res.model).toBe("claude-sonnet-4-6")
+  })
 })

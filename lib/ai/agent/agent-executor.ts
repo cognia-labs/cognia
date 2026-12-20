@@ -36,6 +36,7 @@ import {
   type RichCustomProviderEntry,
 } from "@/lib/ai/provider-resolution"
 import type { AppSettings, Character } from "@cognia/agent-config-types"
+import { claude55CapabilitiesForModel } from "@cognia/provider-types/reasoning-effort-tables"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
   foldCapabilityGrants,
@@ -703,6 +704,9 @@ async function runToolEnabledStandalone(
       ...(config.isDispatchedSubagent ? { isDispatchedSubagent: true } : {}),
       ...(config.permissionCeiling ? { permissionCeiling: config.permissionCeiling } : {}),
       ...(config.capabilityGrants ? { capabilityGrants: config.capabilityGrants } : {}),
+      ...(typeof config.temperature === "number" && Number.isFinite(config.temperature)
+        ? { temperature: config.temperature }
+        : {}),
       ...(executeAgentConfigGrant(config, Boolean(characterId))
         ? { ownOptionGrants: [executeAgentConfigGrant(config, Boolean(characterId))!] }
         : {}),
@@ -1331,7 +1335,17 @@ export async function runCompletionRail(
         // A ledgered attempt: no hidden SDK retries, and the reserved output bound.
         ...(lease ? lease.options : {}),
       }
-      if (config.temperature !== undefined) options.temperature = config.temperature
+      const supportsSampling =
+        resolution.protocol !== "anthropic" ||
+        claude55CapabilitiesForModel(candidate.modelId)?.supportsSampling !== false
+      if (
+        supportsSampling &&
+        typeof config.temperature === "number" &&
+        Number.isFinite(config.temperature)
+      ) {
+        options.temperature = config.temperature
+      }
+      if (config.effort) options.reasoning = config.effort
       options.abortSignal = attemptSignal
       // ADR-0243: this one model step reserves from its run tree's ledger.
       const { beginRailBudget } = await import("@/lib/execution/run-budget-rail")

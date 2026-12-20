@@ -69,6 +69,16 @@ describe("hook runtime capabilities", () => {
     expect(capabilities.runtimeVersion).toBe("0.145.0")
   })
 
+  it("publishes OpenCode's host-bridged hook events from the capability manifest", () => {
+    const capabilities = knownHookRuntimeCapabilities("opencode")
+    expect(capabilities.executionOwner).toBe("host")
+    expect(capabilities.degraded).toBe(false)
+    expect(capabilities.events).toContain("PreToolUse")
+    expect(capabilities.events).toContain("PostToolUse")
+    expect(capabilities.events).toContain("PermissionRequest")
+    expect(capabilities.handlerTypes).toEqual(["command"])
+  })
+
   it("degrades an unknown runtime to no executable capabilities", () => {
     expect(knownHookRuntimeCapabilities("unknown")).toMatchObject({
       events: [],

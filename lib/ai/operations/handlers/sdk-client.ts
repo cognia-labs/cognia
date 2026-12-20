@@ -7,7 +7,11 @@
  * when the client has none.
  */
 
-import { createFeatureProviderClient, type ResolvedProvider } from "@/lib/ai/provider-consumption"
+import {
+  createFeatureProviderClient,
+  type ResolvedProvider,
+  type ProviderSocket,
+} from "@/lib/ai/provider-consumption"
 
 import { ProviderOperationFailureError } from "../failure"
 
@@ -22,7 +26,11 @@ export interface ProviderSdkClient {
   videoModel?(modelId: string): unknown
 }
 
-export function providerSdkClient(provider: ResolvedProvider): ProviderSdkClient {
+export function providerSdkClient(
+  provider: ResolvedProvider,
+  fetch?: typeof globalThis.fetch,
+  webSocket?: ProviderSocket
+): ProviderSdkClient {
   return createFeatureProviderClient({
     providerId: provider.providerId,
     apiKey: provider.apiKey,
@@ -32,6 +40,8 @@ export function providerSdkClient(provider: ResolvedProvider): ProviderSdkClient
     apiFlavor: provider.apiFlavor,
     isCustomProvider: provider.isCustomProvider,
     useProxy: provider.useProxy,
+    ...(fetch ? { fetch } : {}),
+    ...(webSocket ? { webSocket } : {}),
     ...(provider.headers ? { headers: provider.headers } : {}),
   }) as unknown as ProviderSdkClient
 }

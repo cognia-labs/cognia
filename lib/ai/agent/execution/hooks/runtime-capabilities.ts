@@ -1,5 +1,8 @@
 import type { HookEvent, HookHandlerType } from "@/lib/ai/agent/execution/hooks/types"
-import { runtimeHookEffects } from "@/lib/ai/agent/external/capability/capability-manifest"
+import {
+  externalHookEffects,
+  runtimeHookEffects,
+} from "@/lib/ai/agent/external/capability/capability-manifest"
 import { HOOK_EVENTS } from "./event-catalog"
 
 /**
@@ -9,6 +12,11 @@ import { HOOK_EVENTS } from "./event-catalog"
 function firingEvents(runtime: string): HookEvent[] {
   const row = runtimeHookEffects(runtime)
   if (!row) return []
+  return HOOK_EVENTS.filter((event) => (row.events[event]?.effects.length ?? 0) > 0)
+}
+
+function firingExternalEvents(protocol: string): HookEvent[] {
+  const row = externalHookEffects(protocol)
   return HOOK_EVENTS.filter((event) => (row.events[event]?.effects.length ?? 0) > 0)
 }
 
@@ -91,11 +99,11 @@ const MANIFESTS: Record<HookProvider, Omit<HookRuntimeCapabilities, "runtimeVers
   opencode: {
     contractVersion: HOOK_CAPABILITY_CONTRACT_VERSION,
     provider: "opencode",
-    events: [],
-    handlerTypes: [],
+    events: firingExternalEvents("opencode-v2"),
+    handlerTypes: ["command"],
     executionOwner: "host",
     probed: false,
-    degraded: true,
+    degraded: false,
     degradedReason: "not-probed",
   },
   unknown: {

@@ -20,6 +20,8 @@ export function providerIdForPreset(preset: string | null | undefined): Provider
       return "anthropic"
     case "opencode-server":
     case "opencode-remote":
+    case "opencode-v2-service":
+    case "opencode-acp":
       return "opencode"
     case "devin":
       return "devin"

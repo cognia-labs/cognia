@@ -5,7 +5,7 @@ jest.mock("ai", () => ({
   generateImage: jest.fn(async () => ({ images: [] })),
   generateSpeech: jest.fn(async () => ({ audio: {} })),
   transcribe: jest.fn(async () => ({ text: "" })),
-  experimental_streamTranscribe: jest.fn(() => ({})),
+  streamTranscription: jest.fn(() => ({})),
   experimental_generateVideo: jest.fn(async () => ({ videos: [] })),
   generateText: jest.fn(async () => ({ text: "ok" })),
   streamText: jest.fn(() => ({ textStream: [] })),
@@ -32,6 +32,7 @@ import {
   rerankGated,
   streamTextGated,
   transcribeGated,
+  streamTranscribeGated,
 } from "./ai-sdk-surface"
 
 const model = {} as never
@@ -173,4 +174,10 @@ describe("ai-sdk-surface", () => {
       })
     })
   })
+})
+
+it("uses the stable streaming transcription surface for microphone input", () => {
+  const audio = new ReadableStream<string>()
+  streamTranscribeGated({ model, audio, inputAudioFormat: { type: "audio/pcm", rate: 16000 } })
+  expect(mocked.streamTranscription).toHaveBeenCalledWith(expect.objectContaining({ audio }))
 })

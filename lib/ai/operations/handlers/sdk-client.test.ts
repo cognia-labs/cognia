@@ -33,6 +33,16 @@ describe("sdk client helper", () => {
     )
   })
 
+  it("only overrides the default transport when the operation supplies one", () => {
+    const transport = jest.fn()
+    providerSdkClient(provider, transport)
+    expect(consumption.createFeatureProviderClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fetch: transport })
+    )
+    providerSdkClient(provider)
+    expect(consumption.createFeatureProviderClient.mock.lastCall?.[0].fetch).toBeUndefined()
+  })
+
   it("prefers the requested model, falls back to the configured one, and fails typed on neither", () => {
     expect(requireModelId(provider, " m1 ")).toBe("m1")
     expect(requireModelId(provider, undefined)).toBe("configured")
@@ -54,4 +64,12 @@ describe("sdk client helper", () => {
       /no speech model factory/
     )
   })
+})
+
+it("forwards the header-capable socket only when requested", () => {
+  const webSocket = jest.fn()
+  providerSdkClient(provider, undefined, webSocket)
+  expect(consumption.createFeatureProviderClient).toHaveBeenLastCalledWith(
+    expect.objectContaining({ webSocket })
+  )
 })

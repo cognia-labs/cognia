@@ -387,7 +387,16 @@ export function buildCreateExternalAgentInput(
       config.metadata = metadata
     }
   } else if (data.protocol === "opencode-v2") {
-    config.metadata = { preview: true, localServiceDiscovery: true }
+    const endpoint = data.endpoint.trim()
+    if (endpoint) {
+      config.network = { endpoint }
+    }
+    const metadata: Record<string, unknown> = {
+      ...(endpoint ? {} : { localServiceDiscovery: true }),
+    }
+    if (data.serverPassword) metadata.serverPassword = data.serverPassword
+    if (data.model.trim()) metadata.model = data.model.trim()
+    if (Object.keys(metadata).length > 0) config.metadata = metadata
   } else if (shape.usesProcess) {
     config.process = {
       command: shape.bundledBridge

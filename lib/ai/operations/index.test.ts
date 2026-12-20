@@ -46,3 +46,37 @@ describe("getProviderOperationExecutor", () => {
     expect(ensureRendererVideoJobHost).toHaveBeenCalledTimes(1)
   })
 })
+
+it("projects the same live provider settings as dictation consent", async () => {
+  const executor = getProviderOperationExecutor()
+  const handler = jest.fn(async () => ({ text: "audio" }))
+  const unregister = providerOperationHandlerRegistry.register({
+    operationId: "transcription.create",
+    providerMatch: { kind: "provider", providerId: "openai" },
+    support: "native",
+    handler,
+  })
+  try {
+    const result = await executor.execute(
+      {
+        operationId: "transcription.create",
+        providerId: "openai",
+        surface: "sidecar",
+        scopes: ["provider:invoke"],
+        input: { model: "whisper-1" },
+      },
+      { requireNativeHandler: true }
+    )
+    expect(result).toMatchObject({ ok: true, output: { text: "audio" } })
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: expect.objectContaining({
+          baseURL: "https://api.openai.com/v1",
+          apiKey: "sk-live",
+        }),
+      })
+    )
+  } finally {
+    unregister()
+  }
+})
