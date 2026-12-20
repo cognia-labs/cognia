@@ -4409,6 +4409,11 @@ impl PgStore {
         transaction
             .batch_execute(include_str!("../migrations/0032_directory.sql"))
             .await?;
+        transaction
+            .batch_execute(include_str!(
+                "../migrations/0033_multi_user_isolation_ledger.sql"
+            ))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -7980,7 +7985,8 @@ mod tests {
             let chat = crate::chat_store::InMemoryChatStore::from_store(&store);
             chat.create_session(NewSharedSession {
                 id: "session".into(), org_id: "org_1".into(), workspace_id: "ws_1".into(), title: "Transfer".into(),
-                status: SessionStatus::Active, created_by_user_id: "alice".into(), now: 1, operation_id: "create".into(),
+                status: SessionStatus::Active, isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
+                created_by_user_id: "alice".into(), now: 1, operation_id: "create".into(),
             }).await.unwrap();
             chat.enqueue_run_input(NewChatRunQueueItem {
                 id: "queue".into(), org_id: "org_1".into(), workspace_id: "ws_1".into(), session_id: "session".into(),

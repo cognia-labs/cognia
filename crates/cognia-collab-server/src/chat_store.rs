@@ -15,8 +15,8 @@ use parking_lot::RwLock;
 use tokio_postgres::Row;
 
 use crate::chat::{
-    authorize_session_action, SessionAction, SessionEvent, SessionMembership, SessionRole,
-    RoomReplyMode, SessionStatus, SharedSession, ToolDetail,
+    authorize_session_action, SessionAction, SessionEvent, SessionIsolationScope, SessionMembership,
+    SessionRole, RoomReplyMode, SessionStatus, SharedSession, ToolDetail,
 };
 use crate::store::{AuthorizationAuditEvent, AuthorizationContext, PgStore, StoreError};
 
@@ -28,6 +28,7 @@ pub struct NewSharedSession {
     pub workspace_id: String,
     pub title: String,
     pub status: SessionStatus,
+    pub isolation_scope: SessionIsolationScope,
     pub created_by_user_id: String,
     pub now: i64,
     pub operation_id: String,
@@ -1502,6 +1503,7 @@ impl ChatStore for InMemoryChatStore {
             workspace_id: input.workspace_id,
             title: input.title,
             status: input.status,
+            isolation_scope: input.isolation_scope,
             created_by_user_id: input.created_by_user_id.clone(),
             created_at: input.now,
             updated_at: input.now,
@@ -3356,6 +3358,11 @@ fn session_from_row(row: &Row) -> Result<SharedSession, StoreError> {
                 )))
             }
         },
+        isolation_scope: {
+            let scope: String = row.get("isolation_scope");
+            SessionIsolationScope::parse(&scope)
+                .ok_or_else(|| StoreError::Corrupt(format!("unknown session isolation scope {scope}")))?
+        },
         created_by_user_id: row.get("created_by_user_id"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -3418,7 +3425,7 @@ fn qualified_session_columns() -> String {
         .join(", ")
 }
 
-const SESSION_COLUMNS: &str = "id, org_id, workspace_id, title, status, created_by_user_id, created_at, updated_at, revision, policy_revision, contract_version, tool_detail, tool_detail_revision, reply_mode, room_instructions, room_settings_revision";
+const SESSION_COLUMNS: &str = "id, org_id, workspace_id, title, status, isolation_scope, created_by_user_id, created_at, updated_at, revision, policy_revision, contract_version, tool_detail, tool_detail_revision, reply_mode, room_instructions, room_settings_revision";
 pub(crate) const MEMBER_JOINS: &str = "FROM chat_session_memberships m JOIN chat_sessions s ON s.org_id=m.org_id AND s.id=m.session_id LEFT JOIN users u ON u.id=m.user_id LEFT JOIN org_memberships om ON om.org_id=s.org_id AND om.user_id=m.user_id AND om.paused_at IS NULL LEFT JOIN unpaused_workspace_memberships wm ON wm.org_id=s.org_id AND wm.workspace_id=s.workspace_id AND wm.user_id=m.user_id AND (wm.expires_at IS NULL OR wm.expires_at > (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint)";
 
 pub(crate) fn effective_member_from_row(row: &Row) -> Result<Option<SessionMembership>, StoreError> {
@@ -3665,7 +3672,7 @@ impl ChatStore for PgStore {
         if let Some(row) = tx.query_opt(&format!("SELECT {SESSION_COLUMNS} FROM chat_sessions WHERE org_id = $1 AND created_operation_id = $2"), &[&input.org_id, &input.operation_id]).await.map_err(|e| StoreError::Database(e.to_string()))? {
             return session_from_row(&row);
         }
-        let row = tx.query_one(&format!("INSERT INTO chat_sessions (id, org_id, workspace_id, title, status, created_by_user_id, created_at, updated_at, created_operation_id, last_operation_id, contract_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$8,$9) RETURNING {SESSION_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.title,&format!("{:?}", input.status).to_lowercase(),&input.created_by_user_id,&input.now,&input.operation_id,&(admission::COLLAB_PROTOCOL_VERSION as i32)]).await.map_err(|e| StoreError::Database(e.to_string()))?;
+        let row = tx.query_one(&format!("INSERT INTO chat_sessions (id, org_id, workspace_id, title, status, isolation_scope, created_by_user_id, created_at, updated_at, created_operation_id, last_operation_id, contract_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$9,$9,$10) RETURNING {SESSION_COLUMNS}"), &[&input.id,&input.org_id,&input.workspace_id,&input.title,&format!("{:?}", input.status).to_lowercase(),&input.isolation_scope.as_str(),&input.created_by_user_id,&input.now,&input.operation_id,&(admission::COLLAB_PROTOCOL_VERSION as i32)]).await.map_err(|e| StoreError::Database(e.to_string()))?;
         tx.execute("INSERT INTO chat_session_memberships (org_id, workspace_id, session_id, user_id, role, approver, guest, created_at, updated_at) VALUES ($1,$2,$3,$4,'owner',true,false,$5,$5)", &[&input.org_id,&input.workspace_id,&input.id,&input.created_by_user_id,&input.now]).await.map_err(|e| StoreError::Database(e.to_string()))?;
         tx.commit()
             .await
@@ -5302,6 +5309,7 @@ mod tests {
             workspace_id: "ws_1".into(),
             title: "Shared".into(),
             status: SessionStatus::Active,
+            isolation_scope: SessionIsolationScope::WorkspaceShared,
             created_by_user_id: "usr_owner".into(),
             now: 1,
             operation_id: operation_id.into(),

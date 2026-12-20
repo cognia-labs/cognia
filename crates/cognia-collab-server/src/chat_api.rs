@@ -661,6 +661,9 @@ async fn create_session(
             } else {
                 SessionStatus::Active
             },
+            // Shared workspace chat rooms are always WorkspaceShared; callers
+            // cannot spoof MemberPrivate on a shared room to block org break-glass.
+            isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
             created_by_user_id: grant.user_id.to_string(),
             now: (state.now)(),
             operation_id: body.operation_id,
@@ -1775,8 +1778,9 @@ async fn create_break_glass(
     let (session, actor) =
         require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
     // ADR-0272 §3.2: administrators cannot self-approve break-glass reads into
-    // private member partitions or isolated assistance projections.
-    if session.title.starts_with("private:") || session.id.starts_with("priv_") || session.id.starts_with("assist_") {
+    // private member partitions or isolated assistance projections (typed scope,
+    // never string prefixes).
+    if !session.isolation_scope.allows_admin_break_glass() {
         return Err(ChatFailure::Forbidden);
     }
     let reason = body.reason.trim();
@@ -1950,6 +1954,9 @@ async fn list_break_glass_events(
     headers: HeaderMap,
 ) -> Result<Json<Vec<SessionEvent>>, ChatFailure> {
     let (session, actor) = require_break_glass_admin(&state, &headers, &org_id, &session_id).await?;
+    if !session.isolation_scope.allows_admin_break_glass() {
+        return Err(ChatFailure::Forbidden);
+    }
     let grant = state
         .chat_store
         .valid_break_glass_grant(
@@ -4292,6 +4299,7 @@ mod tests {
             workspace_id: "workspace".into(),
             title: "Chat".into(),
             status: SessionStatus::Active,
+            isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
             created_by_user_id: "owner".into(),
             created_at: 1,
             updated_at: 1,
@@ -4428,6 +4436,7 @@ mod tests {
                 workspace_id: "workspace".into(),
                 title: "Shared".into(),
                 status: SessionStatus::Active,
+                isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
                 created_by_user_id: "another-owner".into(),
                 now: 1,
                 operation_id: "create".into(),
@@ -4605,6 +4614,7 @@ mod tests {
                 workspace_id: "workspace".into(),
                 title: "Shared".into(),
                 status: SessionStatus::Active,
+                isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
                 created_by_user_id: ADA.into(),
                 now: 1,
                 operation_id: "create".into(),
@@ -5203,6 +5213,41 @@ mod tests {
         let revoke = format!("{base}/{grant_id}/revoke");
         let response = app.clone().oneshot(send("POST", revoke.clone(), BOB, serde_json::json!({}))).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // ADR-0272 §3.2: private and assistance sessions with arbitrary unprefixed
+        // IDs and titles are refused break-glass based on typed isolation_scope.
+        for (sid, scope) in [
+            ("ses_ordinary_title_1", crate::chat::SessionIsolationScope::MemberPrivate),
+            ("ses_ordinary_title_2", crate::chat::SessionIsolationScope::AssistanceProjection),
+        ] {
+            state
+                .chat_store
+                .create_session(NewSharedSession {
+                    id: sid.into(),
+                    org_id: NOTICE_ORG.into(),
+                    workspace_id: "workspace".into(),
+                    title: "Quarterly review".into(),
+                    status: SessionStatus::Active,
+                    isolation_scope: scope,
+                    created_by_user_id: ADA.into(),
+                    now: 20,
+                    operation_id: format!("op-{sid}"),
+                })
+                .await
+                .unwrap();
+            let private_base = format!("/v1/orgs/{NOTICE_ORG}/chat-sessions/{sid}/break-glass");
+            let denied = app
+                .clone()
+                .oneshot(send(
+                    "POST",
+                    private_base,
+                    CY,
+                    serde_json::json!({"reason":"incident 42 investigation","durationMs":900_000,"operationId":format!("bg-{sid}")}),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN, "scope={scope:?}");
+        }
 
         // Ended early: the next read is refused at once, and the end is audited once.
         let response = app.clone().oneshot(send("POST", revoke.clone(), CY, serde_json::json!({"reason":"done"}))).await.unwrap();

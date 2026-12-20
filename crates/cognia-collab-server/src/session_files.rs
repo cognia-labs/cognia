@@ -3066,6 +3066,7 @@ mod tests {
                     workspace_id: "workspace".into(),
                     title: "Shared".into(),
                     status: SessionStatus::Active,
+                    isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
                     created_by_user_id: OWNER.into(),
                     now: 1,
                     operation_id: "create".into(),
@@ -4333,7 +4334,8 @@ mod tests {
         for id in [SESSION, "ses_other"] {
             crate::chat_store::ChatStore::create_session(&chat, crate::chat_store::NewSharedSession {
                 id: id.into(), org_id: ORG.into(), workspace_id: "workspace".into(), title: "Files".into(),
-                status: SessionStatus::Active, created_by_user_id: OWNER.into(), now: 1, operation_id: id.into(),
+                status: SessionStatus::Active, isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
+                created_by_user_id: OWNER.into(), now: 1, operation_id: id.into(),
             }).await.unwrap();
         }
         let store = InMemorySessionFileStore::from_store(&base);

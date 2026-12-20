@@ -157,6 +157,9 @@ struct Args {
     /// entry denies. Unset preserves the existing deployment-wide authority.
     #[arg(long, env = "COLLAB_INTERNAL_SERVICE_CREDENTIAL_SCOPES")]
     internal_service_credential_scopes: Option<String>,
+    /// JSON array of single-org, single-Host multi-tenant credentials (ADR-0272 §3.3).
+    #[arg(long, env = "COLLAB_MULTI_TENANT_HOST_CREDENTIALS")]
+    multi_tenant_host_credentials: Option<String>,
     /// Logto's public base URL (NOT the `/oidc` issuer), for the Management API.
     #[arg(long, env = "COLLAB_LOGTO_ENDPOINT")]
     logto_endpoint: Option<String>,
@@ -335,6 +338,10 @@ async fn main() -> anyhow::Result<()> {
     let service_scopes = cognia_collab_server::service_credentials::parse_scopes(
         args.internal_service_credential_scopes.as_deref(), service_hashes.as_deref(),
     )?;
+    let multi_tenant_host_credentials =
+        cognia_collab_server::service_credentials::parse_host_credentials(
+            args.multi_tenant_host_credentials.as_deref(),
+        )?;
     let database_url = args.database_url.as_deref().ok_or_else(|| anyhow::anyhow!("COLLAB_DATABASE_URL or --database-url is required"))?;
     let grant_key = args.grant_key.as_deref().ok_or_else(|| anyhow::anyhow!("COLLAB_GRANT_KEY is required"))?;
     let key = decode_hex(grant_key)
@@ -445,7 +452,8 @@ async fn main() -> anyhow::Result<()> {
         .with_logto_management(logto)
         .with_account_control(account_control)
         .with_internal_service_credential_scopes(service_scopes)
-        .with_internal_service_credential(service_hashes);
+        .with_internal_service_credential(service_hashes)
+        .with_multi_tenant_host_credentials(multi_tenant_host_credentials);
 
     // Seats past their end go, as a removal would take them.
     state.directories = Arc::new(cognia_collab_server::scim::configure(args.scim_directories.as_deref())?);

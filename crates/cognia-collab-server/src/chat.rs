@@ -245,6 +245,41 @@ pub const MAX_ROOM_INSTRUCTIONS_CHARS: usize = 4_000;
 /// The audit action of a silence verdict.
 pub const ROOM_SILENCE_AUDIT_ACTION: &str = "room.silence";
 
+/// Isolation boundary for a collaboration session (ADR-0272 §3.2).
+/// Private member sessions and isolated assistance projections never permit
+/// administrator break-glass self-approval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionIsolationScope {
+    #[default]
+    WorkspaceShared,
+    MemberPrivate,
+    AssistanceProjection,
+}
+
+impl SessionIsolationScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceShared => "workspace_shared",
+            Self::MemberPrivate => "member_private",
+            Self::AssistanceProjection => "assistance_projection",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "workspace_shared" => Some(Self::WorkspaceShared),
+            "member_private" => Some(Self::MemberPrivate),
+            "assistance_projection" => Some(Self::AssistanceProjection),
+            _ => None,
+        }
+    }
+
+    pub fn allows_admin_break_glass(self) -> bool {
+        matches!(self, Self::WorkspaceShared)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedSession {
@@ -261,6 +296,8 @@ pub struct SharedSession {
     pub workspace_id: String,
     pub title: String,
     pub status: SessionStatus,
+    #[serde(default)]
+    pub isolation_scope: SessionIsolationScope,
     pub created_by_user_id: String,
     pub created_at: i64,
     pub updated_at: i64,

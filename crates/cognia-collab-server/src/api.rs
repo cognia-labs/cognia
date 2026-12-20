@@ -105,6 +105,9 @@ pub struct AppState {
     /// cannot have one asking about its members.
     pub internal_service_credential_sha256: Option<String>,
     pub internal_service_credential_scopes: Option<crate::service_credentials::CredentialScopes>,
+    /// ADR-0272 §3.3: single-org, single-Host verb-scoped credentials that cannot
+    /// cross organizations or exercise deployment-wide wildcard scopes.
+    pub multi_tenant_host_credentials: Option<Vec<crate::service_credentials::MultiTenantHostCredential>>,
     /// ADR-0253 §4: which organizations the operator suspended, briefly cached.
     pub org_status: Arc<crate::standing::OrgStatusCache>,
     /// ADR-0253 §2: the standing streams this server holds open.
@@ -144,6 +147,7 @@ impl AppState {
             account_control: AccountControlConfig::default(),
             internal_service_credential_sha256: None,
             internal_service_credential_scopes: None,
+            multi_tenant_host_credentials: None,
             org_status: Arc::new(crate::standing::OrgStatusCache::default()),
             standing_streams: Arc::new(crate::standing::StandingStreams::default()),
             store,
@@ -271,6 +275,14 @@ impl AppState {
 
     pub fn with_internal_service_credential(mut self, sha256: Option<String>) -> Self {
         self.internal_service_credential_sha256 = sha256;
+        self
+    }
+
+    pub fn with_multi_tenant_host_credentials(
+        mut self,
+        credentials: Option<Vec<crate::service_credentials::MultiTenantHostCredential>>,
+    ) -> Self {
+        self.multi_tenant_host_credentials = credentials;
         self
     }
 }
@@ -465,7 +477,7 @@ async fn shared_chat_metrics(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<crate::chat_metrics::ChatMetricsSnapshot>, Failure> {
-    require_service_credential(&state, &headers, None)?;
+    require_service_credential(&state, &headers, None, "metrics.read")?;
     Ok(Json(state.chat_metrics.snapshot()))
 }
 
@@ -498,7 +510,7 @@ async fn internal_workspace_access(
     headers: HeaderMap,
     Path((org_id, workspace_id, user_id)): Path<(String, String, String)>,
 ) -> Result<Json<WorkspaceAccessResponse>, Failure> {
-    require_service_credential(&state, &headers, Some(&org_id))?;
+    require_service_credential(&state, &headers, Some(&org_id), "workspace_access.read")?;
     let membership = state
         .store
         .membership(&org_id, &user_id, Some(&workspace_id))
@@ -537,7 +549,7 @@ async fn internal_org_access(
     State(state): State<AppState>, headers: HeaderMap,
     Path((org_id, user_id)): Path<(String, String)>,
 ) -> Result<Json<OrgAccessResponse>, Failure> {
-    require_service_credential(&state, &headers, Some(&org_id))?;
+    require_service_credential(&state, &headers, Some(&org_id), "standing.read")?;
     let membership = state.store.membership(&org_id, &user_id, None).await?;
     if membership.org_role.is_none() { return Err(StoreError::NotFound.into()); }
     Ok(Json(OrgAccessResponse {
@@ -569,7 +581,7 @@ async fn internal_org_people(
     headers: HeaderMap,
     Path(org_id): Path<String>,
 ) -> Result<Json<OrgPeopleResponse>, Failure> {
-    require_service_credential(&state, &headers, Some(&org_id))?;
+    require_service_credential(&state, &headers, Some(&org_id), "org_people.read")?;
     OrgId::parse(org_id.clone()).map_err(|error| Failure::BadRequest(error.to_string()))?;
     let mut people = state.store.org_member_names(&org_id, MAX_ORG_PEOPLE + 1).await?;
     let truncated = people.len() > MAX_ORG_PEOPLE;
@@ -643,7 +655,7 @@ async fn resolve_device_person(
     if matching.next().is_some() {
         return Err(Failure::UnlinkedIdentity);
     }
-    require_service_credential(&state, &headers, Some(&selected.org_id))?;
+    require_service_credential(&state, &headers, Some(&selected.org_id), "device_person.bind")?;
     // ADR-0253 §4: a suspended organization's members bind no device.
     if state.store.org_suspended(&selected.org_id).await? {
         return Err(StoreError::OrgSuspended.into());
@@ -675,13 +687,33 @@ async fn resolve_device_person(
     }))
 }
 
-/// Prove the caller is the Host this deployment configured.
+/// Prove the caller is the Host this deployment configured for `required_verb`
+/// (bound strictly by the server route, never read from caller headers).
 fn require_service_credential(
     state: &AppState,
     headers: &HeaderMap,
     org: Option<&str>,
+    required_verb: &str,
 ) -> Result<(), Failure> {
     let hash = service_credential_hash(state, headers)?;
+    let host_id = headers
+        .get("x-cognia-host-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if let Some(allowed) = crate::service_credentials::allows_host_credential(
+        state.multi_tenant_host_credentials.as_deref(),
+        &hash,
+        org,
+        host_id,
+        required_verb,
+        (state.now)(),
+    ) {
+        if !allowed {
+            return Err(Failure::CredentialScope);
+        }
+        return Ok(());
+    }
     if !crate::service_credentials::allows(
         state.internal_service_credential_scopes.as_ref(),
         &hash,
@@ -698,14 +730,36 @@ pub(crate) fn service_credential(state: &AppState, headers: &HeaderMap) -> Resul
 }
 
 fn service_credential_hash(state: &AppState, headers: &HeaderMap) -> Result<String, Failure> {
-    let Some(expected) = state.internal_service_credential_sha256.as_deref() else {
+    let has_legacy = state.internal_service_credential_sha256.is_some();
+    let has_host_creds = state
+        .multi_tenant_host_credentials
+        .as_ref()
+        .is_some_and(|creds| !creds.is_empty());
+    if !has_legacy && !has_host_creds {
         return Err(Failure::ServiceCredentialInvalid);
-    };
+    }
     let token = crate::auth::bearer_token(authorization(headers))
         .map_err(|_| Failure::ServiceCredentialInvalid)?;
     let hash = sha256_hex(token);
-    let matched = expected.split(',').fold(false, |matched, expected| constant_time_eq(&hash, expected) | matched);
-    if !matched {
+    let legacy_matched = state
+        .internal_service_credential_sha256
+        .as_deref()
+        .map(|expected| {
+            expected
+                .split(',')
+                .fold(false, |matched, expected| constant_time_eq(&hash, expected) | matched)
+        })
+        .unwrap_or(false);
+    let host_matched = state
+        .multi_tenant_host_credentials
+        .as_deref()
+        .map(|creds| {
+            creds.iter().fold(false, |matched, cred| {
+                constant_time_eq(&hash, &cred.credential_sha256) | matched
+            })
+        })
+        .unwrap_or(false);
+    if !legacy_matched && !host_matched {
         return Err(Failure::ServiceCredentialInvalid);
     }
     Ok(hash)
@@ -7073,6 +7127,56 @@ mod tests {
         let (status, body) = call(make_app(None), get(&org_path, "Bearer second")).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], "credential_scope");
+
+        // ADR-0272 §3.3: single-org MultiTenantHostCredential works without legacy
+        // sha256 config and enforces route-bound verbs (immune to spoofed headers).
+        let mt_app = router(
+            AppState::new(
+                Arc::new(store.clone()),
+                signer(),
+                Arc::new(cognia_tenant_auth::oidc::TestAuthenticator),
+            )
+            .with_multi_tenant_host_credentials(Some(vec![
+                crate::service_credentials::MultiTenantHostCredential {
+                    credential_sha256: sha256_hex("mt-host-secret"),
+                    org_id: ORG.to_owned(),
+                    host_id: "host-bj-01".to_owned(),
+                    allowed_verbs: vec!["standing.read".to_owned()],
+                    expires_at_ms: i64::MAX,
+                    revoked: false,
+                },
+            ])),
+        );
+        let req_standing = axum::http::Request::builder()
+            .uri(&org_path)
+            .header("authorization", "Bearer mt-host-secret")
+            .header("x-cognia-host-id", "host-bj-01")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, _) = call(mt_app.clone(), req_standing).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Spoofing x-cognia-host-verb on /people must still be refused (route requires org_people.read).
+        let req_spoofed = axum::http::Request::builder()
+            .uri(format!("/internal/v1/orgs/{ORG}/people"))
+            .header("authorization", "Bearer mt-host-secret")
+            .header("x-cognia-host-id", "host-bj-01")
+            .header("x-cognia-host-verb", "standing.read")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = call(mt_app.clone(), req_spoofed).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "credential_scope");
+
+        // Deployment-wide metrics route is always denied to single-org Host credentials.
+        let req_metrics = axum::http::Request::builder()
+            .uri("/internal/shared-chat-metrics")
+            .header("authorization", "Bearer mt-host-secret")
+            .header("x-cognia-host-id", "host-bj-01")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, _) = call(mt_app, req_metrics).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
         let guest = InMemoryStore::new();
         guest.add_workspace_member(ORG, "proj-1", ada().as_str(), WorkspaceRole::Member);
         let (status, _) = call(host_app(guest), get(&org_path, &service_credential())).await;

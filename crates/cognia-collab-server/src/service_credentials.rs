@@ -123,6 +123,49 @@ impl MultiTenantHostCredential {
     }
 }
 
+/// Parse and validate `COLLAB_MULTI_TENANT_HOST_CREDENTIALS` JSON array.
+pub fn parse_host_credentials(
+    value: Option<&str>,
+) -> anyhow::Result<Option<Vec<MultiTenantHostCredential>>> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let creds: Vec<MultiTenantHostCredential> = serde_json::from_str(raw).map_err(|e| {
+        anyhow::anyhow!("COLLAB_MULTI_TENANT_HOST_CREDENTIALS must be a JSON array: {e}")
+    })?;
+    for cred in &creds {
+        cred.validate()?;
+    }
+    Ok(Some(creds))
+}
+
+/// Check whether a configured single-org Host credential authorizes `(hash, org_id, host_id, verb)` at `now_ms`.
+pub fn allows_host_credential(
+    credentials: Option<&[MultiTenantHostCredential]>,
+    hash: &str,
+    org_id: Option<&str>,
+    host_id: Option<&str>,
+    verb: &str,
+    now_ms: i64,
+) -> Option<bool> {
+    let creds = credentials?;
+    let matching: Vec<&MultiTenantHostCredential> = creds
+        .iter()
+        .filter(|cred| cred.credential_sha256 == hash)
+        .collect();
+    if matching.is_empty() {
+        return None;
+    }
+    let (Some(org_id), Some(host_id)) = (org_id, host_id) else {
+        return Some(false);
+    };
+    Some(
+        matching
+            .iter()
+            .any(|cred| cred.authorizes(hash, org_id, host_id, verb, now_ms)),
+    )
+}
+
 /// Whether the credential with this digest may act for `org` (`None`: a
 /// deployment-wide question). No scopes means no credential is configured,
 /// so nothing is allowed.
@@ -233,8 +276,28 @@ mod tests {
 
         let wildcard_verb = MultiTenantHostCredential {
             allowed_verbs: vec!["*".into()],
-            ..valid
+            ..valid.clone()
         };
         assert!(wildcard_verb.validate().is_err());
+
+        let parsed = parse_host_credentials(Some(&serde_json::to_string(&vec![valid]).unwrap()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            allows_host_credential(Some(&parsed), &digest, Some("org_alpha"), Some("host-bj-01"), "standing.read", 5_000),
+            Some(true)
+        );
+        assert_eq!(
+            allows_host_credential(Some(&parsed), &digest, Some("org_beta"), Some("host-bj-01"), "standing.read", 5_000),
+            Some(false)
+        );
+        assert_eq!(
+            allows_host_credential(Some(&parsed), &digest, Some("org_alpha"), None, "standing.read", 5_000),
+            Some(false)
+        );
+        assert_eq!(
+            allows_host_credential(Some(&parsed), &"ef".repeat(32), Some("org_alpha"), Some("host-bj-01"), "standing.read", 5_000),
+            None
+        );
     }
 }

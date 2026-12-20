@@ -473,6 +473,9 @@ impl StandingStreams {
 pub(crate) struct StreamScope {
     hash: String,
     scopes: Option<crate::service_credentials::CredentialScopes>,
+    host_credentials: Option<Vec<crate::service_credentials::MultiTenantHostCredential>>,
+    host_id: Option<String>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl StreamScope {
@@ -480,9 +483,38 @@ impl StreamScope {
         hash: String,
         scopes: Option<crate::service_credentials::CredentialScopes>,
     ) -> Self {
-        Self { hash, scopes }
+        Self {
+            hash,
+            scopes,
+            host_credentials: None,
+            host_id: None,
+            now: Arc::new(|| 0),
+        }
     }
+
+    pub(crate) fn with_host_credentials(
+        mut self,
+        host_credentials: Option<Vec<crate::service_credentials::MultiTenantHostCredential>>,
+        host_id: Option<String>,
+        now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        self.host_credentials = host_credentials;
+        self.host_id = host_id;
+        self.now = now;
+        self
+    }
+
     fn allows(&self, org: &str) -> bool {
+        if let Some(allowed) = crate::service_credentials::allows_host_credential(
+            self.host_credentials.as_deref(),
+            &self.hash,
+            Some(org),
+            self.host_id.as_deref(),
+            "standing.stream",
+            (self.now)(),
+        ) {
+            return allowed;
+        }
         crate::service_credentials::allows(self.scopes.as_ref(), &self.hash, Some(org))
     }
 }
@@ -603,6 +635,32 @@ pub(crate) async fn stream_standing_changes(
         Ok(hash) => hash,
         Err(response) => return response,
     };
+    let host_id = headers
+        .get("x-cognia-host-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    // If the bearer is a single-org MultiTenantHostCredential, verify it explicitly
+    // holds the `"standing.stream"` verb and valid `x-cognia-host-id` before opening the stream.
+    if let Some(creds) = state.multi_tenant_host_credentials.as_deref() {
+        let matching: Vec<_> = creds.iter().filter(|c| c.credential_sha256 == hash).collect();
+        if !matching.is_empty() {
+            let now_ms = (state.now)();
+            let allowed = host_id.as_deref().is_some_and(|hid| {
+                matching
+                    .iter()
+                    .any(|c| c.authorizes(&hash, &c.org_id, hid, "standing.stream", now_ms))
+            });
+            if !allowed {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "credential_scope" })),
+                )
+                    .into_response();
+            }
+        }
+    }
     let Some(slot) = state.standing_streams.take() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -610,7 +668,12 @@ pub(crate) async fn stream_standing_changes(
         )
             .into_response();
     };
-    let scope = StreamScope::new(hash, state.internal_service_credential_scopes.clone());
+    let scope = StreamScope::new(hash, state.internal_service_credential_scopes.clone())
+        .with_host_credentials(
+            state.multi_tenant_host_credentials.clone(),
+            host_id,
+            state.now.clone(),
+        );
     // The first read happens before the response starts, so a store outage
     // answers 503 instead of an empty stream.
     let mut cursor = StreamCursor::new(params.after);

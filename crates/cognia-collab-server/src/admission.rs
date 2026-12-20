@@ -182,7 +182,8 @@ mod tests {
             state.now = Arc::new(|| 10);
             state.chat_store.create_session(NewSharedSession {
                 id: "s".into(), org_id: ORG.into(), workspace_id: "w".into(), title: "Shared".into(),
-                status: SessionStatus::Active, created_by_user_id: OWNER.into(), now: 1, operation_id: "create".into(),
+                status: SessionStatus::Active, isolation_scope: crate::chat::SessionIsolationScope::WorkspaceShared,
+                created_by_user_id: OWNER.into(), now: 1, operation_id: "create".into(),
             }).await.unwrap();
             state.chat_store.put_member(ORG, "s", "w", MEMBER, SessionRole::Member, false, false, OWNER, 2).await.unwrap();
             state.chat_store.append_session_event(NewSessionEvent {

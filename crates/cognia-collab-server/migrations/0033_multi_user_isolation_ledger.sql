@@ -2,12 +2,21 @@
 -- Adds single-writer member partitions with membership_epoch + data_generation
 -- and Q2 30-day offboarding quarantine, versioned explicit resource grants,
 -- one-use execution permits serialized with standing revocation, cross-Host
--- 4-dimension capacity reservations, team service principals, and 8-state
--- member cloud desktop allocations — all protected by FORCE ROW LEVEL SECURITY.
+-- 4-dimension capacity reservations, team service principals, 8-state
+-- member cloud desktop allocations, and typed session isolation scopes — all
+-- protected by composite org/generation foreign keys and FORCE ROW LEVEL SECURITY
+-- bound to `app.tenant_id`.
+
+-- Typed session isolation classification (ADR-0272 §3.2): distinguishes shared
+-- workspace sessions from private member partitions and assistance projections
+-- so break-glass authorization never relies on title/id string prefixes.
+ALTER TABLE chat_sessions
+    ADD COLUMN IF NOT EXISTS isolation_scope TEXT NOT NULL DEFAULT 'workspace_shared'
+    CHECK (isolation_scope IN ('workspace_shared', 'member_private', 'assistance_projection'));
 
 CREATE TABLE IF NOT EXISTS member_partitions (
-    org_id TEXT NOT NULL,
-    subject_id TEXT NOT NULL,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    subject_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     partition_id TEXT NOT NULL,
     membership_epoch BIGINT NOT NULL CHECK (membership_epoch >= 1),
     data_generation BIGINT NOT NULL CHECK (data_generation >= 1),
@@ -21,6 +30,7 @@ CREATE TABLE IF NOT EXISTS member_partitions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (org_id, subject_id, membership_epoch, data_generation),
+    UNIQUE (org_id, subject_id, data_generation),
     UNIQUE (org_id, partition_id, data_generation)
 );
 
@@ -31,9 +41,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS member_partitions_single_active_idx
 
 CREATE TABLE IF NOT EXISTS resource_grants (
     grant_id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
-    issuer_id TEXT NOT NULL,
-    recipient_id TEXT NOT NULL,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    issuer_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     device_id TEXT NOT NULL,
     resource_kind TEXT NOT NULL CHECK (resource_kind IN ('run', 'workspace_snapshot', 'desktop', 'assistance_guest')),
     resource_id TEXT NOT NULL,
@@ -44,7 +55,9 @@ CREATE TABLE IF NOT EXISTS resource_grants (
     recipient_confirmed_at TIMESTAMPTZ,
     revision BIGINT NOT NULL DEFAULT 1,
     revoked_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (org_id, owner_id, resource_generation)
+        REFERENCES member_partitions (org_id, subject_id, data_generation) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS resource_grants_lookup_idx
@@ -54,9 +67,10 @@ CREATE INDEX IF NOT EXISTS resource_grants_lookup_idx
 -- One-use execution permits serialized against standing revocation (ADR-0272 §3.4).
 CREATE TABLE IF NOT EXISTS execution_permits (
     permit_id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
-    subject_id TEXT NOT NULL,
-    actor_id TEXT NOT NULL,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    subject_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    data_generation BIGINT NOT NULL DEFAULT 1 CHECK (data_generation >= 1),
     host_id TEXT NOT NULL,
     operation_id TEXT NOT NULL,
     request_digest TEXT NOT NULL,
@@ -65,20 +79,22 @@ CREATE TABLE IF NOT EXISTS execution_permits (
     consumed_at TIMESTAMPTZ,
     revoked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (org_id, actor_id, operation_id)
+    UNIQUE (org_id, actor_id, operation_id),
+    FOREIGN KEY (org_id, subject_id, data_generation)
+        REFERENCES member_partitions (org_id, subject_id, data_generation) ON DELETE RESTRICT
 );
 
 -- Cross-Host 4-dimension capacity & billing reservations (ADR-0272 §5.1–§5.2).
 CREATE TABLE IF NOT EXISTS org_capacity_reservations (
     reservation_id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     host_id TEXT NOT NULL,
     pool_id TEXT NOT NULL,
     provider_account_ref TEXT NOT NULL,
     operation_id TEXT NOT NULL,
     request_digest TEXT NOT NULL,
-    resource_generation BIGINT NOT NULL DEFAULT 1,
+    resource_generation BIGINT NOT NULL DEFAULT 1 CHECK (resource_generation >= 1),
     traffic_class TEXT NOT NULL CHECK (traffic_class IN ('interactive', 'derived', 'cleanup')),
     cpu_millis BIGINT NOT NULL DEFAULT 0 CHECK (cpu_millis >= 0),
     memory_mib BIGINT NOT NULL DEFAULT 0 CHECK (memory_mib >= 0),
@@ -94,7 +110,9 @@ CREATE TABLE IF NOT EXISTS org_capacity_reservations (
     revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (org_id, owner_id, operation_id)
+    UNIQUE (org_id, owner_id, operation_id),
+    FOREIGN KEY (org_id, owner_id, resource_generation)
+        REFERENCES member_partitions (org_id, subject_id, data_generation) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS org_capacity_reservations_pool_active_idx
@@ -104,29 +122,31 @@ CREATE INDEX IF NOT EXISTS org_capacity_reservations_pool_active_idx
 -- Team service principals strictly separated from internal service JWT and Host credentials (ADR-0272 §3.2–§3.3).
 CREATE TABLE IF NOT EXISTS team_service_principals (
     service_id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
     workspace_id TEXT NOT NULL,
     entry_kind TEXT NOT NULL CHECK (entry_kind IN ('im_bot', 'scheduled_task', 'webhook')),
-    responsible_user_id TEXT NOT NULL,
+    responsible_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     budget_cents_monthly BIGINT NOT NULL CHECK (budget_cents_monthly > 0),
     spent_cents_month BIGINT NOT NULL DEFAULT 0 CHECK (spent_cents_month >= 0),
     tool_ceilings JSONB NOT NULL DEFAULT '{}'::jsonb,
     state TEXT NOT NULL CHECK (state IN ('active', 'paused_owner_departed', 'paused_budget', 'revoked')),
     revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (org_id, workspace_id)
+        REFERENCES workspaces (org_id, id) ON DELETE CASCADE
 );
 
 -- Dedicated per-member cloud desktop allocations (ADR-0272 §7.2).
 CREATE TABLE IF NOT EXISTS member_desktop_allocations (
     allocation_id TEXT PRIMARY KEY,
-    org_id TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
+    org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     host_id TEXT NOT NULL,
     provider_account_ref TEXT NOT NULL,
     provider_instance_id TEXT,
     template_digest TEXT NOT NULL,
-    data_generation BIGINT NOT NULL DEFAULT 1,
+    data_generation BIGINT NOT NULL DEFAULT 1 CHECK (data_generation >= 1),
     desktop_kind TEXT NOT NULL DEFAULT 'private' CHECK (desktop_kind IN ('private', 'assistance_guest')),
     state TEXT NOT NULL CHECK (state IN ('quoted', 'reserved', 'provisioning', 'verified', 'active', 'paused', 'destroying', 'pending_reconcile', 'settled', 'quarantined')),
     quote_max_cents BIGINT NOT NULL CHECK (quote_max_cents >= 0),
@@ -137,7 +157,9 @@ CREATE TABLE IF NOT EXISTS member_desktop_allocations (
     provider_destroy_receipt TEXT,
     revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (org_id, owner_id, data_generation)
+        REFERENCES member_partitions (org_id, subject_id, data_generation) ON DELETE RESTRICT
 );
 
 -- Single live binding per provider instance ID across all allocations.
@@ -145,7 +167,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS member_desktop_provider_instance_unique_idx
     ON member_desktop_allocations (provider_account_ref, provider_instance_id)
     WHERE provider_instance_id IS NOT NULL AND state <> 'settled';
 
--- Enforce tenant row-level security on all 6 tables.
+-- Enforce tenant row-level security on all 6 tables using `app.tenant_id`
+-- (matching `cognia_tenant_auth::rls` and migrations 0001–0032).
 ALTER TABLE member_partitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE member_partitions FORCE ROW LEVEL SECURITY;
 ALTER TABLE resource_grants ENABLE ROW LEVEL SECURITY;
@@ -173,7 +196,7 @@ BEGIN
     ]
     LOOP
         EXECUTE format(
-            'DROP POLICY IF EXISTS tenant_isolation ON %I; CREATE POLICY tenant_isolation ON %I USING (org_id = current_setting(''app.current_org_id'', true)) WITH CHECK (org_id = current_setting(''app.current_org_id'', true));',
+            'DROP POLICY IF EXISTS tenant_isolation ON %I; CREATE POLICY tenant_isolation ON %I USING (org_id = nullif(current_setting(''app.tenant_id'', true), '''')) WITH CHECK (org_id = nullif(current_setting(''app.tenant_id'', true), ''''));',
             tbl, tbl
         );
     END LOOP;
