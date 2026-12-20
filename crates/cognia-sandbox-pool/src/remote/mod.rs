@@ -45,6 +45,10 @@ pub const GIT_PROXY_SANDBOX_PORT: u16 = 47821;
 /// `cognia-sandboxd release-start` over exec.
 pub const START_MARKER: &str = "/tmp/cognia-sandboxd/start";
 
+/// A memory pause can take seconds per GiB. Bound the operation separately
+/// from the reaper tick, and reserve this much time before the deadline.
+pub(crate) const IDLE_PAUSE_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// What one provider may spend (ADR-0221 "Bounded by construction").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemoteLimits {
@@ -100,7 +104,7 @@ pub struct EgressPlan {
 }
 
 /// Everything a provider needs to create one instance.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvisionRequest {
     /// A deterministic name derived from the runtime key, at most 63
     /// characters of `[a-z0-9-]`, starting with a letter.
@@ -171,6 +175,17 @@ pub trait RemoteProvisioner: Send + Sync + 'static {
         request: &ProvisionRequest,
     ) -> Result<(), SandboxSpawnError>;
 
+    /// A provider may return a supervisor health response in the release
+    /// round trip. The driver still verifies the expected runtime identity.
+    async fn release_and_probe(
+        &self,
+        instance: &str,
+        request: &ProvisionRequest,
+    ) -> Result<Option<serde_json::Value>, SandboxSpawnError> {
+        self.release_supervisor(instance, request).await?;
+        Ok(None)
+    }
+
     /// What, besides the size class and the tier, decides how an instance of
     /// `tier` runs on this provider (a Kubernetes RuntimeClass name). It is
     /// part of a persistent instance's identity, so changing it provisions a
@@ -178,6 +193,74 @@ pub trait RemoteProvisioner: Send + Sync + 'static {
     /// Default: nothing beyond the tier.
     fn isolation_profile(&self, _tier: IsolationTier) -> Option<String> {
         None
+    }
+
+    /// Per-driver bound for the shared foreground and standby preparation pool.
+    /// None keeps the Host default. This never grants capacity for a Pod.
+    fn max_concurrent_prepares(&self) -> Option<u8> {
+        None
+    }
+
+    /// Opt-in lifetime of a single-use, unclaimed blank instance.
+    fn prewarm_secs(&self) -> Option<u64> {
+        None
+    }
+
+    /// Provider-wide ceiling. Existing configurations keep one spare.
+    fn prewarm_max_pods(&self) -> u8 {
+        1
+    }
+
+    /// A one-use, uninitialized instance and its immutable provider identity.
+    /// Only providers with prewarm_secs enabled opt into this protocol.
+    /// An interruption may cut short readiness after creation. The provider
+    /// must still finish UID-aware compensation before returning an error.
+    async fn provision_standby(
+        &self,
+        _request: &ProvisionRequest,
+        _interrupted: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> Result<(String, String), SandboxSpawnError> {
+        Err(SandboxSpawnError::refused(
+            "sandbox_prewarm_unsupported",
+            "provider has no standby support",
+        ))
+    }
+
+    async fn standby_ready(
+        &self,
+        _id: &str,
+        _uid: &str,
+        _request: &ProvisionRequest,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    async fn discard_standby(
+        &self,
+        _id: &str,
+        _uid: Option<&str>,
+        _request: &ProvisionRequest,
+    ) -> Result<(), String> {
+        Err("provider has no standby support".into())
+    }
+
+    /// Maximum idle persistent instances to keep running. Providers must
+    /// support bounded memory pause before this can be enabled.
+    fn max_hot_idle(&self) -> Option<u32> {
+        None
+    }
+
+    /// Pause a delivered, idle persistent runtime. Only return true after a
+    /// confirmed memory snapshot with finite retention. A provider that
+    /// cannot guarantee this must leave the runtime running.
+    async fn pause_idle(
+        &self,
+        _id: &str,
+        _labels: &BTreeMap<String, String>,
+        _remaining: Duration,
+        _idle_left: Duration,
+    ) -> Result<bool, String> {
+        Ok(false)
     }
 
     /// What this provider's own API can preserve. The Host intersects it with
@@ -220,6 +303,14 @@ pub fn instance_name(prefix: &str, runtime_key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn providers_keep_the_host_preparation_limit_by_default() {
+        assert_eq!(
+            fake::FakeRemote::new("default").max_concurrent_prepares(),
+            None
+        );
+    }
 
     #[test]
     fn instance_names_are_dns_labels_derived_from_the_key() {

@@ -53,6 +53,16 @@ pub(crate) struct FakeRemote {
     pub quota: Mutex<Option<usize>>,
     /// Whether `start_runtime` works (E2B resumes; a Kubernetes pod cannot).
     pub restartable: bool,
+    pub inspect_error: Mutex<Option<String>>,
+    pub max_concurrent_prepares: Option<u8>,
+    pub prewarm_secs: Mutex<Option<u64>>,
+    pub prewarm_max_pods: Mutex<u8>,
+    pub standby_latency: std::time::Duration,
+    pub delay_standby: Mutex<bool>,
+    pub delay_verification: Mutex<bool>,
+    pub max_hot_idle: Mutex<Option<u32>>,
+    pub active_connections: Mutex<u64>,
+    pub pause_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// What the provider declares it can preserve (E2B: pause and memory).
     pub snapshot: Mutex<crate::runtime::SnapshotCapabilities>,
     pub probe: Mutex<(Vec<u8>, i64)>,
@@ -61,6 +71,7 @@ pub(crate) struct FakeRemote {
     pub git: Mutex<HashMap<String, Vec<GitAnswer>>>,
     pub provisions: Mutex<Vec<ProvisionRequest>>,
     pub released: Mutex<Vec<String>>,
+    pub release_health: Option<(bool, bool)>,
     pub execs: Mutex<Vec<RunnerExecSpec>>,
     pub removed: Mutex<Vec<String>>,
     /// How many more removals the provider refuses (a provider API that is
@@ -88,6 +99,16 @@ impl FakeRemote {
             provision_leaves_instance: Mutex::new(false),
             quota: Mutex::new(None),
             restartable: true,
+            inspect_error: Mutex::new(None),
+            max_concurrent_prepares: None,
+            prewarm_secs: Mutex::new(None),
+            prewarm_max_pods: Mutex::new(1),
+            standby_latency: std::time::Duration::ZERO,
+            delay_standby: Mutex::new(false),
+            delay_verification: Mutex::new(false),
+            max_hot_idle: Mutex::new(None),
+            active_connections: Mutex::new(0),
+            pause_gate: Mutex::new(None),
             snapshot: Mutex::new(crate::runtime::SnapshotCapabilities {
                 pause_resume: kind == "e2b",
                 memory_resume: kind == "e2b",
@@ -112,6 +133,7 @@ impl FakeRemote {
             ])),
             provisions: Mutex::new(Vec::new()),
             released: Mutex::new(Vec::new()),
+            release_health: None,
             execs: Mutex::new(Vec::new()),
             removed: Mutex::new(Vec::new()),
             remove_failures: Mutex::new(0),
@@ -202,6 +224,39 @@ impl RemoteProvisioner for FakeRemote {
     fn kind(&self) -> &'static str {
         self.kind
     }
+    fn max_concurrent_prepares(&self) -> Option<u8> {
+        self.max_concurrent_prepares
+    }
+    fn prewarm_secs(&self) -> Option<u64> {
+        *self.prewarm_secs.lock()
+    }
+    fn prewarm_max_pods(&self) -> u8 {
+        *self.prewarm_max_pods.lock()
+    }
+    fn max_hot_idle(&self) -> Option<u32> {
+        *self.max_hot_idle.lock()
+    }
+    async fn pause_idle(
+        &self,
+        id: &str,
+        labels: &BTreeMap<String, String>,
+        _remaining: std::time::Duration,
+        _idle_left: std::time::Duration,
+    ) -> Result<bool, String> {
+        let gate = self.pause_gate.lock().take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        if !self
+            .instances
+            .lock()
+            .get(id)
+            .is_some_and(|(actual, _)| actual == labels)
+        {
+            return Err("instance changed".into());
+        }
+        self.stop_runtime(id).await.map(|()| true)
+    }
     fn snapshot_capabilities(&self) -> crate::runtime::SnapshotCapabilities {
         *self.snapshot.lock()
     }
@@ -213,6 +268,52 @@ impl RemoteProvisioner for FakeRemote {
     }
     fn may_receive_registry_credentials(&self, registry: &str) -> bool {
         self.delegated.iter().any(|allowed| allowed == registry)
+    }
+    async fn provision_standby(
+        &self,
+        request: &ProvisionRequest,
+        interrupted: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> Result<(String, String), SandboxSpawnError> {
+        let id = self.provision(request).await?;
+        if !self.standby_latency.is_zero() {
+            tokio::time::sleep(self.standby_latency).await;
+        }
+        if *self.delay_standby.lock() {
+            if let Some(cancel) = interrupted {
+                let _ = cancel.await;
+                self.remove(&id).await.unwrap();
+                return Err(SandboxSpawnError::refused(
+                    "sandbox_prewarm_interrupted",
+                    "standby interrupted",
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+        }
+        Ok((id.clone(), id))
+    }
+    async fn standby_ready(
+        &self,
+        id: &str,
+        uid: &str,
+        request: &ProvisionRequest,
+    ) -> Result<bool, String> {
+        if *self.delay_verification.lock() {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        }
+        Ok(id == uid
+            && self
+                .instances
+                .lock()
+                .get(id)
+                .is_some_and(|(labels, running)| *running && labels == &request.labels))
+    }
+    async fn discard_standby(
+        &self,
+        id: &str,
+        _uid: Option<&str>,
+        _request: &ProvisionRequest,
+    ) -> Result<(), String> {
+        self.remove(id).await
     }
     async fn provision(&self, request: &ProvisionRequest) -> Result<String, SandboxSpawnError> {
         self.provisions.lock().push(request.clone());
@@ -248,6 +349,22 @@ impl RemoteProvisioner for FakeRemote {
     ) -> Result<(), SandboxSpawnError> {
         self.released.lock().push(instance.to_string());
         Ok(())
+    }
+
+    async fn release_and_probe(
+        &self,
+        instance: &str,
+        request: &ProvisionRequest,
+    ) -> Result<Option<serde_json::Value>, SandboxSpawnError> {
+        self.release_supervisor(instance, request).await?;
+        Ok(self.release_health.map(|(ready, matches)| {
+            let key = if matches {
+                request.labels["cognia.runtime-key"].as_str()
+            } else {
+                "unrelated"
+            };
+            serde_json::json!({ "ready": ready, "runtimeKey": key })
+        }))
     }
 }
 
@@ -296,6 +413,9 @@ impl ContainerApi for FakeRemote {
 #[async_trait]
 impl SandboxDockerApi for FakeRemote {
     async fn inspect_runtime(&self, id: &str) -> Result<Option<RuntimeContainerState>, String> {
+        if let Some(error) = self.inspect_error.lock().clone() {
+            return Err(error);
+        }
         Ok(self
             .instances
             .lock()
@@ -369,6 +489,7 @@ impl SandboxDockerApi for FakeRemote {
                 finished(
                     serde_json::to_vec(&serde_json::json!({
                         "ready": ready,
+                        "activeConnections": *self.active_connections.lock(),
                         "runtimeKey": labels.get("cognia.runtime-key"),
                     }))
                     .unwrap(),

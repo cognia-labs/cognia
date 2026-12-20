@@ -2,12 +2,10 @@
 //!
 //! One instance is one Pod in the namespace the operator configured:
 //!
-//! - **Bundle injection.** Three init containers from the digest-pinned
-//!   bundle image (built `FROM scratch`, so they run the bundle's own
-//!   `cognia-sandboxd`) stage the core tree and both libc trees into an
-//!   `emptyDir` mounted at `/cognia`; the stage markers let all three share
-//!   it. The main container — the user's image, digest-pinned — mounts it
-//!   read-only. This is ADR-0183's Kubernetes plan without image volumes.
+//! - **Bundle injection.** The pinned bundle's own installer stages core
+//!   and both libc trees into one emptyDir at /cognia. A verified digest
+//!   runs all stages in one init container. Other bundles use three.
+//!   The result is read-only in the user's pinned container (ADR-0183).
 //! - **Start gate.** The main container runs `cognia-sandboxd await-start`,
 //!   which waits for a root-owned marker and then becomes the supervisor
 //!   (`serve`). The driver clones the workspace first and then calls
@@ -64,7 +62,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference,
 use k8s_openapi::ByteString;
 use kube::api::{
     Api, ApiResource, AttachParams, DeleteParams, DynamicObject, ListParams, Patch, PatchParams,
-    PostParams, Preconditions,
+    PostParams, Preconditions, WatchEvent, WatchParams,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -117,7 +115,7 @@ const EXEC_STDIN_QUEUE: usize = 16;
 const EXEC_STREAM_BUFFER: usize = 64 * 1024;
 /// Bound on one API request; the kube client's own read timeout is minutes.
 const API_TIMEOUT: Duration = Duration::from_secs(30);
-/// Bound on `release-start`, which only creates a file.
+/// Transport bound for releasing the gate, including any optional health reply.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often provisioning reads the Pod while waiting for it to run.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -246,6 +244,23 @@ pub struct KubernetesSettings {
     /// scheduling included. 10 to 1800 seconds.
     #[serde(default = "default_ready_timeout")]
     pub pod_ready_timeout_secs: u64,
+    /// Concurrent preparations on this Host, including speculative fills.
+    /// The finishing start still holds its permit when it requests a fill.
+    /// A third permit must stay free for the next foreground start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_prepares: Option<u8>,
+    /// Idle lifetime of each single-use ephemeral standby, in seconds.
+    /// Disabled unless explicitly enabled by the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prewarm_secs: Option<u64>,
+    /// Maximum blank Pods per provider, including in-flight creates. A
+    /// larger cap enables adaptive sizing only when prewarmSecs is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prewarm_max_pods: Option<u8>,
+    /// Exact verified bundle digest supporting "install --stage all".
+    /// Other pins and older bundles keep the three separate stage commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_init_bundle_digest: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +416,31 @@ impl KubernetesSettings {
 }
 
 fn validate_settings(settings: &KubernetesSettings) -> Result<(), String> {
+    if settings
+        .max_concurrent_prepares
+        .is_some_and(|limit| !(3..=8).contains(&limit))
+    {
+        return Err("maxConcurrentPrepares must be between 3 and 8".into());
+    }
+    if let Some(pin) = &settings.single_init_bundle_digest {
+        if cognia_environment::image::validate_digest(pin).is_err()
+            || pin.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            return Err("singleInitBundleDigest must be a lowercase SHA-256 digest".into());
+        }
+    }
+    if settings
+        .prewarm_secs
+        .is_some_and(|secs| !(10..=300).contains(&secs))
+    {
+        return Err("prewarmSecs must be between 10 and 300".into());
+    }
+    if settings
+        .prewarm_max_pods
+        .is_some_and(|cap| !(1..=4).contains(&cap))
+    {
+        return Err("prewarmMaxPods must be between 1 and 4".into());
+    }
     if !is_dns_label(&settings.namespace) {
         return Err(format!(
             "namespace {:?} is not a DNS-1123 label (lowercase letters, digits and '-', 63 at most)",
@@ -696,6 +736,15 @@ pub fn pod_manifest(
             "volumeMounts": [{ "name": BUNDLE_VOLUME, "mountPath": INJECTION_TARGET }],
         })
     };
+    let stages = if settings.single_init_bundle_digest.as_ref() == Some(&request.bundle.digest) {
+        vec![init("bundle-all", &["--stage", "all"])]
+    } else {
+        vec![
+            init("bundle-core", &["--stage", "core"]),
+            init("bundle-glibc", &["--stage", "libc", "--libc", "glibc"]),
+            init("bundle-musl", &["--stage", "libc", "--libc", "musl"]),
+        ]
+    };
     let mut command = vec![
         SANDBOXD.to_string(),
         "await-start".to_string(),
@@ -715,11 +764,7 @@ pub fn pod_manifest(
         "activeDeadlineSeconds": request.lifetime.as_secs().max(1),
         "terminationGracePeriodSeconds": 10,
         "securityContext": { "seccompProfile": { "type": "RuntimeDefault" } },
-        "initContainers": [
-            init("bundle-core", &["--stage", "core"]),
-            init("bundle-glibc", &["--stage", "libc", "--libc", "glibc"]),
-            init("bundle-musl", &["--stage", "libc", "--libc", "musl"]),
-        ],
+        "initContainers": stages,
         "containers": [{
             "name": SANDBOX_CONTAINER,
             "image": request.image.canonical(),
@@ -1569,6 +1614,7 @@ where
 /// before it was handed to the driver.
 struct PodCleanup {
     pods: Option<Api<Pod>>,
+    uid: Option<String>,
     name: String,
 }
 
@@ -1584,11 +1630,12 @@ impl Drop for PodCleanup {
             return;
         };
         let name = std::mem::take(&mut self.name);
+        let uid = self.uid.take();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
                     if let Err(error) =
-                        terminate_pod(&pods, &name, None, DEFAULT_POLL_INTERVAL, TERMINATION_WAIT)
+                        terminate_pod(&pods, &name, uid, DEFAULT_POLL_INTERVAL, TERMINATION_WAIT)
                             .await
                     {
                         log::warn!("kubernetes: cleanup of abandoned instance {name} failed: {error}");
@@ -1666,6 +1713,9 @@ async fn terminate_pod(
     loop {
         match read_pod(pods, name).await? {
             None => return Ok(()),
+            Some(pod) if pod.metadata.uid.is_none() => {
+                return Err(format!("pod {name} has no uid"))
+            }
             Some(pod) if pod.metadata.uid.as_deref() != Some(uid.as_str()) => return Ok(()),
             Some(_) => {}
         }
@@ -1995,12 +2045,13 @@ impl KubernetesProvider {
         name: &str,
         uid: &str,
         plan: &EgressPlan,
-    ) -> Result<(), SandboxSpawnError> {
+    ) -> Result<Option<(EgressPolicy, Preconditions)>, SandboxSpawnError> {
         let owner = owner_reference(name, uid);
         let namespace = &self.settings.namespace;
-        match egress_policy(plan, self.settings.egress) {
-            EgressPolicy::None => Ok(()),
-            policy @ (EgressPolicy::DenyAll | EgressPolicy::AllButMetadata) => {
+        let policy = egress_policy(plan, self.settings.egress);
+        let metadata = match policy {
+            EgressPolicy::None => return Ok(None),
+            EgressPolicy::DenyAll | EgressPolicy::AllButMetadata => {
                 let manifest =
                     network_policy(name, namespace, &self.deployment_selector, &owner, policy)
                         .map_err(|error| {
@@ -2014,8 +2065,8 @@ impl KubernetesProvider {
                         &Patch::Apply(&manifest),
                     ),
                 )
-                .await
-                .map(|_| ())
+                .await?
+                .metadata
             }
             EgressPolicy::CiliumAllowlist => {
                 let manifest = cilium_policy(
@@ -2036,10 +2087,26 @@ impl KubernetesProvider {
                         &Patch::Apply(&manifest),
                     ),
                 )
-                .await
-                .map(|_| ())
+                .await?
+                .metadata
             }
+        };
+        // A replacement may adopt the same policy object, changing its
+        // owner without changing its UID. Clean up only our exact revision.
+        // Otherwise the Pod's owner reference handles garbage collection.
+        let owned = metadata.owner_references.iter().flatten().any(|reference| {
+            reference.kind == "Pod" && reference.name == name && reference.uid == uid
+        });
+        if !owned || metadata.uid.is_none() || metadata.resource_version.is_none() {
+            return Ok(None);
         }
+        Ok(Some((
+            policy,
+            Preconditions {
+                uid: metadata.uid,
+                resource_version: metadata.resource_version,
+            },
+        )))
     }
 
     /// A create whose answer never came may still have landed. Remove the
@@ -2081,73 +2148,247 @@ impl KubernetesProvider {
         }
     }
 
-    async fn wait_ready(&self, apis: &Apis, name: &str) -> Result<(), SandboxSpawnError> {
+    async fn wait_ready(
+        &self,
+        apis: &Apis,
+        name: &str,
+        uid: &str,
+        created: Option<Pod>,
+    ) -> Result<(), SandboxSpawnError> {
+        use futures_util::StreamExt;
+
         let timeout = Duration::from_secs(self.settings.pod_ready_timeout_secs);
         let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let pod = self
-                .call(&format!("reading pod {name}"), apis.pods().get_opt(name))
-                .await?;
-            let Some(pod) = pod else {
-                return Err(SandboxSpawnError::fault(
-                    "sandbox_provider_capacity",
-                    format!("pod {name} was deleted while starting (evicted or removed)"),
-                ));
-            };
+        let pods = apis.pods();
+        let lost = || {
+            SandboxSpawnError::fault(
+                "sandbox_provider_capacity",
+                format!("pod {name} was deleted or replaced while starting (evicted or removed)"),
+            )
+        };
+        let read = || async {
+            self.call(&format!("reading pod {name}"), pods.get_opt(name))
+                .await?
+                .ok_or_else(lost)
+        };
+        // Without a policy write the creation snapshot can seed the watch.
+        // An unversioned or already running response needs a fresh read.
+        let seed = created.filter(|pod| {
+            pod.metadata
+                .resource_version
+                .as_ref()
+                .is_some_and(|v| !v.is_empty() && v != "0")
+                && matches!(classify_pod(pod), PodProgress::Waiting(_))
+        });
+        let mut awaiting_first_event = seed.is_some();
+        let mut pod = match seed {
+            Some(pod) => pod,
+            None => tokio::time::timeout_at(deadline, read())
+                .await
+                .map_err(|_| ready_timeout_error(name, timeout, "Pending"))??,
+        };
+        let mut subscribe = true;
+        let mut events = None;
+        // Reserve a final GET even when a proxy buffers the watch forever.
+        let watch_deadline = deadline - DEFAULT_POLL_INTERVAL;
+        'observe: loop {
+            if pod.metadata.uid.as_deref() != Some(uid)
+                || pod.metadata.name.as_deref() != Some(name)
+                || pod.metadata.deletion_timestamp.is_some()
+            {
+                return Err(lost());
+            }
             let last = match classify_pod(&pod) {
                 PodProgress::Ready => return Ok(()),
                 PodProgress::Failed(error) => return Err(error),
                 PodProgress::Waiting(reason) => reason,
             };
+
             let now = tokio::time::Instant::now();
-            if now >= deadline {
+            let poll_at = (now + self.poll_interval).min(deadline);
+            // If a proxy buffers an open stream, allow at most one extra
+            // poll interval since the last Pod update, handshake included.
+            let quiet = if awaiting_first_event { 1 } else { 2 };
+            let idle_by = (now + DEFAULT_POLL_INTERVAL * quiet).min(watch_deadline);
+            // Subscribe from the snapshot version so a transition between the
+            // read and the watch is replayed. Fall back to polling on a denied
+            // watch, expired history or a closed stream without retry storms.
+            if subscribe {
+                subscribe = false;
+                if let Some(version) = pod
+                    .metadata
+                    .resource_version
+                    .as_deref()
+                    .filter(|v| !v.is_empty())
+                {
+                    let params = WatchParams::default().fields(&format!("metadata.name={name}"));
+                    // A proxy that never returns headers should only cost
+                    // the time until the next ordinary readiness poll.
+                    let connect_by = (now + DEFAULT_POLL_INTERVAL).min(watch_deadline);
+                    if let Ok(Ok(stream)) =
+                        tokio::time::timeout_at(connect_by, pods.watch(&params, version)).await
+                    {
+                        events = Some(Box::pin(stream));
+                    }
+                }
+            }
+            if let Some(stream) = events.as_mut() {
+                while tokio::time::Instant::now() < idle_by {
+                    let event = match tokio::time::timeout_at(idle_by, stream.next()).await {
+                        Ok(Some(Ok(event))) => event,
+                        Err(_) => break,
+                        _ => {
+                            events = None;
+                            break;
+                        }
+                    };
+                    match event {
+                        WatchEvent::Added(next) | WatchEvent::Modified(next) => {
+                            awaiting_first_event = false;
+                            pod = next;
+                            continue 'observe;
+                        }
+                        WatchEvent::Deleted(_) => return Err(lost()),
+                        WatchEvent::Bookmark(_) => continue,
+                        WatchEvent::Error(_) => {
+                            events = None;
+                            break;
+                        }
+                    }
+                }
+            } else if !awaiting_first_event {
+                tokio::time::sleep_until(poll_at).await;
+            }
+            if events.is_none() {
+                awaiting_first_event = false;
+            }
+            if tokio::time::Instant::now() >= deadline {
                 return Err(ready_timeout_error(name, timeout, &last));
             }
-            tokio::time::sleep(self.poll_interval.min(deadline - now)).await;
+            let latest = tokio::time::timeout_at(deadline, read())
+                .await
+                .map_err(|_| ready_timeout_error(name, timeout, &last))??;
+            // A long init or image pull can legitimately produce no updates.
+            // Keep the stream across an unchanged safety read. If the read got
+            // ahead of the stream, discard potentially stale buffered events.
+            if tokio::time::Instant::now() >= watch_deadline {
+                events = None;
+            } else if events.is_some()
+                && latest.metadata.resource_version != pod.metadata.resource_version
+            {
+                // Rejoin at the newer version. This can only happen after
+                // a successful watch and a full quiet interval.
+                events = None;
+                subscribe = true;
+            }
+            pod = latest;
         }
     }
 
-    async fn delete_policies(&self, apis: &Apis, name: &str) {
-        let params = DeleteParams::default();
-        let network =
-            tokio::time::timeout(API_TIMEOUT, apis.network_policies().delete(name, &params)).await;
-        if let Ok(Err(error)) = network {
-            if !is_not_found(&error) {
+    async fn delete_policy(
+        &self,
+        apis: &Apis,
+        name: &str,
+        policy: EgressPolicy,
+        preconditions: Preconditions,
+    ) {
+        let params = DeleteParams {
+            preconditions: Some(preconditions),
+            ..DeleteParams::default()
+        };
+        let delete = async {
+            match policy {
+                EgressPolicy::None => Ok(()),
+                EgressPolicy::DenyAll | EgressPolicy::AllButMetadata => apis
+                    .network_policies()
+                    .delete(name, &params)
+                    .await
+                    .map(drop),
+                EgressPolicy::CiliumAllowlist => {
+                    apis.cilium_policies().delete(name, &params).await.map(drop)
+                }
+            }
+        };
+        if let Ok(Err(error)) = tokio::time::timeout(API_TIMEOUT, delete).await {
+            if !is_not_found(&error) && !is_conflict(&error) {
                 log::warn!("kubernetes: deleting network policy {name} failed: {error}");
             }
         }
-        if self.settings.egress == KubernetesEgressMode::Cilium {
-            let cilium =
-                tokio::time::timeout(API_TIMEOUT, apis.cilium_policies().delete(name, &params))
-                    .await;
-            if let Ok(Err(error)) = cilium {
-                if !is_not_found(&error) {
-                    log::warn!("kubernetes: deleting Cilium policy {name} failed: {error}");
-                }
-            }
+    }
+
+    async fn release_start(
+        &self,
+        instance: &str,
+        probe: bool,
+    ) -> Result<Option<Value>, SandboxSpawnError> {
+        let command = vec![
+            SANDBOXD.to_string(),
+            "release-start".to_string(),
+            "--marker".to_string(),
+            START_MARKER.to_string(),
+        ];
+        let outcome =
+            tokio::time::timeout(RELEASE_TIMEOUT, self.exec_status(instance, command, probe))
+                .await
+                .map_err(|_| {
+                    SandboxSpawnError::fault(
+                        "sandbox_provider_unreachable",
+                        format!("releasing the supervisor of {instance} timed out"),
+                    )
+                })?
+                .map_err(|error| {
+                    SandboxSpawnError::fault(
+                        "sandbox_provider_unreachable",
+                        format!("releasing the supervisor of {instance}: {error}"),
+                    )
+                })?;
+        match outcome {
+            (Some(0), _, health) => Ok(health),
+            (code, stderr, _) => Err(SandboxSpawnError::refused(
+                "sandbox_bundle_unsupported",
+                format!(
+                    "release-start in {instance} exited {}{}",
+                    code.map_or_else(|| "without a status".to_string(), |code| code.to_string()),
+                    if stderr.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {stderr}")
+                    }
+                ),
+            )),
         }
     }
 
-    /// Run one command to completion and collect its exit code and stderr.
+    /// Request health via the existing stdin frame. Older bundles ignore
+    /// the flag and return no body, preserving the separate health check.
     async fn exec_status(
         &self,
         instance: &str,
         command: Vec<String>,
-    ) -> Result<(Option<i64>, String), String> {
+        probe: bool,
+    ) -> Result<(Option<i64>, String, Option<Value>), String> {
         let mut running = self
             .exec_runtime(RunnerExecSpec {
                 workspace_env: BTreeMap::new(),
                 container_id: instance.to_string(),
                 command,
-                env: Vec::new(),
+                env: if probe {
+                    vec!["COGNIA_SANDBOXD_RELEASE_HEALTH=1".into()]
+                } else {
+                    vec![]
+                },
                 working_dir: "/".to_string(),
             })
             .await?;
         drop(running.stdin);
         let mut stderr = Vec::new();
+        let mut body = probe.then(Vec::new);
         while let Some(event) = running.events.recv().await {
             match event {
-                RunnerEvent::Stdout(_) => {}
+                RunnerEvent::Stdout(bytes) => match &mut body {
+                    Some(out) if out.len() + bytes.len() <= 4096 => out.extend(bytes),
+                    _ => body = None,
+                },
                 RunnerEvent::Stderr(bytes) => {
                     stderr.extend_from_slice(&bytes);
                     if stderr.len() > 4096 {
@@ -2155,7 +2396,12 @@ impl KubernetesProvider {
                     }
                 }
                 RunnerEvent::Exited { code } => {
-                    return Ok((code, String::from_utf8_lossy(&stderr).trim().to_string()))
+                    let health = body.and_then(|out| serde_json::from_slice(&out).ok());
+                    return Ok((
+                        code,
+                        String::from_utf8_lossy(&stderr).trim().to_string(),
+                        health,
+                    ));
                 }
             }
         }
@@ -2229,7 +2475,77 @@ impl RemoteProvisioner for KubernetesProvider {
             .map(|class| format!("runtimeClassName={class}"))
     }
 
+    fn max_concurrent_prepares(&self) -> Option<u8> {
+        self.settings.max_concurrent_prepares
+    }
+
+    fn prewarm_secs(&self) -> Option<u64> {
+        self.settings.prewarm_secs
+    }
+
+    fn prewarm_max_pods(&self) -> u8 {
+        self.settings.prewarm_max_pods.unwrap_or(1)
+    }
+
+    async fn standby_ready(
+        &self,
+        name: &str,
+        uid: &str,
+        request: &ProvisionRequest,
+    ) -> Result<bool, String> {
+        let pods = self.apis().await?.pods();
+        let Some(pod) = read_pod(&pods, name).await? else {
+            return Ok(false);
+        };
+        Ok(pod.metadata.uid.as_deref() == Some(uid)
+            && pod.metadata.deletion_timestamp.is_none()
+            && decode_labels(&pod.metadata)? == request.labels
+            && matches!(classify_pod(&pod), PodProgress::Ready))
+    }
+
+    async fn discard_standby(
+        &self,
+        name: &str,
+        uid: Option<&str>,
+        request: &ProvisionRequest,
+    ) -> Result<(), String> {
+        let pods = self.apis().await?.pods();
+        let Some(current) = read_pod(&pods, name).await? else {
+            return Ok(());
+        };
+        let current_uid = current
+            .metadata
+            .uid
+            .as_deref()
+            .ok_or_else(|| format!("{name} has no UID"))?;
+        match uid {
+            Some(expected) if expected != current_uid => return Ok(()),
+            // Lost response. Only the exact random runtime and deployment
+            // named by the request can be ours.
+            None if decode_labels(&current.metadata)? != request.labels => return Ok(()),
+            _ => {}
+        }
+        terminate_pod(
+            &pods,
+            name,
+            Some(current_uid.into()),
+            self.poll_interval,
+            TERMINATION_WAIT,
+        )
+        .await
+    }
+
     async fn provision(&self, request: &ProvisionRequest) -> Result<String, SandboxSpawnError> {
+        self.provision_standby(request, None)
+            .await
+            .map(|(name, _)| name)
+    }
+
+    async fn provision_standby(
+        &self,
+        request: &ProvisionRequest,
+        interrupted: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> Result<(String, String), SandboxSpawnError> {
         let runtime_class = runtime_class_for(request.tier, &self.settings)?;
         let apis = self.apis_or_fault().await?;
         let pull_secrets = self.ensure_pull_secrets(&apis, request).await?;
@@ -2281,87 +2597,86 @@ impl RemoteProvisioner for KubernetesProvider {
         };
         let cleanup = PodCleanup {
             pods: Some(pods.clone()),
+            uid: created.metadata.uid.clone(),
             name: name.clone(),
         };
+        let mut applied = None;
+        let created_uid = created.metadata.uid.clone();
         let prepared = async {
-            let uid = created.metadata.uid.clone().ok_or_else(|| {
+            let uid = created_uid.as_deref().ok_or_else(|| {
                 SandboxSpawnError::fault(
                     "sandbox_provider_rejected",
                     format!("the API server created pod {name} without a uid"),
                 )
             })?;
-            self.apply_egress_policy(&apis, &name, &uid, &request.egress)
+            applied = self
+                .apply_egress_policy(&apis, &name, uid, &request.egress)
                 .await?;
-            self.wait_ready(&apis, &name).await
+            // A watch could replay Running followed by deletion during the
+            // PATCH. Even a write without cleanup preconditions needs a GET.
+            let seed = matches!(
+                egress_policy(&request.egress, self.settings.egress),
+                EgressPolicy::None
+            )
+            .then_some(created);
+            let ready = self.wait_ready(&apis, &name, uid, seed);
+            // Never cancel a create with an unknown result. Cutting only
+            // the wait short leaves normal UID-protected cleanup intact.
+            match interrupted {
+                Some(cancel) => tokio::select! {
+                    biased;
+                    _ = cancel => Err(SandboxSpawnError::refused(
+                        "sandbox_prewarm_interrupted",
+                        "foreground demand interrupted standby readiness",
+                    )),
+                    result = ready => result,
+                },
+                None => ready.await,
+            }
         }
         .await;
         match prepared {
             Ok(()) => {
                 cleanup.disarm();
-                Ok(name)
+                Ok((name, created_uid.expect("ready Pod UID checked above")))
             }
             Err(error) => {
-                cleanup.disarm();
                 // Unconfirmed, the Pod stays listed under this request's
                 // runtime key, and the driver tracks it until it is gone.
                 if let Err(cleanup_error) = terminate_pod(
                     &pods,
                     &name,
-                    created.metadata.uid.clone(),
+                    created_uid,
                     self.poll_interval,
                     TERMINATION_WAIT,
                 )
                 .await
                 {
                     log::warn!("kubernetes: {cleanup_error}");
+                } else if let Some((policy, preconditions)) = applied {
+                    self.delete_policy(&apis, &name, policy, preconditions)
+                        .await;
                 }
-                self.delete_policies(&apis, &name).await;
+                cleanup.disarm();
                 Err(error)
             }
         }
     }
-
 
     async fn release_supervisor(
         &self,
         instance: &str,
         _request: &ProvisionRequest,
     ) -> Result<(), SandboxSpawnError> {
-        let command = vec![
-            SANDBOXD.to_string(),
-            "release-start".to_string(),
-            "--marker".to_string(),
-            START_MARKER.to_string(),
-        ];
-        let outcome = tokio::time::timeout(RELEASE_TIMEOUT, self.exec_status(instance, command))
-            .await
-            .map_err(|_| {
-                SandboxSpawnError::fault(
-                    "sandbox_provider_unreachable",
-                    format!("releasing the supervisor of {instance} timed out"),
-                )
-            })?
-            .map_err(|error| {
-                SandboxSpawnError::fault(
-                    "sandbox_provider_unreachable",
-                    format!("releasing the supervisor of {instance}: {error}"),
-                )
-            })?;
-        match outcome {
-            (Some(0), _) => Ok(()),
-            (code, stderr) => Err(SandboxSpawnError::refused(
-                "sandbox_bundle_unsupported",
-                format!(
-                    "release-start in {instance} exited {}{}",
-                    code.map_or_else(|| "without a status".to_string(), |code| code.to_string()),
-                    if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {stderr}")
-                    }
-                ),
-            )),
-        }
+        self.release_start(instance, false).await.map(drop)
+    }
+
+    async fn release_and_probe(
+        &self,
+        instance: &str,
+        _request: &ProvisionRequest,
+    ) -> Result<Option<Value>, SandboxSpawnError> {
+        self.release_start(instance, true).await
     }
 }
 
@@ -2382,14 +2697,28 @@ impl ContainerApi for KubernetesProvider {
 
     async fn kill(&self, container_id: &str) -> Result<(), String> {
         let pods = self.apis().await?.pods();
-        terminate_pod(&pods, container_id, None, self.poll_interval, TERMINATION_WAIT).await
+        terminate_pod(
+            &pods,
+            container_id,
+            None,
+            self.poll_interval,
+            TERMINATION_WAIT,
+        )
+        .await
     }
 
     /// Succeeds only once the instance has ended ([`terminate_pod`]); the
     /// driver records it destroyed and frees its slot on that answer.
     async fn remove(&self, container_id: &str) -> Result<(), String> {
         let pods = self.apis().await?.pods();
-        terminate_pod(&pods, container_id, None, self.poll_interval, TERMINATION_WAIT).await
+        terminate_pod(
+            &pods,
+            container_id,
+            None,
+            self.poll_interval,
+            TERMINATION_WAIT,
+        )
+        .await
     }
 
     async fn labels(&self, container_id: &str) -> Result<Option<BTreeMap<String, String>>, String> {
@@ -2442,16 +2771,17 @@ impl SandboxDockerApi for KubernetesProvider {
         // A Pod being deleted may still report Running until its kubelet
         // stops it; it is never an instance to reuse.
         let terminating = pod.metadata.deletion_timestamp.is_some();
-        let running = !terminating && pod.status.as_ref().is_some_and(|status| {
-            status.phase.as_deref() == Some("Running")
-                && status.container_statuses.iter().flatten().any(|container| {
-                    container.name == SANDBOX_CONTAINER
-                        && container
-                            .state
-                            .as_ref()
-                            .is_some_and(|state| state.running.is_some())
-                })
-        });
+        let running = !terminating
+            && pod.status.as_ref().is_some_and(|status| {
+                status.phase.as_deref() == Some("Running")
+                    && status.container_statuses.iter().flatten().any(|container| {
+                        container.name == SANDBOX_CONTAINER
+                            && container
+                                .state
+                                .as_ref()
+                                .is_some_and(|state| state.running.is_some())
+                    })
+            });
         Ok(Some(RuntimeContainerState {
             running,
             labels,
@@ -2608,6 +2938,10 @@ mod tests {
             node_selector: BTreeMap::new(),
             service_account_name: None,
             pod_ready_timeout_secs: 10,
+            prewarm_secs: None,
+            prewarm_max_pods: None,
+            max_concurrent_prepares: None,
+            single_init_bundle_digest: None,
         }
     }
 
@@ -2756,6 +3090,13 @@ mod tests {
         assert_eq!(parsed.connection, KubernetesConnection::Kubeconfig);
         assert_eq!(parsed.egress, KubernetesEgressMode::NetworkPolicy);
         assert_eq!(parsed.pod_ready_timeout_secs, 180);
+        assert_eq!(parsed.prewarm_secs, None);
+        assert_eq!(parsed.prewarm_max_pods, None);
+        let mut enabled = parsed.clone();
+        enabled.prewarm_secs = Some(30);
+        assert!(validate_settings(&enabled).is_ok());
+        enabled.prewarm_secs = Some(301);
+        assert!(validate_settings(&enabled).is_err());
         assert_eq!(parsed.runtime_classes, RuntimeClassMap::default());
         assert!(parsed.node_selector.is_empty());
 
@@ -2797,6 +3138,30 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn preparation_limit_is_bounded_and_optional() {
+        for limit in [0, 1, 2, 3, 4, 8, 9, 255] {
+            let value = json!({
+                "namespace": "sbx", "connection": "inCluster", "maxConcurrentPrepares": limit
+            });
+            let config: KubernetesSettings = serde_json::from_value(value.clone()).unwrap();
+            let valid = KubernetesProvider::validate(&config);
+            if (3..=8).contains(&limit) {
+                assert!(valid.is_ok());
+                assert_eq!(
+                    serde_json::to_value(config).unwrap()["maxConcurrentPrepares"],
+                    limit
+                );
+            } else {
+                assert!(valid.unwrap_err().contains("maxConcurrentPrepares"));
+            }
+        }
+        assert!(serde_json::to_value(settings())
+            .unwrap()
+            .get("maxConcurrentPrepares")
+            .is_none());
     }
 
     #[test]
@@ -2994,6 +3359,59 @@ mod tests {
     }
 
     // -- manifests -----------------------------------------------------------
+
+    #[test]
+    fn desktop_round_trips_the_verified_pin_and_rejects_bad_updates() {
+        use crate::desktop::DesktopRemoteSandboxes;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DesktopRemoteSandboxes::empty();
+        config.providers = serde_json::from_value(json!({
+            "version": 1,
+            "providers": [{
+                "id": "test", "kind": "kubernetes",
+                "settings": {
+                    "namespace": "sandbox", "connection": "inCluster",
+                    "singleInitBundleDigest": digest('b')
+                }
+            }]
+        }))
+        .unwrap();
+        config.save(dir.path()).unwrap();
+        let loaded = DesktopRemoteSandboxes::load(dir.path()).unwrap();
+        assert_eq!(loaded, config);
+        config.providers.providers[0].settings["singleInitBundleDigest"] = json!("latest");
+        assert!(config.save(dir.path()).is_err());
+        assert_eq!(DesktopRemoteSandboxes::load(dir.path()).unwrap(), loaded);
+    }
+
+    #[test]
+    fn single_init_only_for_exact_compatible_bundle() {
+        let original = settings();
+        let legacy = manifest_json(&request(), &original, None, &[]);
+        let configured = |digest: &str| {
+            let mut value = serde_json::to_value(&original).unwrap();
+            value["singleInitBundleDigest"] = json!(digest);
+            serde_json::from_value::<KubernetesSettings>(value).unwrap()
+        };
+        let selected = configured(&digest('b'));
+        validate_settings(&selected).unwrap();
+        let mut combined = manifest_json(&request(), &selected, None, &[]);
+        let stages = &combined["spec"]["initContainers"];
+        assert_eq!(stages.as_array().unwrap().len(), 1);
+        let mut expected = legacy["spec"]["initContainers"][0].clone();
+        expected["name"] = json!("bundle-all");
+        expected["command"][3] = json!("all");
+        assert_eq!(stages[0], expected);
+        combined["spec"]["initContainers"] = legacy["spec"]["initContainers"].clone();
+        assert_eq!(combined, legacy);
+        assert_eq!(
+            manifest_json(&request(), &configured(&digest('c')), None, &[]),
+            legacy
+        );
+        for bad in ["", "latest", "sha256:aa", &digest('B')] {
+            assert!(validate_settings(&configured(bad)).is_err());
+        }
+    }
 
     #[test]
     fn the_pod_stages_the_bundle_with_three_locked_down_init_containers() {
@@ -4131,6 +4549,11 @@ users:
             pub pods: BTreeMap<String, Value>,
             /// Statuses served on successive reads of a pod; the last sticks.
             pub statuses: VecDeque<Value>,
+            pub watch: Option<Result<Value, u16>>,
+            pub watch_delay: std::time::Duration,
+            pub silent_watch: bool,
+            pub advance_during_watch: bool,
+            pub event_delay: std::time::Duration,
             pub create_error: Option<(u16, &'static str, String)>,
             pub fail_everything: Option<u16>,
             pub secrets: BTreeMap<String, Value>,
@@ -4202,6 +4625,7 @@ users:
             let mut object: Value = serde_json::from_slice(body).expect("apply body is JSON");
             *next_uid += 1;
             object["metadata"]["uid"] = json!(format!("uid-{next_uid}"));
+            object["metadata"]["resourceVersion"] = json!("original");
             store.insert(name.to_string(), object.clone());
             ok(StatusCode::OK, &object)
         }
@@ -4213,6 +4637,23 @@ users:
             }
         }
 
+        fn remove_policy(
+            store: &mut BTreeMap<String, Value>,
+            name: &str,
+            body: &Bytes,
+        ) -> Response {
+            let params: Value = serde_json::from_slice(body).unwrap();
+            if let Some(policy) = store.get(name) {
+                for field in ["uid", "resourceVersion"] {
+                    let expected = &params["preconditions"][field];
+                    if !expected.is_null() && expected != &policy["metadata"][field] {
+                        return status(409, "Conflict", "policy changed");
+                    }
+                }
+            }
+            remove(store, name)
+        }
+
         async fn handle(
             State(cluster): State<Shared>,
             method: Method,
@@ -4222,7 +4663,12 @@ users:
             let unanswered = method == Method::POST
                 && uri.path().ends_with("/pods")
                 && cluster.lock().unanswered_creates;
+            let watch = uri.query().is_some_and(|query| query.contains("watch="));
             let response = respond(&cluster, method, uri, body);
+            let delay = cluster.lock().watch_delay;
+            if watch && !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             if unanswered {
                 // The create landed; its answer arrives after the client gave up.
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -4261,6 +4707,9 @@ users:
                     }
                     c.next_uid += 1;
                     pod["metadata"]["uid"] = json!(format!("uid-{}", c.next_uid));
+                    if c.watch.is_some() {
+                        pod["metadata"]["resourceVersion"] = json!("23");
+                    }
                     pod["status"] = c
                         .statuses
                         .front()
@@ -4270,6 +4719,49 @@ users:
                     ok(StatusCode::CREATED, &pod)
                 }
                 (Method::GET, ["api", "v1", "namespaces", _, "pods"]) => {
+                    if query.contains_key("watch") {
+                        if c.silent_watch || c.advance_during_watch {
+                            if std::mem::take(&mut c.advance_during_watch) {
+                                c.pods.get_mut(super::NAME).unwrap()["metadata"]
+                                    ["resourceVersion"] = json!("23b");
+                            }
+                            return Response::new(axum::body::Body::from_stream(
+                                futures_util::stream::pending::<Result<Bytes, std::io::Error>>(),
+                            ));
+                        }
+                        return match c.watch.as_ref().expect("a scripted watch") {
+                            Ok(event) => {
+                                // A different Pod can reuse the name and take
+                                // over the existing policy with a fresh version.
+                                let metadata = &event["object"]["metadata"];
+                                let name = metadata["name"].as_str().unwrap();
+                                let pod = c.pods.get_mut(name).unwrap();
+                                if pod["metadata"]["uid"] != metadata["uid"] {
+                                    pod["metadata"]["uid"] = metadata["uid"].clone();
+                                    for policy in [&mut c.policies, &mut c.cilium] {
+                                        if let Some(object) = policy.get_mut(name) {
+                                            object["metadata"]["ownerReferences"][0]["uid"] =
+                                                metadata["uid"].clone();
+                                            object["metadata"]["resourceVersion"] =
+                                                json!("updated");
+                                        }
+                                    }
+                                }
+                                let delay = c.event_delay;
+                                if !delay.is_zero() {
+                                    let line = Bytes::from(format!("{event}\n"));
+                                    return Response::new(axum::body::Body::from_stream(
+                                        futures_util::stream::once(async move {
+                                            tokio::time::sleep(delay).await;
+                                            Ok::<_, std::io::Error>(line)
+                                        }),
+                                    ));
+                                }
+                                ok(StatusCode::OK, event)
+                            }
+                            Err(code) => status(*code, "WatchFailed", "watch unavailable"),
+                        };
+                    }
                     let selector = query.get("labelSelector").cloned().unwrap_or_default();
                     let items: Vec<Value> = c
                         .pods
@@ -4339,7 +4831,7 @@ users:
                 (
                     Method::DELETE,
                     ["apis", "networking.k8s.io", "v1", "namespaces", _, "networkpolicies", name],
-                ) => remove(&mut c.policies, name),
+                ) => remove_policy(&mut c.policies, name, &body),
                 (
                     Method::PATCH,
                     ["apis", "cilium.io", "v2", "namespaces", _, "ciliumnetworkpolicies", name],
@@ -4347,7 +4839,7 @@ users:
                 (
                     Method::DELETE,
                     ["apis", "cilium.io", "v2", "namespaces", _, "ciliumnetworkpolicies", name],
-                ) => remove(&mut c.cilium, name),
+                ) => remove_policy(&mut c.cilium, name, &body),
                 (Method::GET, ["apis", "node.k8s.io", "v1", "runtimeclasses", name]) => {
                     if c.runtime_classes.contains(*name) {
                         ok(
@@ -4665,6 +5157,314 @@ users:
             .collect()
     }
 
+    /// Compare both observers against one existing Pod. Requires a disposable
+    /// namespace and a pending Pod whose main container is named "sandbox".
+    /// No resources are created, updated or deleted by this test.
+    #[tokio::test]
+    #[ignore = "requires a test kubeconfig and a starting Pod"]
+    async fn live_compare_pod_readiness() {
+        let kubeconfig = std::fs::read_to_string(std::env::var("KUBECONFIG").unwrap()).unwrap();
+        let name = std::env::var("COGNIA_BENCH_POD").unwrap();
+        let uid = std::env::var("COGNIA_BENCH_UID").unwrap();
+        let settings = KubernetesSettings {
+            connection: KubernetesConnection::Kubeconfig,
+            namespace: std::env::var("COGNIA_BENCH_NAMESPACE").unwrap(),
+            pod_ready_timeout_secs: 60,
+            ..settings()
+        };
+        let provider = KubernetesProvider::connect(settings, Some(kubeconfig), DEPLOYMENT)
+            .await
+            .unwrap();
+        let apis = provider.apis().await.unwrap();
+        let pods = apis.pods();
+        let start = std::time::Instant::now();
+        let poll = async {
+            let mut reads = 0;
+            loop {
+                let pod = pods.get(&name).await.unwrap();
+                reads += 1;
+                assert_eq!(pod.metadata.uid.as_deref(), Some(uid.as_str()));
+                match classify_pod(&pod) {
+                    PodProgress::Ready => return (reads, start.elapsed()),
+                    PodProgress::Waiting(_) => tokio::time::sleep(DEFAULT_POLL_INTERVAL).await,
+                    PodProgress::Failed(error) => panic!("{error:?}"),
+                }
+            }
+        };
+        let watch = async {
+            provider.wait_ready(&apis, &name, &uid, None).await.unwrap();
+            start.elapsed()
+        };
+        let (poll, observed) =
+            tokio::join!(tokio::time::timeout(Duration::from_secs(60), poll), watch);
+        let (reads, legacy) = poll.unwrap();
+        assert!(reads > 1, "Pod already Running at first read");
+        eprintln!(
+            "pod={name} legacy_ms={} reads={reads} observer_ms={}",
+            legacy.as_millis(),
+            observed.as_millis()
+        );
+    }
+
+    fn watch_event(kind: &str, uid: &str) -> Value {
+        json!({
+            "type": kind,
+            "object": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": { "name": NAME, "uid": uid, "resourceVersion": "24" },
+                "status": running_status(),
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn remote_start_rechecks_the_pod_after_writing_network_policy() {
+        let cluster = cluster();
+        cluster.lock().statuses = VecDeque::from([json!({ "phase": "Pending" }), running_status()]);
+        cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "uid-1")));
+        provider(&cluster).provision(&request()).await.unwrap();
+        assert_eq!(
+            requests(&cluster, "GET /api/v1/namespaces/sbx/pods/").len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_start_watches_only_the_created_pod_from_its_creation_version() {
+        let cluster = cluster();
+        cluster.lock().statuses = VecDeque::from([json!({ "phase": "Pending" }), running_status()]);
+        cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "uid-1")));
+        let mut config = settings();
+        config.egress = KubernetesEgressMode::None;
+        let mut req = request();
+        req.egress.tier = EgressTier::On;
+        provider_with(&cluster, config)
+            .provision(&req)
+            .await
+            .unwrap();
+        let watches = requests(&cluster, "GET /api/v1/namespaces/sbx/pods?");
+        assert_eq!(watches.len(), 1);
+        assert!(watches[0].contains("resourceVersion=23"));
+        assert!(watches[0].contains(&format!("fieldSelector=metadata.name%3D{NAME}")));
+        assert_eq!(
+            requests(&cluster, "GET /api/v1/namespaces/sbx/pods/").len(),
+            0
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_start_denied_creation_watch_reads_before_sleeping() {
+        for status in [403, 410] {
+            let cluster = cluster();
+            cluster.lock().statuses =
+                VecDeque::from([json!({ "phase": "Pending" }), running_status()]);
+            cluster.lock().watch = Some(Err(status));
+            let mut config = settings();
+            config.egress = KubernetesEgressMode::None;
+            let mut req = request();
+            req.egress.tier = EgressTier::On;
+            let mut provider = provider_with(&cluster, config);
+            provider.poll_interval = DEFAULT_POLL_INTERVAL;
+            let start = tokio::time::Instant::now();
+            provider.provision(&req).await.unwrap();
+            // The first GET returns Pending. Only the second should wait.
+            assert!(start.elapsed() < DEFAULT_POLL_INTERVAL * 2);
+            assert_eq!(
+                requests(&cluster, "GET /api/v1/namespaces/sbx/pods?").len(),
+                1
+            );
+            assert_eq!(
+                requests(&cluster, "GET /api/v1/namespaces/sbx/pods/").len(),
+                2
+            );
+            assert_eq!(
+                requests(&cluster, "POST /api/v1/namespaces/sbx/pods").len(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_start_denied_or_expired_watch_falls_back_to_polling_once() {
+        for status in [403, 410] {
+            let cluster = cluster();
+            cluster.lock().statuses = VecDeque::from([
+                json!({ "phase": "Pending" }),
+                json!({ "phase": "Pending" }),
+                running_status(),
+            ]);
+            cluster.lock().watch = Some(Err(status));
+            provider(&cluster).provision(&request()).await.unwrap();
+            assert_eq!(
+                requests(&cluster, "GET /api/v1/namespaces/sbx/pods?").len(),
+                1
+            );
+            assert_eq!(
+                requests(&cluster, "GET /api/v1/namespaces/sbx/pods/").len(),
+                3
+            );
+            assert_eq!(
+                requests(&cluster, "POST /api/v1/namespaces/sbx/pods").len(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_start_resumes_after_a_safety_read_overtakes_the_watch() {
+        let cluster = cluster();
+        cluster.lock().statuses = VecDeque::from([json!({ "phase": "Pending" })]);
+        cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "uid-1")));
+        cluster.lock().advance_during_watch = true;
+        let mut settings = settings();
+        settings.pod_ready_timeout_secs = 10;
+        let provider = KubernetesProvider::from_client(
+            mock::client(cluster.clone()),
+            settings,
+            DEPLOYMENT,
+            DEFAULT_POLL_INTERVAL,
+        );
+        provider.provision(&request()).await.unwrap();
+        let watches = requests(&cluster, "GET /api/v1/namespaces/sbx/pods?");
+        assert_eq!(watches.len(), 2);
+        assert!(watches[1].contains("resourceVersion=23b"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_start_keeps_a_quiet_watch_across_an_unchanged_read() {
+        let cluster = cluster();
+        cluster.lock().statuses = VecDeque::from([json!({ "phase": "Pending" })]);
+        cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "uid-1")));
+        cluster.lock().event_delay = Duration::from_millis(2300);
+        let mut settings = settings();
+        settings.pod_ready_timeout_secs = 10;
+        let provider = KubernetesProvider::from_client(
+            mock::client(cluster.clone()),
+            settings,
+            DEPLOYMENT,
+            DEFAULT_POLL_INTERVAL,
+        );
+        provider.provision(&request()).await.unwrap();
+        assert_eq!(
+            requests(&cluster, "GET /api/v1/namespaces/sbx/pods/").len(),
+            2
+        );
+        assert_eq!(
+            requests(&cluster, "GET /api/v1/namespaces/sbx/pods?").len(),
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_start_a_stalled_watch_leaves_time_for_a_final_read() {
+        for delayed_headers in [true, false] {
+            let cluster = cluster();
+            cluster.lock().statuses =
+                VecDeque::from([json!({ "phase": "Pending" }), running_status()]);
+            cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "uid-1")));
+            if delayed_headers {
+                cluster.lock().watch_delay = Duration::from_secs(60);
+            } else {
+                cluster.lock().silent_watch = true;
+            }
+            let mut settings = settings();
+            settings.pod_ready_timeout_secs = 180;
+            let start = tokio::time::Instant::now();
+            provider_with(&cluster, settings)
+                .provision(&request())
+                .await
+                .unwrap();
+            assert!(
+                start.elapsed() <= DEFAULT_POLL_INTERVAL * 2,
+                "{:?}",
+                start.elapsed()
+            );
+            assert_eq!(
+                requests(&cluster, "GET /api/v1/namespaces/sbx/pods/").len(),
+                2
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_start_an_abandoned_watch_cannot_delete_a_replacement() {
+        let cluster = cluster();
+        cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "uid-1")));
+        cluster.lock().watch_delay = Duration::from_secs(60);
+        let provider = provider(&cluster);
+        let req = request();
+        {
+            let mut provision = provider.provision(&req);
+            tokio::select! {
+                result = &mut provision => panic!("expected a pending watch, got {result:?}"),
+                _ = async {
+                    while requests(&cluster, "GET /api/v1/namespaces/sbx/pods?").is_empty() {
+                        tokio::task::yield_now().await;
+                    }
+                } => {}
+            }
+            cluster.lock().pods.get_mut(NAME).unwrap()["metadata"]["uid"] = json!("replacement");
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while cluster.lock().pod_deletes.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let state = cluster.lock();
+        assert_eq!(state.pod_deletes[0].2.as_deref(), Some("uid-1"));
+        assert_eq!(state.pods[NAME]["metadata"]["uid"], "replacement");
+    }
+
+    #[tokio::test]
+    async fn remote_start_replacement_keeps_its_own_network_policy() {
+        for cilium in [false, true] {
+            let cluster = cluster();
+            cluster.lock().watch = Some(Ok(watch_event("MODIFIED", "replacement")));
+            let mut settings = settings();
+            let mut req = request();
+            if cilium {
+                settings.egress = KubernetesEgressMode::Cilium;
+                req.egress = plan(EgressTier::Allowlist, &["example.com"]);
+            }
+            let result = provider_with(&cluster, settings).provision(&req).await;
+            assert_eq!(result.unwrap_err().code, "sandbox_provider_capacity");
+            let state = cluster.lock();
+            assert_eq!(state.pods[NAME]["metadata"]["uid"], "replacement");
+            let policies = if cilium {
+                &state.cilium
+            } else {
+                &state.policies
+            };
+            assert!(
+                policies.contains_key(NAME),
+                "replacement policy was deleted"
+            );
+            assert_eq!(
+                policies[NAME]["metadata"]["ownerReferences"][0]["uid"],
+                "replacement"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_start_watch_never_adopts_a_deleted_or_replaced_pod() {
+        for event in [
+            watch_event("DELETED", "uid-1"),
+            watch_event("MODIFIED", "uid-2"),
+        ] {
+            let cluster = cluster();
+            cluster.lock().statuses =
+                VecDeque::from([json!({ "phase": "Pending" }), running_status()]);
+            cluster.lock().watch = Some(Ok(event));
+            let error = provider(&cluster).provision(&request()).await.unwrap_err();
+            assert_eq!(error.code, "sandbox_provider_capacity");
+            assert_eq!(cluster.lock().pod_deletes[0].2.as_deref(), Some("uid-1"));
+        }
+    }
+
     #[tokio::test]
     async fn provisioning_creates_the_pod_and_its_policy_then_waits_for_it() {
         let cluster = cluster();
@@ -4965,6 +5765,62 @@ users:
     }
 
     #[tokio::test]
+    async fn interrupted_standby_still_confirms_uid_guarded_removal() {
+        let cluster = cluster_running();
+        let p = provider(&cluster);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(()).unwrap();
+        let error = p.provision_standby(&request(), Some(rx)).await.unwrap_err();
+        assert_eq!(error.code, "sandbox_prewarm_interrupted");
+        let state = cluster.lock();
+        assert!(state.pods.is_empty());
+        assert_eq!(state.pod_deletes.len(), 1);
+        assert!(state.pod_deletes[0].2.is_some());
+    }
+
+    #[tokio::test]
+    async fn standby_rechecks_ownership_and_never_removes_a_replacement() {
+        let cluster = cluster_running();
+        let p = provider(&cluster);
+        let mut req = request();
+        let (name, uid) = p.provision_standby(&req, None).await.unwrap();
+        assert!(p.standby_ready(&name, &uid, &req).await.unwrap());
+        req.labels.insert("another-owner".into(), "test".into());
+        assert!(!p.standby_ready(&name, &uid, &req).await.unwrap());
+        p.discard_standby(&name, None, &req).await.unwrap();
+        assert!(cluster.lock().pod_deletes.is_empty());
+        let req = request();
+        cluster.lock().pods.get_mut(NAME).unwrap()["metadata"]["uid"] = json!("replacement");
+        assert!(!p.standby_ready(&name, &uid, &req).await.unwrap());
+        p.discard_standby(&name, Some(&uid), &req).await.unwrap();
+        assert!(cluster.lock().pod_deletes.is_empty());
+        cluster.lock().pods.get_mut(NAME).unwrap()["metadata"]["uid"] = Value::Null;
+        assert!(p.discard_standby(&name, Some(&uid), &req).await.is_err());
+        assert!(cluster.lock().pod_deletes.is_empty());
+    }
+
+    #[test]
+    fn standby_requires_an_explicit_bounded_ttl() {
+        let mut settings = settings();
+        assert!(settings.prewarm_secs.is_none());
+        for cap in [0, 1, 4, 5] {
+            settings.prewarm_max_pods = Some(cap);
+            assert_eq!(validate_settings(&settings).is_ok(), (1..=4).contains(&cap));
+        }
+        settings.prewarm_max_pods = None;
+        for ttl in [9, 301] {
+            settings.prewarm_secs = Some(ttl);
+            assert!(validate_settings(&settings)
+                .unwrap_err()
+                .contains("prewarmSecs"));
+        }
+        for ttl in [10, 300] {
+            settings.prewarm_secs = Some(ttl);
+            validate_settings(&settings).unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn removal_is_graceful_and_returns_only_once_the_pod_is_gone() {
         let cluster = cluster_running();
         let p = provider(&cluster);
@@ -5045,7 +5901,8 @@ users:
         // Its create answers 409 normally; an unanswered one sees the Pod.
         let p = provider(&cluster);
         let pods = p.apis().await.unwrap().pods();
-        p.compensate_unanswered_create(&pods, NAME, "this-attempt").await;
+        p.compensate_unanswered_create(&pods, NAME, "this-attempt")
+            .await;
         assert!(cluster.lock().pods.contains_key(NAME));
         assert!(cluster.lock().pod_deletes.is_empty());
     }

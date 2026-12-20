@@ -349,6 +349,36 @@ impl DockerSandboxBackend {
             .await
     }
 
+    pub(super) async fn preparation_slot(&self) -> Arc<tokio::sync::OwnedSemaphorePermit> {
+        self.adjust_preparations();
+        Arc::new(
+            self.prepare_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("preparation semaphore stays open"),
+        )
+    }
+
+    /// The key holder may have returned its slot while waiting for capacity.
+    /// If every slot waits behind it, even a granted lease cannot resume.
+    /// Queue for the key without a slot, then regain one before doing work.
+    pub(super) async fn lock_for_preparation(
+        &self,
+        lock: Arc<tokio::sync::Mutex<()>>,
+        prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        if let Ok(guard) = lock.clone().try_lock_owned() {
+            return guard;
+        }
+        let gave_back = prepare.take().is_some();
+        let guard = lock.lock_owned().await;
+        if gave_back {
+            *prepare = Some(self.preparation_slot().await);
+        }
+        guard
+    }
+
     /// Wait on `ledger` for `ask`, reporting the wait as a `waiting`
     /// placement and giving the preparation slot back meanwhile, so a full
     /// ledger never holds a slot other starts could prepare with.
@@ -400,13 +430,7 @@ impl DockerSandboxBackend {
             ask.waits.record(wait);
         }
         if gave_back {
-            *prepare = Some(Arc::new(
-                self.prepare_slots
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .expect("preparation semaphore stays open"),
-            ));
+            *prepare = Some(self.preparation_slot().await);
         }
         Ok(leased)
     }
@@ -606,6 +630,8 @@ impl DockerSandboxBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docker::persistent::{runtime_key, RuntimePurpose, RuntimeWait};
+    use crate::docker::tests::{admitted, report, spec, Harness};
     use cognia_external_agent::container_backend::HostCapacity;
 
     const GIB: u64 = 1024 * 1024 * 1024;
@@ -707,12 +733,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_spec_asks_for_its_size_classes_cpu_memory_and_root_disk() {
-        let mut spec = RunnerSpec {
+    fn runner() -> RunnerSpec {
+        RunnerSpec {
             name: "agent".into(),
             image: "image".into(),
-            cmd: Vec::new(),
+            cmd: vec!["init-agent".into(), "--".into(), "sh".into()],
             env: Vec::new(),
             workspace_env: BTreeMap::new(),
             working_dir: WORKSPACE_TARGET.into(),
@@ -733,7 +758,12 @@ mod tests {
             read_only_rootfs: false,
             tmpfs: Vec::new(),
             writable_dirs: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_spec_asks_for_its_size_classes_cpu_memory_and_root_disk() {
+        let mut spec = runner();
         assert_eq!(
             spec_request(&spec),
             Resources {
@@ -746,6 +776,153 @@ mod tests {
         );
         spec.storage_bytes = None;
         assert_eq!(spec_request(&spec).ephemeral_storage_mib, 0);
+    }
+
+    // Poll the actual acquisition up to the point it queues. No sleeps or
+    // assumptions about Tokio task ordering are needed to stage contention.
+    async fn assert_waiting(future: impl std::future::Future) {
+        tokio::select! {
+            biased;
+            _ = future => panic!("expected acquisition to be waiting"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+
+    fn task_shell_backend() -> (
+        Arc<DockerSandboxBackend>,
+        EnvironmentSpec,
+        Arc<tokio::sync::Mutex<()>>,
+    ) {
+        let environment = spec(EgressTier::Off, None);
+        let backend = Harness::new(
+            admitted(environment.clone(), IsolationTier::Container),
+            report(Vec::new(), Vec::new()),
+            0,
+        )
+        .backend;
+        let key = runtime_key(&runner(), &environment, RuntimePurpose::TaskShell);
+        let lock = backend.stage_lock(&format!("runtime:{key}"));
+        (backend, environment, lock)
+    }
+
+    async fn capacity_resume() -> (usize, Option<Duration>) {
+        let (backend, environment, lock) = task_shell_backend();
+        let slots = &backend.prepare_slots;
+        let slot = || Some(Arc::new(slots.clone().try_acquire_owned().unwrap()));
+        let mut prepare = slot();
+        let guard = lock.lock().await;
+        let ledger = CapacityLedger::new(
+            Budget {
+                instances: Some(1),
+                ..Budget::default()
+            },
+            Resources::default(),
+        );
+        let ask = LeaseAsk {
+            request: spec_request(&runner()),
+            origin: Origin::Derived,
+            owner: HOST_OWNER.into(),
+            agent_id: "leader".into(),
+            sink: None,
+            waits: WaitLog::default(),
+        };
+        let held = ledger.charge_existing("busy", ask.request, HOST_OWNER);
+        let mut leader = Box::pin(backend.take_lease(
+            &ledger,
+            LOCAL_PROVIDER,
+            &ask,
+            WaitReason::Ledger,
+            tokio::time::Instant::now() + Duration::from_secs(60),
+            &mut prepare,
+        ));
+        assert_waiting(&mut leader).await;
+        assert_eq!(ledger.view().waiting_derived, 1);
+        assert_eq!(slots.available_permits(), MAX_CONCURRENT_PREPARES);
+        let mut permits = Vec::from_iter((0..MAX_CONCURRENT_PREPARES).map(|_| slot()));
+        let mut followers = Vec::new();
+        for permit in &mut permits {
+            let mut follower = Box::pin(backend.acquire_runtime(
+                runner(),
+                None,
+                &environment,
+                RuntimePurpose::TaskShell,
+                RuntimeWait::unreported(permit),
+            ));
+            assert_waiting(&mut follower).await;
+            followers.push(follower);
+        }
+        let free = slots.available_permits();
+        let started = std::time::Instant::now();
+        drop(held);
+        let resumed = tokio::time::timeout(Duration::from_millis(100), leader)
+            .await
+            .ok()
+            .map(|result| {
+                let elapsed = started.elapsed();
+                drop(result.unwrap());
+                assert!(prepare.is_some());
+                elapsed
+            });
+        drop(prepare);
+        drop(followers);
+        drop(permits);
+        drop(guard);
+        assert_eq!(slots.available_permits(), MAX_CONCURRENT_PREPARES);
+        assert_eq!(ledger.view().held.instances, 0);
+        assert!(lock.try_lock().is_ok());
+        (free, resumed)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capacity_grant_can_resume_with_a_full_cohort_of_key_waiters() {
+        let (free, resumed) = capacity_resume().await;
+        assert!(
+            resumed.is_some(),
+            "same-key waiters blocked a granted lease"
+        );
+        assert_eq!(free, MAX_CONCURRENT_PREPARES);
+    }
+
+    #[tokio::test]
+    async fn cancelling_during_slot_reacquisition_releases_the_runtime_key() {
+        let (backend, environment, lock) = task_shell_backend();
+        let guard = lock.lock().await;
+        let slots = &backend.prepare_slots;
+        let mut prepare = Some(Arc::new(slots.clone().try_acquire_owned().unwrap()));
+        let mut follower = Box::pin(backend.acquire_runtime(
+            runner(),
+            None,
+            &environment,
+            RuntimePurpose::TaskShell,
+            RuntimeWait::unreported(&mut prepare),
+        ));
+        assert_waiting(&mut follower).await;
+        let busy = slots
+            .try_acquire_many(MAX_CONCURRENT_PREPARES as u32)
+            .expect("a queued start returns its slot");
+        drop(guard);
+        assert_waiting(&mut follower).await;
+        assert!(lock.try_lock().is_err());
+        drop(follower);
+        assert!(lock.try_lock().is_ok());
+        assert!(prepare.is_none());
+        drop(busy);
+        assert_eq!(slots.available_permits(), MAX_CONCURRENT_PREPARES);
+    }
+
+    #[tokio::test]
+    #[ignore = "real-clock capacity grant benchmark"]
+    async fn measure_capacity_resume_under_key_contention() {
+        for i in 0..32 {
+            let (free, resumed) = capacity_resume().await;
+            if i >= 2 {
+                eprintln!(
+                    "sample={} free={free} resume_ns={:?}",
+                    i - 1,
+                    resumed.map(|d| d.as_nanos())
+                );
+            }
+        }
     }
 
     #[test]

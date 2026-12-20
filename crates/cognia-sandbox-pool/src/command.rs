@@ -91,7 +91,7 @@ mod tests {
             },
             BundleCommand {
                 name: "opencode".into(),
-                package: Some("opencode-ai".into()),
+                package: Some("@opencode/cli".into()),
             },
             BundleCommand {
                 name: "kiro-cli".into(),
@@ -133,7 +133,7 @@ mod tests {
             );
         }
         assert_eq!(
-            bundled_invocation("npx", &args(&["-y", "opencode-ai@1.0", "acp"]), &commands())
+            bundled_invocation("npx", &args(&["-y", "@opencode/cli@2.6.4", "acp"]), &commands())
                 .unwrap()
                 .name,
             "opencode"

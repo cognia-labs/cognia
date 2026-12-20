@@ -258,6 +258,22 @@ impl SandboxProvidersFile {
                     format!("{}: maxConcurrent is 1-256", provider.id),
                 ));
             }
+            if provider.kind == ProviderKind::E2b
+                && provider.settings.get("maxHotIdle").is_some_and(|cap| {
+                    !cap.is_null()
+                        && cap
+                            .as_u64()
+                            .is_none_or(|n| n > u64::from(limits.max_concurrent))
+                })
+            {
+                return Err(error(
+                    "provider_settings_invalid",
+                    format!(
+                        "{}: maxHotIdle must be an integer from 0 to maxConcurrent",
+                        provider.id
+                    ),
+                ));
+            }
             if [limits.max_cpu_millis, limits.max_memory_mib, limits.max_storage_mib]
                 .into_iter()
                 .any(|total| total == Some(0))
@@ -491,6 +507,27 @@ mod tests {
         assert_eq!(parsed.providers[1].settings["namespace"], "sbx");
         assert_eq!(limits.budget().cpu_millis, None, "totals are unbudgeted unless set");
         assert_eq!(limits.budget().instances, Some(8));
+    }
+
+    #[test]
+    fn idle_memory_cap_cannot_exceed_provider_capacity() {
+        let config = |cap| {
+            file(json!({
+                "version": 1,
+                "providers": [{
+                    "kind": "e2b",
+                    "id": "cloud",
+                    "settings": {"maxHotIdle": cap},
+                    "limits": {"maxConcurrent": 3}
+                }]
+            }))
+        };
+        for cap in [json!(0), json!(3), json!(null)] {
+            assert!(config(cap).is_ok());
+        }
+        for cap in [json!(4), json!(-1), json!("1"), json!(0.5)] {
+            assert_eq!(config(cap).unwrap_err().code, "provider_settings_invalid");
+        }
     }
 
     #[test]

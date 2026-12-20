@@ -6,7 +6,7 @@ use super::*;
 use crate::capacity::Resources;
 use cognia_external_agent::sandbox_receipt::{ReceiptWait, StartKind, WaitReason};
 use cognia_external_agent::container_backend::{
-    OwnedContainer, RunnerExecSpec, PERSISTENT_RUNTIME_LABEL, TASK_SHELL_RUNTIME_LABEL,
+    is_owned, OwnedContainer, RunnerExecSpec, PERSISTENT_RUNTIME_LABEL, TASK_SHELL_RUNTIME_LABEL,
 };
 use cognia_sandboxd::egress::{EgressConfig, VERSION as EGRESS_VERSION};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,54 @@ pub(super) async fn runtime_operation<T>(
     } else {
         operation.await
     }
+}
+
+/// Use a fresh all-states query under the runtime lock. Only the warm path
+/// can use its running bit: a restart or egress readmission must inspect the
+/// current state before deciding which capacity lease to take.
+async fn discover_runtime(
+    api: &dyn SandboxDockerApi,
+    deployment: &str,
+    key: &str,
+    allowlist: bool,
+) -> Result<Option<(OwnedContainer, bool)>, String> {
+    let required = [
+        (DEPLOYMENT_LABEL, deployment),
+        (RUNTIME_KEY_LABEL, key),
+        (PERSISTENT_RUNTIME_LABEL, "1"),
+    ];
+    let candidates = runtime_operation(
+        allowlist,
+        Duration::from_secs(10),
+        api.list_runtime_candidates(&required),
+    )
+    .await?;
+    let mut matching = candidates.into_iter().filter(|candidate| {
+        let labels = &candidate.container.labels;
+        is_owned(labels)
+            && required
+                .iter()
+                .all(|(name, value)| labels.get(*name).map(String::as_str) == Some(*value))
+    });
+    let Some(candidate) = matching.next() else {
+        return Ok(None);
+    };
+    if matching.next().is_some() {
+        return Err("multiple persistent runtimes claim the same workspace configuration".into());
+    }
+    let running = if candidate.reported_running && !allowlist {
+        true
+    } else {
+        runtime_operation(
+            allowlist,
+            Duration::from_secs(10),
+            api.inspect_runtime(&candidate.container.id),
+        )
+        .await?
+        .ok_or("runtime disappeared during acquisition")?
+        .running
+    };
+    Ok(Some((candidate.container, running)))
 }
 
 /// What a retained runtime is for. A task shell's runtime is never an
@@ -489,7 +537,7 @@ impl DockerSandboxBackend {
             None => fault(message),
         };
         let lock = self.stage_lock(&format!("runtime:{key}"));
-        let guard = Arc::new(lock.lock_owned().await);
+        let guard = Arc::new(self.lock_for_preparation(lock, prepare).await);
         let command_start = spec
             .cmd
             .iter()
@@ -550,44 +598,23 @@ impl DockerSandboxBackend {
             .insert(PROJECT_LABEL.into(), environment.project_id.clone());
         spec.labels
             .insert("cognia.spec-digest".into(), environment.spec_digest.clone());
-        let candidates = runtime_operation(
-            egress.is_some(),
-            Duration::from_secs(10),
-            self.api.list_owned(),
+        let existing = cognia_instrument::timed(
+            "sandbox.runtime.discovery",
+            discover_runtime(
+                self.api.as_ref(),
+                &self.config.deployment_id,
+                &key,
+                egress.is_some(),
+            ),
         )
         .await
         .map_err(&runtime_error)?;
-        let matching: Vec<_> = candidates
-            .into_iter()
-            .filter(|item| {
-                item.deployment() == Some(self.config.deployment_id.as_str())
-                    && item.labels.get(RUNTIME_KEY_LABEL) == Some(&key)
-                    && item
-                        .labels
-                        .get(PERSISTENT_RUNTIME_LABEL)
-                        .map(String::as_str)
-                        == Some("1")
-            })
-            .collect();
-        if matching.len() > 1 {
-            return Err(runtime_error(
-                "multiple persistent runtimes claim the same workspace configuration".into(),
-            ));
-        }
-        let (container_id, start) = if let Some(existing) = matching.first() {
-            let state = runtime_operation(
-                egress.is_some(),
-                Duration::from_secs(10),
-                self.api.inspect_runtime(&existing.id),
-            )
-            .await
-            .map_err(&runtime_error)?
-            .ok_or_else(|| runtime_error("runtime disappeared during acquisition".into()))?;
-            let readmit = egress.is_some() && (!state.running || !self.egress_live(&existing.id));
+        let (container_id, start) = if let Some((existing, running)) = existing {
+            let readmit = egress.is_some() && (!running || !self.egress_live(&existing.id));
             // A stopped runtime takes its lease before it is started again. A
             // running one already uses what it would be charged, so a
             // readmission (stop, start) never waits for it.
-            let lease = if !state.running {
+            let lease = if !running {
                 let ledger = self.local_ledger().await?;
                 let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
                 Some(
@@ -606,13 +633,13 @@ impl DockerSandboxBackend {
             };
             if readmit {
                 self.drain_egress(&existing.id).await?;
-                if state.running {
+                if running {
                     runtime_operation(true, CLEANUP_TIMEOUT, self.api.stop_runtime(&existing.id))
                         .await
                         .map_err(&runtime_error)?;
                 }
             }
-            if !state.running || readmit {
+            if !running || readmit {
                 runtime_operation(
                     egress.is_some(),
                     CLEANUP_TIMEOUT,
@@ -630,12 +657,12 @@ impl DockerSandboxBackend {
             self.ensure_egress(&existing.id, &spec).await?;
             // A runtime that was started (again) kept its files, not its
             // processes.
-            let start = if state.running && !readmit {
+            let start = if running && !readmit {
                 StartKind::WarmRuntime
             } else {
                 StartKind::ResumedRuntime
             };
-            (existing.id.clone(), start)
+            (existing.id, start)
         } else {
             let ledger = self.local_ledger().await?;
             let deadline = tokio::time::Instant::now() + ask.origin.queue_deadline();
@@ -686,6 +713,8 @@ impl DockerSandboxBackend {
             };
             (container_id, start)
         };
+        let mut readiness = cognia_instrument::guard("sandbox.runtime.ready");
+        readiness.fail();
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(boot.lifecycle_timeout_ms.saturating_mul(4) + 30_000);
         loop {
@@ -737,6 +766,8 @@ impl DockerSandboxBackend {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        readiness.set_ok(true);
+        drop(readiness);
         if let Some(mount) = &snapshot_mount {
             self.remember_snapshot_runtime(
                 &container_id,
@@ -785,6 +816,127 @@ pub(super) fn runtime_ready(state: &Value, expected_key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn discovery_checks_scope_stopped_claims_and_allowlist_state() {
+        use cognia_external_agent::container_backend::test_support::FakeContainerApi;
+        let api = FakeContainerApi::new();
+        let mut labels = ownership_labels("agent", "instance", "deployment");
+        labels.insert(RUNTIME_KEY_LABEL.into(), "key".into());
+        labels.insert(PERSISTENT_RUNTIME_LABEL.into(), "1".into());
+        // The fake returns every owned container even with filter hints.
+        for (label, other) in [
+            (DEPLOYMENT_LABEL, "another"),
+            (RUNTIME_KEY_LABEL, "another"),
+            (PERSISTENT_RUNTIME_LABEL, "0"),
+        ] {
+            let mut other_labels = labels.clone();
+            other_labels.insert(label.into(), other.into());
+            api.labels_by_container
+                .lock()
+                .insert(label.into(), other_labels);
+        }
+        let discover = |allowlist| discover_runtime(api.as_ref(), "deployment", "key", allowlist);
+        assert!(discover(false).await.unwrap().is_none());
+        api.labels_by_container
+            .lock()
+            .insert("first".into(), labels.clone());
+        let (found, running) = discover(true).await.unwrap().unwrap();
+        assert_eq!(found.id, "first");
+        assert!(running);
+        assert_eq!(*api.runtime_inspections.lock(), ["first"]);
+        api.stopped_runtimes.lock().insert("first".into());
+        assert!(!discover(false).await.unwrap().unwrap().1);
+        assert_eq!(*api.runtime_inspections.lock(), ["first", "first"]);
+        api.labels_by_container
+            .lock()
+            .insert("second".into(), labels);
+        assert!(discover(false)
+            .await
+            .unwrap_err()
+            .contains("multiple persistent"));
+    }
+
+    /// A running persistent fixture with the given deployment and key. Read
+    /// only unless its exact id is supplied for the two-exec latency proxy.
+    /// The proxy measures Docker transport, not sandboxd or agent startup.
+    #[cfg(feature = "docker")]
+    #[tokio::test]
+    #[ignore = "requires an isolated Docker runtime fixture and DOCKER_HOST"]
+    async fn real_engine_filtered_runtime_discovery() {
+        use cognia_external_agent::container_backend::bollard_api::BollardContainerApi;
+        let api: Arc<dyn SandboxDockerApi> = BollardContainerApi::connect().unwrap();
+        let deployment = std::env::var("COGNIA_TEST_RUNTIME_DEPLOYMENT").unwrap();
+        let key = std::env::var("COGNIA_TEST_RUNTIME_KEY").unwrap();
+        let exec_id = std::env::var("COGNIA_TEST_RUNTIME_EXEC_CONTAINER").ok();
+        let required = [
+            (DEPLOYMENT_LABEL, deployment.as_str()),
+            (RUNTIME_KEY_LABEL, key.as_str()),
+            (PERSISTENT_RUNTIME_LABEL, "1"),
+        ];
+        let candidates = api.list_runtime_candidates(&required).await.unwrap();
+        assert_eq!(candidates.len(), 1, "daemon filter must narrow the query");
+        let expected = &candidates[0];
+        assert!(expected.reported_running);
+        if let Ok(other_key) = std::env::var("COGNIA_TEST_RUNTIME_DUPLICATE_KEY") {
+            // A second key shared by a running container and a stopped one.
+            assert!(
+                discover_runtime(api.as_ref(), &deployment, &other_key, false)
+                    .await
+                    .unwrap_err()
+                    .contains("multiple persistent")
+            );
+        }
+        let owned = api.list_owned().await.unwrap().len();
+        println!("discovery owned={owned} warmup_pairs=4 measured_pairs=40");
+        println!("two_exec_proxy={}", exec_id.is_some());
+        // Alternate which path runs first and keep the same pooled connection.
+        for pair in 0..44 {
+            let mut elapsed = [0; 2];
+            for method in [pair % 2, 1 - pair % 2] {
+                let start = std::time::Instant::now();
+                let (container, running) = if method == 0 {
+                    let mut matches = api.list_owned().await.unwrap().into_iter().filter(|item| {
+                        required.iter().all(|(label, value)| {
+                            item.labels.get(*label).map(String::as_str) == Some(*value)
+                        })
+                    });
+                    let item = matches.next().unwrap();
+                    assert!(matches.next().is_none());
+                    let state = api.inspect_runtime(&item.id).await.unwrap().unwrap();
+                    (item, state.running)
+                } else {
+                    discover_runtime(api.as_ref(), &deployment, &key, false)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                };
+                elapsed[method] = start.elapsed().as_nanos();
+                assert_eq!(container, expected.container);
+                assert!(running);
+                if let Some(id) = &exec_id {
+                    assert_eq!(id, &container.id);
+                    let mut probe = exec_spec(id, &[]);
+                    probe.working_dir = "/".into();
+                    probe.command = vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "kill -0 1 && printf '%s' \"$COGNIA_TEST_RUNTIME_KEY\"".into(),
+                    ];
+                    assert_eq!(control(&api, probe).await.unwrap(), key.as_bytes());
+                    let mut echo = exec_spec(id, &[]);
+                    echo.working_dir = "/".into();
+                    echo.command = vec!["/bin/echo".into(), "ok".into()];
+                    assert_eq!(control(&api, echo).await.unwrap(), b"ok\n");
+                    elapsed[method] = start.elapsed().as_nanos();
+                }
+            }
+            println!(
+                "discovery pair={pair} before_ns={} after_ns={}",
+                elapsed[0], elapsed[1]
+            );
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn allowlist_runtime_operations_have_a_setup_deadline() {

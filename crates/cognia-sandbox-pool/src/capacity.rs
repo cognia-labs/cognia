@@ -67,6 +67,26 @@ pub struct Resources {
 }
 
 impl Resources {
+    /// Convert this capacity slice into a multi-tenant 4-dimension [`crate::org_quota::QuotaVector`]
+    /// (ADR-0272 F10/F11) so `CapacityLedger` and `OrgQuotaLedger` share one budget model.
+    pub fn to_quota_vector(
+        self,
+        pids: u64,
+        inodes: u64,
+        cost_cents: u64,
+    ) -> crate::org_quota::QuotaVector {
+        crate::org_quota::QuotaVector {
+            cpu_millis: self.cpu_millis,
+            memory_mib: self.memory_mib,
+            pids,
+            storage_mib: self.ephemeral_storage_mib.saturating_add(self.volume_mib),
+            inodes,
+            desktops: 0,
+            bg_tasks: self.instances,
+            cost_cents,
+        }
+    }
+
     /// The share a ledger keeps for one person's start (ADR-0269 §4): by
     /// default enough for the largest of the member's admitted `classes` in
     /// every dimension, else the class `choice` names, or nothing for
@@ -596,6 +616,44 @@ impl Drop for Withdraw<'_> {
 }
 
 impl CapacityLedger {
+    /// Construct a multi-tenant [`crate::org_quota::OrgQuotaLedger`] bounded by
+    /// this ledger's physical compute/storage capacity and interactive reserve.
+    pub fn to_org_quota_ledger(
+        &self,
+        max_pids: u64,
+        max_inodes: u64,
+        max_cost_cents: u64,
+    ) -> Result<crate::org_quota::OrgQuotaLedger, &'static str> {
+        let state = self.shared.state.lock();
+        let total = Resources {
+            cpu_millis: state.budget.cpu_millis.unwrap_or(0),
+            memory_mib: state.budget.memory_mib.unwrap_or(0),
+            ephemeral_storage_mib: state.budget.ephemeral_storage_mib.unwrap_or(0),
+            volume_mib: state.budget.volume_mib.unwrap_or(0),
+            instances: state.budget.instances.unwrap_or(0),
+        }
+        .to_quota_vector(max_pids, max_inodes, max_cost_cents);
+        let interactive_reserve = state.reserve.to_quota_vector(0, 0, 0);
+        crate::org_quota::OrgQuotaLedger::new(
+            crate::org_quota::PoolBudget {
+                total,
+                system_reserve: crate::org_quota::QuotaVector::default(),
+                interactive_reserve,
+            },
+            total,
+            total,
+        )
+    }
+
+    /// Evaluate a write-time byte/inode storage operation against ADR-0272 F11 limits.
+    pub fn enforce_write_time_storage(
+        guard: &mut crate::org_quota::WriteTimeStorageGuard,
+        delta_bytes: u64,
+        delta_inodes: u64,
+    ) -> Result<(), &'static str> {
+        guard.admit_write(delta_bytes, delta_inodes)
+    }
+
     /// A ledger over `budget` that keeps `reserve` for a person's start.
     pub fn new(budget: Budget, reserve: Resources) -> Self {
         Self {
@@ -639,6 +697,86 @@ impl CapacityLedger {
             let generation = held.generation;
             state.uncharge(op_id, generation);
         }
+        self.charge_locked(&mut state, op_id, request, owner)
+    }
+
+    pub(crate) fn has_waiters_or_blocked_demand(
+        &self,
+        demand: Option<(&Resources, Origin)>,
+    ) -> bool {
+        let state = self.shared.state.lock();
+        !state.queue.is_empty()
+            || demand.is_some_and(|(request, origin)| {
+                state.oversized(request, origin).is_none()
+                    && state.blocking(request, origin).is_some()
+            })
+    }
+
+    /// Return a bit per disposable reservation, in preference order. The
+    /// provider offers at most four candidates. Checking all 16 subsets
+    /// avoids evicting unrelated small Pods to satisfy a memory-heavy start.
+    pub(crate) fn spare_evictions(
+        &self,
+        demand: Option<(&Resources, Origin)>,
+        candidates: &[Resources],
+    ) -> u8 {
+        assert!(candidates.len() <= 4);
+        let state = self.shared.state.lock();
+        let all = (1u8 << candidates.len()) - 1;
+        if state.queue.iter().any(|w| w.granted.is_none()) {
+            return all;
+        }
+        let Some((request, origin)) = demand else {
+            return 0;
+        };
+        if state.oversized(request, origin).is_some() {
+            return 0;
+        }
+        (0..=all)
+            .filter(|mask| {
+                let mut held = state.held;
+                for (index, candidate) in candidates.iter().enumerate() {
+                    if mask & (1 << index) != 0 {
+                        held.subtract(candidate);
+                    }
+                }
+                Dimension::ALL.into_iter().all(|d| {
+                    state
+                        .cap(d, origin)
+                        .is_none_or(|cap| held.get(d) <= cap.saturating_sub(request.get(d)))
+                })
+            })
+            .min_by_key(|mask| mask.count_ones())
+            .unwrap_or(all)
+    }
+
+    /// Admit speculative work without queueing. Check foreground headroom
+    /// under the same lock as the charge so simultaneous starts cannot race it.
+    pub(crate) fn try_spare(&self, op_id: &str, request: Resources, owner: &str) -> Option<Lease> {
+        let mut state = self.shared.state.lock();
+        if !state.queue.is_empty() || state.leases.contains_key(op_id) {
+            return None;
+        }
+        for d in Dimension::ALL {
+            let Some(limit) = state.budget.limit(d) else {
+                continue;
+            };
+            let available = limit.saturating_sub(state.held.get(d));
+            let headroom = request.get(d).max(state.reserve(d));
+            if available < headroom || available - headroom < request.get(d) {
+                return None;
+            }
+        }
+        Some(self.charge_locked(&mut state, op_id, request, owner))
+    }
+
+    fn charge_locked(
+        &self,
+        state: &mut State,
+        op_id: &str,
+        request: Resources,
+        owner: &str,
+    ) -> Lease {
         let generation = state.charge(op_id, request, owner);
         let inner = Arc::new(LeaseInner {
             shared: Arc::clone(&self.shared),
@@ -774,6 +912,65 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn spare_keeps_a_foreground_slot_and_the_larger_reserved_share() {
+        let request = Resources {
+            instances: 1,
+            memory_mib: 512,
+            ..Default::default()
+        };
+        let reserve = Resources {
+            memory_mib: 1024,
+            ..Default::default()
+        };
+        let ledger = CapacityLedger::new(budget(4000, 2048, 4), reserve);
+        let _live = ledger.charge_existing("live", request, "owner");
+        let spare = ledger.try_spare("spare", request, "owner").unwrap();
+        assert!(ledger.try_spare("second", request, "owner").is_none());
+        drop(spare);
+        assert_eq!(ledger.view().held, request);
+        ledger.set_budget(budget(4000, 4096, 2));
+        assert!(ledger.try_spare("last", request, "owner").is_none());
+        assert_eq!(ledger.view().waiting_derived, 0);
+    }
+
+    #[test]
+    fn standby_pressure_reclaims_only_the_necessary_dimensions() {
+        let ledger = CapacityLedger::new(budget(4000, 2048, 5), Resources::default());
+        let small = Resources {
+            instances: 1,
+            memory_mib: 128,
+            ..Default::default()
+        };
+        let large = Resources {
+            memory_mib: 1024,
+            ..small
+        };
+        let _a = ledger.charge_existing("a", small, "o");
+        let _b = ledger.charge_existing("b", large, "o");
+        let _c = ledger.charge_existing("c", small, "o");
+        let mask = |request: &Resources| {
+            ledger.spare_evictions(Some((request, Origin::Derived)), &[small, large, small])
+        };
+        assert_eq!(mask(&small), 0);
+        assert_eq!(mask(&large), 0b010);
+        assert_eq!(
+            mask(&Resources {
+                instances: 4,
+                ..large
+            }),
+            0b011
+        );
+        assert_eq!(
+            mask(&Resources {
+                instances: 6,
+                ..small
+            }),
+            0
+        );
+        assert_eq!(ledger.view().held.instances, 3);
+    }
 
     fn budget(cpu: u64, memory: u64, instances: u64) -> Budget {
         Budget {

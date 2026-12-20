@@ -36,13 +36,15 @@ use super::persistent::{
     exec_spec, runtime_ready, sha256_hex, SessionApi, PROJECT_LABEL, RUNTIME_KEY_LABEL, SOCKET,
 };
 use super::services::{pump_bridge, BridgeGuard, BridgeTarget};
+mod prewarm;
+
 use super::*;
 use crate::capacity::{CapacityLedger, Lease, Resources, WaitReport};
 use crate::delivery::{CleanupState, DeliveryStore, TaskDeliveryRecord};
 use crate::git_proxy::{is_valid_branch, GitProxy, GitProxyConfig};
 use crate::remote::{
     instance_name, EgressPlan, ProvisionRequest, RemoteLimits, RemoteProvider, RemoteProvisioner,
-    CAPACITY_WAIT, GIT_PROXY_SANDBOX_PORT,
+    CAPACITY_WAIT, GIT_PROXY_SANDBOX_PORT, IDLE_PAUSE_TIMEOUT,
 };
 use cognia_external_agent::container_backend::{RunnerExecSpec, PERSISTENT_RUNTIME_LABEL};
 use cognia_external_agent::sandbox_routing_backend::RemoteWorkspaceSource;
@@ -121,6 +123,7 @@ pub(crate) struct RemoteParts {
     /// provider confirms the instance is gone.
     pub(super) ledger: CapacityLedger,
     instances: Mutex<HashMap<String, Instance>>,
+    standby: prewarm::Pool,
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Where a workspace that could not be pushed is exported to; unset, a
     /// failed publish can only hold its instance until the deadline.
@@ -134,6 +137,7 @@ impl Drop for RemoteParts {
         if let Some(reaper) = self.reaper.lock().take() {
             reaper.abort();
         }
+        self.standby.shutdown(&self.provisioner);
     }
 }
 
@@ -154,6 +158,9 @@ struct Instance {
     reclaiming: bool,
     /// Since when it has had no session (persistent instances only).
     idle_since: Option<tokio::time::Instant>,
+    /// A verified running runtime in this Host. A cold adoption has no
+    /// evidence that the previous Host finished its work.
+    idle_snapshot_key: Option<String>,
     /// When the deadline sweep asked its sessions to stop.
     stopping_since: Option<tokio::time::Instant>,
     /// Which workspace bridge is current; a bridge whose guard holds another
@@ -227,6 +234,24 @@ impl HeldPublish {
 }
 
 impl Instance {
+    fn idle_candidate(&self) -> Option<(tokio::time::Instant, &str)> {
+        if !self.persistent
+            || self.reclaiming
+            || self.destroy_retry.is_some()
+            || self.stopping_since.is_some()
+            || self.held.is_some()
+            || !self.sessions.is_empty()
+            || !self.claims.is_empty()
+            || self
+                .workspace
+                .as_ref()
+                .is_some_and(|link| Arc::strong_count(link) != 1)
+        {
+            return None;
+        }
+        Some((self.idle_since?, self.idle_snapshot_key.as_deref()?))
+    }
+
     fn new(
         lease: Lease,
         persistent: bool,
@@ -241,6 +266,7 @@ impl Instance {
             claims: BTreeSet::new(),
             reclaiming: false,
             idle_since,
+            idle_snapshot_key: None,
             stopping_since: None,
             link_generation: 0,
             workspace: None,
@@ -463,6 +489,7 @@ impl RemoteParts {
             // A person's start keeps its share; derived work uses the rest.
             ledger: CapacityLedger::new(limits.budget(), limits.reserve),
             instances: Mutex::new(HashMap::new()),
+            standby: Default::default(),
             reaper: Mutex::new(None),
             recovery_dir: std::sync::OnceLock::new(),
             deliveries: std::sync::OnceLock::new(),
@@ -489,7 +516,7 @@ impl RemoteParts {
     pub(crate) fn snapshot(&self) -> (usize, usize) {
         let instances = self.instances.lock();
         let sessions = instances.values().map(|entry| entry.sessions.len()).sum();
-        (instances.len(), sessions)
+        (instances.len() + self.standby.count(), sessions)
     }
 }
 
@@ -800,7 +827,7 @@ impl DockerSandboxBackend {
         labels.insert(PROVIDER_LABEL.into(), remote.provider_id.clone());
         labels.insert(EXPIRES_AT_LABEL.into(), expires_at.to_string());
         labels.insert(SIZE_LABEL.into(), size_label(&ask.request));
-        let request = ProvisionRequest {
+        let mut request = ProvisionRequest {
             name: instance_name(&self.config.deployment_id, &key),
             labels,
             image,
@@ -821,7 +848,25 @@ impl DockerSandboxBackend {
         };
 
         let lock = self.stage_lock(&format!("remote:{key}"));
-        let _guard = lock.lock().await;
+        let _guard = self.lock_for_preparation(lock, &mut leases._prepare).await;
+        // Never stage dynamic ports or environment overrides speculatively.
+        let scope = if workspace_env.is_empty()
+            && admitted.spec.container_env.is_empty()
+            && admitted.spec.remote_env.is_empty()
+        {
+            prewarm::scope(remote, &request, &source, &ask, persistent)
+        } else {
+            None
+        };
+        let target = scope
+            .as_deref()
+            .map(|key| remote.standby.observe(key, remote.provisioner.as_ref()));
+        let standby = if let Some(scope) = &scope {
+            self.claim_standby(scope, &mut request).await
+        } else {
+            None
+        };
+        let prewarmed = standby.is_some();
         let (instance, start_kind, claim) = match persistent {
             true => match self
                 .retained_remote_instance(&key, &id, &ask, &mut leases._prepare)
@@ -835,12 +880,19 @@ impl DockerSandboxBackend {
                     None,
                 ),
             },
-            false => (
-                self.provision_instance(&request, persistent, &ask, &mut leases._prepare)
-                    .await?,
-                StartKind::New,
-                None,
-            ),
+            false => {
+                let instance = match standby {
+                    Some(ready) => {
+                        key = request.labels[RUNTIME_KEY_LABEL].clone();
+                        ready
+                    }
+                    None => {
+                        self.provision_instance(&request, false, &ask, &mut leases._prepare)
+                            .await?
+                    }
+                };
+                (instance, StartKind::New, None)
+            }
         };
         let fresh = start_kind == StartKind::New;
         // Until the session owns it, a failure destroys what was created.
@@ -864,18 +916,24 @@ impl DockerSandboxBackend {
                 )
             })?;
 
-        if fresh {
+        let health = if fresh {
             self.clone_workspace(&instance, &source, &user).await?;
             remote
                 .provisioner
-                .release_supervisor(&instance, &request)
-                .await?;
+                .release_and_probe(&instance, &request)
+                .await?
         } else {
             self.ensure_workspace_link(&instance, &source, &user)
                 .await?;
+            None
+        };
+        if !health
+            .as_ref()
+            .is_some_and(|state| runtime_ready(state, &key))
+        {
+            self.await_supervisor(&instance, &key, boot.lifecycle_timeout_ms)
+                .await?;
         }
-        self.await_supervisor(&instance, &key, boot.lifecycle_timeout_ms)
-            .await?;
         if persistent {
             self.remember_retained_task(&config, &instance, &admitted.spec)?;
         }
@@ -957,6 +1015,9 @@ impl DockerSandboxBackend {
             entry.sessions.insert(id.clone());
             entry.claims.remove(&id);
             entry.idle_since = None;
+            if persistent && remote.provisioner.snapshot_capabilities().memory_resume {
+                entry.idle_snapshot_key = Some(key.clone());
+            }
         }
         if let Some(claim) = claim {
             claim.settle();
@@ -974,6 +1035,10 @@ impl DockerSandboxBackend {
             &source,
         );
         placement["deliveryRecordId"] = json!(session);
+        if let Some(target) = target {
+            placement["prewarmed"] = json!(prewarmed);
+            placement["prewarmTarget"] = json!(target);
+        }
         sink.sandbox_placement(&id, &placement);
         // ADR-0269 C8: a persistent instance outlives the session and serves
         // others; an ephemeral one is released once its work is published,
@@ -1014,15 +1079,18 @@ impl DockerSandboxBackend {
                 observer: Some(receipt),
             },
         );
-        self.finish_gateway_spawn(id, gateway, tool_hosts, nonce)
-            .await
+        let started = self.finish_gateway_spawn(id, gateway, tool_hosts, nonce).await?;
+        if let Some(scope) = scope {
+            self.refill_standby(scope, &request, &ask);
+        }
+        Ok(started)
     }
 
     /// A retained persistent instance for `key`, running again if the
     /// provider can restart it, and claimed for `agent_id` ([`RemoteClaim`])
-    /// so the idle sweep cannot destroy it before the session registers. One
-    /// that cannot be restarted is destroyed so a fresh one takes its place;
-    /// one the sweep is already reclaiming is waited out, then replaced.
+    /// so the idle sweep cannot destroy it before the session registers.
+    /// Only disposable stopped runtimes may be replaced on restart failure.
+    /// A memory snapshot stays charged and available for retry.
     async fn retained_remote_instance(
         &self,
         key: &str,
@@ -1040,6 +1108,7 @@ impl DockerSandboxBackend {
             .into_iter()
             .filter(|item| {
                 item.deployment() == Some(self.config.deployment_id.as_str())
+                    && item.labels.get(PROVIDER_LABEL) == Some(&remote.provider_id)
                     && item.labels.get(RUNTIME_KEY_LABEL).map(String::as_str) == Some(key)
                     && item.labels.get(PERSISTENT_RUNTIME_LABEL).map(String::as_str) == Some("1")
             })
@@ -1088,6 +1157,7 @@ impl DockerSandboxBackend {
                 .entry(existing.id.clone())
                 .or_insert_with(|| Instance::new(slot, true, deadline, None));
         }
+        let memory_resume = remote.provisioner.snapshot_capabilities().memory_resume;
         let claim = {
             let mut instances = remote.instances.lock();
             let Some(entry) = instances.get_mut(&existing.id) else {
@@ -1109,7 +1179,11 @@ impl DockerSandboxBackend {
                 held.next_at = entry.deadline;
             }
             entry.claims.insert(agent_id.to_string());
-            entry.idle_since = None;
+            // An interrupted memory resume must not extend the retention
+            // window. The claim already excludes the idle sweep.
+            if !memory_resume {
+                entry.idle_since = None;
+            }
             RemoteClaim {
                 backend: self.own.clone(),
                 instance: existing.id.clone(),
@@ -1121,11 +1195,24 @@ impl DockerSandboxBackend {
             .api
             .inspect_runtime(&existing.id)
             .await
-            .map_err(|error| fault("sandbox_provider_unreachable", error))?;
+            .map_err(|error| {
+                if memory_resume {
+                    refused("sandbox_provider_unreachable", error)
+                } else {
+                    fault("sandbox_provider_unreachable", error)
+                }
+            })?;
         let Some(state) = state else {
             return Ok(None);
         };
-        // Started again, it kept its files but not its processes.
+        if state.labels != existing.labels
+            || !cognia_external_agent::container_backend::is_owned(&state.labels)
+        {
+            return Err(refused(
+                "sandbox_persistent_runtime_failed",
+                "the retained runtime's identity changed during attachment",
+            ));
+        }
         let kind = if state.running {
             StartKind::WarmRuntime
         } else {
@@ -1133,6 +1220,11 @@ impl DockerSandboxBackend {
         };
         if !state.running {
             if let Err(error) = self.api.start_runtime(&existing.id).await {
+                if memory_resume {
+                    // Automatic fallback could run against a different
+                    // workspace while the user's snapshot is still intact.
+                    return Err(refused("sandbox_persistent_runtime_failed", error));
+                }
                 log::info!(
                     "persistent {} instance {} cannot restart ({error}); replacing it",
                     remote.provisioner.kind(),
@@ -1187,6 +1279,9 @@ impl DockerSandboxBackend {
         prepare: &mut Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<Lease, SandboxSpawnError> {
         let remote = self.remote.as_ref().expect("a remote driver");
+        if remote.provisioner.prewarm_secs().is_some() {
+            self.reap_standby(Some(ask));
+        }
         self.take_lease(
             &remote.ledger,
             &remote.provider_id,
@@ -1225,6 +1320,7 @@ impl DockerSandboxBackend {
                     break (slot, instance);
                 }
                 Err(error) if error.code == PROVIDER_FULL => {
+                    self.provider_pressure();
                     full_since.get_or_insert_with(std::time::Instant::now);
                     // Whatever the refused attempt left keeps its lease.
                     self.track_provision_leftovers(request, slot).await;
@@ -1256,13 +1352,7 @@ impl DockerSandboxBackend {
                     tokio::time::sleep(retry).await;
                     retry = (retry * 2).min(PROVIDER_FULL_RETRY_MAX);
                     if gave_back {
-                        *prepare = Some(Arc::new(
-                            self.prepare_slots
-                                .clone()
-                                .acquire_owned()
-                                .await
-                                .expect("preparation semaphore stays open"),
-                        ));
+                        *prepare = Some(self.preparation_slot().await);
                     }
                 }
                 Err(error) => {
@@ -1509,7 +1599,10 @@ impl DockerSandboxBackend {
                 return false;
             }
             if let Some(remote) = self.remote.as_ref() {
-                remote.instances.lock().remove(instance);
+                let released = remote.instances.lock().remove(instance).is_some();
+                if released && remote.provisioner.prewarm_secs().is_some() {
+                    remote.standby.capacity_released();
+                }
             }
             return true;
         };
@@ -1827,39 +1920,48 @@ impl DockerSandboxBackend {
         lifecycle_timeout_ms: u64,
     ) -> Result<(), SandboxSpawnError> {
         let deadline = tokio::time::Instant::now()
-            + Duration::from_millis(lifecycle_timeout_ms.saturating_mul(4) + 30_000);
-        loop {
-            if let Ok(body) = super::persistent::control(
-                &self.api,
-                exec_spec(instance, &["health", "--socket", SOCKET]),
-            )
-            .await
-            {
-                if serde_json::from_slice::<Value>(&body)
-                    .ok()
-                    .is_some_and(|state| runtime_ready(&state, key))
+            + Duration::from_millis(
+                lifecycle_timeout_ms
+                    .saturating_mul(4)
+                    .saturating_add(30_000),
+            );
+        // Most supervisors need only the socket bind. Add one early check
+        // while keeping the half-second cadence for long lifecycle hooks.
+        let mut early = [100, 400].into_iter();
+        let ready = async {
+            loop {
+                if let Ok(body) = super::persistent::control(
+                    &self.api,
+                    exec_spec(instance, &["health", "--socket", SOCKET]),
+                )
+                .await
                 {
-                    return Ok(());
+                    if serde_json::from_slice::<Value>(&body)
+                        .ok()
+                        .is_some_and(|state| runtime_ready(&state, key))
+                    {
+                        return Ok(());
+                    }
                 }
-            }
-            match self.api.inspect_runtime(instance).await {
-                Ok(Some(state)) if state.running => {}
-                Ok(_) => {
-                    return Err(fault(
+                match self.api.inspect_runtime(instance).await {
+                    Ok(Some(state)) if state.running => {}
+                    Ok(_) => return Err(fault(
                         "sandbox_persistent_runtime_failed",
                         "the remote instance stopped before its lifecycle preparation completed",
-                    ))
+                    )),
+                    Err(error) => return Err(fault("sandbox_provider_unreachable", error)),
                 }
-                Err(error) => return Err(fault("sandbox_provider_unreachable", error)),
+                tokio::time::sleep(Duration::from_millis(early.next().unwrap_or(500))).await;
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(fault(
+        };
+        tokio::time::timeout_at(deadline, ready)
+            .await
+            .map_err(|_| {
+                fault(
                     "sandbox_persistent_runtime_failed",
                     "the remote instance's supervisor did not become ready",
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+                )
+            })?
     }
 
     /// Commit the workspace, then push it to the task's branch through the
@@ -2379,7 +2481,8 @@ impl DockerSandboxBackend {
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
-        self.flush_pending_deliveries();
+        let deliveries_flushed = self.flush_pending_deliveries();
+        self.reap_standby(None);
         let now = tokio::time::Instant::now();
         let mut stop_sessions = Vec::new();
         let mut destroy = Vec::new();
@@ -2485,6 +2588,152 @@ impl DockerSandboxBackend {
             );
             self.destroy_instance(&instance).await;
         }
+        if let Some(cap) = remote.provisioner.max_hot_idle() {
+            let caps = remote.provisioner.snapshot_capabilities();
+            if deliveries_flushed && caps.pause_resume && caps.memory_resume {
+                self.pause_idle_overflow(remote, cap as usize).await;
+            }
+        }
+    }
+
+    /// One bounded batch per sweep. Keep the original idle clock, deadline
+    /// and capacity lease until removal is confirmed. The preparation lock
+    /// serializes the provider call with every attachment of the same key.
+    async fn pause_idle_overflow(&self, remote: &RemoteParts, cap: usize) {
+        let mut idle = remote
+            .instances
+            .lock()
+            .iter()
+            .filter_map(|(id, entry)| {
+                let (since, key) = entry.idle_candidate()?;
+                Some((since, id.clone(), key.to_string()))
+            })
+            .collect::<Vec<_>>();
+        let overflow = idle.len().saturating_sub(cap);
+        if overflow == 0 {
+            return;
+        }
+        idle.sort_unstable();
+        let budget = tokio::time::Instant::now() + Duration::from_secs(2);
+        for (since, id, key) in idle.into_iter().take(overflow) {
+            if tokio::time::Instant::now() >= budget {
+                break;
+            }
+            let Ok(batch) = self.stage_lock("idle-memory-pause").try_lock_owned() else {
+                break;
+            };
+            let Ok(guard) = self.stage_lock(&format!("remote:{key}")).try_lock_owned() else {
+                continue;
+            };
+            let Some(backend) = self.own.upgrade() else {
+                break;
+            };
+            // Cancellation of a sweep must not let a spawn run alongside
+            // an already submitted pause. The task owns the lock and budget.
+            let task = tokio::spawn(async move {
+                let _guards = (batch, guard);
+                let pause = backend.pause_idle_instance(&id, &key, since);
+                match tokio::time::timeout(IDLE_PAUSE_TIMEOUT, pause).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => log::warn!("idle pause of {id} failed: {error}"),
+                    Err(_) => log::warn!("idle pause of {id} exceeded the provider timeout"),
+                }
+            });
+            // Slow snapshots finish in the background. Subsequent sweeps
+            // can still enforce deadlines, without starting another pause.
+            match tokio::time::timeout_at(budget, task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("idle pause task failed: {error}"),
+                Err(_) => break,
+            }
+        }
+    }
+
+    async fn pause_idle_instance(
+        &self,
+        id: &str,
+        key: &str,
+        since: tokio::time::Instant,
+    ) -> Result<(), String> {
+        let remote = self.remote.as_ref().expect("a remote driver");
+        let idle_deadline = since + remote.limits.idle_timeout;
+        let (_delivery, deadline) = {
+            let instances = remote.instances.lock();
+            let Some(entry) = instances.get(id) else {
+                return Ok(());
+            };
+            let Ok(delivery) = entry.delivery.clone().try_lock_owned() else {
+                return Ok(());
+            };
+            if entry.idle_candidate() != Some((since, key))
+                || entry.deadline.min(idle_deadline)
+                    <= tokio::time::Instant::now() + IDLE_PAUSE_TIMEOUT
+            {
+                return Ok(());
+            }
+            (delivery, entry.deadline)
+        };
+        let Some(state) = self.api.inspect_runtime(id).await? else {
+            return Ok(());
+        };
+        if !state.running
+            || !cognia_external_agent::container_backend::is_owned(&state.labels)
+            || state.labels.get(DEPLOYMENT_LABEL) != Some(&self.config.deployment_id)
+            || state.labels.get(PROVIDER_LABEL) != Some(&remote.provider_id)
+            || state.labels.get(RUNTIME_KEY_LABEL).map(String::as_str) != Some(key)
+            || state
+                .labels
+                .get(PERSISTENT_RUNTIME_LABEL)
+                .map(String::as_str)
+                != Some("1")
+        {
+            return Ok(());
+        }
+        let body =
+            super::persistent::control(&self.api, exec_spec(id, &["health", "--socket", SOCKET]))
+                .await?;
+        let health: Value = serde_json::from_slice(&body).map_err(|error| error.to_string())?;
+        if !runtime_ready(&health, key) || health["activeConnections"].as_u64() != Some(0) {
+            return Ok(());
+        }
+        // Drain the credential bridge before capturing memory. Resume
+        // creates a new proxy and a new bridge for this workspace.
+        let link = {
+            let mut instances = remote.instances.lock();
+            let Some(entry) = instances.get_mut(id) else {
+                return Ok(());
+            };
+            if entry.idle_candidate() != Some((since, key)) {
+                return Ok(());
+            }
+            entry.link_generation += 1;
+            entry.workspace.take().and_then(Arc::into_inner)
+        };
+        if let Some(mut link) = link {
+            link.stop.send_replace(true);
+            (&mut link.bridge)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let now = tokio::time::Instant::now();
+        let paused = remote
+            .provisioner
+            .pause_idle(
+                id,
+                &state.labels,
+                deadline.saturating_duration_since(now),
+                idle_deadline.saturating_duration_since(now),
+            )
+            .await?;
+        if let Some(entry) = remote.instances.lock().get_mut(id) {
+            // A definitive refusal (e.g. missing bounded retention) is not
+            // retried on every sweep. A transient error above stays eligible.
+            entry.idle_snapshot_key = None;
+        }
+        if paused {
+            log::info!("paused idle {} instance {id}", remote.provisioner.kind());
+        }
+        Ok(())
     }
 
     /// Before a held instance is destroyed at its deadline: one more attempt,
@@ -2652,7 +2901,8 @@ fn deadline_from_labels(labels: &BTreeMap<String, String>, max: Duration) -> tok
 /// A spawn reusing a persistent instance, from the moment it chose the
 /// instance until its session is registered (`settle`). Dropped unsettled
 /// (the spawn failed or was cancelled), the claim is released and an instance
-/// left without sessions starts its idle clock again.
+/// left without sessions restarts its idle clock unless it supports memory
+/// resume, in which case the original snapshot deadline still applies.
 struct RemoteClaim {
     backend: Weak<DockerSandboxBackend>,
     instance: String,
@@ -2819,6 +3069,49 @@ mod tests {
     use cognia_external_agent::sandbox_routing_backend::SandboxErrorKind;
 
     const TOKEN: &str = "ghs_never_in_the_sandbox";
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_start_rechecks_a_new_supervisor_before_half_a_second() {
+        let fake = FakeRemote::new("fake");
+        let remote = Remote::new(fake.clone(), spec(EgressTier::Off, None), 1);
+        let labels =
+            std::collections::BTreeMap::from([("cognia.runtime-key".into(), "expected".into())]);
+        fake.instances.lock().insert("vm".into(), (labels, true));
+        let start = tokio::time::Instant::now();
+        let (ready, ()) = tokio::join!(
+            remote.backend.await_supervisor("vm", "expected", 1),
+            async {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                fake.released.lock().push("vm".into());
+            }
+        );
+        ready.unwrap();
+        assert_eq!(fake.actions(), ["health", "health"]);
+        assert!(
+            start.elapsed() <= Duration::from_millis(150),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_start_never_accepts_another_runtime_and_bounds_slow_probes() {
+        let fake = FakeRemote::new("fake");
+        let remote = Remote::new(fake.clone(), spec(EgressTier::Off, None), 1);
+        let labels =
+            std::collections::BTreeMap::from([("cognia.runtime-key".into(), "other".into())]);
+        fake.instances.lock().insert("vm".into(), (labels, true));
+        fake.released.lock().push("vm".into());
+        let start = tokio::time::Instant::now();
+        let error = remote
+            .backend
+            .await_supervisor("vm", "expected", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "sandbox_persistent_runtime_failed");
+        assert_eq!(start.elapsed(), Duration::from_millis(30_004));
+        assert!(fake.actions().len() <= 62);
+    }
 
     #[tokio::test]
     async fn p4_remote_mount_policy_is_explicitly_unavailable_before_provisioning() {
@@ -3004,6 +3297,1171 @@ mod tests {
         config
     }
 
+    #[cfg(feature = "kubernetes")]
+    #[tokio::test]
+    async fn preparation_limit_is_local_to_the_kubernetes_driver() {
+        use crate::remote::kubernetes::{KubernetesProvider, KubernetesSettings};
+        for cap in [None, Some(3), Some(8)] {
+            let mut value = json!({"namespace": "sbx", "connection": "inCluster"});
+            if let Some(limit) = cap {
+                value["maxConcurrentPrepares"] = json!(limit);
+            }
+            let settings: KubernetesSettings = serde_json::from_value(value).unwrap();
+            let config = driver_config();
+            let provider = KubernetesProvider::new(settings, None, &config.deployment_id).unwrap();
+            let driver = DockerSandboxBackend::new_remote(
+                "cloud".into(),
+                provider,
+                limits(17),
+                FakeAdmission::admitting(admitted(
+                    spec(EgressTier::Off, None),
+                    IsolationTier::Container,
+                )),
+                config,
+            );
+            let permits = cap.unwrap_or(4);
+            let all = driver.prepare_slots.try_acquire_many(permits).unwrap();
+            assert!(driver.prepare_slots.try_acquire().is_err());
+            drop(all);
+            assert_eq!(driver.prepare_slots.available_permits(), permits as usize);
+        }
+    }
+
+    #[cfg(feature = "kubernetes")]
+    #[tokio::test(start_paused = true)]
+    async fn high_prepare_limit_yields_to_headroom_and_recovers_on_demand() {
+        use crate::remote::kubernetes::{KubernetesProvider, KubernetesSettings};
+        let settings: KubernetesSettings = serde_json::from_value(json!({
+            "namespace":"sbx", "connection":"inCluster", "prewarmSecs":120,
+            "prewarmMaxPods":4, "maxConcurrentPrepares":8
+        }))
+        .unwrap();
+        let config = driver_config();
+        let provider = KubernetesProvider::new(settings, None, &config.deployment_id).unwrap();
+        let driver = DockerSandboxBackend::new_remote(
+            "cloud".into(),
+            provider,
+            limits(9),
+            FakeAdmission::admitting(admitted(
+                spec(EgressTier::Off, None),
+                IsolationTier::Container,
+            )),
+            config,
+        );
+        let ledger = &driver.remote.as_ref().unwrap().ledger;
+        let occupied = ledger.charge_existing(
+            "occupied",
+            Resources {
+                instances: 8,
+                ..Default::default()
+            },
+            "elsewhere",
+        );
+        let mut permits = Vec::new();
+        for _ in 0..4 {
+            permits.push(driver.preparation_slot().await);
+        }
+        let timeout = Duration::from_millis(10);
+        assert!(tokio::time::timeout(timeout, driver.preparation_slot())
+            .await
+            .is_err());
+        drop(occupied);
+        let partial = ledger.charge_existing(
+            "partial",
+            Resources {
+                instances: 7,
+                ..Default::default()
+            },
+            "elsewhere",
+        );
+        permits.push(
+            tokio::time::timeout(timeout, driver.preparation_slot())
+                .await
+                .unwrap(),
+        );
+        assert!(tokio::time::timeout(timeout, driver.preparation_slot())
+            .await
+            .is_err());
+        drop(partial);
+        permits.pop();
+        let mut charged = vec![ledger.charge_existing(
+            "base",
+            Resources {
+                instances: 4,
+                ..Default::default()
+            },
+            "elsewhere",
+        )];
+        // Each admitted loan already appears in the next ledger snapshot.
+        // Six starts plus two in-flight fills can then share an eight-slot window.
+        for index in 4..8 {
+            permits.push(
+                tokio::time::timeout(timeout, driver.preparation_slot())
+                    .await
+                    .unwrap(),
+            );
+            charged.push(ledger.charge_existing(
+                &format!("loan-{index}"),
+                Resources {
+                    instances: 1,
+                    ..Default::default()
+                },
+                "elsewhere",
+            ));
+        }
+        drop(charged);
+        permits.truncate(4);
+        for _ in 4..8 {
+            permits.push(
+                tokio::time::timeout(timeout, driver.preparation_slot())
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert!(tokio::time::timeout(timeout, driver.preparation_slot())
+            .await
+            .is_err());
+        driver.provider_pressure();
+        permits.pop();
+        permits.pop();
+        // The controller can only take permits that have actually returned.
+        assert!(tokio::time::timeout(timeout, driver.preparation_slot())
+            .await
+            .is_err());
+        drop(permits);
+        let slot = driver.preparation_slot().await;
+        assert_eq!(driver.prepare_slots.available_permits(), 3);
+        drop(slot);
+        assert_eq!(ledger.view().held.instances, 0);
+    }
+
+    /// Disposable namespace, loopback registry, real sandboxd bundle. No git
+    /// checkout or model call. Time the gate separately from kubectl startup.
+    /// In burst mode, COGNIA_LIVE_HEALTH=separate or inline boots the real
+    /// supervisor and independently checks its identity after Host verification.
+    #[cfg(feature = "kubernetes")]
+    #[tokio::test]
+    #[ignore = "creates and removes Pods on an isolated K3s node"]
+    async fn live_single_use_standby() {
+        use crate::remote::kubernetes::{KubernetesProvider, KubernetesSettings};
+        use cognia_environment::image::PinnedImage;
+        use std::time::Instant;
+
+        let var = |name: &str| std::env::var(name).unwrap();
+        let count = var("COGNIA_LIVE_PAIRS").parse::<usize>().unwrap();
+        assert!((1..=50).contains(&count));
+        let burst = std::env::var("COGNIA_LIVE_WIDTH")
+            .ok()
+            .map(|v| v.parse::<usize>().unwrap());
+        let cap = std::env::var("COGNIA_LIVE_CAP")
+            .ok()
+            .map(|v| v.parse::<usize>().unwrap());
+        let settings: KubernetesSettings = serde_json::from_value(json!({
+            "namespace":"sandbox-bench","connection":"kubeconfig",
+            "prewarmSecs":120,"prewarmMaxPods":cap,"podReadyTimeoutSecs":60,
+            "maxConcurrentPrepares":std::env::var("COGNIA_LIVE_PREPARES").ok().map(|v| v.parse::<u8>().unwrap()),
+            "singleInitBundleDigest":std::env::var_os("COGNIA_LIVE_SINGLE_INIT").map(|_|var("COGNIA_LIVE_BUNDLE"))
+        }))
+        .unwrap();
+        let config = driver_config();
+        let deployment = config.deployment_id.clone();
+        let kubeconfig = std::fs::read_to_string(var("KUBECONFIG")).unwrap();
+        assert!(kubeconfig.contains("https://127.0.0.1:"));
+        let provider = KubernetesProvider::connect(settings, Some(kubeconfig), &deployment)
+            .await
+            .unwrap();
+        let fixture = admitted(spec(EgressTier::Off, None), IsolationTier::Container);
+        let mut size = fixture.admission.size_class.clone();
+        size.cpu_millis = 150;
+        size.memory_mib = 128;
+        size.ephemeral_storage_mib = 128;
+        size.volume_mib = 64;
+        let ask = LeaseAsk {
+            request: Resources::instance_of(&size),
+            origin: Origin::Derived,
+            owner: "bench".into(),
+            agent_id: "test".into(),
+            sink: None,
+            waits: Default::default(),
+        };
+        let budget = match burst {
+            Some(1..=4) => 9,
+            Some(5..=8) => 17,
+            Some(_) => panic!("live burst width must be in 1..=8"),
+            None => 4,
+        };
+        // The live driver can bind on CPU or memory before it runs out of
+        // instance slots. Reject impossible pairs instead of waiting for TTL.
+        let budget = std::env::var("COGNIA_LIVE_INSTANCES")
+            .map(|s| s.parse::<u32>().unwrap())
+            .unwrap_or(budget);
+        let mut live_limits = limits(budget);
+        let quota = |name| std::env::var(name).ok().map(|s| s.parse::<u64>().unwrap());
+        live_limits.totals.cpu_millis = quota("COGNIA_LIVE_CPU_MILLIS");
+        live_limits.totals.memory_mib = quota("COGNIA_LIVE_MEMORY_MIB");
+        let required = 2 * burst.unwrap_or(1) as u64;
+        assert!(u64::from(budget) >= required);
+        assert!(live_limits
+            .totals
+            .cpu_millis
+            .is_none_or(|n| n >= required * ask.request.cpu_millis));
+        assert!(live_limits
+            .totals
+            .memory_mib
+            .is_none_or(|n| n >= required * ask.request.memory_mib));
+        let driver = DockerSandboxBackend::new_remote(
+            "cloud".into(),
+            provider.clone(),
+            live_limits,
+            FakeAdmission::admitting(fixture),
+            config,
+        );
+        let remote = driver.remote.as_ref().unwrap();
+        let image = |repo: &str, digest: &str| PinnedImage {
+            registry: "localhost:5000".into(),
+            repository: repo.into(),
+            digest: var(digest),
+        };
+        let exec = |id: &str, script: &str| {
+            let out = std::process::Command::new("kubectl")
+                .args([
+                    "-n",
+                    "sandbox-bench",
+                    "--request-timeout=10s",
+                    "exec",
+                    id,
+                    "-c",
+                    "sandbox",
+                    "--",
+                    "/bin/sh",
+                    "-ec",
+                    script,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let mut seen = BTreeSet::new();
+        let health_mode =
+            std::env::var("COGNIA_LIVE_HEALTH")
+                .ok()
+                .map(|mode| match mode.as_str() {
+                    "separate" => false,
+                    "inline" => true,
+                    _ => panic!("expected separate or inline health checks"),
+                });
+        let make_request = || {
+            let key = sha256_hex(uuid::Uuid::new_v4().as_bytes());
+            let mut labels = ownership_labels(&key, &driver.config.instance_id, &deployment);
+            labels.insert(RUNTIME_KEY_LABEL.into(), key.clone());
+            labels.insert(PROJECT_LABEL.into(), "bench".into());
+            labels.insert(PROVIDER_LABEL.into(), "cloud".into());
+            labels.insert(SIZE_LABEL.into(), size_label(&ask.request));
+            labels.insert(EXPIRES_AT_LABEL.into(), (unix_now() + 3600).to_string());
+            let supervisor = concat!(
+                "test -z \"$(ls -A /workspace)\"; ",
+                "test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token; ",
+                "echo \"$1\" > /workspace/started; exec sleep 300"
+            );
+            ProvisionRequest {
+                name: instance_name(&deployment, &key),
+                labels,
+                image: image("sandbox", "COGNIA_LIVE_IMAGE"),
+                registry_auth: None,
+                bundle: image("bundle", "COGNIA_LIVE_BUNDLE"),
+                bundle_registry_auth: None,
+                bundle_release_tag: "sandbox-bench".into(),
+                tier: IsolationTier::Container,
+                size: size.clone(),
+                egress: EgressPlan {
+                    tier: EgressTier::Off,
+                    domains: vec![],
+                },
+                lifetime: Duration::from_secs(3600),
+                supervisor: vec![
+                    "/bin/sh".into(),
+                    "-ec".into(),
+                    supervisor.into(),
+                    "--runtime-key".into(),
+                    key,
+                ],
+                supervisor_env: vec![],
+            }
+        };
+        if let Some(width) = burst {
+            use futures_util::future::join_all;
+            let gap_ms = std::env::var("COGNIA_LIVE_GAP_MS")
+                .map(|text| text.parse::<u64>().unwrap())
+                .unwrap_or(0);
+            assert!(gap_ms <= 30_000);
+            // In paired mode keep the first burst alive and immediately
+            // request the next. This exercises foreground queueing during
+            // refill, including real cancellation and UID-guarded disposal.
+            let paired = std::env::var_os("COGNIA_LIVE_BACK_TO_BACK").is_some();
+            let mut previous = Vec::new();
+            assert!(driver.api.list_owned().await.unwrap().is_empty());
+            for round in 0..count {
+                let started = Instant::now();
+                let before = remote.ledger.view().held.instances;
+                let run = || async {
+                    let ask = LeaseAsk {
+                        request: ask.request,
+                        origin: ask.origin,
+                        owner: ask.owner.clone(),
+                        agent_id: ask.agent_id.clone(),
+                        sink: None,
+                        waits: Default::default(),
+                    };
+                    let mut permit = Some(driver.preparation_slot().await);
+                    let admitted_ms = started.elapsed().as_millis();
+                    let mut request = make_request();
+                    if health_mode.is_some() {
+                        request.supervisor = vec![
+                            format!("{INJECTION_ROOT}/bin/cognia-sandboxd"),
+                            "serve".into(),
+                            "--runtime-key".into(),
+                            request.labels[RUNTIME_KEY_LABEL].clone(),
+                        ];
+                        request.supervisor_env = encode_runtime_config_env(&RuntimeConfigV1 {
+                            workspace_folder: WORKSPACE_TARGET.into(),
+                            ..Default::default()
+                        })
+                        .unwrap();
+                    }
+                    let scope = prewarm::scope(remote, &request, &source(), &ask, false).unwrap();
+                    remote.standby.observe(&scope, remote.provisioner.as_ref());
+                    let ready = driver.claim_standby(&scope, &mut request).await;
+                    let hit = ready.is_some();
+                    let id = match ready {
+                        Some(id) => id,
+                        None => driver
+                            .provision_instance(&request, false, &ask, &mut permit)
+                            .await
+                            .unwrap(),
+                    };
+                    let ready_ms = started.elapsed().as_millis();
+                    let key = &request.labels[RUNTIME_KEY_LABEL];
+                    let health = if health_mode == Some(true) {
+                        provider.release_and_probe(&id, &request).await.unwrap()
+                    } else {
+                        provider.release_supervisor(&id, &request).await.unwrap();
+                        None
+                    };
+                    let release_ms = started.elapsed().as_millis();
+                    let pod = id.clone();
+                    if health_mode.is_some() {
+                        let inline = health
+                            .as_ref()
+                            .is_some_and(|state| runtime_ready(state, key));
+                        if !inline {
+                            driver.await_supervisor(&id, key, 1).await.unwrap();
+                        }
+                        let checked = started.elapsed().as_millis();
+                        let result = tokio::task::spawn_blocking(move || {
+                            exec(&pod, "/cognia/bin/cognia-sandboxd health")
+                        })
+                        .await
+                        .unwrap();
+                        assert!(runtime_ready(&serde_json::from_str(&result).unwrap(), key));
+                        eprintln!(
+                            "health {}",
+                            json!({"pod":id,"inline":inline,"checked":checked})
+                        );
+                    } else {
+                        let result = tokio::task::spawn_blocking(move || {
+                            exec(&pod, "for i in $(seq 1 100); do test ! -s /workspace/started || break; sleep 0.02; done; cat /workspace/started")
+                        }).await.unwrap();
+                        assert_eq!(result.trim(), key);
+                    }
+                    eprintln!(
+                        "burst {}",
+                        json!({"width":width,"round":round,"admitted":admitted_ms,"capacityWait":ask.waits.summary().map_or(0, |w| w.queued_ms),"hit":hit,"ready":ready_ms,"release":release_ms,"verified":started.elapsed().as_millis(),"pod":id})
+                    );
+                    if round + 1 < count {
+                        driver.refill_standby(scope, &request, &ask);
+                    }
+                    drop(permit);
+                    id
+                };
+                let ids = join_all((0..width).map(|_| run())).await;
+                for id in &ids {
+                    assert!(seen.insert(id.clone()));
+                }
+                let elapsed = started.elapsed().as_millis();
+                let held = remote.ledger.view().held;
+                assert!(
+                    held.instances >= width as u64
+                        && held.instances
+                            <= if paired {
+                                budget as u64
+                            } else {
+                                width.max(4) as u64 + 4
+                            }
+                );
+                if paired && round % 2 == 0 && round + 1 < count {
+                    previous = ids;
+                    continue;
+                }
+                let destroy = join_all(
+                    ids.iter()
+                        .chain(&previous)
+                        .map(|id| driver.destroy_instance(id)),
+                );
+                let settle = async {
+                    if round + 1 < count {
+                        let ready = remote.standby.ready().await;
+                        assert!(paired || ready);
+                    }
+                    started.elapsed().as_millis() - elapsed
+                };
+                let (removed, refill) = tokio::join!(destroy, settle);
+                assert!(removed.into_iter().all(|ok| ok));
+                previous.clear();
+                let cleanup_ms = started.elapsed().as_millis();
+                if paired && round + 1 < count && gap_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(gap_ms)).await;
+                }
+                let idle = remote.ledger.view().held;
+                if !paired {
+                    let expected = if round + 1 == count {
+                        0
+                    } else {
+                        width.min(cap.unwrap_or(1))
+                    };
+                    assert_eq!(idle.instances, expected as u64);
+                }
+                assert_eq!(
+                    idle.instances,
+                    driver.api.list_owned().await.unwrap().len() as u64
+                );
+                let mut mismatch = make_request();
+                assert!(driver.claim_standby("other", &mut mismatch).await.is_none());
+                eprintln!(
+                    "window {}",
+                    json!({"width":width,"round":round,"before":before,"held":held,"idle":idle,"refill":refill,"cleanup":cleanup_ms,"total":started.elapsed().as_millis()})
+                );
+            }
+            driver.drain_standby().await.unwrap();
+            assert_eq!(remote.ledger.view().held.instances, 0);
+            assert!(driver.api.list_owned().await.unwrap().is_empty());
+            return;
+        }
+        for pair in 0..count {
+            for warm in [pair % 2 != 0, pair % 2 == 0] {
+                let mut request = make_request();
+                let scope = prewarm::scope(remote, &request, &source(), &ask, false).unwrap();
+                if pair == 0 && !warm {
+                    // Introduce real pressure after creation, while the bundle
+                    // is still being installed. Admission must wait for cleanup.
+                    assert!(driver.api.list_owned().await.unwrap().is_empty());
+                    driver.refill_standby(scope.clone(), &request, &ask);
+                    tokio::time::timeout(Duration::from_secs(20), async {
+                        while driver.api.list_owned().await.unwrap().is_empty() {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    })
+                    .await
+                    .expect("standby Pod was never created");
+                    assert_eq!(remote.ledger.view().held.instances, 1);
+                    let mut large = LeaseAsk {
+                        request: ask.request,
+                        origin: ask.origin,
+                        owner: ask.owner.clone(),
+                        agent_id: "foreground".into(),
+                        sink: None,
+                        waits: Default::default(),
+                    };
+                    large.request.instances = 4;
+                    let pressure = Instant::now();
+                    let lease = driver
+                        .remote_lease(
+                            &large,
+                            tokio::time::Instant::now() + Duration::from_secs(45),
+                            &mut None,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(remote.ledger.view().held.instances, 4);
+                    assert!(driver.api.list_owned().await.unwrap().is_empty());
+                    assert!(!remote.standby.ready().await);
+                    eprintln!(
+                        "foreground_after_cleanup_ms={}",
+                        pressure.elapsed().as_millis()
+                    );
+                    drop(lease);
+                    if std::env::var_os("COGNIA_LIVE_PRESSURE_ONLY").is_some() {
+                        assert_eq!(remote.ledger.view().held.instances, 0);
+                        return;
+                    }
+                }
+                let prior = Instant::now();
+                if warm {
+                    driver.refill_standby(scope.clone(), &request, &ask);
+                    assert!(remote.standby.ready().await);
+                    assert!(driver.claim_standby("other", &mut request).await.is_none());
+                }
+                let prep_ms = prior.elapsed().as_millis();
+                let start = Instant::now();
+                let id = if warm {
+                    driver.claim_standby(&scope, &mut request).await.unwrap()
+                } else {
+                    driver
+                        .provision_instance(&request, false, &ask, &mut None)
+                        .await
+                        .unwrap()
+                };
+                let ready_ms = start.elapsed().as_millis();
+                assert!(seen.insert(id.clone()));
+                assert_eq!(remote.ledger.view().held.instances, 1);
+                assert!(driver.claim_standby(&scope, &mut request).await.is_none());
+                let check = Instant::now();
+                if pair == 0 {
+                    eprintln!("idle warm={warm} {}",exec(&id,"test -z \"$(ls -A /workspace)\"; cd /sys/fs/cgroup; cat memory.current cpu.stat; sleep 1; cat memory.current cpu.stat"));
+                }
+                let pause = check.elapsed();
+                provider.release_supervisor(&id, &request).await.unwrap();
+                let release_ms = (start.elapsed() - pause).as_millis();
+                let result = exec(&id,"for i in $(seq 1 50); do test ! -s /workspace/started || break; sleep 0.02; done; cat /workspace/started");
+                assert_eq!(result.trim(), request.labels[RUNTIME_KEY_LABEL]);
+                eprintln!(
+                    "sample {}",
+                    json!({"pair":pair,"warm":warm,"prep":prep_ms,"ready":ready_ms,"release":release_ms,"verified":(start.elapsed()-pause).as_millis(),"pod":id})
+                );
+                assert!(driver.destroy_instance(&id).await);
+                assert_eq!(remote.ledger.view().held.instances, 0);
+            }
+        }
+    }
+
+    async fn standby_fixture(max: u32) -> (Remote, EnvironmentSpec) {
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        let mut environment = spec(EgressTier::Off, None);
+        environment.container_env.clear();
+        let remote = Remote::new(fake, environment.clone(), max);
+        remote
+            .spawn(remote_config("first", &environment))
+            .await
+            .unwrap();
+        (remote, environment)
+    }
+
+    #[tokio::test]
+    async fn minimum_preparation_limit_leaves_room_for_a_standby_after_success() {
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        let mut env = spec(EgressTier::Off, None);
+        env.container_env.clear();
+        let remote = Remote::new(fake, env.clone(), 4);
+        let slots = &remote.backend.prepare_slots;
+        let held = slots.acquire().await.unwrap();
+        assert_eq!(slots.available_permits(), 3);
+        remote.spawn(remote_config("first", &env)).await.unwrap();
+        let pool = &remote.backend.remote.as_ref().unwrap().standby;
+        assert_eq!(pool.count(), 1);
+        assert!(pool.ready().await);
+        assert_eq!(slots.available_permits(), 3);
+        drop(held);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_release_retry_yields_to_demand_pressure_drain_and_expiry() {
+        for reason in [
+            "arrival", "pressure", "shutdown", "drain", "expired", "busy",
+        ] {
+            let remote = saturated_standby().await;
+            let parts = remote.backend.remote.as_ref().unwrap();
+            if reason == "expired" {
+                tokio::time::advance(Duration::from_secs(16)).await;
+            }
+            assert!(remote.backend.destroy_instance("instance-1").await);
+            tokio::task::yield_now().await;
+            let mut permits = None;
+            match reason {
+                "arrival" => {
+                    parts.standby.observe("other", remote.fake.as_ref());
+                }
+                "pressure" => remote.backend.provider_pressure(),
+                "shutdown" => remote.backend.cancel_standby_retry(),
+                "drain" => remote.backend.drain_standby().await.unwrap(),
+                "busy" => {
+                    permits = Some(remote.backend.prepare_slots.acquire_many(3).await.unwrap());
+                }
+                _ => {}
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(permits);
+            assert!(remote.backend.destroy_instance("instance-2").await);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(remote.fake.provisions.lock().len(), 2, "{reason}");
+            assert_eq!(parts.ledger.view().held.instances, 0, "{reason}");
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_interrupted_before_creation_never_contacts_the_provider() {
+        let (remote, _) = standby_fixture(4).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        *remote.fake.prewarm_max_pods.lock() = 2;
+        let request = remote.fake.provisions.lock()[0].clone();
+        let mut owner = ask(&remote, "next");
+        owner.owner = "second".to_owned();
+        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        remote.backend.refill_standby(scope, &request, &owner);
+        assert_eq!(parts.ledger.view().held.instances, 3);
+        let mut demand = ask(&remote, "large");
+        demand.request.instances = 3;
+        remote.backend.reap_standby(Some(&demand));
+        assert!(!parts.standby.ready().await);
+        assert_eq!(remote.fake.provisions.lock().len(), 2);
+        assert_eq!(parts.ledger.view().held.instances, 1);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    async fn capped_refill(latency: Duration, count: usize) -> Remote {
+        let fake = FakeRemote::with("fake", |fake| {
+            fake.max_concurrent_prepares = Some(8);
+            fake.standby_latency = latency;
+        });
+        let mut env = spec(EgressTier::Off, None);
+        env.container_env.clear();
+        let remote = Remote::new(fake, env.clone(), 9);
+        for index in 0..count {
+            remote
+                .spawn(remote_config(&format!("run-{index}"), &env))
+                .await
+                .unwrap();
+        }
+        *remote.fake.prewarm_secs.lock() = Some(30);
+        *remote.fake.prewarm_max_pods.lock() = 4;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        let request = remote.fake.provisions.lock()[0].clone();
+        let owner = ask(&remote, "next");
+        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        for _ in 0..4 {
+            parts.standby.observe(&scope, remote.fake.as_ref());
+        }
+        remote.backend.refill_standby(scope, &request, &owner);
+        assert_eq!(parts.standby.count(), (8 - count).min(2));
+        remote
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn verifying_one_fill_does_not_reserve_the_next() {
+        let remote = capped_refill(Duration::from_millis(60), 6).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        let mut first = remote.fake.provisions.lock()[0].clone();
+        let mut second = first.clone();
+        let scope = prewarm::scope(parts, &first, &source(), &ask(&remote, "next"), false).unwrap();
+        *remote.fake.delay_verification.lock() = true;
+        {
+            let slow = remote.backend.claim_standby(&scope, &mut first);
+            tokio::pin!(slow);
+            tokio::select! {
+                _ = &mut slow => panic!("expected delayed verification"),
+                _ = tokio::time::sleep(Duration::from_millis(120)) => {},
+            }
+            *remote.fake.delay_verification.lock() = false;
+            assert!(remote
+                .backend
+                .claim_standby(&scope, &mut second)
+                .await
+                .is_some());
+        }
+        // Cancellation releases the unconsumed entry for a fresh check.
+        assert!(remote
+            .backend
+            .claim_standby(&scope, &mut first)
+            .await
+            .is_some());
+        assert_ne!(first.name, second.name);
+        assert!(remote
+            .backend
+            .claim_standby(&scope, &mut first)
+            .await
+            .is_none());
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tight_capacity_can_claim_a_matching_fill_before_starting_another_pod() {
+        let remote = capped_refill(Duration::from_millis(60), 7).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        let mut request = remote.fake.provisions.lock()[0].clone();
+        let owner = ask(&remote, "next");
+        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(remote
+            .backend
+            .claim_standby("different", &mut request)
+            .await
+            .is_none());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(remote
+            .backend
+            .claim_standby(&scope, &mut request)
+            .await
+            .is_some());
+        assert_eq!(parts.ledger.view().held.instances, 8);
+        assert_eq!(remote.fake.provisions.lock().len(), 8);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_mature_matching_fill_has_at_most_one_second_to_finish() {
+        for (age, latency, expected_wait, should_claim) in [
+            (1_200, 2_000, 600, false),
+            (2_100, 2_800, 700, true),
+            (2_100, 4_000, 1_000, false),
+        ] {
+            let remote = capped_refill(Duration::from_millis(latency), 7).await;
+            let parts = remote.backend.remote.as_ref().unwrap();
+            let mut request = remote.fake.provisions.lock()[0].clone();
+            let owner = ask(&remote, "next");
+            let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+            tokio::time::sleep(Duration::from_millis(age)).await;
+            let start = tokio::time::Instant::now();
+            let claimed = remote.backend.claim_standby(&scope, &mut request).await;
+            assert_eq!(claimed.is_some(), should_claim);
+            assert!(start.elapsed().as_millis().abs_diff(expected_wait) <= 5);
+            assert_eq!(parts.ledger.view().held.instances, 8);
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fill_grace_is_bounded_and_never_delays_a_roomy_start() {
+        for count in [2, 7] {
+            let remote = capped_refill(Duration::from_secs(2), count).await;
+            let parts = remote.backend.remote.as_ref().unwrap();
+            let mut request = remote.fake.provisions.lock()[0].clone();
+            let owner = ask(&remote, "next");
+            let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+            let start = tokio::time::Instant::now();
+            assert!(remote
+                .backend
+                .claim_standby(&scope, &mut request)
+                .await
+                .is_none());
+            if count == 2 {
+                assert_eq!(start.elapsed(), Duration::ZERO);
+            } else {
+                assert!(start.elapsed() >= Duration::from_millis(300));
+                assert!(start.elapsed() < Duration::from_millis(310));
+            }
+            assert!(parts.standby.ready().await);
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn high_prepare_limit_restores_idle_target_after_staggered_removal() {
+        for cancel in [false, true] {
+            let remote = capped_refill(Duration::ZERO, 2).await;
+            let parts = remote.backend.remote.as_ref().unwrap();
+            assert!(parts.standby.ready().await);
+            assert!(remote.backend.destroy_instance("instance-1").await);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(parts.standby.count(), 2);
+            if cancel {
+                parts.standby.observe("new", remote.fake.as_ref());
+            }
+            assert!(remote.backend.destroy_instance("instance-2").await);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(parts.standby.ready().await);
+            assert_eq!(parts.standby.count(), if cancel { 2 } else { 4 });
+            remote.backend.kill_all().await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn elastic_recovery_can_overlap_cleanup_once_a_full_batch_fits() {
+        let remote = capped_refill(Duration::ZERO, 7).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        assert!(remote.backend.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(parts.standby.count(), 1, "partial capacity still coalesces");
+        for i in 2..=6 {
+            assert!(
+                remote
+                    .backend
+                    .destroy_instance(&format!("instance-{i}"))
+                    .await
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(parts.standby.count(), 2, "retain four foreground slots");
+        assert_eq!(parts.ledger.view().held.instances, 3);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn high_prepare_limit_partial_release_does_not_consume_full_recovery() {
+        let remote = capped_refill(Duration::ZERO, 7).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        assert!(remote.backend.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(parts.standby.count(), 2);
+        for i in 2..=7 {
+            assert!(
+                remote
+                    .backend
+                    .destroy_instance(&format!("instance-{i}"))
+                    .await
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 4);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn high_prepare_limit_recovers_if_initial_creates_outlive_release() {
+        let remote = capped_refill(Duration::from_secs(2), 2).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(remote.backend.destroy_instance("instance-1").await);
+        assert!(remote.backend.destroy_instance("instance-2").await);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 4);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_one_deadline_across_stale_pods() {
+        let (remote, _) = standby_fixture(9).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        *remote.fake.prewarm_max_pods.lock() = 4;
+        let mut request = remote.fake.provisions.lock()[0].clone();
+        let owner = ask(&remote, "next");
+        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        for _ in 0..4 {
+            parts.standby.observe(&scope, remote.fake.as_ref());
+        }
+        remote
+            .backend
+            .refill_standby(scope.clone(), &request, &owner);
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 4);
+        *remote.fake.delay_verification.lock() = true;
+        let start = tokio::time::Instant::now();
+        assert!(remote
+            .backend
+            .claim_standby(&scope, &mut request)
+            .await
+            .is_none());
+        assert!(start.elapsed() <= Duration::from_secs(2));
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_distinct_scopes_can_fill_together() {
+        let (remote, _) = standby_fixture(9).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        *remote.fake.prewarm_max_pods.lock() = 4;
+        *remote.fake.delay_standby.lock() = true;
+        let request = remote.fake.provisions.lock()[0].clone();
+        for name in ["second", "third", "fourth"] {
+            let mut owner = ask(&remote, "next");
+            owner.owner = name.to_owned();
+            let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+            remote.backend.refill_standby(scope, &request, &owner);
+        }
+        // One ready, two in flight. Never use the last two permits for a third fill.
+        assert_eq!(parts.standby.count(), 3);
+        assert_eq!(parts.ledger.view().held.instances, 4);
+        remote.backend.drain_standby().await.unwrap();
+        assert_eq!(parts.ledger.view().held.instances, 1);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    async fn saturated_standby() -> Remote {
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        *fake.prewarm_max_pods.lock() = 2;
+        let mut env = spec(EgressTier::Off, None);
+        env.container_env.clear();
+        let remote = Remote::new(fake, env.clone(), 3);
+        let parts = remote.backend.remote.as_ref().unwrap();
+        remote.spawn(remote_config("one", &env)).await.unwrap();
+        assert!(parts.standby.ready().await);
+        remote.spawn(remote_config("two", &env)).await.unwrap();
+        assert_eq!(remote.placement_of("two").unwrap()["prewarmTarget"], 2);
+        assert_eq!(parts.ledger.view().held.instances, 2);
+        assert_eq!(parts.standby.count(), 0);
+        remote
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_recovers_a_skipped_refill_after_confirmed_cleanup() {
+        let remote = saturated_standby().await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        *remote.fake.remove_failures.lock() = 1;
+        assert!(!remote.backend.destroy_instance("instance-1").await);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(parts.standby.count(), 0);
+        assert_eq!(parts.ledger.view().held.instances, 2);
+
+        assert!(remote.backend.destroy_instance("instance-1").await);
+        assert!(remote.backend.destroy_instance("instance-2").await);
+        assert_eq!(parts.standby.count(), 0);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 2);
+        assert_eq!(parts.ledger.view().held.instances, 2);
+        assert_eq!(remote.fake.released.lock().len(), 2);
+        let mut request = remote.fake.provisions.lock()[0].clone();
+        let owner = ask(&remote, "three");
+        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        let recovered = remote
+            .backend
+            .claim_standby(&scope, &mut request)
+            .await
+            .unwrap();
+        assert!(remote.backend.destroy_instance(&recovered).await);
+        remote.backend.drain_standby().await.unwrap();
+        assert_eq!(parts.ledger.view().held.instances, 0);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_standby_follows_bursts_and_releases_only_the_deficit() {
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        *fake.prewarm_max_pods.lock() = 4;
+        let mut env = spec(EgressTier::Off, None);
+        env.container_env.clear();
+        let remote = Remote::new(fake, env.clone(), 9);
+        let parts = remote.backend.remote.as_ref().unwrap();
+        for id in ["b1", "b2", "b3", "b4"] {
+            remote.spawn(remote_config(id, &env)).await.unwrap();
+            assert!(parts.standby.ready().await);
+        }
+        assert_eq!(parts.standby.count(), 4);
+        assert_eq!(remote.placement_of("b4").unwrap()["prewarmTarget"], 4);
+        assert_eq!(parts.ledger.view().held.instances, 8);
+        let mut large = ask(&remote, "large");
+        large.request.instances = 3;
+        remote.backend.reap_standby(Some(&large));
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.standby.count(), 2);
+        assert_eq!(parts.ledger.view().held.instances, 6);
+        tokio::time::advance(Duration::from_secs(31)).await;
+        remote.backend.reap_standby(None);
+        assert!(!parts.standby.ready().await);
+        assert_eq!(parts.ledger.view().held.instances, 4);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn standby_rejects_mismatches_and_cannot_be_claimed_twice() {
+        let (remote, _) = standby_fixture(4).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        let mut request = remote.fake.provisions.lock()[0].clone();
+        let mut owner = ask(&remote, "next");
+        let scope = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        assert!(prewarm::scope(parts, &request, &source(), &owner, true).is_none());
+        owner.owner = "other".into();
+        let other = prewarm::scope(parts, &request, &source(), &owner, false).unwrap();
+        assert_ne!(scope, other);
+        assert!(remote
+            .backend
+            .claim_standby(&other, &mut request)
+            .await
+            .is_none());
+        let mut changed = request.clone();
+        changed.size.memory_mib += 128;
+        assert!(remote
+            .backend
+            .claim_standby(&scope, &mut changed)
+            .await
+            .is_none());
+        let mut second = request.clone();
+        let (a, b) = tokio::join!(
+            remote.backend.claim_standby(&scope, &mut request),
+            remote.backend.claim_standby(&scope, &mut second)
+        );
+        assert_ne!(a.is_some(), b.is_some());
+        assert_eq!(parts.ledger.view().held.instances, 2);
+        assert!(remote.backend.destroy_instance(&a.or(b).unwrap()).await);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_expiry_holds_capacity_until_removal_is_confirmed() {
+        let (remote, _) = standby_fixture(4).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        *remote.fake.remove_failures.lock() = 10;
+        tokio::time::advance(Duration::from_secs(31)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert!(parts.standby.ready().await);
+        assert_eq!(parts.ledger.view().held.instances, 2);
+        let mut request = remote.fake.provisions.lock()[0].clone();
+        let scope =
+            prewarm::scope(parts, &request, &source(), &ask(&remote, "next"), false).unwrap();
+        assert!(remote
+            .backend
+            .claim_standby(&scope, &mut request)
+            .await
+            .is_none());
+        assert!(remote.backend.drain_standby().await.is_err());
+        *remote.fake.remove_failures.lock() = 0;
+        remote.backend.sweep_remote_instances().await;
+        assert!(!parts.standby.ready().await);
+        assert_eq!(parts.ledger.view().held.instances, 1);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn standby_skips_capacity_pressure_and_dynamic_environment() {
+        let (remote, _) = standby_fixture(2).await;
+        assert!(
+            !remote
+                .backend
+                .remote
+                .as_ref()
+                .unwrap()
+                .standby
+                .ready()
+                .await
+        );
+        remote.backend.kill_all().await.unwrap();
+
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        let env = spec(EgressTier::Off, None);
+        assert!(!env.container_env.is_empty());
+        let remote = Remote::new(fake, env.clone(), 5);
+        remote.spawn(remote_config("first", &env)).await.unwrap();
+        assert!(
+            !remote
+                .backend
+                .remote
+                .as_ref()
+                .unwrap()
+                .standby
+                .ready()
+                .await
+        );
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn standby_yields_while_the_pod_is_still_starting() {
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        *fake.delay_standby.lock() = true;
+        let mut env = spec(EgressTier::Off, None);
+        env.container_env.clear();
+        let remote = Remote::new(fake, env.clone(), 3);
+        remote.spawn(remote_config("first", &env)).await.unwrap();
+        remote
+            .until("in-flight fill", |r| r.fake.provisions.lock().len() == 2)
+            .await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert_eq!(parts.ledger.view().held.instances, 2);
+        let mut demand = ask(&remote, "large");
+        demand.request.instances = 2;
+        let lease = remote
+            .backend
+            .remote_lease(
+                &demand,
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                &mut None,
+            )
+            .await
+            .expect("the larger request should preempt standby readiness");
+        assert_eq!(parts.ledger.view().held.instances, 3);
+        assert!(!parts.standby.ready().await);
+        assert!(remote.fake.removed.lock().contains(&"instance-2".into()));
+        drop(lease);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn standby_yields_to_a_larger_foreground_start() {
+        let (remote, _) = standby_fixture(3).await;
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert!(parts.standby.ready().await);
+        let mut demand = ask(&remote, "large");
+        demand.request.instances = 2;
+        remote.backend.reap_standby(Some(&demand));
+        assert!(!parts.standby.ready().await);
+        assert_eq!(parts.ledger.view().held.instances, 1);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn speculative_pool_only_hands_out_a_pristine_pod_once() {
+        let fake = FakeRemote::new("fake");
+        *fake.prewarm_secs.lock() = Some(30);
+        let mut env = spec(EgressTier::Off, None);
+        env.container_env.clear();
+        let remote = Remote::new(fake.clone(), env.clone(), 4);
+        remote.spawn(remote_config("first", &env)).await.unwrap();
+        assert!(
+            remote
+                .backend
+                .remote
+                .as_ref()
+                .unwrap()
+                .standby
+                .ready()
+                .await
+        );
+        assert_eq!(fake.provisions.lock().len(), 2);
+        assert_eq!(
+            fake.released.lock().len(),
+            1,
+            "standby never starts the supervisor"
+        );
+        assert_eq!(
+            remote
+                .backend
+                .remote
+                .as_ref()
+                .unwrap()
+                .ledger
+                .view()
+                .held
+                .instances,
+            2
+        );
+        remote.spawn(remote_config("second", &env)).await.unwrap();
+        assert_eq!(fake.released.lock()[1], "instance-2");
+        assert_eq!(remote.placement_of("second").unwrap()["prewarmed"], true);
+        let mut next = remote_config("different", &env);
+        if let Some(SandboxPlacement::Container {
+            workspace: Some(source),
+            ..
+        }) = next.sandbox.as_mut()
+        {
+            source.branch = "cognia/other".into();
+        }
+        remote.spawn(next).await.unwrap();
+        assert_ne!(remote.placement_of("different").unwrap()["prewarmed"], true);
+        assert_eq!(
+            fake.released.lock().iter().collect::<BTreeSet<_>>().len(),
+            3
+        );
+        remote.backend.kill_all().await.unwrap();
+    }
+
     #[tokio::test]
     async fn trusted_workspace_ports_survive_remote_boot_scrubbing_and_exec() {
         super::super::tests::install_port_provider();
@@ -3052,6 +4510,29 @@ mod tests {
             let runtime = super::super::tests::decode_agent_environment(&exec.env);
             assert_eq!(runtime.workspace_env, expected);
             assert_eq!(exec.workspace_env, expected);
+            remote.exit_session();
+        }
+    }
+
+    #[tokio::test]
+    async fn only_ready_release_health_for_this_runtime_skips_the_probe() {
+        for reply in [
+            None,
+            Some((true, false)),
+            Some((false, true)),
+            Some((true, true)),
+        ] {
+            let fake = FakeRemote::with("fake", |fake| fake.release_health = reply);
+            let env = spec(EgressTier::Off, None);
+            let remote = Remote::new(fake, env.clone(), 2);
+            remote.spawn(remote_config("agent-1", &env)).await.unwrap();
+            assert_eq!(remote.fake.released.lock().len(), 1);
+            let actions = remote.fake.actions();
+            assert_eq!(actions.last().unwrap(), "connect-agent");
+            assert_eq!(
+                actions.iter().any(|a| a == "health"),
+                reply != Some((true, true))
+            );
             remote.exit_session();
         }
     }
@@ -3990,10 +5471,263 @@ mod tests {
         );
     }
 
-    async fn persistent_idle_instance(limit: u32) -> (Remote, EnvironmentSpec) {
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_limit_keeps_the_newest_and_resumes_without_reprovisioning() {
         let mut environment = spec(EgressTier::Off, None);
         environment.lifecycle = SandboxLifecycleKind::Persistent;
-        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), limit);
+        let remote = Remote::new(FakeRemote::new("e2b"), environment.clone(), 3);
+        for i in 1..=3 {
+            let mut config = remote_config(&format!("agent-{i}"), &environment);
+            if let Some(SandboxPlacement::Container {
+                workspace: Some(source),
+                ..
+            }) = config.sandbox.as_mut()
+            {
+                source.branch = format!("cognia/task-{i}");
+            }
+            remote.spawn(config).await.unwrap();
+            remote.exit_session_of(&format!("agent-{i}"));
+            remote
+                .until("a delivery", |r| {
+                    r.events(WORKSPACE_PUBLISH_CHANNEL).len() == i
+                })
+                .await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let running = || {
+            let instances = remote.fake.instances.lock();
+            [1, 2, 3].map(|i| instances[&format!("instance-{i}")].1)
+        };
+        let parts = remote.backend.remote.as_ref().unwrap();
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(running(), [true, true, true]);
+        let held = parts.ledger.view().held;
+        assert_eq!(held.instances, 3);
+        *remote.fake.max_hot_idle.lock() = Some(1);
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(running(), [false, false, true]);
+        assert_eq!(parts.snapshot(), (3, 0));
+        assert_eq!(parts.ledger.view().held, held);
+        assert!(parts.workspace("instance-1").is_none());
+        assert!(parts.workspace("instance-3").is_some());
+        eprintln!("idle memory cohort: hot 3 -> 1, paused 0 -> 2, reservations {held:?} unchanged");
+        remote
+            .spawn(remote_config("agent-4", &environment))
+            .await
+            .unwrap();
+        assert_eq!(running(), [true, false, true]);
+        assert!(parts.workspace("instance-1").unwrap().alive());
+        assert_eq!(remote.fake.provisions.lock().len(), 3);
+        *remote.fake.max_hot_idle.lock() = Some(0);
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(running(), [true, false, false]);
+        tokio::time::advance(Duration::from_secs(601)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(remote.fake.instances.lock().len(), 1);
+        assert_eq!(parts.snapshot(), (1, 1));
+        assert_eq!(parts.ledger.view().held.instances, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_resume_failure_does_not_discard_the_paused_workspace() {
+        let mut environment = spec(EgressTier::Off, None);
+        environment.lifecycle = SandboxLifecycleKind::Persistent;
+        let mut fake = FakeRemote::new("e2b");
+        Arc::get_mut(&mut fake).unwrap().restartable = false;
+        let remote = Remote::new(fake, environment.clone(), 2);
+        remote
+            .spawn(remote_config("agent-1", &environment))
+            .await
+            .unwrap();
+        remote.exit_session();
+        remote
+            .until("a delivery", |r| {
+                !r.events(WORKSPACE_PUBLISH_CHANNEL).is_empty()
+            })
+            .await;
+        remote
+            .fake
+            .instances
+            .lock()
+            .get_mut("instance-1")
+            .unwrap()
+            .1 = false;
+        tokio::time::advance(Duration::from_secs(590)).await;
+        let result = remote.spawn(remote_config("agent-2", &environment)).await;
+        assert_eq!(result.unwrap_err().kind, SandboxErrorKind::Refused);
+        assert!(remote.fake.removed.lock().is_empty());
+        assert_eq!(remote.fake.provisions.lock().len(), 1);
+        let parts = remote.backend.remote.as_ref().unwrap();
+        assert_eq!(parts.snapshot(), (1, 0));
+        tokio::time::advance(Duration::from_secs(11)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(parts.ledger.view().held.instances, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_unsettled_claim_cannot_extend_the_idle_window() {
+        let (remote, _) = persistent_idle_with(FakeRemote::new("e2b"), 2).await;
+        *remote.fake.max_hot_idle.lock() = Some(0);
+        remote.backend.sweep_remote_instances().await;
+        tokio::time::advance(Duration::from_secs(590)).await;
+        let (_, claim, kind) = remote
+            .backend
+            .retained_remote_instance(
+                &provisioned_key(&remote),
+                "cancelled",
+                &ask(&remote, "cancelled"),
+                &mut None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kind, StartKind::ResumedRuntime);
+        tokio::time::advance(Duration::from_secs(11)).await;
+        remote.backend.sweep_remote_instances().await;
+        assert!(remote.fake.removed.lock().is_empty());
+        drop(claim);
+        remote.backend.sweep_remote_instances().await;
+        assert_eq!(remote.fake.removed.lock().as_slice(), ["instance-1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_unconfirmed_identity_refuses_host_fallback() {
+        let (remote, environment) = persistent_idle_with(FakeRemote::new("e2b"), 2).await;
+        *remote.fake.inspect_error.lock() = Some("temporary provider outage".into());
+        let result = remote.spawn(remote_config("agent-2", &environment)).await;
+        assert_eq!(result.unwrap_err().kind, SandboxErrorKind::Refused);
+        assert!(remote.fake.removed.lock().is_empty());
+        assert_eq!(remote.fake.provisions.lock().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_skips_busy_unverified_and_foreign_workspaces() {
+        let (remote, _) = persistent_idle_with(FakeRemote::new("e2b"), 2).await;
+        let id = "instance-1";
+        let parts = remote.backend.remote.as_ref().unwrap();
+        *remote.fake.max_hot_idle.lock() = Some(0);
+        let running = || remote.fake.instances.lock()[id].1;
+        let link = parts.workspace(id).unwrap();
+        remote.backend.sweep_remote_instances().await;
+        assert!(running(), "another caller holds the workspace link");
+        drop(link);
+        let delivery = parts.instances.lock()[id].delivery.clone();
+        let guard = delivery.lock_owned().await;
+        remote.backend.sweep_remote_instances().await;
+        assert!(running(), "delivery lock is held");
+        drop(guard);
+        *remote.fake.active_connections.lock() = 1;
+        remote.backend.sweep_remote_instances().await;
+        assert!(running(), "supervisor reports an open connection");
+        *remote.fake.active_connections.lock() = 0;
+        remote.fake.snapshot.lock().memory_resume = false;
+        remote.backend.sweep_remote_instances().await;
+        assert!(running(), "no verified memory resume capability");
+        remote.fake.snapshot.lock().memory_resume = true;
+        for key in [
+            DEPLOYMENT_LABEL,
+            PROVIDER_LABEL,
+            RUNTIME_KEY_LABEL,
+            PERSISTENT_RUNTIME_LABEL,
+        ] {
+            let mutate = |value| {
+                remote
+                    .fake
+                    .instances
+                    .lock()
+                    .get_mut(id)
+                    .unwrap()
+                    .0
+                    .insert(key.to_string(), value)
+                    .unwrap()
+            };
+            let old = mutate("other".to_string());
+            remote.backend.sweep_remote_instances().await;
+            assert!(running(), "mismatched {key}");
+            mutate(old);
+        }
+        let (_, claim, _) = remote
+            .backend
+            .retained_remote_instance(
+                &provisioned_key(&remote),
+                "agent-2",
+                &ask(&remote, "agent-2"),
+                &mut None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        remote.backend.sweep_remote_instances().await;
+        assert!(running(), "attachment is in flight");
+        drop(claim);
+        remote.backend.sweep_remote_instances().await;
+        assert!(!running());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_serializes_an_interrupted_sweep_with_reattachment() {
+        let (remote, environment) = persistent_idle_with(FakeRemote::new("e2b"), 2).await;
+        *remote.fake.max_hot_idle.lock() = Some(0);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *remote.fake.pause_gate.lock() = Some(gate.clone());
+        let backend = remote.backend.clone();
+        let sweep = tokio::spawn(async move { backend.sweep_remote_instances().await });
+        remote
+            .until("the pending pause", |r| r.fake.pause_gate.lock().is_none())
+            .await;
+        sweep.abort();
+        assert!(sweep.await.unwrap_err().is_cancelled());
+        tokio::time::advance(REAP_INTERVAL).await;
+        remote.backend.sweep_remote_instances().await;
+        let mut start = Box::pin(remote.spawn(remote_config("agent-2", &environment)));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut start)
+            .await
+            .is_err());
+        gate.notify_one();
+        start.await.unwrap();
+        assert!(remote.fake.instances.lock()["instance-1"].1);
+        assert_eq!(remote.fake.provisions.lock().len(), 1);
+        assert!(remote.fake.removed.lock().is_empty());
+        remote.exit_session_of("agent-2");
+        remote
+            .until("both receipts", |r| receipts(r).len() == 2)
+            .await;
+        assert_eq!(
+            receipts(&remote)[1]["receipt"]["start"]["kind"],
+            "resumed_runtime"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_memory_does_not_pause_an_unpublished_workspace() {
+        let fake = FakeRemote::new("e2b");
+        changed_workspace(&fake);
+        fake.answer_git("push", vec![answer("unable to access", 128)]);
+        let (remote, _) = persistent_idle_with(fake, 2).await;
+        assert_eq!(
+            remote.events(WORKSPACE_PUBLISH_CHANNEL)[0]["publish"]["held"],
+            true
+        );
+        *remote.fake.max_hot_idle.lock() = Some(0);
+        remote.backend.sweep_remote_instances().await;
+        assert!(remote.fake.instances.lock()["instance-1"].1);
+        assert!(remote
+            .backend
+            .remote
+            .as_ref()
+            .unwrap()
+            .workspace("instance-1")
+            .is_some());
+    }
+
+    async fn persistent_idle_instance(limit: u32) -> (Remote, EnvironmentSpec) {
+        persistent_idle_with(FakeRemote::new("fake"), limit).await
+    }
+
+    async fn persistent_idle_with(fake: Arc<FakeRemote>, limit: u32) -> (Remote, EnvironmentSpec) {
+        let mut environment = spec(EgressTier::Off, None);
+        environment.lifecycle = SandboxLifecycleKind::Persistent;
+        let remote = Remote::new(fake, environment.clone(), limit);
         remote.spawn(remote_config("agent-1", &environment)).await.unwrap();
         remote.exit_session();
         remote
@@ -4272,6 +6006,52 @@ mod tests {
             remote.fake.provisions.lock().len(),
             2,
             "one refused, one retried"
+        );
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn same_workspace_waiters_allow_the_remote_provider_retry_to_resume() {
+        let mut environment = spec(EgressTier::Off, None);
+        environment.lifecycle = SandboxLifecycleKind::Persistent;
+        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 1);
+        *remote.fake.provision_error.lock() = Some(SandboxSpawnError::fault(
+            "sandbox_provider_capacity",
+            "429: concurrency limit",
+        ));
+        let mut starts = Vec::new();
+        for i in 0..=MAX_CONCURRENT_PREPARES {
+            let backend = remote.backend.clone();
+            let sink = EmitterEventSink::new(remote.emitter.clone());
+            let config = remote_config(&format!("agent-{i}"), &environment);
+            starts.push(tokio::spawn(async move {
+                backend.spawn_sandboxed(config, sink).await
+            }));
+        }
+        remote
+            .until("all starts queued on one workspace", |remote| {
+                remote.backend.stage_locks.lock().iter().any(|(key, lock)| {
+                    key.starts_with("remote:") && lock.strong_count() > MAX_CONCURRENT_PREPARES
+                })
+            })
+            .await;
+        assert_eq!(remote.fake.provisions.lock().len(), 1);
+        *remote.fake.provision_error.lock() = None;
+        tokio::time::timeout(PROVIDER_FULL_RETRY + Duration::from_secs(5), async {
+            for start in starts {
+                start.await.unwrap().unwrap();
+            }
+        })
+        .await
+        .expect("followers waiting for the same key must leave a slot for the retry");
+        assert_eq!(
+            remote.fake.provisions.lock().len(),
+            2,
+            "one refusal and one creation"
+        );
+        assert_eq!(
+            remote.backend.prepare_slots.available_permits(),
+            MAX_CONCURRENT_PREPARES
         );
         remote.backend.kill_all().await.unwrap();
     }

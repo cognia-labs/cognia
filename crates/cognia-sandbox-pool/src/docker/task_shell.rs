@@ -209,7 +209,10 @@ impl DockerSandboxBackend {
     ) -> Result<TaskShellResult, SandboxSpawnError> {
         let SandboxPlacement::Container { spec, .. } = &request.placement;
         let allowlist = self.remote.is_none() && spec["egress"]["tier"] == "allowlist";
-        self.exec_task_shell_inner(request).await.map_err(|error| {
+        let result =
+            cognia_instrument::timed("sandbox.task.total", self.exec_task_shell_inner(request))
+                .await;
+        result.map_err(|error| {
             if allowlist
                 && error.kind
                     == cognia_external_agent::sandbox_routing_backend::SandboxErrorKind::Fault
@@ -225,6 +228,9 @@ impl DockerSandboxBackend {
         &self,
         request: TaskShellRequest,
     ) -> Result<TaskShellResult, SandboxSpawnError> {
+        // Keep failed and cancelled preparation visible even on early returns.
+        let mut preparation = cognia_instrument::guard("sandbox.task.prepare");
+        preparation.fail();
         validate(&request)?;
         if self.remote.is_some() {
             return Err(refused(
@@ -267,12 +273,12 @@ impl DockerSandboxBackend {
             active_session: None,
         };
 
-        let slot = self
-            .prepare_slots
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("preparation semaphore stays open");
+        let slot = cognia_instrument::timed(
+            "sandbox.task.slot_wait",
+            self.prepare_slots.clone().acquire_owned(),
+        )
+        .await
+        .expect("preparation semaphore stays open");
         let prepared = self
             .prepare_local(
                 &placement,
@@ -416,9 +422,13 @@ impl DockerSandboxBackend {
         // Released only once the session exists, so a release that takes the
         // lock next sees it in `health`.
         drop(acquired);
+        preparation.set_ok(true);
+        drop(preparation);
         // The timeout is the command's: preparing the runtime (a first image
         // pull, lifecycle hooks) is not charged to a tool's budget.
         let started = tokio::time::Instant::now();
+        let mut command = cognia_instrument::guard("sandbox.task.command");
+        command.fail();
 
         let RunningRunner {
             mut events,
@@ -480,6 +490,7 @@ impl DockerSandboxBackend {
         drop(session_api);
         let (stdout, stdout_truncated) = stdout.text();
         let (stderr, stderr_truncated) = stderr.text();
+        command.set_ok(!timed_out && !cancelled && exit_code == Some(0));
         Ok(TaskShellResult {
             exit_code,
             stdout,
@@ -879,6 +890,22 @@ mod tests {
     #[tokio::test]
     async fn a_command_runs_in_its_own_runtime_with_the_hosts_paths() {
         let (harness, environment) = harness();
+        let spans = [
+            "sandbox.task.total",
+            "sandbox.task.prepare",
+            "sandbox.task.slot_wait",
+            "sandbox.runtime.discovery",
+            "sandbox.runtime.ready",
+            "sandbox.task.command",
+        ];
+        let count = |name: &str| {
+            cognia_instrument::registry::REGISTRY
+                .snapshot()
+                .iter()
+                .find(|span| span.name == name)
+                .map_or(0, |span| span.count)
+        };
+        let before = spans.map(count);
         let backend = harness.backend.clone();
         let req = request(&environment);
         let running = tokio::spawn(async move { backend.exec_task_shell(req).await });
@@ -916,6 +943,9 @@ mod tests {
         assert_eq!(result.provider, "local");
         assert_eq!(result.tier, IsolationTier::Container.as_str());
         assert_eq!(result.container_id, exec.container_id);
+        for (name, previous) in spans.into_iter().zip(before) {
+            assert!(count(name) > previous, "missing phase {name}");
+        }
 
         // The runtime is a task shell's: labelled, keyed apart from an agent's,
         // and booted without the task's environment.
@@ -928,12 +958,24 @@ mod tests {
         assert!(boot.cmd.iter().any(|arg| arg == "--runtime-key"));
 
         // A second command reuses the runtime.
+        harness.api.runtime_inspections.lock().clear();
+        let exec_count = harness.api.runtime_execs.lock().len();
         let backend = harness.backend.clone();
         let mut again = request(&environment);
         again.stdin = None;
         let running = tokio::spawn(async move { backend.exec_task_shell(again).await });
         let second = next_connect(&harness, 1).await;
         assert_eq!(second.container_id, exec.container_id);
+        assert!(
+            harness.api.runtime_execs.lock()[exec_count..]
+                .iter()
+                .any(|spec| spec.command[1] == "health" && spec.container_id == exec.container_id),
+            "a running summary must still be verified by the supervisor"
+        );
+        assert!(
+            harness.api.runtime_inspections.lock().is_empty(),
+            "healthy warm reuse should not require a full Docker inspection"
+        );
         assert_ne!(flag(&second, "--session"), flag(&exec, "--session"));
         let session = format!("session:{}", flag(&second, "--session"));
         let mut stdin = harness.api.take_stdin(&session);
@@ -954,6 +996,52 @@ mod tests {
                 .lock()
                 .iter()
                 .filter(|s| s.cmd[0] == "serve")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_warm_runtime_that_exits_before_health_cannot_start_a_command() {
+        let (harness, environment) = harness();
+        let backend = harness.backend.clone();
+        let first = request(&environment);
+        let running = tokio::spawn(async move { backend.exec_task_shell(first).await });
+        let exec = next_connect(&harness, 0).await;
+        harness
+            .api
+            .handle_events(&format!("session:{}", flag(&exec, "--session")))
+            .send(RunnerEvent::Exited { code: Some(0) })
+            .unwrap();
+        let id = running.await.unwrap().unwrap().container_id;
+        let api = Arc::downgrade(&harness.api);
+        harness.api.script_exec(move |spec| {
+            if spec.command[1] == "health" {
+                api.upgrade()
+                    .unwrap()
+                    .stopped_runtimes
+                    .lock()
+                    .insert(spec.container_id.clone());
+                return Some(Err("runtime stopped".into()));
+            }
+            None
+        });
+        harness.api.runtime_inspections.lock().clear();
+        let error = harness
+            .backend
+            .exec_task_shell(request(&environment))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("exited before lifecycle"));
+        assert!(harness.api.runtime_inspections.lock().contains(&id));
+        assert!(harness.api.restarted_runtimes.lock().is_empty());
+        assert_eq!(
+            harness
+                .api
+                .runtime_execs
+                .lock()
+                .iter()
+                .filter(|spec| spec.command[1] == "connect-agent")
                 .count(),
             1
         );

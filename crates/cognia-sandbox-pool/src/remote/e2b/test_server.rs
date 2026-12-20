@@ -112,6 +112,7 @@ enum EchoInput {
 
 struct FakeSandbox {
     state: String,
+    paused_retention: Option<u64>,
     metadata: BTreeMap<String, String>,
     token: String,
     hide_token: bool,
@@ -240,6 +241,7 @@ fn listed(id: &str, sandbox: &FakeSandbox) -> Value {
         "memoryMB": 2048,
         "diskSizeMB": 10240,
         "state": sandbox.state,
+        "pausedRetentionSeconds": sandbox.paused_retention,
         "envdVersion": "0.2.4",
         "metadata": sandbox.metadata,
     })
@@ -334,6 +336,7 @@ impl FakeE2b {
             id.clone(),
             FakeSandbox {
                 state: state.into(),
+                paused_retention: None,
                 metadata,
                 token,
                 hide_token: false,
@@ -607,6 +610,21 @@ fn route(state: &Shared, request: &Recorded) -> Response {
             Some(_) => empty(204),
             None => error(404, "sandbox not found"),
         },
+        ("PUT", ["sandboxes", id, "paused-retention"]) => {
+            let Some(seconds) = request.json()["pausedRetentionSeconds"].as_u64() else {
+                return error(400, "missing retention");
+            };
+            if !(3600..=3_153_600_000).contains(&seconds) {
+                return error(400, "invalid retention");
+            }
+            match state.lock().sandboxes.get_mut(*id) {
+                Some(sandbox) => {
+                    sandbox.paused_retention = Some(seconds);
+                    empty(204)
+                }
+                None => error(404, "sandbox not found"),
+            }
+        }
         ("POST", ["sandboxes", id, "pause"]) => {
             let mut guard = state.lock();
             match guard.sandboxes.get_mut(*id) {
@@ -868,6 +886,7 @@ fn create_sandbox(state: &Shared, request: &Recorded) -> Response {
         id.clone(),
         FakeSandbox {
             state: "running".into(),
+            paused_retention: None,
             metadata,
             token: token.clone(),
             hide_token: false,

@@ -118,6 +118,11 @@ pub struct E2bSettings {
     /// 7200 seconds.
     #[serde(default = "default_build_timeout")]
     pub template_build_timeout_secs: u64,
+    /// Keep the newest N delivered idle persistent runtimes running. Zero
+    /// pauses every eligible one. Omit to disable automatic memory pause.
+    /// Requires a provider that confirms finite paused retention (min 1h).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hot_idle: Option<u32>,
 }
 
 impl Default for E2bSettings {
@@ -128,6 +133,7 @@ impl Default for E2bSettings {
             delegated_registries: Vec::new(),
             template_prefix: default_template_prefix(),
             template_build_timeout_secs: default_build_timeout(),
+            max_hot_idle: None,
         }
     }
 }
@@ -197,6 +203,40 @@ struct Connection {
     domain: String,
 }
 
+/// A template alias contains shortened digests. Match the complete images
+/// and both credential scopes before sharing an in-flight lookup result.
+#[derive(Clone, PartialEq, Eq)]
+struct TemplateIdentity {
+    image: String,
+    registry: Option<RegistryAuth>,
+    bundle: String,
+    bundle_registry: Option<RegistryAuth>,
+}
+
+type TemplateSlot = tokio::sync::OnceCell<(TemplateIdentity, String)>;
+
+struct TemplateLookup<'a> {
+    provider: &'a E2bProvider,
+    name: &'a str,
+    slot: Arc<TemplateSlot>,
+}
+
+impl Drop for TemplateLookup<'_> {
+    fn drop(&mut self) {
+        let mut slots = self.provider.build_locks.lock();
+        if let Some((slot, waiters)) = slots.get_mut(self.name) {
+            // A new generation may already own this alias. Count handles
+            // under the same lock even when several tasks cancel at once.
+            if Arc::ptr_eq(slot, &self.slot) {
+                *waiters -= 1;
+                if *waiters == 0 {
+                    slots.remove(self.name);
+                }
+            }
+        }
+    }
+}
+
 /// The E2B provider. Construct with [`E2bProvider::new`].
 pub struct E2bProvider {
     settings: E2bSettings,
@@ -205,7 +245,10 @@ pub struct E2bProvider {
     api: ApiClient,
     envd_base: EnvdBase,
     connections: parking_lot::Mutex<HashMap<String, Connection>>,
-    build_locks: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// While automatic pause is enabled, hold a read lock through each
+    /// envd stream, including the bridge's asynchronous stdin close.
+    exec_locks: parking_lot::Mutex<HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
+    build_locks: parking_lot::Mutex<HashMap<String, (Arc<TemplateSlot>, usize)>>,
     tuning: Tuning,
 }
 
@@ -305,6 +348,12 @@ fn remaining_secs(metadata: Option<&BTreeMap<String, String>>) -> Result<u64, Re
         .and_then(|metadata| metadata.get(DEADLINE_KEY))
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or(Remaining::Unknown)?;
+    // Provisioning may include a long template build. The Host's original
+    // deadline is authoritative if it precedes the provider's TTL.
+    let deadline = match metadata.and_then(|labels| labels.get(crate::docker::EXPIRES_AT_LABEL)) {
+        Some(value) => deadline.min(value.parse::<u64>().map_err(|_| Remaining::Unknown)?),
+        None => deadline,
+    };
     match deadline.checked_sub(unix_now()) {
         Some(left) if left > 0 => Ok(left),
         _ => Err(Remaining::Elapsed),
@@ -410,6 +459,7 @@ async fn forward_events(
     mut stream: ProcessStream,
     events: mpsc::Sender<RunnerEvent>,
     ended: watch::Sender<bool>,
+    exec: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 ) {
     let code = loop {
         let event = match stream.next_event().await {
@@ -427,9 +477,9 @@ async fn forward_events(
                 break None;
             }
         };
-        if events.send(event).await.is_err() {
-            // The driver let go of the exec; the process keeps running, as
-            // a Docker exec does when its attach is dropped.
+        if events.send(event).await.is_err() && exec.is_none() {
+            // Automatic pause must see the actual process end, even if
+            // the caller has already dropped its side of the bridge.
             return;
         }
     };
@@ -555,6 +605,7 @@ impl E2bProvider {
             deployment_id,
             envd_base,
             connections: parking_lot::Mutex::new(HashMap::new()),
+            exec_locks: parking_lot::Mutex::new(HashMap::new()),
             build_locks: parking_lot::Mutex::new(HashMap::new()),
             tuning,
             settings,
@@ -642,6 +693,17 @@ impl E2bProvider {
                 domain,
             },
         );
+    }
+
+    fn exec_lock(&self, id: &str) -> Arc<tokio::sync::RwLock<()>> {
+        let mut locks = self.exec_locks.lock();
+        if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(id.to_string(), Arc::downgrade(&lock));
+        lock
     }
 
     fn forget(&self, id: &str) {
@@ -790,23 +852,50 @@ impl E2bProvider {
         ))
     }
 
-    fn build_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.build_locks
-            .lock()
-            .entry(name.to_string())
-            .or_default()
-            .clone()
+    fn template_lookup<'a>(&'a self, name: &'a str) -> TemplateLookup<'a> {
+        let mut slots = self.build_locks.lock();
+        let (slot, waiters) = slots.entry(name.to_string()).or_default();
+        // A subsequent call always goes back to E2B, even if earlier
+        // waiters have yet to wake and drop their handles.
+        if slot.initialized() {
+            *slot = Arc::default();
+            *waiters = 0;
+        }
+        *waiters += 1;
+        TemplateLookup {
+            provider: self,
+            name,
+            slot: slot.clone(),
+        }
     }
 
-    /// Drops the lock entry of `name` once nobody else holds it.
-    fn release_build_lock(&self, name: &str, lock: Arc<tokio::sync::Mutex<()>>) {
-        let mut locks = self.build_locks.lock();
-        drop(lock);
-        if locks
-            .get(name)
-            .is_some_and(|entry| Arc::strong_count(entry) == 1)
-        {
-            locks.remove(name);
+    async fn resolve_template(
+        &self,
+        request: &ProvisionRequest,
+        plan: &TemplatePlan,
+        timeout: Duration,
+    ) -> Result<String, SandboxSpawnError> {
+        let identity = TemplateIdentity {
+            image: plan.from_image.clone(),
+            registry: request.registry_auth.clone(),
+            bundle: plan.bundle.image.canonical(),
+            bundle_registry: request.bundle_registry_auth.clone(),
+        };
+        loop {
+            let lookup = self.template_lookup(&plan.name);
+            let (resolved, id) = lookup
+                .slot
+                .get_or_try_init(|| async {
+                    let id = ensure_template(&self.api, plan, self.tuning.poll_interval, timeout)
+                        .await?;
+                    Ok::<_, SandboxSpawnError>((identity.clone(), id))
+                })
+                .await?;
+            if resolved == &identity {
+                return Ok(id.clone());
+            }
+            // Different inputs with the same alias still serialize. The
+            // next lookup revalidates the alias under this caller's scope.
         }
     }
 
@@ -862,6 +951,78 @@ impl RemoteProvisioner for E2bProvider {
         }
     }
 
+    fn max_hot_idle(&self) -> Option<u32> {
+        self.settings.max_hot_idle
+    }
+
+    async fn pause_idle(
+        &self,
+        id: &str,
+        labels: &BTreeMap<String, String>,
+        remaining: Duration,
+        idle_left: Duration,
+    ) -> Result<bool, String> {
+        validate_sandbox_id(id)?;
+        // E2B restarts the retention clock on every pause. Do not pause
+        // within an hour of the lifetime limit, or allow an unlimited
+        // snapshot to outlive a crashed Host. Leave room for the requests.
+        let retention = idle_left.as_secs().max(3600);
+        let required = retention.saturating_add(super::IDLE_PAUSE_TIMEOUT.as_secs());
+        if self.max_hot_idle().is_none()
+            || remaining.as_secs() < required
+            || !self
+                .owner_filter()
+                .iter()
+                .all(|(k, v)| labels.get(k) == Some(v))
+        {
+            return Ok(false);
+        }
+        let _exclusive =
+            tokio::time::timeout(Duration::from_secs(2), self.exec_lock(id).write_owned())
+                .await
+                .map_err(|_| format!("E2B sandbox {id} has active exec streams"))?;
+        let eligible = |info: &SandboxInfo| {
+            info.sandbox_id == id
+                && info.state == "running"
+                && remaining_secs(info.metadata.as_ref()).is_ok_and(|left| left >= required)
+                && decode_labels(info.metadata.clone()) == *labels
+        };
+        let detail = || async {
+            self.api
+                .get_sandbox(id)
+                .await
+                .map_err(|error| error.to_string())
+        };
+        if !detail().await?.as_ref().is_some_and(eligible) {
+            return Ok(false);
+        }
+        if let Err(error) = self.api.set_paused_retention(id, retention).await {
+            return match error.status() {
+                Some(400 | 404 | 405 | 501) => Ok(false),
+                _ => Err(error.to_string()),
+            };
+        }
+        // A legacy API or gateway may have ignored the new field.
+        if !detail()
+            .await?
+            .as_ref()
+            .is_some_and(|info| eligible(info) && info.paused_retention_seconds == Some(retention))
+        {
+            return Ok(false);
+        }
+        self.forget(id);
+        match self
+            .api
+            .pause_healthy_sandbox(id)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            PauseOutcome::Paused => Ok(true),
+            PauseOutcome::Gone => Ok(false),
+            PauseOutcome::Conflict => Err(format!("E2B sandbox {id} is changing state")),
+        }
+    }
+
     async fn tiers(&self) -> Result<Vec<IsolationTier>, SandboxSpawnError> {
         self.api
             .list_sandboxes_page(&self.owner_filter(), 1, None)
@@ -883,19 +1044,11 @@ impl RemoteProvisioner for E2bProvider {
 
     async fn provision(&self, request: &ProvisionRequest) -> Result<String, SandboxSpawnError> {
         let plan = self.plan(request)?;
-        let lock = self.build_lock(&plan.name);
-        let template = {
-            let _building = lock.lock().await;
-            ensure_template(
-                &self.api,
-                &plan,
-                self.tuning.poll_interval,
-                Duration::from_secs(self.settings.template_build_timeout_secs),
-            )
-            .await
-        };
-        self.release_build_lock(&plan.name, lock);
-        let template_id = template?;
+        let timeout = Duration::from_secs(self.settings.template_build_timeout_secs);
+        let template_id =
+            tokio::time::timeout(timeout, self.resolve_template(request, &plan, timeout))
+                .await
+                .map_err(|_| template::timeout_error(&plan, timeout))??;
 
         let lifetime = request.lifetime;
         let timeout_secs =
@@ -1102,6 +1255,9 @@ impl SandboxDockerApi for E2bProvider {
             .await
             .map_err(|error| format!("reading E2B sandbox {id}: {error}"))?
             .ok_or_else(|| format!("E2B sandbox {id} does not exist"))?;
+        if info.sandbox_id != id || !matches!(info.state.as_str(), "running" | "paused") {
+            return Err(format!("unexpected E2B sandbox identity or state for {id}"));
+        }
         if info.state == "running" {
             return Ok(());
         }
@@ -1128,6 +1284,9 @@ impl SandboxDockerApi for E2bProvider {
             .await
             .map_err(|error| format!("resuming E2B sandbox {id}: {error}"))?
             .ok_or_else(|| format!("E2B sandbox {id} does not exist"))?;
+        if resumed.sandbox_id != id {
+            return Err(format!("E2B resumed an unexpected sandbox for {id}"));
+        }
         self.remember(&resumed);
         Ok(())
     }
@@ -1222,6 +1381,10 @@ impl SandboxDockerApi for E2bProvider {
 
     async fn exec_runtime(&self, spec: RunnerExecSpec) -> Result<RunningRunner, String> {
         let id = spec.container_id.clone();
+        let exec = match self.max_hot_idle() {
+            Some(_) => Some(self.exec_lock(&id).read_owned().await),
+            None => None,
+        };
         let (cmd, args) = spec
             .command
             .split_first()
@@ -1246,7 +1409,7 @@ impl SandboxDockerApi for E2bProvider {
         let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE);
         let (stdin_tx, stdin_rx) = mpsc::channel(STDIN_QUEUE);
         let (ended_tx, ended_rx) = watch::channel(false);
-        tokio::spawn(forward_events(stream, event_tx, ended_tx));
+        tokio::spawn(forward_events(stream, event_tx, ended_tx, exec));
         tokio::spawn(pump_stdin(input, pid, stdin_rx, ended_rx));
         Ok(RunningRunner {
             container_id: id,
@@ -1540,6 +1703,12 @@ mod tests {
         assert_eq!(parsed.domain, "e2b.app");
         assert_eq!(parsed.template_prefix, "cognia");
         assert_eq!(parsed.template_build_timeout_secs, 1800);
+        assert_eq!(parsed.max_hot_idle, None);
+        assert!(serde_json::to_value(&parsed)
+            .unwrap()
+            .get("maxHotIdle")
+            .is_none());
+        assert!(serde_json::from_value::<E2bSettings>(json!({"maxHotIdle": -1})).is_err());
         assert!(E2bProvider::validate(&parsed).is_ok());
 
         let full = json!({
@@ -1548,6 +1717,7 @@ mod tests {
             "delegatedRegistries": ["ghcr.io", "registry.example.com:5000"],
             "templatePrefix": "team_a",
             "templateBuildTimeoutSecs": 600,
+            "maxHotIdle": 0,
         });
         let parsed: E2bSettings = serde_json::from_value(full.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), full);
@@ -1798,6 +1968,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remote_start_concurrent_ready_templates_share_only_inflight_reads() {
+        let fake = FakeE2b::start().await;
+        let registry = bundle_registry().await;
+        let (provider, _) = provider(&fake);
+        let request = request(&registry.image, EgressTier::On);
+        let name = provider.plan(&request).unwrap().name;
+        let id = fake.add_template(&name, &[("build", "ready")]);
+        let alias = format!("/templates/aliases/{name}");
+        let builds = format!("/templates/{id}");
+        let start = std::time::Instant::now();
+        let results =
+            futures_util::future::join_all((0..8).map(|_| provider.provision(&request))).await;
+        let elapsed = start.elapsed();
+        let ids: BTreeSet<_> = results.into_iter().map(Result::unwrap).collect();
+        assert_eq!(ids.len(), 8);
+        assert_eq!(fake.requests_to("/v2/sandboxes").len(), 8);
+        assert_eq!(fake.requests_to("/process.Process/Start").len(), 8);
+        let reads = fake.requests_to(&alias).len() + fake.requests_to(&builds).len();
+        eprintln!("E2B loopback: 8 concurrent provisions in {elapsed:?}, {reads} template reads");
+        assert_eq!(reads, 2);
+        provider.provision(&request).await.unwrap();
+        assert_eq!(fake.requests_to(&alias).len(), 2);
+        assert_eq!(fake.requests_to(&builds).len(), 2);
+        assert!(provider.build_locks.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_start_cancelled_template_lookup_releases_the_entry() {
+        let fake = FakeE2b::start().await;
+        let registry = bundle_registry().await;
+        let (provider, _) = provider(&fake);
+        let request = request(&registry.image, EgressTier::On);
+        {
+            let mut provision = Box::pin(provider.provision(&request));
+            tokio::select! {
+                biased;
+                _ = &mut provision => panic!("provision must wait for the server"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(provider.build_locks.lock().len(), 1);
+        }
+        assert!(provider.build_locks.lock().is_empty());
+        assert!(fake.requests_to("/v2/sandboxes").is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_start_never_shares_resolution_across_credentials_or_full_digests() {
+        let fake = FakeE2b::start().await;
+        let registry = bundle_registry().await;
+        let (provider, _) = provider(&fake);
+        let first = request(&registry.image, EgressTier::On);
+        let name = provider.plan(&first).unwrap().name;
+        fake.add_template(&name, &[("build", "ready")]);
+        let mut rotated = first.clone();
+        rotated.bundle_registry_auth.as_mut().unwrap().password = Some("rotated".into());
+        let mut changed = first.clone();
+        changed.image.digest = format!("sha256:{}{}", "a".repeat(12), "b".repeat(52));
+        assert_eq!(provider.plan(&changed).unwrap().name, name);
+        let (a, b, c) = tokio::join!(
+            provider.provision(&first),
+            provider.provision(&rotated),
+            provider.provision(&changed)
+        );
+        assert_eq!(
+            BTreeSet::from([a.unwrap(), b.unwrap(), c.unwrap()]).len(),
+            3
+        );
+        assert_eq!(
+            fake.requests_to(&format!("/templates/aliases/{name}"))
+                .len(),
+            3
+        );
+        assert!(provider.build_locks.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_start_another_waiter_can_retry_a_failed_template_lookup() {
+        let fake = FakeE2b::start().await;
+        let registry = bundle_registry().await;
+        let (provider, _) = provider(&fake);
+        let req = request(&registry.image, EgressTier::On);
+        let name = provider.plan(&req).unwrap().name;
+        fake.add_template(&name, &[("build", "ready")]);
+        fake.fail_next(&format!("/templates/aliases/{name}"), 429, "quota");
+        let (a, b) = tokio::join!(provider.provision(&req), provider.provision(&req));
+        assert_eq!(a.unwrap_err().code, "sandbox_provider_capacity");
+        b.unwrap();
+        assert_eq!(fake.requests_to("/v2/sandboxes").len(), 1);
+        assert!(provider.build_locks.lock().is_empty());
+    }
+
+    #[tokio::test]
     async fn concurrent_provisions_share_one_template_build() {
         let fake = FakeE2b::start().await;
         let registry = bundle_registry().await;
@@ -1808,6 +2070,12 @@ mod tests {
         let (a, b) = tokio::join!(provider.provision(&first), provider.provision(&second));
         assert_ne!(a.unwrap(), b.unwrap());
         assert_eq!(fake.requests_to("/v3/templates").len(), 1);
+        let name = provider.plan(&first).unwrap().name;
+        assert_eq!(
+            fake.requests_to(&format!("/templates/aliases/{name}"))
+                .len(),
+            1
+        );
         assert!(
             provider.build_locks.lock().is_empty(),
             "lock entries are pruned"
@@ -2279,6 +2547,122 @@ mod tests {
         provider.remove(&ids[0]).await.unwrap();
         provider.remove("Not An Id").await.unwrap();
         assert!(fake.sandbox_state(&ids[0]).is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_memory_is_bounded_and_restores_the_same_sandbox_over_http() {
+        let fake = FakeE2b::start().await;
+        let (mut provider, _) = provider(&fake);
+        let mut labels = provider.owner_filter();
+        labels.insert(
+            crate::docker::EXPIRES_AT_LABEL.into(),
+            (unix_now() + 6800).to_string(),
+        );
+        let mut metadata = labels.clone();
+        metadata.insert(DEADLINE_KEY.into(), (unix_now() + 7200).to_string());
+        let id = fake.add_sandbox("running", metadata);
+        let lifetime = Duration::from_secs(7200);
+        let idle = Duration::from_secs(600);
+        let retention = format!("/sandboxes/{id}/paused-retention");
+        let pause = format!("/sandboxes/{id}/pause");
+        let connect = format!("/v2/sandboxes/{id}/connect");
+        assert!(!provider
+            .pause_idle(&id, &labels, lifetime, idle)
+            .await
+            .unwrap());
+        provider.settings.max_hot_idle = Some(0);
+        assert!(!provider
+            .pause_idle(&id, &labels, Duration::from_secs(3719), idle)
+            .await
+            .unwrap());
+        let mut foreign = labels.clone();
+        foreign.insert(DEPLOYMENT_LABEL.into(), "another-host".into());
+        assert!(!provider
+            .pause_idle(&id, &foreign, lifetime, idle)
+            .await
+            .unwrap());
+        assert!(fake.requests_to(&retention).is_empty());
+
+        // A missing endpoint or an ignored PUT must never permit an
+        // unbounded memory snapshot.
+        for status in [404, 204] {
+            fake.fail_next(&retention, status, "unsupported");
+            assert!(!provider
+                .pause_idle(&id, &labels, lifetime, idle)
+                .await
+                .unwrap());
+            assert!(fake.requests_to(&pause).is_empty());
+        }
+        fake.fail_next(&pause, 503, "guest unhealthy");
+        assert!(provider
+            .pause_idle(&id, &labels, lifetime, idle)
+            .await
+            .is_err());
+        assert_eq!(fake.sandbox_state(&id).as_deref(), Some("running"));
+        assert!(provider
+            .pause_idle(&id, &labels, lifetime, idle)
+            .await
+            .unwrap());
+        assert_eq!(fake.last_request(&retention).method, "PUT");
+        assert_eq!(
+            fake.last_request(&retention).json(),
+            json!({"pausedRetentionSeconds": 3600})
+        );
+        assert_eq!(
+            fake.last_request(&pause).json(),
+            json!({"memory": true, "requireHealthyGuest": true})
+        );
+        assert_eq!(fake.sandbox_state(&id).as_deref(), Some("paused"));
+        fake.fail_next(&connect, 503, "temporarily unavailable");
+        assert!(provider.start_runtime(&id).await.is_err());
+        assert_eq!(fake.sandbox_state(&id).as_deref(), Some("paused"));
+        provider.start_runtime(&id).await.unwrap();
+        assert_eq!(fake.sandbox_state(&id).as_deref(), Some("running"));
+        let timeout = fake.last_request(&connect).json()["timeout"]
+            .as_u64()
+            .unwrap();
+        assert!((6790..=6800).contains(&timeout), "{timeout}");
+        assert!(fake.requests().iter().all(|r| r.method != "DELETE"));
+        assert_eq!(fake.sandbox_ids(), vec![id]);
+    }
+
+    #[tokio::test]
+    async fn idle_memory_waits_for_the_last_envd_stream() {
+        let fake = FakeE2b::start().await;
+        let (mut provider, _) = provider(&fake);
+        provider.settings.max_hot_idle = Some(0);
+        let labels = provider.owner_filter();
+        let mut metadata = labels.clone();
+        metadata.insert(DEADLINE_KEY.into(), (unix_now() + 7200).to_string());
+        let id = fake.add_sandbox("running", metadata);
+        fake.script("cat", ProcessScript::Echo);
+        let running = provider
+            .exec_runtime(RunnerExecSpec {
+                workspace_env: BTreeMap::new(),
+                container_id: id.clone(),
+                command: vec!["cat".into()],
+                env: Vec::new(),
+                working_dir: "/".into(),
+            })
+            .await
+            .unwrap();
+        let mut pause = provider.pause_idle(
+            &id,
+            &labels,
+            Duration::from_secs(7200),
+            Duration::from_secs(600),
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(80), &mut pause)
+            .await
+            .is_err());
+        assert_eq!(fake.sandbox_state(&id).as_deref(), Some("running"));
+        drop(running);
+        assert!(tokio::time::timeout(Duration::from_secs(3), pause)
+            .await
+            .unwrap()
+            .unwrap());
+        assert_eq!(fake.sandbox_state(&id).as_deref(), Some("paused"));
+        assert_eq!(fake.requests_to("/process.Process/CloseStdin").len(), 1);
     }
 
     #[tokio::test]

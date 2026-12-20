@@ -316,6 +316,11 @@ impl DockerSandboxBackend {
         remote: Option<remote_prep::RemoteParts>,
     ) -> Arc<Self> {
         let container: Arc<dyn ContainerApi> = api.clone();
+        let prepares = remote
+            .as_ref()
+            .and_then(|parts| parts.provisioner.max_concurrent_prepares())
+            .map(usize::from)
+            .unwrap_or(MAX_CONCURRENT_PREPARES);
         Arc::new_cyclic(|own| Self {
             own: own.clone(),
             runners: RunnerRegistry::new(Arc::clone(&container)),
@@ -326,7 +331,7 @@ impl DockerSandboxBackend {
             stage_locks: Mutex::new(HashMap::new()),
             bundle_locks: Mutex::new(HashMap::new()),
             snapshot_workspace_locks: Mutex::new(HashMap::new()),
-            prepare_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PREPARES)),
+            prepare_slots: Arc::new(tokio::sync::Semaphore::new(prepares)),
             staged: Mutex::new(BTreeSet::new()),
             port_slots: Arc::new(tokio::sync::Semaphore::new(64)),
             service_bridges: Mutex::new(HashMap::new()),
@@ -2230,9 +2235,9 @@ impl SandboxExecBackend for DockerSandboxBackend {
                 "sandbox_spawn_cancelled", "the sandbox start was cancelled",
             )),
             result = async {
-                let slot = self.prepare_slots.clone().acquire_owned().await.expect("preparation semaphore stays open");
+                let slot = self.preparation_slot().await;
                 self.prepare_spawn(config, sink, OperationLeases {
-                    _prepare: Some(Arc::new(slot)), _reservation: Some(reservation.clone()),
+                    _prepare: Some(slot), _reservation: Some(reservation.clone()),
                     ..OperationLeases::default()
                 }, requested).await
             } => result,
@@ -2432,7 +2437,11 @@ impl ExecBackend for DockerSandboxBackend {
     }
 
     async fn kill_all(&self) -> Result<(), String> {
-        self.runners.kill_all().await
+        // Earlier sessions can release capacity while a later stop blocks.
+        self.cancel_standby_retry();
+        let stopped = self.runners.kill_all().await;
+        let drained = self.drain_standby().await;
+        stopped.and(drained)
     }
 
     async fn status(&self, id: &str) -> Option<ExternalAgentProcessState> {

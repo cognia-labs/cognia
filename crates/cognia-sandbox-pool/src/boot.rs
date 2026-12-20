@@ -25,7 +25,21 @@
 //! reason as everything above: it is an operator asking for sandboxes.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use parking_lot::RwLock;
+
+use crate::capability_proof::{
+    enforce_non_root_sandbox_spec, CapabilityPath, CapabilityProof, CapabilityProofRegistry,
+    EgressPolicy, MultiTenantSandboxSpec, SANDBOX_NON_ROOT_GID, SANDBOX_NON_ROOT_UID,
+};
+
+static CAPABILITY_PROOFS: OnceLock<RwLock<CapabilityProofRegistry>> = OnceLock::new();
+
+/// Process-wide F14 live capability proof registry shared by sandbox boot and diagnostics.
+pub fn capability_proof_registry() -> &'static RwLock<CapabilityProofRegistry> {
+    CAPABILITY_PROOFS.get_or_init(|| RwLock::new(CapabilityProofRegistry::default()))
+}
 
 use cognia_environment::baseline::{load_baseline_from, BaselineInputs};
 use cognia_environment::store::EnvironmentStore;
@@ -72,6 +86,34 @@ pub fn preflight(input: PreflightInput<'_>) -> Result<Preflight, String> {
     // Reuse the catalog validator, including its gVisor/VM minimum; do not
     // create a second definition of a conforming multi-tenant baseline.
     input.baseline.validate().map_err(|error| format!("COGNIA_ENVIRONMENT_BASELINE_FILE: {error}"))?;
+    // ADR-0272 F09: enforce the multi-tenant non-root sandbox floor against the
+    // actual baseline isolation floor, configured bundle image, and catalog entries.
+    if let Some(bundle) = input.baseline.bundle.as_ref() {
+        let img = bundle.current.image();
+        let runtime = input.baseline.isolation_floor.as_str();
+        let entry_root_user = input.baseline.entries.iter().any(|entry| {
+            entry
+                .image_user
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|user| user == "0" || user.eq_ignore_ascii_case("root") || user.starts_with("0:"))
+        });
+        enforce_non_root_sandbox_spec(&MultiTenantSandboxSpec {
+            runtime: runtime.to_string(),
+            image_ref: format!("{}/{}@{}", img.registry, img.repository, img.digest),
+            uid: if entry_root_user { Some(0) } else { Some(SANDBOX_NON_ROOT_UID) },
+            gid: if entry_root_user { Some(0) } else { Some(SANDBOX_NON_ROOT_GID) },
+            supplementary_groups: Vec::new(),
+            effective_capabilities: Vec::new(),
+            no_new_privileges: true,
+            seccomp_enabled: true,
+            read_only_rootfs: true,
+            privileged: false,
+            egress: EgressPolicy::Off,
+            is_personal_run: true,
+        })
+        .map_err(|code| format!("COGNIA_ENVIRONMENT_BASELINE_FILE failed F09 sandbox floor: {code}"))?;
+    }
     let Some(runtime) = input.runtime else { return Ok(Preflight::ProbeRuntime); };
     let tiers = runtime.map_err(|error| format!("COGNIA_ENVIRONMENT_BASELINE_FILE isolationFloor runtime unavailable: {error}; configure a reachable sandbox runtime or COGNIA_EXECUTION=disabled"))?;
     if !tiers.iter().any(|tier| *tier >= input.baseline.isolation_floor) {
@@ -105,6 +147,34 @@ pub async fn install_for_deployment(
     preflight(PreflightInput { multi_tenant, execution, baseline: services.admission.baseline(),
         runtime: Some(probe.as_deref().map_err(String::as_str)) })?;
     if !pool.backend.routes_sandboxes() { return Err("COGNIA_SANDBOX_POOL_ENABLED did not install sandbox routing".into()); }
+    // Record ProcessReady only — personalExecution, workspaceExecution, memberDesktop,
+    // and assistance remain closed until their independent live F14 probes attest them.
+    if let Some(image_digest) = services
+        .admission
+        .baseline()
+        .bundle
+        .as_ref()
+        .map(|b| b.current.image().digest.clone())
+    {
+        let now = std::time::Instant::now();
+        let _ = capability_proof_registry().write().record_proof(CapabilityProof {
+            path: CapabilityPath::ProcessReady,
+            host_id: deployment_id.to_string(),
+            deployment_generation: 1,
+            provider: "cognia-server".into(),
+            image_digest,
+            policy_digest: format!("rev-{}", services.admission.baseline().revision),
+            kernel_version: std::env::consts::OS.into(),
+            storage_hard_quota_enforced: false,
+            local_runsc_mount_verified: false,
+            network_off_verified: false,
+            provider_freeze_and_receipt_verified: false,
+            per_recipient_stream_revoke_verified: false,
+            template_digest: String::new(),
+            proved_at: now,
+            expires_at: now + std::time::Duration::from_secs(300),
+        });
+    }
     Ok(pool)
 }
 

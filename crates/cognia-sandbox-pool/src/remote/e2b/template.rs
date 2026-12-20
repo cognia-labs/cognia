@@ -194,7 +194,7 @@ pub(super) fn build_body(plan: &TemplatePlan) -> Value {
     body
 }
 
-fn timeout_error(plan: &TemplatePlan, timeout: Duration) -> SandboxSpawnError {
+pub(super) fn timeout_error(plan: &TemplatePlan, timeout: Duration) -> SandboxSpawnError {
     SandboxSpawnError::fault(
         "sandbox_template_build_timeout",
         format!(
