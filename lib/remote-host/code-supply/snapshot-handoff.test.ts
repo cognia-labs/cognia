@@ -2,7 +2,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import type { CodeCheckout, CreatedCodeSnapshot, TransferChunk } from "@/lib/task-workspace/types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import {
   ContinueOnHostError,

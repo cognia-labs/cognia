@@ -81,7 +81,7 @@ import type {
   ArtifactExportFormat,
   ArtifactWorkspaceReturnContext,
   CanvasDocument,
-} from "@/types"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 type ArtifactPanelAction =
   | "modeTabs"

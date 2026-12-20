@@ -3,7 +3,7 @@
  * Centralized logic shared across artifact components, hooks, and detectors
  */
 
-import type { ArtifactType } from "@/types"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   MERMAID_KEYWORD_PATTERN,
   MERMAID_TYPE_NAMES,

@@ -367,7 +367,7 @@ import {
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { getTaskPrewarmer, unregisterTaskPrewarmer } from "../prewarm"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SendOptions } from "@cognia/agent-config-types"
 
 beforeEach(() => {

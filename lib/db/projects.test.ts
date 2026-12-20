@@ -1,4 +1,4 @@
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { backfillRootsForRow, getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {

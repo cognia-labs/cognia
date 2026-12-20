@@ -6,7 +6,7 @@ import { isTauri } from "@/lib/platform/detect"
 import { captureProjectRepository } from "@/lib/workspace/project-repository"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** Waits for boot to settle before reading every workspace's checkout. */
 export const PROJECT_REPOSITORY_SCAN_DELAY_MS = 5_000

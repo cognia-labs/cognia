@@ -1,5 +1,5 @@
 /** Runtime-only HTML permission shared by the preview and its new-tab action. */
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import { hasInteractiveContent } from "./interactive-html"
 
 type InteractiveArtifact = Pick<Artifact, "id" | "type" | "content">

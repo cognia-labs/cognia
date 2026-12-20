@@ -2,7 +2,10 @@ import {
   buildCanvasReview,
   applyAcceptedCanvasReviewItems,
 } from "@/lib/ai/generation/canvas-review"
-import type { CanvasPendingReview, CanvasReviewItemStatus } from "@/types"
+import type {
+  CanvasPendingReview,
+  CanvasReviewItemStatus,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface ProjectFileProposalSnapshot {
   content: string

@@ -949,13 +949,7 @@
     "stores/settings/settings-store.ts -> routing",
     "stores/skills/recorder-store.ts -> skill-recorder",
     "stores/ui/ui-store.ts -> chat",
-    "stores/ui/ui-store.ts -> plugin",
-    "types/index.ts -> agent",
-    "types/index.ts -> artifact",
-    "types/index.ts -> mcp",
-    "types/index.ts -> project-environment",
-    "types/index.ts -> review",
-    "types/index.ts -> workspace"
+    "stores/ui/ui-store.ts -> plugin"
   ],
   "publicApi": [],
   "tableAccess": ["lib/harness/runtime/adoption.ts -> evalConfigurationApplies"],

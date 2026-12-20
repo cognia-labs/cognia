@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { HostStateTurnStatus } from "@cognia/agent-config-types/host-state"
 import type { MoveSessionRefusal } from "@/lib/chat/move-session-workspace"
 import { getExecutionBroker } from "@/lib/execution/broker"

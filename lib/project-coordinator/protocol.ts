@@ -5,7 +5,7 @@
  * registered in the Prompt Center and formats the PII-checked project goal section.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
 import { definePrompt } from "@/lib/prompts/types"

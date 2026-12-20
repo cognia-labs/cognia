@@ -15,7 +15,7 @@ import {
   type ProjectRemovalMarker,
 } from "@/lib/workspace/workspace-removal"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "./schema"
 import { getSettings, saveSettings } from "./settings"
 

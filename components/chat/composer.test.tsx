@@ -210,7 +210,7 @@ import {
   appendInstructionMemory,
   InstructionMemoryError,
 } from "@/lib/agents/instructions/append-memory"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { useComposerKeyboardAvoidance } from "./composer/use-composer-keyboard-avoidance"
 import { useCameraRecovery } from "@/hooks/use-camera-recovery"
 import { getDraft } from "@/lib/db/chat-drafts"

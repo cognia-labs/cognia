@@ -368,7 +368,7 @@ import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar
 import { ContextBar } from "@/components/chat/composer/context-bar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { primaryRootOf } from "@/lib/workspace/roots"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { toast } from "sonner"
 import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"

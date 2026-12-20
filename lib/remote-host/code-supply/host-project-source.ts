@@ -48,7 +48,7 @@ import {
 } from "@/lib/task-workspace/host-clone-roots"
 import type { ProjectSource } from "@/lib/task-workspace/types"
 import { allRootPaths } from "@/lib/workspace/roots"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** How long one answer is reused for a workspace. */
 export const HOST_PROJECT_SOURCE_TTL_MS = 5 * 60 * 1000

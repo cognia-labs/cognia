@@ -17,9 +17,12 @@ import { parseChartPayload } from "@/lib/artifacts"
 import { useChatDiagramPalette } from "@/lib/chat/diagram-palette"
 import { ChartPlot } from "./chart-plot"
 import { loggers } from "@cognia/logging"
-import type { ArtifactChartType, ChartDataPoint } from "@/types"
+import type {
+  ArtifactChartType,
+  ChartDataPoint,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
-export type { ChartDataPoint } from "@/types"
+export type { ChartDataPoint } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface ChartRendererProps {
   content: string

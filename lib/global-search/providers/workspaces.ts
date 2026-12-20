@@ -8,7 +8,7 @@ import { FolderIcon } from "lucide-react"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { matchTitles } from "./helpers"
 import type { GlobalSearchItem, GlobalSearchProvider } from "../types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 export const WORKSPACES_PROVIDER_ID = "builtin.workspaces"
 

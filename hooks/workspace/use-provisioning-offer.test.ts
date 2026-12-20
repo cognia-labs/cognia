@@ -2,7 +2,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 let mockProjects: Array<Partial<Project>> = []
 

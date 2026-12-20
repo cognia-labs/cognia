@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const updateSession = jest.fn(async (..._a: unknown[]) => undefined)
 jest.mock("@/lib/db/sessions", () => ({ updateSession: (...a: unknown[]) => updateSession(...a) }))

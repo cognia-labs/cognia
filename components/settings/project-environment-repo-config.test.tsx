@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const mockProjects: Array<Pick<Project, "id" | "roots">> = [
   { id: "p1", roots: [{ id: "r1", path: "/repos/app", isPrimary: true }] } as never,

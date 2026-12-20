@@ -5,7 +5,7 @@ import React from "react"
 import { render, screen, fireEvent } from "@testing-library/react"
 import { CanvasInlinePart } from "./canvas-inline-part"
 import type { CanvasInlinePart as CanvasInlinePartType } from "@/lib/chat/parts-extensions"
-import type { CanvasDocument } from "@/types"
+import type { CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const mockCanvasDocs: Record<string, CanvasDocument | undefined> = {}
 const mockReveal = jest.fn()

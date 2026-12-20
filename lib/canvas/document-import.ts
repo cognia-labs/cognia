@@ -26,7 +26,7 @@ import {
   UploadContentInspectionError,
   type UploadContentInspectionCode,
 } from "@/lib/security/upload-content-inspection"
-import type { ArtifactLanguage } from "@/types"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Largest file Canvas reads: the shared document input ceiling. Past it the

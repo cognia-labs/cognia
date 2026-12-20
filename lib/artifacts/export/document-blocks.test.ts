@@ -6,7 +6,7 @@ import {
   supportsWordExport,
 } from "./document-blocks"
 import { ARTIFACT_RUNTIME_ADAPTERS } from "@/components/artifacts/runtime-adapters"
-import type { ArtifactType } from "@/types"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const PYTHON = "# a comment, not a heading\ndef f():\n    return 1\n\n    # still code"
 

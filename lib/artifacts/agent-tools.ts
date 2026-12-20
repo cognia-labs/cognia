@@ -43,11 +43,16 @@ import type {
   ModuleToolFamily,
   ToolSurfaceContext,
 } from "@/lib/modules/manifest-types"
-import type { Artifact, ArtifactLanguage, ArtifactType, CanvasDocument } from "@/types"
+import {
+  type Artifact,
+  type ArtifactLanguage,
+  type ArtifactType,
+  type CanvasDocument,
+  ARTIFACT_TYPES,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import { revealCanvasDocument } from "./reveal"
 import { buildArtifactSourceMetadata } from "./source-metadata"
 import { CHART_TYPES } from "./chart-contract"
-import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ArtifactImage } from "./capture"
 import type { CaptureOptions } from "./export/raster"
 

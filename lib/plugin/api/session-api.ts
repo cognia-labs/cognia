@@ -27,7 +27,7 @@ import type {
   MessageQueryOptions,
   SendMessageOptions,
 } from "@cognia/plugin-contract/types/plugin/plugin"
-import type { Session, UIMessage } from "@/types"
+import type { Session, UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import { createPluginSystemLogger } from "../core/logger"
 import { nanoid } from "nanoid"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"

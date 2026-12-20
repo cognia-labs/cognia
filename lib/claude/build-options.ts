@@ -203,7 +203,7 @@ import type {
   AgentRuntimeAdapterId,
 } from "@cognia/agent-config-types/agent-execution"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
 import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 import { type AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"

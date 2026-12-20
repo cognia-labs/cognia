@@ -18,7 +18,7 @@
 import { generatePdf, type WrittenDocument } from "@/lib/files/document-writer"
 import { readAsDataUrl, renderArtifactToPngBlob, type RasteriseOptions } from "./raster"
 import { artifactPdfBlocks, pdfNeedsMountedPreview } from "./document-blocks"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** A4 at 72dpi in points, matching `document-writer`'s jsPDF unit. */
 const A4_WIDTH_PT = 595.28

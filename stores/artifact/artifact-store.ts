@@ -91,7 +91,7 @@ import type {
   ArtifactDetectionConfig,
   ArtifactReviewReceipt,
   DetectedArtifact,
-} from "@/types"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Cap on staged review receipts. A session spent churning through proposals

@@ -14,7 +14,7 @@ jest.mock("@/lib/mcp/runtime-gateway", () => ({
   defaultMcpRuntimeGateway: { closeServer: (id: string) => closeServerMock(id) },
 }))
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   listMcpServers,
   listEnabledMcpServers,

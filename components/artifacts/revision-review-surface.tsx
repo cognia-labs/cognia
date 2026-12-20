@@ -27,7 +27,10 @@ import { guardDiffEditorModelDisposal } from "@/lib/canvas/monaco-diff-disposal"
 import { cn } from "@/lib/utils"
 import { LineDiffView, type LineDiffViewHandle } from "@/components/diff/line-diff-view"
 import { ReviewHunkItem } from "./review-hunk-item"
-import type { CanvasPendingReview, CanvasReviewItem } from "@/types"
+import type {
+  CanvasPendingReview,
+  CanvasReviewItem,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 const DiffEditor = dynamic(
   () => import("@/lib/canvas/monaco-loader").then((m) => m.loadMonacoDiffEditor()),

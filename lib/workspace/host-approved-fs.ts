@@ -26,7 +26,7 @@
  */
 
 import { nanoid } from "nanoid"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { isDescendant, stripTrailingSep } from "@/lib/agents/instructions/paths"
 import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
 import type { WorkspaceRoot } from "@/lib/files/types"

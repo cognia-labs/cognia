@@ -18,7 +18,7 @@
  */
 
 import { httpsRemoteUrl } from "@/lib/sandbox/remote-workspace"
-import type { Project, ProjectRepository } from "@/types"
+import type { Project, ProjectRepository } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import { primaryRootOf } from "./roots"
 

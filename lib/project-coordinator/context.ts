@@ -7,7 +7,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ContextContribution } from "@/lib/modules/manifest-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { useChatStore } from "@/stores/chat"
 import { sessionStatusOf } from "@/lib/chat/steer-runtime"
 import { projectRoleToolsApply, resolveCoordinatorConfig } from "./config"

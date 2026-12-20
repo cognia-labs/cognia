@@ -1,4 +1,4 @@
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { getHostTrustStatus } from "@/lib/workspace/host-trust"
 

@@ -4,7 +4,7 @@
  * an imperative mount/update/dispose lifecycle inside a host-owned container.
  */
 
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import { loggers } from "@cognia/logging"
 
 export interface PluginArtifactRenderer {

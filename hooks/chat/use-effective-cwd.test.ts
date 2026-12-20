@@ -3,7 +3,7 @@ import { useEffectiveCwd } from "./use-effective-cwd"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useCharacter } from "@/lib/data-hooks/context"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 jest.mock("@/lib/data-hooks/context", () => ({ useCharacter: jest.fn() }))

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { ArtifactPart } from "./artifact-part"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ArtifactPart as ArtifactPartType } from "@/lib/chat/parts-extensions"
 
 // `ArtifactPart` reads the LIVE artifact from `useArtifactStore` by id (the

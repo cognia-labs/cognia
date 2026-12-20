@@ -1,7 +1,7 @@
 jest.mock("@/lib/retrieval/external", () => ({ runExternalRetrievalTool: jest.fn() }))
 
 import { runExternalRetrievalTool } from "@/lib/retrieval/external"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 import { retrievalToolCore, type RetrievalToolDeps, type RetrievalToolInput } from "./retrieval"
 

@@ -1,4 +1,4 @@
-import type { ProjectCoordinatorConfig } from "@/types"
+import type { ProjectCoordinatorConfig } from "@cognia/plugin-contract/types/plugin/_compat"
 import { resolveCoordinatorConfig } from "./config"
 import { admitThreadCreation, admitThreadStart, startOfLocalDay } from "./admission"
 

@@ -19,7 +19,10 @@
  * `artifactPreview.chartFindings.*` because a pure function cannot translate.
  */
 
-import type { ArtifactChartType, ChartDataPoint } from "@/types"
+import type {
+  ArtifactChartType,
+  ChartDataPoint,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** The seven shapes `components/artifacts/chart-renderer.tsx` can draw. */
 export const CHART_TYPES: readonly ArtifactChartType[] = [

@@ -35,7 +35,7 @@ import {
 import { ArtifactNotebookUnreadableError } from "./document-blocks"
 import { PdfFontUnavailableError } from "../../files/document-writer/unicode-font"
 import { PdfUnsupportedCharactersError } from "../../files/document-writer/pdf-text"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const artifact = (over: Partial<Artifact> = {}) =>
   ({

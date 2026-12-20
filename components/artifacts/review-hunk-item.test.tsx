@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
 }))
 
 import { ReviewHunkItem } from "./review-hunk-item"
-import type { CanvasReviewItem } from "@/types"
+import type { CanvasReviewItem } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const item = (over: Partial<CanvasReviewItem> = {}): CanvasReviewItem => ({
   id: "h1",

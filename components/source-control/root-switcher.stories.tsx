@@ -4,7 +4,7 @@ import { RootSwitcher } from "./root-switcher"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 // RootSwitcher renders only for multi-root workspaces: it reads the active
 // project's roots (project store) and the bound `rootDir` (git store). Single

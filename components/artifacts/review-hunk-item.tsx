@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
-import type { CanvasReviewItem } from "@/types"
+import type { CanvasReviewItem } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface ReviewHunkItemProps {
   item: CanvasReviewItem

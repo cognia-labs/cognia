@@ -10,7 +10,7 @@ import type {
   CanvasPendingReview,
   CanvasReviewItem,
   JupyterNotebook,
-} from "@/types"
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** Fixed timestamp so "x minutes ago" labels render deterministically-ish. */
 export const ARTIFACT_STAMP = new Date(1_700_000_000_000)

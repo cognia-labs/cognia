@@ -481,7 +481,7 @@ import {
   type Team,
 } from "@cognia/agent-config-types"
 import { RESOLVED_SPEC_VERSION } from "@cognia/agent-config-types/agent-execution"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const mGetCharacter = resolveCharacterById as jest.Mock
 const mListSkills = listEnabledSkillsByIds as jest.Mock

@@ -25,7 +25,10 @@ import {
   useArtifactStore,
 } from "@/stores/artifact/artifact-store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { ArtifactLanguage, CanvasDocument } from "@/types"
+import type {
+  ArtifactLanguage,
+  CanvasDocument,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface CanvasDocumentSummary {
   id: string

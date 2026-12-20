@@ -26,7 +26,7 @@ import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { seedBuiltInSkills } from "@/lib/skills/builtin-seed"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const dbFixture = createDbTestFixture()
 

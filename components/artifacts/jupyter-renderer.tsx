@@ -17,7 +17,11 @@ import { CodeBlock } from "@/components/chat/renderers/code-block"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { sanitizeHTML } from "@/lib/artifacts/preview-utils"
 import { loggers } from "@cognia/logging"
-import type { JupyterCell, JupyterNotebook, JupyterOutput } from "@/types"
+import type {
+  JupyterCell,
+  JupyterNotebook,
+  JupyterOutput,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface JupyterRendererProps {
   content: string

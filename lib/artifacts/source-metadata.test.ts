@@ -4,7 +4,7 @@ import {
   buildDerivedArtifactMetadata,
   isDuplicateArtifactSource,
 } from "./source-metadata"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const baseArtifact: Artifact = {
   id: "a1",

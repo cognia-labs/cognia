@@ -84,7 +84,7 @@ jest.mock("./jupyter-renderer", () => ({
 import { ArtifactPreview } from "./artifact-preview"
 import { loggers } from "@cognia/logging"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { StorageEntry } from "@/lib/artifacts/runtime/storage-protocol"
 
 const dummy = (overrides: Partial<Artifact> = {}): Artifact => ({

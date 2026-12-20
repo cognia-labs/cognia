@@ -4,7 +4,7 @@
 
 import { createProjectAPI, createInvocationProjectAPI } from "./project-api"
 import { initializePluginPermissions, grantPermission, revokePermission } from "./permission-api"
-import type { Project, KnowledgeFile } from "@/types"
+import type { Project, KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import { buildTextDocumentStructure, documentContentHash } from "@cognia/document"
 import {
   registerKnowledgeReaderForSession,

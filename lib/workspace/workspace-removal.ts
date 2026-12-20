@@ -21,7 +21,7 @@
  * removal does, and the plugin contract's `Project` type stays as it is.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectCleanupStep, ProjectRemovalMode } from "@/lib/db/project-scope"
 import type { ScheduleRebindResult, ScheduleRebindStep } from "./rebind-workspace-schedules"
 import { isWorkspaceBeingRemoved } from "./workspace-removal-fence"

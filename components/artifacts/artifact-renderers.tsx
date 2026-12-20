@@ -21,7 +21,11 @@ import {
   resolveRegisteredArtifactRenderer,
   type PluginArtifactRenderer,
 } from "@/lib/artifacts"
-import type { Artifact, ArtifactChartType, ArtifactRuntimeHealth } from "@/types"
+import type {
+  Artifact,
+  ArtifactChartType,
+  ArtifactRuntimeHealth,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ChartDataPoint } from "./chart-renderer"
 import { getArtifactRuntimeAdapter } from "./runtime-adapters"
 

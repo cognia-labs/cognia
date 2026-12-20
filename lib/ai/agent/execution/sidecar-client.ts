@@ -12,7 +12,7 @@ import {
 
 import type { Page, PageRequest } from "@/lib/tauri/companion-paging"
 import type { UnlistenFn } from "@tauri-apps/api/event"
-import type { UIMessage } from "@/types"
+import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import { transport } from "@/lib/tauri"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { detectHostProfile } from "@/lib/platform/capabilities"

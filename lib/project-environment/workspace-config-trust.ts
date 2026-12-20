@@ -48,7 +48,7 @@
 
 import type { WorkspaceApproval } from "@/lib/workspace/approvals"
 import { sha256String } from "@/lib/utils/hash"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import type { DeclarationProblem } from "./environment-declaration"
 import {

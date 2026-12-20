@@ -65,7 +65,7 @@ import {
   type AcceptanceProfilesVerdict,
   type EvaluateAcceptanceProfilesDeps,
 } from "@/lib/project-environment/workspace-config-trust"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** The project fields this module reads. */
 export type AcceptanceProfileProject = Pick<Project, "id" | "roots" | "metadata">

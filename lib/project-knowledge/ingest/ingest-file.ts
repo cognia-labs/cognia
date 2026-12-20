@@ -13,7 +13,7 @@
 
 import { documentContentHash } from "@cognia/document/document-structure"
 import { parseIdentityKey } from "@cognia/document/parse-identity"
-import type { KnowledgeFile } from "@/types"
+import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ChunkingStrategy } from "@cognia/provider-embedding/chunking"
 import { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"
 import { ingestStoreOf, type RetrievalIngestDeps } from "@/lib/retrieval/ingest/deps"

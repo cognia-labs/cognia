@@ -1,5 +1,5 @@
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { acceptsWorkspaceMove, hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import {
   assertWorkspaceNotBeingRemoved,

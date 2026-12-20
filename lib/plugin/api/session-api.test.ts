@@ -10,7 +10,7 @@ import { createSessionAPI } from "./session-api"
 import { createSession } from "@/lib/db/sessions"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { resetPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
-import type { Session, UIMessage } from "@/types"
+import type { Session, UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 
 jest.mock("@/lib/db/sessions", () => ({
   createSession: jest.fn(async (options) => ({

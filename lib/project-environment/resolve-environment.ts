@@ -25,7 +25,7 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
 import { mergeWorkspaceConfig } from "./workspace-config"

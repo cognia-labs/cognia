@@ -9,7 +9,7 @@ import { renderHook } from "@testing-library/react"
 import { useCreateSquad } from "./use-create-squad"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const createSquad = jest.fn(
   async (..._args: Parameters<typeof import("@/lib/squads/create-squad").createSquad>) => ({

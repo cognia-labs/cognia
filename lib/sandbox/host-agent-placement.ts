@@ -25,7 +25,7 @@
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type { ResolutionSurface } from "@/lib/project-environment/resolve-environment-spec"
 import { allRootPaths } from "@/lib/workspace/roots"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import type { PlacementProjectInput, SandboxPlacementOutcome } from "./environment-placement"
 import { isPathUnderRoot } from "./policy-bridge"

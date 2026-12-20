@@ -15,9 +15,8 @@ import { Slider } from "@/components/ui/slider"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { useSettingsStore } from "@/stores/settings"
 import { ARTIFACT_I18N_TYPE_KEYS } from "@/lib/artifacts"
-import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
+import { ARTIFACT_TYPES, type ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 import { getArtifactTypeIcon } from "@/components/artifacts/artifact-icons"
-import type { ArtifactType } from "@/types"
 
 const DEFAULT_ENABLED_TYPES: ArtifactType[] = [...ARTIFACT_TYPES]
 

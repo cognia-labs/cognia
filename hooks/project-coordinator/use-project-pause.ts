@@ -3,7 +3,7 @@
 import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import type { ProjectCoordinatorConfig } from "@/types"
+import type { ProjectCoordinatorConfig } from "@cognia/plugin-contract/types/plugin/_compat"
 import { resolveCoordinatorConfig } from "@/lib/project-coordinator/config"
 import { pauseProject, resumeProject } from "@/lib/project-coordinator/pause"
 import { useProjectStore } from "@/stores/project/project-store"

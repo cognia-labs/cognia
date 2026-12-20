@@ -51,7 +51,7 @@ import type { WorkspaceRepositoryConfigV1 } from "@/lib/project-environment/work
 import { declaredWorkspaceOf, seedDeclarations } from "@/lib/workspace/repo-declared"
 import { additionalDirsOf } from "@/lib/workspace/roots"
 import { hostTrustVersion, onHostTrustChange } from "@/lib/workspace/host-trust"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export interface RepoWorkspaceConfigState {

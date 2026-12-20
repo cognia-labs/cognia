@@ -25,7 +25,7 @@ import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { repositoryRemoteUrl } from "@/lib/workspace/project-repository"
 import { stripTrailingSep } from "@/lib/agents/instructions/paths"
 import { primaryRootOf } from "@/lib/workspace/roots"
-import type { Project, ProjectRepository } from "@/types"
+import type { Project, ProjectRepository } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 const MAX_ID = 256

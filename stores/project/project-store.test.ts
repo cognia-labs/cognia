@@ -89,7 +89,7 @@ import {
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { useProjectStore } from "./project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   isWorkspaceBeingRemoved,
   WorkspaceRemovalInProgressError,

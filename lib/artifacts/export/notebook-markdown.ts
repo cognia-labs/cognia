@@ -1,6 +1,9 @@
 import DOMPurify from "dompurify"
 import { parseMarkdownBlocks, type DocBlock } from "@/lib/files/document-writer/blocks"
-import type { JupyterNotebook, JupyterOutput } from "@/types"
+import type {
+  JupyterNotebook,
+  JupyterOutput,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 function notebookText(value: unknown): string {
   if (typeof value === "string") return value

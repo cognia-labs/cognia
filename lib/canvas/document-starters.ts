@@ -12,7 +12,7 @@
  * previewed or run immediately.
  */
 
-import type { ArtifactLanguage } from "@/types"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface CanvasDocumentStarter {
   /** Stable id, also the i18n key under `canvas.newDocument.starters`. */

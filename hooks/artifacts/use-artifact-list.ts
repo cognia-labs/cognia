@@ -13,7 +13,12 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useActiveArtifactId } from "@/hooks/artifacts/use-session-artifacts"
 import { useChatStore } from "@/stores/chat"
 import { revealArtifactInWorkspace } from "@/lib/artifacts"
-import type { Artifact, ArtifactType, ArtifactRuntimeHealth, ArtifactWorkspaceScope } from "@/types"
+import type {
+  Artifact,
+  ArtifactType,
+  ArtifactRuntimeHealth,
+  ArtifactWorkspaceScope,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface UseArtifactListOptions {
   sessionId?: string

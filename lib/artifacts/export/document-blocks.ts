@@ -18,7 +18,7 @@
 import { getArtifactRuntimeAdapter } from "@/components/artifacts/runtime-adapters"
 import { parseMarkdownBlocks, type DocBlock } from "@/lib/files/document-writer/blocks"
 import { notebookToDocumentBlocks } from "./notebook-markdown"
-import type { Artifact, ArtifactType } from "@/types"
+import type { Artifact, ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** The notebook's content is not notebook JSON, so it has no cells to lay out. */
 export class ArtifactNotebookUnreadableError extends Error {

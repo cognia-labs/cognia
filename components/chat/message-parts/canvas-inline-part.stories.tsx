@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { CanvasInlinePart } from "./canvas-inline-part"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { CanvasDocument } from "@/types"
+import type { CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { CanvasInlinePart as CanvasInlinePartType } from "@/lib/chat/parts-extensions"
 
 // `CanvasInlinePart` reads the live Canvas document from

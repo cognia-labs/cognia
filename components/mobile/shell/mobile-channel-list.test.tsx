@@ -12,7 +12,7 @@ import { MobileChannelList, type MobileChannelListProps } from "./mobile-channel
 import { MobileChannelListSourceProvider } from "./mobile-channel-list-source"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { trackConversationViewChanged } from "@/lib/telemetry/conversation-list-events"
 import { deleteSessionsRouted } from "@/lib/chat/session-archive-writes"

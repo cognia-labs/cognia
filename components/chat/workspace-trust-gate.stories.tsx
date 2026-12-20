@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { WorkspaceTrustGate } from "./workspace-trust-gate"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 // Workspace Trust surface for the conversation: a Restricted-Mode banner plus a
 // lazily-triggered trust dialog. Restricted state is derived from the active

@@ -8,7 +8,7 @@
 // future Profile layer wraps everything one level out (DB-name prefix / keyring
 // namespace) and never needs to touch this file.
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /**
  * Stable id for the auto-created fallback workspace. Fixed (not a nanoid) so

@@ -7,7 +7,7 @@
  * tests share one answer to each question.
  */
 
-import type { DiffLine } from "@/types"
+import type { DiffLine } from "@cognia/plugin-contract/types/artifact/diff"
 import type { DiffRow } from "@/lib/artifacts/diff"
 import type { GitDiff, GitHunk, GitStatus } from "@cognia/plugin-contract/types/git/index"
 

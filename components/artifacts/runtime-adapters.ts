@@ -18,7 +18,11 @@
  * `DESIGNABLE_TYPES` / `canDesign()` in `lib/artifacts/constants.ts`.
  */
 
-import type { Artifact, ArtifactExportFormat, ArtifactType } from "@/types"
+import type {
+  Artifact,
+  ArtifactExportFormat,
+  ArtifactType,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 export type ArtifactRuntimeTransport = "iframe" | "renderer" | "jupyter"
 

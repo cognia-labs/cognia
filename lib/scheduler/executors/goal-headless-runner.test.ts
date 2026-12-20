@@ -7,7 +7,7 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   finishToolExecutionRun: jest.fn(async () => undefined),
 }))
 import type { GoalPermissionResponder, RunGoalLoopInput } from "./goal-headless-runner"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const getGoalMock = jest.fn()
 const recordGoalUsageMock = jest.fn(async (..._args: unknown[]) => null)

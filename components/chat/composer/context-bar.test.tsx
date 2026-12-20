@@ -21,7 +21,7 @@ import { useState } from "react"
 
 import { ContextBar } from "./context-bar"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const gitBranches = jest.fn()
 const gitRefs = jest.fn()

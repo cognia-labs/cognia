@@ -6,7 +6,7 @@
 // changes to the per-table accessors. See `docs/.../adr` Subsystem Map.
 
 import type { Collection, Table } from "dexie"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "./schema"
 import { tombstoneAgentTurnOperations } from "./shared-run-journal"
 import { getSettings, saveSettings } from "./settings"

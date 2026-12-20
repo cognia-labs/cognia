@@ -15,7 +15,7 @@ import { BookOpenIcon, PencilIcon } from "lucide-react"
 import { ConsoleSection } from "@/components/surface/console-section"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 export interface WorkspaceContextSummaryProps {
   workspace: Pick<

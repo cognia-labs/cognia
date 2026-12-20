@@ -25,7 +25,7 @@ import { Label } from "@/components/ui/label"
 import { defaultIcon, renderIconPng } from "@/lib/artifact-app/icon"
 import { hostArtifactAppNative } from "@/lib/artifact-app/native"
 import { installArtifactApp } from "@/lib/artifact-app/operations"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ArtifactAppIcon } from "@/types/artifact-app/install"
 
 import { AppIconPicker } from "./app-icon"

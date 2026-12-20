@@ -42,7 +42,7 @@ import { getDb } from "@/lib/db/schema"
 import { hashKnowledgeFile } from "@/lib/project-knowledge/ingest/ingest-file"
 import { createProjectKnowledgeIngestController } from "@/lib/project-knowledge/wire-ingest"
 import { resolveProjectKnowledgeSettings } from "@/types/project-knowledge"
-import type { KnowledgeFile, Project } from "@/types"
+import type { KnowledgeFile, Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** How many excerpts a turn takes, and how they rank, is the shared retrieval budget. */
 const RETRIEVAL_SETTINGS_HREF = "/settings?section=retrieval"

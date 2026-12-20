@@ -1,4 +1,4 @@
-import type { DiffLine } from "@/types"
+import type { DiffLine } from "@cognia/plugin-contract/types/artifact/diff"
 import type { DiffRow } from "./diff"
 import {
   MAX_FIND_MATCHES,

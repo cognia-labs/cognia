@@ -12,7 +12,7 @@ import { useArtifactStore } from "@/stores"
 import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
 import { applyCanvasSuggestionToContent } from "@/lib/canvas/utils"
 import { SuggestionItem } from "./suggestion-item"
-import type { CanvasSuggestion } from "@/types"
+import type { CanvasSuggestion } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface SuggestionsPanelProps {
   documentId: string

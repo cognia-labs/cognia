@@ -28,7 +28,10 @@ import {
   pdfNeedsMountedPreview,
   supportsWordExport,
 } from "./document-blocks"
-import type { Artifact, ArtifactExportFormat } from "@/types"
+import type {
+  Artifact,
+  ArtifactExportFormat,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** The artifact's adapter does not offer the requested format. */
 export class UnsupportedArtifactExportError extends Error {

@@ -85,7 +85,7 @@ import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request
 import { useSharedWorkspaces } from "@/hooks/collab/use-shared-workspaces"
 import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { sharedWorkspaceHref, type SharedWorkspaceEntry } from "@/lib/collab/shared-workspaces"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 // Above this count the flat list stops being scannable, so the search field and
 // a "Recent" quick-access group appear. Below it the whole list fits in view and

@@ -7,7 +7,7 @@ import {
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveCharacterById } from "@/lib/db/characters"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 jest.mock("@/lib/db/characters", () => ({ resolveCharacterById: jest.fn() }))

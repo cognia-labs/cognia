@@ -10,7 +10,7 @@
  * made on the machine that will actually run the agent.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { proposeWorkspacePath } from "./projects-root"
 
 export interface CreateWorkspaceInput {

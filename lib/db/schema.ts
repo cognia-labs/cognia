@@ -49,7 +49,7 @@ import type {
   Team,
 } from "@cognia/agent-config-types"
 import type { ItemMigrationRow } from "./item-migrations"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectChunk } from "@/types/project-knowledge"
 import type {
   RetrievalActivePointerRow,

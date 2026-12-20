@@ -395,7 +395,7 @@ import {
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { PEEK_OPEN_DELAY_MS } from "@/hooks/shell/use-sidebar-peek"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable"
 
 const characters: Character[] = [

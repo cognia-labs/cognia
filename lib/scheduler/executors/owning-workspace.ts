@@ -17,7 +17,7 @@
  * runner resolve it, and the executor index already imports the goal path.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getAllProjects } from "@/lib/db/projects"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { resolveSessionWorkspace } from "@/lib/workspace/session-workspace"

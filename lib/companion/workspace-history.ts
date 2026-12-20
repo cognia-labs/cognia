@@ -13,7 +13,7 @@ import {
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 function rootKey(path: string) {

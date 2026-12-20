@@ -6,7 +6,10 @@
  */
 
 import { useMemo } from "react"
-import type { ArtifactType, ArtifactLanguage } from "@/types"
+import type {
+  ArtifactType,
+  ArtifactLanguage,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import { mapToArtifactLanguage as centralMapToArtifactLanguage } from "@/lib/artifacts/constants"
 import { generateArtifactTitle } from "@/lib/artifacts/utils"
 import {

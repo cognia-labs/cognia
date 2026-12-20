@@ -1,4 +1,4 @@
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /**
  * Which workspace does a chat turn (or a panel bound to a session) belong to?

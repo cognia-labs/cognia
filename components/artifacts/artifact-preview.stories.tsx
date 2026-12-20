@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { ArtifactPreview } from "./artifact-preview"
-import type { Artifact, ArtifactType } from "@/types"
+import type { Artifact, ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const STAMP = new Date(1_700_000_000_000)
 

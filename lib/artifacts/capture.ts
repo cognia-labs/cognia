@@ -23,7 +23,7 @@ import { hasArtifactFrameCapturer } from "@/lib/artifacts/frame-capture-registry
 import { revealArtifactInWorkspace } from "@/lib/artifacts/reveal"
 import { requestArtifactPreview } from "./preview-view-request"
 import type { CaptureOptions } from "@/lib/artifacts/export/raster"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** How long a revealed artifact's preview may take to mount. */
 export const PREVIEW_MOUNT_WAIT_MS = 5_000

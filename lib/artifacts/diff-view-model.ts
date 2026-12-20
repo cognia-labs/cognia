@@ -5,7 +5,7 @@
  * a renderer and each rule has one test.
  */
 
-import type { DiffLine } from "@/types"
+import type { DiffLine } from "@cognia/plugin-contract/types/artifact/diff"
 import { computeIntralineDiff, type IntralineSegment } from "@/lib/chat/intraline-diff"
 import type { DiffRow } from "./diff"
 

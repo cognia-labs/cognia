@@ -13,7 +13,7 @@
  * one the model is reading.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** Upper bound on what one workspace can add to every turn's prompt. */
 export const WORKSPACE_INSTRUCTIONS_MAX_CHARS = 8_000

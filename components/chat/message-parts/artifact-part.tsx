@@ -41,7 +41,7 @@ import { useNearViewport } from "@/hooks/chat/use-near-viewport"
 import { toast } from "sonner"
 import { useCopy } from "@/hooks/ui/use-copy"
 import type { ArtifactPart as ArtifactPartType } from "@/lib/chat/parts-extensions"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   ChevronDownIcon,
   CodeXmlIcon,

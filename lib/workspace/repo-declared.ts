@@ -34,7 +34,7 @@
  * the only door, and it is closed until the user opens it.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type {
   SessionExecutionLocation,
   SessionWorkspaceBaseSpec,

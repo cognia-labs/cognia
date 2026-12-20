@@ -16,7 +16,7 @@ import {
   listProjectEnvironments,
   listProjectEnvironmentVersions,
 } from "@/lib/db/project-environments"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SquadBindingCandidates } from "./definition-contract"
 
 export interface BindingCandidateDeps {

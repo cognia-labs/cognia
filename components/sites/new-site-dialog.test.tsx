@@ -1,7 +1,7 @@
 import { selectOption } from "@/lib/testing/select-option"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,

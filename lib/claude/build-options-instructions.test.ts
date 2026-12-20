@@ -12,7 +12,7 @@ jest.mock("@/lib/agents/instructions/load", () => ({
 import { resolveSendOptions } from "./build-options"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { Character, ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const dbFixture = createDbTestFixture()
 

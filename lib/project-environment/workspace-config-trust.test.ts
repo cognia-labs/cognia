@@ -10,7 +10,7 @@ jest.mock("@/lib/workspace/host-trust", () => ({
   }),
 }))
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {

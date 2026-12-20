@@ -6,7 +6,7 @@
 import DOMPurify from "dompurify"
 import { LruCache } from "@cognia/primitives"
 import { injectFrameCsp, injectFrameHead, serializeFrameCsp } from "@/lib/security/frame-csp"
-import type { ArtifactRendererProfile } from "@/types"
+import type { ArtifactRendererProfile } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export const DIAGRAM_DESIGN_THEME_KEYS = [
   "--background",

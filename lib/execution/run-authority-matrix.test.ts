@@ -1044,7 +1044,7 @@ const families = [
         coordinator: { enabled: true, threadExecution: "local" },
         createdAt: new Date(1),
         updatedAt: new Date(1),
-      } satisfies import("@/types").Project
+      } satisfies import("@cognia/plugin-contract/types/plugin/_compat").Project
       await getDb().projects.put(project)
       useProjectStore.setState({ projects: [project], activeProjectId: project.id })
       await getDb().sessions.update(session.id, {

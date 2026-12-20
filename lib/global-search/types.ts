@@ -21,7 +21,7 @@ import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import type { WorkspaceCapabilityOverlay } from "@/lib/workspace/capability-overlay"
 import type { QuickActionEntry } from "@/lib/plugin/registries/quick-action-registry"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { EntityMentionCandidate } from "@/lib/chat/mentions/entity-sources"
 
 /** Every kind of item the dialog knows how to render and act on. */

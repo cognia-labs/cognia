@@ -22,7 +22,7 @@
  * meaningless string.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ChatLikeTaskPayload, ScheduledTask } from "@/types/scheduler"
 
 /** Match the precedence in runChatPrompt without changing the saved payload. */

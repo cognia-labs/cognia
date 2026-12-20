@@ -5,7 +5,7 @@
  * and persists validated patches through the workspace project store.
  */
 
-import type { ProjectCoordinatorPreferences } from "@/types"
+import type { ProjectCoordinatorPreferences } from "@cognia/plugin-contract/types/plugin/_compat"
 import { MAX_CONCURRENT_THREADS_LIMIT, MAX_DAILY_THREAD_CAP } from "./config"
 import type { ProjectAccess } from "./project-access"
 

@@ -21,7 +21,7 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { PageLoading } from "@/components/ui/loading-states"
 import { parseCanvasShareLink, type CanvasShareTarget } from "@/lib/canvas/collaboration/share-link"
 import { fetchRemoteCanvasDocument } from "@/lib/canvas/collaboration/canvas-transport"
-import type { ArtifactLanguage } from "@/types"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 import { loggers } from "@cognia/logging"
 
 export default function CanvasJoinPage() {

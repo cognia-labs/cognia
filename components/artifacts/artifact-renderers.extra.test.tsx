@@ -21,7 +21,7 @@ jest.mock("./chart-renderer", () => ({
 }))
 
 import { PluginArtifactRendererHost } from "./artifact-renderers"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { PluginArtifactRenderer } from "@/lib/artifacts/renderer-registry"
 
 const dummy: Artifact = {

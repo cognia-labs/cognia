@@ -30,7 +30,7 @@
  * image" would be a grant nobody with authority over the workspace ever made.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ApprovedEnvironmentDeclaration } from "@/lib/workspace/approvals"
 import { builtEnvironmentDeclaration } from "@/lib/project-environment/devcontainer"
 import {

@@ -14,7 +14,7 @@ import { allRootPaths } from "@/lib/workspace/roots"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useAccountStore } from "@/stores/account/account-store"
 import { createLogger } from "@cognia/logging"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const log = createLogger("files.allowed-roots-sync")
 

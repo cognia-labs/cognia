@@ -4,7 +4,7 @@
 
 import { render, screen, fireEvent } from "@testing-library/react"
 import { toast } from "sonner"
-import type { CanvasPendingReview } from "@/types"
+import type { CanvasPendingReview } from "@cognia/plugin-contract/types/artifact/artifact"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>

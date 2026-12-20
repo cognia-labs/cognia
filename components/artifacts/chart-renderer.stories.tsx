@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs-vite"
 
 import { ChartRenderer } from "./chart-renderer"
-import type { ChartDataPoint } from "@/types"
+import type { ChartDataPoint } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const series: ChartDataPoint[] = [
   { name: "Mon", value: 12, errors: 1 },

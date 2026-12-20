@@ -40,7 +40,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listAcceptanceProfileApprovals } from "@/lib/project-environment/workspace-config-trust"
 import { PROJECT_ACCEPTANCE_PROFILES_METADATA_KEY } from "@/lib/project-environment/workspace-config"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import {
   acceptanceProfileAvailable,

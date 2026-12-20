@@ -12,7 +12,7 @@
 import { memo, useMemo } from "react"
 import { LineDiffView } from "@/components/diff/line-diff-view"
 import { computeDiff } from "@/lib/artifacts/diff"
-import type { DiffLine } from "@/types"
+import type { DiffLine } from "@cognia/plugin-contract/types/artifact/diff"
 import { cn } from "@/lib/utils"
 
 /** Tallest the preview grows before it scrolls (the old `max-h-60`). */

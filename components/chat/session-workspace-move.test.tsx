@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }))
 jest.mock("@/lib/db/project-scope", () => ({

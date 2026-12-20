@@ -1,4 +1,4 @@
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const enqueue = jest.fn(async (_input: unknown): Promise<unknown> => null)
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({

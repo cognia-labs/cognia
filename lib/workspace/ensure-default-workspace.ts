@@ -24,7 +24,7 @@
  * itself, which is precisely the question trust asks.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { createApprovedWorkspaceDir, initApprovedGitRepository } from "./host-approved-fs"
 import { trustWorkspaceRoot } from "./trust-actions"
 import { useProjectStore } from "@/stores/project/project-store"

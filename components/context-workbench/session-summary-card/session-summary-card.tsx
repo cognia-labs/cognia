@@ -42,7 +42,7 @@ import { useChatStore, useSessionMessages, useSessionStatus } from "@/stores/cha
 import { useGitStore } from "@/stores/git/git-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { isSummaryCardRowShown } from "@cognia/plugin-contract/types/shell/session-summary-card"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 import { useSessionSummaryCardPrefs } from "@/components/shell/use-session-summary-card-prefs"
 import { SessionSummaryCardMenu } from "./session-summary-card-menu"

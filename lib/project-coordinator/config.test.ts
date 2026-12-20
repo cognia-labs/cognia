@@ -1,4 +1,4 @@
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   DEFAULT_DAILY_THREAD_CAP,
   MAX_CONCURRENT_THREADS_LIMIT,

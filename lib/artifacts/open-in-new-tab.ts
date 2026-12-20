@@ -1,5 +1,5 @@
 /** A scriptless host document; executable artifact bytes live only in its opaque frame. */
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import { injectFrameCsp, serializeFrameCsp } from "@/lib/security/frame-csp"
 import { compileInteractiveHtml } from "./interactive-html"
 import { isInteractiveHtmlGranted } from "./interactive-grant"

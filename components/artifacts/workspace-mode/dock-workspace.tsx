@@ -39,7 +39,7 @@ import {
   beginRightPanelAttempt,
   resolveRightPanelLayout,
 } from "@/lib/telemetry/right-panel-telemetry"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 interface DockWorkspaceProps {
   activeSessionId: string | null

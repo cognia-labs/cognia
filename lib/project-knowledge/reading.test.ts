@@ -1,5 +1,5 @@
 import { documentContentHash } from "@cognia/document/document-structure"
-import type { KnowledgeFile } from "@/types"
+import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectChunk } from "@/types/project-knowledge"
 import { createReadingBudget } from "@/lib/retrieval/reading/budget"
 import { createProjectFileReader, type ProjectReadingDeps } from "./reading"

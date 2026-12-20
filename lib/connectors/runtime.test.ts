@@ -67,7 +67,7 @@ import type { AgentExecutionSendSpec } from "@cognia/agent-config-types/agent-ex
 import { computeExecutionFingerprint } from "@/lib/ai/agent/execution/fingerprint"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
 import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import * as buildOptions from "@/lib/claude/build-options"
 import * as platform from "@/lib/platform/detect"
 import * as standaloneMode from "@/lib/runtime/standalone-mode"

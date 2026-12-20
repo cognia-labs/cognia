@@ -45,7 +45,7 @@ import { useChatDiagramPalette, type ChatDiagramPalette } from "@/lib/chat/diagr
 import { downloadBlob } from "@/lib/files/download"
 import { cn } from "@/lib/utils"
 import { loggers } from "@cognia/logging"
-import type { ArtifactChartType } from "@/types"
+import type { ArtifactChartType } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface ChartBlockProps {
   content: string

@@ -1,6 +1,6 @@
 import { isWorkspaceRestricted, resolveWorkspaceTrustForSend } from "./trust-gate"
 import * as hostTrust from "@/lib/workspace/host-trust"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 jest.mock("@/lib/workspace/host-trust")
 const host = hostTrust as jest.Mocked<typeof hostTrust>

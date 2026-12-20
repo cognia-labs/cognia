@@ -18,7 +18,7 @@ import {
   documentContentHash,
 } from "@cognia/document/document-structure"
 import type { DocumentStructure } from "@cognia/document/types"
-import type { KnowledgeFile } from "@/types"
+import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getProjectChunksByVectorDocIds } from "@/lib/db/project-chunks"
 import { getDb } from "@/lib/db/schema"
 import { failReading, readingIdentifier, readingNumber } from "@cognia/rag/reading-errors"

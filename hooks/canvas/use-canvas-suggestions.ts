@@ -35,7 +35,10 @@ import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { PromptResolutionContext } from "@/lib/prompts/types"
 import { loggers } from "@cognia/logging"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { CanvasSuggestion, ArtifactLanguage } from "@/types"
+import type {
+  CanvasSuggestion,
+  ArtifactLanguage,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface SuggestionContext {
   documentId: string

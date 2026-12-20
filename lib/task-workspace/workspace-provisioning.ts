@@ -45,7 +45,7 @@ import { pathKey } from "@/lib/agents/instructions/paths"
 import { mergeProvisioning, provisioningFromConsent } from "@/lib/workspace/provisioning-inference"
 import { loadDeclaredWorkspace, type DeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import type { AcquireWorkspaceBundle, WorkspaceProvisioning } from "./types"
 

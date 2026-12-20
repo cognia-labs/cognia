@@ -44,7 +44,7 @@ import type {
 } from "@/lib/task-workspace/types"
 import { handoffProject } from "@/lib/workspace/project-transfer"
 import type { RemoteHost } from "@/stores/remote-host/remote-host-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** Every operation the one lease must cover. */
 export const SNAPSHOT_HANDOFF_LEASE_OPERATIONS: readonly string[] = Object.freeze([

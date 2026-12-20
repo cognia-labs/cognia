@@ -6,7 +6,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import type { PrDerivedStatus } from "@/lib/github/pr-observe/types"
 import { truncateLine } from "@/lib/fleet/format"

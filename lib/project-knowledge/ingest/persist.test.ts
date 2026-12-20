@@ -9,7 +9,7 @@ jest.mock("@cognia/vector/dimension-guard", () => ({
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import type { KnowledgeFile } from "@/types"
+import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import { countProjectChunksByFile, listProjectChunksByFile } from "@/lib/db/project-chunks"
 import {
   dropProjectVectorCollection,

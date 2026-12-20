@@ -3,7 +3,10 @@
  */
 
 import type { CollaborationConnectionState } from "@/types/canvas/panel"
-import type { CanvasPerformanceMode, CanvasSuggestion } from "@/types"
+import type {
+  CanvasPerformanceMode,
+  CanvasSuggestion,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Format a date relative to now (e.g., "just now", "5 minutes ago", "3 days ago")

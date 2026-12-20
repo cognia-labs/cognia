@@ -10,7 +10,7 @@ import type {
   ProjectCoordinatorConfig,
   ProjectCoordinatorPreferences,
   ProjectThreadExecution,
-} from "@/types"
+} from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { SessionExecutionLocation } from "@cognia/plugin-contract/types/execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"

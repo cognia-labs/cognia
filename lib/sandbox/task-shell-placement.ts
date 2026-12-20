@@ -20,7 +20,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
 import type { SandboxPlacementOutcome } from "./environment-placement"

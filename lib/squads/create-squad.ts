@@ -18,7 +18,7 @@
 import { resolveSquadBindingCandidates } from "./binding-candidates"
 import { migrateSquadConfig, type SquadBindingCandidates } from "./definition-contract"
 import type { AgentTeam, CreateTeamInput } from "@cognia/plugin-contract/types/agent/agent-team"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 export interface CreateSquadDeps {
   createTeam: (input: CreateTeamInput) => AgentTeam

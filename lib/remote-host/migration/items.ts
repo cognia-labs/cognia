@@ -24,7 +24,7 @@ import {
   supportsHostFeatureOperation,
 } from "@/lib/platform/host-feature-manifest"
 import { canTransferProject, transferredProject } from "@/lib/workspace/project-transfer"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ItemMigrationCompanion, TakeBackTaskSnapshot } from "@/lib/db/item-migrations"
 import { runsHere } from "@/lib/placement/ownership"
 import { getTaskTypeHostSupport } from "@/lib/scheduler/host-support"

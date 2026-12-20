@@ -57,7 +57,7 @@ import {
 import { probePnpmVirtualStore } from "@/lib/workspace/pnpm-virtual-store"
 import { MISE_CONFIG_FILES, readMiseFiles, type MiseFiles } from "@/lib/workspace/mise-step"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 export interface ProvisioningOfferState {
   /** Everything the probe supports right now, accepted or not. */

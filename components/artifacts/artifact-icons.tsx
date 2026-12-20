@@ -12,8 +12,7 @@ import {
   Calculator,
   BookOpen,
 } from "lucide-react"
-import type { ArtifactType } from "@/types"
-import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
+import { type ArtifactType, ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * Get the icon component for an artifact type

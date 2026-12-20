@@ -10,7 +10,7 @@ jest.mock("next-intl", () => ({
 
 import { SelectionCommentButton, locateSelectionRange } from "./selection-comment-button"
 import { useChatStore } from "@/stores/chat"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const artifact: Artifact = {
   id: "art1",

@@ -17,7 +17,7 @@
  * the parent's directory instead of whatever the user is looking at.
  */
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { getDb } from "@/lib/db/schema"
 import { getSession } from "@/lib/db/sessions"

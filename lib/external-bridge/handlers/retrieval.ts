@@ -30,7 +30,7 @@ import { getTwin, listTwins } from "@/lib/db/twins"
 import { proxyToRenderer } from "@/lib/external-bridge/orchestration-proxy-client"
 import { runExternalRetrievalTool, type ExternalRetrievalSelection } from "@/lib/retrieval/external"
 import { isTauri } from "@/lib/tauri"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   RETRIEVAL_SCOPE_BY_DOMAIN,
   type ExternalBridgeSettings,

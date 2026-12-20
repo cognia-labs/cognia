@@ -22,7 +22,7 @@
  * ones — the order every renderer here (and `canvas-review`) expects.
  */
 
-import type { DiffLine, DiffStats } from "@/types"
+import type { DiffLine, DiffStats } from "@cognia/plugin-contract/types/artifact/diff"
 
 /**
  * Default ceiling on inner-loop steps for one `computeDiff` call. Each step is

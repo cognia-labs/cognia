@@ -68,7 +68,7 @@ jest.mock("@/hooks/modules/use-port", () => ({ usePort: () => portRef.current })
 import { toast } from "sonner"
 import { ArtifactReviewView } from "./artifact-review-view"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 function seedArtifact(content = "a\nb\nc\nd"): Artifact {
   return useArtifactStore.getState().createArtifact({

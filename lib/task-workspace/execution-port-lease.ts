@@ -1,7 +1,7 @@
 import { isTauri } from "@/lib/tauri"
 import { isPathWithinRoot } from "@/lib/files/permissions"
 import { allRootPaths, rootsFromLegacy } from "@/lib/workspace/roots"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import {
   ensureSubjectPortLease,

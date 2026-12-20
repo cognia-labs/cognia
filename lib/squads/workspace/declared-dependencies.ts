@@ -21,7 +21,7 @@
 
 import type { WorkspaceConfigDependency } from "@/lib/project-environment/workspace-config"
 import { originKey, parseOrigin } from "@/lib/workspace/repository-origin"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 export interface DeclaringRepository {
   /** The logical root id the run's bundles use for it. */

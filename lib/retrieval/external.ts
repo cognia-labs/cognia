@@ -36,7 +36,7 @@ import type { ContextTurnContext, ToolCallContext } from "@/lib/modules/manifest
 import type { Character } from "@cognia/agent-config-types"
 import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
 import type { ToolSurfaceHost } from "@/lib/modules/manifest-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { RetrievalDomainId, RetrievalScopeMap } from "@/types/modules/ports/retrieval-domain"
 import {
   RETRIEVAL_TOOL_NAMES,

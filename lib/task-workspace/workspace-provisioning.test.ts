@@ -12,7 +12,7 @@ import {
   withRootProvisioning,
   type ProvisioningProject,
 } from "./workspace-provisioning"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const LOCAL: ProvisioningProject = {
   roots: [{ id: "r1", path: "/repos/app", isPrimary: true }],

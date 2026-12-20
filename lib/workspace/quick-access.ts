@@ -3,7 +3,7 @@
  * (`components/workspace/workspace-picker-list.tsx`).
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** How many most-recently-used workspaces a shortcut list carries. */
 export const RECENT_WORKSPACE_COUNT = 3

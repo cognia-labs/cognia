@@ -59,7 +59,7 @@ jest.mock("@/stores/project/project-store", () => ({
 
 import { useLiveQuery } from "dexie-react-hooks"
 import { WorkspaceKnowledgeSection } from "./workspace-knowledge-section"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const liveQueryMock = useLiveQuery as jest.Mock
 

@@ -53,7 +53,7 @@ import { useArtifactStore } from "@/stores"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { flushPendingCanvasEdits } from "@/lib/canvas/pending-edits"
 import { cn } from "@/lib/utils"
-import type { CanvasDocumentVersion } from "@/types"
+import type { CanvasDocumentVersion } from "@cognia/plugin-contract/types/artifact/artifact"
 import { VersionDiffView } from "@/components/canvas/version-diff-view"
 
 interface VersionHistoryPanelProps {

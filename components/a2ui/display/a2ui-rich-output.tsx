@@ -29,7 +29,7 @@ import type {
   A2UIRichOutputStep,
   A2UIWidgetMetadata,
 } from "@cognia/plugin-contract/types/a2ui/schema"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const ChartJsRichOutput = lazy(() =>
   import("../rich-output/chartjs-rich-output").then((mod) => ({ default: mod.ChartJsRichOutput }))

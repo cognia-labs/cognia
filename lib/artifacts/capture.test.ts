@@ -12,7 +12,7 @@ import {
   ArtifactPreviewNotMountedError,
   ArtifactTooLargeToRasteriseError,
 } from "@/lib/artifacts/export/raster"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const artifact = { id: "c1", type: "chart", title: "Sales", content: "{}" } as Artifact
 const png = new Blob(["png"], { type: "image/png" })

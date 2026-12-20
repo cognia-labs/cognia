@@ -31,7 +31,7 @@ import {
   type ArtifactPickModifiers,
 } from "@/lib/artifacts/element-pick-registry"
 import { useChatStore } from "@/stores/chat"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { ElementSelectionCore } from "@cognia/plugin-contract/types/element-selection"
 
 /**

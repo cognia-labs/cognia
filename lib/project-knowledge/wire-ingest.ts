@@ -15,7 +15,7 @@
  * embedded only while the retrieval settings have a ready embedding.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { loggers } from "@cognia/logging"
 import { formatErrorValue } from "@/lib/error/serialize-error"
 import { hashKnowledgeFile, ingestKnowledgeFile } from "./ingest/ingest-file"

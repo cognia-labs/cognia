@@ -21,7 +21,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useChatStore } from "@/stores/chat"
-import type { ArtifactType } from "@/types"
+import type { ArtifactType } from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   generateArtifactTitle,
   enhancedDetectArtifactType,

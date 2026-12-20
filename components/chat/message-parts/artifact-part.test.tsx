@@ -5,7 +5,7 @@ import React from "react"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { ArtifactPart } from "./artifact-part"
 import type { ArtifactPart as ArtifactPartType } from "@/lib/chat/parts-extensions"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const mockArtifacts: Record<string, Artifact | undefined> = {}
 const mockRevealArtifact = jest.fn()

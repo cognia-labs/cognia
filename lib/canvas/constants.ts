@@ -2,7 +2,7 @@
  * Canvas Constants - Shared constant values for Canvas components
  */
 
-import type { ArtifactLanguage } from "@/types"
+import type { ArtifactLanguage } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { CanvasActionItem, FormatActionMapping } from "@/types/canvas/panel"
 
 /**

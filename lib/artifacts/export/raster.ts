@@ -58,7 +58,7 @@ import {
   type PluginArtifactRenderer,
 } from "@/lib/artifacts/renderer-registry"
 import { getArtifactRuntimeAdapter } from "@/components/artifacts/runtime-adapters"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 /** Capture width for the off-screen html/react path. Matches the chat exporter. */
 export const CAPTURE_WIDTH_PX = 900

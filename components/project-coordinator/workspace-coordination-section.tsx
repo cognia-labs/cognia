@@ -26,7 +26,7 @@ import type {
   ProjectCoordinatorModelChoice,
   ProjectCoordinatorPreferences,
   ProjectThreadExecution,
-} from "@/types"
+} from "@cognia/plugin-contract/types/plugin/_compat"
 import { ModelSelect } from "@/components/shared/model-select"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"

@@ -20,7 +20,7 @@ import type {
   TwinChunkMetadata,
   VectorBackend,
 } from "@cognia/plugin-contract/types/twin/index"
-import type { KnowledgeFile } from "@/types"
+import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 
 const COLLECTION_PREFIX = "cognia_project_"
 

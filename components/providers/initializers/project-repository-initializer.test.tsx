@@ -8,7 +8,7 @@ jest.mock("@/lib/platform/detect", () => ({
 
 import { isTauri } from "@/lib/platform/detect"
 import { useProjectStore } from "@/stores/project/project-store"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 import type { captureProjectRepository } from "@/lib/workspace/project-repository"
 

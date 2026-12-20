@@ -66,7 +66,7 @@ import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execut
 import { bundleProvisioningForPath } from "@/lib/task-workspace/workspace-provisioning"
 import { getProjectEnvironment } from "@/lib/db/project-environments"
 import { remapExactRoots } from "@/lib/task-workspace/root-aliases"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   executeProjectEnvironment,
   type ProjectEnvironmentExecutionResult,

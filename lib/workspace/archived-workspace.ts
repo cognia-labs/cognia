@@ -12,7 +12,7 @@
  * timer firing before the renderer hydrates have no store to read.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "@/lib/db/schema"
 
 /** The refusal code a run records when its workspace is archived. */

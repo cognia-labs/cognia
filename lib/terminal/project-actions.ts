@@ -18,7 +18,7 @@ import type {
   ProjectEnvironmentOs,
 } from "@cognia/plugin-contract/types/project-environment"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectEnvironmentExecutionResult } from "@/lib/project-environment/executor"
 
 /** One runnable action and the environment that declares it. */

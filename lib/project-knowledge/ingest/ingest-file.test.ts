@@ -12,7 +12,7 @@ jest.mock("@/lib/db/project-chunks", () => ({
   getIndexedContentHash: jest.fn(async () => undefined),
 }))
 
-import type { KnowledgeFile } from "@/types"
+import type { KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import { hashContent, ingestKnowledgeFile } from "./ingest-file"
 import { persistProjectChunks } from "./persist"
 import { embedRedactedChunks } from "@/lib/retrieval/ingest/embed"

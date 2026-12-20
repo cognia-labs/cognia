@@ -3,7 +3,7 @@
  */
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
 import { ProjectOverviewPanel } from "./project-overview-panel"
 

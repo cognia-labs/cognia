@@ -41,7 +41,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { ChevronDownIcon, ChevronsUpDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import type { DiffLine } from "@/types"
+import type { DiffLine } from "@cognia/plugin-contract/types/artifact/diff"
 import { collapseDiffContext, diffIndexForLine, type DiffRow } from "@/lib/artifacts/diff"
 import {
   findMatches,

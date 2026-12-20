@@ -1,5 +1,9 @@
 import { isRunnableArtifactType } from "./constants"
-import type { Artifact, ArtifactMetadata, ArtifactType } from "@/types"
+import type {
+  Artifact,
+  ArtifactMetadata,
+  ArtifactType,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 function normalizeArtifactContent(content: string): string {
   return content.replace(/\r\n/g, "\n").trim()

@@ -19,7 +19,7 @@ import { sortArtifactVersions, useArtifactStore } from "@/stores/artifact/artifa
 import { computeDiff, computeDiffStats } from "@/lib/artifacts"
 import { loadArtifactVersions } from "@/lib/artifacts/dexie-bridge"
 import { LineDiffView } from "@/components/diff/line-diff-view"
-import type { Artifact, ArtifactVersion } from "@/types"
+import type { Artifact, ArtifactVersion } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface PanelVersionHistoryProps {
   artifact: Artifact

@@ -24,7 +24,7 @@ import { withDbReadRetry } from "@/lib/db/schema"
 
 import { create } from "zustand"
 import { nanoid } from "nanoid"
-import type { Project, KnowledgeFile } from "@/types"
+import type { Project, KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { normalizeRoots, syncDerivedDirFields, rootsFromLegacy } from "@/lib/workspace/roots"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"

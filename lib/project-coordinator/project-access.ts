@@ -6,7 +6,10 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { Project, ProjectCoordinatorConfig } from "@/types"
+import type {
+  Project,
+  ProjectCoordinatorConfig,
+} from "@cognia/plugin-contract/types/plugin/_compat"
 import { useProjectStore } from "@/stores/project/project-store"
 import { isProjectPausedConfig, patchCoordinatorConfig } from "./config"
 

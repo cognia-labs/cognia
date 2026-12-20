@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { ArtifactRenderer } from "./artifact-renderers"
-import type { ChartDataPoint } from "@/types"
+import type { ChartDataPoint } from "@cognia/plugin-contract/types/artifact/artifact"
 import { makeArtifact } from "@/lib/storybook/fixtures/artifacts"
 
 const chartData: ChartDataPoint[] = [

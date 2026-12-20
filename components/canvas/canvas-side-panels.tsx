@@ -53,7 +53,7 @@ import {
   usePanelInputs,
   type PanelInputs,
 } from "@/hooks/context-workbench/use-panel-inputs"
-import type { CanvasDocument } from "@/types"
+import type { CanvasDocument } from "@cognia/plugin-contract/types/artifact/artifact"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { SuggestionsPanel } from "./suggestions-panel"
 import { VersionHistoryPanel } from "./version-history-panel"

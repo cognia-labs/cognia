@@ -3,13 +3,13 @@
  * Similar to OpenAI Canvas auto-triggering behavior
  */
 
-import type {
-  ArtifactChartType,
-  ArtifactType,
-  ArtifactLanguage,
-  ArtifactRendererProfile,
-} from "@/types"
-import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
+import {
+  type ArtifactChartType,
+  type ArtifactType,
+  type ArtifactLanguage,
+  type ArtifactRendererProfile,
+  ARTIFACT_TYPES,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 import {
   LANGUAGE_MAP,
   ALWAYS_CREATE_TYPES,

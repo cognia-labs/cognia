@@ -19,7 +19,7 @@
 import { personalMessageMetadata } from "@/lib/execution/personal-marks"
 import { isTauri } from "@/lib/platform/detect"
 import type { StoredMessage } from "@cognia/agent-config-types"
-import type { UIMessage } from "@/types"
+import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import { getDb } from "@/lib/db/schema"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { invalidatePersistSnapshot } from "@/lib/db/messages"

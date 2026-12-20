@@ -77,7 +77,7 @@ import { terminalAvailable } from "@/lib/terminal/pick-transport"
 import { cn } from "@/lib/utils"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 import { DOCK_SESSION_PANEL_META, NEW_TAB_PANEL_ID } from "./dock-panel-meta"
 

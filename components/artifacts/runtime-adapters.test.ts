@@ -13,8 +13,11 @@ import {
   getArtifactRuntimeAdapter,
   getPreferredArtifactExportFormat,
 } from "./runtime-adapters"
-import { ARTIFACT_TYPES } from "@cognia/plugin-contract/types/artifact/artifact"
-import type { ArtifactExportFormat, ArtifactType } from "@/types"
+import {
+  ARTIFACT_TYPES,
+  type ArtifactExportFormat,
+  type ArtifactType,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 const ALL_FORMATS: ArtifactExportFormat[] = ["raw", "html", "svg", "png", "pdf"]
 

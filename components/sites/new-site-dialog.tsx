@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import type { SiteGate } from "@/hooks/sites/use-site-action-gate"
 import { createSiteProject } from "@/lib/db/sites"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 export interface NewSiteDialogProps {
   projects: Project[]

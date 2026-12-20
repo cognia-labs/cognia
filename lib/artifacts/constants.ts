@@ -3,7 +3,10 @@
  * This file eliminates duplicate definitions across components
  */
 
-import type { ArtifactType, ArtifactLanguage } from "@/types"
+import type {
+  ArtifactType,
+  ArtifactLanguage,
+} from "@cognia/plugin-contract/types/artifact/artifact"
 
 /**
  * File extensions for each artifact type

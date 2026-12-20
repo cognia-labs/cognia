@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { nanoid } from "nanoid"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { isTauri } from "@/lib/tauri"
 import { useProjectStore } from "@/stores/project/project-store"
 import { isPairedWorkspaceClient } from "@/lib/workspace/project-writes"

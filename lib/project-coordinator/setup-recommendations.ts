@@ -5,7 +5,7 @@
  * suggest initial exploration threads via `propose_threads` once per project.
  */
 
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ScheduledTask } from "@/types/scheduler"
 import { primaryRootOf } from "@/lib/workspace/roots"
 

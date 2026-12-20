@@ -10,7 +10,7 @@ import type {
   ProjectFilter,
   ProjectFileInput,
 } from "@cognia/plugin-contract/types/plugin/plugin"
-import type { Project, KnowledgeFile } from "@/types"
+import type { Project, KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   inferKnowledgeFileTypeFromFilename,
   buildTextDocumentStructure,

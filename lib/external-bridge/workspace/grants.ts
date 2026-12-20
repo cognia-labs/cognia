@@ -15,7 +15,7 @@
 
 import { getAllProjects } from "@/lib/db/projects"
 import { getSettings } from "@/lib/db/settings"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ExternalBridgeSettings } from "@cognia/plugin-contract/types/external-bridge/index"
 
 export { STDIO_BRIDGE_CALLER, bridgeCallerForClientId } from "../bridge-caller"

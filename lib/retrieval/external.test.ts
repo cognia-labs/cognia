@@ -8,7 +8,7 @@ jest.mock("./agent-tools", () => ({
 
 import { getSettings } from "@/lib/db/settings"
 import type { ContextTurnContext, ToolCallContext } from "@/lib/modules/manifest-types"
-import type { Project } from "@/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { RetrievalDomainId } from "@/types/modules/ports/retrieval-domain"
 import { runRetrievalTool, searchCapturedDomains } from "./agent-tools"
 import {

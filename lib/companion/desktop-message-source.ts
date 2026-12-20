@@ -46,7 +46,7 @@ import {
   TRANSCRIPT_TIMELINE_PAGE_DEFAULT,
   TRANSCRIPT_TIMELINE_PAGE_MAX,
 } from "@cognia/agent-config-types"
-import type { UIMessage } from "@/types"
+import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import { listen } from "@tauri-apps/api/event"
 import { createSharedInstall, type SharedInstallOptions } from "@/lib/tauri/shared-install"
 import { invoke } from "@tauri-apps/api/core"

@@ -47,7 +47,7 @@ import {
   clearRegisteredArtifactRenderers,
   type PluginArtifactRenderer,
 } from "@/lib/artifacts/renderer-registry"
-import type { Artifact } from "@/types"
+import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
 
 const dummy = (overrides: Partial<Artifact> = {}): Artifact => ({
   id: "a1",

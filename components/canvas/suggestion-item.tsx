@@ -20,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { SUGGESTION_TYPE_COLORS } from "@/lib/canvas/constants"
-import type { CanvasSuggestion } from "@/types"
+import type { CanvasSuggestion } from "@cognia/plugin-contract/types/artifact/artifact"
 
 interface SuggestionItemProps {
   suggestion: CanvasSuggestion
