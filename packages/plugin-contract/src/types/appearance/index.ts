@@ -4,11 +4,13 @@
 // rides along with the existing backup/restore pipeline.
 
 export * from "./cursor"
+export * from "./seasonal"
 export * from "./style-pack"
 export * from "./wallpaper-rotation"
 export * from "./daily-wallpaper"
 export * from "./lock-screen"
 import { DEFAULT_CURSOR, type CursorSettings } from "./cursor"
+import { DEFAULT_SEASONAL_EFFECTS, type SeasonalEffectsSettings } from "./seasonal"
 // Value import; `style-pack.ts` only imports `DensityLevel` back as a type, so
 // the cycle is erased at compile time and never exists at runtime.
 import { DEFAULT_STYLE_PACK, type StylePackSettings } from "./style-pack"
@@ -39,6 +41,12 @@ export interface BackgroundSettings {
   enabled: boolean
   /** Points to {@link Wallpaper.id} in `AppSettings.wallpapers`. Null = no active wallpaper. */
   activeId: string | null
+  /**
+   * Optional light/dark paired wallpaper ids (set by theme packs that ship
+   * distinct dark and light wallpapers). When present, the applier selects the
+   * entry matching the active variant and falls back to `activeId`.
+   */
+  activeIds?: { light?: string | null; dark?: string | null }
   scope: BackgroundScope
   /** 0..32 px. Applied as `filter: blur(Npx)` on the body::before pseudo. */
   blurPx: number
@@ -235,6 +243,8 @@ export interface AppearanceSettingsSlice {
    * changes without them asking.
    */
   lockScreen?: LockScreenSettings
+  /** Declarative seasonal & ambient effects (composer frost/snowdrift + viewport snowfall). */
+  seasonalEffects?: SeasonalEffectsSettings
 }
 
 // ----------------------------------------------------------------------------
@@ -701,4 +711,5 @@ export const DEFAULT_APPEARANCE_SLICE: Required<AppearanceSettingsSlice> = {
   cursor: DEFAULT_CURSOR,
   stylePack: DEFAULT_STYLE_PACK,
   lockScreen: DEFAULT_LOCK_SCREEN,
+  seasonalEffects: DEFAULT_SEASONAL_EFFECTS,
 }

@@ -1528,6 +1528,8 @@ export const CANONICAL_RUNTIME_POINTS = [
   "appearance.font",
   "appearance.wallpaper",
   "appearance.density-preset",
+  "appearance.composer-decoration",
+  "appearance.ambient-effect",
   "view.container",
   "view.tree",
   "view.webview",
@@ -1609,6 +1611,10 @@ export const RUNTIME_POINT_BINDINGS: Record<CanonicalRuntimePoint, string> = {
   "appearance.wallpaper": "lib/plugin/bridge/wallpaper-bridge.ts:applyPluginWallpapers",
   "appearance.density-preset":
     "lib/appearance/density-preset-registry.ts:registerDensityPresetsForPlugin",
+  "appearance.composer-decoration":
+    "lib/appearance/composer-decoration-registry.ts:applyPluginComposerDecorations",
+  "appearance.ambient-effect":
+    "lib/appearance/ambient-effect-registry.ts:applyPluginAmbientEffects",
   "view.container": "lib/plugin/registries/view-container-registry.ts:registerViewContainer",
   "view.tree": "lib/plugin/bridge/view-bridge.ts:registerViewsForPlugin",
   "view.webview": "lib/plugin/bridge/plugin-webview-bridge.ts:registerWebviewsForPlugin",
@@ -1685,6 +1691,8 @@ const RUNTIME_POINT_PERMISSIONS: Partial<Record<CanonicalRuntimePoint, string>> 
   "appearance.font": "extension:ui",
   "appearance.wallpaper": "extension:ui",
   "appearance.density-preset": "extension:ui",
+  "appearance.composer-decoration": "extension:ui",
+  "appearance.ambient-effect": "extension:ui",
   "view.container": "extension:ui",
   "view.tree": "extension:ui",
   "view.webview": "extension:ui",

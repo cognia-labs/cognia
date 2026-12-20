@@ -220,6 +220,8 @@ export type PluginCapability =
   | "theme-pack" // Bundles colors + fonts + wallpapers + density into a single applyable pack
   | "fonts" // Contributes font families bundled in plugin assets (@font-face injection)
   | "wallpapers" // Contributes built-in wallpaper entries (bundled images/gradients/colors)
+  | "composer-decoration" // Contributes declarative composer frost / top-rim cap / local particle decorations
+  | "ambient-effect" // Contributes declarative full-viewport ambient particle effects (snowfall, petals, ...)
   | "character-pack" // Bundles ready-to-use characters into a portable pack (ADR-0030)
   | "subagent" // Contributes Claude SDK subagents callable by teams + workflow editor
   | "template-package" // Contributes immutable packages to the unified template catalog
@@ -1139,6 +1141,21 @@ export interface PluginManifest {
   wallpapers?: PluginWallpaperContribution[]
 
   /**
+   * Declarative composer decorations (corner frost, top-rim snowdrift/cap,
+   * composer-local particle snowfall, focus glow). Rendered safely by the host
+   * on `ComposerFusedWrapper` under reduced-motion, High Contrast, and SVG
+   * active-content guards — plugins never inject unscoped CSS or portals.
+   */
+  composerDecorations?: PluginComposerDecorationContribution[]
+
+  /**
+   * Declarative full-viewport ambient particle effects (snowfall, drifting
+   * petals, stardust, rain). Rendered by the host's `<AmbientEffectLayer />`
+   * reusing Cognia's shared particle shape primitives.
+   */
+  ambientEffects?: PluginAmbientEffectContribution[]
+
+  /**
    * Named density tuples that callers can refer to from `themePacks[i].applies.density`.
    * Plugins may also override the host defaults with the canonical names
    * (`compact` / `comfortable` / `spacious`) — the bridge logs a warning but
@@ -1460,17 +1477,92 @@ export interface PluginThemePackContribution {
     monoFamily?: string
     serifFamily?: string
     wallpaperId?: string
+    /**
+     * Light/dark paired wallpaper ids (sibling `manifest.wallpapers[i].id` or
+     * built-in `preset-*` ids). Takes precedence over single `wallpaperId`
+     * when present so dark/light toggles swap paired backdrops automatically.
+     */
+    wallpapers?: { light?: string; dark?: string }
+    /** Recommended wallpaper defaults applied alongside `wallpaperId` / `wallpapers`. */
+    wallpaperDefaults?: {
+      opacity?: number
+      blurPx?: number
+      scope?: import("../appearance").BackgroundScope
+    }
     /** Either a canonical density level or a name from `manifest.densityPresets`. */
     density?: "compact" | "comfortable" | "spacious" | string
     /** Base radius in rem; clamped to 0..1.5 by the applier. */
     radius?: number
     motionSpeed?: 0.5 | 1 | 1.5
     /**
+     * Quick surface tonality preset (e.g. `"frosted"` or `"glass"`) projected
+     * across the curated component-style surfaces so a theme pack can activate
+     * frosted glass in one click.
+     */
+    surfaceTonality?: import("../appearance").ComponentTonality
+    /** Explicit per-component surface style overrides merged after `surfaceTonality`. */
+    componentStyles?: import("../appearance").ComponentStyles
+    /** References a built-in id (e.g. `"glacier-frost"`) or sibling `manifest.composerDecorations[i].id`. */
+    composerDecorationId?: string
+    /** References a built-in id (e.g. `"glacier-snowfall"`) or sibling `manifest.ambientEffects[i].id`. */
+    ambientEffectId?: string
+    /** Recommended pointer pack and/or pointer particle effect. */
+    cursor?: {
+      packId?: string
+      effectKind?: import("../appearance").CursorEffectKind
+    }
+    /** Recommended Shiki syntax theme pair for chat code blocks (`settings.markdown.codeTheme`). */
+    codeTheme?: import("../appearance").ChatCodeThemeId
+    /**
      * Monaco theme id (defaults to the same as `themeId` when both are
      * VSCode-imported); set explicitly to decouple Monaco from the app theme.
      */
     monacoTheme?: string
   }
+}
+
+export interface PluginComposerDecorationContribution {
+  id: string
+  name: string
+  corners?: {
+    topRight?: {
+      /** Relative path under the plugin install root (e.g. `assets/frost-tr.svg`) or static data:image/* URL. */
+      light: string
+      dark: string
+      width: number
+      height: number
+    }
+    bottomLeft?: {
+      light: string
+      dark: string
+      width: number
+      height: number
+    }
+  }
+  topRimCap?: {
+    light: string
+    dark: string
+    heightPx: number
+    insetPx?: number
+    scaleWithContext?: boolean
+  }
+  localParticles?: {
+    preset: import("../appearance").ComposerLocalParticlePreset
+    intensity?: number
+    color?: { light: string; dark: string }
+    allowHoverHide?: boolean
+  }
+  focusGlowColor?: { light: string; dark: string }
+}
+
+export interface PluginAmbientEffectContribution {
+  id: string
+  name: string
+  preset: import("../appearance").AmbientEffectPreset
+  shape?: import("../appearance").AmbientEffectShape
+  color?: { light: string; dark: string }
+  intensity?: number
+  centerColumnCalm?: number
 }
 
 /**
@@ -4750,6 +4842,10 @@ export interface ThemeState {
   customThemeId: string | null
   /** Id of the directly-activated plugin theme (registry id), or null. */
   activePluginThemeId?: string | null
+  /** Active theme-pack id (`settings.activeThemePackId`), or null when none is applied. */
+  activeThemePackId?: string | null
+  /** Originating plugin id when the active theme was cloned from or provided by a plugin. */
+  activeThemeSourcePluginId?: string | null
   themeSource?: "preset" | "custom" | "plugin"
   colors: ThemeColors
   /** Motion preferences — check `motion.reduced` before animating from JS. */

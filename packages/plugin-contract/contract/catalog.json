@@ -580,6 +580,20 @@
       "minimumHostVersion": "0.1.0"
     },
     {
+      "id": "composer-decoration",
+      "support": "supported",
+      "manifestFields": ["composerDecorations"],
+      "introducedIn": "0.1.0",
+      "minimumHostVersion": "0.1.0"
+    },
+    {
+      "id": "ambient-effect",
+      "support": "supported",
+      "manifestFields": ["ambientEffects"],
+      "introducedIn": "0.1.0",
+      "minimumHostVersion": "0.1.0"
+    },
+    {
       "id": "quick-action",
       "support": "supported",
       "manifestFields": ["quickActions"],
@@ -1439,6 +1453,16 @@
     {
       "field": "wallpapers",
       "capabilities": ["wallpapers"],
+      "execution": "host"
+    },
+    {
+      "field": "composerDecorations",
+      "capabilities": ["composer-decoration"],
+      "execution": "host"
+    },
+    {
+      "field": "ambientEffects",
+      "capabilities": ["ambient-effect"],
       "execution": "host"
     },
     {

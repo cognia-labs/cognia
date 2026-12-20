@@ -357,6 +357,10 @@ export interface RunUsageSnapshot {
   totalTokens: number
   /** Absent when no provider in the run reported a price. */
   costUsd?: number
+  /** Turns whose tokens were not reported or were a lower bound: the counts are a floor. */
+  unmeteredTurns?: number
+  /** Turns with no established cost: `costUsd` is a floor. */
+  unpricedTurns?: number
   wallTimeMs: number
 }
 

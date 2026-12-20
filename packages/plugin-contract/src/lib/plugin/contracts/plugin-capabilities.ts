@@ -1508,6 +1508,48 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
     ],
   },
   {
+    id: "composer-decoration",
+    support: "supported",
+    manifestFields: ["composerDecorations"],
+    runtimeBinding:
+      "manifest.composerDecorations → composer-decoration module bridge → composer-decoration registry",
+    hostBindings: [
+      "lib/appearance/composer-decoration-registry.ts",
+      "lib/plugin/contracts/module-bridge-map.ts",
+    ],
+    typescriptSdk: [
+      "packages/plugin-sdk/src/define/define-composer-decoration.ts",
+      "packages/plugin-sdk/src/index.ts",
+    ],
+    pythonSdk: ["plugin-sdk/python/src/cognia/appearance.py"],
+    docs: "docs/content/docs/en/subsystems/plugin-system/contracts-and-registries.mdx#capabilities",
+    requiredTests: [
+      "packages/plugin-sdk/src/define/define-composer-decoration.test.ts",
+      "packages/plugin-contract/src/lib/appearance/composer-decoration-registry.test.ts",
+    ],
+  },
+  {
+    id: "ambient-effect",
+    support: "supported",
+    manifestFields: ["ambientEffects"],
+    runtimeBinding:
+      "manifest.ambientEffects → ambient-effect module bridge → ambient-effect registry",
+    hostBindings: [
+      "lib/appearance/ambient-effect-registry.ts",
+      "lib/plugin/contracts/module-bridge-map.ts",
+    ],
+    typescriptSdk: [
+      "packages/plugin-sdk/src/define/define-ambient-effect.ts",
+      "packages/plugin-sdk/src/index.ts",
+    ],
+    pythonSdk: ["plugin-sdk/python/src/cognia/appearance.py"],
+    docs: "docs/content/docs/en/subsystems/plugin-system/contracts-and-registries.mdx#capabilities",
+    requiredTests: [
+      "packages/plugin-sdk/src/define/define-ambient-effect.test.ts",
+      "packages/plugin-contract/src/lib/appearance/ambient-effect-registry.test.ts",
+    ],
+  },
+  {
     // Quick actions surfaced in the command palette ("Plugin actions"
     // group), the chat composer's quick-actions dropdown, and the tray
     // "All Commands ▶ Plugins" bucket. Declarative via

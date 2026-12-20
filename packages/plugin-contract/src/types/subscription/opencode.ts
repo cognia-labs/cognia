@@ -36,10 +36,11 @@ export function isWhitelistedOpencodeSubProvider(s: string): s is OpencodeWhitel
 
 /**
  * Default gateway base URLs per managed plan (mirrors the Rust constants in
- * `src-tauri/src/subscription/opencode/mod.rs`; verified live 2026-06-07).
+ * `crates/cognia-subscription/src/opencode/mod.rs`; verified against
+ * https://opencode.ai/docs/console/api/inference/).
  */
-export const OPENCODE_ZEN_DEFAULT_BASE_URL = "https://opencode.ai/zen/v1"
-export const OPENCODE_GO_DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
+export const OPENCODE_ZEN_DEFAULT_BASE_URL = "https://opencode.ai/inference/openai/v1"
+export const OPENCODE_GO_DEFAULT_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 
 export function opencodeDefaultBaseUrl(plan: OpencodePlan | undefined): string {
   return plan === "go" ? OPENCODE_GO_DEFAULT_BASE_URL : OPENCODE_ZEN_DEFAULT_BASE_URL

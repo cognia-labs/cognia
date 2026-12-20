@@ -33,6 +33,8 @@ interface ContributionManifestShape {
   themePacks?: Array<{ id?: string; name?: string }>
   fonts?: Array<{ id?: string; family?: string; name?: string }>
   wallpapers?: Array<{ id?: string; name?: string }>
+  composerDecorations?: Array<{ id?: string; name?: string }>
+  ambientEffects?: Array<{ id?: string; name?: string }>
   densityPresets?: Array<{ id?: string; name?: string }>
   mcpServerPresets?: Array<{ id?: string; name?: string }>
   externalAgentPresets?: Array<{ id?: string; name?: string }>
@@ -164,6 +166,10 @@ export function getContributionsForCapability(
       return compact(asArray(m.linkMatchers).map((s) => entry(s.id, s.label)))
     case "density-preset":
       return compact(asArray(m.densityPresets).map((s) => entry(s.name ?? s.id, s.name)))
+    case "composer-decoration":
+      return compact(asArray(m.composerDecorations).map((s) => entry(s.id, s.name)))
+    case "ambient-effect":
+      return compact(asArray(m.ambientEffects).map((s) => entry(s.id, s.name)))
     case "modal-mount":
       return compact(asArray(m.modalMounts).map((s) => entry(s.id, s.label ?? s.name)))
     case "terminal-completion":

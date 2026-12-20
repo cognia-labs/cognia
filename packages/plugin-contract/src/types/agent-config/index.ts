@@ -5392,6 +5392,18 @@ export interface AppSettings {
   }
   /** BCP-47 language tag for the composer's voice-input controls. */
   sttLanguage?: string
+  /** Device-local dictation choices. Audio upload and model editing require separate opt-ins. */
+  dictation?: {
+    source?: "browser" | "local" | "provider"
+    providerId?: string
+    modelId?: string
+    allowUpload?: boolean
+    /** A legacy boolean alone cannot authorize a new endpoint or a live stream. */
+    uploadBinding?: string
+    autoFormat?: boolean
+    style?: "auto" | "paragraphs" | "list"
+    hotwords?: string[]
+  }
   /** `MediaDeviceInfo.deviceId` of the user's last-picked microphone. */
   selectedMicId?: string
   /**
@@ -6296,6 +6308,8 @@ export interface AppSettings {
    * Orthogonal to the colour half, so any pack composes with any theme.
    */
   stylePack?: import("@cognia/plugin-contract/types/appearance").StylePackSettings
+  /** Declarative seasonal & ambient visual effects (composer frost/snowdrift + viewport snowfall). */
+  seasonalEffects?: import("@cognia/plugin-contract/types/appearance").SeasonalEffectsSettings
 
   // ---- WebRTC WAN transport (ADR-0021) ----
   /**

@@ -1943,6 +1943,22 @@
       "permission": "extension:ui"
     },
     {
+      "id": "appearance.composer-decoration",
+      "kind": "runtime",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.5.0",
+      "permission": "extension:ui"
+    },
+    {
+      "id": "appearance.ambient-effect",
+      "kind": "runtime",
+      "stability": "stable",
+      "status": "implemented",
+      "introducedIn": "0.5.0",
+      "permission": "extension:ui"
+    },
+    {
       "id": "view.container",
       "kind": "runtime",
       "stability": "stable",

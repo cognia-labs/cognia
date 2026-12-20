@@ -271,6 +271,7 @@ export const DECISION_HTTP_PRESET_IDS = [
   "typesafe",
   "vercel",
   "zen",
+  "systemone",
   "custom",
   "openai",
   "anthropic",
@@ -291,5 +292,7 @@ export interface DecisionSettings {
     url?: string
     /** Model id; falls back to the preset default. */
     model?: string
+    /** Optional session id sent as `X-Aiden-Session-Id` for SystemOne gateways. */
+    sessionId?: string
   }
 }

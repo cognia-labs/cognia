@@ -327,6 +327,11 @@ export interface CogpackManifest {
     /** The app version that exported it; built-in members need at least this. */
     minHostVersion: string
   }
+  /**
+   * The plugins. Schema 1 always has at least one. Schema 2 may have none when
+   * it carries agent packages: a cogpack holds plugins, agent packages or both,
+   * never nothing.
+   */
   members: CogpackMember[]
   /**
    * Schema 2: always present. Absent from a schema 1 file — its signature
@@ -351,8 +356,12 @@ export interface CogpackInstallRow {
   signerName?: string
   /** The manifest as imported, kept for update diffs. */
   manifest: CogpackManifest
-  /** The cogset the import created. */
-  cogsetId: string
+  /**
+   * The cogset the import created or updated. Absent for a cogpack that
+   * carries only agent packages: it creates no cogset, because activating an
+   * empty cogset would turn every plugin off (ADR-0271 §9).
+   */
+  cogsetId?: string
   /** Members that were not installed, with the reason. */
   missing: Array<{ pluginId: string; reason: string }>
   installedAt: number
