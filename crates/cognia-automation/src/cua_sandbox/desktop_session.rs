@@ -1692,6 +1692,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rpc_control_refreshes_idle_loopback_proofs_without_reusing_them() {
+        use super::super::{frame_source::CuaNativeFrameProvider, wake_desktop_frames};
+        use cognia_remote_desktop::{
+            commands::{install, installed, RemoteDesktopState},
+            frames::{FrameHeader, IDENTICAL_BACKOFF, JPEG, UNCHANGED},
+            session::{Principal, SessionMode},
+        };
+        use futures_util::StreamExt;
+        let (registry, server, calls) = fixture().await;
+        let dir = tempfile::tempdir().unwrap();
+        install(RemoteDesktopState::open(dir.path()));
+        let state = installed().unwrap();
+        let host = state.host().unwrap();
+        let provider = CuaNativeFrameProvider::new(registry.clone(), Arc::new(|p, _| p.is_local()));
+        host.register_native_frames("sandbox", Arc::new(provider))
+            .unwrap();
+        let session = host
+            .open_session(
+                &Principal::local(),
+                "sandbox:a",
+                "native",
+                SessionMode::View,
+                false,
+            )
+            .await
+            .unwrap();
+        let (mut viewer, _) = tokio_tungstenite::connect_async(session.url.unwrap())
+            .await
+            .unwrap();
+        let first = viewer.next().await.unwrap().unwrap().into_data();
+        assert_eq!(FrameHeader::decode(&first).unwrap().encoding, JPEG);
+        // Wait for the real poller to back off while the pixels stay static.
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while calls.lock().await.len() <= IDENTICAL_BACKOFF as usize {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let lease = registry.acquire_control("a", true).await.unwrap();
+        wake_desktop_frames("sandbox:a");
+        let mut ids = std::collections::BTreeSet::new();
+        for key in ["a", "b", "c", "d"] {
+            let bytes = tokio::time::timeout(Duration::from_secs(1), viewer.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .into_data();
+            let frame = FrameHeader::decode(&bytes).unwrap();
+            assert_eq!(frame.encoding, UNCHANGED);
+            assert_eq!(frame.fence, lease.fence);
+            assert!(ids.insert(frame.frame_id));
+            let id = frame.frame_id.to_string();
+            let send = || {
+                registry.control_input(
+                    "a",
+                    &lease.token,
+                    lease.fence,
+                    &id,
+                    None,
+                    UiAction::TypeText { text: key.into() },
+                )
+            };
+            send().await.unwrap();
+            wake_desktop_frames("sandbox:a");
+            assert!(send().await.is_err());
+        }
+        assert_eq!(
+            calls
+                .lock()
+                .await
+                .iter()
+                .filter(|c| *c == "type_text")
+                .count(),
+            4
+        );
+        registry
+            .release_control("a", &lease.token, lease.fence)
+            .await
+            .unwrap();
+        install(RemoteDesktopState::unavailable());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn native_stream_frame_keeps_the_existing_input_proof_and_human_lease() {
         use cognia_remote_desktop::frames::NativeFrameProvider;
         let (registry, server, calls) = fixture().await;

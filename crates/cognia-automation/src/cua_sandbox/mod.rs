@@ -438,6 +438,16 @@ pub async fn cua_sandbox_download_file(
     .map_err(|error| error.to_string())
 }
 
+/// The desktop viewer uses a view-only stream and controls through RPC.
+/// No installed Host (or no viewer) means there is no stream to refresh.
+fn wake_desktop_frames(target: &str) {
+    if let Ok(state) = cognia_remote_desktop::commands::installed() {
+        if let Ok(host) = state.host() {
+            host.wake_native_frames(target);
+        }
+    }
+}
+
 // Viewer commands stay on the local renderer transport; input requires the
 // exclusive controller lease owned by the same registry as agent actions.
 #[cfg(feature = "tauri-host")]
@@ -459,6 +469,7 @@ pub async fn cua_sandbox_desktop_acquire_control(
 ) -> Result<ControlLease, String> {
     reg.acquire_control(&connection_id, takeover)
         .await
+        .inspect(|_| wake_desktop_frames(&format!("sandbox:{connection_id}")))
         .map_err(|e| e.to_string())
 }
 #[cfg(feature = "tauri-host")]
@@ -498,6 +509,7 @@ pub async fn cua_sandbox_desktop_input(
 ) -> Result<(), String> {
     reg.control_input(&connection_id, &token, fence, &frame_id, point, action)
         .await
+        .inspect(|_| wake_desktop_frames(&format!("sandbox:{connection_id}")))
         .map_err(|e| e.to_string())
 }
 

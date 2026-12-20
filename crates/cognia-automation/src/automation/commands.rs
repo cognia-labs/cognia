@@ -43,6 +43,8 @@ use super::virtual_display::{
 };
 use super::worker::AutomationHandle;
 
+#[cfg(feature = "tauri-host")]
+pub mod dictation;
 mod window;
 #[cfg(feature = "tauri-host")]
 pub use window::*;

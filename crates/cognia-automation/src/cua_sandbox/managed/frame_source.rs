@@ -331,6 +331,18 @@ impl NativeInputSink for InputSink {
     }
 }
 impl FrameSource for Source {
+    fn needs_control_proofs(&self, fence: u64) -> bool {
+        let context = self.access.context.lock().clone();
+        context.is_some_and(|context| {
+            self.service.native_proof_controller(
+                &self.id,
+                self.generation,
+                fence,
+                Some(&context.principal),
+            )
+        })
+    }
+
     fn authorize(&self) -> FrameFuture<()> {
         let viewer = self.viewer();
         Box::pin(async move { viewer.admitted().await.map(|_| ()) })
@@ -465,12 +477,17 @@ mod tests {
                     })
                 }),
             );
+            let phone = Principal::device("phone", Arc::new(|_| true));
+            let source = provider
+                .resolve(row.id.clone(), phone.clone())
+                .await
+                .unwrap();
+            source.authorize().await.unwrap();
             let host_dir = tempfile::tempdir().unwrap();
             let host = RemoteDesktopHost::open(host_dir.path()).unwrap();
             host.register_native_frames("managed-desktop", Arc::new(provider))
                 .unwrap();
             let host = RemoteDesktopState::from_host(host);
-            let phone = Principal::device("phone", Arc::new(|_| true));
             let target = format!("managed-desktop:{}", row.id);
             let session = dispatch(&host, &phone, "remote_desktop_session_open", serde_json::json!({"targetId":target,"bindingId":"native","mode":"control","takeover":true})).await.unwrap();
             let sid = session["sessionId"].as_str().unwrap();
@@ -484,6 +501,8 @@ mod tests {
                 .await
                 .unwrap();
             let proof = cognia_remote_desktop::frames::FrameHeader::decode(&frame).unwrap();
+            assert!(source.needs_control_proofs(proof.fence));
+            assert!(!source.needs_control_proofs(proof.fence + 1));
             let write = |id: String| {
                 serde_json::to_vec(&NativeInput {
                     point: None,
@@ -541,6 +560,7 @@ mod tests {
             })
             .await
             .unwrap();
+            assert!(!source.needs_control_proofs(proof.fence));
         }
     }
     #[tokio::test]

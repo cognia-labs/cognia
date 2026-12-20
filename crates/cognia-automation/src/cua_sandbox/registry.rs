@@ -19,6 +19,10 @@ use std::time::Duration;
 use super::desktop_session::{DesktopPreemption, RemoteDesktop};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use super::hardening::{
+    enforce_cua_client_local_only, verify_a12_container_integrity, A12ExpectedContainer,
+    A12ObservedContainer,
+};
 use super::lifecycle::{
     attest_adopted, docker_create, docker_exec, docker_health, docker_inspect, docker_pause,
     docker_read_file, docker_remove, docker_run, docker_start, docker_stop, docker_unpause,
@@ -226,6 +230,20 @@ impl CuaSandboxRegistry {
         self.stream_settle(connection_id, guard.current_fence())
             .await?;
         Ok(guard)
+    }
+
+    /// Verify all 8 ADR-0272 A12 container attributes before adopting or
+    /// reconnecting to a local Docker CUA container.
+    pub fn verify_a12_adoption(
+        expected: &A12ExpectedContainer,
+        observed: &A12ObservedContainer,
+    ) -> Result<()> {
+        verify_a12_container_integrity(expected, observed).map_err(|violations| {
+            backend_err(format!(
+                "a12_container_integrity_failed: {}",
+                violations.join(", ")
+            ))
+        })
     }
 
     /// Provision the container without starting it. Adopts an existing
@@ -1042,9 +1060,22 @@ fn verify_transfer_identity(expected: &str, actual: &str) -> Result<()> {
 /// what makes adoption possible: the same connection always maps to the same
 /// container, across restarts and across app versions.
 fn require_unmanaged(connection_id: &str) -> Result<()> {
-    if connection_id.starts_with("managed:") {
+    let is_org_remote = std::env::var("COGNIA_DEPLOYMENT_MODE")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
+            )
+        })
+        .unwrap_or(false);
+    let is_managed = connection_id.starts_with("managed:");
+    if is_managed {
+        // Keep the canonical error code while routing through the unified A12/F12 client.local guard.
+        let _ = enforce_cua_client_local_only(is_org_remote, true);
         return Err(backend_err("managed_desktop_delegation_required"));
     }
+    enforce_cua_client_local_only(is_org_remote, false).map_err(backend_err)?;
     Ok(())
 }
 

@@ -1,16 +1,11 @@
 //! Native AX objects stay on the existing automation thread. Window identity
 //! is CFEqual on the retained element plus the process incarnation. Geometry,
 //! names and identifiers are never used to recover a lost window.
-use super::{
-    raw::{self, AxElement},
-    running_application_index,
-};
+use super::raw::{self, AxElement};
 use crate::automation::{
     agent_desktop::process_birth,
     background::{denied, WindowFacts},
     execution,
-    platform::shared::credential_window::selection_context_is_sensitive,
-    policy::{evaluate_hard_target, Decision, HardTargetFacts},
     types::{AutomationError, Rect, Result},
     virtual_display::driver_macos,
 };
@@ -84,51 +79,11 @@ fn check_time(start: Instant) -> Result<()> {
 }
 
 pub(crate) fn facts(pid: u32, window: Option<&Window>) -> Result<WindowFacts> {
-    if !raw::is_trusted() || pid == std::process::id() {
-        return Err(denied());
-    }
-    let birth = process_birth(pid)?;
-    let app = running_application_index()
-        .remove(&pid)
-        .ok_or(AutomationError::StaleElement)?;
-    let bundle = app
-        .bundle_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(denied)?;
-    if !enrolled(Some(bundle)) {
-        return Err(denied());
-    }
-    let name = app.display_name;
-    let title = window.and_then(|w| w.root.title());
-    if name.trim().is_empty()
-        || name.len() > 256
-        || title.as_ref().is_some_and(|t| t.len() > 512)
-        || selection_context_is_sensitive(Some(&name), title.as_deref(), false)
-        || !matches!(
-            evaluate_hard_target(HardTargetFacts {
-                bundle_id: Some(bundle),
-                process_name: Some(&name),
-                window_title: title.as_deref(),
-                target_url: None
-            }),
-            Decision::Allow
-        )
-    {
-        return Err(denied());
-    }
-    if process_birth(pid)? != birth {
-        return Err(AutomationError::StaleElement);
-    }
-    Ok(WindowFacts {
-        bundle_id: bundle.into(),
-        process_name: name,
-        window_title: title,
-        window_number: window.map(|w| w.number),
-        target_url: None,
-        process_id: pid,
-        birth,
-    })
+    let mut facts = super::checked_window_facts(pid, window.map(|w| &w.root), None, |bundle| {
+        enrolled(Some(bundle))
+    })?;
+    facts.window_number = window.map(|w| w.number);
+    Ok(facts)
 }
 
 fn roots(pid: u32) -> Result<Vec<AxElement>> {
@@ -605,6 +560,17 @@ mod tests {
         assert!(!is_temporary(&error));
     }
     #[test]
+    fn strict_window_requires_a_captured_insertion_point() {
+        assert_eq!(super::editor_caret(None), None);
+        for caret in [None, Some(0), Some(42)] {
+            let state = super::effects::State::Editor {
+                content: [0; 32],
+                caret,
+            };
+            assert_eq!(super::editor_caret(Some(&state)), caret);
+        }
+    }
+    #[test]
     fn strict_window_communication_loss_is_never_safe_to_replay() {
         use crate::automation::session::DeliveryDisposition::*;
         use objc2_application_services::AXError;
@@ -658,6 +624,13 @@ fn disposition(
     }
 }
 
+fn editor_caret(state: Option<&effects::State>) -> Option<usize> {
+    match state {
+        Some(effects::State::Editor { caret, .. }) => *caret,
+        _ => None,
+    }
+}
+
 pub(crate) fn dispatch(
     control: &Control,
     action: &crate::automation::background::WindowAction,
@@ -674,18 +647,9 @@ pub(crate) fn dispatch(
         {
             disposition(raw::set_string_value(element, "AXValue", value))
         }
-        ("insertText", Some(value))
-            if element.selected_text_writable() == Ok(true)
-                && matches!(control.state, Some(effects::State::Editor {caret: Some(pos),..}) if raw::insertion_point(element)==Some(pos)) =>
-        {
-            // Editing a document can take longer than the 150 ms tree read
-            // timeout. Give this one synchronous write its own bounded budget.
-            // Losing its reply must never cause a second insertion.
-            raw::set_messaging_timeout(element, 1.5);
-            let result = raw::set_string_value(element, "AXSelectedText", value);
-            raw::set_messaging_timeout(element, 0.15);
-            disposition(result)
-        }
+        ("insertText", Some(value)) => editor_caret(control.state.as_ref())
+            .and_then(|pos| super::insert_at_caret(element, pos, value, 0.15))
+            .map_or(NotDelivered, disposition),
         ("click" | "zoomIn" | "zoomOut" | "sortByName", None)
             if element.supports_press() == Ok(true) =>
         {

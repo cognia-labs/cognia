@@ -375,6 +375,12 @@ fn docker_input_error(error: crate::automation::types::AutomationError) -> Nativ
     }
 }
 impl FrameSource for Source {
+    // Only the local shell uses the sandbox control RPC. Paired devices
+    // need a separate native input lease to receive unchanged proofs.
+    fn needs_control_proofs(&self, _fence: u64) -> bool {
+        self.principal.is_local()
+    }
+
     fn authorize(&self) -> FrameFuture<()> {
         let (registry, admission, principal, id, verified) = (
             self.registry.clone(),
@@ -471,6 +477,24 @@ pub(crate) async fn from_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_local_viewer_uses_rpc_proofs() {
+        let registry = CuaSandboxRegistry::default();
+        let source = Source {
+            registry,
+            id: "desktop".into(),
+            principal: Principal::local(),
+            admission: Arc::new(|_, _| true),
+            verified: Arc::new(AdmissionCache::default()),
+        };
+        assert!(source.needs_control_proofs(1));
+        let observer = Source {
+            principal: Principal::device("phone", Arc::new(|_| true)),
+            ..source
+        };
+        assert!(!observer.needs_control_proofs(1));
+    }
+
     #[tokio::test]
     async fn docker_capture_reports_lock_contention_as_busy() {
         let registry = CuaSandboxRegistry::default();

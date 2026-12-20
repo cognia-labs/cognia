@@ -1869,16 +1869,29 @@ impl ManagedDesktopService {
         let (frame, pixels) = self
             .capture_frame_inner(p, id, generation, authority, false, true)
             .await?;
-        let human = self
-            .control_projections
+        let human = self.native_proof_controller(id, generation, frame.fence, None);
+        Ok((frame, human, pixels))
+    }
+    /// Read the existing lease projection without waiting behind input or
+    /// contacting the provider. A shared capture may come from another viewer.
+    pub(crate) fn native_proof_controller(
+        &self,
+        id: &str,
+        generation: u64,
+        fence: u64,
+        viewer: Option<&ManagedDesktopPrincipal>,
+    ) -> bool {
+        self.control_projections
             .read()
             .get(id)
             .is_some_and(|status| {
                 status.generation == generation
-                    && status.principal.is_some()
+                    && status.fence == fence
                     && status.expires_at.is_some_and(|at| at > (self.clock)())
-            });
-        Ok((frame, human, pixels))
+                    && status.principal.as_ref().is_some_and(|owner| {
+                        viewer.is_none_or(|p| p.require_human().is_ok() && owner == &p.principal_id)
+                    })
+            })
     }
     async fn capture_frame_inner(
         &self,
@@ -1989,6 +2002,7 @@ impl ManagedDesktopService {
     ) -> Result<ManagedControlLease> {
         self.control_acquire_inner(p, id, generation, takeover, authority, false)
             .await
+            .inspect(|_| crate::cua_sandbox::wake_desktop_frames(&format!("managed-desktop:{id}")))
     }
     async fn control_acquire_inner(
         &self,
@@ -2185,6 +2199,7 @@ impl ManagedDesktopService {
     ) -> Result<()> {
         self.control_input_inner(p, id, generation, input, authority, false)
             .await
+            .inspect(|_| crate::cua_sandbox::wake_desktop_frames(&format!("managed-desktop:{id}")))
     }
     /// Broker delivery shares the human input core. Per-input refusals retain
     /// the lease; unavailable policy, kill switch and unverified targets end it.
@@ -3962,6 +3977,13 @@ mod tests {
             .last_activity_at;
         let mut observer = p.clone();
         observer.principal_id = "another-observer".into();
+        let refresh = |viewer, generation, fence| {
+            service.native_proof_controller(&row.id, generation, fence, Some(viewer))
+        };
+        assert!(refresh(p, row.generation, lease.fence));
+        assert!(!refresh(&observer, row.generation, lease.fence));
+        assert!(!refresh(p, row.generation, lease.fence + 1));
+        assert!(!refresh(p, row.generation + 1, lease.fence));
         let (frame, pixels) = service
             .capture_frame_inner(&observer, &row.id, row.generation, &authority, true, true)
             .await
@@ -4011,6 +4033,8 @@ mod tests {
             )
             .await
             .unwrap();
+        f.domain.clock.store(lease.expires_at, Ordering::SeqCst);
+        assert!(!refresh(p, row.generation, lease.fence));
     }
     #[tokio::test]
     async fn unsent_mouse_down_does_not_create_a_held_button() {

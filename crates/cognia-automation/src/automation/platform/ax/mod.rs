@@ -43,6 +43,8 @@
 //! follow-on.
 
 pub(crate) mod background;
+#[cfg(feature = "tauri-host")]
+pub(crate) mod dictation;
 pub(crate) mod locator;
 mod observer;
 pub(crate) mod raw;
@@ -62,10 +64,12 @@ use crate::automation::backend::{
     validate_live_element, validate_live_surface, ActionTargetContext, TargetActionKind,
 };
 use crate::automation::backend::{ApplicationScreenshot, AutomationBackend, SelectionPreflight};
+use crate::automation::background::{denied, WindowFacts};
 use crate::automation::platform::shared::element_locator;
 use crate::automation::platform::shared::keymap::{parse_chord, KeyToken, Modifier, NamedKey};
 use crate::automation::platform::shared::screenshot;
 use crate::automation::platform::shared::tree_shape::{self, TreeBudget};
+use crate::automation::policy::{evaluate_hard_target, Decision, HardTargetFacts};
 use crate::automation::selection::{build_text_selection, TextSelectionSnapshot};
 use crate::automation::session::{AppLocator, ResolvedApplication, UiSurface};
 use crate::automation::types::*;
@@ -411,24 +415,7 @@ impl AutomationBackend for AxBackend {
                     message: format!("AXFocused failed: {error}"),
                 })?;
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                if raw::system_wide_focused_pid() == Some(target.app.process_id)
-                    && raw::belongs_to_focused_window(&window, target.app.process_id)
-                    && (raw::same_element(&element, &window)
-                        || raw::focused_ui_element(&AxElement::application(target.app.process_id))
-                            .is_some_and(|focused| raw::same_element(&element, &focused)))
-                {
-                    return Ok(());
-                }
-                if Instant::now() >= deadline {
-                    return Err(AutomationError::PermissionDenied {
-                        reason: "explicit focus did not settle on the requested window/control"
-                            .into(),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            wait_for_focus(target.app.process_id, &window, &element, |_| true)
         })
     }
 
@@ -1247,6 +1234,124 @@ impl AutomationBackend for AxBackend {
 /// a fraction of a frame rather than the AX default of 6 seconds.
 const PREFLIGHT_TIMEOUT_SECONDS: f32 = 0.25;
 
+fn has_focus(pid: u32, window: &AxElement, element: &AxElement) -> bool {
+    let application = AxElement::application(pid);
+    raw::set_messaging_timeout(&application, PREFLIGHT_TIMEOUT_SECONDS);
+    raw::focused_window(&application).is_some_and(|focused| raw::same_element(window, &focused))
+        && (raw::same_element(element, window)
+            || raw::focused_ui_element(&application)
+                .is_some_and(|focused| raw::same_element(element, &focused)))
+}
+
+fn wait_for_focus(
+    pid: u32,
+    window: &AxElement,
+    element: &AxElement,
+    allow_transition: impl Fn(Option<u32>) -> bool,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        crate::automation::execution::checkpoint()?;
+        let foreground = raw::system_wide_focused_pid();
+        if !allow_transition(foreground) {
+            return Err(AutomationError::StaleElement);
+        }
+        if foreground == Some(pid) && has_focus(pid, window, element) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(AutomationError::PermissionDenied {
+                reason: "explicit focus did not settle on the requested window/control".into(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn safe_target(facts: HardTargetFacts<'_>) -> bool {
+    facts
+        .process_name
+        .is_some_and(|name| !name.trim().is_empty() && name.len() <= 256)
+        && facts.window_title.is_none_or(|title| title.len() <= 512)
+        && !super::shared::credential_window::selection_context_is_sensitive(
+            facts.process_name,
+            facts.window_title,
+            false,
+        )
+        && matches!(evaluate_hard_target(facts), Decision::Allow)
+}
+
+/// Bind the observed AX context to an OS process incarnation. Background
+/// automation additionally requires explicit bundle enrollment before reads.
+fn checked_window_facts(
+    pid: u32,
+    window: Option<&AxElement>,
+    field: Option<&AxElement>,
+    accept_bundle: impl FnOnce(&str) -> bool,
+) -> Result<WindowFacts> {
+    use crate::automation::agent_desktop::process_birth;
+    if !raw::is_trusted() || pid == std::process::id() {
+        return Err(denied());
+    }
+    let birth = process_birth(pid)?;
+    let app = running_application_index()
+        .remove(&pid)
+        .ok_or(AutomationError::StaleElement)?;
+    let bundle = app
+        .bundle_id
+        .filter(|s| !s.is_empty() && accept_bundle(s))
+        .ok_or_else(denied)?;
+    let title = window.and_then(AxElement::title);
+    let url = field.and_then(raw::web_area_url);
+    if !safe_target(HardTargetFacts {
+        bundle_id: Some(&bundle),
+        process_name: Some(&app.display_name),
+        window_title: title.as_deref(),
+        target_url: url.as_deref(),
+    }) {
+        return Err(denied());
+    }
+    if process_birth(pid)? != birth {
+        return Err(AutomationError::StaleElement);
+    }
+    Ok(WindowFacts {
+        bundle_id: bundle,
+        process_name: app.display_name,
+        window_title: title,
+        window_number: None,
+        target_url: url,
+        process_id: pid,
+        birth,
+    })
+}
+
+fn write_once_at(
+    expected: usize,
+    current: Option<usize>,
+    write: impl FnOnce() -> std::result::Result<(), i32>,
+) -> Option<std::result::Result<(), i32>> {
+    (current == Some(expected)).then(write)
+}
+
+fn insert_at_caret(
+    element: &AxElement,
+    expected: usize,
+    value: &str,
+    read_timeout: f32,
+) -> Option<std::result::Result<(), i32>> {
+    if element.selected_text_writable() != Ok(true) {
+        return None;
+    }
+    write_once_at(expected, raw::insertion_point(element), || {
+        // A document edit can take longer than a tree read. Losing this
+        // synchronous write's reply must never cause a second insertion.
+        raw::set_messaging_timeout(element, 1.5);
+        let result = raw::set_string_value(element, "AXSelectedText", value);
+        raw::set_messaging_timeout(element, read_timeout);
+        result
+    })
+}
+
 fn capture_error(error: impl std::fmt::Display) -> AutomationError {
     AutomationError::BackendError {
         message: error.to_string(),
@@ -1789,6 +1894,70 @@ fn focused_to_element_info(snap: &FocusedSnapshot) -> ElementInfo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn insertion_checks_process_bundle_window_and_web_target() {
+        use crate::automation::policy::HardTargetFacts;
+
+        let editor = HardTargetFacts {
+            process_name: Some("TextEdit"),
+            bundle_id: Some("com.apple.TextEdit"),
+            window_title: Some("Draft"),
+            target_url: None,
+        };
+        assert!(super::safe_target(editor));
+        for blocked in [
+            HardTargetFacts {
+                process_name: Some("Terminal"),
+                ..editor
+            },
+            HardTargetFacts {
+                process_name: Some("1Password"),
+                ..editor
+            },
+            HardTargetFacts {
+                bundle_id: Some("com.cognia.desktop"),
+                ..editor
+            },
+            HardTargetFacts {
+                bundle_id: Some("com.apple.systempreferences"),
+                ..editor
+            },
+            HardTargetFacts {
+                window_title: Some("Password"),
+                ..editor
+            },
+            HardTargetFacts {
+                window_title: Some("Your connection is not private"),
+                ..editor
+            },
+            HardTargetFacts {
+                target_url: Some("chrome://settings/security"),
+                ..editor
+            },
+        ] {
+            assert!(!super::safe_target(blocked), "{blocked:?}");
+        }
+    }
+
+    #[test]
+    fn caret_recheck_rejects_a_move_or_selection_and_never_replays_an_uncertain_write() {
+        for position in [None, Some(2)] {
+            assert_eq!(
+                super::write_once_at(1, position, || panic!("changed caret")),
+                None,
+            );
+        }
+        let mut writes = 0;
+        assert_eq!(
+            super::write_once_at(1, Some(1), || {
+                writes += 1;
+                Err(-1)
+            }),
+            Some(Err(-1)),
+        );
+        assert_eq!(writes, 1);
+    }
+
     #[test]
     fn unsupported_ax_filters_are_rejected_before_resolving_a_scope() {
         use super::*;
