@@ -9,18 +9,10 @@
 
 import { z } from "zod"
 
-import type { BuiltInSkill, BuiltInSkillMutation } from "../types"
-import type { BuiltInSkillImAccess } from "../types"
-import {
-  argsToFlags,
-  buildConfirmSurface,
-  larkAdapterIdFromCtx,
-  registerLarkSkill,
-  runLarkCli,
-} from "./_helpers"
+import { argsToFlags, registerLarkSkill } from "./_helpers"
+import { createLarkSkillFactory } from "./_skill-factory"
 
-const FAMILY = "lark.wiki"
-const PLATFORMS = ["lark"] as const
+const mk = createLarkSkillFactory("lark.wiki")
 
 // Shared, described params — serialized to the model via manifest.ts, so the
 // `.describe()` text (and the discovery chain for each token) is what it reads.
@@ -32,58 +24,6 @@ const nodeTokenParam = z
   .string()
   .min(1)
   .describe('Wiki node token (looks like "wikcn…"). Obtain it from lark_wiki_search_nodes.')
-
-function mk<S extends z.ZodTypeAny>(input: {
-  id: string
-  mcpToolName: string
-  label: { en: string; "zh-CN": string }
-  description: { en: string; "zh-CN": string }
-  schema: S
-  subcommand: readonly string[]
-  mutation: BuiltInSkillMutation
-  imAccess: BuiltInSkillImAccess
-  confirmTitle?: string
-  confirmSummary?: (args: z.infer<S>) => {
-    summary: string
-    details?: { label: string; value: string }[]
-  }
-  buildArgs?: (args: z.infer<S>) => string[]
-}): BuiltInSkill<S> {
-  const skill: BuiltInSkill<S> = {
-    id: input.id,
-    family: FAMILY,
-    label: input.label,
-    description: input.description,
-    platforms: PLATFORMS,
-    mutation: input.mutation,
-    imAccess: input.imAccess,
-    mcpToolName: input.mcpToolName,
-    inputSchema: input.schema,
-    execute: async (args, ctx) =>
-      runLarkCli({
-        args: [
-          ...input.subcommand,
-          ...(input.buildArgs?.(args) ?? argsToFlags(args as Record<string, unknown>)),
-        ],
-        confirmed: ctx.hitlBypass === true,
-        adapterId: larkAdapterIdFromCtx(ctx),
-        context: ctx,
-      }),
-  }
-  if (input.mutation !== "read") {
-    const title = input.confirmTitle ?? input.label.en
-    skill.hitlSurface = (args) => {
-      const c = input.confirmSummary?.(args) ?? { summary: `${input.label.en}.` }
-      return buildConfirmSurface({
-        surfaceId: `sfc_${input.id.replace(/\./g, "_")}_${Date.now().toString(36)}`,
-        title,
-        summary: c.summary,
-        details: c.details,
-      })
-    }
-  }
-  return skill
-}
 
 registerLarkSkill(
   mk({

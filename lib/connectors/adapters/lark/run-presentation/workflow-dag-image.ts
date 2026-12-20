@@ -10,6 +10,7 @@
 import { resolveActivityI18n } from "@/lib/connectors/activity/i18n"
 import { sanitizeActivityLabel } from "@/lib/execution/run-activity"
 import type { RunProjectionSnapshot } from "@/types/execution/run"
+import { escapeXml, rasterizeMermaidSvgToPngDataUrl } from "../mermaid-diagram"
 
 export type WorkflowGraph = NonNullable<RunProjectionSnapshot["workflowGraph"]>
 export type WorkflowGraphNode = WorkflowGraph["nodes"][number]
@@ -58,15 +59,6 @@ export function computeWorkflowLayers(
   const remaining = nodes.filter((node) => !placed.has(node.id))
   if (remaining.length > 0) layers.push(remaining)
   return layers
-}
-
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
 }
 
 /** CJK-aware visual width clamp so labels stay safely inside node cards. */
@@ -446,28 +438,7 @@ export async function rasterizeWorkflowDagSvgToPngDataUrl(
   height: number,
   scale = 2
 ): Promise<string | undefined> {
-  if (typeof document === "undefined" || typeof Image === "undefined") return undefined
-  const canvas = document.createElement("canvas")
-  canvas.width = Math.round(width * scale)
-  canvas.height = Math.round(height * scale)
-  const ctx = canvas.getContext("2d")
-  if (!ctx) return undefined
-
-  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-  return await new Promise<string | undefined>((resolve) => {
-    const img = new Image()
-    img.onload = () => {
-      try {
-        ctx.scale(scale, scale)
-        ctx.drawImage(img, 0, 0, width, height)
-        resolve(canvas.toDataURL("image/png"))
-      } catch {
-        resolve(undefined)
-      }
-    }
-    img.onerror = () => resolve(undefined)
-    img.src = svgDataUrl
-  })
+  return rasterizeMermaidSvgToPngDataUrl(svg, width, height, scale)
 }
 
 export async function renderWorkflowDagPngDataUrl(

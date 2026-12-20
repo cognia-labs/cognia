@@ -44,7 +44,11 @@ describe("Lark account routing", () => {
     const skills = getSharedBuiltInSkillRegistry()
       .list()
       .filter((skill) => skill.family.startsWith("lark."))
-    expect(skills).toHaveLength(43)
+    const { LARK_CLI_CAPABILITY_MANIFEST } =
+      jest.requireActual<typeof import("./capabilities")>("./capabilities")
+    expect(skills.map((skill) => skill.id).sort()).toEqual(
+      Object.keys(LARK_CLI_CAPABILITY_MANIFEST).sort()
+    )
     for (const skill of skills) {
       const schema = z.toJSONSchema(skill.inputSchema)
       expect(schema.properties?.adapterId).toEqual(

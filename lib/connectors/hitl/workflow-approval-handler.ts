@@ -79,7 +79,7 @@ function readPayload(binding: ConnectorCallbackBindingRow): ApprovalPayload | nu
   }
 }
 
-async function pushOutboundText(args: {
+export async function pushOutboundText(args: {
   adapterId: string
   platform: PlatformKind
   conversationKey: string

@@ -39,7 +39,7 @@ const HEADER_RE = /^\s*(?:flowchart|graph)\s+(LR|RL|TD|TB|BT)\b/i
 const NODE_TOKEN_RE =
   /^([A-Za-z0-9_.-]+)\s*(?:\(\[([^\]]+)\]\)|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})?/
 
-function escapeXml(value: string): string {
+export function escapeXml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

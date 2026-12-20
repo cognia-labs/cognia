@@ -247,3 +247,12 @@ describe("inbound voice fallback transcription (PG6)", () => {
     ).toBeNull()
   })
 })
+
+it("skips providers without a file transcription adapter even if explicitly preferred", () => {
+  expect(
+    resolveInboundVoiceTranscriptionTarget({
+      mediaModelPolicy: "allow_cloud_binary",
+      preferredProviderId: "fireworks",
+    })
+  ).toBeNull()
+})

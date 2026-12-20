@@ -20,25 +20,13 @@ import {
   newReqId,
   type WeComFrameEnvelope,
 } from "./protocol"
+import { base64ToBytes, bytesToBase64 } from "../wechat-personal/media"
 import { md5Hex } from "./md5"
 
 /** Match the shared inbound OCR/document persistence budget. */
 export const WECOM_INBOUND_MEDIA_MAX_BYTES = MAX_INLINE_BYTES
 
-/** Decode a base64 string into raw bytes (browser + jsdom safe). */
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
-
-/** Encode raw bytes into a base64 string. */
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = ""
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
-  return btoa(bin)
-}
+export { base64ToBytes, bytesToBase64 }
 
 /**
  * Decrypt WeCom-encrypted media bytes. `aeskeyBase64` decodes to a 32-byte

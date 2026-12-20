@@ -21,7 +21,7 @@
  */
 
 import { TimeoutError, withTimeout } from "@cognia/primitives/with-timeout"
-import { buildProviderOperationProfile } from "@cognia/provider-core/operations/capability-matrix"
+import { transcriptionSupport } from "@cognia/provider-core/operations/capability-matrix"
 import { isLocalProviderName } from "@cognia/provider-types/local-provider"
 import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
 
@@ -146,14 +146,10 @@ export function resolveInboundVoiceTranscriptionTarget(options: {
       if (!allowCloud) continue
       if (grantedSet && !grantedSet.has(providerId)) continue
     }
-    const cell = buildProviderOperationProfile({ providerId }).cells.find(
-      (candidate) => candidate.operationId === "transcription.create"
-    )
-    if (cell?.support === "unsupported") continue
+    if (transcriptionSupport(providerId) === "unsupported") continue
 
     const models = builtInTranscriptionModels(providerId)
     if (models !== null) {
-      if (models.length === 0) continue
       const chosen = preferredModel && models.includes(preferredModel) ? preferredModel : models[0]
       return { providerId, modelId: chosen, isLocal: local }
     }

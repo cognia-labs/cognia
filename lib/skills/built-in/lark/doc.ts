@@ -17,18 +17,10 @@
 
 import { z } from "zod"
 
-import type { BuiltInSkill, BuiltInSkillMutation } from "../types"
-import type { BuiltInSkillImAccess } from "../types"
-import {
-  argsToFlags,
-  buildConfirmSurface,
-  larkAdapterIdFromCtx,
-  registerLarkSkill,
-  runLarkCli,
-} from "./_helpers"
+import { argsToFlags, larkAdapterIdFromCtx, registerLarkSkill, runLarkCli } from "./_helpers"
+import { createLarkSkillFactory } from "./_skill-factory"
 
-const FAMILY = "lark.doc"
-const PLATFORMS = ["lark"] as const
+const mk = createLarkSkillFactory("lark.doc", { confirmMode: "destructive-only" })
 
 // Shared, described param (serialized to the model via manifest.ts).
 const docTokenParam = z
@@ -177,67 +169,6 @@ const updateSchema = z
       })
     }
   })
-
-function mk<S extends z.ZodTypeAny>(input: {
-  id: string
-  mcpToolName: string
-  label: { en: string; "zh-CN": string }
-  description: { en: string; "zh-CN": string }
-  schema: S
-  subcommand: readonly string[]
-  mutation: BuiltInSkillMutation
-  imAccess: BuiltInSkillImAccess
-  confirmTitle?: string
-  confirmSummary?: (args: z.infer<S>) => {
-    summary: string
-    details?: { label: string; value: string }[]
-  }
-  buildArgs?: (args: z.infer<S>) => string[]
-  execute?: BuiltInSkill<S>["execute"]
-}): BuiltInSkill<S> {
-  const skill: BuiltInSkill<S> = {
-    id: input.id,
-    family: FAMILY,
-    label: input.label,
-    description: input.description,
-    platforms: PLATFORMS,
-    mutation: input.mutation,
-    imAccess: input.imAccess,
-    mcpToolName: input.mcpToolName,
-    inputSchema: input.schema,
-    execute:
-      input.execute ??
-      (async (args, ctx) =>
-        runLarkCli({
-          args: [
-            ...input.subcommand,
-            ...(input.buildArgs?.(args) ?? argsToFlags(args as Record<string, unknown>)),
-          ],
-          // Only high-risk CLI commands define --yes. Ordinary writes are
-          // already approved by the dispatcher and reject that CLI flag.
-          confirmed:
-            input.mutation === "destructive" &&
-            (ctx.hitlBypass === true || ctx.humanConfirmed === true),
-          adapterId: larkAdapterIdFromCtx(ctx),
-          context: ctx,
-        })),
-  }
-  if (input.mutation !== "read") {
-    const title = input.confirmTitle ?? input.label.en
-    skill.hitlSurface = (args) => {
-      const c = input.confirmSummary?.(args) ?? {
-        summary: `${input.label.en}.`,
-      }
-      return buildConfirmSurface({
-        surfaceId: `sfc_${input.id.replace(/\./g, "_")}_${Date.now().toString(36)}`,
-        title,
-        summary: c.summary,
-        details: c.details,
-      })
-    }
-  }
-  return skill
-}
 
 registerLarkSkill(
   mk({

@@ -21,7 +21,7 @@ import {
   type LarkHeaderTag,
 } from "./card-kit"
 import { chineseHalf } from "./command-cards"
-import type { StructuredLarkCardContext } from "./structured-cards"
+import { larkCompactTileRow as tileRow, type StructuredLarkCardContext } from "./structured-cards"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -35,30 +35,6 @@ function clampLabel(text: string, fallback: string): string {
   const clean = text.replace(/[\r\n]+/g, " ").trim()
   if (!clean) return fallback
   return clean.length > 60 ? `${clean.slice(0, 59)}…` : clean
-}
-
-function tileRow(items: ReadonlyArray<{ label: string; value: string }>): Record<string, unknown> {
-  return {
-    tag: "column_set",
-    flex_mode: "none",
-    horizontal_spacing: "8px",
-    columns: items.map((field) => ({
-      tag: "column",
-      width: "weighted",
-      weight: 1,
-      background_style: "grey-50",
-      padding: "8px 10px 8px 10px",
-      vertical_spacing: "2px",
-      elements: [
-        {
-          tag: "markdown",
-          content: `<font color='grey'>${escapeLarkCardText(field.label)}</font>`,
-          text_size: "notation",
-        },
-        { tag: "markdown", content: field.value, text_size: "notation" },
-      ],
-    })),
-  }
 }
 
 /** 1. Built-in Skill Confirmation Card (`skill_confirm`). */

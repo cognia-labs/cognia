@@ -11,18 +11,16 @@
  * Stored payloads cannot grant authority to subscribe another conversation.
  */
 
-import { ConnectorDeliveryDeniedError } from "@/lib/connectors/delivery-gateway"
-import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { ConnectorCallbackBindingRow } from "@/types/connectors/interaction"
 import type { PlatformKind } from "@/types/connectors/platform-kind"
 import { getDb } from "@/lib/db/schema"
-import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { type ConversationDeliveryTarget, parseConversationKey } from "@/types/connectors/event"
 import { createFanoutSubscription } from "@/lib/db/workflow-fanout-subscriptions"
 import {
   consumeCallbackBindingAtomically,
   type CallbackAuthorizationMode,
 } from "@/lib/connectors/callback-authorization"
+import { pushOutboundText } from "./workflow-approval-handler"
 import type { ApprovalCardState } from "./approval-card-state"
 
 export interface HandleWorkflowFanoutInput {
@@ -79,37 +77,6 @@ async function deleteSiblingBindings(adapterId: string, surfaceId: string): Prom
     .primaryKeys()
   if (rows.length === 0) return
   await getDb().connectorCallbackBindings.bulkDelete(rows as string[])
-}
-
-async function pushOutboundText(args: {
-  adapterId: string
-  platform: PlatformKind
-  conversationKey: string
-  text: string
-  deliveryTarget?: ConversationDeliveryTarget
-  idempotencyKey: string
-}): Promise<void> {
-  await enqueueOutbound({
-    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
-    adapterId: args.adapterId,
-    conversationKey: args.conversationKey,
-    request: {
-      ...(args.deliveryTarget ? { deliveryTarget: args.deliveryTarget } : {}),
-      conversationRef: args.deliveryTarget?.conversationRef ?? {
-        platform: args.platform,
-        adapterId: args.adapterId,
-      },
-      segments: [{ type: "text", text: args.text }],
-      metadata: { idempotencyKey: args.idempotencyKey },
-    },
-    // Mirror workflow-approval-handler's source so both A2UI
-    // approve/cancel confirmations land with the same inbox badge.
-    source: "workflow",
-    // A confirmation of the click, in the conversation it came from.
-    authorization: { kind: "system-notice", inboundConversationKey: args.conversationKey },
-  }).catch((error) => {
-    if (!(error instanceof ConnectorDeliveryDeniedError) || error.reason !== "personal") throw error
-  })
 }
 
 const inFlight = new Map<string, Promise<HandleWorkflowFanoutResult | undefined>>()

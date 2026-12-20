@@ -91,9 +91,9 @@ export interface ResumeReconnectHandle {
  * sidecar run would declare itself permanently offline and never resume an
  * adapter. Only trust the flag when it really is a boolean.
  */
-export function isBrowserOffline(): boolean {
-  return typeof navigator?.onLine === "boolean" ? !navigator.onLine : false
-}
+import { isBrowserOffline } from "@/lib/network/network-snapshot"
+
+export { isBrowserOffline }
 
 /**
  * Start the resume-reconnect watcher. Returns a disposer the caller must invoke
