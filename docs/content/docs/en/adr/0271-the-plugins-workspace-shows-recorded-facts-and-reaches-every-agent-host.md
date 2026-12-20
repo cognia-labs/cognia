@@ -102,7 +102,7 @@ Rows are encrypted at rest when the account database is. They are kept for 90 da
 - **Preview:** before turning Strict on, the governance view shows what changes, computed from declarations and saved decisions rather than live guards, so plugins that are installed but not loaded count too (`computeStrictPostureImpact`). It lists the permissions that would start to confirm and the plugins whose wildcard egress would stop.
 - **Copy:** the settings hint is corrected to say exactly this.
 
-**Rate limits** become editable per plugin and per bucket. The person's overrides live in plugin policy storage (`cognia.plugins.rate-limits`). The live buckets are observable (`snapshot`, `subscribe`) for the Data tab.
+**Rate limits** become editable per bucket key. A key's limit applies to every plugin's bucket for that key, so the quotas are edited in Governance rather than on a plugin's page. The person's overrides live in plugin policy storage (`cognia.plugins.rate-limits`). Each plugin's live buckets are observable (`snapshot`, `subscribe`) for its Data tab.
 
 ### 6. The workspace layout
 

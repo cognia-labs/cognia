@@ -69,10 +69,10 @@ is mid-turn the request fails with `resource_limit` rather than killing someone'
 
 ## Version policy
 
-`1.0.2` is the certified version (minimum supported: `0.85.1`).
+`1.10.0` is the certified version (minimum supported: `0.85.1`; full RPC session operations and `user_bash` interception require `>= 1.0.2`).
 
-- **exactly certified (`1.0.2`)** — runs normally
-- **within the supported range (`>= 0.85.1`, not `1.0.2`)** — runs, reported as unverified, and emits a signal. A Pi upgrade degrades to a warning rather than an outage.
+- **exactly certified (`1.10.0`)** — runs normally
+- **within the supported range (`>= 0.85.1`, not `1.10.0`)** — runs, reported as unverified, and emits a signal. A Pi upgrade degrades to a warning rather than an outage.
 - **below `0.85.1`, non-zero exit, timed out, or unparseable** — refused with `runtime_version_unsupported`. Pi has renamed fields between releases, and a missing field reads as an empty turn rather than as an error.
 
 The version is probed by running `pi --version` through the same sandboxed spawn path a session
@@ -110,18 +110,22 @@ The extension is pinned by SHA-256 (`sidecar/pi-extension/integrity.json`, regen
 `pnpm pi:extension:pin`). A file that does not match is refused rather than loaded — the handshake
 cannot catch tampering, because a modified extension can still announce itself.
 
-### Isolation means four flags
+### Extension policies and isolation
 
-`--no-extensions` alone does **not** isolate Pi: skills under `~/.agents/skills/` and Pi's built-in
-inline extensions still load. The `isolated` policy passes
-`--no-extensions --no-skills --no-prompt-templates --no-approve`.
+Cognia supports three Pi extension policies (`metadata.piExtensionPolicy`):
+
+- **`global` (default)** — passes `--no-approve`: loads the user's global Pi extensions and skills while keeping project-local `.pi/` resources untrusted.
+- **`isolated`** — passes `--no-extensions --no-skills --no-prompt-templates --no-approve`: disables discovered, configured, and built-in Pi extensions so only Cognia's explicit `-e` extensions run. (`--no-extensions` alone is not full isolation because skills and prompt templates still load.)
+- **`trusted-project`** — passes `--approve`: explicitly trusts project-local `.pi/` configuration and extensions, which can execute arbitrary code.
 
 `AGENTS.md` / `CLAUDE.md` context files are deliberately still loaded — they are data, not
 executable code, and they materially improve results.
 
-Isolation also disables the user's own Pi extension stack inside Cognia-run sessions. That is the
-point: community permission engines such as `pi-permission-system` also hook `tool_call`, and two
-engines intercepting one call produce duplicate prompts and unpredictable blocking.
+When Cognia projects session MCP servers or runs under restrictive modes (`plan`, `dontAsk`, or
+`nativePolicy`), Cognia also passes `--no-mcp` so Pi's built-in `builtin:mcp` extension does not
+open duplicate server connections or collide with Cognia's MCP projection. On Gateway tasks,
+`codemode` is excluded at the process level so `models.classify()` / `models.generateImages()`
+cannot bypass Gateway model allowlists or the outbound PII gate.
 
 ## Sandbox
 
@@ -172,11 +176,11 @@ the emptiest. Both are now covered, and the shape of Pi's own settings drives mo
 settings importer and the package manager all read that resolved path — none of them hard-codes
 `~/.pi`, so relocating the directory moves everything together.
 
-**Importing.** Settings, prompt templates (Pi's slash commands), subagents and memory files import
-through the same registries every other vendor uses. Pi appears in the migration wizard with a
-per-artifact matrix rather than a blanket claim: `mcp` is `unsupported` there because Pi's core has
-no MCP at all, and `memory` is `shared` because `AGENTS.md` is an agent-neutral convention Cognia
-already scans.
+**Importing.** Settings, prompt templates (Pi's slash commands), MCP servers, subagents and memory
+files import through the same registries every other vendor uses. Pi appears in the migration wizard
+with a per-artifact matrix rather than a blanket claim: `mcp` is `supported` (reading native user
+`~/.pi/agent/mcp.json` and project `.pi/mcp.json`), and `memory` is `shared` because `AGENTS.md` is
+an agent-neutral convention Cognia already scans.
 
 ### Packages
 
@@ -217,19 +221,19 @@ some.
 
 ### MCP
 
-Pi's core ships no MCP. It arrives only with the third-party `pi-mcp-adapter` package, which is why
-Cognia's adapter is registered under the id `pi-mcp-adapter` — `pi` still addresses `settings.json`
-for the importers. That adapter reads six layers and lets the **last** one win:
+Pi `0.99+` ships native built-in MCP (`builtin:mcp`), supporting stdio and streamable HTTP
+(including MCP `2026-07-28` stateless servers, OAuth, and `codemode`/`deferred`/`direct`/`hidden`
+exposure). Native Pi reads two layers:
 
 ```text
-~/.config/mcp/mcp.json  →  ~/.agents/mcp.json  →  ~/.agents/mcp/mcp.json
-  →  <pi agent dir>/mcp.json  →  ./.mcp.json  →  ./.pi/mcp.json   (highest)
+<pi agent dir>/mcp.json  →  ./.pi/mcp.json   (project wins after project trust)
 ```
 
-That is the inverse of every other agent in the registry, where the user scope is authoritative.
-Cognia writes only `<pi agent dir>/mcp.json` and leaves the two project layers alone — they are
-version-controlled repo files — surfacing the inversion through the existing MCP drift banner.
+Cognia's writable MCP sync target keeps the persisted adapter id `pi-mcp-adapter` (because `pi`
+already addresses `settings.json`), writes only `<pi agent dir>/mcp.json`, leaves `.pi/mcp.json`
+untouched, refuses legacy SSE endpoints (which native Pi rejects), and preserves Pi-owned per-server
+fields such as `protocol`, `exposure`, `toolExposure`, `oauth`, `auth`, `enabled`, `description`,
+and `timeout`.
 
-`ServerEntry` has no `type` discriminator: transport is inferred from `command` vs `url` vs
-`socket`. Cognia therefore writes no type key, and pins SSE with the adapter's own
-`httpTransport: "sse"` so an SSE server does not read back as HTTP on the next round trip.
+The third-party `pi-mcp-adapter` package is optional and no longer included in default stack
+presets: installing it replaces Pi's built-in MCP support.
