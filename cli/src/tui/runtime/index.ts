@@ -4,6 +4,7 @@
  * `runtime` effect calls this; it owns the async work + dispatches cells. The
  * controller map is injectable so the routing is unit-tested without a db.
  */
+import { readTranscript, type TranscriptFs } from "../../agent/transcript"
 import type { RuntimeRequest } from "../commands/types"
 import type { ResolvedConfig } from "../../config/schema"
 import type { ToolCell, TuiAction, UsageInfo } from "../state/types"
@@ -58,6 +59,7 @@ import {
   pluginMarketplace,
   pluginSourcesList,
   pluginSourcesAdd,
+  pluginMarketplaceConnect,
   pluginSourcesRemove,
   pluginFrontendTrust,
   pluginTrustList,
@@ -122,6 +124,9 @@ export interface RuntimeDeps {
   signal: AbortSignal
   /** Config home (`~/.cognia`) for file-based feature state. */
   home: string
+  /** The session's transcript store: the in-memory one for an incognito chat.
+   * Every reader of this session's transcript goes through it. */
+  transcriptFs?: TranscriptFs
   /** OS home (`~`) — Claude Code / Codex skill dirs hang off this. Optional;
    * the skill controller falls back to `os.homedir()` when absent. */
   osHome?: string
@@ -236,6 +241,7 @@ export interface RuntimeImpl {
   pluginMarketplace: typeof pluginMarketplace
   pluginSourcesList: typeof pluginSourcesList
   pluginSourcesAdd: typeof pluginSourcesAdd
+  pluginMarketplaceConnect: typeof pluginMarketplaceConnect
   pluginSourcesRemove: typeof pluginSourcesRemove
   pluginFrontendTrust: typeof pluginFrontendTrust
   pluginTrustList: typeof pluginTrustList
@@ -347,6 +353,7 @@ const REAL: RuntimeImpl = {
   pluginMarketplace,
   pluginSourcesList,
   pluginSourcesAdd,
+  pluginMarketplaceConnect,
   pluginSourcesRemove,
   pluginFrontendTrust,
   pluginTrustList,
@@ -565,10 +572,7 @@ export async function runRuntimeRequest(
         // bare `marketplace` (or `marketplace browse`) browses the catalog.
         const [sub, ...rest] = arg.split(/\s+/)
         const ref = rest.join(" ").trim()
-        if (sub === "connect") {
-          impl.pluginSourcesAdd(ref, pl)
-          return impl.pluginMarketplace(pl)
-        }
+        if (sub === "connect") return impl.pluginMarketplaceConnect(ref, pl)
         if (sub === "add") return impl.pluginSourcesAdd(ref, pl)
         if (sub === "remove") return impl.pluginSourcesRemove(ref, pl)
         if (sub === "list") return impl.pluginSourcesList(pl)
@@ -616,6 +620,8 @@ export async function runRuntimeRequest(
         sessionId,
         cwd,
         locale: config.locale,
+        // An incognito export writes only the file asked for, from memory (A10).
+        ...(deps.transcriptFs ? { transcriptFs: deps.transcriptFs } : {}),
       })
     case "doctor":
       return impl.runDoctor({
@@ -751,6 +757,12 @@ export async function runRuntimeRequest(
           dispatch,
           home: deps.home,
           sessionId,
+          ...(deps.transcriptFs
+            ? {
+                read: (home: string, id: string) =>
+                  readTranscript(home, id, deps.transcriptFs, "stored"),
+              }
+            : {}),
           dispatchAgent: buildAgentsRunDispatch({
             config,
             home: deps.home,

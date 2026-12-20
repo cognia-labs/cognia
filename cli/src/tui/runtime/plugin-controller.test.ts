@@ -33,6 +33,7 @@ import {
   pluginTrustAdd,
   pluginTrustRemove,
   pluginMarketplace,
+  pluginMarketplaceConnect,
 } from "./plugin-controller"
 import type { PluginInfo, PluginToolInfo } from "../../plugin/discover-plugins"
 
@@ -1308,9 +1309,36 @@ it("offers the recommended source by repository when no marketplace is configure
           label: "Cognia Plugins",
           hint: "cognia-labs/cognia-plugins",
         },
+        // Any other repository stays one step away (A16).
+        { id: "", label: "Another repository…", hint: "owner/repo or owner/repo@ref" },
       ],
     },
   })
+})
+it("asks for the repository when connect has none, and connects one it is given (A16)", async () => {
+  const asked = recorder()
+  await pluginMarketplaceConnect("", { ...base, dispatch: asked.dispatch, getSources: () => [] })
+  expect(asked.actions).toEqual([
+    expect.objectContaining({
+      type: "OVERLAY_OPEN",
+      overlay: expect.objectContaining({
+        kind: "form",
+        form: expect.objectContaining({ commandName: "plugin", subcommand: "marketplace connect" }),
+      }),
+    }),
+  ])
+  const added: string[] = []
+  const browse = jest.fn(async (_sources: string[]) => ({ entries: [], errors: [] }))
+  const given = recorder()
+  await pluginMarketplaceConnect("owner/repo", {
+    ...base,
+    dispatch: given.dispatch,
+    addSource: (ref) => added.push(ref),
+    getSources: () => added,
+    browse,
+  })
+  expect(added).toEqual(["owner/repo"])
+  expect(browse).toHaveBeenCalledWith(["owner/repo"])
 })
 it("opens a guided form when both sources and recommendations are empty", async () => {
   const { dispatch, actions } = recorder()

@@ -13,6 +13,7 @@ import {
   readAttachedHost,
   readAttachedHostStateOutbox,
   createLocalHostStateClient,
+  createTransientHostStateDeps,
   type AttachedHostStateRecord,
 } from "./host-state-client"
 
@@ -592,6 +593,47 @@ describe("local HostState attach client", () => {
     expect(files.has(attachedHostStatePath(home))).toBe(false)
     expect(readAttachedHost(io)).toBeNull()
     expect(onSnapshot).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("transient host-state files (A04)", () => {
+  it("keeps an incognito outbox and attachment in memory, apart from the saved ones", () => {
+    const os = jest.requireActual<typeof import("node:os")>("node:os")
+    const fs = jest.requireActual<typeof import("node:fs")>("node:fs")
+    const path = jest.requireActual<typeof import("node:path")>("node:path")
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-transient-host-"))
+    try {
+      const saved: AttachedHostStateRecord = {
+        accountId: "account-a",
+        runtimeTargetId: "target-saved",
+        hostId: "host-a",
+        hostGeneration: 3,
+        sessionId: "session-saved",
+        attachedAt: 1,
+      }
+      fs.writeFileSync(attachedHostStatePath(home), JSON.stringify(saved))
+      const deps = createTransientHostStateDeps(home)
+      // The saved attachment is not what an incognito session sees.
+      expect(readAttachedHost(deps)).toBeNull()
+      queueAttachedHostStateAction(
+        { ...saved, runtimeTargetId: "target-incognito", sessionId: "session-incognito" },
+        {
+          kind: "message.enqueue",
+          messageId: "message-a",
+          text: "INCOGNITO_MARKER",
+          attachments: [],
+        },
+        deps
+      )
+      expect(readAttachedHostStateOutbox(deps)).toEqual([
+        expect.objectContaining({ status: "pending" }),
+      ])
+      expect(fs.readdirSync(home)).toEqual([path.basename(attachedHostStatePath(home))])
+      detachLocalHost(deps)
+      expect(readAttachedHost({ home })).toEqual(saved)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })
 

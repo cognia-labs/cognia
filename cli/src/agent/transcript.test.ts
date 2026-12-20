@@ -16,6 +16,7 @@ import {
   sessionTranscriptPath,
   writeTranscript,
   createTransientTranscriptFs,
+  realTranscriptFs,
   type TranscriptFs,
 } from "./transcript"
 
@@ -351,6 +352,32 @@ describe("transcript", () => {
     expect(tail.hasEntries).toBe(true)
     expect(tail.latestAssistant).toBeUndefined()
     expect(tail.lastNonSystemRole).toBeUndefined()
+  })
+})
+
+describe("ranged transcript reads (B04)", () => {
+  it("reads a real file from a byte offset and reports its size", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-read-from-"))
+    try {
+      const file = path.join(dir, "t.jsonl")
+      fs.writeFileSync(file, "第一行\nsecond\n")
+      const head = Buffer.byteLength("第一行\n")
+      expect(realTranscriptFs.readFrom!(file, head)).toEqual({
+        bytes: Buffer.from("second\n"),
+        size: head + 7,
+      })
+      expect(realTranscriptFs.readFrom!(file, 1_000)?.bytes.length).toBe(0)
+      expect(realTranscriptFs.readFrom!(path.join(dir, "missing"), 0)).toBeNull()
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("serves the same bytes from the in-memory store", () => {
+    const fsx = createTransientTranscriptFs()
+    fsx.append("/t", "é\nx\n")
+    expect(fsx.readFrom!("/t", 3)).toEqual({ bytes: Buffer.from("x\n"), size: 5 })
+    expect(fsx.readFrom!("/missing", 0)).toBeNull()
   })
 })
 

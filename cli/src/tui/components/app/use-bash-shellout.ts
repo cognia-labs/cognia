@@ -72,6 +72,8 @@ interface LiveRun {
   controller: AbortController
   startedAt: number
   background: boolean
+  /** The conversation and workspace (`sessionId\ncwd`) the run belongs to. */
+  owner: string
   /** Writer into the child's stdin, set once the process has spawned. */
   writeInput?: (data: string) => void
 }
@@ -99,15 +101,31 @@ export function useBashShellout(
   // the next conversation's prompt, including a result that arrives late.
   const owner = `${sessionId}\n${cwd}`
   const ownerRef = useRef(owner)
-  useEffect(() => {
-    ownerRef.current = owner
-  }, [owner])
   // Registry of every live run keyed by cell id. Entries are added by `runBash`
   // and removed when the process settles (result or spawn error) — so the map
   // always mirrors "what is actually running" and `/bashes` reads it directly.
   const runsRef = useRef(new Map<string, LiveRun>())
   // The cell id of the run Ctrl+C / Ctrl+B target, or null when none.
   const foregroundIdRef = useRef<string | null>(null)
+  // The foreground run, only while it belongs to the conversation on screen.
+  // A run started before /clear, /resume or /cd replaced its conversation keeps
+  // running in the background (`/bashes` lists it) but no longer takes the
+  // composer's lines as stdin or the Ctrl+C / Ctrl+B of the new one (A03).
+  const currentForeground = useCallback((): { id: string; run: LiveRun } | null => {
+    const id = foregroundIdRef.current
+    const run = id ? runsRef.current.get(id) : undefined
+    if (!id || !run) return null
+    if (run.owner !== ownerRef.current) {
+      run.background = true
+      foregroundIdRef.current = null
+      return null
+    }
+    return { id, run }
+  }, [])
+  useEffect(() => {
+    ownerRef.current = owner
+    currentForeground()
+  }, [owner, currentForeground])
   // Monotonic id source for bash cells (distinct namespace from the reducer's
   // `c<seq>` ids, so a streamed result always lands on the right cell).
   const bashSeqRef = useRef(0)
@@ -136,25 +154,24 @@ export function useBashShellout(
   }, [])
 
   const backgroundForegroundBash = useCallback(() => {
-    const id = foregroundIdRef.current
-    const run = id ? runsRef.current.get(id) : undefined
-    if (!id || !run) return false
+    const foreground = currentForeground()
+    if (!foreground) return false
+    const { id, run } = foreground
     run.background = true
     foregroundIdRef.current = null
     dispatch({ type: "BASH_BACKGROUND", id })
     dispatch({ type: "NOTICE", message: t("bash.backgrounded") })
     return true
-  }, [dispatch, t])
+  }, [currentForeground, dispatch, t])
 
   const killForegroundBash = useCallback(() => {
-    const id = foregroundIdRef.current
-    const run = id ? runsRef.current.get(id) : undefined
-    if (!id || !run) return false
+    const foreground = currentForeground()
+    if (!foreground) return false
     foregroundIdRef.current = null
-    run.controller.abort()
+    foreground.run.controller.abort()
     dispatch({ type: "NOTICE", message: t("bash.interrupted") })
     return true
-  }, [dispatch, t])
+  }, [currentForeground, dispatch, t])
 
   const killBash = useCallback(
     (id: string) => {
@@ -172,6 +189,16 @@ export function useBashShellout(
     (id: string) => {
       const run = runsRef.current.get(id)
       if (!run) return false
+      // A run from a conversation /clear, /resume or /cd replaced has no cell
+      // here: it keeps running in the background (`/bashes kill` stops it) but
+      // never takes this conversation's lines as stdin.
+      if (run.owner !== ownerRef.current) {
+        dispatch({
+          type: "NOTICE",
+          message: t("bash.foregroundOtherConversation", { command: run.command }),
+        })
+        return false
+      }
       // Demote any current foreground run first — single-foreground invariant.
       const prevId = foregroundIdRef.current
       if (prevId && prevId !== id) {
@@ -209,7 +236,13 @@ export function useBashShellout(
       backgroundForegroundBash()
       const id = `bash-${++bashSeqRef.current}`
       const controller = new AbortController()
-      runsRef.current.set(id, { command, controller, startedAt: Date.now(), background: false })
+      runsRef.current.set(id, {
+        command,
+        controller,
+        startedAt: Date.now(),
+        background: false,
+        owner,
+      })
       foregroundIdRef.current = id
       dispatch({ type: "BASH_START", command, id })
       const interactive = detectInteractiveCommand(command).interactive
@@ -290,14 +323,16 @@ export function useBashShellout(
     [runShell, cwd, owner, dispatch, t, backgroundForegroundBash, runInteractiveShell]
   )
 
-  const hasForegroundRun = useCallback(() => foregroundIdRef.current !== null, [])
-  const sendInputToForeground = useCallback((line: string) => {
-    const id = foregroundIdRef.current
-    const run = id ? runsRef.current.get(id) : undefined
-    if (!id || !run || !run.writeInput) return false
-    run.writeInput(line.endsWith("\n") ? line : `${line}\n`)
-    return true
-  }, [])
+  const hasForegroundRun = useCallback(() => currentForeground() !== null, [currentForeground])
+  const sendInputToForeground = useCallback(
+    (line: string) => {
+      const run = currentForeground()?.run
+      if (!run?.writeInput) return false
+      run.writeInput(line.endsWith("\n") ? line : `${line}\n`)
+      return true
+    },
+    [currentForeground]
+  )
   const takeLastFailedBash = useCallback(() => {
     const last = lastFailedBashRef.current
     lastFailedBashRef.current = null

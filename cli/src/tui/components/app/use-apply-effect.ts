@@ -90,6 +90,8 @@ export interface ApplyEffectDeps {
   state: TuiState
   home: string
   osHome: string
+  /** The session's transcript store (in memory for an incognito chat). */
+  transcriptFs?: import("../../../agent/transcript").TranscriptFs
   mintId: () => string
   clearScreen: () => void
   scrollReset: () => void
@@ -140,6 +142,8 @@ export interface ApplyEffectDeps {
   startFixRun: typeof runFixStreaming
   syncAndRefreshModelOverlay: () => void
   takeSteer: () => string | null
+  /** Deliver follow-ups queued while a goal/loop run held the conversation. */
+  drainFollowUps: () => void
   doExit: () => void
   trackRuntimeWork?: (work: Promise<unknown>) => void
   /** Switch the session working directory (owned by App: trusts the folder,
@@ -195,6 +199,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     state,
     home,
     osHome,
+    transcriptFs,
     mintId,
     clearScreen,
     scrollReset,
@@ -230,6 +235,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
     startFixRun,
     syncAndRefreshModelOverlay,
     takeSteer,
+    drainFollowUps,
     doExit,
     trackRuntimeWork,
     changeCwd,
@@ -342,11 +348,19 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             job.settled = true
             controller.signal.removeEventListener("abort", onAbort)
             if (getRuntimeAbort() === controller) setRuntimeAbort(null)
+            let finished = false
             if (drivenJob.current === job && job.disposition === "running") {
               if (controller.signal.aborted) job.disposition = "paused"
-              else drivenJob.current = null
+              else {
+                drivenJob.current = null
+                finished = true
+              }
             }
             persistDb()
+            // The run handed the conversation back: lines typed during its last
+            // turn go out now, in typing order (A08). A paused, failed or
+            // stopped run keeps them queued for its resume or the next message.
+            if (finished) drainFollowUps()
           })
       }
       const controlDriven = async (
@@ -1404,6 +1418,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             signal: controller.signal,
             home,
             osHome,
+            ...(transcriptFs ? { transcriptFs } : {}),
             roots,
             version: VERSION,
             usage: state.usage,
@@ -1505,6 +1520,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       trackRuntimeWork,
       home,
       osHome,
+      transcriptFs,
       mintId,
       openSessions,
       sidebar,
@@ -1533,6 +1549,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
       startFixRun,
       syncAndRefreshModelOverlay,
       takeSteer,
+      drainFollowUps,
       changeCwd,
       reclaimBackend,
       markBackendSwitchPending,

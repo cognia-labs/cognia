@@ -68,6 +68,8 @@ terminal("offline extension commands", () => {
       registry: "Bundled registry",
       panel: "Companion tools",
       source: "Add a GitHub marketplace source",
+      custom: "Another repository…",
+      field: "Repository (owner/repo",
     },
     {
       locale: "zh-CN" as const,
@@ -78,10 +80,12 @@ terminal("offline extension commands", () => {
       registry: "内置目录",
       panel: "伴生工具",
       source: "添加 GitHub 插件市场源",
+      custom: "其他仓库…",
+      field: "仓库（owner/repo",
     },
   ])(
     "keeps hub focus and routes tools, empty plugin sources and skills at $columns columns ($locale)",
-    async ({ locale, columns, rows, tools, skills, registry, panel, source }) => {
+    async ({ locale, columns, rows, tools, skills, registry, panel, source, custom, field }) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-extensions-"))
       const home = path.join(root, "cli")
       const guard = path.join(root, "offline.cjs")
@@ -132,8 +136,16 @@ terminal("offline extension commands", () => {
             await session.waitForNoText("terminal-browser")
             await command(session, "/extensions plugins")
             await session.waitForText(source, { timeoutMs: 5500 })
-            await session.waitForText("owner/repo")
+            // Next to the recommended catalog, any other repository (A16): its
+            // row opens the source form, which takes a pasted repository.
+            await session.waitForText(custom)
+            await session.press("down")
+            await session.press("enter")
+            await session.waitForText(field, { timeoutMs: 4500 })
+            await session.raw("\u001b[200~acme/plugins\u001b[201~")
+            await session.waitForText("acme/plugins")
             await session.press("escape")
+            await session.waitForNoText(field)
             await session.waitForNoText(source)
             await command(session, "/skill marketplace")
             await session.waitForText(registry, { timeoutMs: 4500 })

@@ -67,6 +67,8 @@ jest.mock("../markdown/tokenize", () => ({
     raw.split("\n").map((text) => ({ kind: "paragraph", spans: [{ text }] })),
 }))
 jest.mock("../../handoff/host-state-client", () => ({
+  createTransientHostStateDeps: jest.requireActual("../../handoff/host-state-client")
+    .createTransientHostStateDeps,
   attachLocalHost: jest.fn(),
   attachedHostStatus: jest.fn(async () => null),
   detachLocalHost: jest.fn(),

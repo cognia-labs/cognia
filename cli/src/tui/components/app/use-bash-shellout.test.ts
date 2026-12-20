@@ -353,6 +353,43 @@ describe("useBashShellout — ownership of output (T12)", () => {
     expect(taken.notes[0]).toContain("ls")
   })
 
+  it("lets go of a foreground run's stdin when the conversation changes (A03)", () => {
+    const dispatch = jest.fn()
+    const writes: string[] = []
+    const controllers: AbortController[] = []
+    const run = jest.fn((_c: string, opts: RunShellOpts) => {
+      opts.registerInput?.((d) => writes.push(d))
+      if (opts.signal) controllers.push({ signal: opts.signal } as AbortController)
+      return new Promise<ShellResult>(() => {})
+    })
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useBashShellout(run, "/repo", dispatch, undefined, sessionId),
+      { initialProps: { sessionId: "s1" } }
+    )
+    act(() => result.current.runBash("read answer"))
+    expect(result.current.hasForegroundRun()).toBe(true)
+    rerender({ sessionId: "s2" })
+    // The new conversation's lines are chat, and its Ctrl+C is not the old run's.
+    expect(result.current.hasForegroundRun()).toBe(false)
+    expect(result.current.sendInputToForeground("NEW_MESSAGE")).toBe(false)
+    expect(result.current.killForegroundBash()).toBe(false)
+    expect(writes).toEqual([])
+    expect(controllers[0]?.signal.aborted).toBe(false)
+    // It keeps running in the background, listed by `/bashes`, and cannot be
+    // brought back to take this conversation's lines.
+    const [listed] = result.current.listBashRuns()
+    expect(listed).toMatchObject({ command: "read answer", background: true })
+    act(() => {
+      expect(result.current.foregroundBash(listed!.id)).toBe(false)
+    })
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: "NOTICE",
+      message: expect.stringContaining("read answer"),
+    })
+    expect(result.current.sendInputToForeground("y")).toBe(false)
+    expect(writes).toEqual([])
+  })
+
   it("keeps a result that lands after the conversation changed out of the new one", async () => {
     const dispatch = jest.fn()
     let finish!: (value: ShellResult) => void

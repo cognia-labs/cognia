@@ -138,6 +138,28 @@ describe("persistedUserTurns counting (B05)", () => {
     }
   })
 
+  it("reads only the bytes appended since the last count (B04)", () => {
+    const fsx = createTransientTranscriptFs()
+    const readFrom = jest.spyOn(fsx, "readFrom" as never) as unknown as jest.SpyInstance<
+      { bytes: Buffer; size: number } | null,
+      [string, number]
+    >
+    const read = jest.spyOn(fsx, "read")
+    for (let i = 0; i < 200; i++) {
+      add(fsx, "user", `问题 ${i} ${"x".repeat(200)}`)
+      add(fsx, "assistant", `回答 ${i}`)
+    }
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(200)
+    const before = readFrom.mock.results.at(-1)!.value!.size
+    add(fsx, "user", "再问一次 🙂")
+    expect(persistedUserTurns("/home", "s", fsx)).toBe(201)
+    const last = readFrom.mock.results.at(-1)!.value!
+    // The counted prefix's last 256 bytes plus the new row, not the file.
+    expect(last.bytes.length).toBeLessThanOrEqual(256 + (last.size - before))
+    expect(last.size).toBeGreaterThan(40_000)
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it("counts again from the start once the transcript was cut or rewritten", () => {
     const { fsx, files } = memFs()
     add(fsx, "user", "q1")

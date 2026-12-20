@@ -84,6 +84,8 @@ jest.mock("../markdown/tokenize", () => ({
     raw.split("\n").map((text) => ({ kind: "paragraph", spans: [{ text }] })),
 }))
 jest.mock("../../handoff/host-state-client", () => ({
+  createTransientHostStateDeps: jest.requireActual("../../handoff/host-state-client")
+    .createTransientHostStateDeps,
   attachLocalHost: jest.fn(),
   attachedHostStatus: jest.fn(async () => null),
   detachLocalHost: jest.fn(),
@@ -583,7 +585,10 @@ describe("App", () => {
 
   it("cuts the conversation in place when that is chosen for an edited earlier message", async () => {
     const { create, prompts } = fakeSession("answer")
-    const { container } = render(<App config={config} sessionId="ses1" createSession={create} />)
+    const clearScreen = jest.fn()
+    const { container } = render(
+      <App config={config} sessionId="ses1" createSession={create} clearScreen={clearScreen} />
+    )
     // Two turns.
     type("first question")
     await act(async () => {
@@ -612,14 +617,17 @@ describe("App", () => {
     )
     // Choose the in-place cut: it drops the second turn, then sends the edit.
     act(() => __fireInput("", { downArrow: true }))
+    clearScreen.mockClear()
     await act(async () => {
       submit()
       await Promise.resolve()
       await Promise.resolve()
     })
     await waitFor(() => expect(prompts[prompts.length - 1]).toContain("edited"))
-    // The discarded turn is gone from the transcript after the cut.
+    // The discarded turn is gone from the transcript after the cut, and native
+    // scrollback was wiped so the terminal does not keep it either (A11).
     await waitFor(() => expect(container.textContent).not.toContain("second question"))
+    expect(clearScreen).toHaveBeenCalledTimes(1)
   })
 
   it("shows the selection position and discard count, and Esc cancels the edit", async () => {
@@ -3252,6 +3260,49 @@ describe("App", () => {
       expect(container.textContent).toContain("/home/.cognia/plans/s1-plan-2.md")
       // The latest plan stays visible as a footer chip (open it with /plan).
       expect(container.textContent).toContain("📋")
+    })
+
+    it("keeps an incognito plan in memory and edits it through a removed temp file (A05)", async () => {
+      const persistPlan = jest.fn(() => "/p.md")
+      const original = "# Plan\n1. Implement UNIQUE_PLAN_MARKER\n2. verify"
+      const edited: string[] = []
+      const openInEditorFn = jest.fn(async (file: string) => {
+        edited.push(file)
+        expect(fs.readFileSync(file, "utf8")).toBe(original)
+        fs.writeFileSync(file, `${original}\n3. revised`)
+        return true
+      })
+      const { create } = fakeSession(original)
+      const { container } = render(
+        <App
+          config={planConfig}
+          sessionId="s1"
+          createSession={create}
+          home="/home/.cognia"
+          persistPlan={persistPlan}
+          openInEditorFn={openInEditorFn}
+          ephemeral
+          transcriptFs={canonicalTranscript.createTransientTranscriptFs()}
+          persistHistory={() => {}}
+          persistDb={() => {}}
+        />
+      )
+      type("plan it")
+      await act(async () => {
+        submit()
+        await Promise.resolve()
+      })
+      await waitFor(() => expect(container.textContent).toContain("Review plan"))
+      expect(persistPlan).not.toHaveBeenCalled()
+      await act(async () => {
+        __fireInput("g", { ctrl: true })
+        await Promise.resolve()
+      })
+      await waitFor(() => expect(openInEditorFn).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(container.textContent).toContain("3. revised"))
+      expect(persistPlan).not.toHaveBeenCalled()
+      expect(edited[0]!.startsWith(os.tmpdir())).toBe(true)
+      expect(fs.existsSync(edited[0]!)).toBe(false)
     })
 
     it("approving the plan injects the proceed turn", async () => {

@@ -634,4 +634,42 @@ describe("createAttachedProjection turn outcome (T19)", () => {
     projection.end()
     await expect(detached).resolves.toBeUndefined()
   })
+
+  it("reports the idle boundary of a turn the Host started, once per turn (A09)", () => {
+    const onIdle = jest.fn()
+    const projection = createAttachedProjection(jest.fn(), onIdle)
+    // A turn already running when the snapshot arrived: no local begin().
+    projection.snapshot({
+      revision: 0,
+      state: {
+        kind: "session",
+        sessionId: "s",
+        turn: "running",
+        activeTurn: { turnId: "remote-first" },
+        queue: [],
+        decisions: [],
+      },
+    } as never)
+    expect(projection.busy).toBe(true)
+    projection.mutation({
+      kind: "turn.settled",
+      turn: "completed",
+      turnId: "remote-first",
+    } as never)
+    expect(onIdle).toHaveBeenCalledTimes(1)
+    // A repeated settle (replay, reconnect) is not a second boundary.
+    projection.mutation({
+      kind: "turn.settled",
+      turn: "completed",
+      turnId: "remote-first",
+    } as never)
+    expect(onIdle).toHaveBeenCalledTimes(1)
+    // A local turn reports its boundary too; leaving the attachment does not.
+    void projection.begin("action-1", "hello")
+    projection.mutation({ kind: "turn.settled", turn: "aborted" } as never)
+    expect(onIdle).toHaveBeenCalledTimes(2)
+    void projection.begin("action-2", "left")
+    projection.end()
+    expect(onIdle).toHaveBeenCalledTimes(2)
+  })
 })

@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+Terminal UI: pasting text can no longer answer a permission or plan prompt (each panel takes a paste only into its own text field); a queued message from before `/clear` or `/resume` is no longer sent into the new conversation, and a shell command from an earlier conversation no longer receives typed lines. Incognito (`--no-session`) now keeps the Host outbox and edited plans off disk, exports from memory, and asks before restoring a Host attachment. A message sent while a Host is still attaching waits for it, and is returned to the composer if attaching fails. In scrollback layout, a shell command's final output and messages that arrive over several frames are now printed in full. Search inside a long tool result now lands on the right line. Streaming Markdown now resolves link definitions placed inside a quote or list. The plugin source picker offers any other repository, plan and background-shell labels and the `/doctor` panel are translated, and `/doctor` now reports input-to-frame timing and terminal backpressure.

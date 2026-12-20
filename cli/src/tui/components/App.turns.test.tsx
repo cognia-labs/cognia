@@ -32,6 +32,7 @@ import {
 } from "@cognia/agent-config-types/host-state"
 import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types"
 import type { RunShellOpts, ShellResult } from "../../agent/run-shell"
+import { createTransientTranscriptFs } from "../../agent/transcript"
 import { animationClock } from "../render/animation-clock"
 
 jest.mock("../state/reducer", () => {
@@ -80,6 +81,8 @@ jest.mock("../markdown/tokenize", () => ({
     raw.split("\n").map((text) => ({ kind: "paragraph", spans: [{ text }] })),
 }))
 jest.mock("../../handoff/host-state-client", () => ({
+  createTransientHostStateDeps: jest.requireActual("../../handoff/host-state-client")
+    .createTransientHostStateDeps,
   attachLocalHost: jest.fn(),
   attachedHostStatus: jest.fn(async () => null),
   detachLocalHost: jest.fn(),
@@ -347,6 +350,42 @@ describe("App turn ownership", () => {
     expect(agent.prompts).toEqual(["one:first", "two:third"])
   })
 
+  it("drops a line typed behind a pending steer verdict once /clear replaced the session (A02)", async () => {
+    const late = deferred()
+    const agent = scripted({
+      steer: async () => {
+        await late.promise
+        throw new Error("turn ended")
+      },
+    })
+    const first = agent.hold(1)
+    const { container } = mount(agent.create)
+    type("first")
+    submit()
+    await waitFor(() => expect(agent.prompts).toHaveLength(1))
+    type("followup")
+    submit()
+    await act(async () => {
+      first.resolve()
+    })
+    // The turn ended but the steer verdict is still pending: this line waits
+    // behind it, in the conversation it was typed in.
+    type("old-secret")
+    submit()
+    await act(async () => {})
+    expect(agent.prompts).toEqual(["one:first"])
+    runBareCommand("/clear")
+    await waitFor(() => expect(container.textContent).not.toContain("first"))
+    await act(async () => {
+      late.resolve()
+    })
+    await act(async () => {})
+    expect(agent.prompts).toEqual(["one:first"])
+    type("new")
+    submit()
+    await waitFor(() => expect(agent.prompts).toEqual(["one:first", "two:new"]))
+  })
+
   it("does not run a /retry queued behind a turn once /clear replaced the session (T10)", async () => {
     const agent = scripted()
     const first = agent.hold(1)
@@ -391,6 +430,24 @@ describe("App turn ownership", () => {
           state.sessionId === "two" && action.type === "TURN_COMMIT"
       )
     expect(leaked).toHaveLength(0)
+  })
+
+  it("sends a line typed during a loop's last turn once the loop finishes (A08)", async () => {
+    const agent = scripted()
+    const first = agent.hold(1)
+    const { container } = mount(agent.create, { persistDb: () => {} })
+    type("/loop 5m check --n 1")
+    submit()
+    await waitFor(() => expect(agent.prompts).toHaveLength(1))
+    type("LOOP_MESSAGE")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("queued ×1"))
+    await act(async () => {
+      first.resolve()
+    })
+    await waitFor(() => expect(container.textContent).toContain("Loop finished"))
+    await waitFor(() => expect(agent.prompts).toHaveLength(2))
+    expect(agent.prompts[1]).toContain("LOOP_MESSAGE")
   })
 
   it("does not carry one workspace's !command output into the next workspace's prompt (T12)", async () => {
@@ -453,6 +510,29 @@ describe("App turn ownership", () => {
       .at(-1)
     expect(recalled).toEqual(["!read answer"])
     expect(agent.prompts).toEqual([])
+  })
+
+  it("sends a line typed after /clear to the new chat, not the old foreground !command (A03)", async () => {
+    const agent = scripted()
+    const exited = deferred<ShellResult>()
+    const written: string[] = []
+    const runShell = jest.fn((_command: string, opts: RunShellOpts) => {
+      opts.registerInput?.((data) => written.push(data))
+      return exited.promise
+    })
+    const { container } = mount(agent.create, { runShell })
+    type("!read answer")
+    submit()
+    await waitFor(() => expect(runShell).toHaveBeenCalled())
+    runBareCommand("/clear")
+    await waitFor(() => expect(container.textContent).not.toContain("read answer"))
+    type("NEW_MESSAGE")
+    submit()
+    await waitFor(() => expect(agent.prompts).toEqual(["two:NEW_MESSAGE"]))
+    await act(async () => {
+      exited.resolve({ stdout: "", stderr: "", code: 0 })
+    })
+    expect(written).toEqual([])
   })
 
   it("consumes !command output once on an attached Host (T19)", async () => {
@@ -537,6 +617,211 @@ describe("App turn ownership", () => {
     const text = (index: number) => (intents[index]!.action as { text: string }).text
     expect(text(0)).toContain("marker")
     expect(text(1)).toBe("second")
+  })
+})
+
+describe("App Host attachment ownership", () => {
+  const targetId = "target-a"
+  const sessionId = "session-a"
+  const channel = sessionStateChannel(targetId, sessionId)
+  const record = {
+    accountId: "local-default",
+    runtimeTargetId: targetId,
+    hostId: "host-a",
+    hostGeneration: 3,
+    sessionId,
+    attachedAt: 1,
+  }
+  const snapshotOf = (state = createEmptyHostStateSession(channel, sessionId)) => ({
+    channel,
+    hostId: record.hostId,
+    hostGeneration: 3,
+    cutHostSeq: 0,
+    revision: 0,
+    digest: "test",
+    state,
+  })
+  /** Queue and flush stubs that record every Host intent and receipt it as sent. */
+  function recordIntents() {
+    const intents: Array<{ action: { kind: string; text?: string }; deps: unknown }> = []
+    jest.mocked(queueAttachedHostStateAction).mockReset()
+    jest.mocked(queueAttachedHostStateAction).mockImplementation((_, action, deps) => {
+      const item = {
+        ...record,
+        channel,
+        action,
+        actionId: `action-${intents.length}`,
+        clientId: "client",
+        clientSeq: intents.length + 1,
+        createdAt: 1,
+      }
+      intents.push({ action: action as never, deps })
+      return item as never
+    })
+    jest.mocked(flushAttachedHostStateOutbox).mockReset()
+    jest.mocked(flushAttachedHostStateOutbox).mockImplementation(
+      async () =>
+        intents.map((_, index) => ({
+          action: { actionId: `action-${index}` },
+          status: "sent",
+          receipt: {
+            actionId: `action-${index}`,
+            outcome: "applied",
+            hostGeneration: 3,
+            hostSeq: 1,
+          },
+        })) as never
+    )
+    return intents
+  }
+  const incognito = () => ({
+    ephemeral: true,
+    transcriptFs: createTransientTranscriptFs(),
+    persistHistory: () => {},
+    persistDb: () => {},
+  })
+
+  it("does not restore the saved Host attachment in incognito (A04)", async () => {
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(readAttachedHost).mockReturnValue(record)
+    const intents = recordIntents()
+    const agent = scripted()
+    const { container } = mount(agent.create, incognito())
+    await waitFor(() =>
+      expect(container.textContent).toContain("saved Host attachment was not restored")
+    )
+    type("INCOGNITO_MARKER")
+    submit()
+    await waitFor(() => expect(agent.prompts).toEqual(["one:INCOGNITO_MARKER"]))
+    expect(attachLocalHost).not.toHaveBeenCalled()
+    expect(intents).toEqual([])
+    expect(fs.existsSync(path.join(home, "attached-host-outbox.json"))).toBe(false)
+  })
+
+  it("keeps an explicit incognito attachment's files off disk and says the Host keeps it (A04)", async () => {
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(attachLocalHost).mockImplementationOnce(async (opts, deps) => {
+      opts.onHostStateSnapshot?.(snapshotOf() as never)
+      // The binding goes to the session's files, not `attached-host.json`.
+      deps?.writeFile?.(path.join(home, "attached-host.json"), JSON.stringify(record))
+      return { record, client: {} as never, snapshot: snapshotOf(), subscriptions: [] } as never
+    })
+    const intents = recordIntents()
+    const { container } = mount(scripted().create, incognito())
+    type(`/attach --target ${targetId} --session ${sessionId}`)
+    submit()
+    await waitFor(() => expect(container.textContent).toContain(`Attached to ${targetId}`))
+    expect(container.textContent).toContain("the attached Host keeps this conversation")
+    type("INCOGNITO_MARKER")
+    submit()
+    await waitFor(() => expect(intents).toHaveLength(1))
+    expect(intents[0]!.action.text).toBe("INCOGNITO_MARKER")
+    const deps = intents[0]!.deps as { writeFile?: unknown; readFile?: unknown }
+    expect(typeof deps.writeFile).toBe("function")
+    expect(typeof deps.readFile).toBe("function")
+    expect(fs.readdirSync(home).filter((name) => name.startsWith("attached-host"))).toEqual([])
+  })
+
+  it("sends a launch prompt to the Host once the saved reattach connects (A07)", async () => {
+    const pause = deferred()
+    jest.mocked(readAttachedHost).mockReturnValue(record)
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(attachLocalHost).mockImplementationOnce(async (opts) => {
+      await pause.promise
+      opts.onHostStateSnapshot?.(snapshotOf() as never)
+      return { record, client: {} as never, snapshot: snapshotOf(), subscriptions: [] } as never
+    })
+    const intents = recordIntents()
+    const agent = scripted()
+    const { container } = mount(agent.create, { initialPrompt: "UNIQUE_LAUNCH" })
+    await act(async () => {})
+    expect(intents).toEqual([])
+    await act(async () => {
+      pause.resolve()
+    })
+    await waitFor(() => expect(container.textContent).toContain(`Attached to ${targetId}`))
+    await waitFor(() => expect(intents).toHaveLength(1))
+    expect(intents[0]!.action.text).toBe("UNIQUE_LAUNCH")
+    expect(agent.prompts).toEqual([])
+  })
+
+  it("puts a launch prompt back in the composer when the saved reattach fails (A07)", async () => {
+    const pause = deferred()
+    jest.mocked(readAttachedHost).mockReturnValue(record)
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(attachLocalHost).mockImplementationOnce(async () => {
+      await pause.promise
+      throw new Error("no_running_cognia_desktop")
+    })
+    const intents = recordIntents()
+    const agent = scripted()
+    const { container } = mount(agent.create, { initialPrompt: "UNIQUE_LAUNCH" })
+    await act(async () => {})
+    await act(async () => {
+      pause.resolve()
+    })
+    await waitFor(() => expect(container.textContent).toContain("your message was not sent"))
+    const draft = (
+      jest.mocked(tuiReducer).mock.results.at(-1)?.value as TuiState
+    ).input.buffer.lines.join("\n")
+    expect(draft).toBe("UNIQUE_LAUNCH")
+    expect({ local: agent.prompts, host: intents }).toEqual({ local: [], host: [] })
+  })
+
+  it("drains a follow-up when a turn already running at attach settles (A09)", async () => {
+    let events!: Parameters<typeof attachLocalHost>[0]
+    const running = {
+      ...createEmptyHostStateSession(channel, sessionId),
+      turn: "running",
+      activeTurn: { turnId: "remote-first" },
+    }
+    jest.mocked(readAttachedHost).mockReturnValue(record)
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(attachLocalHost).mockImplementationOnce(async (opts) => {
+      events = opts
+      opts.onHostStateSnapshot?.(snapshotOf(running as never) as never)
+      return { record, client: {} as never, snapshot: snapshotOf(), subscriptions: [] } as never
+    })
+    const intents = recordIntents()
+    const { container } = mount(scripted().create)
+    await waitFor(() => expect(container.textContent).toContain(`Attached to ${targetId}`))
+    type("REMOTE_FOLLOWUP")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("queued ×1"))
+    expect(intents).toEqual([])
+    await act(async () => {
+      events.onHostStateEvent?.({
+        mutation: { revision: 1, kind: "turn.settled", turn: "completed", turnId: "remote-first" },
+      } as never)
+    })
+    await waitFor(() => expect(intents).toHaveLength(1))
+    expect(intents[0]!.action.text).toContain("REMOTE_FOLLOWUP")
+  })
+})
+
+describe("App incognito export", () => {
+  it("exports the in-memory transcript of an incognito session (A10)", async () => {
+    const transcriptFs = createTransientTranscriptFs()
+    const { appendTranscript } =
+      jest.requireActual<typeof import("../../agent/transcript")>("../../agent/transcript")
+    appendTranscript(home, "one", { role: "user", content: "IN_MEMORY" }, transcriptFs)
+    mount(scripted().create, {
+      ephemeral: true,
+      transcriptFs,
+      persistHistory: () => {},
+      persistDb: () => {},
+    })
+    type("/export jsonl")
+    submit()
+    await waitFor(() =>
+      expect(fs.readdirSync(home).filter((name) => name.startsWith("cognia-export"))).toHaveLength(
+        1
+      )
+    )
+    const [file] = fs.readdirSync(home).filter((name) => name.startsWith("cognia-export"))
+    expect(fs.readFileSync(path.join(home, file!), "utf8")).toContain("IN_MEMORY")
+    // Only the requested export reached the disk: no transcript file for the session.
+    expect(fs.existsSync(path.join(home, "sessions", "one.jsonl"))).toBe(false)
   })
 })
 

@@ -3,10 +3,16 @@
  * Ink's `<Static>` so append-only scrollback is written once; the mutable task
  * list stays live and repaints as tool results arrive.
  *
+ * `<Static>` prints each item once and never repaints it, so what it receives is
+ * an append-only print log, not the cell list: a cell whose content still
+ * changes in place stays live below it and prints once it settles, in order
+ * (see {@link advancePrintLog}).
+ *
  * An optional `header` (the welcome banner) is emitted as the very first static
  * row so it stays pinned to the top of the scrollback for the whole session —
  * Ink prints `<Static>` content above the live frame, in insertion order.
  */
+import { isDeepStrictEqual } from "node:util"
 import React from "react"
 import { Box, Static, measureElement, useStdout, type DOMElement } from "ink"
 
@@ -22,6 +28,84 @@ import { readSize } from "../hooks/useTerminalSize"
 const HEADER_ID = "__banner__"
 
 type Row = { id: string; cell?: Cell }
+
+/** What `<Static>` has printed this replay: its rows, and each cell as printed. */
+export interface PrintLog {
+  readonly rows: readonly Row[]
+  readonly printed: ReadonlyMap<string, Cell>
+}
+
+/** A cell whose content is still streaming in place and settles on its own soon:
+ * a foreground shell command and an unfinished commentary message. */
+function streamsInPlace(cell: Cell): boolean {
+  if (cell.kind === "bash") return cell.status === "running" && !cell.background
+  return cell.kind === "commentary" && !cell.done
+}
+
+/** A cell that may still change but must not hold the transcript back: a
+ * background shell command, a tool still waiting for its result. */
+function stillRunning(cell: Cell): boolean {
+  return (cell.kind === "bash" || cell.kind === "tool") && cell.status === "running"
+}
+
+/**
+ * Advance the print log over the current cells (A11).
+ *
+ * Cells print in order. One that still streams in place stays live, and so does
+ * everything after it until it settles, so the log never captures a half-written
+ * command output or message. A background command or a running tool prints as it
+ * stands (it can run for minutes). A printed cell that changes later prints
+ * again once settled and different: the scrollback is a record of what
+ * happened, so a background command's final output lands where it finished.
+ * Removing a cell prints nothing; the log never shrinks.
+ */
+export function advancePrintLog(
+  log: PrintLog,
+  cells: readonly Cell[]
+): { log: PrintLog; live: Cell[] } {
+  let rows = log.rows as Row[]
+  let printed = log.printed as Map<string, Cell>
+  let grown = false
+  const record = (cell: Cell, row?: Row) => {
+    if (!grown) {
+      rows = [...rows]
+      printed = new Map(printed)
+      grown = true
+    }
+    if (row) rows.push(row)
+    printed.set(cell.id, cell)
+  }
+  const live: Cell[] = []
+  let held = false
+  for (const cell of cells) {
+    const prior = printed.get(cell.id)
+    if (prior === cell) continue
+    if (streamsInPlace(cell)) {
+      // A printed command brought back to the foreground streams live again;
+      // only an unprinted one holds later cells back.
+      live.push(cell)
+      if (!prior) held = true
+      continue
+    }
+    if (held) {
+      live.push(cell)
+      continue
+    }
+    if (prior) {
+      // Its earlier state is already in the scrollback; the rest waits for it
+      // to settle and then prints as one new record.
+      if (stillRunning(cell)) continue
+      // A rebuilt object with the same content (loaded history) is not news.
+      record(
+        cell,
+        isDeepStrictEqual(prior, cell) ? undefined : { id: `${cell.id}#${rows.length}`, cell }
+      )
+      continue
+    }
+    record(cell, { id: cell.id, cell })
+  }
+  return { log: grown ? { rows, printed } : log, live }
+}
 
 /** Keep the newest complete cells whose rendered height fits the replay budget.
  * The first over-budget cell is retained so a single tall result is not lost. */
@@ -84,13 +168,27 @@ function TranscriptImpl({
 }) {
   const prefs = useRenderPrefs()
   const { stdout } = useStdout()
-  // Ink Static consumes items by index. Freeze the skipped prefix for this
-  // replay so a later append always grows its item list.
-  const [replayStart] = React.useState(() => {
-    if (!epoch || !replayMaxRows) return 0
-    const history = cells.filter((cell) => cell.kind !== "todo")
-    return history.length - limitReplayCells(history, replayMaxRows, columns, verbose, prefs).length
+  // Ink Static consumes items by index, so it reads an append-only log. A
+  // repaint over the replay cap starts the log with the skipped prefix marked
+  // as printed: it is already in the terminal's scrollback.
+  const historyCells = cells.filter((cell) => cell.kind !== "todo")
+  const [initialLog] = React.useState<PrintLog>(() => {
+    const skipped =
+      epoch && replayMaxRows
+        ? historyCells.slice(
+            0,
+            historyCells.length -
+              limitReplayCells(historyCells, replayMaxRows, columns, verbose, prefs).length
+          )
+        : []
+    return {
+      rows: header ? [{ id: HEADER_ID }] : [],
+      printed: new Map(skipped.map((cell) => [cell.id, cell])),
+    }
   })
+  const [log, setLog] = React.useState(initialLog)
+  const { log: nextLog, live } = advancePrintLog(log, historyCells)
+  if (nextLog !== log) setLog(nextLog)
   const taskCells = cells.filter((cell) => cell.kind === "todo")
   const taskRef = React.useRef<DOMElement | null>(null)
   const summaryRef = React.useRef<DOMElement | null>(null)
@@ -155,10 +253,10 @@ function TranscriptImpl({
       }
     }
   }, [hasTasks, stdout])
-  const renderCell = (cell: Cell) => {
+  const renderCell = (cell: Cell, key = cell.id) => {
     const focused = cell.id === focusedCellId
     return (
-      <Box key={cell.id} marginBottom={1}>
+      <Box key={key} marginBottom={1}>
         <FocusedCellFrame focused={focused}>
           <CellView cell={applyVerbose(cell, verbose)} columns={columns} />
         </FocusedCellFrame>
@@ -169,17 +267,12 @@ function TranscriptImpl({
   // Session task lists change in place after every tool result. Ink's Static
   // never repaints a printed row, so keep this one current list in the live
   // region below append-only history (as the GUI does).
-  const historyCells = cells.filter((cell) => cell.kind !== "todo")
-  const replayCells = historyCells.slice(replayStart)
-  const rows: Row[] = header
-    ? [{ id: HEADER_ID }, ...replayCells.map((cell) => ({ id: cell.id, cell }))]
-    : replayCells.map((cell) => ({ id: cell.id, cell }))
   return (
     <>
-      <Static items={rows}>
+      <Static items={nextLog.rows as Row[]}>
         {(row: Row) =>
           row.cell ? (
-            renderCell(row.cell)
+            renderCell(row.cell, row.id)
           ) : (
             <Box key={row.id} marginBottom={1}>
               {header}
@@ -187,6 +280,7 @@ function TranscriptImpl({
           )
         }
       </Static>
+      {live.map((cell) => renderCell(cell))}
       {taskCells.length > 0 && (
         <Box
           ref={taskRef}

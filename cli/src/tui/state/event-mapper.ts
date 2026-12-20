@@ -136,12 +136,16 @@ function mapToolResult(
   result: unknown,
   isError?: boolean
 ): TuiAction[] {
+  // The same correlation key the TOOL_CALL used, for both the capture stream and
+  // canonical envelopes: the provider's call id when present, else name+input
+  // when the result carries its originating input. Absent both, no key (A12).
+  const callKey = callId ?? (input ? toolCallKey(toolName, input) : undefined)
   return [
     {
       type: "TOOL_RESULT",
       toolName,
       ...(input ? { input } : {}),
-      ...(callId ? { callKey: callId } : {}),
+      ...(callKey ? { callKey } : {}),
       result,
       ...(isError ? { isError: true } : {}),
     },
@@ -187,14 +191,8 @@ export function captureEventToActions(event: CaptureStreamEvent): TuiAction[] {
       return mapThinkingDelta(event.delta)
     case "tool-call":
       return mapToolCall(event.id, event.toolName, event.input)
-    case "tool-result": {
-      // Same correlation key the TOOL_CALL used, so the reducer pairs them
-      // exactly: the `tool_use_id` when present, else name+input when the result
-      // carries its originating input. Absent both ⇒ no callKey (nameless result).
-      const callKey =
-        event.id ?? (event.input ? toolCallKey(event.toolName, event.input) : undefined)
-      return mapToolResult(callKey, event.toolName, event.input, event.result, event.isError)
-    }
+    case "tool-result":
+      return mapToolResult(event.id, event.toolName, event.input, event.result, event.isError)
     case "usage":
       return mapUsageEvent(
         event.partial,
@@ -619,7 +617,17 @@ function summaryPermission(sessionId: string, decision: HostStateDecision) {
 }
 
 /** Keep the two independent subscriptions scoped to one attachment. */
-export function createAttachedProjection(dispatch: (action: TuiAction) => void) {
+/**
+ * Project an attached Host session onto the TUI. `onIdle` runs each time a
+ * running turn ends — one this client sent or one the Host started (a turn
+ * already running at attach, another client's message) — so follow-ups queued
+ * meanwhile are delivered at that boundary, as `onSettled` does for a local
+ * session.
+ */
+export function createAttachedProjection(
+  dispatch: (action: TuiAction) => void,
+  onIdle?: () => void
+) {
   const pending = new Map<string, PermissionOverlay>()
   const closed = new Set<string>()
   let sessionId = ""
@@ -650,6 +658,7 @@ export function createAttachedProjection(dispatch: (action: TuiAction) => void) 
     if (head() === overlay) show()
   }
   const end = (action?: TuiAction) => {
+    const wasActive = active
     if (action && active) dispatch(action)
     if (turnId) lastSettled = turnId
     turnId = undefined
@@ -658,6 +667,8 @@ export function createAttachedProjection(dispatch: (action: TuiAction) => void) 
     optimisticPrompt = undefined
     finish?.(action)
     finish = undefined
+    // A repeated settle of the same turn finds it already idle: no second drain.
+    if (wasActive && action) onIdle?.()
   }
   function start(id: string) {
     if (id === lastSettled) return

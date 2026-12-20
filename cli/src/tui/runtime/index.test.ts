@@ -191,6 +191,35 @@ describe("runRuntimeRequest", () => {
     )
   })
 
+  it("reads an incognito session's in-memory transcript for /export and /plan explore (A10)", async () => {
+    const { deps, impl } = harness()
+    const { appendTranscript, createTransientTranscriptFs } =
+      jest.requireActual<typeof import("../../agent/transcript")>("../../agent/transcript")
+    const transcriptFs = createTransientTranscriptFs()
+    appendTranscript("/home", "s1", { role: "user", content: "IN_MEMORY" }, transcriptFs)
+    deps.transcriptFs = transcriptFs
+    const exportSession = jest.fn(async () => undefined)
+    const planExplore = jest.fn(async () => undefined)
+    await runRuntimeRequest({ feature: "export", action: "run", arg: "jsonl" }, deps, {
+      ...impl,
+      exportSession,
+    })
+    expect(exportSession).toHaveBeenCalledWith("jsonl", expect.objectContaining({ transcriptFs }))
+    await runRuntimeRequest({ feature: "plan", action: "explore", arg: "task" }, deps, {
+      ...impl,
+      planExplore,
+    })
+    const read = (
+      planExplore.mock.calls[0] as unknown as [
+        string,
+        { read?: (home: string, id: string) => unknown },
+      ]
+    )[1].read
+    expect(read?.("/home", "s1")).toEqual([
+      expect.objectContaining({ role: "user", content: "IN_MEMORY" }),
+    ])
+  })
+
   it.each(["limits", "provider"] as const)(
     "routes the live backend identity into %s quota reads",
     async (feature) => {

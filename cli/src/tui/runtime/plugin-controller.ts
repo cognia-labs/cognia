@@ -49,7 +49,7 @@ import {
 } from "@/lib/plugin/security/permission-guard"
 import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import { formatGithubPluginRef, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
-import type { CompanionRequirement, TuiAction } from "../state/types"
+import type { CompanionRequirement, Overlay, TuiAction } from "../state/types"
 import { isCompanionTool, probeCompanionBinary } from "./companion-tools"
 import type { PluginManifest, PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 
@@ -1175,6 +1175,41 @@ export function pluginTrustRemove(owner: string, deps: PluginDeps): void {
 
 // ── marketplace browse ──────────────────────────────────────────────────────────
 
+/** The form that asks for a marketplace repository and connects it. */
+function sourceForm(t: ReturnType<typeof createCliTranslator>): Overlay {
+  return {
+    kind: "form",
+    form: createForm(
+      [
+        {
+          name: "repoRef",
+          type: "string",
+          required: true,
+          style: "positional",
+          label: t("sourceLabel"),
+        },
+      ],
+      t("addSource"),
+      "plugin",
+      "marketplace connect"
+    ),
+  }
+}
+
+/** `/plugin marketplace connect [owner/repo]`: add the source and browse it.
+ * Without a repository, ask for one. */
+export async function pluginMarketplaceConnect(ref: string, deps: PluginDeps): Promise<void> {
+  if (!ref) {
+    deps.dispatch({
+      type: "OVERLAY_OPEN",
+      overlay: sourceForm(createCliTranslator(deps.locale, "cliUiExtensions")),
+    })
+    return
+  }
+  pluginSourcesAdd(ref, deps)
+  return pluginMarketplace(deps)
+}
+
 export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
   if (deps.signal?.aborted) return
   const t = createCliTranslator(deps.locale, "cliUiExtensions")
@@ -1195,35 +1230,20 @@ export async function pluginMarketplace(deps: PluginDeps): Promise<void> {
           kind: "select",
           title: t("addSource"),
           index: 0,
-          items: recommended.map((source) => ({
-            id: source.repoRef,
-            label: source.name,
-            hint: source.repoRef,
-          })),
+          items: [
+            ...recommended.map((source) => ({
+              id: source.repoRef,
+              label: source.name,
+              hint: source.repoRef,
+            })),
+            // Any other repository: a bare `connect` asks for it (A16).
+            { id: "", label: t("customSource"), hint: t("customSourceHint") },
+          ],
           onSelectCommand: "plugin marketplace connect",
         },
       })
     } else {
-      deps.dispatch({
-        type: "OVERLAY_OPEN",
-        overlay: {
-          kind: "form",
-          form: createForm(
-            [
-              {
-                name: "repoRef",
-                type: "string",
-                required: true,
-                style: "positional",
-                label: t("sourceLabel"),
-              },
-            ],
-            t("addSource"),
-            "plugin",
-            "marketplace connect"
-          ),
-        },
-      })
+      deps.dispatch({ type: "OVERLAY_OPEN", overlay: sourceForm(t) })
     }
     return
   }

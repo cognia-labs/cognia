@@ -89,6 +89,7 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
     startFixRun: jest.fn(() => Promise.resolve()) as never,
     syncAndRefreshModelOverlay: jest.fn(),
     takeSteer: jest.fn(() => null),
+    drainFollowUps: jest.fn(),
     doExit: jest.fn(),
     changeCwd: jest.fn(),
     reclaimBackend: jest.fn(),
@@ -1025,6 +1026,33 @@ describe("foreground goal/loop controls", () => {
         maxIterations: 3,
       })
     )
+  })
+
+  it("hands queued follow-ups back only when a run finishes, not when it pauses or fails (A08)", async () => {
+    const { deps, apply } = controls()
+    apply(loop)
+    await flush()
+    expect(deps.drainFollowUps).toHaveBeenCalledTimes(1)
+
+    jest.mocked(deps.startLoopRun).mockImplementationOnce(
+      (input) =>
+        new Promise((resolve) => {
+          input.signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+    )
+    apply(loop)
+    apply({ kind: "loopControl", action: "pause" })
+    await flush()
+    expect(deps.drainFollowUps).toHaveBeenCalledTimes(1)
+    apply({ kind: "loopControl", action: "stop" })
+    await flush()
+
+    jest.mocked(deps.startLoopRun).mockImplementationOnce(async (input) => {
+      input.dispatch({ type: "ACTIVITY_END", status: "error", summary: "Loop interrupted" })
+    })
+    apply(loop)
+    await flush()
+    expect(deps.drainFollowUps).toHaveBeenCalledTimes(1)
   })
 
   it("stops a paused loop without another turn and clears the continuation", async () => {

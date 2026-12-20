@@ -347,7 +347,9 @@ function advanceTranscript(state: TuiState): TuiState {
   while (remaining[toolCount]?.kind === "tool") toolCount++
   return {
     ...state,
-    cells: [...state.cells, ...live.slice(0, boundary)],
+    // Nothing commits while the first live card still runs: keep the history's
+    // identity so the transcript does not re-index or re-print it (C04).
+    cells: boundary > 0 ? [...state.cells, ...live.slice(0, boundary)] : state.cells,
     seq: sealed.seq,
     inflight: { text: "", thinking: "", tools: remaining.slice(0, toolCount) as ToolCell[] },
     pendingCells: remaining.slice(toolCount),
@@ -416,6 +418,22 @@ function replaceTodoCalls(state: TuiState, toolCalls: ToolCell[]): TuiState {
     return { ...state, [key]: cells }
   }
   return appendTranscriptCell(state, (id) => ({ id, kind: "todo", todos, toolCalls }))
+}
+
+/** A commentary message belongs to its turn: one still open when the turn ends
+ * will receive no more text. Settling it lets native scrollback print it (A11). */
+function settleCommentary(state: TuiState): TuiState {
+  const settle = (cells: Cell[]): Cell[] =>
+    cells.some((cell) => cell.kind === "commentary" && !cell.done)
+      ? cells.map((cell) =>
+          cell.kind === "commentary" && !cell.done ? { ...cell, done: true } : cell
+        )
+      : cells
+  const cells = settle(state.cells)
+  const pendingCells = settle(state.pendingCells)
+  return cells === state.cells && pendingCells === state.pendingCells
+    ? state
+    : { ...state, cells, pendingCells }
 }
 
 /** End result correlation at every turn boundary, including a new turn that
@@ -853,6 +871,12 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       let match = action.callKey
         ? running.find(({ tool }) => tool.callKey === action.callKey)
         : undefined
+      // A key whose call already settled is a repeat (a re-sent envelope, a
+      // replay): it must never settle a different call of the same name (A13).
+      // Only a key no call carried falls back to the name, for providers whose
+      // result ids differ from their call ids.
+      if (!match && action.callKey && locations.some(({ tool }) => tool.callKey === action.callKey))
+        return state
       if (!match && action.toolName)
         match = running.find(({ tool }) => tool.toolName === action.toolName)
       // ADR0053: never guess among concurrent tools for a nameless/keyless result.
@@ -1085,7 +1109,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         ? { ...state, overlay: { kind: "none" } }
         : state
     case "TURN_COMMIT": {
-      state = settleTodoCalls(state, "done")
+      state = settleCommentary(settleTodoCalls(state, "done"))
       // Guarded fallback to the text heuristic: only when the structured
       // ExitPlanMode signal did NOT already capture a plan this turn, we're in
       // plan mode, the reply reads like a plan, AND it is not a clarifying
@@ -1196,7 +1220,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       }
     }
     case "TURN_ERROR": {
-      state = settleTodoCalls(state, "cancelled")
+      state = settleCommentary(settleTodoCalls(state, "cancelled"))
       // Flush tools before the trailing text (see TURN_COMMIT) so an interrupted
       // turn's finished tool cards stay above the partial answer, not below it.
       const terminalTools = settleRunningTools(
@@ -1237,7 +1261,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       }
     }
     case "TURN_ABORTED": {
-      state = settleTodoCalls(state, "cancelled")
+      state = settleCommentary(settleTodoCalls(state, "cancelled"))
       // Flush tools before the trailing text (see TURN_COMMIT) so an aborted
       // turn's finished tool cards stay above the partial answer, not below it.
       const terminalTools = settleRunningTools(
@@ -1577,12 +1601,13 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       // compaction report can legitimately precede the turn's busy flag).
       return { ...state, turnActivity: action.activity ?? undefined }
     case "LOAD_CELLS":
-      return {
+      // Loaded history streams nothing more into its messages.
+      return settleCommentary({
         ...state,
         cells: action.cells,
         pendingCells: [],
         inflight: { text: "", thinking: "", tools: [] },
-      }
+      })
     case "SET_INIT_DRAFT":
       return { ...state, initDraft: { target: action.target, content: action.content } }
     case "CLEAR_INIT_DRAFT":
@@ -1603,9 +1628,19 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       }
     case "CLEAR_PR_DRAFT":
       return { ...state, prDraft: undefined }
-    case "RESET":
+    case "RESET": {
+      // Overlays belong to the conversation they opened in: the stack an agent
+      // prompt or a pushed panel left, and the composer cursor saved for their
+      // close, go with it so closing a later overlay never reopens the old
+      // session's document (C03).
+      const { savedCursor: _overlayCursor, ...input } = state.input
       return {
         ...state,
+        input,
+        overlayStack: undefined,
+        // A reset conversation is a new print in native scrollback: `<Static>`
+        // starts its log over even when the session id stays (an in-place cut).
+        renderEpoch: state.renderEpoch + 1,
         sessionId: action.sessionId,
         attached: action.attached,
         pendingCells: [],
@@ -1638,6 +1673,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         toasts: [],
         sidecarDown: false,
       }
+    }
 
     // ── Config switches ──────────────────────────────────────────────────────────
     case "SET_MODEL": {

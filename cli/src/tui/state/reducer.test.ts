@@ -9,7 +9,7 @@ import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types
 import { createInitialState } from "./initial"
 import { tuiReducer } from "./reducer"
 import { bufferFromText, bufferText } from "../input/buffer"
-import { captureEventToActions } from "./event-mapper"
+import { canonicalEnvelopeToActions, captureEventToActions } from "./event-mapper"
 import { externalCapabilities } from "../runtime/backend-capabilities"
 import { searchCells } from "../format/scrollback-search"
 import { formatCellsAsMarkdown } from "../format/export"
@@ -981,6 +981,140 @@ describe("tuiReducer", () => {
     s = reduce(s, { type: "TOOL_RESULT", callKey: "tu_1", toolName: "read", result: "first" })
     expect(s.inflight.tools.find((t) => t.callKey === "tu_1")?.result).toBe("first")
     expect(s.inflight.tools.find((t) => t.callKey === "tu_2")?.result).toBe("second")
+  })
+
+  describe("tool results pair to their own call on every channel (A12/A13)", () => {
+    const read = (path: string) => ({ path })
+    const results = (s: TuiState) =>
+      s.inflight.tools.map((t) => [(t.input as { path: string }).path, t.result])
+
+    it.each([
+      ["capture stream", (path: string, result: string) => ({ toolName: "Read", path, result })],
+      [
+        "canonical envelope",
+        (path: string, result: string) => ({ toolName: "Read", path, result }),
+      ],
+    ] as const)("%s: id-less results carrying input pair out of order", (channel, make) => {
+      const toActions = (event: ReturnType<typeof make>, kind: "call" | "result") =>
+        channel === "capture stream"
+          ? captureEventToActions(
+              kind === "call"
+                ? { type: "tool-call", toolName: event.toolName, input: read(event.path) }
+                : {
+                    type: "tool-result",
+                    toolName: event.toolName,
+                    input: read(event.path),
+                    result: event.result,
+                  }
+            )
+          : canonicalEnvelopeToActions({
+              schemaVersion: 1,
+              eventId: `e-${kind}-${event.path}`,
+              sequence: 1,
+              sessionId: "s1",
+              runId: "r1",
+              turnId: "t1",
+              attemptId: "a1",
+              hostRef: "test",
+              runtime: "fake",
+              timestamp: "2026-12-20T00:00:00.000Z",
+              event:
+                kind === "call"
+                  ? { kind: "tool-call", toolName: event.toolName, input: read(event.path) }
+                  : {
+                      kind: "tool-result",
+                      toolName: event.toolName,
+                      input: read(event.path),
+                      result: event.result,
+                    },
+            })
+      let s = reduce(
+        base(),
+        ...toActions(make("a", ""), "call"),
+        ...toActions(make("b", ""), "call")
+      )
+      s = reduce(s, ...toActions(make("b", "B"), "result"), ...toActions(make("a", "A"), "result"))
+      expect(results(s)).toEqual([
+        ["a", "A"],
+        ["b", "B"],
+      ])
+    })
+
+    it("a repeated result for a settled call never settles a sibling of the same name", () => {
+      let s = reduce(
+        base(),
+        { type: "TOOL_CALL", callKey: "tu_a", toolName: "Read", input: read("a") },
+        { type: "TOOL_CALL", callKey: "tu_b", toolName: "Read", input: read("b") },
+        { type: "TOOL_RESULT", callKey: "tu_a", toolName: "Read", result: "A" },
+        { type: "TOOL_RESULT", callKey: "tu_a", toolName: "Read", result: "A repeated" }
+      )
+      expect(results(s)).toEqual([
+        ["a", "A"],
+        ["b", undefined],
+      ])
+      s = reduce(s, { type: "TOOL_RESULT", callKey: "tu_b", toolName: "Read", result: "B" })
+      expect(results(s)).toEqual([
+        ["a", "A"],
+        ["b", "B"],
+      ])
+    })
+  })
+
+  it.each(["TURN_COMMIT", "TURN_ERROR", "TURN_ABORTED"] as const)(
+    "%s settles a commentary message the turn left open (A11)",
+    (type) => {
+      let s = reduce(base(), { type: "TURN_START", prompt: "go" })
+      s = reduce(s, {
+        type: "COMMENTARY_DELTA",
+        messageId: "m",
+        eventId: "e1",
+        done: false,
+        delta: "Checking",
+      })
+      s = reduce(
+        s,
+        type === "TURN_COMMIT"
+          ? { type, result: result({}) }
+          : type === "TURN_ERROR"
+            ? { type, message: "boom" }
+            : { type }
+      )
+      expect(s.cells.find((cell) => cell.kind === "commentary")).toMatchObject({
+        text: "Checking",
+        done: true,
+      })
+    }
+  )
+
+  it("keeps the history's identity while a running tool holds back streamed output (C04)", () => {
+    let s = reduce(
+      base(),
+      { type: "TURN_START", prompt: "go" },
+      { type: "TOOL_CALL", callKey: "k1", toolName: "bash", input: {} },
+      { type: "INFLIGHT_THINKING", delta: "hmm" },
+      { type: "INFLIGHT_TEXT", delta: "a" }
+    )
+    const history = s.cells
+    for (const delta of ["b", "c", "d"]) {
+      s = reduce(s, { type: "INFLIGHT_TEXT", delta })
+      s = reduce(s, { type: "INFLIGHT_THINKING", delta })
+    }
+    expect(s.cells).toBe(history)
+    expect(s.inflight.tools[0].status).toBe("running")
+  })
+
+  it("RESET starts a new native print even for the same session (A11)", () => {
+    const before = base()
+    const s = reduce(before, { type: "RESET", sessionId: before.sessionId })
+    expect(s.renderEpoch).toBe(before.renderEpoch + 1)
+  })
+
+  it("LOAD_CELLS settles commentary in loaded history (A11)", () => {
+    const s = reduce(base(), {
+      type: "LOAD_CELLS",
+      cells: [{ id: "c", kind: "commentary", messageId: "m", text: "half", done: false }],
+    })
+    expect(s.cells[0]).toMatchObject({ done: true })
   })
 
   it("TURN_START pushes a user cell and enters streaming", () => {
@@ -3753,6 +3887,23 @@ describe("tuiReducer — MCP logs", () => {
     expect(s.config.theme).toBe("light")
     expect(s.overlay).toMatchObject({ kind: "settings", section: 2, index: 3 })
     expect(s.overlayStack).toBeUndefined()
+  })
+
+  it("drops the overlay stack and saved cursor with the conversation on RESET (C03)", () => {
+    let s = base()
+    s = reduce(s, {
+      type: "OVERLAY_OPEN",
+      overlay: { kind: "document", title: "A notes", body: "A-ONLY", format: "markdown" },
+    })
+    s = reduce(s, { type: "OVERLAY_OPEN", overlay: { kind: "plan", raw: "# plan", index: 0 } })
+    expect(s.overlayStack).toHaveLength(1)
+    s = reduce(s, { type: "RESET", sessionId: "b" })
+    expect(s.overlayStack).toBeUndefined()
+    expect(s.input.savedCursor).toBeUndefined()
+    s = reduce(s, { type: "OVERLAY_OPEN", overlay: { kind: "help" }, push: true })
+    s = reduce(s, { type: "OVERLAY_CLOSE" })
+    expect(s.overlay).toEqual({ kind: "none" })
+    expect(JSON.stringify(s)).not.toContain("A-ONLY")
   })
 
   it("manual back-navigation between sibling panels does not push a return loop onto overlayStack", () => {

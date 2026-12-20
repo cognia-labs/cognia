@@ -223,6 +223,7 @@ import { useApplyEffect } from "./app/use-apply-effect"
 import {
   attachLocalHost,
   attachedHostStatus,
+  createTransientHostStateDeps,
   detachLocalHost,
   flushAttachedHostStateOutbox,
   queueAttachedHostStateAction,
@@ -673,6 +674,10 @@ function SessionPane({
   const drainAtTurnBoundary = useCallback(() => void drainFollowUpsRef.current(), [])
   // Async catalogs belong to one overlay opening, including close/reopen in
   // the same React batch. Query and selection changes keep that ownership.
+  // The conversation on screen. Every RESET (/clear, /resume, /cd, a cut, a
+  // Host attach or detach) replaces it; work typed for one conversation checks
+  // it is still current before it reaches the agent.
+  const conversationRef = useRef(0)
   const dispatch = useCallback(
     (action: TuiAction) => {
       if (
@@ -683,6 +688,7 @@ function SessionPane({
         externalModelRequestRef.current += 1
       }
       if (action.type === "RESET") {
+        conversationRef.current += 1
         steerQueue.reset()
         drainRef.current = null
       }
@@ -825,6 +831,17 @@ function SessionPane({
       createCliTranslator(localeRef.current, "cliHostState")(key, params),
     []
   )
+  // Host-state files for this pane. Incognito keeps the attachment record and
+  // the outbox in memory: the saved attachment is never restored implicitly and
+  // what it sends never lands in `attached-host-outbox.json` (A04).
+  const hostDeps = useMemo(
+    () => (ephemeral ? createTransientHostStateDeps(home) : { home }),
+    [ephemeral, home]
+  )
+  // The attach still connecting, if any: resolves whether it attached. A
+  // message sent meanwhile waits for it instead of failing for a missing
+  // connection (A07).
+  const hostAttachingRef = useRef<Promise<boolean> | null>(null)
   const attachedHostAbortRef = useRef<AbortController | null>(null)
   const attachedHostConnectionRef = useRef<AttachedHostConnection | null>(null)
   const projectionRef = useRef<ReturnType<typeof createAttachedProjection> | null>(null)
@@ -853,13 +870,23 @@ function SessionPane({
       attachedHostAbortRef.current?.abort()
       attachedHostConnectionRef.current = null
       projectionRef.current?.end()
-      const projection = createAttachedProjection(dispatch)
+      // Follow-ups queued during a Host turn go out when it ends, whoever
+      // started it (A09). A turn ended by losing the connection is not an
+      // idle boundary: the queue waits for the next attach.
+      const projection = createAttachedProjection(dispatch, () => {
+        if (attachedHostConnectionRef.current) drainAtTurnBoundary()
+      })
       projectionRef.current = projection
       const controller = new AbortController()
       let revision = -1
       localView.current ??= currentView.current
       dispatch({ type: "RESET", sessionId: options.sessionId ?? options.targetId, attached: true })
       attachedHostAbortRef.current = controller
+      let settleAttempt!: (attached: boolean) => void
+      const attempt = new Promise<boolean>((resolve) => {
+        settleAttempt = resolve
+      })
+      hostAttachingRef.current = attempt
       try {
         const connection = await attachLocalHost(
           {
@@ -901,7 +928,7 @@ function SessionPane({
               projection.agent(envelope)
             },
           },
-          { home }
+          hostDeps
         )
         controller.signal.throwIfAborted()
         attachedHostConnectionRef.current = connection
@@ -920,8 +947,18 @@ function SessionPane({
             })
           })
         }
-        await flushAttachedHostStateOutbox(connection, { home })
+        await flushAttachedHostStateOutbox(connection, hostDeps)
         controller.signal.throwIfAborted()
+        settleAttempt(true)
+        // Incognito keeps nothing Cognia controls on disk, but the Host itself
+        // keeps the conversation: say so instead of implying otherwise.
+        if (ephemeral) {
+          dispatch({
+            type: "NOTICE",
+            message: resolveHostStateMessage("incognitoHostKeeps"),
+            severity: "warn",
+          })
+        }
         return resolveHostStateMessage("attached", {
           target: connection.record.runtimeTargetId,
           session: connection.record.sessionId
@@ -930,22 +967,33 @@ function SessionPane({
           generation: connection.record.hostGeneration,
         })
       } catch (error) {
+        settleAttempt(false)
         if (attachedHostAbortRef.current === controller) leaveAttachment()
         throw error
+      } finally {
+        if (hostAttachingRef.current === attempt) hostAttachingRef.current = null
       }
     },
-    [dispatch, home, leaveAttachment, resolveHostStateMessage, standaloneAgent]
+    [
+      dispatch,
+      drainAtTurnBoundary,
+      ephemeral,
+      hostDeps,
+      leaveAttachment,
+      resolveHostStateMessage,
+      standaloneAgent,
+    ]
   )
   const detachHost = useCallback(async () => {
     leaveAttachment()
-    detachLocalHost({ home })
+    detachLocalHost(hostDeps)
     return resolveHostStateMessage("detached")
-  }, [home, leaveAttachment, resolveHostStateMessage])
+  }, [hostDeps, leaveAttachment, resolveHostStateMessage])
   const hostSyncStatus = useCallback(async () => {
-    const connection = await attachedHostStatus({ home })
+    const connection = await attachedHostStatus(hostDeps)
     if (!connection) return resolveHostStateMessage("standalone")
     const { record, status } = connection
-    const rows = readAttachedHostStateOutbox({ home }).filter(
+    const rows = readAttachedHostStateOutbox(hostDeps).filter(
       (row) =>
         row.action.accountId === record.accountId &&
         row.action.runtimeTargetId === record.runtimeTargetId
@@ -965,7 +1013,7 @@ function SessionPane({
       pendingDispatch: status.pendingDispatch,
       pendingBroadcast: status.pendingBroadcast,
     })
-  }, [home, resolveHostStateMessage])
+  }, [hostDeps, resolveHostStateMessage])
   useEffect(
     () => () => {
       attachedHostAbortRef.current?.abort()
@@ -988,6 +1036,7 @@ function SessionPane({
     try {
       record = readAttachedHost({ home })
     } catch (error) {
+      if (ephemeral) return
       dispatch({
         type: "NOTICE",
         message: resolveHostStateMessage("invalidSavedAttachment", {
@@ -998,6 +1047,12 @@ function SessionPane({
       return
     }
     if (!record) return
+    // An incognito launch does not inherit the saved attachment: the Host
+    // would keep everything sent here. `/attach` connects on purpose.
+    if (ephemeral) {
+      dispatch({ type: "NOTICE", message: resolveHostStateMessage("incognitoNotRestored") })
+      return
+    }
     void attachHost({
       targetId: record.runtimeTargetId,
       ...(record.sessionId ? { sessionId: record.sessionId } : {}),
@@ -1013,13 +1068,13 @@ function SessionPane({
           severity: "warn",
         })
       )
-  }, [attachHost, dispatch, home, paneKey, resolveHostStateMessage])
+  }, [attachHost, dispatch, ephemeral, home, paneKey, resolveHostStateMessage])
   const submitAttachedIntent = useCallback(
     async (intent: AllowedHostStateIntent) => {
       const connection = attachedHostConnectionRef.current
       if (!connection) return null
-      const action = queueAttachedHostStateAction(connection.record, intent, { home })
-      const rows = await flushAttachedHostStateOutbox(connection, { home })
+      const action = queueAttachedHostStateAction(connection.record, intent, hostDeps)
+      const rows = await flushAttachedHostStateOutbox(connection, hostDeps)
       const row = rows.find((candidate) => candidate.action.actionId === action.actionId)
       if (!row?.receipt) throw new Error(row?.lastError ?? "host_state_receipt_missing")
       if (row.status === "rejected" || row.status === "conflicted") {
@@ -1027,7 +1082,7 @@ function SessionPane({
       }
       return row.receipt
     },
-    [home]
+    [hostDeps]
   )
   // While a Host is attached it owns the conversation on screen. Every member
   // is decided here — no spread of the standalone API — so an operation on the
@@ -1047,6 +1102,25 @@ function SessionPane({
         return projectionRef.current?.busy ?? standaloneAgent.sendInFlight()
       },
       async send(prompt, preparePrompt, messageOrigin) {
+        if (!projectionRef.current)
+          return standaloneAgent.send(prompt, preparePrompt, messageOrigin)
+        // Sent while the attach is still connecting (a launch prompt during the
+        // saved reattach, a line typed right after /attach): wait for the
+        // connection it is meant for. If the attach fails or is cancelled the
+        // text goes back to the composer, never to the local session (A07).
+        const attaching = hostAttachingRef.current
+        if (attaching && !attachedHostConnectionRef.current) {
+          const attached = await attaching
+          if (!attached || !projectionRef.current || !attachedHostConnectionRef.current) {
+            dispatch({ type: "RESTORE_QUEUED_INPUT", text: prompt, imagePaths: [] })
+            dispatch({
+              type: "NOTICE",
+              message: resolveHostStateMessage("promptKept"),
+              severity: "warn",
+            })
+            return null
+          }
+        }
         const connection = attachedHostConnectionRef.current
         const projection = projectionRef.current
         if (!projection) return standaloneAgent.send(prompt, preparePrompt, messageOrigin)
@@ -1068,10 +1142,10 @@ function SessionPane({
               text: prompt,
               attachments: [],
             },
-            { home }
+            hostDeps
           )
           const finished = projection.begin(action.actionId, prompt)
-          const rows = await flushAttachedHostStateOutbox(connection, { home })
+          const rows = await flushAttachedHostStateOutbox(connection, hostDeps)
           const row = rows.find((candidate) => candidate.action.actionId === action.actionId)
           if (!row?.receipt) throw new Error(row?.lastError ?? "host_state_receipt_missing")
           if (row.status === "rejected" || row.status === "conflicted") {
@@ -1249,7 +1323,7 @@ function SessionPane({
   }, [
     detachHost,
     dispatch,
-    home,
+    hostDeps,
     resolveHostStateMessage,
     standaloneAgent,
     state.overlay,
@@ -2036,7 +2110,9 @@ function SessionPane({
 
   // When a plan-mode turn proposes a plan (the reducer captured it as
   // `lastPlan`), persist it to `~/.cognia/plans` and open the approval prompt —
-  // the OpenCode `plan_exit` flow. The ref guards against re-firing for the same
+  // the OpenCode `plan_exit` flow. Incognito keeps the plan in memory only: it
+  // can be reviewed, refined and approved, and reaches disk only when saved on
+  // purpose (A05). The ref guards against re-firing for the same
   // plan when unrelated state changes re-run the effect.
   // Keyed by session + seq so a RESET (which restarts seq from 0) can't make a
   // fresh plan collide with one already handled in a previous session.
@@ -2047,10 +2123,12 @@ function SessionPane({
     if (!plan || handledPlanSeq.current === key) return
     handledPlanSeq.current = key
     let savedTo: string | undefined
-    try {
-      savedTo = persistPlan(home, planFileName(state.sessionId, plan.seq), plan.raw) ?? undefined
-    } catch {
-      savedTo = undefined
+    if (!ephemeral) {
+      try {
+        savedTo = persistPlan(home, planFileName(state.sessionId, plan.seq), plan.raw) ?? undefined
+      } catch {
+        savedTo = undefined
+      }
     }
     if (savedTo) dispatch({ type: "NOTICE", message: te("app.planSaved", { path: savedTo }) })
     dispatch({
@@ -2063,7 +2141,7 @@ function SessionPane({
         ...(plan.prevRaw ? { prevPlan: plan.prevRaw } : {}),
       },
     })
-  }, [state.lastPlan, state.sessionId, home, persistPlan, dispatch, te])
+  }, [state.lastPlan, state.sessionId, home, ephemeral, persistPlan, dispatch, te])
 
   // Bridge `state.copilot` (driven by the COPILOT_* actions the runtime
   // controller dispatches) to the agent session: entering routes `send` to a
@@ -2436,11 +2514,19 @@ function SessionPane({
         return
       }
       planDecisionBusy.current = true
+      // Incognito edits an unsaved plan through a private temp file that is
+      // removed once the editor returns, never through `~/.cognia/plans`.
+      let scratch: string | null = null
       void (async () => {
         try {
           if (decision === "edit-then-approve") {
+            if (!planOverlay.savedTo && ephemeral) {
+              scratch = nodePath.join(os.tmpdir(), `cognia-plan-${process.pid}-${Date.now()}.md`)
+              fs.writeFileSync(scratch, planOverlay.raw, { encoding: "utf8", mode: 0o600 })
+            }
             const file =
               planOverlay.savedTo ??
+              scratch ??
               persistPlan(
                 home,
                 planFileName(state.sessionId, state.lastPlan?.seq ?? state.seq),
@@ -2495,6 +2581,7 @@ function SessionPane({
           })
         } finally {
           planDecisionBusy.current = false
+          if (scratch) fs.rmSync(scratch, { force: true })
         }
       })()
     },
@@ -2510,6 +2597,7 @@ function SessionPane({
       mintId,
       persist,
       persistPlan,
+      ephemeral,
       home,
       suspendTerminal,
       openInEditorFn,
@@ -2627,6 +2715,7 @@ function SessionPane({
 
   // Interpret a pure CommandEffect produced by the dispatcher — see useApplyEffect.
   const applyEffect = useApplyEffect({
+    ...(transcriptFs ? { transcriptFs } : {}),
     sidebar: sidebar.sidebar,
     agent,
     getBackendAgentId: () => connectionRef.current?.agentId,
@@ -2670,6 +2759,7 @@ function SessionPane({
     startFixRun,
     syncAndRefreshModelOverlay,
     takeSteer,
+    drainFollowUps: drainAtTurnBoundary,
     doExit,
     trackRuntimeWork,
     changeCwd,
@@ -2996,7 +3086,10 @@ function SessionPane({
   // Send a plain message, then run the turn-boundary drain, so a steer never
   // interrupts the turn it was typed during.
   const sendThenDrainSteer = useCallback(
-    async (text: string) => {
+    async (text: string, owner?: number) => {
+      // A message typed for a conversation that was replaced while it waited
+      // is not sent into the new one (A02).
+      if (owner !== undefined && owner !== conversationRef.current) return
       // Resolve @-mentions + inject any completed non-silent `!command` output (P42).
       // Restore captured notes if `agent.send` aborts or throws before starting.
       let taken = undefined as TakenBashContext | undefined
@@ -3115,11 +3208,14 @@ function SessionPane({
           return
         }
         // Earlier messages are still waiting for a live-steer verdict or the
-        // turn-boundary drain: this one goes after them, not ahead.
+        // turn-boundary drain: this one goes after them, not ahead. It belongs
+        // to the conversation it was typed in: if /clear or /resume replaces
+        // that conversation while it waits, the send is dropped (A02).
         if (steerQueue.pending() || steerQueue.steerRef.current.length > 0 || drainRef.current) {
+          const owner = conversationRef.current
           void (async () => {
             await drainFollowUps()
-            await sendThenDrainSteer(text)
+            await sendThenDrainSteer(text, owner)
           })()
           return
         }
@@ -3166,13 +3262,22 @@ function SessionPane({
         locale: state.config.locale,
         dispatch,
         fork: sidebar.fork,
-        cut: (index, cells) => agent.forkConversationAt(index, cells),
+        // Native scrollback cannot take printed turns back: wipe the screen so
+        // the reset reprints only what the cut kept (as /clear does).
+        cut: async (index, cells) => {
+          if (!fullscreen) clearScreen()
+          const cut = await agent.forkConversationAt(index, cells)
+          if (!cut && !fullscreen) dispatch({ type: "REPAINT" })
+          return cut
+        },
         send: sendThenDrainSteer,
       })
     },
     [
       agent,
+      clearScreen,
       dispatch,
+      fullscreen,
       sendThenDrainSteer,
       sidebar.fork,
       state.cells,

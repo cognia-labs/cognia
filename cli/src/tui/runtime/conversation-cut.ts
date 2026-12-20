@@ -22,19 +22,35 @@ import type { Cell } from "../state/types"
 
 /** The complete lines of a transcript already counted, per store and file. */
 interface CountedPrefix {
-  /** Offset just past the last complete line counted. */
-  length: number
-  /** The text right before `length`, to notice a rewrite (a cut) of the prefix. */
-  tail: string
+  /** Byte offset just past the last complete line counted. */
+  bytes: number
+  /** The bytes right before `bytes`, to notice a rewrite (a cut) of the prefix. */
+  tail: Buffer
   users: number
 }
 const COUNTED_TAIL = 256
 const countedPrefixes = new WeakMap<TranscriptFs, Map<string, CountedPrefix>>()
 
+/** A store without ranged reads reads the whole file and drops the prefix. */
+function readFrom(fsx: TranscriptFs, file: string, offset: number) {
+  if (fsx.readFrom) return fsx.readFrom(file, offset)
+  const raw = fsx.read(file)
+  if (raw === null) return null
+  const bytes = Buffer.from(raw)
+  return { bytes: bytes.subarray(Math.min(offset, bytes.length)), size: bytes.length }
+}
+
+function countUsers(text: string): number {
+  let users = 0
+  for (const entry of iterTranscriptLines(text)) if (entry.role === "user") users += 1
+  return users
+}
+
 /**
  * How many user entries a session's transcript holds. Runs before every turn,
- * so it parses only what was appended since its last count; a transcript whose
- * counted prefix changed (a cut or a rewrite) is counted again from the start.
+ * so it reads and parses only what was appended since its last count (B04); a
+ * transcript whose counted prefix changed (a cut or a rewrite) is counted
+ * again from the start.
  */
 export function persistedUserTurns(
   home: string,
@@ -47,34 +63,42 @@ export function persistedUserTurns(
     counted = new Map()
     countedPrefixes.set(fsx, counted)
   }
-  const raw = fsx.read(file)
-  if (raw === null) {
+  const previous = counted.get(file)
+  // Read from the counted prefix's last bytes: they show whether the prefix is
+  // still the one counted.
+  let start = previous ? previous.bytes - previous.tail.length : 0
+  let chunk = readFrom(fsx, file, start)
+  let users = 0
+  let skip = 0
+  if (
+    chunk &&
+    previous &&
+    chunk.size >= previous.bytes &&
+    chunk.bytes.subarray(0, previous.tail.length).equals(previous.tail)
+  ) {
+    users = previous.users
+    skip = previous.tail.length
+  } else if (chunk && start > 0) {
+    start = 0
+    chunk = readFrom(fsx, file, 0)
+  }
+  if (!chunk) {
     counted.delete(file)
     return 0
   }
-  const previous = counted.get(file)
-  const reusable =
-    previous !== undefined &&
-    raw.length >= previous.length &&
-    raw.slice(previous.length - previous.tail.length, previous.length) === previous.tail
-  let users = reusable ? previous.users : 0
-  const from = reusable ? previous.length : 0
   // Only whole lines are remembered: a row still being written is counted now
-  // and read again next time. A reused prefix ends in a newline, so `complete`
-  // never falls before it.
-  const complete = raw.lastIndexOf("\n") + 1
-  for (const entry of iterTranscriptLines(raw, from, complete)) {
-    if (entry.role === "user") users += 1
-  }
+  // and read again next time. A prefix ends in a newline, so whole lines start
+  // right after it and decode on their own.
+  const fresh = chunk.bytes.subarray(skip)
+  const complete = fresh.lastIndexOf(0x0a) + 1
+  users += countUsers(fresh.subarray(0, complete).toString("utf8"))
+  const end = skip + complete
   counted.set(file, {
-    length: complete,
-    tail: raw.slice(Math.max(0, complete - COUNTED_TAIL), complete),
+    bytes: start + end,
+    tail: Buffer.from(chunk.bytes.subarray(Math.max(0, end - COUNTED_TAIL), end)),
     users,
   })
-  for (const entry of iterTranscriptLines(raw, complete)) {
-    if (entry.role === "user") users += 1
-  }
-  return users
+  return users + countUsers(fresh.subarray(complete).toString("utf8"))
 }
 
 /**

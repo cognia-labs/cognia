@@ -2,6 +2,7 @@ import React from "react"
 import { render } from "@testing-library/react"
 
 const mockStaticRenders: number[] = []
+const mockStaticItems: unknown[][] = []
 
 jest.mock("ink", () => {
   const actual = jest.requireActual("ink")
@@ -15,13 +16,153 @@ jest.mock("ink", () => {
       children: (item: unknown) => React.ReactNode
     }) => {
       mockStaticRenders.push(items.length)
+      mockStaticItems.push(items)
       return <>{items.map((item) => children(item))}</>
     },
   }
 })
 
-import { limitReplayCells, Transcript } from "./Transcript"
-import type { Cell } from "../state/types"
+import { advancePrintLog, limitReplayCells, Transcript, type PrintLog } from "./Transcript"
+import type { Cell, TuiAction, TuiState } from "../state/types"
+import { createInitialState } from "../state/initial"
+import { tuiReducer } from "../state/reducer"
+import { DEFAULT_RESOLVED_CONFIG } from "../../config/schema"
+
+/** The cells `<Static>` has printed so far, each as it was when printed. */
+function printedCells(): Cell[] {
+  return ((mockStaticItems.at(-1) ?? []) as Array<{ cell?: Cell }>).flatMap((row) =>
+    row.cell ? [row.cell] : []
+  )
+}
+
+describe("native scrollback prints settled content only (A11)", () => {
+  beforeEach(() => {
+    mockStaticItems.length = 0
+  })
+
+  function drive(actions: TuiAction[], onStep?: (state: TuiState, text: string) => void) {
+    let state = createInitialState({ ...DEFAULT_RESOLVED_CONFIG, cwd: "/repo" }, "abc")
+    const view = render(<Transcript cells={state.cells} columns={80} />)
+    for (const action of actions) {
+      state = tuiReducer(state, action)
+      view.rerender(<Transcript cells={state.cells} columns={80} />)
+      onStep?.(state, view.container.textContent ?? "")
+    }
+    return state
+  }
+
+  it("prints a shell command's final output and a message split across frames", () => {
+    const live: string[] = []
+    drive(
+      [
+        { type: "BASH_START", id: "job", command: "demo" },
+        { type: "BASH_APPEND", id: "job", chunk: "partial" },
+        { type: "BASH_RESULT", id: "job", output: "last-chunk", status: "done", exitCode: 0 },
+        {
+          type: "COMMENTARY_DELTA",
+          messageId: "one",
+          eventId: "ev1",
+          done: false,
+          delta: "first-msg ",
+        },
+        {
+          type: "COMMENTARY_DELTA",
+          messageId: "one",
+          eventId: "ev2",
+          done: true,
+          delta: "last-msg",
+        },
+        { type: "NOTICE", message: "done-marker" },
+      ],
+      (_state, text) => live.push(text)
+    )
+    // While running, the output was on screen (live), just not in the log.
+    expect(live[1]).toContain("partial")
+    expect(printedCells()).toEqual([
+      expect.objectContaining({ kind: "bash", output: "last-chunk", status: "done" }),
+      expect.objectContaining({ kind: "commentary", text: "first-msg last-msg", done: true }),
+      expect.objectContaining({ kind: "notice", message: "done-marker" }),
+    ])
+  })
+
+  it("holds a notice that arrives mid-command behind the command it follows", () => {
+    drive(
+      [
+        { type: "BASH_START", id: "job", command: "demo" },
+        { type: "NOTICE", message: "between" },
+      ],
+      () => undefined
+    )
+    expect(printedCells()).toEqual([])
+    drive([
+      { type: "BASH_START", id: "job", command: "demo" },
+      { type: "NOTICE", message: "between" },
+      { type: "BASH_RESULT", id: "job", output: "out", status: "done", exitCode: 0 },
+    ])
+    expect(printedCells().map((cell) => cell.kind)).toEqual(["bash", "notice"])
+  })
+
+  it("prints a background command as it stands and its result where it finishes", () => {
+    let liveText = ""
+    drive(
+      [
+        { type: "BASH_START", id: "job", command: "serve" },
+        { type: "BASH_APPEND", id: "job", chunk: "booting " },
+        { type: "BASH_BACKGROUND", id: "job" },
+        { type: "BASH_APPEND", id: "job", chunk: "ready " },
+        { type: "NOTICE", message: "later" },
+        { type: "BASH_RESULT", id: "job", output: "stopped", status: "done", exitCode: 0 },
+      ],
+      (_state, text) => {
+        liveText = text
+      }
+    )
+    expect(printedCells()).toEqual([
+      expect.objectContaining({ kind: "bash", output: "booting ", background: true }),
+      expect.objectContaining({ kind: "notice", message: "later" }),
+      expect.objectContaining({ kind: "bash", output: "stopped", status: "done" }),
+    ])
+    expect(liveText).toContain("stopped")
+  })
+
+  it("keeps printing after a printed cell is removed from the list", () => {
+    const cells: Cell[] = [
+      { id: "1", kind: "user", text: "q" },
+      { id: "2", kind: "notice", message: "gone soon" },
+    ]
+    const view = render(<Transcript cells={cells} />)
+    view.rerender(<Transcript cells={[cells[0]]} />)
+    view.rerender(<Transcript cells={[cells[0], { id: "3", kind: "assistant", raw: "next" }]} />)
+    expect(printedCells().map((cell) => cell.id)).toEqual(["1", "2", "3"])
+  })
+})
+
+describe("advancePrintLog", () => {
+  const empty: PrintLog = { rows: [], printed: new Map() }
+
+  it("returns the same log when nothing new settled", () => {
+    const cells: Cell[] = [{ id: "1", kind: "user", text: "q" }]
+    const first = advancePrintLog(empty, cells).log
+    expect(advancePrintLog(first, cells).log).toBe(first)
+  })
+
+  it("streams a printed command brought back to the foreground live without holding later cells", () => {
+    const bg: Cell = {
+      id: "job",
+      kind: "bash",
+      command: "serve",
+      output: "a",
+      status: "running",
+      background: true,
+    }
+    const printed = advancePrintLog(empty, [bg]).log
+    const fg: Cell = { ...bg, output: "ab", background: false }
+    const note: Cell = { id: "n", kind: "notice", message: "foreground" }
+    const next = advancePrintLog(printed, [fg, note])
+    expect(next.live).toEqual([fg])
+    expect(next.log.rows.map((row) => row.id)).toEqual(["job", "n"])
+  })
+})
 
 describe("Transcript", () => {
   it("collapses long live lists instead of expanding the scrollback region indefinitely", () => {

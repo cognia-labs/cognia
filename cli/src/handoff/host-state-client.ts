@@ -307,6 +307,26 @@ export interface HostStateCommandDeps extends HandoffClientDeps {
   removeFile?: (file: string) => void
 }
 
+/**
+ * Host-state files for an incognito chat: the attachment record and the outbox
+ * live in this object for the life of the session and never reach disk, so an
+ * incognito launch neither restores the saved attachment nor leaves its
+ * messages in `attached-host-outbox.json`.
+ */
+export function createTransientHostStateDeps(home?: string): HostStateCommandDeps {
+  const files = new Map<string, string>()
+  return {
+    ...(home === undefined ? {} : { home }),
+    readFile: (file) => files.get(file) ?? null,
+    writeFile: (file, value) => {
+      files.set(file, value)
+    },
+    removeFile: (file) => {
+      files.delete(file)
+    },
+  }
+}
+
 export type AttachedHostStateOutboxStatus =
   "pending" | "sending" | "sent" | "rejected" | "conflicted"
 

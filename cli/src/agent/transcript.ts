@@ -32,6 +32,9 @@ export interface TranscriptFs {
   appendEntry?: (absPath: string, record: TranscriptEntry) => void
   append: (absPath: string, line: string) => void
   read: (absPath: string) => string | null
+  /** The file's bytes from `offset` on, and its size; null when it is missing.
+   * Lets a reader that already parsed a prefix read only what was appended. */
+  readFrom?: (absPath: string, offset: number) => { bytes: Buffer; size: number } | null
   mkdirp: (dir: string) => void
   /** Overwrite the whole file (used by `/rewind` to rebuild a truncated
    * transcript). Optional so existing append-only fakes keep type-checking. */
@@ -46,6 +49,12 @@ export function createTransientTranscriptFs(): TranscriptFs {
       files.set(target, (files.get(target) ?? "") + line)
     },
     read: (target) => files.get(target) ?? null,
+    readFrom: (target, offset) => {
+      const content = files.get(target)
+      if (content === undefined) return null
+      const bytes = Buffer.from(content)
+      return { bytes: bytes.subarray(Math.min(offset, bytes.length)), size: bytes.length }
+    },
     mkdirp() {},
     write: (target, content) => {
       files.set(target, content)
@@ -61,6 +70,30 @@ export const realTranscriptFs: TranscriptFs = {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
       throw err
+    }
+  },
+  readFrom: (p, offset) => {
+    let fd: number
+    try {
+      fd = fs.openSync(p, "r")
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null
+      throw err
+    }
+    try {
+      return measurePhase("diskRead", () => {
+        const size = fs.fstatSync(fd).size
+        const bytes = Buffer.alloc(Math.max(0, size - offset))
+        let read = 0
+        while (read < bytes.length) {
+          const n = fs.readSync(fd, bytes, read, bytes.length - read, offset + read)
+          if (n === 0) break
+          read += n
+        }
+        return { bytes: bytes.subarray(0, read), size }
+      })
+    } finally {
+      fs.closeSync(fd)
     }
   },
   mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true }),
