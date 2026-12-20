@@ -608,6 +608,14 @@ function hasComposerDraft(slice: SessionChatSlice): boolean {
 let sessionVisitSeq = 0
 const sessionLastVisited = new Map<string, number>()
 
+/**
+ * Drop the in-memory slices of the least recently visited idle sessions once
+ * more than {@link MAX_IDLE_SESSION_SLICES} are materialised. Memory only: an
+ * evicted session stays in `openSessionIds`, so it keeps every "open" meaning
+ * (approval routing, live host-state channels, auto-archive exemption) and the
+ * pane's history hydration rebuilds its slice the next time it is focused.
+ * Closing a session stays an explicit `closeSession`, with its cleanup.
+ */
 function pruneIdleSessionSlices(
   sessions: Record<string, SessionChatSlice>,
   openSessionIds: string[],
@@ -617,7 +625,7 @@ function pruneIdleSessionSlices(
     paneIdsBySession: Record<string, string[]>
     backgroundHolds: Record<string, string[]>
   }
-): { sessions: Record<string, SessionChatSlice>; openSessionIds: string[] } {
+): Record<string, SessionChatSlice> {
   sessionVisitSeq += 1
   sessionLastVisited.set(keep.activeId, sessionVisitSeq)
   const evictable: string[] = []
@@ -631,29 +639,26 @@ function pruneIdleSessionSlices(
       continue
     }
     const slice = sessions[id]
+    // Only a materialised slice costs memory; an already-evicted id is not counted.
     if (
-      !slice ||
-      (slice.status === "idle" &&
-        !slice.messagesLoading &&
-        slice.pendingApprovals.length === 0 &&
-        !hasComposerDraft(slice))
+      slice &&
+      slice.status === "idle" &&
+      !slice.messagesLoading &&
+      slice.pendingApprovals.length === 0 &&
+      !hasComposerDraft(slice)
     ) {
       evictable.push(id)
     }
   }
   const overflow = evictable.length - MAX_IDLE_SESSION_SLICES
-  if (overflow <= 0) return { sessions, openSessionIds }
+  if (overflow <= 0) return sessions
   evictable.sort((a, b) => (sessionLastVisited.get(a) ?? 0) - (sessionLastVisited.get(b) ?? 0))
-  const drop = new Set(evictable.slice(0, overflow))
   const nextSessions = { ...sessions }
-  for (const id of drop) {
+  for (const id of evictable.slice(0, overflow)) {
     delete nextSessions[id]
     sessionLastVisited.delete(id)
   }
-  return {
-    sessions: nextSessions,
-    openSessionIds: openSessionIds.filter((id) => !drop.has(id)),
-  }
+  return nextSessions
 }
 
 function sliceForId(state: ChatState, id: string): SessionChatSlice {
@@ -1300,10 +1305,10 @@ export const useChatStore = create<ChatState>((set) => ({
       // accumulated (possibly mid-stream) slice verbatim.
       const slice = s.sessions[id] ?? makeSessionSlice(true)
       const baseSessions = existed ? s.sessions : { ...s.sessions, [id]: slice }
-      const baseOpenIds = s.openSessionIds.includes(id)
+      const openSessionIds = s.openSessionIds.includes(id)
         ? s.openSessionIds
         : [...s.openSessionIds, id]
-      const { sessions, openSessionIds } = pruneIdleSessionSlices(baseSessions, baseOpenIds, {
+      const sessions = pruneIdleSessionSlices(baseSessions, openSessionIds, {
         activeId: id,
         splitSessionId: s.splitSessionId,
         paneIdsBySession: s.paneIdsBySession,

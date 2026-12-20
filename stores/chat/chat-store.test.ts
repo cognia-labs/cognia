@@ -2559,7 +2559,7 @@ describe("composer draft reads", () => {
     expect(useChatStore.getState().sessions.ses_b.ephemeralSkillIds).toEqual(["skill-3"])
   })
 
-  it("prunes least-recently-visited idle non-mounted session slices past the cap", () => {
+  it("evicts least-recently-visited idle slices past the cap without closing their sessions", () => {
     act(() => {
       for (let i = 0; i < 45; i += 1) {
         const id = `idle_ses_${i}`
@@ -2567,10 +2567,37 @@ describe("composer draft reads", () => {
         useChatStore.getState().setSessionMessagesLoading(id, false)
       }
     })
-    const openIds = useChatStore.getState().openSessionIds
-    // Active session + up to 40 idle slices = 41 max.
-    expect(openIds.length).toBeLessThanOrEqual(41)
-    expect(openIds).toContain("idle_ses_44")
-    expect(openIds).not.toContain("idle_ses_0")
+    const state = useChatStore.getState()
+    // Eviction frees memory only: every session the user opened is still open,
+    // so approvals, live channels and auto-archive keep treating it as open.
+    for (let i = 0; i < 45; i += 1) expect(state.openSessionIds).toContain(`idle_ses_${i}`)
+    // Active session + up to 40 idle slices = 41 materialised slices max.
+    const materialised = state.openSessionIds.filter((id) => state.sessions[id])
+    expect(materialised.length).toBeLessThanOrEqual(41)
+    expect(state.sessions.idle_ses_44).toBeDefined()
+    expect(state.sessions.idle_ses_0).toBeUndefined()
+
+    // Refocusing an evicted session rebuilds a loading slice for history hydration.
+    act(() => useChatStore.getState().setActiveSession("idle_ses_0"))
+    expect(useChatStore.getState().sessions.idle_ses_0?.messagesLoading).toBe(true)
+    expect(useChatStore.getState().openSessionIds.filter((id) => id === "idle_ses_0")).toHaveLength(
+      1
+    )
+  })
+
+  it("does not count already-evicted sessions against the idle-slice cap", () => {
+    act(() => {
+      for (let i = 0; i < 60; i += 1) {
+        const id = `cap_ses_${i}`
+        useChatStore.getState().setActiveSession(id)
+        useChatStore.getState().setSessionMessagesLoading(id, false)
+      }
+    })
+    const state = useChatStore.getState()
+    const materialised = state.openSessionIds.filter((id) => state.sessions[id])
+    // Slice-less open ids never fill the cap, so the 40 most recent idle slices stay.
+    expect(materialised.length).toBe(41)
+    expect(state.sessions.cap_ses_19).toBeDefined()
+    expect(state.sessions.cap_ses_18).toBeUndefined()
   })
 })

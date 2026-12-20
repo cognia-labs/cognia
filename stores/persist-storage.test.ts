@@ -131,7 +131,7 @@ describe("resolvePersistStorage", () => {
       expect(setItem).not.toHaveBeenCalled()
 
       // Suppressed writes never touch localStorage.
-      withoutPersistWrites(() => {
+      withoutPersistWrites("hydrated", () => {
         storage?.setItem("hydrated", { state: { count: 99 }, version: 1 })
       })
       expect(setItem).not.toHaveBeenCalled()
@@ -142,6 +142,46 @@ describe("resolvePersistStorage", () => {
       safeLocalStorageRemoveItem("hydrated")
       expect(safeLocalStorageGetItem("hydrated")).toBeNull()
     })
+  })
+
+  it("suppresses only the named key, so another store written meanwhile still persists", () => {
+    const backing = new Map<string, string>()
+    const setItem = jest.fn((k: string, v: string) => void backing.set(k, v))
+    withWindow(
+      { getItem: (k: string) => backing.get(k) ?? null, setItem, removeItem: jest.fn() },
+      () => {
+        const switching = persistLocalStorage<{ value: string }>({ skipShallowEqual: true })
+        const subscriber = persistLocalStorage<{ tabs: string[] }>({ skipShallowEqual: true })
+        const coalesced = persistCoalescedLocalStorage<{ tabs: string[] }>({ waitMs: 0 })
+        withoutPersistWrites("switching", () => {
+          switching?.setItem("switching", { state: { value: "reset" }, version: 0 })
+          // A zustand subscriber reacting to the switch writes its own store.
+          subscriber?.setItem("dock-tabs", { state: { tabs: ["a"] }, version: 0 })
+          withoutPersistWrites("switching", () => {
+            coalesced.setItem("coalesced-tabs", { state: { tabs: ["b"] }, version: 0 })
+          })
+          // Nested suppression of the same key unwinds without lifting it early.
+          switching?.setItem("switching", { state: { value: "again" }, version: 0 })
+        })
+        coalesced.flush()
+        expect(backing.has("switching")).toBe(false)
+        expect(JSON.parse(backing.get("dock-tabs") ?? "null")).toEqual({
+          state: { tabs: ["a"] },
+          version: 0,
+        })
+        expect(JSON.parse(backing.get("coalesced-tabs") ?? "null")).toEqual({
+          state: { tabs: ["b"] },
+          version: 0,
+        })
+
+        // The key persists again once its scope ends.
+        switching?.setItem("switching", { state: { value: "after" }, version: 0 })
+        expect(JSON.parse(backing.get("switching") ?? "null")).toEqual({
+          state: { value: "after" },
+          version: 0,
+        })
+      }
+    )
   })
 })
 
@@ -266,6 +306,56 @@ describe("createAccountScopedPersistLifecycle & readPersistedStorageState", () =
       expect(storage.cancel).toHaveBeenCalledWith("base:acct-b")
       expect(fake.removeItem).toHaveBeenCalledWith("base:acct-b")
       expect(onPurge).toHaveBeenCalledWith("acct-b")
+    })
+  })
+
+  it("keeps a pending signed-out write when clear() runs on the signed-out key", () => {
+    const map = new Map<string, string>([["base", JSON.stringify({ state: { value: "old" } })]])
+    const fake = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: jest.fn((k: string, v: string) => void map.set(k, v)),
+      removeItem: jest.fn((k: string) => void map.delete(k)),
+    }
+    // A browser-like window: coalesced writes wait on a timer until flushed.
+    const host = globalThis as unknown as WindowHost & { addEventListener?: unknown }
+    withWindow(fake, () => {
+      ;(host.window as Record<string, unknown>).addEventListener = () => undefined
+      let currentName = "base"
+      let currentState = { value: "old" }
+      const storage = persistCoalescedLocalStorage<{ value: string }>({ waitMs: 60_000 })
+      const write = () => storage.setItem(currentName, { state: currentState, version: 0 })
+      const lifecycle = createAccountScopedPersistLifecycle<{ value: string }>({
+        baseKey: "base",
+        keyForAccount: (id) => `base:${id}`,
+        storage,
+        store: {
+          setState: (partial) => {
+            currentState = { ...currentState, ...partial }
+            write()
+          },
+          persist: {
+            getOptions: () => ({ name: currentName }),
+            setOptions: ({ name }) => {
+              currentName = name
+            },
+          },
+        },
+        readState: (key) => readPersistedStorageState<{ value: string }>(key) ?? { value: "empty" },
+        resetState: () => ({ value: "reset" }),
+      })
+
+      // A signed-out edit is still inside the coalescing window…
+      currentState = { value: "edited" }
+      write()
+      expect(storage.hasPending("base")).toBe(true)
+      // …when a lock/sign-out lifecycle clears the already signed-out store.
+      lifecycle.clear()
+
+      expect(readPersistedStorageState("base")).toEqual({ value: "edited" })
+      expect(storage.hasPending("base")).toBe(false)
+      // Memory still fails closed to the reset state, and that reset is not written.
+      expect(currentState).toEqual({ value: "reset" })
+      expect(readPersistedStorageState("base")).toEqual({ value: "edited" })
     })
   })
 })

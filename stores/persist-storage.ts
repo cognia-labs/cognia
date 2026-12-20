@@ -80,22 +80,31 @@ function shallowEqualStorageValue<S>(a: StorageValue<S> | undefined, b: StorageV
 }
 
 const livePersistCaches = new Set<{ invalidate: (name?: string) => void }>()
-let persistWriteSuppressionDepth = 0
+/** Storage keys whose `persist` writes are suppressed, with nesting depth. */
+const suppressedPersistWrites = new Map<string, number>()
+
+function persistWritesSuppressed(name: string): boolean {
+  return suppressedPersistWrites.has(name)
+}
 
 /**
- * Run `fn` without writing Zustand `persist` snapshots to `localStorage`.
+ * Run `fn` without writing Zustand `persist` snapshots for the storage key
+ * `name` to `localStorage`. Every other key keeps persisting: a subscriber
+ * that writes another persisted store while `fn` runs must not lose its write.
  *
  * Used by per-account storage lifecycles during `activate` (hydrating a
  * snapshot that was just read from disk) and `clear` (resetting in-memory
  * state after switching back to the unscoped base key so lock/sign-out never
  * clobbers guest/pre-sign-in storage).
  */
-export function withoutPersistWrites<T>(fn: () => T): T {
-  persistWriteSuppressionDepth += 1
+export function withoutPersistWrites<T>(name: string, fn: () => T): T {
+  suppressedPersistWrites.set(name, (suppressedPersistWrites.get(name) ?? 0) + 1)
   try {
     return fn()
   } finally {
-    persistWriteSuppressionDepth -= 1
+    const depth = (suppressedPersistWrites.get(name) ?? 1) - 1
+    if (depth > 0) suppressedPersistWrites.set(name, depth)
+    else suppressedPersistWrites.delete(name)
   }
 }
 
@@ -169,7 +178,7 @@ export function persistLocalStorage<S = unknown>(
       return value
     },
     setItem: (name, value) => {
-      if (persistWriteSuppressionDepth > 0) return
+      if (persistWritesSuppressed(name)) return
       if (lastWritten && shallowEqualStorageValue(lastWritten.get(name), value)) {
         return
       }
@@ -363,7 +372,7 @@ export function persistCoalescedLocalStorage<S>(
       return value
     },
     setItem: (name, value) => {
-      if (persistWriteSuppressionDepth > 0) return
+      if (persistWritesSuppressed(name)) return
       const previous = pending.get(name)
       if (lastWritten) {
         if (!failedRetry.has(name) && shallowEqualStorageValue(lastWritten.get(name), value)) {
@@ -477,12 +486,14 @@ export interface AccountScopedPersistLifecycle {
  *
  * Guarantees:
  * - Any pending coalesced write for the outgoing key flushes under its own name
- *   before the store is repointed.
- * - Any stale pending write or shallow-equal cache entry for the incoming key
- *   is discarded before hydration.
- * - Both `activate` and `clear` hydrate inside `withoutPersistWrites` so
- *   switching accounts neither overwrites restored preferences nor clobbers the
- *   unscoped signed-out bucket.
+ *   before the store is repointed, including when the incoming key is the same
+ *   one (a `clear` while already signed out keeps the edits made there).
+ * - Any stale pending write or shallow-equal cache entry for a different
+ *   incoming key is discarded before hydration.
+ * - Both `activate` and `clear` hydrate inside `withoutPersistWrites` for the
+ *   incoming key only, so switching accounts neither overwrites restored
+ *   preferences nor clobbers the unscoped signed-out bucket, while other
+ *   stores written by subscribers during the switch still persist.
  * - `purge` cancels pending writes before deleting the key so delayed flushes
  *   cannot resurrect deleted account data.
  */
@@ -504,20 +515,19 @@ export function createAccountScopedPersistLifecycle<S>(
   const switchTo = (
     targetKey: string,
     nextState: () => Partial<S>,
-    optionsForSwitch: { suppressWrites: boolean; flushSameKey: boolean }
+    suppressWrites: boolean
   ): void => {
     const currentKey = store.persist.getOptions().name
-    if (storage && currentKey && (optionsForSwitch.flushSameKey || currentKey !== targetKey)) {
-      storage.flush(currentKey)
-    }
-    if (currentKey !== targetKey || !optionsForSwitch.flushSameKey) {
+    // The outgoing bucket keeps its latest snapshot on disk, whatever comes next.
+    if (storage && currentKey) storage.flush(currentKey)
+    if (currentKey !== targetKey) {
       storage?.cancel(targetKey)
+      invalidatePendingPersistWrites(targetKey)
     }
-    invalidatePendingPersistWrites(targetKey)
     onBeforeSwitch?.(targetKey)
     store.persist.setOptions({ name: targetKey })
-    if (optionsForSwitch.suppressWrites) {
-      withoutPersistWrites(() => {
+    if (suppressWrites) {
+      withoutPersistWrites(targetKey, () => {
         store.setState(nextState())
       })
     } else {
@@ -528,16 +538,10 @@ export function createAccountScopedPersistLifecycle<S>(
   return {
     activate: (accountId: string) => {
       const targetKey = keyForAccount(accountId)
-      switchTo(targetKey, () => readState(targetKey), {
-        suppressWrites: !persistOnActivate,
-        flushSameKey: true,
-      })
+      switchTo(targetKey, () => readState(targetKey), !persistOnActivate)
     },
     clear: () => {
-      switchTo(baseKey, resetState, {
-        suppressWrites: true,
-        flushSameKey: false,
-      })
+      switchTo(baseKey, resetState, true)
     },
     purge: (accountId: string) => {
       const targetKey = keyForAccount(accountId)
