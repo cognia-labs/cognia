@@ -58,13 +58,17 @@ pub enum TicketOperation {
     Models,
     Embeddings,
     Responses,
+    Decisions,
 }
 
 impl TicketOperation {
     /// Whether a successful call draws tokens against the ticket budget.
     /// Listing models and counting tokens consume nothing.
     pub fn consumes_tokens(self) -> bool {
-        matches!(self, Self::Chat | Self::Embeddings | Self::Responses)
+        matches!(
+            self,
+            Self::Chat | Self::Embeddings | Self::Responses | Self::Decisions
+        )
     }
 }
 

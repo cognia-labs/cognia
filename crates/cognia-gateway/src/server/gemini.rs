@@ -89,9 +89,30 @@ async fn catalog(
         .ok_or_else(|| Box::new(error(StatusCode::BAD_GATEWAY, "invalid model catalog")))
 }
 
+fn is_decision_only_model(model: &Value) -> bool {
+    let endpoints = model
+        .get("supportedEndpoints")
+        .or_else(|| model.get("supported_endpoints"))
+        .and_then(Value::as_array);
+    match endpoints {
+        Some(list) if !list.is_empty() => list.iter().all(|ep| {
+            ep.as_str().is_some_and(|s| {
+                let lower = s.trim().trim_end_matches('/').to_ascii_lowercase();
+                lower.ends_with("/systemone") || lower.ends_with("/decisions")
+            })
+        }),
+        _ => false,
+    }
+}
+
 fn document(model: &Value) -> Value {
     let id = model["id"].as_str().unwrap_or("");
-    let mut out = json!({"name":format!("models/{id}"),"baseModelId":id,"displayName":model["displayName"].as_str().or_else(|| model["name"].as_str()).unwrap_or(id),"supportedGenerationMethods":["generateContent","streamGenerateContent","countTokens"]});
+    let methods: Value = if is_decision_only_model(model) {
+        json!([])
+    } else {
+        json!(["generateContent", "streamGenerateContent", "countTokens"])
+    };
+    let mut out = json!({"name":format!("models/{id}"),"baseModelId":id,"displayName":model["displayName"].as_str().or_else(|| model["name"].as_str()).unwrap_or(id),"supportedGenerationMethods":methods});
     if let Some(limit) = model["maxInputTokens"]
         .as_u64()
         .or_else(|| model["contextLength"].as_u64())
@@ -791,5 +812,24 @@ mod tests {
             .collect();
         assert_eq!(logs2.len(), 1);
         assert_eq!(logs2[0]["status"], 502);
+    }
+
+    #[test]
+    fn decision_only_models_do_not_advertise_generate_content() {
+        let decision = document(&json!({
+            "id": "gemini-decision-2",
+            "supportedEndpoints": ["/api/v1/systemone"],
+            "supportsDecisions": true
+        }));
+        assert_eq!(decision["supportedGenerationMethods"], json!([]));
+
+        let chat = document(&json!({
+            "id": "gemini-2.5-pro",
+            "supportedEndpoints": ["/v1/chat/completions"]
+        }));
+        assert_eq!(
+            chat["supportedGenerationMethods"],
+            json!(["generateContent", "streamGenerateContent", "countTokens"])
+        );
     }
 }

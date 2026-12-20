@@ -635,7 +635,14 @@ impl RoutingSnapshot {
                         | "supportsAudio"
                         | "supportsVideo"
                         | "supportsStreaming"
-                        | "supportsStructuredOutput" => value.is_boolean(),
+                        | "supportsStructuredOutput"
+                        | "supportsDecisions" => value.is_boolean(),
+                        "supportedEndpoints" => value.as_array().is_some_and(|items| {
+                            items.len() <= 32
+                                && items
+                                    .iter()
+                                    .all(|item| item.as_str().is_some_and(|s| !s.trim().is_empty()))
+                        }),
                         "pricing" => valid_model_pricing(value),
                         _ => false,
                     };
@@ -949,5 +956,45 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("unknown or empty"));
+    }
+
+    #[test]
+    fn validates_decision_model_metadata_fields() {
+        let valid: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+          "providers": [{
+            "id": "aiden",
+            "protocol": "openai",
+            "baseUrl": "http://127.0.0.1:8788/v1",
+            "enabled": true,
+            "models": ["gemini-decision-2"],
+            "modelMetadata": [{
+              "id": "gemini-decision-2",
+              "supportsDecisions": true,
+              "supportedEndpoints": ["/api/v1/systemone"]
+            }]
+          }],
+          "generatedAtMs": 1
+        }))
+        .unwrap();
+        assert!(valid.validate().is_ok());
+
+        let bad: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+          "providers": [{
+            "id": "aiden",
+            "protocol": "openai",
+            "baseUrl": "http://127.0.0.1:8788/v1",
+            "enabled": true,
+            "modelMetadata": [{
+              "id": "gemini-decision-2",
+              "supportedEndpoints": [123]
+            }]
+          }],
+          "generatedAtMs": 1
+        }))
+        .unwrap();
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .contains("invalid metadata field supportedEndpoints"));
     }
 }

@@ -1248,3 +1248,263 @@ async fn installed_codex_completes_tool_roundtrip_through_task_gateway() {
         "no tool result returned through gateway"
     );
 }
+
+#[tokio::test]
+async fn systemone_decisions_and_decision_only_guards_over_http() {
+    let sys1_hits: Arc<Mutex<Vec<(Vec<String>, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let chat_hits = Arc::new(AtomicUsize::new(0));
+    let s_hits = Arc::clone(&sys1_hits);
+    let c_hits = Arc::clone(&chat_hits);
+    let upstream = Router::new()
+        .route(
+            "/v1/systemone",
+            post(move |headers: HeaderMap, axum::extract::Json(body): axum::extract::Json<Value>| {
+                let s_hits = Arc::clone(&s_hits);
+                async move {
+                    let sessions = headers
+                        .get_all("x-aiden-session-id")
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(String::from))
+                        .collect();
+                    s_hits.lock().push((sessions, body.clone()));
+                    if body["questions"].get("trigger_4003").is_some() {
+                        return axum::Json(json!({
+                            "code": -4003,
+                            "message": "request does not match configured schema"
+                        }));
+                    }
+                    axum::Json(json!({
+                        "model": body["model"],
+                        "answers": {
+                            "greeting": { "type": "noul", "noul": 0.98, "confidence": 0.98 }
+                        },
+                        "usage": { "total_input_tokens": 42, "total_output_tokens": 0, "total_tokens": 42 }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move || {
+                let c_hits = Arc::clone(&c_hits);
+                async move {
+                    c_hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({ "error": { "message": "should not be reached" } }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = listener.local_addr().unwrap();
+    let up_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let gw = start_gateway_with_snapshot(json!({
+        "aliases": [
+            { "alias": "decision-oa", "entries": [{ "providerId": "aiden-oa", "modelId": "gemini-decision-2" }] },
+            { "alias": "decision-resp", "entries": [{ "providerId": "aiden-resp", "modelId": "gemini-decision-2" }] }
+        ],
+        "providers": [
+            {
+                "id": "aiden-oa",
+                "deploymentId": "aiden-oa",
+                "protocol": "openai",
+                "baseUrl": format!("http://{up_addr}/v1"),
+                "apiKey": "up-secret",
+                "enabled": true,
+                "models": ["gemini-decision-2"],
+                "modelMetadata": [{
+                    "id": "gemini-decision-2",
+                    "supportsDecisions": true,
+                    "supportedEndpoints": ["/api/v1/systemone"],
+                    "supportsStreaming": false,
+                    "supportsVision": true
+                }],
+                "transport": {
+                    "authScheme": "bearer",
+                    "staticHeaders": [["x-aiden-session-id", "static-sid"]],
+                    "forwardedSemanticHeaders": ["x-aiden-session-id"]
+                }
+            },
+            {
+                "id": "aiden-resp",
+                "deploymentId": "aiden-resp",
+                "protocol": "openai",
+                "apiFlavor": "responses",
+                "baseUrl": format!("http://{up_addr}/v1"),
+                "apiKey": "up-secret",
+                "enabled": true,
+                "models": ["gemini-decision-2"]
+            }
+        ],
+        "generatedAtMs": 1,
+        "profileVersion": 1,
+        "authority": "renderer"
+    }))
+    .await;
+
+    let client = http_client();
+    let base = format!("http://127.0.0.1:{}", gw.port);
+
+    // 1. POST /v1/systemone succeeds, strips stream:false, deduplicates x-aiden-session-id.
+    let ok = client
+        .post(format!("{base}/v1/systemone"))
+        .header("authorization", format!("Bearer {}", gw.key))
+        .header("x-aiden-session-id", "client-sid")
+        .json(&json!({
+            "model": "decision-oa",
+            "stream": false,
+            "input": [{ "type": "text", "text": "Good morning!" }],
+            "questions": { "greeting": { "type": "noul", "instructions": "Is this a greeting?" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    let ok_json: Value = ok.json().await.unwrap();
+    assert_eq!(ok_json["answers"]["greeting"]["noul"], 0.98);
+    {
+        let hits = sys1_hits.lock();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, vec!["static-sid".to_string()]);
+        assert_eq!(hits[0].1["model"], "gemini-decision-2");
+        assert!(hits[0].1.get("stream").is_none());
+    }
+
+    // 2. Chat endpoint against decision-only openai model fails fast with 400 (0 upstream chat hits).
+    let chat_fail = client
+        .post(format!("{base}/v1/chat/completions"))
+        .header("authorization", format!("Bearer {}", gw.key))
+        .json(&json!({
+            "model": "decision-oa",
+            "stream": false,
+            "messages": [{ "role": "user", "content": "hi" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chat_fail.status(), 400);
+    assert_eq!(chat_hits.load(Ordering::SeqCst), 0);
+
+    // 3. /healthz/upstream probes the decision-only openai model via /v1/systemone -> ok:true!
+    let probe = client
+        .post(format!("{base}/healthz/upstream"))
+        .json(&json!({ "model": "decision-oa" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), 200);
+    let probe_json: Value = probe.json().await.unwrap();
+    assert_eq!(probe_json["results"][0]["ok"], true);
+
+    // 4. Route ticket with `decisions` scope allows clean requests and blocks PII in `questions`.
+    let snap = gw.snapshot.read().clone();
+    let ticket = gw
+        .tickets
+        .mint(
+            serde_json::from_value(json!({
+                "sessionId": "sys1-http-sess",
+                "executionFingerprint": "fp-sys1-http",
+                "credentialAffinity": "session-sticky",
+                "routePolicy": "gateway-required",
+                "operations": ["decisions"],
+                "modelBindings": { "decision-oa": "gemini-decision-2" },
+                "candidates": [{ "deploymentId": "aiden-oa", "modelId": "gemini-decision-2" }]
+            }))
+            .unwrap(),
+            snap.as_ref(),
+            now_ms(),
+        )
+        .unwrap();
+    let pii_blocked = client
+        .post(format!("{base}/v1/systemone"))
+        .header("authorization", format!("Bearer {}", ticket.secret))
+        .json(&json!({
+            "model": "decision-oa",
+            "input": [{ "type": "text", "text": "hello" }],
+            "questions": { "q": { "type": "noul", "instructions": "Email alice@example.com?" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pii_blocked.status(), 400);
+
+    let ticket_ok = client
+        .post(format!("{base}/v1/systemone"))
+        .header("authorization", format!("Bearer {}", ticket.secret))
+        .json(&json!({
+            "model": "decision-oa",
+            "input": [{ "type": "text", "text": "hello" }],
+            "questions": { "q": { "type": "noul", "instructions": "Is this a greeting?" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket_ok.status(), 200);
+
+    // 5. OpenAI provider with apiFlavor="responses" still serves POST /v1/systemone.
+    let resp_flavor_ok = client
+        .post(format!("{base}/v1/systemone"))
+        .header("authorization", format!("Bearer {}", gw.key))
+        .json(&json!({
+            "model": "decision-resp",
+            "input": [{ "type": "text", "text": "hello" }],
+            "questions": { "q": { "type": "noul", "instructions": "Is this a greeting?" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_flavor_ok.status(), 200);
+
+    // 6. HTTP 200 -4003 schema error releases a tight route-ticket token reservation
+    //    so a subsequent valid call still fits within the ticket budget.
+    let tight_ticket = gw
+        .tickets
+        .mint(
+            serde_json::from_value(json!({
+                "sessionId": "sys1-tight-budget",
+                "executionFingerprint": "fp-sys1-tight",
+                "credentialAffinity": "session-sticky",
+                "routePolicy": "gateway-required",
+                "operations": ["decisions"],
+                "budget": { "maxTokens": 60 },
+                "modelBindings": { "decision-oa": "gemini-decision-2" },
+                "candidates": [{ "deploymentId": "aiden-oa", "modelId": "gemini-decision-2" }]
+            }))
+            .unwrap(),
+            snap.as_ref(),
+            now_ms(),
+        )
+        .unwrap();
+    let err_200 = client
+        .post(format!("{base}/v1/systemone"))
+        .header("authorization", format!("Bearer {}", tight_ticket.secret))
+        .json(&json!({
+            "model": "decision-oa",
+            "input": [{ "type": "text", "text": "hello" }],
+            "questions": { "trigger_4003": { "type": "noul", "instructions": "bad?" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(err_200.status(), 200);
+    let err_200_json: Value = err_200.json().await.unwrap();
+    assert_eq!(err_200_json["code"], -4003);
+
+    // If the -4003 reservation leaked, this call would fail with 429 budget exceeded.
+    let after_release = client
+        .post(format!("{base}/v1/systemone"))
+        .header("authorization", format!("Bearer {}", tight_ticket.secret))
+        .json(&json!({
+            "model": "decision-oa",
+            "input": [{ "type": "text", "text": "hello" }],
+            "questions": { "q": { "type": "noul", "instructions": "ok?" } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_release.status(), 200);
+
+    up_task.abort();
+}

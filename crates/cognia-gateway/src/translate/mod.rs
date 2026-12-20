@@ -86,6 +86,9 @@ pub fn request_from_ir(protocol: &str, ir: &ChatIR) -> Result<Value, NotTranslat
         "responses" => Ok(responses::request_from_ir(ir)),
         "anthropic" => Ok(anthropic::from_ir(ir)),
         "google" | "gemini" => gemini::from_ir(ir),
+        "systemone" => Err(NotTranslatable::new(
+            "decision-only upstream protocol \"systemone\" requires POST /v1/systemone",
+        )),
         other => Err(NotTranslatable::new(format!(
             "upstream protocol \"{other}\" is not executable by the gateway"
         ))),

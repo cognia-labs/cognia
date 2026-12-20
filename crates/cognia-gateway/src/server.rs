@@ -66,7 +66,7 @@ use super::count_tokens::estimate_input_tokens;
 use super::execute::{
     candidates_from_entries, count_tokens_url, embeddings_url, expand_for_ticket,
     is_executable_provider, record_key_success, resolve_candidates, rewrite_model,
-    strip_request_fields, Candidate, KeyRotationMap, SseDeframer,
+    strip_request_fields, systemone_url, Candidate, KeyRotationMap, SseDeframer,
 };
 use super::keyed_rate_limit::KeyedRateLimiter;
 use super::session_key::derive_session_id;
@@ -553,6 +553,8 @@ fn body_has_no_leaking_pii(body: &Value) -> bool {
     [
         "messages",
         "input",
+        "state",
+        "questions",
         "instructions",
         "system",
         "tools",
@@ -878,6 +880,7 @@ fn app_router(state: AppState) -> Router {
         .route("/v1/messages/{*subpath}", post(anthropic_messages))
         .route("/v1/embeddings", post(openai_embeddings))
         .route("/v1/responses", post(openai_responses))
+        .route("/v1/systemone", post(systemone_decisions))
         .merge(ollama::routes())
         .merge(gemini::routes())
         .merge(media::routes())
@@ -1092,13 +1095,49 @@ async fn healthz_upstream(
     }
 }
 
+/// True when a candidate can only answer SystemOne / Decisions requests
+/// (either `protocol == "systemone"` or its published `supportedEndpoints`
+/// exclusively name `/systemone` / `/decisions` paths).
+fn is_decision_only_candidate(candidate: &Candidate) -> bool {
+    if candidate.provider.protocol == "systemone" {
+        return true;
+    }
+    let Some(metadata) = candidate
+        .provider
+        .model_metadata
+        .iter()
+        .find(|m| m.id == candidate.model_id)
+    else {
+        return false;
+    };
+    let endpoints = metadata
+        .fields
+        .get("supportedEndpoints")
+        .or_else(|| metadata.fields.get("supported_endpoints"))
+        .and_then(Value::as_array);
+    match endpoints {
+        Some(list) if !list.is_empty() => list.iter().all(|ep| {
+            ep.as_str().is_some_and(|s| {
+                let lower = s.trim().trim_end_matches('/').to_ascii_lowercase();
+                lower.ends_with("/systemone") || lower.ends_with("/decisions")
+            })
+        }),
+        _ => false,
+    }
+}
+
 /// Fire one minimal upstream call for a candidate and classify the outcome.
 async fn probe_candidate(
     state: &AppState,
     cfg: &GatewayConfig,
     candidate: &Candidate,
 ) -> (bool, Option<u16>, Option<String>) {
-    let mut body = minimal_probe_body(&candidate.provider.protocol, &candidate.model_id);
+    let effective_protocol = if is_decision_only_candidate(candidate) {
+        "systemone"
+    } else {
+        candidate.provider.protocol.as_str()
+    };
+    let mut body = minimal_probe_body(effective_protocol, &candidate.model_id);
     strip_request_fields(
         &mut body,
         source_provider_id(candidate),
@@ -1106,7 +1145,7 @@ async fn probe_candidate(
         &cfg.field_strip_allow,
     );
     let url = super::execute::upstream_url_for(
-        &candidate.provider.protocol,
+        effective_protocol,
         &candidate.provider.base_url,
         &candidate.model_id,
         false,
@@ -1124,6 +1163,13 @@ async fn probe_candidate(
         Ok(resp) => {
             let status = resp.status().as_u16();
             if status < 400 {
+                if effective_protocol == "systemone" {
+                    let text = resp.text().await.unwrap_or_default();
+                    let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    if !parsed.get("answers").is_some_and(Value::is_object) {
+                        return classify_probe_failure(status, &text);
+                    }
+                }
                 (true, Some(status), None)
             } else {
                 classify_probe_failure(status, &resp.text().await.unwrap_or_default())
@@ -1156,6 +1202,15 @@ fn classify_probe_failure(status: u16, body: &str) -> (bool, Option<u16>, Option
 
 /// A one-token probe body in the candidate's wire protocol.
 fn minimal_probe_body(protocol: &str, model_id: &str) -> Value {
+    if protocol == "systemone" {
+        return json!({
+            "model": model_id,
+            "input": [{ "type": "text", "text": "ping" }],
+            "questions": {
+                "ping": { "type": "noul", "instructions": "Is this a ping?" }
+            }
+        });
+    }
     if matches!(protocol, "google" | "gemini") {
         return json!({"contents":[{"role":"user","parts":[{"text":"ping"}]}],"generationConfig":{"maxOutputTokens":1}});
     }
@@ -1254,6 +1309,7 @@ fn ticket_operation_for_route(route: &str) -> Option<TicketOperation> {
         path if path.starts_with("/v1/messages/") => Some(TicketOperation::Chat),
         "/v1/embeddings" => Some(TicketOperation::Embeddings),
         "/v1/responses" => Some(TicketOperation::Responses),
+        "/v1/systemone" => Some(TicketOperation::Decisions),
         _ => None,
     }
 }
@@ -1808,8 +1864,60 @@ fn model_document(id: &str, provider: &crate::snapshot::ProviderSnapshot, concre
         if let Some(value) = metadata.fields.get("maxOutputTokens") {
             out["max_tokens"] = value.clone();
         }
+        if let Some(value) = metadata.fields.get("supportedEndpoints") {
+            out["supported_endpoints"] = value.clone();
+        }
+    }
+    if provider.protocol == "systemone" {
+        if out.get("supportedEndpoints").is_none() && out.get("supported_endpoints").is_none() {
+            out["supportedEndpoints"] = json!(["/v1/systemone"]);
+            out["supported_endpoints"] = json!(["/v1/systemone"]);
+        }
+        if out.get("supportsDecisions").is_none() {
+            out["supportsDecisions"] = json!(true);
+        }
+        if out.get("supportsStreaming").is_none() && out.get("is_stream").is_none() {
+            out["supportsStreaming"] = json!(false);
+            out["is_stream"] = json!(false);
+        }
     }
     out
+}
+
+/// Forward inbound semantic headers without duplicating any header already
+/// stamped by the provider transport (`static_headers` or `auth_header_name`).
+fn forward_semantic_headers(
+    mut req: reqwest::RequestBuilder,
+    candidate: &Candidate,
+    inbound_headers: &[(String, String)],
+    skip_anthropic_version: bool,
+) -> reqwest::RequestBuilder {
+    let transport = candidate.provider.transport.as_ref();
+    for (name, value) in inbound_headers {
+        if skip_anthropic_version && name == "anthropic-version" {
+            continue;
+        }
+        let declared = transport.is_some_and(|profile| {
+            profile
+                .forwarded_semantic_headers
+                .iter()
+                .any(|extra| extra.eq_ignore_ascii_case(name))
+        });
+        let host_owned = transport.is_some_and(|profile| {
+            profile
+                .auth_header_name
+                .as_deref()
+                .is_some_and(|auth| auth.eq_ignore_ascii_case(name))
+                || profile
+                    .static_headers
+                    .iter()
+                    .any(|(header, _)| header.eq_ignore_ascii_case(name))
+        });
+        if !host_owned && (crate::header_policy::is_forwardable_semantic_header(name) || declared) {
+            req = req.header(name, value);
+        }
+    }
+    req
 }
 
 /// Walk message content, including tool results, but never JSON tool schemas,
@@ -1969,6 +2077,11 @@ fn tools_require_strict(tools: &Value) -> bool {
 /// Enforce only published model facts; absent limits remain absent. Input
 /// estimates use the same gateway estimator as ticket reservations/count_tokens.
 fn apply_model_limits(body: &mut Value, candidate: &Candidate) -> Result<(), String> {
+    if is_decision_only_candidate(candidate) {
+        return Err(
+            "selected model only supports SystemOne decisions (POST /v1/systemone)".into(),
+        );
+    }
     request_output_limit_field(body, &candidate.provider.protocol)?;
     let Some(metadata) = candidate
         .provider
@@ -2486,30 +2599,9 @@ async fn anthropic_count_tokens_inner(
     ) {
         req = req.header(name, value);
     }
-    // Always same-protocol here, so semantic headers forward as on chat.
-    let transport_extra: Vec<&str> = candidate
-        .provider
-        .transport
-        .as_ref()
-        .map(|t| {
-            t.forwarded_semantic_headers
-                .iter()
-                .map(String::as_str)
-                .collect()
-        })
-        .unwrap_or_default();
-    for (name, value) in &ctx.inbound_headers {
-        if name == "anthropic-version" {
-            continue;
-        }
-        let semantic = crate::header_policy::is_forwardable_semantic_header(name)
-            || transport_extra
-                .iter()
-                .any(|extra| extra.eq_ignore_ascii_case(name));
-        if semantic {
-            req = req.header(name, value);
-        }
-    }
+    // Always same-protocol here, so semantic headers forward as on chat
+    // without duplicating host-owned static/auth headers.
+    req = forward_semantic_headers(req, &candidate, &ctx.inbound_headers, true);
 
     let resp = match req.send().await {
         Ok(resp) => resp,
@@ -2733,7 +2825,9 @@ async fn openai_embeddings_inner(
         }
     }
     .into_iter()
-    .filter(|candidate| candidate.provider.protocol == "openai")
+    .filter(|candidate| {
+        candidate.provider.protocol == "openai" && !is_decision_only_candidate(candidate)
+    })
     .collect();
     let lease_scope = ticket.as_ref().map(|ticket| {
         super::execute::ticket_lease_scope(
@@ -2883,30 +2977,7 @@ async fn openai_embeddings_inner(
         ) {
             req = req.header(name, value);
         }
-        for (name, value) in &ctx.inbound_headers {
-            let transport = candidate.provider.transport.as_ref();
-            let declared = transport.is_some_and(|profile| {
-                profile
-                    .forwarded_semantic_headers
-                    .iter()
-                    .any(|extra| extra.eq_ignore_ascii_case(name))
-            });
-            let host_owned = transport.is_some_and(|profile| {
-                profile
-                    .auth_header_name
-                    .as_deref()
-                    .is_some_and(|auth| auth.eq_ignore_ascii_case(name))
-                    || profile
-                        .static_headers
-                        .iter()
-                        .any(|(header, _)| header.eq_ignore_ascii_case(name))
-            });
-            if !host_owned
-                && (crate::header_policy::is_forwardable_semantic_header(name) || declared)
-            {
-                req = req.header(name, value);
-            }
-        }
+        req = forward_semantic_headers(req, candidate, &ctx.inbound_headers, false);
 
         // Reserved here and nowhere earlier: every bail above this line sent
         // nothing, so there is nothing to settle for them.
@@ -3209,6 +3280,730 @@ async fn openai_embeddings_inner(
         attempts_made,
         ledger_run_id.as_deref(),
     )
+}
+
+/// Native SystemOne decision relay (`POST /v1/systemone`). Non-streaming JSON
+/// only: rejects `stream: true`, strips `stream: false` (upstream SystemOne
+/// rejects even `stream: false` inside HTTP 200), validates `model` +
+/// `questions` + `input`/`state`, and forwards to `systemone` or OpenAI-compat
+/// upstream providers.
+async fn systemone_decisions(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<ReqCtx>,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut perf = cognia_instrument::guard("gateway.systemone");
+    perf.fail();
+    let (response, succeeded) = systemone_decisions_inner(state, ctx, body).await;
+    perf.set_ok(succeeded);
+    response
+}
+
+async fn systemone_decisions_inner(
+    state: AppState,
+    ctx: ReqCtx,
+    mut body: Value,
+) -> (Response, bool) {
+    let state = state.for_request(&ctx);
+    if let Some(refusal) = virtual_model_refusal(&state, &ctx, &body) {
+        return (refusal, false);
+    }
+    let format = InboundFormat::OpenAiChat;
+    if ctx.ticket.is_some() && !value_has_no_leaking_pii(&body) {
+        return (
+            logged_error(
+                &state,
+                &ctx,
+                format,
+                StatusCode::BAD_REQUEST,
+                "pii_blocked",
+                "recognized sensitive data must be redacted before sending this task to the model",
+                None,
+            ),
+            false,
+        );
+    }
+    let cfg = state.config.read().clone();
+    let snapshot = state.snapshot.read().clone();
+    let Some(snapshot) = snapshot else {
+        return (
+            logged_error(
+                &state,
+                &ctx,
+                format,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "overloaded_error",
+                "no routing snapshot yet — open the Cognia window once so it can publish providers",
+                None,
+            ),
+            false,
+        );
+    };
+
+    let Some(model) = body["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return (
+            logged_error(
+                &state,
+                &ctx,
+                format,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "model is required",
+                None,
+            ),
+            false,
+        );
+    };
+
+    if let Some(stream_val) = body.get("stream") {
+        if stream_val != &Value::Bool(false) {
+            return (
+                logged_error(
+                    &state,
+                    &ctx,
+                    format,
+                    StatusCode::BAD_REQUEST,
+                    "unsupported_stream",
+                    "SystemOne only supports non-streaming JSON requests",
+                    Some(&model),
+                ),
+                false,
+            );
+        }
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("stream");
+        }
+    }
+
+    let has_input = body
+        .get("input")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let has_state = body.get("state").is_some_and(|v| !v.is_null());
+    if !has_input && !has_state {
+        return (
+            logged_error(
+                &state,
+                &ctx,
+                format,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "non-empty input array (or state) is required",
+                Some(&model),
+            ),
+            false,
+        );
+    }
+    let has_questions = body
+        .get("questions")
+        .and_then(Value::as_object)
+        .is_some_and(|q| !q.is_empty());
+    if !has_questions {
+        return (
+            logged_error(
+                &state,
+                &ctx,
+                format,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "non-empty questions object is required",
+                Some(&model),
+            ),
+            false,
+        );
+    }
+
+    let ticket = ctx.ticket.clone();
+    if ticket.is_none() {
+        if let Some(resp) = exposure_guard(&state, &ctx, format, &cfg, &model) {
+            return (resp, false);
+        }
+    }
+    let resolved = if let Some(ticket) = &ticket {
+        match ticket.resolve_model(&model) {
+            Some(resolved) => Some(resolved),
+            None => {
+                return (
+                    logged_error(
+                        &state,
+                        &ctx,
+                        format,
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request_error",
+                        &format!("model \"{model}\" is not bound by this route ticket"),
+                        Some(&model),
+                    ),
+                    false,
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    let wait = Duration::from_millis(cfg.concurrency_wait_ms as u64);
+    let _gw_slot = match state
+        .concurrency
+        .acquire(&gw_gate_key(&ctx), cfg.max_concurrent_per_key, wait)
+        .await
+    {
+        Ok(slot) => slot,
+        Err(()) => return (concurrency_rejected(&state, &ctx, format, Some(&model)), false),
+    };
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let base: Vec<Candidate> = match &ticket {
+        Some(ticket) => {
+            ticket_base_candidates(&snapshot, ticket, resolved.as_deref(), Some(&model))
+        }
+        None => {
+            route_candidates(&state, &snapshot, &cfg, &model, &body, "gateway-systemone").await
+        }
+    }
+    .into_iter()
+    .filter(|candidate| {
+        matches!(
+            candidate.provider.protocol.as_str(),
+            "systemone" | "openai" | "responses"
+        )
+    })
+    .collect();
+    let lease_scope = ticket.as_ref().map(|ticket| {
+        super::execute::ticket_lease_scope(
+            ticket,
+            base.first()
+                .map(|candidate| {
+                    candidate
+                        .provider
+                        .deployment_id
+                        .as_deref()
+                        .unwrap_or(&candidate.provider.id)
+                })
+                .unwrap_or(""),
+        )
+    });
+    let candidates = match &ticket {
+        Some(ticket) => expand_for_ticket(
+            base,
+            ticket.credential_affinity,
+            &state.leases,
+            lease_scope.as_deref().expect("ticket scope"),
+            &state.key_rotation,
+            &state.key_cooldown,
+            now_ms,
+        ),
+        None => expand_gateway_pools(
+            &state,
+            &cfg,
+            base,
+            now_ms,
+            Some(&format!(
+                "{}:systemone",
+                ctx.key_id.as_deref().unwrap_or("")
+            )),
+        ),
+    };
+    if candidates.is_empty() {
+        let status = if ticket.is_some() || crate::route_planner::model_is_known(&snapshot, &model)
+        {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        let response = logged_error(
+            &state,
+            &ctx,
+            format,
+            status,
+            "invalid_request_error",
+            &format!("SystemOne model \"{model}\" matches no enabled SystemOne or OpenAI-compatible provider"),
+            Some(&model),
+        );
+        return (
+            with_retry_after(
+                response,
+                route_retry_after_ms(&snapshot, &state.key_cooldown, &model, now_ms),
+            ),
+            false,
+        );
+    }
+
+    let mut failures: Vec<String> = Vec::new();
+    let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
+    let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
+    let ledger_enabled =
+        state.runs.passthrough_ledger_enabled() && !privacy::is_internal(&state, &ctx);
+    let ledger_bridge = state.runs.bridge();
+    let ledger_key_name = ledger_key_name_of(&state, &ctx);
+    let mut ledger_header =
+        crate::passthrough_ledger::LedgerHeader::Bypassed("surface_off".to_string());
+    let mut ledger_run_id: Option<String> = None;
+    let mut attempts_made: usize = 0;
+
+    for (attempt_index, candidate) in candidates.iter().take(attempt_limit).enumerate() {
+        let started = Instant::now();
+        let _up_slot = match state
+            .concurrency
+            .acquire(
+                &up_gate_key(candidate),
+                cfg.max_concurrent_per_upstream_key,
+                wait,
+            )
+            .await
+        {
+            Ok(slot) => slot,
+            Err(()) => {
+                failures.push(format!(
+                    "{}: upstream concurrency limit reached",
+                    candidate.provider.id
+                ));
+                continue;
+            }
+        };
+        let _in_flight = state.in_flight.enter(source_provider_id(candidate));
+
+        let mut upstream_body = rewrite_model(&body, &candidate.model_id);
+        upstream_body =
+            match privacy::prepare_provider_body(&state, &ctx, candidate, upstream_body).await {
+                Ok(body) => body,
+                Err(response) => {
+                    emit_request_log_ctx(
+                        state.host.as_ref(),
+                        &ctx,
+                        Some(&model),
+                        Some(&candidate.provider.id),
+                        response.status().as_u16(),
+                        ctx.started_at.elapsed().as_millis() as u64,
+                        None,
+                        None,
+                        Some("gateway provider middleware rejected request"),
+                        false,
+                        Some(candidate),
+                    );
+                    return (*response, false);
+                }
+            };
+        if ctx.ticket.is_some() && !value_has_no_leaking_pii(&upstream_body) {
+            return (
+                logged_error(
+                    &state,
+                    &ctx,
+                    format,
+                    StatusCode::BAD_REQUEST,
+                    "pii_blocked",
+                    "recognized sensitive data must be redacted before sending this task to the model",
+                    Some(&model),
+                ),
+                false,
+            );
+        }
+        strip_request_fields(
+            &mut upstream_body,
+            source_provider_id(candidate),
+            &cfg.stripped_request_fields,
+            &cfg.field_strip_allow,
+        );
+        let url = systemone_url(&candidate.provider.base_url);
+        let mut req = state.http.post(&url).json(&upstream_body);
+        req = apply_timeout(req, &cfg);
+        for (name, value) in super::execute::upstream_headers_for(
+            "systemone",
+            candidate.provider.transport.as_ref(),
+            candidate.provider.api_key.as_deref(),
+            None,
+        ) {
+            req = req.header(name, value);
+        }
+        req = forward_semantic_headers(req, candidate, &ctx.inbound_headers, false);
+
+        let has_more_candidates = attempt_index + 1 < attempt_limit;
+        let reservation = crate::passthrough_ledger::reserve(
+            ledger_bridge.clone(),
+            ledger_enabled,
+            crate::passthrough_ledger::ReserveRequest {
+                kind: crate::passthrough_ledger::CallKind::Embeddings,
+                request_id: ctx.request_id.clone(),
+                attempt: attempt_index,
+                provider_id: source_provider_id(candidate).to_string(),
+                model_id: candidate.model_id.clone(),
+                requested_model: model.clone(),
+                key_id: ctx.key_id.clone(),
+                key_name: ledger_key_name.clone(),
+                estimated_input_tokens: estimate_input_tokens(&upstream_body),
+                max_output_tokens: Some(0),
+            },
+        )
+        .await;
+        let ledgered = match reservation {
+            crate::passthrough_ledger::ReserveVerdict::Ledgered { run_id, attempt_id } => {
+                ledger_header = crate::passthrough_ledger::LedgerHeader::Ledgered;
+                ledger_run_id = Some(run_id.clone());
+                Some(crate::passthrough_ledger::LedgeredAttempt { run_id, attempt_id })
+            }
+            crate::passthrough_ledger::ReserveVerdict::Bypassed { reason } => {
+                ledger_header = crate::passthrough_ledger::LedgerHeader::Bypassed(reason);
+                None
+            }
+            crate::passthrough_ledger::ReserveVerdict::Refused { code, reasons } => {
+                return (
+                    ledger_refusal(
+                        &state,
+                        &ctx,
+                        format,
+                        &model,
+                        &code,
+                        &reasons,
+                        attempts_made,
+                        ledger_run_id.as_deref(),
+                    ),
+                    false,
+                );
+            }
+        };
+        let ledgered_booked = ledgered.is_some();
+        attempts_made += 1;
+
+        let resp = match req.send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let message = format!("connect error: {err}");
+                settle_attempt(
+                    &ledger_bridge,
+                    ledgered,
+                    crate::passthrough_ledger::AttemptOutcome::Failed(
+                        crate::passthrough_ledger::FailureClass::NotSent,
+                    ),
+                    Default::default(),
+                    Some(message.clone()),
+                    !has_more_candidates,
+                );
+                emit_outcome_with_meta(
+                    state.host.as_ref(),
+                    candidate,
+                    false,
+                    started,
+                    None,
+                    Some(&message),
+                    None,
+                    None,
+                    Some(&ctx.request_id),
+                    ledgered_booked,
+                    Some(attempt_index),
+                    false,
+                );
+                wait_before_retry(
+                    &cfg,
+                    attempt_index,
+                    None,
+                    &mut retry_wait_remaining_ms,
+                    attempt_index + 1 < attempt_limit,
+                )
+                .await;
+                failures.push(format!("{}: {message}", candidate.provider.id));
+                continue;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        if status >= 400 {
+            let headers = resp.headers().clone();
+            let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
+            let unified = headers
+                .get("anthropic-ratelimit-unified-reset")
+                .and_then(|v| v.to_str().ok());
+            let text = resp.text().await.unwrap_or_default();
+            let retry_after_ms = record_upstream_cooldown(
+                &state,
+                &cfg,
+                candidate,
+                status,
+                retry_after,
+                unified,
+                &text,
+                now_ms,
+            );
+            let message = safe_upstream_error_summary(status, retry_after, &text);
+            let auth_failure = status == 401 || status == 403;
+            let auth_failover_allowed = ctx
+                .ticket
+                .as_ref()
+                .is_some_and(|ticket| ticket.allow_auth_failover);
+            let will_retry = cfg.should_retry(status) && (!auth_failure || auth_failover_allowed);
+            settle_attempt(
+                &ledger_bridge,
+                ledgered,
+                crate::passthrough_ledger::AttemptOutcome::Failed(
+                    crate::passthrough_ledger::FailureClass::of_status(status),
+                ),
+                Default::default(),
+                Some(format!("HTTP {status}")),
+                !(will_retry && has_more_candidates),
+            );
+            emit_outcome_with_meta(
+                state.host.as_ref(),
+                candidate,
+                false,
+                started,
+                None,
+                Some(&message),
+                retry_after_ms,
+                None,
+                Some(&ctx.request_id),
+                ledgered_booked,
+                Some(attempt_index),
+                false,
+            );
+            if will_retry {
+                wait_before_retry(
+                    &cfg,
+                    attempt_index,
+                    retry_after_ms,
+                    &mut retry_wait_remaining_ms,
+                    attempt_index + 1 < attempt_limit,
+                )
+                .await;
+                failures.push(format!("{}: {message}", candidate.provider.id));
+                continue;
+            }
+            let response = logged_error(
+                &state,
+                &ctx,
+                format,
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                "invalid_request_error",
+                &message,
+                Some(&model),
+            );
+            return (
+                with_ledger_headers(
+                    response,
+                    &ledger_header,
+                    attempts_made,
+                    ledger_run_id.as_deref(),
+                ),
+                false,
+            );
+        }
+
+        let upstream: Value = match resp.json().await {
+            Ok(value) => value,
+            Err(err) => {
+                let message = format!("invalid upstream JSON: {err}");
+                settle_attempt(
+                    &ledger_bridge,
+                    ledgered,
+                    crate::passthrough_ledger::AttemptOutcome::Unknown,
+                    Default::default(),
+                    Some(message.clone()),
+                    true,
+                );
+                emit_outcome_with_meta(
+                    state.host.as_ref(),
+                    candidate,
+                    false,
+                    started,
+                    None,
+                    Some(&message),
+                    None,
+                    None,
+                    Some(&ctx.request_id),
+                    ledgered_booked,
+                    Some(attempt_index),
+                    false,
+                );
+                let response = logged_error(
+                    &state,
+                    &ctx,
+                    format,
+                    StatusCode::BAD_GATEWAY,
+                    "api_error",
+                    &message,
+                    Some(&model),
+                );
+                return (
+                    with_ledger_headers(
+                        response,
+                        &ledger_header,
+                        attempts_made,
+                        ledger_run_id.as_deref(),
+                    ),
+                    false,
+                );
+            }
+        };
+
+        // SystemOne upstreams can report schema rejections inside HTTP 200 JSON
+        // (e.g. `{ "code": -4003, "message": "request does not match configured schema" }`)
+        // without an `answers` object. Forward the upstream JSON faithfully,
+        // release any route-ticket token reservation (since middleware only
+        // auto-releases non-2xx responses), and record failure metrics/outcomes.
+        let schema_error = (!upstream.get("answers").is_some_and(Value::is_object)).then(|| {
+            let code = upstream
+                .get("code")
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let detail = upstream["message"]
+                .as_str()
+                .unwrap_or("SystemOne response missing answers object");
+            format!("upstream schema error (code {code}): {detail}")
+        });
+        if let Some(error_msg) = schema_error {
+            if ctx.ticket.is_some() {
+                state.tickets.release_reservation(&ctx.request_id);
+            }
+            settle_attempt(
+                &ledger_bridge,
+                ledgered,
+                crate::passthrough_ledger::AttemptOutcome::Failed(
+                    crate::passthrough_ledger::FailureClass::InvalidRequest,
+                ),
+                Default::default(),
+                Some(error_msg.clone()),
+                true,
+            );
+            emit_outcome_with_meta(
+                state.host.as_ref(),
+                candidate,
+                false,
+                started,
+                None,
+                Some(&error_msg),
+                None,
+                None,
+                Some(&ctx.request_id),
+                ledgered_booked,
+                Some(attempt_index),
+                false,
+            );
+            emit_request_log_ctx(
+                state.host.as_ref(),
+                &ctx,
+                Some(&model),
+                Some(&candidate.provider.id),
+                200,
+                ctx.started_at.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(&error_msg),
+                false,
+                Some(candidate),
+            );
+            return (
+                with_ledger_headers(
+                    Json(upstream).into_response(),
+                    &ledger_header,
+                    attempts_made,
+                    ledger_run_id.as_deref(),
+                ),
+                false,
+            );
+        }
+
+        let input_tokens = upstream["usage"]["total_input_tokens"]
+            .as_u64()
+            .or_else(|| upstream["usage"]["prompt_tokens"].as_u64())
+            .or_else(|| upstream["usage"]["input_tokens"].as_u64())
+            .or_else(|| upstream["usage"]["total_tokens"].as_u64());
+        let output_tokens = upstream["usage"]["total_output_tokens"]
+            .as_u64()
+            .or_else(|| upstream["usage"]["completion_tokens"].as_u64())
+            .or_else(|| upstream["usage"]["output_tokens"].as_u64())
+            .or(Some(0));
+        if let Some(ticket) = &ticket {
+            if matches!(
+                ticket.credential_affinity,
+                TicketAffinity::SessionSticky | TicketAffinity::StickyWithFailover
+            ) {
+                state.leases.acquire(
+                    &super::execute::ticket_lease_scope(
+                        ticket,
+                        candidate
+                            .provider
+                            .deployment_id
+                            .as_deref()
+                            .unwrap_or(&candidate.provider.id),
+                    ),
+                    candidate
+                        .provider
+                        .deployment_id
+                        .as_deref()
+                        .unwrap_or(&candidate.provider.id),
+                    &super::execute::candidate_credential_identity(candidate),
+                    now_ms,
+                );
+            }
+        }
+        settle_attempt(
+            &ledger_bridge,
+            ledgered,
+            crate::passthrough_ledger::AttemptOutcome::Succeeded,
+            systemone_usage(input_tokens, output_tokens),
+            None,
+            true,
+        );
+        emit_outcome_with_meta(
+            state.host.as_ref(),
+            candidate,
+            true,
+            started,
+            Some((input_tokens, output_tokens)),
+            None,
+            None,
+            None,
+            Some(&ctx.request_id),
+            ledgered_booked,
+            Some(attempt_index),
+            false,
+        );
+        log_success(
+            &state,
+            &ctx,
+            &model,
+            candidate,
+            ctx.started_at.elapsed().as_millis() as u64,
+            input_tokens,
+            output_tokens,
+            false,
+        );
+        return (
+            with_ledger_headers(
+                Json(upstream).into_response(),
+                &ledger_header,
+                attempts_made,
+                ledger_run_id.as_deref(),
+            ),
+            true,
+        );
+    }
+
+    (
+        with_ledger_headers(
+            all_failed(&state, &ctx, format, &model, &failures),
+            &ledger_header,
+            attempts_made,
+            ledger_run_id.as_deref(),
+        ),
+        false,
+    )
+}
+
+fn systemone_usage(
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+) -> crate::passthrough_ledger::AttemptUsage {
+    match input_tokens {
+        Some(input) => crate::passthrough_ledger::AttemptUsage {
+            input_tokens: Some(input),
+            output_tokens: Some(output_tokens.unwrap_or(0)),
+            ..Default::default()
+        },
+        None => crate::passthrough_ledger::AttemptUsage::default(),
+    }
 }
 
 /// The usage an embeddings answer settles with.
@@ -5105,33 +5900,10 @@ async fn handle_chat_once_inner(
         }
         // R2: forward inbound SEMANTIC headers on same-protocol routes — the
         // built-in allowlist (anthropic-*, x-claude-code-*, x-stainless-*,
-        // x-app) plus the transport's declared extras. Auth/hop-by-hop/etc.
-        // were already stripped at capture. anthropic-version was handled
-        // above; skip it here to avoid duplicates.
+        // x-app) plus the transport's declared extras — without duplicating any
+        // host-owned static or custom-auth header.
         if passthrough {
-            let transport_extra: Vec<&str> = candidate
-                .provider
-                .transport
-                .as_ref()
-                .map(|t| {
-                    t.forwarded_semantic_headers
-                        .iter()
-                        .map(String::as_str)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for (name, value) in &ctx.inbound_headers {
-                if name == "anthropic-version" {
-                    continue;
-                }
-                let semantic = crate::header_policy::is_forwardable_semantic_header(name)
-                    || transport_extra
-                        .iter()
-                        .any(|extra| extra.eq_ignore_ascii_case(name));
-                if semantic {
-                    req = req.header(name, value);
-                }
-            }
+            req = forward_semantic_headers(req, candidate, &ctx.inbound_headers, true);
         }
 
         // Reserved here and nowhere earlier: every bail above this line sent
@@ -11197,6 +11969,333 @@ mod router_fusion_server_tests {
             after_dispatch_err > before_dispatch_err,
             "dropped gateway.chat.dispatch guard must not count as success"
         );
+    }
+
+    #[tokio::test]
+    async fn systemone_route_relays_decisions_strips_stream_false_and_enforces_ticket_scope() {
+        let seen_bodies: Arc<parking_lot::Mutex<Vec<Value>>> = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen_sessions: Arc<parking_lot::Mutex<Vec<Vec<String>>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let b = seen_bodies.clone();
+        let s = seen_sessions.clone();
+        let upstream = Router::new().route(
+            "/v1/systemone",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let b = b.clone();
+                let s = s.clone();
+                async move {
+                    b.lock().push(body.clone());
+                    let vals = headers
+                        .get_all("x-aiden-session-id")
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(String::from))
+                        .collect();
+                    s.lock().push(vals);
+                    Json(json!({
+                        "model": body["model"],
+                        "answers": { "greeting": { "type": "noul", "noul": 0.99, "confidence": 0.99 } },
+                        "usage": { "total_input_tokens": 70, "total_output_tokens": 0, "total_tokens": 70 }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let snapshot: RoutingSnapshot = serde_json::from_value(json!({
+            "aliases": [
+                { "alias": "judge", "entries": [{ "providerId": "sys1", "modelId": "gemini-decision-2" }] }
+            ],
+            "providers": [
+                {
+                    "id": "sys1",
+                    "deploymentId": "sys1",
+                    "protocol": "systemone",
+                    "baseUrl": format!("http://{addr}/v1"),
+                    "apiKey": "up-key",
+                    "enabled": true,
+                    "models": ["gemini-decision-2"],
+                    "transport": {
+                        "authScheme": "bearer",
+                        "staticHeaders": [["x-aiden-session-id", "static-sess"]],
+                        "forwardedSemanticHeaders": ["x-aiden-session-id"]
+                    }
+                }
+            ],
+            "generatedAtMs": 1
+        }))
+        .unwrap();
+        let gw = gateway_with(
+            Arc::new(crate::brain_bridge::RecordingBrainBridge::new()),
+            false,
+            false,
+            Some(snapshot),
+        );
+
+        // 1. Happy path: strips `stream: false`, deduplicates `x-aiden-session-id`, rewrites model.
+        let mut req = request(
+            "POST",
+            "/v1/systemone",
+            Some(SECRET),
+            Some(json!({
+                "model": "judge",
+                "stream": false,
+                "input": [{ "type": "text", "text": "Good morning!" }],
+                "questions": { "greeting": { "type": "noul", "instructions": "Is this a greeting?" } }
+            })),
+        );
+        req.headers_mut()
+            .insert("x-aiden-session-id", HeaderValue::from_static("client-sess"));
+        let res = send(&gw.app, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), BODY_LIMIT_BYTES)
+            .await
+            .unwrap();
+        let body_json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body_json["answers"]["greeting"]["noul"], 0.99);
+        let recorded_body = seen_bodies.lock()[0].clone();
+        assert_eq!(recorded_body["model"], "gemini-decision-2");
+        assert!(recorded_body.get("stream").is_none());
+        assert_eq!(seen_sessions.lock()[0], vec!["static-sess".to_string()]);
+
+        // 2. stream: true rejected with 400.
+        let stream_res = send(
+            &gw.app,
+            request(
+                "POST",
+                "/v1/systemone",
+                Some(SECRET),
+                Some(json!({
+                    "model": "judge",
+                    "stream": true,
+                    "input": [{ "type": "text", "text": "hi" }],
+                    "questions": { "g": { "type": "noul", "instructions": "hi?" } }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(stream_res.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Chat endpoint against `protocol: "systemone"` fails cleanly with 400.
+        let chat_res = send(
+            &gw.app,
+            request(
+                "POST",
+                "/v1/chat/completions",
+                Some(SECRET),
+                Some(json!({
+                    "model": "judge",
+                    "messages": [{ "role": "user", "content": "hi" }]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(chat_res.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Route ticket without `decisions` operation is refused with 403; with `decisions` succeeds.
+        let now = chrono::Utc::now().timestamp_millis();
+        let snap_guard = gw.state.snapshot.read().clone();
+        let default_ticket = gw
+            .state
+            .tickets
+            .mint(
+                serde_json::from_value(json!({
+                    "sessionId": "s-dec",
+                    "executionFingerprint": "fp-dec-1",
+                    "credentialAffinity": "session-sticky",
+                    "routePolicy": "gateway-required",
+                    "modelBindings": { "judge": "gemini-decision-2" },
+                    "candidates": [{ "deploymentId": "sys1", "modelId": "gemini-decision-2" }]
+                }))
+                .unwrap(),
+                snap_guard.as_ref(),
+                now,
+            )
+            .unwrap();
+        let forbidden = send(
+            &gw.app,
+            request(
+                "POST",
+                "/v1/systemone",
+                Some(&default_ticket.secret),
+                Some(json!({
+                    "model": "judge",
+                    "input": [{ "type": "text", "text": "hi" }],
+                    "questions": { "g": { "type": "noul", "instructions": "hi?" } }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let allowed_ticket = gw
+            .state
+            .tickets
+            .mint(
+                serde_json::from_value(json!({
+                    "sessionId": "s-dec-ok",
+                    "executionFingerprint": "fp-dec-2",
+                    "credentialAffinity": "session-sticky",
+                    "routePolicy": "gateway-required",
+                    "operations": ["decisions"],
+                    "modelBindings": { "judge": "gemini-decision-2" },
+                    "candidates": [{ "deploymentId": "sys1", "modelId": "gemini-decision-2" }]
+                }))
+                .unwrap(),
+                snap_guard.as_ref(),
+                now,
+            )
+            .unwrap();
+        let allowed_res = send(
+            &gw.app,
+            request(
+                "POST",
+                "/v1/systemone",
+                Some(&allowed_ticket.secret),
+                Some(json!({
+                    "model": "judge",
+                    "input": [{ "type": "text", "text": "hi" }],
+                    "questions": { "g": { "type": "noul", "instructions": "hi?" } }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(allowed_res.status(), StatusCode::OK);
+
+        // 5. /healthz/upstream probes systemone with a valid decision payload.
+        let probe_res = run_upstream_probe(&gw.state, "judge").await;
+        match probe_res {
+            UpstreamProbeOutcome::Probed(rows) => {
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].ok, "systemone probe should succeed: {:?}", rows[0]);
+            }
+            other => panic!("expected Probed, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn passthrough_chat_and_count_tokens_do_not_duplicate_static_headers() {
+        let chat_headers: Arc<parking_lot::Mutex<Vec<Vec<String>>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let count_headers: Arc<parking_lot::Mutex<Vec<Vec<String>>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let ch = chat_headers.clone();
+        let cth = count_headers.clone();
+        let upstream = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(move |headers: HeaderMap| {
+                    let ch = ch.clone();
+                    async move {
+                        ch.lock().push(
+                            headers
+                                .get_all("x-aiden-session-id")
+                                .iter()
+                                .filter_map(|v| v.to_str().ok().map(String::from))
+                                .collect(),
+                        );
+                        Json(json!({
+                            "id": "chatcmpl-1",
+                            "object": "chat.completion",
+                            "created": 1,
+                            "model": "m",
+                            "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok" }, "finish_reason": "stop" }],
+                            "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/messages/count_tokens",
+                post(move |headers: HeaderMap| {
+                    let cth = cth.clone();
+                    async move {
+                        cth.lock().push(
+                            headers
+                                .get_all("x-aiden-session-id")
+                                .iter()
+                                .filter_map(|v| v.to_str().ok().map(String::from))
+                                .collect(),
+                        );
+                        Json(json!({ "input_tokens": 5 }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let snapshot: RoutingSnapshot = serde_json::from_value(json!({
+            "providers": [
+                {
+                    "id": "oa",
+                    "protocol": "openai",
+                    "baseUrl": format!("http://{addr}/v1"),
+                    "apiKey": "k",
+                    "enabled": true,
+                    "models": ["m"],
+                    "transport": {
+                        "authScheme": "bearer",
+                        "staticHeaders": [["x-aiden-session-id", "host-sess"]],
+                        "forwardedSemanticHeaders": ["x-aiden-session-id"]
+                    }
+                },
+                {
+                    "id": "an",
+                    "protocol": "anthropic",
+                    "baseUrl": format!("http://{addr}/v1"),
+                    "apiKey": "k",
+                    "enabled": true,
+                    "models": ["claude-m"],
+                    "transport": {
+                        "authScheme": "x-api-key",
+                        "staticHeaders": [["x-aiden-session-id", "host-sess"]],
+                        "forwardedSemanticHeaders": ["x-aiden-session-id"]
+                    }
+                }
+            ],
+            "generatedAtMs": 1
+        }))
+        .unwrap();
+        let gw = gateway_with(
+            Arc::new(crate::brain_bridge::RecordingBrainBridge::new()),
+            false,
+            false,
+            Some(snapshot),
+        );
+
+        let mut chat_req = request(
+            "POST",
+            "/v1/chat/completions",
+            Some(SECRET),
+            Some(json!({ "model": "m", "stream": false, "messages": [{ "role": "user", "content": "hi" }] })),
+        );
+        chat_req
+            .headers_mut()
+            .insert("x-aiden-session-id", HeaderValue::from_static("client-sess"));
+        assert_eq!(send(&gw.app, chat_req).await.status(), StatusCode::OK);
+        assert_eq!(chat_headers.lock()[0], vec!["host-sess".to_string()]);
+
+        let mut ct_req = request(
+            "POST",
+            "/v1/messages/count_tokens",
+            Some(SECRET),
+            Some(json!({ "model": "claude-m", "messages": [{ "role": "user", "content": "hi" }] })),
+        );
+        ct_req
+            .headers_mut()
+            .insert("x-aiden-session-id", HeaderValue::from_static("client-sess"));
+        assert_eq!(send(&gw.app, ct_req).await.status(), StatusCode::OK);
+        assert_eq!(count_headers.lock()[0], vec!["host-sess".to_string()]);
+
+        up_task.abort();
     }
 
     #[test]

@@ -459,7 +459,7 @@ pub fn record_key_success(rotation: &KeyRotationMap, candidate: &Candidate) {
 pub fn is_executable_protocol(protocol: &str) -> bool {
     matches!(
         protocol,
-        "openai" | "anthropic" | "responses" | "google" | "gemini"
+        "openai" | "anthropic" | "responses" | "google" | "gemini" | "systemone"
     )
 }
 
@@ -541,7 +541,19 @@ pub fn upstream_url(protocol: &str, base_url: &str) -> String {
     match protocol {
         "anthropic" => format!("{base}/messages"),
         "responses" => format!("{base}/responses"),
+        "systemone" => systemone_url(base),
         _ => format!("{base}/chat/completions"),
+    }
+}
+
+/// Upstream SystemOne decisions endpoint. Accepts either a versioned API base
+/// (`http://127.0.0.1:8788/v1`) or an explicit `/systemone` endpoint URL.
+pub fn systemone_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    if base.ends_with("/systemone") {
+        base.to_string()
+    } else {
+        format!("{base}/systemone")
     }
 }
 
@@ -1567,5 +1579,26 @@ mod tests {
             &["openai:service_tier".to_string()],
         );
         assert!(body3.get("service_tier").is_none());
+    }
+
+    #[test]
+    fn systemone_protocol_and_url_resolution() {
+        assert!(is_executable_protocol("systemone"));
+        assert_eq!(
+            systemone_url("http://127.0.0.1:8788/v1"),
+            "http://127.0.0.1:8788/v1/systemone"
+        );
+        assert_eq!(
+            systemone_url("http://127.0.0.1:8788/v1/"),
+            "http://127.0.0.1:8788/v1/systemone"
+        );
+        assert_eq!(
+            systemone_url("http://127.0.0.1:8788/v1/systemone"),
+            "http://127.0.0.1:8788/v1/systemone"
+        );
+        assert_eq!(
+            upstream_url("systemone", "http://127.0.0.1:8788/v1"),
+            "http://127.0.0.1:8788/v1/systemone"
+        );
     }
 }

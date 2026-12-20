@@ -69,6 +69,7 @@ pub fn normalize_route(path: &str) -> &'static str {
         _ if path.starts_with("/v1/messages/") => "/v1/messages/*",
         "/v1/embeddings" => "/v1/embeddings",
         "/v1/responses" => "/v1/responses",
+        "/v1/systemone" => "/v1/systemone",
         "/v1/models" => "/v1/models",
         "/v1/videos" => "/v1/videos",
         "/v1/images/generations" => "/v1/images/generations",
@@ -254,6 +255,7 @@ mod tests {
         );
         assert_eq!(normalize_route("/v1/images/edits"), "/v1/images/edits");
         assert_eq!(normalize_route("/v1/rerank"), "/v1/rerank");
+        assert_eq!(normalize_route("/v1/systemone"), "/v1/systemone");
         assert_eq!(normalize_route("/v1beta/models"), "/v1beta/models");
         assert_eq!(
             normalize_route("/v1beta/models/gemini-2.5-pro:generateContent"),

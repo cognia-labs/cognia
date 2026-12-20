@@ -790,6 +790,7 @@ pub(super) async fn prepare_provider_body(
     let masked = state.config.read().privacy_mode == crate::types::GatewayPrivacyMode::Mask;
     let full = masked
         || ctx.route == "/v1/embeddings"
+        || ctx.route == "/v1/systemone"
         || ["/v1/images/", "/v1/audio/", "/v1/videos", "/v1/rerank"]
             .iter()
             .any(|path| ctx.route.starts_with(path));
@@ -829,6 +830,29 @@ pub(super) async fn prepare_provider_body(
     Ok(body)
 }
 
+fn is_systemone_binary_media_part(fields: &serde_json::Map<String, Value>) -> bool {
+    let kind = fields.get("type").and_then(Value::as_str);
+    let mime = fields.get("mime_type").and_then(Value::as_str);
+    let data = fields.get("data");
+    let (Some(kind), Some(mime), Some(data)) = (kind, mime, data) else {
+        return false;
+    };
+    if !is_valid_non_text_mime_str(mime) {
+        return false;
+    }
+    let lower = mime.to_ascii_lowercase();
+    let aligned = match kind {
+        "image" => lower.starts_with("image/"),
+        "audio" => lower.starts_with("audio/"),
+        "video" => lower.starts_with("video/"),
+        "document" => lower == "application/pdf",
+        _ => false,
+    };
+    aligned
+        && data.as_str().is_some_and(has_known_binary_media_magic)
+        && is_valid_opaque_base64(data)
+}
+
 fn is_opaque_media_field(
     parent_fields: &serde_json::Map<String, Value>,
     _parent_field: Option<&str>,
@@ -846,6 +870,7 @@ fn is_opaque_media_field(
                 Some("image" | "document")
             ) && value.is_object()
         }
+        "data" => is_systemone_binary_media_part(parent_fields),
         _ => false,
     }
 }
@@ -1033,6 +1058,29 @@ fn inspectable_text_is_safe_ctx(
         }
         Value::Object(fields) => {
             let effective_parent = field.or(parent_kind);
+            if !in_tool_args && effective_parent == Some("input") {
+                if is_systemone_binary_media_part(fields) {
+                    return fields.iter().all(|(k, v)| {
+                        cognia_net::outbound_pii::has_no_leaking_pii(k)
+                            && (matches!(k.as_str(), "type" | "mime_type" | "data")
+                                || inspectable_text_is_safe_ctx(
+                                    v,
+                                    Some(k.as_str()),
+                                    Some("input"),
+                                    false,
+                                ))
+                    });
+                }
+                if let Some(raw_data) = fields.get("data").and_then(Value::as_str) {
+                    if is_valid_base64_url_or_std_payload(raw_data) {
+                        if let Some(decoded) = decode_standard_base64(raw_data) {
+                            if !cognia_net::outbound_pii::has_no_leaking_pii(&decoded) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
             if !in_tool_args
                 && fields.get("type").and_then(Value::as_str) == Some("redacted_thinking")
                 && fields.get("data").is_some_and(is_safe_vendor_signature)
@@ -1267,6 +1315,7 @@ fn inference_path(path: &str) -> bool {
             | "/v1/messages/count_tokens"
             | "/v1/embeddings"
             | "/v1/responses"
+            | "/v1/systemone"
             | "/api/chat"
             | "/api/generate"
     ) || path.starts_with("/v1/messages/")
@@ -3423,6 +3472,54 @@ mod tests {
         let before = json!({"messages": [{"role": "assistant", "content": [{"type": "thinking", "thinking": "ok"}]}]});
         let after = json!({"messages": [{"role": "assistant", "content": [{"type": "thinking", "thinking": "ok", "signature": "123-45-6789"}]}]});
         assert!(!introduced_text_is_safe(&before, &after));
+
+        // SystemOne multimodal input parts allow verified binary images, but reject
+        // text-MIME smuggling or non-binary PII inside `data`.
+        assert!(inspectable_text_is_safe(&json!({
+            "model": "gemini-decision-2",
+            "input": [{
+                "type": "image",
+                "mime_type": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+            }],
+            "questions": { "red": { "type": "noul", "instructions": "Is it red?" } }
+        })));
+        assert!(!inspectable_text_is_safe(&json!({
+            "model": "gemini-decision-2",
+            "input": [{
+                "type": "image",
+                "mime_type": "text/plain",
+                "data": "alice@example.com"
+            }],
+            "questions": { "red": { "type": "noul", "instructions": "Is it red?" } }
+        })));
+        // Mismatched type/mime_type does not get the binary-media exemption (falls through to PII check),
+        // and >=1024B base64 plaintext smuggling without binary magic is rejected.
+        assert!(!inspectable_text_is_safe(&json!({
+            "model": "gemini-decision-2",
+            "input": [{
+                "type": "image",
+                "mime_type": "application/pdf",
+                "data": "JVBERi0xLjQK alice@example.com"
+            }],
+            "questions": { "red": { "type": "noul", "instructions": "Is it red?" } }
+        })));
+        // Valid >=1024B base64-encoded plaintext PII ("alice@example.com\n" * 64, 24 chars each, no mid-string `=`).
+        let large_text_b64 = "YWxpY2VAZXhhbXBsZS5jb20K".repeat(64);
+        assert!(!inspectable_text_is_safe(&json!({
+            "model": "gemini-decision-2",
+            "input": [{
+                "type": "image",
+                "mime_type": "image/png",
+                "data": large_text_b64
+            }],
+            "questions": { "red": { "type": "noul", "instructions": "Is it red?" } }
+        })));
+        assert!(!inspectable_text_is_safe(&json!({
+            "model": "gemini-decision-2",
+            "input": [{ "type": "text", "text": "ok" }],
+            "questions": { "q": { "type": "noul", "instructions": "Contact alice@example.com?" } }
+        })));
     }
 
     #[test]
