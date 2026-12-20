@@ -465,6 +465,18 @@ test(
           /Semaphore/.test(r.symbol)
       )
     )
+    // The headless-registry exclusions record this call as verified (a brain
+    // holds no OAuth credential to renew), so with them the row is dropped on
+    // purpose. The miss this smoke guards is detection: a call not named
+    // installX/startX, made from a local function the effect schedules. Read
+    // the initializers without exclusions to see it.
+    ctx.headlessExclusions = {
+      version: 2,
+      excluded: new Map(),
+      uiOnly: new Map(),
+      pending: new Map(),
+      pendingCeiling: undefined,
+    }
     assert.ok(
       detectRuntimeInitializers(ctx).some(
         (r) =>
