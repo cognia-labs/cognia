@@ -7,12 +7,23 @@
     "wifi": "Wi-Fi"
   },
   "connectivity": {
+    "copyDiagnostics": "Copy redacted diagnostics",
+    "copyFailed": "Could not copy network diagnostics.",
+    "copySuccess": "Network diagnostics copied.",
     "description": "Live network status reported by this device.",
+    "egressLabel": "Public egress",
+    "metered": "Metered",
     "offline": "Offline",
     "online": "Online",
+    "probeButton": "Probe relay",
+    "probeFailed": "Unreachable",
+    "probeHeading": "Live reachability probe",
+    "probeProbing": "Probing…",
+    "probeRelayLabel": "Cognia signaling relay",
     "statusLabel": "Connection",
     "title": "Connectivity",
-    "typeLabel": "Connection type"
+    "typeLabel": "Connection type",
+    "unpairedHostNote": "Pair with a desktop host to mirror STUN/TURN and proxy settings."
   },
   "intro": "This device's current connectivity. Proxy and connection settings are configured on the paired desktop.",
   "manageOnDesktop": "Proxy mode, host/port, authentication and bypass rules live on the paired desktop. Configure and test them there.",

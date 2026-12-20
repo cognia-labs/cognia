@@ -8,17 +8,26 @@
   },
   "crashLogs": {
     "crashReports": "Crash reports",
+    "diagnosticsMode": "Diagnostics mode",
     "globalErrorHandlers": "Global error capture",
+    "inactive": "Inactive",
     "lastCrash": "Last crash",
     "logFootprint": "Log footprint",
     "nativeLogging": "Native logging",
-    "ready": "Ready",
+    "openLogs": "Inspect crash logs",
+    "ready": "Active",
     "retention": "Retention",
     "retentionValue": "{days}d / {reports} reports, keep {logs} logs",
+    "ringBufferMode": "In-memory error log ring",
     "title": "Crash & logs"
   },
   "deepLinkUnknown": "Cognia does not recognise this link",
   "description": "App version, build details, diagnostics, updates, and credits.",
+  "hero": {
+    "copyVersionAria": "Copy version and commit details",
+    "versionCopied": "Copied version details to clipboard.",
+    "versionCopyFailed": "Could not copy version details: {error}"
+  },
   "iconAlt": "{name} app icon",
   "install": {
     "action": "Install Cognia",
@@ -26,27 +35,34 @@
     "installed": "Installed — Cognia opens in its own window.",
     "iosStepAdd": "Tap “Add to Home Screen”.",
     "iosStepShare": "Tap the Share button in Safari.",
-    "title": "Install the app",
+    "pwaBadge": "PWA",
+    "reloadNow": "Reload now",
+    "title": "Install & web updates",
     "unavailable": "This browser cannot be prompted in-app — use its “Install app” / “Add to Home Screen” menu entry if present.",
+    "updateBannerTitle": "New web version ready",
     "updateReady": "A new version was applied in the background and takes effect on the next launch.",
-    "updateWaiting": "A new version is ready. Reload when convenient to switch without interrupting active work.",
-    "reloadNow": "Reload now"
+    "updateWaiting": "A new version is ready. Reload when convenient to switch without interrupting active work."
   },
   "legal": {
     "acknowledgements": "Built with open source",
     "copyright": "© {year} {holder}. All rights reserved.",
     "dependencyDescription": "Direct runtime dependencies declared by this app. Version requirements and sources are declarations, not resolved installed versions.",
-    "dependencyToggle": "Runtime dependencies ({count})",
+    "dependencyEmpty": "No dependencies match “{query}”.",
+    "dependencySearchPlaceholder": "Filter packages or crates…",
+    "dependencyTabJs": "JS / TS ({count})",
+    "dependencyTabRust": "Rust workspace ({count})",
+    "dependencyToggle": "Open-source inventory ({count})",
     "license": "License",
     "privacy": "Privacy",
     "runtimeDependencies": "Runtime dependencies",
+    "rustCrateBadge": "Cargo crate",
+    "rustWorkspaceCrates": "Rust workspace crates",
     "terms": "Terms",
     "title": "Legal & credits",
     "viewLicense": "View license",
     "viewPrivacy": "Privacy policy",
     "viewTerms": "Terms of service"
   },
-  "metadataLoadFailed": "Failed to load app metadata.",
   "resources": {
     "community": {
       "description": "Ask questions and share ideas",
@@ -57,8 +73,9 @@
       "label": "Documentation"
     },
     "issues": {
-      "description": "File a bug or request a feature",
-      "label": "Report an issue"
+      "badge": "In-app",
+      "description": "Send a redacted diagnostics report or open a GitHub issue",
+      "label": "Report a problem"
     },
     "releases": {
       "description": "Version history and downloads",
@@ -68,20 +85,33 @@
       "description": "Browse the project on GitHub",
       "label": "Source code"
     },
+    "status": {
+      "description": "Check hosted relay and cloud service uptime",
+      "label": "Service status"
+    },
     "title": "Resources"
   },
   "system": {
     "arch": "Architecture",
-    "copy": "Copy diagnostics",
+    "copy": "Copy redacted diagnostics",
     "copyFailed": "Copy failed: {error}",
-    "copySuccess": "Diagnostics copied to clipboard.",
+    "copySuccess": "Redacted diagnostics copied to clipboard.",
     "dataDir": "Data directory",
+    "device": "Device",
+    "hidePreview": "Hide preview",
     "locale": "Locale",
+    "openDeviceInfo": "Device & permissions",
     "os": "Operating system",
+    "preview": "Preview",
+    "redactionBlocked": "Copy blocked: diagnostics still contained sensitive data after redaction.",
+    "reportProblem": "Report a problem",
     "reveal": "Open data folder",
     "revealFailed": "Could not open the data folder: {error}",
-    "title": "System",
-    "unavailable": "Unavailable"
+    "serviceWorker": "Service worker",
+    "storage": "Local storage",
+    "swActive": "Active · Offline ready",
+    "swInactive": "Not active",
+    "title": "System"
   },
   "tagline": "AI desktop companion for Claude Code",
   "title": "About",
@@ -89,16 +119,15 @@
     "alreadyLatest": "You're on the latest version.",
     "autoCheckDescription": "Check for a new version on launch and periodically while the app is running.",
     "autoCheckLabel": "Check for updates automatically",
-    "autoDownloadDescription": "Download the signed package in the background. Installation still requires confirmation.",
+    "autoDownloadDescription": "Download the signed package in the background (synced with Update Center). Installation still requires confirmation.",
     "autoDownloadLabel": "Download updates automatically",
+    "catalogDegraded": "The signed update catalog was unreachable; this offer came from the fallback release feed (signature still verified on download).",
+    "catalogMismatch": "The signed catalog offered this release, while the fallback release feed reported a different version. Installing verifies both match.",
     "checkIntervalDescription": "How often a running desktop app contacts the update endpoint.",
     "checkIntervalLabel": "Check frequency",
     "checkUpdates": "Check for updates",
     "checking": "Checking…",
-    "desktopOnly": "Updates are delivered through the desktop app.",
     "download": "Download",
-    "catalogDegraded": "The signed update catalog was unreachable; this offer came from the fallback release feed (signature still verified on download).",
-    "catalogMismatch": "The signed catalog offered this release, while the fallback release feed reported a different version. Installing verifies both match.",
     "downloadedReady": "The signed update package is downloaded and ready to install.",
     "downloading": "Downloading…",
     "downloadingBackground": "Downloading version {version}…",
@@ -116,6 +145,11 @@
       "10080": "Weekly"
     },
     "lastChecked": "Last checked",
+    "macDmgDescription": "Signed macOS builds update via notarized DMG packages rather than silent in-place replacement. Background auto-download and automatic relaunch options are not used on macOS.",
+    "macDmgTitle": "macOS updates via signed DMG",
+    "mobileStoreBadge": "App store",
+    "mobileStoreDescription": "App binary updates are delivered through the App Store or Google Play. Open the Update Center to manage plugins, skills, and character packs.",
+    "mobileStoreTitle": "Delivered by your app store",
     "relaunchAfterInstallDescription": "Restart immediately after installation. On Windows, the installer may close the app regardless.",
     "relaunchAfterInstallLabel": "Restart after installing",
     "requestTimeoutDescription": "Maximum time allowed for the manifest and package requests.",
@@ -142,18 +176,24 @@
     "builtAt": "Built",
     "commit": "Commit",
     "engine": "Web engine",
-    "hideAdvanced": "Hide runtime details",
     "react": "React",
     "runtime": "Runtime",
-    "showAdvanced": "Show runtime details",
     "tauri": "Tauri",
     "title": "Version & build",
     "version": "Version"
   },
-  "versionLine": "version",
   "versionUnknown": "—",
   "webBadge": "Web preview",
   "whatsNew": {
+    "categories": {
+      "added": "Added",
+      "breaking": "Breaking",
+      "changed": "Changed",
+      "deprecated": "Deprecated",
+      "fixed": "Fixed",
+      "removed": "Removed",
+      "security": "Security"
+    },
     "currentBadge": "Installed",
     "dismiss": "Dismiss",
     "fullChangelog": "View full changelog",

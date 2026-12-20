@@ -41,11 +41,13 @@
     "title": "Hot-reload activity"
   },
   "lifecycle": {
+    "description": "Each plugin's generation, its intended and actual state, the services it provides, and its effect counts.",
     "effects": "Effects (active / pending / failed)",
     "empty": "No lifecycle generations have been observed.",
     "plugin": "Plugin",
     "services": "Services",
-    "state": "Generation and state"
+    "state": "Generation and state",
+    "title": "Lifecycle generations"
   },
   "managedIde": {
     "title": "Managed IDE Dev Mode",
@@ -57,10 +59,10 @@
     "leaveFailed": "Could not turn off Dev Mode: {message}",
     "leftDisabled": "{count, plural, one {Disabled # plugin that was} other {Disabled # plugins that were}} trusted only for this Dev Mode session",
     "leftFailed": "Could not disable {pluginId}: {error}",
-    "tabs": {
+    "sections": {
       "trace": "Broker trace",
-      "simulation": "Permissions",
-      "folders": "Plugin folders"
+      "simulation": "Permission simulation",
+      "folders": "Trusted plugin folders"
     },
     "trace": {
       "payloadsLabel": "Keep payload values",
@@ -130,17 +132,55 @@
       "problems": "{count, plural, one {# problem} other {# problems}}"
     }
   },
+  "scaffold": {
+    "cliMissing": "The Cognia CLI isn't installed. Install it to run the command here.",
+    "copied": "Command copied.",
+    "copy": "Copy command",
+    "copyFailed": "Couldn't copy the command: {message}",
+    "description": "Runs cognia plugin new in a terminal tab. The wizard there asks for the description, the author, and whether to generate a signing key.",
+    "desktopOnly": "Running it here needs the desktop app's terminal. Copy the command to run it in your own terminal.",
+    "folderLabel": "Create in",
+    "idInvalid": "Use lowercase letters, digits, hyphens, underscores, or dots, starting and ending with a letter or digit, at most {max} characters.",
+    "idLabel": "Plugin id",
+    "idPlaceholder": "my-plugin",
+    "installCli": "Install Cognia CLI",
+    "kindLabel": "Template",
+    "kinds": {
+      "glance": "Glance module (TypeScript)",
+      "hybrid": "Hybrid (frontend + Python)",
+      "library": "Library (TypeScript)",
+      "python": "Python",
+      "ts": "Frontend (TypeScript)",
+      "vscode-extension": "VS Code extension",
+      "wasm": "WASM (Rust)"
+    },
+    "launchDenied": "Terminal launch was denied.",
+    "launchFailed": "Couldn't start the command: {message}",
+    "launched": "Scaffolding {id} in the terminal. When the wizard finishes, open the project to start its dev session.",
+    "noFolder": "No folder chosen.",
+    "openProject": "Open project",
+    "pickFolder": "Choose folder…",
+    "pickFolderTitle": "Choose where to create the plugin",
+    "probing": "Looking for the Cognia CLI…",
+    "projectMissing": "No plugin.json in {path} yet. Finish the wizard in the terminal, then try again.",
+    "projectOpened": "Opened {name}. Press Start to begin its dev session.",
+    "run": "Run in terminal",
+    "title": "Scaffold a plugin"
+  },
   "validator": {
     "description": "Validate a plugin.json against the host schema without installing.",
     "errorsHeading": "Errors",
     "invalid": "Manifest has {count, plural, one {# error} other {# errors}}.",
     "noPermissions": "No permissions declared.",
+    "parseError": "Not valid JSON: {message}",
+    "pasteLabel": "Or paste the contents of plugin.json",
     "permissionsHeading": "Declared permissions",
     "pickButton": "Pick plugin.json or folder",
+    "pickDesktopOnly": "Picking a file needs the desktop app. Paste the manifest below instead.",
     "readError": "Couldn't read the manifest: {message}",
-    "tauriRequiredError": "The manifest validator requires the Cognia desktop app.",
     "title": "Manifest validator",
     "valid": "Manifest is valid.",
+    "validatePasted": "Validate pasted manifest",
     "validating": "Validating…",
     "warningsHeading": "Warnings"
   },

@@ -1,4 +1,15 @@
 {
+  "calls": {
+    "chartLabel": "最近 {range} 的调用与失败：{calls, number} 次调用，{failures, number} 次失败",
+    "empty": "该时间窗口内没有调用记录。",
+    "legendCalls": "调用",
+    "legendFailures": "失败"
+  },
+  "channel": {
+    "api": "API",
+    "command": "命令",
+    "tool": "工具"
+  },
   "dataManagement": {
     "deleting": "删除中…",
     "mirroredBlocked": "该插件的数据保存在运行它的桌面端，请在桌面端删除。",
@@ -6,5 +17,90 @@
     "purged": "{count, plural, =0 {{pluginId} 没有可清除的数据表。} other {已删除 {pluginId} 的 # 张数据表中的数据。}}",
     "tableCount": "{count, plural, other {# 张表}}"
   },
-  "dependencyCount": "{count, plural, =0 {未声明} other {已声明 # 个}}"
+  "dependencyCount": "{count, plural, =0 {未声明} other {已声明 # 个}}",
+  "export": {
+    "button": "导出 JSON",
+    "failed": "无法保存指标：{message}",
+    "saved": "指标已保存到 {location}"
+  },
+  "handlers": {
+    "empty": "该时间窗口内没有处理器被调用。",
+    "meta": "{calls, plural, other {# 次调用}}{failures, plural, =0 {} other { · # 次失败}}",
+    "more": "{count, plural, other {另有 # 个处理器}}",
+    "share": "{share} · P50 {p50}"
+  },
+  "kpi": {
+    "calls": "调用次数",
+    "deltaNew": "新增",
+    "deltaTitle": "前 {range}：{count, plural, =0 {无调用} other {# 次调用}}",
+    "failures": "{count, plural, =0 {无失败} other {# 次失败}}",
+    "latency": "P95 延迟",
+    "latencyP50": "P50 {value}",
+    "none": "—",
+    "storage": "本地存储",
+    "storageTables": "{count, plural, =0 {无自有表} other {# 张自有表}}",
+    "successRate": "成功率",
+    "successRingLabel": "{rate} 的调用成功"
+  },
+  "latency": {
+    "chartLabel": "延迟分位：P50 {p50}，P90 {p90}，P95 {p95}，P99 {p99}",
+    "empty": "该时间窗口内没有延迟记录。",
+    "note": "根据延迟分桶估算。",
+    "value": "延迟"
+  },
+  "mirroredNote": "该插件在桌面端运行，其调用、存储和定时任务都记录在桌面端。",
+  "range": {
+    "ariaLabel": "时间窗口",
+    "day": "24 小时",
+    "month": "30 天",
+    "week": "7 天"
+  },
+  "runHealth": {
+    "empty": "尚无执行记录。",
+    "lastFailure": "最近失败 <time>{when}</time>",
+    "loading": "正在加载执行记录…",
+    "status": {
+      "cancelled": "已取消",
+      "completed": "成功",
+      "failed": "失败",
+      "pending": "等待中",
+      "running": "运行中",
+      "skipped": "已跳过"
+    },
+    "summary": "已完成执行的成功率为 {rate}",
+    "summaryNone": "尚无已完成的执行。",
+    "ticksLabel": "{task} 的最近执行，按时间从早到晚",
+    "title": "{count, plural, other {最近 # 次执行}}"
+  },
+  "sections": {
+    "backup": "备份与快照",
+    "calls": "调用与失败",
+    "dependencies": "依赖与服务",
+    "events": "界面与生命周期事件",
+    "handlers": "高频处理器",
+    "latency": "延迟分位",
+    "resources": "限流",
+    "schedules": "定时任务",
+    "storage": "存储"
+  },
+  "storage": {
+    "barLabel": "按表划分的存储",
+    "empty": "该插件尚未存储任何数据。",
+    "entry": "{rows, plural, other {# 行}} · {size}",
+    "kind": {
+      "host": "Cognia 记录",
+      "plugin": "插件表"
+    },
+    "loading": "正在估算存储…",
+    "note": "大小根据抽样行估算。",
+    "table": {
+      "pluginAnalytics": "事件计数",
+      "pluginAuditLog": "权限审计",
+      "pluginDataSnapshotRows": "快照行",
+      "pluginDataSnapshots": "数据快照",
+      "pluginTelemetry": "调用指标"
+    },
+    "total": "{size}，共 {rows, plural, other {# 行}}",
+    "unavailable": "{count, plural, other {# 张表}}仍在磁盘上，需插件重新声明后才能读取：{tables}"
+  }
 }

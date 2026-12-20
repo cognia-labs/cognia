@@ -1,6 +1,13 @@
 {
   "addSource": "添加 GitHub 源",
   "clearSearch": "清除搜索",
+  "cogpacks": {
+    "rejected": "已隐藏 {source} 中的 {count} 条无效 Cogpack 记录。",
+    "review": "审查 {name}",
+    "title": "Cogpack 组合包",
+    "verifying": "正在验证…",
+    "verifyFailed": "无法下载或验证 {name}。请检查来源、文件哈希和发布者签名。"
+  },
   "emptySearch": "没有匹配“{query}”的插件。",
   "emptySection": "此分区暂无内容。",
   "error": "市场错误：{message}",

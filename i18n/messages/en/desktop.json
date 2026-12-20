@@ -948,7 +948,9 @@
       "worst": "Worst",
       "loss": "Failed",
       "samples": "Probes",
-      "settings": "Network settings"
+      "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
+      "settings": "Network settings",
+      "tunnels": "VPN/TUN: {names}"
     }
   },
   "titleBar": {

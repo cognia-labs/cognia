@@ -38,15 +38,19 @@
     "currentBadge": "当前使用",
     "empty": "未在常见端口找到本地代理，可在「通用」分页手动配置。",
     "heading": "扫描本地代理",
-    "quickClash": "检测到 Clash / Mihomo 内核 v{version}（127.0.0.1:9090）——点击「立即检测」列出其端口。",
+    "quickClash": "检测到 Clash / Mihomo 内核（{version}）——点击「立即检测」列出其端口。",
     "results": "发现的代理",
     "running": "正在扫描端口…",
     "source": {
       "config": "已从客户端配置文件读取端口",
+      "env": "从系统环境变量 HTTP(S)_PROXY 继承",
       "port": "通过开放端口探测发现",
-      "process": "检测到客户端进程，使用其默认端口"
+      "process": "检测到客户端进程，使用其默认端口",
+      "system": "从操作系统代理设置读取"
     },
-    "subheading": "通过运行中的进程与配置文件发现 FlClash、Clash Verge Rev、Mihomo、v2rayN，并探测常见回环端口。",
+    "subheading": "自动扫描 OS 系统代理、环境变量、活跃 TUN/VPN 隧道、10+ 主流客户端（Clash Verge Rev、FlClash、Mihomo、Surge、sing-box、v2rayN、Proxyman 等）与常见回环端口。",
+    "tunBannerTitle": "检测到透明代理 / VPN 隧道运行中",
+    "tunBannerBody": "活跃虚拟隧道：{tunnels}。即使未填写本地代理端口，系统流量也可能已通过隧道转发。",
     "webUnsupported": "自动检测仅支持 Tauri 桌面端。"
   },
   "form": {
@@ -77,9 +81,15 @@
     "username": "用户名"
   },
   "ipInfo": {
-    "disabled": "IP 查询已关闭。开启后将从 ipinfo.io 获取当前公网 IP 及归属地。",
-    "enableHint": "从公共接口 ipinfo.io 获取当前公网 IP 与地理位置。请求走当前代理，因此显示的是代理的出口 IP。",
-    "enableLabel": "显示当前 IP 与位置",
+    "copyDiagnostics": "复制脱敏网络诊断",
+    "copyFailed": "无法复制网络诊断信息。",
+    "copySuccess": "已复制脱敏网络诊断信息。",
+    "directCardBadge": "对照基准",
+    "directCardTitle": "本机直连出口（绕过代理）",
+    "disabled": "IP 查询已关闭。开启后将通过多源容错（ipinfo.io → Cloudflare Trace → ip.sb）获取公网 IP 及归属地。",
+    "dnsLabel": "DNS 服务器",
+    "enableHint": "通过多源容错（ipinfo.io → Cloudflare Trace → ip.sb）与 60 秒缓存获取当前公网出口 IP；关闭后严格零外呼。",
+    "enableLabel": "显示当前 IP 与网络详情",
     "error": "获取 IP 信息失败：{error}",
     "fields": {
       "city": "城市",
@@ -93,7 +103,22 @@
       "timezone": "时区"
     },
     "heading": "当前公网 IP",
-    "refresh": "刷新"
+    "interfacesHeading": "本机网卡、局域网 IP 与 DNS",
+    "interfacesKind": {
+      "cellular": "蜂窝",
+      "ethernet": "有线",
+      "loopback": "回环",
+      "other": "网卡",
+      "virtual": "虚拟",
+      "vpn-tun": "VPN / TUN",
+      "wifi": "Wi-Fi"
+    },
+    "loading": "正在获取当前公网出口 IP…",
+    "providerBadge": "数据源：{provider}",
+    "proxiedCardBadge": "当前生效",
+    "proxiedCardTitle": "当前出口 IP",
+    "refresh": "刷新",
+    "tunnelsActive": "活跃隧道：{names}"
   },
   "mode": {
     "auto": "自动检测",
@@ -106,19 +131,39 @@
     "off": "直连，所有代理设置无效。"
   },
   "modeLabel": "代理模式",
+  "systemSummary": {
+    "followSystem": "同步系统代理",
+    "followSystemDone": "已从操作系统设置同步代理。",
+    "followSystemNone": "未检测到已启用的操作系统代理。",
+    "osProxyActive": "系统代理：{endpoint}（{source}）",
+    "source": {
+      "env": "系统环境变量",
+      "linux-gsettings": "Linux 系统代理",
+      "macos-scutil": "macOS 系统代理",
+      "none": "无",
+      "windows-registry": "Windows 系统代理"
+    },
+    "tunnels": "活跃 VPN/TUN：{tunnels}"
+  },
   "tabs": {
     "detection": "自动检测",
     "general": "通用",
-    "ipInfo": "IP",
+    "ipInfo": "网络详情",
     "test": "连通性测试"
   },
   "test": {
+    "authRequiredReachable": "网络可达（端点需鉴权/方法校验）",
+    "batchRun": "一键全测",
+    "batchRunning": "探测中…",
     "directConnection": "直连，未应用代理。",
     "failure": "失败",
     "latencyMs": "延迟",
+    "presetsLabel": "快捷测试目标",
+    "proxyAuthRequired": "代理需要认证（HTTP 407）",
     "proxyUrl": "代理通道",
     "run": "发送请求",
     "running": "发送中…",
+    "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
     "statusLabel": "HTTP 状态码",
     "success": "可达",
     "urlLabel": "测试 URL",

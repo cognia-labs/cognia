@@ -1,0 +1,15 @@
+{
+  "environmentUnsupported": "This build can't read environment variables, so $ENV references never resolve here.",
+  "invalidConfig": "Some values don't match the plugin's settings schema: {fields}. Nothing was saved.",
+  "invalidDomain": "These aren't domains this plugin can be given or have taken away: {entries}. Nothing was saved.",
+  "invalidPath": "That setting no longer exists in the plugin's schema.",
+  "mirroredClient": "This device mirrors a host. Change this plugin's settings on the host.",
+  "noConfigTest": "This plugin doesn't declare a connection test.",
+  "notAMember": "The workspace's cogset doesn't include this plugin, so it has no workspace settings.",
+  "notInstalled": "This plugin is no longer installed.",
+  "secretStoreUnavailable": "The system keychain refused the change. Nothing was saved.",
+  "unknown": "Something went wrong: {message}",
+  "unknownEmpty": "Something went wrong.",
+  "unknownTool": "The plugin no longer offers this tool.",
+  "workspaceUnavailable": "No workspace with a cogset is open, so there are no workspace settings to change."
+}

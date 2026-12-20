@@ -490,6 +490,13 @@
   },
   "subtitle": "实时查看本窗口与所选主机的指标：正在运行什么、时间花在哪里，以及随时间留存的证据。",
   "system": {
+    "actions": {
+      "copy": "复制脱敏快照",
+      "copyFailed": "无法复制系统快照。",
+      "copySuccess": "已复制脱敏系统快照。",
+      "refresh": "刷新",
+      "refreshFailed": "刷新系统信息失败。"
+    },
     "build": {
       "appVersion": "应用版本",
       "features": "已启用特性",
@@ -502,6 +509,14 @@
     "hardware": {
       "cores": "逻辑核心数",
       "cpu": "处理器",
+      "disk": "磁盘空间",
+      "diskFree": "余 {available} / 共 {total}",
+      "gpu": "GPU / 加速器",
+      "power": "电源与电池",
+      "powerAc": "交流供电",
+      "powerBattery": "电池供电",
+      "powerCharging": "充电中",
+      "swap": "交换内存",
       "title": "硬件",
       "totalMemory": "已装内存",
       "usedMemory": "已用内存"
@@ -510,8 +525,10 @@
       "arch": "架构",
       "hostname": "主机名",
       "kernel": "内核",
+      "loadAvg": "系统负载",
       "os": "操作系统",
-      "title": "主机"
+      "title": "主机",
+      "uptime": "已运行时长"
     },
     "loading": "正在读取系统信息…"
   },

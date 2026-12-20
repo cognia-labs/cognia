@@ -1,6 +1,10 @@
 {
-  "loadingUsage": "正在加载已记录的用量…",
-  "note": "每类操作都使用令牌桶：允许短时突发，之后按所示的持续速率补充。已记录次数为累计总数，并非当前时间窗口内的用量。",
+  "bucket": "已用 {percent} · 剩余 {tokens, number}/{capacity, number}",
+  "idle": "所有令牌桶均已满：该插件近期没有消耗任何限额。",
+  "loadingUsage": "正在加载资源使用情况…",
+  "note": "每类操作都使用令牌桶：允许短时突发，之后按所示的持续速率补充。限额对所有插件生效，每个插件各有独立的令牌桶，可在治理中心调整。",
+  "overridden": "已调整",
+  "overriddenTitle": "默认：{rate}",
   "rate": {
     "day": "{count, plural, =1 {每天 {limit, number} 次} other {每 # 天 {limit, number} 次}}",
     "hour": "{count, plural, =1 {每小时 {limit, number} 次} other {每 # 小时 {limit, number} 次}}",
@@ -10,7 +14,10 @@
     "total": "共 {limit, number} 次，不再补充"
   },
   "rateWithBurst": "{rate} · 可突发 {burst, number} 次",
-  "recorded": "{count, plural, =0 {尚无调用记录} other {累计记录 # 次}}",
-  "recordedLast": "{recorded} · 最近一次 <time>{date}</time>",
+  "recorded": "已记录 {count, number} 次调用",
+  "recordedLast": "{recorded} · 上次调用 <time>{date}</time>",
+  "ringLabel": "{key}：令牌桶已用 {percent}",
+  "showAll": "显示全部 {count} 项",
+  "showLess": "收起",
   "title": "资源用量"
 }

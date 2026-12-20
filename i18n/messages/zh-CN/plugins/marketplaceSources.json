@@ -6,6 +6,8 @@
   "byOwner": "作者 {owner}",
   "cancel": "取消",
   "catalogPath": "清单位于 {path}",
+  "cogpack": "Cogpack 组合包",
+  "cogpackCount": "{count} 个组合包",
   "description": "添加一个包含 marketplace.json 目录清单的仓库，其插件会像 Claude Code 的插件市场一样出现在浏览网格中。",
   "empty": "尚未添加任何源。",
   "emptyCatalog": "该市场目前没有列出任何插件。仍然可以添加——之后发布的插件会在下次刷新时出现。",
@@ -34,5 +36,13 @@
   "syncedAt": "上次同步 {time}",
   "syncing": "同步中…",
   "title": "GitHub 市场源",
-  "unreviewed": "cognia 不审核这些插件。它们会以自己申请的权限运行——安装前请先查看该仓库。"
+  "unreviewed": "cognia 不审核这些插件。它们会以自己申请的权限运行——安装前请先查看该仓库。",
+  "catalogError": {
+    "no-catalog": "此仓库尚未发布 marketplace.json，发布后将在市场中展示。",
+    "invalid-json": "marketplace.json 文件的 JSON 格式无效。",
+    "no-listing": "marketplace.json 文件中没有插件或 Cogpack 列表。"
+  },
+  "recommendedKind": {
+    "first-party": "由 Cognia 团队维护的官方插件与 Cogpack。"
+  }
 }

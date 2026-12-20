@@ -1,13 +1,47 @@
 {
   "any": "任意",
   "apply": "应用",
+  "capabilities": "能力",
   "capability": "能力",
+  "capabilityMode": {
+    "all": "全部满足",
+    "any": "满足任一"
+  },
+  "capabilityModeAria": "能力匹配方式",
+  "cogset": {
+    "alwaysOn": "始终启用",
+    "member": "属于当前 Cogset",
+    "outside": "在当前 Cogset 之外且未设为始终启用"
+  },
+  "cogsetScope": "Cogset 归属",
+  "configurable": "可配置",
   "description": "按能力、权限、来源、状态或标签精细筛选已安装插件。",
+  "hasDataTables": "声明了数据表",
   "hasUpdate": "有更新",
+  "maintenance": "维护",
+  "optionAria": "{label}（{count} 个插件）",
   "permission": "权限",
+  "permissionRisk": "权限风险",
+  "preset": {
+    "alwaysOn": "始终启用",
+    "attention": "需要关注",
+    "localDev": "本地开发",
+    "sensitive": "敏感权限",
+    "thirdParty": "第三方"
+  },
+  "presets": "快捷筛选",
   "query": "搜索",
   "queryPlaceholder": "名称、id、描述…",
   "reset": "重置",
+  "resetCount": "重置（{count}）",
+  "risk": {
+    "none": "无权限",
+    "sensitive": "敏感",
+    "standard": "常规"
+  },
+  "runtime": "运行时",
+  "showCount": "显示 {count} 个插件",
+  "signature": "发布者签名",
   "signedOnly": "仅签名插件",
   "sort": "排序",
   "sortMode": {

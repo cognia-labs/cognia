@@ -1458,6 +1458,8 @@
       "boundToAnother": {
         "description": "其中的对话和数据归 {name} 所有，因此不能以其他人的身份在这里登录。请以 {name} 登录，或为此账号使用另一个档案。",
         "manageProfiles": "使用其他档案",
+        "noOverwriteNote": "未保存或覆盖此档案中的任何数据。",
+        "ownerLabel": "档案所有者",
         "signInAsOwner": "以 {name} 登录",
         "title": "此档案属于 {name}",
         "unknownOwner": "另一个人"
@@ -1566,6 +1568,7 @@
         "useOfficial": "改用官方账号"
       },
       "description": "此部署使用共享的身份提供方。登录一次，这个配置文件在任何地方都是你的。",
+      "dividerOr": "或",
       "error": {
         "callbackMalformed": "这不是回调地址或授权码。",
         "generic": "登录未完成：{message}",
@@ -1574,6 +1577,33 @@
         "notInvited": "服务器拒绝：该令牌不是有效的邀请。",
         "reauthRequired": "当前会话无法签发组织令牌，请重新登录。",
         "stateMismatch": "该回调属于另一次登录尝试，请重新开始。"
+      },
+      "footer": {
+        "lockedBadge": "需密码",
+        "manageProfiles": "管理或新建本地档案…",
+        "profilePrefix": "档案：",
+        "profilesHeading": "本设备上的本地档案",
+        "switchProfileTitle": "切换本地档案"
+      },
+      "handoff": {
+        "copied": "已复制链接",
+        "copyLink": "复制登录链接",
+        "descriptionDesktop": "已为你打开系统浏览器进行验证，完成后会自动返回 Cognia。",
+        "descriptionMobile": "请在应用内浏览器完成验证，完成后会自动返回。",
+        "descriptionSettling": "正在核对你的组织成员身份并准备会话。",
+        "descriptionWeb": "请在弹出的窗口中完成验证。如果窗口被浏览器拦截，请点击下方重新打开。",
+        "pasteDetectedCode": "已识别授权码",
+        "pasteDetectedUrl": "已识别有效回调链接",
+        "pasteInvalid": "请粘贴完整的回调链接或授权码",
+        "pasteToggle": "浏览器没有自动跳转？手动粘贴回调链接或授权码",
+        "reopen": "重新打开浏览器",
+        "stepFinish": "校验会话与工作区",
+        "stepOpen": "打开验证窗口",
+        "stepVerify": "在身份提供方完成验证",
+        "titleDesktop": "请在浏览器中完成登录",
+        "titleMobile": "请在登录窗口中完成验证",
+        "titleSettling": "正在加载你的组织",
+        "titleWeb": "请在弹出窗口中完成登录"
       },
       "invitation": {
         "continueCurrent": "继续使用当前组织",
@@ -1591,6 +1621,7 @@
         "waitingBody": "你已登录，但暂时无法连接身份服务。邀请会保留，恢复联网后自动继续。",
         "waitingTitle": "等待网络恢复后接受邀请"
       },
+      "lastUsed": "上次使用",
       "legal": {
         "and": "与",
         "prefix": "登录即表示你已阅读并同意",
@@ -1612,6 +1643,7 @@
         "recovered": "已使用通行密钥找回账号。请在账号设置中检查登录方式。",
         "title": "登录你的 Cognia 账号"
       },
+      "pendingInvitationBanner": "有一份待处理的组织邀请，完成登录后将自动接受。",
       "provider": {
         "apple": "Apple",
         "feishu": "飞书",
@@ -1629,6 +1661,25 @@
         "revoked": "你的会话已在别处退出。"
       },
       "retry": "重试",
+      "serverBar": {
+        "back": "返回",
+        "checking": "正在连接…",
+        "officialName": "Cognia Cloud",
+        "switch": "切换服务器",
+        "unavailable": "服务器不可用"
+      },
+      "serverPicker": {
+        "active": "当前",
+        "advancedTls": "自签名 TLS 证书指纹（可选）",
+        "connect": "连接并登录",
+        "description": "登录 Cognia 官方云，或连接到组织自托管网关。",
+        "officialDescription": "个人云同步与跨设备登录。",
+        "officialTitle": "Cognia 官方云",
+        "selfHostedDescription": "输入组织的网关地址，自动检测可用的登录方式。",
+        "selfHostedTitle": "自托管部署",
+        "title": "选择登录服务器",
+        "useOfficial": "使用官方云"
+      },
       "settling": "正在查找你的组织",
       "signInOutcome": {
         "incomplete": "登录未完成，请重新登录。",
@@ -1667,6 +1718,8 @@
       "titleGeneric": "登录你的组织",
       "unaffiliated": {
         "description": "兑换你收到的邀请；如果你正在搭建这套部署，则认领它。",
+        "tabClaim": "认领新部署",
+        "tabInvite": "我有邀请令牌",
         "title": "已登录，但还不属于任何组织"
       },
       "unavailable": {
@@ -1943,6 +1996,12 @@
       "signIn": "登录",
       "signInOtherProfile": "请先切换到此配置文件再登录。",
       "signOut": "退出登录",
+      "signOutConfirm": {
+        "changes": "将清除此档案的云端登录令牌、解除云端身份关联，并在身份提供方支持时请求远端撤销会话。",
+        "confirm": "退出登录",
+        "keeps": "本设备上的本地档案、加密对话、设置以及已配对的桌面主机均保持不变。",
+        "title": "要在此设备上退出 Cognia 云账号吗？"
+      },
       "signedOut": "此配置文件尚未登录云端身份。",
       "state": {
         "active": "有效",
@@ -2002,6 +2061,7 @@
       "delete": "删除",
       "deleteBlockedLast": "无法删除唯一的本地账户。",
       "deleteCloudIdentityIncomplete": "账户已删除，但其云端登录未能完全清理（{steps}）。请到身份提供方控制台确认已退出。",
+      "deleteCloudScopeNote": "仅删除本设备上的加密本地档案，不会注销你的 Cognia 云账号，也不会移除其他已同步设备。",
       "deleteConfirmPlaceholder": "输入账户名",
       "deleteConfirmPrompt": "输入「{name}」以确认永久删除。",
       "deleteHeading": "删除账户",
@@ -2012,6 +2072,7 @@
       "description": "创建、重命名和移除此设备上的本地账户。",
       "deviceProtectionHelp": "此工作空间会在本设备上自动打开。设置密码后即可启用锁屏，后续启动时需要输入密码。",
       "displayNameRequired": "请输入账户名称。",
+      "editDisplayNameHint": "仅修改本设备上此本地档案的名称（锁屏与档案切换器中显示），不会改变你的 Cognia 云账号名称或应用资料展示名。",
       "editDisplayNameLabel": "账户名称",
       "empty": "选择账户",
       "emptyList": "还没有本地账户",
@@ -2294,6 +2355,7 @@
       "fingerprint": "设备列表指纹",
       "fingerprintHint": "与另一台设备比较。如果不同，说明同步服务向它们展示了不同的列表。",
       "keysUnavailable": "此设备暂时无法打开它的同步密钥。",
+      "onlyDeviceHint": "本机是当前唯一登记的同步设备。如需移除本机，请先添加另一台同步设备。",
       "platform": {
         "desktop": "桌面",
         "mobile": "手机",
@@ -2308,6 +2370,7 @@
       "review": "查看",
       "rotate": "轮换密钥",
       "rotated": "密钥已轮换。",
+      "selfRemoveHint": "如需将本机移出同步，请在另一台已同步设备上移除本机，以便其余设备共同封存新的加密密钥。",
       "thisDevice": "此设备",
       "title": "设备",
       "unnamed": "未命名设备",
@@ -4242,7 +4305,8 @@
         "decisionVersion": "决策版本 {value}",
         "stopSummary": "运行停止摘要",
         "title": "当前持久化运行",
-        "tokens": "{value} tokens"
+        "tokens": "{value} tokens",
+        "tokensAtLeast": "至少 {value} tokens"
       },
       "status": {
         "cancelled": "已取消",
@@ -9983,15 +10047,28 @@
         }
       },
       "voice": {
+        "cancelFormat": "取消排版",
+        "cancelRecognition": "取消转写",
+        "configureProvider": "请在语音设置中选择转写模型并允许上传录音。",
+        "draftChanged": "草稿已变化，已保留你的编辑。",
+        "emptyDraft": "请先输入或说一段话。",
         "errors": {
+          "busy": "其他窗口正在听写，请先在那个窗口停止听写再重试。",
           "generic": "语音输入失败，请重试。",
           "noMicrophone": "没有可用的麦克风，请检查音频设备。",
           "noSpeech": "未检测到语音，请靠近麦克风再试。",
           "notStarted": "语音输入没有启动。请确认已允许 Cognia 使用麦克风，然后重试。",
           "permissionDenied": "麦克风权限被拒绝，请为应用开启麦克风权限后重试。",
-          "unsupported": "当前环境不支持语音输入。"
+          "unsupported": "浏览器语音识别不可用，请在语音设置中切换识别方式。"
         },
+        "formatDraft": "整理选区或整段草稿",
+        "formatFailed": "未能可靠地整理这段话，已保留原文。",
+        "formatted": "已整理口述内容",
+        "formatting": "排版中…",
         "grantMicAccess": "允许访问麦克风",
+        "insert": "插入文本",
+        "insertFailed": "插入失败，请选中并复制上方文字。",
+        "interim": "实时预览",
         "languageLabel": "语言",
         "listening": "正在聆听…",
         "live": {
@@ -10127,13 +10204,26 @@
           "unmute": "取消麦克风静音"
         },
         "micPermissionDenied": "麦克风访问已被禁止——请在系统或浏览器设置中开启。",
+        "microphoneDictation": "用于听写与实时语音。",
         "microphoneLabel": "麦克风",
         "microphoneLiveOnly": "仅用于实时语音。语音输入使用系统默认麦克风。",
+        "modelFailed": "本地语音模型加载或运行失败，请检查首次下载和可用空间。",
         "noMicFound": "未找到麦克风。",
+        "noModel": "请在输入辅助中配置可用模型，已保留原文。",
         "openSettings": "打开设置",
+        "preparing": "准备中…",
+        "privacyBlocked": "检测到敏感信息，未发送排版请求，已保留原文。",
+        "providerFailed": "转写失败，请检查所选模型及服务商凭据。",
         "selectMicAria": "选择麦克风",
         "startListening": "开始语音输入",
         "stopListening": "停止录音",
+        "timedOut": "排版超时，已保留原文。",
+        "tooLong": "录音已超过五分钟上限。",
+        "transcribing": "转写中…",
+        "transcript": "听写文本",
+        "transcriptHint": "开始听写，然后在这里核对或编辑。",
+        "unchanged": "无需调整",
+        "undo": "恢复原文",
         "voiceSettings": "语音设置"
       },
       "webLabel": "Web",
@@ -10506,6 +10596,7 @@
         "summaryUtility": "辅助"
       },
       "externalCredentialsRequired": "需要配置 Agent 凭证",
+      "findInConversation": "在对话中查找",
       "forkAria": "派生对话",
       "forkSuccess": "已派生新对话，已切换到该分支。",
       "forkTooltip": "派生对话 — 从当前对话的历史新建一条分支",
@@ -10580,6 +10671,14 @@
         "searchAriaLabel": "搜索预设",
         "searchPlaceholder": "搜索预设…"
       },
+      "provenanceBacklinks": "被以下对话引用",
+      "provenanceChildren": "已派生的子分支",
+      "provenanceCitedMessages": "被引用的消息",
+      "provenanceDivergedAria": "溯源 · {count}（外部源已分叉）",
+      "provenanceLabel": "溯源 · {count}",
+      "provenanceOrigin": "会话来源",
+      "provenanceParent": "分叉来源",
+      "provenanceTitle": "分支与溯源关系",
       "providerUndoAria": "提供商撤销",
       "providerUndoConfirm": "继续执行提供商撤销",
       "providerUndoFailure": "提供商撤销失败：{error}",
@@ -10589,6 +10688,7 @@
       "providerUndoWarningDescription": "提供商可能会还原对话状态和文件更改。这是提供商原生撤销，并非恢复压缩前上下文。系统会针对当前外部 Agent 配置记住此确认。",
       "providerUndoWarningTitle": "提供商撤销可能会更改文件",
       "save": "保存",
+      "sessionActions": "对话操作",
       "sessionCommunication": "对话通信",
       "sheet": {
         "addKey": "添加 API 密钥",
@@ -11908,6 +12008,7 @@
     "sourcesPart": {
       "agentKnowledgeHeader": "Agent 知识库片段（{count}）",
       "archiveMemory": "归档记忆",
+      "archiveShort": "归档",
       "citationExpired": "引用的文档版本已不可用。",
       "citationsLabel": "{count, plural, other {# 个网页来源}}",
       "degradedNotice": "数字分身检索不可用 — 本次回复未使用其资料。",
@@ -11917,9 +12018,12 @@
       "editMemorySave": "保存",
       "feedbackFailed": "未能记录反馈",
       "feedbackHelpful": "这条有帮助",
+      "feedbackHelpfulShort": "有帮助",
       "feedbackOutdated": "这条已过时",
+      "feedbackOutdatedShort": "已过时",
       "feedbackRecorded": "已记录，将用于排序",
       "feedbackWrong": "这条不适用",
+      "feedbackWrongShort": "不适用",
       "inspectMemory": "在记忆控制台打开",
       "jumpMissing": "该消息已不存在。",
       "memoryArchiveFailed": "无法归档记忆",
@@ -11929,6 +12033,7 @@
       "memoryRestored": "已恢复记忆",
       "memorySaveFailed": "无法更新记忆",
       "memorySaved": "记忆已更新",
+      "openSourcesPanel": "在右侧展开",
       "originLabel": {
         "agentKnowledgeBase": "Agent 知识库",
         "anthropic": "网络",
@@ -11945,11 +12050,14 @@
       "projectHistoryHeader": "来自本项目历史（{count}）",
       "projectKnowledgeHeader": "项目知识片段（{count}）",
       "recalledMemoriesHeader": "召回的记忆（{count}）",
+      "restoreShort": "恢复",
       "retrievedChunksHeader": "检索片段（{count}）",
       "sourceLoadFailed": "无法打开原文，请重试。",
       "sourceLoading": "正在打开来源…",
       "sourceUnavailable": "此来源已不可用或访问权限已被撤销。",
       "styleSamplesHeader": "风格样本（{count}）",
+      "toolbarPopoverTitle": "引用了 {count} 条来源",
+      "toolbarTrigger": "{count} 来源",
       "undoArchiveMemory": "撤销归档",
       "usedSources": "{count, plural, =0 {未引用来源} =1 {引用 1 项来源} other {引用 # 项来源}}",
       "viewInChat": "在对话中查看",
@@ -16155,6 +16263,17 @@
       "changesPartial": "有 {count} 个工作区无法读取，统计不完整",
       "changesSummary": "{files} 个文件，共 {changes} 项变更记录；行数为各项变更之和",
       "changesUnavailable": "当前环境无法追踪改动",
+      "collapseSidebar": "收起摘要侧栏",
+      "contextAutoCompact": "自动压缩阈值 {percent}",
+      "contextNoData": "暂无用量数据",
+      "contextTitle": "上下文",
+      "contextTokens": "{used} / {max} tokens",
+      "envMcpTools": "{count} 工具",
+      "envNone": "默认运行环境",
+      "envSandboxOff": "未启用沙箱",
+      "envSandboxOn": "OS 沙箱",
+      "envSkillBadge": "技能",
+      "envSummary": "{skills} 技能 · {mcp} MCP",
       "linesAdded": "新增 {count} 行",
       "linesRemoved": "删除 {count} 行",
       "linesUnknown": "部分改动文件没有记录行数，因此只显示文件数。",
@@ -16171,14 +16290,20 @@
       "rows": {
         "artifacts": "产物",
         "changes": "改动",
+        "context": "上下文窗口",
+        "environment": "运行环境",
         "needsYou": "等你处理",
         "progress": "运行进度",
         "sharing": "共享",
-        "sources": "来源"
+        "sources": "来源",
+        "subagents": "子代理"
       },
       "showOnCard": "卡片显示",
       "sourceCount": "{count} 次",
       "sourcesNone": "还没有使用来源",
+      "subagentsCompleted": "{count} 个已完成",
+      "subagentsNone": "暂无活跃子代理",
+      "subagentsRunning": "{count} 个运行中",
       "trigger": "任务摘要",
       "triggerPending": "任务摘要，{count} 项等你处理",
       "unpinCard": "隐藏卡片",
@@ -17668,10 +17793,12 @@
         "routeDirect": "直连",
         "routeProxy": "经代理 {proxy}",
         "samples": "探测次数",
+        "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
         "settings": "网络设置",
         "targetProvider": "到 {host}（{provider}）的往返时间",
         "targetRelay": "到 {host}（Cognia 中继）的往返时间",
         "title": "网络",
+        "tunnels": "VPN/TUN：{names}",
         "unreachable": "不可达",
         "upload": "上传",
         "worst": "最高"
@@ -19719,7 +19846,7 @@
       "installHintClaude": "安装 Claude Code CLI：`npm install -g @anthropic-ai/claude-code`，然后重新连接。",
       "installHintCodex": "安装 OpenAI Codex CLI：`npm install -g @openai/codex`（或 `brew install codex`），然后重新连接。",
       "installHintGemini": "安装 Gemini CLI：`npm install -g @google/gemini-cli`，然后重新连接。",
-      "installHintOpencode": "安装 OpenCode CLI：`npm install -g opencode-ai`，然后重新连接。"
+      "installHintOpencode": "安装 OpenCode CLI：`npm install -g @opencode/cli`，然后重新连接。"
     },
     "recoveryHint": {
       "adjustPermissionMode": "调整 Agent 的权限模式，或批准它请求的操作。",
@@ -20377,6 +20504,7 @@
       "runtime": "运行环境",
       "runtimeBrowser": "浏览器",
       "runtimeDesktop": "桌面应用",
+      "runtimeMobile": "移动应用",
       "title": "系统诊断"
     },
     "disablePlugin": "禁用插件",
@@ -23175,9 +23303,13 @@
       "opencode": {
         "agents": "Agent",
         "auth": {
+          "accountLabel": "账号名称（选填）",
+          "apiKeyDialogTitle": "使用 API 密钥连接 {provider}",
+          "apiKeyLabel": "API 密钥",
           "cancel": "取消登录",
           "choose": "请选择",
           "code": "授权码",
+          "connectApiKey": "使用 API 密钥连接",
           "continue": "继续授权",
           "dialogTitle": "登录 {provider}",
           "done": "完成",
@@ -23185,6 +23317,8 @@
           "errors": {
             "cancel": "无法在 OpenCode 服务中取消授权，请重试取消。",
             "complete": "无法提交授权码，请检查后重试。",
+            "connectKey": "无法保存 API 密钥，请检查密钥后重试。",
+            "credentialAction": "无法更新账户，请刷新后重试。",
             "expired": "授权已过期，请重新登录。",
             "failed": "授权失败或被拒绝，请重新登录。",
             "invalidUrl": "OpenCode 返回了无效的授权链接，请取消后重试。",
@@ -23201,13 +23335,16 @@
           "ownership": "这些账号属于当前 OpenCode 服务，由 OpenCode 保存和刷新凭据。",
           "partial": "插件仍在加载，已发现的能力现在即可使用。",
           "refresh": "刷新登录状态",
+          "removeAccount": "移除",
           "retryStatus": "重新检查授权",
+          "saveApiKey": "保存 API 密钥",
           "signInWith": "使用 {method} 登录",
           "signedIn": "已连接",
           "starting": "正在发起授权…",
           "submit": "提交授权码",
           "success": "登录完成，账号凭据由 OpenCode 服务管理。",
           "title": "OpenCode 账号",
+          "useAccount": "使用",
           "waiting": "等待授权…"
         },
         "checking": "正在检查…",
@@ -23264,6 +23401,8 @@
         "signInHint": "在终端中打开 Pi，在里面运行 /login 加提供方名称。Cognia 不会接触凭证。",
         "signInNeedsTerminal": "登录需要集成终端，而当前宿主无法使用它。",
         "signInOpened": "Pi 已在终端中打开。运行 /login 加提供方名称完成登录后，再重新检查。",
+        "signInProvider": "登录",
+        "signInProviderOpened": "请在终端中完成 {provider} 登录，然后重新检查凭证。",
         "status": {
           "invalid": "无效",
           "not_ready": "未登录",
@@ -33496,7 +33635,18 @@
       "aboutBackAria": "返回我的",
       "aboutRow": "关于",
       "account": {
+        "cloudBadgeLocal": "仅本机",
+        "cloudBadgeOfficial": "Cognia 云",
+        "cloudBadgeOffline": "离线",
+        "cloudBadgeReauth": "需重新验证",
+        "cloudBadgeSelfHosted": "自托管",
+        "cloudManageAria": "管理 Cognia 云账号",
+        "cloudOfflineHint": "当前离线 · 继续使用本地档案",
+        "cloudReauthHint": "Cognia 云会话已失效，请重新验证",
+        "cloudSignedOutHint": "点击登录 Cognia 官方云或自托管服务器",
         "fiveHourLabel": "5 小时额度",
+        "modelSubscriptionAria": "管理模型订阅",
+        "modelSubscriptionLabel": "模型订阅",
         "notSignedIn": "未登录 Anthropic 账户。点击此处登录。",
         "resetIn": "{remaining} 后重置",
         "sevenDayLabel": "7 日额度"
@@ -33538,6 +33688,9 @@
         "aboutBody": "Cognia 仅读取壳层暴露的信息——不会有任何遥测离开本机。",
         "aboutTitle": "关于此页面",
         "actions": {
+          "copyDiagnostics": "复制诊断",
+          "copyFailed": "无法复制设备诊断信息。",
+          "copySuccess": "已复制脱敏设备诊断信息。",
           "enable": "开启",
           "enabling": "请求中…",
           "openSettings": "设置",
@@ -33555,14 +33708,25 @@
           "unsupported": "不支持"
         },
         "biometricTestReason": "验证身份以测试生物识别解锁",
+        "cameraLabel": "相机",
+        "connectionType": {
+          "cellular": "蜂窝网络",
+          "none": "无连接",
+          "unknown": "未知",
+          "wifi": "Wi-Fi"
+        },
         "cpuCores": "CPU 核心",
         "deviceKind": "设备类型",
         "emulator": "模拟器",
+        "geolocationLabel": "地理定位",
         "hardwareTitle": "应用与设备",
         "language": "语言",
         "localLabel": "本机通知",
+        "localNetworkHint": "iOS 不提供查询接口，请在系统设置中检查",
+        "localNetworkLabel": "局域网发现",
         "manufacturer": "制造商",
         "memoryUsed": "已用内存",
+        "microphoneLabel": "麦克风",
         "model": "型号",
         "network": "网络",
         "offline": "离线",
@@ -33610,16 +33774,8 @@
       "feedbackRow": "反馈与诊断",
       "goalsRow": "目标",
       "help": {
-        "docsDescription": "在系统浏览器中打开 cognia 文档。",
-        "docsLabel": "文档站",
-        "githubDescription": "查看仓库与发布说明。",
-        "githubLabel": "GitHub 源码",
-        "legalTitle": "法律",
-        "licenseDescription": "源代码遵循 GNU AGPL-3.0 协议，完整声明详见「关于」页面。",
-        "licenseLabel": "许可证",
         "movedDescription": "文档、资源与 AGPL-3.0 法律声明已统一整合至「关于」页面。",
-        "openAbout": "前往关于页面",
-        "resourcesTitle": "资源"
+        "openAbout": "前往关于页面"
       },
       "helpRow": "帮助与文档",
       "hooksRow": "钩子",
@@ -33958,12 +34114,23 @@
         "wifi": "Wi-Fi"
       },
       "connectivity": {
+        "copyDiagnostics": "复制脱敏诊断",
+        "copyFailed": "无法复制网络诊断信息。",
+        "copySuccess": "已复制脱敏网络诊断信息。",
         "description": "本设备上报的实时网络状态。",
+        "egressLabel": "公网出口",
+        "metered": "计费/省流量",
         "offline": "离线",
         "online": "在线",
+        "probeButton": "测速",
+        "probeFailed": "不可达",
+        "probeHeading": "实时连通性探测",
+        "probeProbing": "探测中…",
+        "probeRelayLabel": "Cognia 信令中继",
         "statusLabel": "连接",
         "title": "连接状态",
-        "typeLabel": "连接类型"
+        "typeLabel": "连接类型",
+        "unpairedHostNote": "与桌面主机配对后，将自动同步直连中继与代理配置。"
       },
       "intro": "本设备当前的连接状态。代理和连接设置在已配对的桌面端配置。",
       "manageOnDesktop": "代理模式、主机/端口、认证和绕过规则均在已配对的桌面端。请在桌面端配置和测试。",
@@ -35397,10 +35564,23 @@
       "disconnectKeepsBilling": "断开连接（计费继续）",
       "freezePause": "冻结暂停（停止执行）",
       "localCuaLocked": "严格锁定个人设备 client.local，启动与复用前强制核验 A12 八项防篡改属性。",
+      "platformOpsAuthorizedBadge": "已授权 · 平台运维",
       "platformOpsGate": "供应商密钥、模板与 18 项池参数仅限受信平台运维身份查看与修改。",
       "quoteConsentLabel": "我已知悉全口径上限、60 分钟硬截止及「断开/暂停不承诺停止供应商计费」。",
       "quoteTotalLabel": "全口径费用预留上限（5 分钟报价锁）",
       "reclaimDestroy": "保存并回收销毁",
+      "stages": {
+        "active": "运行中",
+        "destroying": "销毁中",
+        "paused": "已暂停",
+        "pending_reconcile": "待核销对账",
+        "provisioning": "创建中",
+        "quarantined": "已封存",
+        "quoted": "已报价",
+        "reserved": "已预留",
+        "settled": "已结算",
+        "verified": "已核验"
+      },
       "tabLocalCua": "个人本地 Docker CUA",
       "tabOrgDesktop": "我的组织专属云桌面",
       "tabPlatformOps": "仅平台运维配置",
@@ -35448,6 +35628,9 @@
       "dimStorage": "存储维度（写时字节与 inode 硬限）",
       "dimTraffic": "流量与专属桌面",
       "interactiveProtected": "交互保护车道畅通（保障成员 B 交互 p95）",
+      "laneDerivedUsed": "后台算力池（{percent}%）",
+      "laneInteractiveReserve": "交互保护预留（{percent}%）",
+      "laneSystemReserve": "系统保留（{percent}%）",
       "storageReadOnly": "触发存储上限或节点低水位 · 保留只读与受控流式导出",
       "title": "四维配额账本与交互车道保护",
       "unlimitedForbidden": "组织多租户模式禁止配置不限量配额"
@@ -37889,6 +38072,13 @@
     },
     "subtitle": "实时查看本窗口与所选主机的指标：正在运行什么、时间花在哪里，以及随时间留存的证据。",
     "system": {
+      "actions": {
+        "copy": "复制脱敏快照",
+        "copyFailed": "无法复制系统快照。",
+        "copySuccess": "已复制脱敏系统快照。",
+        "refresh": "刷新",
+        "refreshFailed": "刷新系统信息失败。"
+      },
       "build": {
         "appVersion": "应用版本",
         "features": "已启用特性",
@@ -37901,6 +38091,14 @@
       "hardware": {
         "cores": "逻辑核心数",
         "cpu": "处理器",
+        "disk": "磁盘空间",
+        "diskFree": "余 {available} / 共 {total}",
+        "gpu": "GPU / 加速器",
+        "power": "电源与电池",
+        "powerAc": "交流供电",
+        "powerBattery": "电池供电",
+        "powerCharging": "充电中",
+        "swap": "交换内存",
         "title": "硬件",
         "totalMemory": "已装内存",
         "usedMemory": "已用内存"
@@ -37909,8 +38107,10 @@
         "arch": "架构",
         "hostname": "主机名",
         "kernel": "内核",
+        "loadAvg": "系统负载",
         "os": "操作系统",
-        "title": "主机"
+        "title": "主机",
+        "uptime": "已运行时长"
       },
       "loading": "正在读取系统信息…"
     },
@@ -39288,10 +39488,15 @@
       "ariaLabel": "已激活的筛选条件",
       "chip": {
         "capability": "能力：{value}",
+        "cogset": "Cogset：{value}",
         "configurable": "可配置",
+        "hasDataTables": "声明了数据表",
         "hasUpdate": "可更新",
         "permission": "权限：{value}",
+        "permissionRisk": "权限风险：{value}",
         "query": "搜索：{value}",
+        "runtime": "运行时：{value}",
+        "signature": "签名：{value}",
         "signedOnly": "仅签名",
         "sort": "排序：{value}",
         "source": "来源：{value}",
@@ -39420,9 +39625,9 @@
           "summary": "只做完成通知，别无其他。体积极小，不占模型上下文。"
         },
         "pi-mcp-adapter": {
-          "removeWhen": "只保留一个适配器。除非是要替换它，否则不要移除 —— 更绝不要与 pi-codemcp、pi-mcp-tools 并存。",
-          "risk": "MCP server 会执行本地或远程工具，并可能接触仓库数据。每个被提升的工具约 150–300 tokens；该适配器自身在超过 75 个时就会告警。",
-          "summary": "Pi 通往 MCP 的唯一路径：一个惰性代理工具、磁盘元数据缓存、重连与保活，并可把选中的工具提升为直接 schema。"
+          "removeWhen": "Pi 0.99+ 已原生内置 MCP；除非你需要用此扩展的惰性代理替换原生支持，否则无需安装，也不要与 pi-codemcp、pi-mcp-tools 并存。",
+          "risk": "安装 pi-mcp-adapter 会替换并禁用 Pi 内置 MCP（影响 `pi mcp`、codemode 集成与 MCP 2026-07-28）。MCP server 会执行本地或远程工具并接触仓库数据，每个提升工具约占 150–300 tokens。",
+          "summary": "可选第三方 MCP 代理扩展（替换 Pi 0.99+ 原生内置 MCP）：提供惰性代理工具、磁盘元数据缓存、重连保活及工具按需提升。"
         },
         "pi-memory": {
           "removeWhen": "如果 Cognia 自带的长期记忆已覆盖此需求，则移除本包；两者并存意味着两条互相竞争的召回路径。",
@@ -39466,6 +39671,34 @@
         "risk": "风险"
       },
       "catalogTitle": "已审阅目录",
+      "center": {
+        "budget": "预计使用 {tokens, number} 个令牌 · {tools, number} 个工具 · {commands, number} 条命令 · {servers, number} 个 MCP 服务器",
+        "conflicts": "重叠能力",
+        "detectedCount": "已检测到 {detected}/{total} 个宿主",
+        "disabled": "已停用",
+        "hostFilterLabel": "按宿主筛选扩展包",
+        "hosts": {
+          "all": "所有宿主",
+          "claude-code": "Claude Code",
+          "codex": "Codex CLI",
+          "cursor": "Cursor",
+          "gemini-cli": "Gemini CLI",
+          "opencode": "OpenCode",
+          "pi": "Pi"
+        },
+        "installCommand": "安装命令",
+        "managedSummary": "{count} 个扩展包 · 由 Cognia 管理",
+        "noPackages": "未声明扩展包。",
+        "readOnly": "只读。请在对应的应用中修改。",
+        "readOnlySummary": "{count} 个扩展包 · 只读",
+        "status": {
+          "desktop-required": "需要桌面端",
+          "failed": "无法读取扩展包",
+          "not-installed": "未安装",
+          "ok": "已检测到",
+          "unparseable": "无法解析注册表"
+        }
+      },
       "cli": {
         "detected": "PATH 中的 Pi {version}",
         "missingBody": "改动将直接写入 settings.json。这只是记录你的意图，并不会下载任何东西 —— Pi 会在下次启动时解析该包。",
@@ -39483,7 +39716,7 @@
         "saved": "已保存",
         "title": "包配置"
       },
-      "description": "已装入 Pi 编码 agent 的扩展包，以及它们每一轮对话的固定开销。",
+      "description": "管理 Pi 扩展包，查看其他编码助手声明的扩展包。",
       "desktopOnly": "Pi 扩展包管理需要桌面端：它要读取 Pi 的配置文件并调用 Pi 的 CLI。",
       "discouraged": {
         "action": "查看",
@@ -39783,6 +40016,28 @@
       "updateResult": "成功 {ok} 个，失败 {failed} 个",
       "updating": "更新中…"
     },
+    "capabilityBudget": {
+      "explainer": "每个开启的工具都会把名称、描述和输入结构加入每一轮 Agent 对话。关闭的工具仍保持注册，Agent 从下一轮起不再看到它。",
+      "hideSchema": "收起输入结构",
+      "hideSchemaAria": "收起 {tool} 的输入结构",
+      "listAria": "Agent 工具",
+      "loadFailed": "无法读取此插件的 Agent 工具。",
+      "meterAria": "已开启工具占用的上下文 Token，相对于全部工具",
+      "notRegistered": "未注册",
+      "notRegisteredHint": "已在 manifest 中声明，插件运行时才会注册。",
+      "ofTotal": "全部开启时约 {total, number}",
+      "off": "已关闭",
+      "otherContributionsNone": "除上方的 Agent 工具外没有其他运行时贡献。",
+      "retry": "重试",
+      "showSchema": "输入结构",
+      "showSchemaAria": "展开 {tool} 的输入结构",
+      "switchAria": "向 Agent 提供 {tool}",
+      "title": "Agent 工具",
+      "toggleFailed": "无法切换 {tool}",
+      "tokens": "每轮约 {count, plural, other {# 个 Token}}",
+      "toolCount": "已开启 {enabled} / {total}",
+      "toolTokens": "约 {count, number} tok"
+    },
     "card": {
       "actionsMenuAria": "{name} 的操作菜单",
       "capabilityChipAria": "{capability} 能力——共 {count} 项贡献",
@@ -39955,15 +40210,13 @@
         "build": "构建",
         "dev": "启动",
         "install": "安装…",
-        "lint": "检查",
-        "new": "新建"
+        "lint": "检查"
       },
       "description": "在终端标签里对插件项目运行 cognia CLI。",
       "invalidProject": "该目录下未找到有效的 plugin.json。",
       "launchDenied": "终端启动被拒绝。",
       "launchFailed": "无法启动命令：{message}",
-      "needsCli": "请先在上方安装 cognia CLI 以启用这些命令。",
-      "newScaffolded": "`plugin new` 正在终端里跑。跑完后选中它创建的目录，再按「启动」就能进入开发循环。",
+      "needsCli": "请先在 CLI 状态卡片里安装 cognia CLI 以启用这些命令。",
       "noProject": "尚未选择项目。",
       "pickBundleTitle": "选择要安装的插件包",
       "pickProject": "选择项目…",
@@ -40031,6 +40284,22 @@
         "version": "版本"
       },
       "import": {
+        "agentPackages": {
+          "agentOnly": "此 Cogpack 仅包含 Agent 扩展包，当前 Cogset 会继续生效。",
+          "alreadyInstalled": "已安装在此作用域",
+          "consent": "勾选要安装的 Pi 扩展包，导入前请核对每个来源。",
+          "failed": "安装失败",
+          "install": "通过 Pi 安装 {name}",
+          "installed": "已安装",
+          "manual": "请在对应宿主应用中手动安装此扩展包。",
+          "manualCommand": "请在对应宿主环境中手动执行此命令。",
+          "needsWorkspace": "打开工作区后即可安装此项目扩展包。",
+          "project": "项目目录：{path}",
+          "recorded": "已写入 Pi 设置，Pi 下次启动时会解析此扩展包。",
+          "skipped": "已跳过",
+          "title": "Agent 扩展包",
+          "warning": "请查看 {name} 中需要处理的 Agent 扩展包。"
+        },
         "cancel": "取消",
         "change": {
           "added": "新增",
@@ -40305,26 +40574,123 @@
       "arrayPlaceholder": "每行一个值",
       "arrayRemove": "删除",
       "arrayRemoveAria": "移除第 {index} 项",
-      "cancel": "取消",
-      "close": "关闭",
+      "credentials": {
+        "envNameAria": "{name} 使用的环境变量",
+        "envPlaceholder": "VARIABLE_NAME",
+        "keepStored": "保留已保存的值",
+        "keychain": {
+          "missing": "标记为已保存，但系统钥匙串中没有对应的内容。",
+          "pending": "正在检查系统钥匙串…",
+          "resolved": "已保存在系统钥匙串中。",
+          "unavailable": "暂时无法读取系统钥匙串。"
+        },
+        "remove": "移除",
+        "removeAria": "移除已保存的 {name}",
+        "removing": "正在移除…",
+        "replace": "替换",
+        "replacePlaceholder": "输入新值以替换已保存的值",
+        "sharedAcrossScopes": "凭证在全局设置与工作区设置之间共用。",
+        "storageConfig": "当前版本没有系统钥匙串，凭证保存在本设备上该插件的已保存设置中。",
+        "storageKeychain": "凭证保存在本设备的系统钥匙串中；已保存的设置只保留占位符，因此备份、同步和 Cogpack 都不会携带凭证。",
+        "title": "凭证",
+        "titleTestOnly": "连接",
+        "useEnv": "使用环境变量",
+        "useEnvAria": "从环境变量读取 {name}",
+        "useValue": "改为输入值"
+      },
       "deprecated": "已弃用",
-      "description": "插件 manifest.configSchema 中声明的设置。保存后将在下一次激活时生效。",
+      "description": "此插件在其 manifest 中声明的设置。",
+      "discard": "放弃",
       "emptyArray": "暂无条目 — 点击\"添加条目\"开始。",
+      "env": {
+        "afterSave": "保存后将读取 ${name}。",
+        "approve": "读取 ${name}",
+        "approveFailed": "无法批准该环境变量",
+        "approved": "插件现在会读取该环境变量",
+        "approving": "正在批准…",
+        "notApproved": "尚未读取 ${name}：这个引用是插件或导入写入的，不是你填写的。",
+        "pending": "正在检查 ${name}…",
+        "resolved": "${name} 已设置，插件会读取它。",
+        "unavailable": "Cognia 无法从自身环境中读取 ${name}。",
+        "unset": "Cognia 的环境中没有设置 ${name}，插件得到的是空值。",
+        "unsetHint": "Cognia 读取的是它自己的进程环境。从程序坞或访达打开的应用看不到 shell 配置文件中导出的变量。",
+        "unsupported": "当前版本无法读取环境变量，${name} 在这里永远不会生效。"
+      },
+      "fieldReset": "{field} 已恢复默认值",
+      "fieldResetFailed": "无法重置 {field}",
+      "json": {
+        "aria": "JSON 形式的设置",
+        "notObject": "设置必须是一个 JSON 对象。",
+        "secretKeys": "凭证需在“凭证”部分编辑，不能写在这里：{keys}",
+        "secretsOmitted": "JSON 中不包含凭证，凭证保持不变。",
+        "syntax": "当前内容还不是有效的 JSON。",
+        "unknownKeys": "以下键不在插件的设置结构中，插件会忽略它们：{keys}"
+      },
+      "loadFailed": "无法加载此插件的设置。",
       "loading": "正在加载插件配置…",
       "loadingComponent": "正在加载插件的设置面板…",
+      "modified": "已修改",
       "noSchema": "此插件未声明 configSchema。下方为原始配置预览。",
       "notFound": "此插件已不再安装，没有可配置的内容。",
       "oneOfVariant": "变体",
+      "resetField": "重置",
+      "resetFieldAria": "将 {field} 恢复为默认值",
+      "retry": "重试",
       "save": "保存",
       "saveFailed": "无法保存 {name} 的设置",
       "saved": "已保存 {name} 的设置",
+      "savedWriteThrough": "同时已记录到当前应用的 Cogset {name}。",
       "saving": "保存中…",
+      "scope": {
+        "appliedLater": "在应用 {name} 时生效。",
+        "appliedNow": "{name} 正在应用，保存后插件会立即生效。",
+        "form": "表单",
+        "formLocked": "请先修正 JSON，再切回表单。",
+        "global": "全局",
+        "globalHint": "插件自身的设置，在没有工作区 Cogset 覆盖时使用。",
+        "globalWritesThrough": "{name} 正在应用，在这里保存也会记录到该 Cogset。",
+        "inherited": "{name} 还没有为此插件单独设置，当前继承全局设置；在这里保存后它将拥有自己的设置。",
+        "json": "JSON",
+        "mirrored": "{name} 需在此设备镜像的主机上编辑，因此这里只读。",
+        "noWorkspace": "当前没有打开工作区，因此没有工作区设置。",
+        "notMember": "此工作区的 Cogset {name} 不包含此插件，因此没有工作区设置。",
+        "own": "此工作区的 Cogset {name} 为此插件保存了自己的设置。",
+        "scopeAria": "设置作用域",
+        "scopeLocked": "切换作用域前请先保存或放弃更改。",
+        "unbound": "此工作区尚未绑定 Cogset。绑定后即可为此插件设置工作区专属的配置。",
+        "viewAria": "设置视图",
+        "workspace": "工作区",
+        "workspaceNamed": "工作区 · {name}"
+      },
       "secretHide": "隐藏内容",
       "secretShow": "显示内容",
-      "secretStorageNote": "与该插件的配置一起保存在本设备上，Cognia 不会同步它。",
+      "secretStorage": {
+        "config": "保存在本设备上该插件的已保存设置中。",
+        "keychain": "插件安装后将保存在本设备的系统钥匙串中。"
+      },
+      "test": {
+        "cancel": "取消",
+        "checkedAt": "于 {time}",
+        "failed": "插件报告连接不可用。",
+        "hint": "使用当前屏幕上的值，无论是否已保存。",
+        "invalidConfig": "测试前请先修正以下字段：{fields}",
+        "passed": "连接正常。",
+        "run": "测试连接",
+        "running": "正在测试…",
+        "threw": "检查过程中出现错误。",
+        "timeout": "插件未在限定时间内响应。",
+        "unavailable": "插件未运行，且无法为测试启动。",
+        "unhandled": "插件没有执行它的检查。",
+        "unresolved": "测试时以下项为空：{fields}"
+      },
+      "unsavedCount": "{count, plural, =0 {没有未保存的更改} other {# 项未保存的更改}} · {scope}",
+      "unsavedField": "未保存的更改",
       "unsupportedField": "不支持的字段结构 — 已回退为原始 JSON。",
       "validation": {
+        "enum": "必须是列出的选项之一。",
+        "envName": "$ENV: 之后请填写变量名：由字母、数字和下划线组成，且不能以数字开头。",
         "format": "必须是有效的 {format}。",
+        "invalidType": "该值的类型与此设置不符。",
         "max": "必须 ≤ {max}。",
         "maxItems": "最多 {max} 个条目。",
         "maxLength": "最多 {max} 个字符。",
@@ -40332,7 +40698,8 @@
         "minItems": "至少 {min} 个条目。",
         "minLength": "至少 {min} 个字符。",
         "notNumber": "必须是数字。",
-        "pattern": "必须匹配模式 {pattern}。"
+        "pattern": "必须匹配模式 {pattern}。",
+        "required": "此项为必填。"
       },
       "variantFallback": "方案 {index}"
     },
@@ -40840,6 +41207,17 @@
       "workflowTriggers": "工作流触发"
     },
     "detailData": {
+      "calls": {
+        "chartLabel": "最近 {range} 的调用与失败：{calls, number} 次调用，{failures, number} 次失败",
+        "empty": "该时间窗口内没有调用记录。",
+        "legendCalls": "调用",
+        "legendFailures": "失败"
+      },
+      "channel": {
+        "api": "API",
+        "command": "命令",
+        "tool": "工具"
+      },
       "dataManagement": {
         "deleting": "删除中…",
         "mirroredBlocked": "该插件的数据保存在运行它的桌面端，请在桌面端删除。",
@@ -40847,7 +41225,92 @@
         "purged": "{count, plural, =0 {{pluginId} 没有可清除的数据表。} other {已删除 {pluginId} 的 # 张数据表中的数据。}}",
         "tableCount": "{count, plural, other {# 张表}}"
       },
-      "dependencyCount": "{count, plural, =0 {未声明} other {已声明 # 个}}"
+      "dependencyCount": "{count, plural, =0 {未声明} other {已声明 # 个}}",
+      "export": {
+        "button": "导出 JSON",
+        "failed": "无法保存指标：{message}",
+        "saved": "指标已保存到 {location}"
+      },
+      "handlers": {
+        "empty": "该时间窗口内没有处理器被调用。",
+        "meta": "{calls, plural, other {# 次调用}}{failures, plural, =0 {} other { · # 次失败}}",
+        "more": "{count, plural, other {另有 # 个处理器}}",
+        "share": "{share} · P50 {p50}"
+      },
+      "kpi": {
+        "calls": "调用次数",
+        "deltaNew": "新增",
+        "deltaTitle": "前 {range}：{count, plural, =0 {无调用} other {# 次调用}}",
+        "failures": "{count, plural, =0 {无失败} other {# 次失败}}",
+        "latency": "P95 延迟",
+        "latencyP50": "P50 {value}",
+        "none": "—",
+        "storage": "本地存储",
+        "storageTables": "{count, plural, =0 {无自有表} other {# 张自有表}}",
+        "successRate": "成功率",
+        "successRingLabel": "{rate} 的调用成功"
+      },
+      "latency": {
+        "chartLabel": "延迟分位：P50 {p50}，P90 {p90}，P95 {p95}，P99 {p99}",
+        "empty": "该时间窗口内没有延迟记录。",
+        "note": "根据延迟分桶估算。",
+        "value": "延迟"
+      },
+      "mirroredNote": "该插件在桌面端运行，其调用、存储和定时任务都记录在桌面端。",
+      "range": {
+        "ariaLabel": "时间窗口",
+        "day": "24 小时",
+        "month": "30 天",
+        "week": "7 天"
+      },
+      "runHealth": {
+        "empty": "尚无执行记录。",
+        "lastFailure": "最近失败 <time>{when}</time>",
+        "loading": "正在加载执行记录…",
+        "status": {
+          "cancelled": "已取消",
+          "completed": "成功",
+          "failed": "失败",
+          "pending": "等待中",
+          "running": "运行中",
+          "skipped": "已跳过"
+        },
+        "summary": "已完成执行的成功率为 {rate}",
+        "summaryNone": "尚无已完成的执行。",
+        "ticksLabel": "{task} 的最近执行，按时间从早到晚",
+        "title": "{count, plural, other {最近 # 次执行}}"
+      },
+      "sections": {
+        "backup": "备份与快照",
+        "calls": "调用与失败",
+        "dependencies": "依赖与服务",
+        "events": "界面与生命周期事件",
+        "handlers": "高频处理器",
+        "latency": "延迟分位",
+        "resources": "限流",
+        "schedules": "定时任务",
+        "storage": "存储"
+      },
+      "storage": {
+        "barLabel": "按表划分的存储",
+        "empty": "该插件尚未存储任何数据。",
+        "entry": "{rows, plural, other {# 行}} · {size}",
+        "kind": {
+          "host": "Cognia 记录",
+          "plugin": "插件表"
+        },
+        "loading": "正在估算存储…",
+        "note": "大小根据抽样行估算。",
+        "table": {
+          "pluginAnalytics": "事件计数",
+          "pluginAuditLog": "权限审计",
+          "pluginDataSnapshotRows": "快照行",
+          "pluginDataSnapshots": "数据快照",
+          "pluginTelemetry": "调用指标"
+        },
+        "total": "{size}，共 {rows, plural, other {# 行}}",
+        "unavailable": "{count, plural, other {# 张表}}仍在磁盘上，需插件重新声明后才能读取：{tables}"
+      }
     },
     "devSession": {
       "actions": {
@@ -40863,7 +41326,8 @@
       },
       "activity": {
         "duration": "{duration} 毫秒",
-        "empty": "还没有构建尝试。启动开发会话后会立即执行首次构建。"
+        "empty": "还没有构建尝试。启动开发会话后会立即执行首次构建。",
+        "title": "构建尝试记录"
       },
       "attemptState": {
         "active": "已激活",
@@ -40880,7 +41344,8 @@
         "waiting": "等待可验证的 runtime 激活"
       },
       "desktopRequired": {
-        "description": "此处仍可校验 manifest，但构建、安装和激活本地插件代码需要 Cognia 桌面端。",
+        "description": "「清单校验与脚手架」视图里仍可校验清单，但构建、安装和激活本地插件代码需要 Cognia 桌面端。",
+        "openValidator": "校验清单",
         "title": "Runtime 激活需要桌面端"
       },
       "diagnostics": {
@@ -40897,6 +41362,15 @@
         "details": "详情",
         "empty": "还没有日志。",
         "filter": "{pluginId} 的结构化日志，generation {generation}",
+        "levelFilter": "日志级别",
+        "levels": {
+          "all": "全部",
+          "debug": "调试",
+          "error": "错误",
+          "info": "信息",
+          "warn": "警告"
+        },
+        "noMatch": "该级别下没有日志。",
         "title": "运行时日志",
         "unverified": "正在显示 {pluginId} 的全部 generation。尚未验证过任何一次激活，这些行可能来自上一次加载。",
         "waiting": "启动一次开发会话即可看到该插件的输出。",
@@ -40919,11 +41393,6 @@
         "installing": "安装中",
         "quiescing": "卸载旧 runtime",
         "verifying": "验证中"
-      },
-      "tabs": {
-        "activity": "活动",
-        "advanced": "高级诊断",
-        "diagnostics": "诊断"
       },
       "timeline": {
         "ariaLabel": "当前尝试阶段"
@@ -40972,11 +41441,13 @@
         "title": "热重载活动"
       },
       "lifecycle": {
+        "description": "每个插件的 generation、期望与实际状态、提供的服务，以及资源计数。",
         "effects": "资源（活动 / 等待 / 失败）",
         "empty": "尚未观测到插件生命周期 generation。",
         "plugin": "插件",
         "services": "服务",
-        "state": "Generation 与状态"
+        "state": "Generation 与状态",
+        "title": "生命周期 Generation"
       },
       "managedIde": {
         "description": "查看 Pro IDE broker 的通信、模拟权限决定，并直接从插件文件夹开发 Pro IDE 插件。开关保持到你关闭或退出应用，这里的内容都不会保存。",
@@ -41000,6 +41471,11 @@
         "leftDisabled": "已停用 {count} 个仅在本次开发模式中受信任的插件",
         "leftFailed": "无法停用 {pluginId}：{error}",
         "off": "已关闭。打开后会记录 broker 通信、允许模拟权限，并信任已登记的插件文件夹。",
+        "sections": {
+          "folders": "受信任的插件文件夹",
+          "simulation": "权限模拟",
+          "trace": "Broker 通信"
+        },
         "simulation": {
           "apply": "模拟",
           "decision": "决定",
@@ -41017,11 +41493,6 @@
           "pluginPlaceholder": "选择插件",
           "remove": "停止为 {pluginId} 模拟 {permission}",
           "simulated": "模拟"
-        },
-        "tabs": {
-          "folders": "插件文件夹",
-          "simulation": "权限",
-          "trace": "Broker 通信"
         },
         "title": "托管 IDE 开发模式",
         "toggleLabel": "托管 IDE 开发模式",
@@ -41061,17 +41532,55 @@
           "simulated": "模拟"
         }
       },
+      "scaffold": {
+        "cliMissing": "尚未安装 Cognia CLI。安装后即可在这里运行该命令。",
+        "copied": "命令已复制。",
+        "copy": "复制命令",
+        "copyFailed": "无法复制命令：{message}",
+        "description": "在终端标签里运行 cognia plugin new。向导会在终端里询问描述、作者，以及是否生成签名密钥。",
+        "desktopOnly": "在这里运行需要桌面应用的终端。可复制命令到你自己的终端运行。",
+        "folderLabel": "创建位置",
+        "idInvalid": "只能使用小写字母、数字、连字符、下划线或点，首尾须为字母或数字，最多 {max} 个字符。",
+        "idLabel": "插件 ID",
+        "idPlaceholder": "my-plugin",
+        "installCli": "安装 Cognia CLI",
+        "kindLabel": "模板",
+        "kinds": {
+          "glance": "Glance 模块（TypeScript）",
+          "hybrid": "混合（前端 + Python）",
+          "library": "库（TypeScript）",
+          "python": "Python",
+          "ts": "前端（TypeScript）",
+          "vscode-extension": "VS Code 扩展",
+          "wasm": "WASM（Rust）"
+        },
+        "launchDenied": "终端启动被拒绝。",
+        "launchFailed": "无法启动命令：{message}",
+        "launched": "正在终端里生成 {id}。向导完成后，打开项目即可开始它的开发会话。",
+        "noFolder": "尚未选择文件夹。",
+        "openProject": "打开项目",
+        "pickFolder": "选择文件夹…",
+        "pickFolderTitle": "选择插件的创建位置",
+        "probing": "正在查找 Cognia CLI…",
+        "projectMissing": "{path} 下还没有 plugin.json。请先在终端里完成向导，再重试。",
+        "projectOpened": "已打开 {name}。按「启动」开始它的开发会话。",
+        "run": "在终端运行",
+        "title": "生成插件脚手架"
+      },
       "validator": {
         "description": "在不安装的前提下，校验 plugin.json 是否符合宿主 schema。",
         "errorsHeading": "错误",
         "invalid": "清单存在 {count, plural, other {# 个错误}}。",
         "noPermissions": "未声明任何权限。",
+        "parseError": "不是有效的 JSON：{message}",
+        "pasteLabel": "或粘贴 plugin.json 的内容",
         "permissionsHeading": "声明的权限",
         "pickButton": "选择 plugin.json 或目录",
+        "pickDesktopOnly": "选择文件需要桌面应用，请在下方粘贴清单内容。",
         "readError": "无法读取清单：{message}",
-        "tauriRequiredError": "清单校验器需要在桌面应用中使用。",
         "title": "清单校验器",
         "valid": "清单校验通过。",
+        "validatePasted": "校验粘贴的清单",
         "validating": "校验中…",
         "warningsHeading": "警告"
       },
@@ -41175,13 +41684,47 @@
     "filterSheet": {
       "any": "任意",
       "apply": "应用",
+      "capabilities": "能力",
       "capability": "能力",
+      "capabilityMode": {
+        "all": "全部满足",
+        "any": "满足任一"
+      },
+      "capabilityModeAria": "能力匹配方式",
+      "cogset": {
+        "alwaysOn": "始终启用",
+        "member": "属于当前 Cogset",
+        "outside": "在当前 Cogset 之外且未设为始终启用"
+      },
+      "cogsetScope": "Cogset 归属",
+      "configurable": "可配置",
       "description": "按能力、权限、来源、状态或标签精细筛选已安装插件。",
+      "hasDataTables": "声明了数据表",
       "hasUpdate": "有更新",
+      "maintenance": "维护",
+      "optionAria": "{label}（{count} 个插件）",
       "permission": "权限",
+      "permissionRisk": "权限风险",
+      "preset": {
+        "alwaysOn": "始终启用",
+        "attention": "需要关注",
+        "localDev": "本地开发",
+        "sensitive": "敏感权限",
+        "thirdParty": "第三方"
+      },
+      "presets": "快捷筛选",
       "query": "搜索",
       "queryPlaceholder": "名称、id、描述…",
       "reset": "重置",
+      "resetCount": "重置（{count}）",
+      "risk": {
+        "none": "无权限",
+        "sensitive": "敏感",
+        "standard": "常规"
+      },
+      "runtime": "运行时",
+      "showCount": "显示 {count} 个插件",
+      "signature": "发布者签名",
       "signedOnly": "仅签名插件",
       "sort": "排序",
       "sortMode": {
@@ -41295,6 +41838,13 @@
     "marketplace": {
       "addSource": "添加 GitHub 源",
       "clearSearch": "清除搜索",
+      "cogpacks": {
+        "rejected": "已隐藏 {source} 中的 {count} 条无效 Cogpack 记录。",
+        "review": "审查 {name}",
+        "title": "Cogpack 组合包",
+        "verifyFailed": "无法下载或验证 {name}。请检查来源、文件哈希和发布者签名。",
+        "verifying": "正在验证…"
+      },
       "emptySearch": "没有匹配“{query}”的插件。",
       "emptySection": "此分区暂无内容。",
       "error": "市场错误：{message}",
@@ -41373,7 +41923,14 @@
       "alreadyAdded": "已添加",
       "byOwner": "作者 {owner}",
       "cancel": "取消",
+      "catalogError": {
+        "invalid-json": "marketplace.json 文件的 JSON 格式无效。",
+        "no-catalog": "此仓库尚未发布 marketplace.json，发布后将在市场中展示。",
+        "no-listing": "marketplace.json 文件中没有插件或 Cogpack 列表。"
+      },
       "catalogPath": "清单位于 {path}",
+      "cogpack": "Cogpack 组合包",
+      "cogpackCount": "{count} 个组合包",
       "description": "添加一个包含 marketplace.json 目录清单的仓库，其插件会像 Claude Code 的插件市场一样出现在浏览网格中。",
       "empty": "尚未添加任何源。",
       "emptyCatalog": "该市场目前没有列出任何插件。仍然可以添加——之后发布的插件会在下次刷新时出现。",
@@ -41386,6 +41943,9 @@
       "pluginCount": "{count, plural, =0 {没有插件} other {# 个插件}}",
       "preview": "预览",
       "recommendedHint": "也可以在上方粘贴任意 GitHub 仓库。",
+      "recommendedKind": {
+        "first-party": "由 Cognia 团队维护的官方插件与 Cogpack。"
+      },
       "recommendedTitle": "推荐的市场源",
       "refreshAll": "全部刷新",
       "refreshSource": "刷新 {name}",
@@ -41467,6 +42027,7 @@
       "categoriesButton": "分类",
       "filteredBadge": "显示 {count}",
       "filtersButton": "筛选",
+      "filtersButtonActive": "筛选（已启用 {count} 项）",
       "resultsCount": "{count} / {total} 个插件",
       "resultsCountEmpty": "无匹配——已安装 {total} 个插件",
       "searchPlaceholder": "搜索插件…",
@@ -41879,8 +42440,12 @@
       }
     },
     "resourceManager": {
-      "loadingUsage": "正在加载已记录的用量…",
-      "note": "每类操作都使用令牌桶：允许短时突发，之后按所示的持续速率补充。已记录次数为累计总数，并非当前时间窗口内的用量。",
+      "bucket": "已用 {percent} · 剩余 {tokens, number}/{capacity, number}",
+      "idle": "所有令牌桶均已满：该插件近期没有消耗任何限额。",
+      "loadingUsage": "正在加载资源使用情况…",
+      "note": "每类操作都使用令牌桶：允许短时突发，之后按所示的持续速率补充。限额对所有插件生效，每个插件各有独立的令牌桶，可在治理中心调整。",
+      "overridden": "已调整",
+      "overriddenTitle": "默认：{rate}",
       "rate": {
         "day": "{count, plural, =1 {每天 {limit, number} 次} other {每 # 天 {limit, number} 次}}",
         "hour": "{count, plural, =1 {每小时 {limit, number} 次} other {每 # 小时 {limit, number} 次}}",
@@ -41890,8 +42455,11 @@
         "total": "共 {limit, number} 次，不再补充"
       },
       "rateWithBurst": "{rate} · 可突发 {burst, number} 次",
-      "recorded": "{count, plural, =0 {尚无调用记录} other {累计记录 # 次}}",
-      "recordedLast": "{recorded} · 最近一次 <time>{date}</time>",
+      "recorded": "已记录 {count, number} 次调用",
+      "recordedLast": "{recorded} · 上次调用 <time>{date}</time>",
+      "ringLabel": "{key}：令牌桶已用 {percent}",
+      "showAll": "显示全部 {count} 项",
+      "showLess": "收起",
       "title": "资源用量"
     },
     "rollback": {
@@ -41953,6 +42521,12 @@
       "desktopOnlyHint": "该分区需要 Cognia 桌面应用。",
       "detailSheetLabel": "插件详情",
       "devtools": "开发工具",
+      "devtoolsSub": {
+        "diagnostics": "API 与生命周期诊断",
+        "managed-ide": "托管 IDE 开发模式",
+        "manifest": "清单校验与脚手架",
+        "session": "开发会话与热重载"
+      },
       "discover": "发现",
       "footEntryAria": "{section}：{status}",
       "governance": "治理",
@@ -41972,6 +42546,21 @@
         "updates": "可更新"
       },
       "navAria": "插件分区"
+    },
+    "settingsErrors": {
+      "environmentUnsupported": "当前版本无法读取环境变量，$ENV 引用在这里不会生效。",
+      "invalidConfig": "部分取值不符合插件的设置结构：{fields}。未保存任何内容。",
+      "invalidDomain": "以下条目不是可以授予或撤回的域名：{entries}。未保存任何内容。",
+      "invalidPath": "插件的设置结构中已没有这一项。",
+      "mirroredClient": "此设备镜像了一台主机，请在主机上修改该插件的设置。",
+      "noConfigTest": "此插件没有声明连接测试。",
+      "notAMember": "当前工作区的 Cogset 不包含此插件，因此没有工作区设置。",
+      "notInstalled": "此插件已不再安装。",
+      "secretStoreUnavailable": "系统钥匙串拒绝了这次修改，未保存任何内容。",
+      "unknown": "出现问题：{message}",
+      "unknownEmpty": "出现问题。",
+      "unknownTool": "插件已不再提供这个工具。",
+      "workspaceUnavailable": "当前没有打开绑定了 Cogset 的工作区，因此没有可修改的工作区设置。"
     },
     "shared": {
       "capabilityCount": "{count} 项能力",
@@ -50858,17 +51447,26 @@
       },
       "crashLogs": {
         "crashReports": "崩溃报告",
+        "diagnosticsMode": "诊断模式",
         "globalErrorHandlers": "全局错误捕获",
+        "inactive": "未启用",
         "lastCrash": "最近崩溃",
         "logFootprint": "日志占用",
         "nativeLogging": "原生日志",
-        "ready": "已就绪",
+        "openLogs": "查看崩溃日志",
+        "ready": "已激活",
         "retention": "保留策略",
         "retentionValue": "{days} 天 / {reports} 份，保留 {logs} 个日志",
+        "ringBufferMode": "内存错误日志缓冲",
         "title": "崩溃与日志"
       },
       "deepLinkUnknown": "Cognia 无法识别这个链接",
       "description": "应用版本、构建详情、诊断信息、更新与致谢。",
+      "hero": {
+        "copyVersionAria": "复制版本号与提交信息",
+        "versionCopied": "已复制版本信息到剪贴板。",
+        "versionCopyFailed": "无法复制版本信息：{error}"
+      },
       "iconAlt": "{name} 应用图标",
       "install": {
         "action": "安装 Cognia",
@@ -50876,9 +51474,11 @@
         "installed": "已安装——Cognia 将在独立窗口中打开。",
         "iosStepAdd": "点击“添加到主屏幕”。",
         "iosStepShare": "在 Safari 中轻点“分享”按钮。",
+        "pwaBadge": "PWA",
         "reloadNow": "立即刷新",
-        "title": "安装应用",
+        "title": "安装与 Web 更新",
         "unavailable": "当前浏览器不支持应用内安装——如浏览器菜单中有“安装应用”或“添加到主屏幕”，请从那里操作。",
+        "updateBannerTitle": "Web 新版本已就绪",
         "updateReady": "新版本已在后台应用，将在下次启动时生效。",
         "updateWaiting": "新版本已就绪。可在当前工作完成后点击刷新以平滑切换。"
       },
@@ -50886,17 +51486,22 @@
         "acknowledgements": "基于开源构建",
         "copyright": "© {year} {holder}。保留所有权利。",
         "dependencyDescription": "主应用声明的直接运行依赖。版本要求或来源按声明展示，不代表实际安装时解析的版本。",
-        "dependencyToggle": "运行依赖（{count}）",
+        "dependencyEmpty": "没有匹配“{query}”的依赖项。",
+        "dependencySearchPlaceholder": "搜索包名或 Crate…",
+        "dependencyTabJs": "JS / TS（{count}）",
+        "dependencyTabRust": "Rust Workspace（{count}）",
+        "dependencyToggle": "开源依赖清单（{count}）",
         "license": "许可证",
         "privacy": "隐私",
         "runtimeDependencies": "运行依赖",
+        "rustCrateBadge": "Cargo Crate",
+        "rustWorkspaceCrates": "Rust Workspace Crates",
         "terms": "条款",
         "title": "法律与致谢",
         "viewLicense": "查看许可证",
         "viewPrivacy": "隐私政策",
         "viewTerms": "服务条款"
       },
-      "metadataLoadFailed": "加载应用元数据失败。",
       "resources": {
         "community": {
           "description": "提问与分享想法",
@@ -50907,7 +51512,8 @@
           "label": "文档"
         },
         "issues": {
-          "description": "提交缺陷或功能请求",
+          "badge": "应用内",
+          "description": "生成脱敏诊断报告或在 GitHub 提交 Issue",
           "label": "反馈问题"
         },
         "releases": {
@@ -50918,20 +51524,33 @@
           "description": "在 GitHub 上浏览项目",
           "label": "源代码"
         },
+        "status": {
+          "description": "查看官方托管中继与云端服务可用性",
+          "label": "服务状态"
+        },
         "title": "资源"
       },
       "system": {
         "arch": "架构",
-        "copy": "复制诊断信息",
+        "copy": "复制脱敏诊断信息",
         "copyFailed": "复制失败：{error}",
-        "copySuccess": "诊断信息已复制到剪贴板。",
+        "copySuccess": "脱敏诊断信息已复制到剪贴板。",
         "dataDir": "数据目录",
+        "device": "设备",
+        "hidePreview": "收起预览",
         "locale": "区域设置",
+        "openDeviceInfo": "设备与权限",
         "os": "操作系统",
+        "preview": "预览",
+        "redactionBlocked": "已阻止复制：脱敏后仍检测到敏感信息。",
+        "reportProblem": "反馈问题",
         "reveal": "打开数据目录",
         "revealFailed": "无法打开数据目录：{error}",
-        "title": "系统",
-        "unavailable": "不可用"
+        "serviceWorker": "Service Worker",
+        "storage": "本地存储",
+        "swActive": "已激活 · 离线可用",
+        "swInactive": "未激活",
+        "title": "系统"
       },
       "tagline": "面向 Claude Code 的 AI 桌面助手",
       "title": "关于",
@@ -50939,7 +51558,7 @@
         "alreadyLatest": "你已是最新版本。",
         "autoCheckDescription": "启动时及应用运行期间定期检查新版本。",
         "autoCheckLabel": "自动检查更新",
-        "autoDownloadDescription": "在后台下载已签名的更新包，安装仍需确认。",
+        "autoDownloadDescription": "在后台下载已签名的更新包（与更新中心同步），安装仍需确认。",
         "autoDownloadLabel": "自动下载更新",
         "catalogDegraded": "签名更新目录暂时不可达，当前候选来自备用发布源（下载时仍会校验签名）。",
         "catalogMismatch": "签名目录提供的候选与备用发布源版本不一致，安装前会核对制品身份。",
@@ -50947,7 +51566,6 @@
         "checkIntervalLabel": "检查频率",
         "checkUpdates": "检查更新",
         "checking": "检查中…",
-        "desktopOnly": "更新通过桌面版应用推送。",
         "download": "下载",
         "downloadedReady": "已下载并验证更新包，可以安装。",
         "downloading": "正在下载…",
@@ -50966,6 +51584,11 @@
           "10080": "每周"
         },
         "lastChecked": "上次检查",
+        "macDmgDescription": "受 macOS 应用签名与公证机制约束，桌面端采用公证 DMG 发布包更新，不执行静默原地替换，因此不提供后台自动下载与自动重启开关。",
+        "macDmgTitle": "macOS 采用签名 DMG 交付更新",
+        "mobileStoreBadge": "应用商店",
+        "mobileStoreDescription": "主应用二进制更新由 App Store 或 Google Play 签名分发；插件、技能与角色包可直接在更新中心管理。",
+        "mobileStoreTitle": "由系统应用商店交付更新",
         "relaunchAfterInstallDescription": "安装后立即重启。在 Windows 上，安装程序仍可能自动关闭应用。",
         "relaunchAfterInstallLabel": "安装后重启",
         "requestTimeoutDescription": "获取更新清单和更新包时允许等待的最长时间。",
@@ -50992,18 +51615,24 @@
         "builtAt": "构建于",
         "commit": "提交",
         "engine": "网页引擎",
-        "hideAdvanced": "隐藏运行时详情",
         "react": "React",
         "runtime": "运行时",
-        "showAdvanced": "显示运行时详情",
         "tauri": "Tauri",
         "title": "版本与构建",
         "version": "版本"
       },
-      "versionLine": "版本",
       "versionUnknown": "—",
       "webBadge": "网页预览",
       "whatsNew": {
+        "categories": {
+          "added": "新增",
+          "breaking": "破坏性变更",
+          "changed": "变更",
+          "deprecated": "已弃用",
+          "fixed": "修复",
+          "removed": "移除",
+          "security": "安全"
+        },
         "currentBadge": "当前版本",
         "dismiss": "知道了",
         "fullChangelog": "查看完整变更日志",
@@ -52535,6 +53164,20 @@
         "title": "确认重置外观设置？"
       },
       "resetToDefault": "将{name}恢复为默认",
+      "seasonal": {
+        "ambientEffectLabel": "全屏环境氛围特效",
+        "composerDecorationLabel": "输入框装饰层",
+        "description": "声明式冰霜角、顶部积雪帽与淡雅飘雪图层——内置冰雪主题与第三方季节插件共用同一套安全渲染引擎。",
+        "hideSnow": "隐藏飘雪",
+        "intensityLabel": "飘雪密度",
+        "none": "无",
+        "scaleWithContextHint": "随对话上下文占用率升高，平滑增厚输入框顶部积雪帽。",
+        "scaleWithContextLabel": "积雪厚度联动上下文进度",
+        "showComposerSnowHint": "在输入框上方显示局部飘雪与顶部积雪帽。",
+        "showComposerSnowLabel": "显示输入框飘雪",
+        "showSnow": "显示飘雪",
+        "title": "季节与环境氛围特效"
+      },
       "settingsIcons": {
         "anime": "二次元",
         "hint": "统一选择主导航和设置侧栏的图标风格，偏好会自动保存。",
@@ -52587,8 +53230,10 @@
         "applyPartial": "已部分应用主题包「{name}」（已应用 {applied} 项；已跳过：{skipped}）。",
         "applySkippedAll": "未能应用主题包「{name}」（已跳过：{skipped}）。",
         "applySuccess": "已应用主题包「{name}」。",
-        "description": "插件贡献的一键套装——主题、字体、壁纸、密度、圆角与动效一起应用。",
-        "empty": "暂无可用主题包。启用一个贡献 themePacks 的插件后会显示在这里。",
+        "builtinSection": "内置主题包",
+        "description": "内置与插件贡献的一键套装——配色、字体、双色壁纸、磨砂材质、季节特效、密度与圆角一起应用。",
+        "empty": "暂无插件主题包。启用一个贡献 themePacks 的插件后会显示在这里。",
+        "pluginSection": "插件主题包",
         "title": "主题包"
       },
       "title": "外观",
@@ -58148,6 +58793,7 @@
           "google": "Google（语言模型决策）",
           "openai": "OpenAI（语言模型决策）",
           "openrouter": "OpenRouter（typesafe/jev）",
+          "systemone": "SystemOne（Google 决策网关）",
           "typesafe": "TypeSafe",
           "vercel": "Vercel AI Gateway（Jev）",
           "zen": "OpenCode Zen"
@@ -58159,6 +58805,9 @@
           "no_url": "自定义接口需要填写地址。"
         },
         "saveKey": "保存密钥",
+        "sessionId": "会话 ID（可选）",
+        "sessionIdHint": "通过 X-Aiden-Session-Id 发送给本地 SystemOne 网关；留空会自动复用一个稳定的会话 ID。",
+        "sessionIdPlaceholder": "留空时自动生成稳定的会话 ID",
         "url": "地址",
         "urlRequired": "https://…（必填）"
       },
@@ -58283,6 +58932,7 @@
       },
       "copyDebug": "复制调试信息",
       "copyDebugFailed": "复制失败：{error}",
+      "copyDebugRedactionBlocked": "已阻止复制：脱敏后仍检测到敏感信息。",
       "copyDebugSuccess": "已复制调试信息到剪贴板。",
       "dataDir": "数据目录",
       "family": "家族",
@@ -58331,6 +58981,7 @@
       "notificationBody": "测试通知——你的桌面集成已经接通。",
       "notificationDenied": "未授予通知权限。",
       "notificationTitle": "Cognia",
+      "openAboutDiagnostics": "关于与完整诊断",
       "osUnavailable": "无法获取 OS 信息。",
       "pingFailed": "greet 调用失败：{error}",
       "pingRust": "Ping Rust",
@@ -59148,9 +59799,12 @@
       "allowlistInvalid": "请输入 IPv4 地址或 CIDR 网段，例如 192.168.1.0/24。",
       "allowlistPlaceholder": "192.168.1.0/24",
       "allowlistRestoreLoopback": "允许本机（{entry}）",
-      "anthropicSnippet": "Anthropic 客户端（Claude Code）",
+      "attentionCooldowns": "{count} 个上游账号暂停",
+      "attentionHeading": "需关注项",
+      "attentionRestart": "{count} 项待重启",
       "authNote": "用 API 密钥作为凭据——Authorization: Bearer '<key>' 或 x-api-key: '<key>'。",
       "autoStrategy": "虚拟模型 auto · 当前策略 {strategy}",
+      "backoffSchedulePreview": "退避梯度：{steps}（上限 {cap} 毫秒）",
       "badgeRunning": "运行中",
       "badgeStopped": "已停止",
       "bindHelp": "回环仅限本机访问；局域网允许同网段其他设备访问——需同时放宽下方 IP 白名单才会真正生效。",
@@ -59181,6 +59835,7 @@
       "clientConnectionsHeading": "配置已安装的客户端",
       "clientConnectionsHelp": "将选定的别名应用到客户端的用户设置。Cognia 会创建仅限这些别名的专用网关密钥，先保存私密备份，再检查本地模型列表。现有提供商登录信息会保留。",
       "clientDesktopRequired": "请在客户端所在机器的桌面应用中配置客户端。",
+      "clientDriftNotice": "检测到外部修改：已保存配置与 Cognia 备份快照存在漂移，建议先核对再恢复重连。",
       "clientDrifted": "设置已变更",
       "clientGemini": "Gemini CLI",
       "clientKeyUnavailable": "已保存的网关密钥不可用或已停用。请恢复原设置后重新连接。",
@@ -59189,6 +59844,8 @@
       "clientOpencode": "OpenCode",
       "clientOtherAccount": "由其他本地账号托管",
       "clientPrecedenceHelp": "此处检查已保存的用户配置和本地网关。客户端启动时，终端、项目或组织设置可能覆盖它。更改已托管的连接前，请先恢复原设置。",
+      "clientPreviewDiffHide": "收起变更预览",
+      "clientPreviewDiffShow": "预览配置变更",
       "clientRefresh": "刷新状态",
       "clientRestore": "恢复 {client}",
       "clientRestoreButton": "恢复原设置",
@@ -59247,15 +59904,21 @@
       "cooldownsRestoreProviderAria": "恢复 {provider} 的暂停账号",
       "copied": "已复制",
       "copy": "复制",
+      "copyEndpoint": "复制端点地址",
       "copyFailed": "无法复制到剪贴板",
       "copyKey": "复制密钥",
+      "copyKeyExport": "复制 export 命令",
       "costUnknown": "—",
       "createKey": "创建密钥",
       "createKeyHelp": "密钥仅在创建后显示一次。Run API 权限可在此处授予，也可稍后通过编辑表单授予。",
       "createScopesFailed": "密钥已创建，但未能授予其 Run API 权限：{error}。请在该密钥的编辑表单中重新授予。",
       "customApplied": "已应用自定义网关设置",
+      "customDiffSummary": "待应用变更：{count} 项字段",
       "customHeading": "自定义配置",
       "customHelp": "以 JSON 或 YAML 编辑并验证完整的网关配置。",
+      "customNoDiff": "与当前已保存配置一致",
+      "customRestartWarn": "其中 {count} 项属于绑定时字段（{fields}），应用后需重启监听器生效。",
+      "customUnset": "未设置",
       "deleteKey": "删除密钥",
       "deleteKeyConfirm": "删除此密钥？正在使用它的工具会立即失效。",
       "description": "把你配置好的服务商暴露成本地 OpenAI / Anthropic 兼容端点，让外部工具借用 Cognia 的路由和凭据。",
@@ -59296,12 +59959,16 @@
       "hideRawModels": "仅列出别名",
       "hideRawModelsHelp": "在 /v1/models 中隐藏原始服务商模型 id，只公布路由别名。直接的 provider:model 调用仍然有效。",
       "justNow": "刚刚",
+      "keyClearFilters": "清除筛选",
       "keyCopied": "密钥已复制",
       "keyCreated": "创建于",
       "keyDisabled": "已停用",
       "keyExpired": "已过期",
       "keyExpiry": "有效期至",
       "keyExpiryHelp": "留空则永不过期。",
+      "keyFilterActive": "已启用",
+      "keyFilterAlerts": "告警",
+      "keyFilterAll": "全部",
       "keyLastUsed": "最近使用",
       "keyModels": "允许的模型",
       "keyModelsAll": "全部模型",
@@ -59312,6 +59979,11 @@
       "keyNameRequired": "请为密钥命名，方便日后区分。",
       "keyNeverExpires": "永不",
       "keyNeverUsed": "从未使用",
+      "keyPresetAgent": "Run API Agent",
+      "keyPresetCi": "CI 轻量只读",
+      "keyPresetClaude": "Claude Code 专用",
+      "keyPresetFull": "不限额全量",
+      "keyPresetsLabel": "快捷模板",
       "keyQuota": "Token 额度",
       "keyQuotaHelp": "此密钥可累计消耗的输入+输出 token 预算。留空 = 无限。用尽后网关会拒绝该密钥。",
       "keyQuotaNone": "无限",
@@ -59324,10 +59996,15 @@
       "keyScopes": "Run API 权限",
       "keyScopesHelp": "该密钥在 Router + Fusion Run API 上可以做什么。没有任何权限的密钥在聊天端点上照常工作，只是 /v1/runs 会拒绝它。",
       "keyScopesNone": "无（仅转发）",
+      "keySearchPlaceholder": "按名称或允许模型筛选密钥…",
       "keyViewLogs": "查看该密钥的请求",
       "keyViewLogsAria": "{usage} — 查看使用 {name} 发出的请求",
       "keysEmpty": "暂无密钥 — 填写上方表单创建第一把。",
+      "keysEmptyFiltered": "没有符合筛选条件的密钥",
       "keysHeading": "API 密钥",
+      "keysHealthAlerts": "{count} 把告警",
+      "keysHealthEnabled": "{count} 把启用",
+      "keysHealthTotal": "共 {count} 把密钥",
       "keysHelp": "为每个外部工具签发一把作用域密钥。每把可限制可用模型、设定有效期与独立限流，并可单独停用或删除。",
       "keysLoadFailed": "无法读取 API 密钥",
       "keysLoading": "正在加载 API 密钥…",
@@ -59368,12 +60045,16 @@
       "logHelp": "每一次入站请求，重启后仍保留。",
       "logLoadMore": "加载更多",
       "logPolicyRevision": "策略版本",
+      "logQuickFailover": "仅故障转移",
+      "logQuickStream": "仅流式",
+      "logQuickSynth": "仅网关合成",
       "logRoutingLatency": "路由耗时",
       "logRowDetailAria": "展开或收起请求 {id} 的详情",
       "logSelectedDeployment": "部署",
       "logSessionRequests": "{count} 个请求",
       "logSessionUnknown": "未记录会话标识",
       "logShowing": "显示符合条件的最近 {count, number} 条请求",
+      "logStatusBarAria": "请求状态分布",
       "logStrategy": "策略",
       "logSynthesized": "应答方",
       "logSynthesizedValue": "网关本身（未调用上游）",
@@ -59392,51 +60073,55 @@
       "maxRetriesHelp": "每个请求尝试的候选上限。0 = 走完整条回退链。",
       "maxRetryWait": "最大重试等待时间（毫秒）",
       "maxRetryWaitHelp": "限制上游重试之间等待的总时间。0 表示不限制。",
+      "modelsPreviewAliasTag": "路由别名",
+      "modelsPreviewCount": "共 {count} 个对外可见别名",
+      "modelsPreviewRawNote": "未开启「仅列出别名」时，原始供应商模型 ID 也会一并公布。",
+      "modelsPreviewTitle": "实时 /v1/models 对外响应预览",
       "nav": {
         "badgeNoKeyAria": "没有可用的 API 密钥",
         "badgeParkedKeysAria": "{count} 个上游密钥已停用",
         "badgeRestartRequiredAria": "需要重启网关",
         "groups": {
-          "observabilityGroup": "可观测",
-          "routingGroup": "路由与保护",
-          "serviceGroup": "服务"
+          "observabilityGroup": "可观测与高级",
+          "routingGroup": "网络、路由与保护",
+          "serviceGroup": "服务与接入"
         },
         "items": {
+          "connect": {
+            "description": "CLI 一键配置与多协议接入片段",
+            "label": "客户端接入"
+          },
           "custom": {
-            "description": "直接编辑网关原始配置（JSON/YAML）",
+            "description": "变更预览、重启预检与 JSON/YAML 编辑器",
             "label": "自定义"
           },
           "exposure": {
-            "description": "/v1/models 对外公布的内容",
-            "label": "模型暴露"
+            "description": "/v1/models 预览、文本隐私与扩展桥接",
+            "label": "暴露、隐私与扩展"
           },
           "keys": {
-            "description": "作用域凭证与配额",
+            "description": "预设模板、筛选与配额管理",
             "label": "API 密钥"
           },
           "listener": {
-            "description": "端口、网络接口、白名单与速率限制",
+            "description": "网络拓扑、绑定地址、白名单与速率限制",
             "label": "监听器"
           },
           "logs": {
-            "description": "最近调用、成本与错误",
+            "description": "状态分布、故障转移瀑布与用量账本",
             "label": "请求日志"
           },
           "overview": {
-            "description": "运行状态、流量与自检",
+            "description": "状态总控、KPI 与快捷操作",
             "label": "概览"
           },
-          "reliability": {
-            "description": "超时、重试与路由引擎",
-            "label": "可靠性"
+          "routing": {
+            "description": "自检、超时时间轴、冷却、并发与字段剥离",
+            "label": "路由与保护"
           },
           "tickets": {
-            "description": "会话级冻结路由",
+            "description": "预算进度、筛选与会话级冻结路由",
             "label": "路由票据"
-          },
-          "upstream": {
-            "description": "暂停账号、冷却、并发与字段剥离",
-            "label": "上游保护"
           }
         },
         "mobileTrigger": "面板",
@@ -59445,20 +60130,44 @@
       "newKey": "新建密钥",
       "newKeyHeading": "密钥已创建",
       "newKeyReveal": "请立即复制此密钥——出于安全考虑它只显示这一次。",
-      "openaiSnippet": "OpenAI 客户端",
       "ordinaryClientsHelp": "使用网关 API key 和已开放的模型或别名。不同角色可以请求不同别名，具体请求哪个角色由客户端决定。",
       "ordinaryClientsTitle": "外部客户端",
       "overloadCooldown": "过载冷却（秒）",
       "overloadCooldownHelp": "遇到 529 过载响应后，把该账号冷却这么久。",
       "port": "端口",
       "portHelp": "监听器绑定的端口。",
+      "postureEmpty": "危险：白名单为空，拒绝全部连接",
+      "postureLanBlocked": "警告：局域网绑定但白名单仅限本机",
+      "postureLanSafe": "局域网已开放 · 已配置网段白名单",
+      "postureLocal": "安全：仅本机回环可达",
       "privacyHeading": "文本隐私",
       "privacyMaskText": "转发前隐藏敏感文本",
       "privacyMaskTextHelp": "开启后，网关会隐藏识别到的敏感文本，并在回复中还原占位内容。图片、音频和视频不会被脱敏，任务访问检查仍然生效。",
+      "privacyPreviewIn": "1. 客户端入站原文",
+      "privacyPreviewOut": "3. 回复中自动还原",
+      "privacyPreviewSampleIn": "联系 alice@corp.example",
+      "privacyPreviewSampleOut": "已发送至 alice@corp.example",
+      "privacyPreviewSampleUp": "联系 [EMAIL_1]",
+      "privacyPreviewTitle": "文本脱敏往返示意（图片/音视频不脱敏）",
+      "privacyPreviewUp": "2. 脱敏后发往上游",
+      "privacyStatusOff": "关闭（可在「暴露、隐私与扩展」开启）",
+      "protoSnippetsHeading": "多协议环境变量与测试片段",
+      "protoSnippetsHelp": "网关原生支持 Anthropic、OpenAI、Gemini、Ollama 四大协议入口，切换标签即可复制环境变量或测试命令。",
+      "protoTabAnthropic": "Anthropic / Claude Code",
+      "protoTabCurl": "cURL",
+      "protoTabGemini": "Gemini (/v1beta)",
+      "protoTabOllama": "Ollama (/api)",
+      "protoTabOpenai": "OpenAI / Codex",
+      "protocolsHeading": "已启用协议入口",
       "publicOrigin": "对外地址",
       "publicOriginHelp": "当调用方访问的地址与连接实际到达的地址不同时（反向代理、隧道、容器端口映射），在此填写对外地址。制品下载链接由它生成。留空则继续按每个请求自行推导地址。",
       "publicOriginInvalid": "请填写形如 https://gateway.example.com 的地址：只含协议与主机，不带路径。",
       "publicOriginPlaceholder": "https://gateway.example.com",
+      "quickActionConnect": "接入外部 CLI",
+      "quickActionLogs": "查看请求日志",
+      "quickActionNewKey": "签发 API 密钥",
+      "quickActionProbe": "上游路由自检",
+      "quickActionsHeading": "快捷操作",
       "quotaExceeded": "额度已用尽",
       "quotaReset": "额度用量已重置",
       "rateLimit": "全局每分钟请求数",
@@ -59488,11 +60197,9 @@
       "roleAliasesLive": "选项来自此网关当前实际提供的模型别名。",
       "roleAliasesUnavailable": "主机尚未提供正在服务的别名列表。请发布别名并刷新状态，再生成角色示例。",
       "roleHelperAlias": "辅助模型别名",
-      "roleModelsHelp": "选择主模型和辅助模型别名，再将环境设置复制到自己的 Claude Code 启动配置中。此操作不会修改客户端文件。",
-      "roleModelsTitle": "Claude Code 角色示例",
+      "roleModelsHelp": "选择主模型和辅助模型别名，供下方客户端一键接入与多协议片段共用。仅切换此处的下拉选项不会修改客户端文件。",
+      "roleModelsTitle": "默认角色模型别名",
       "rolePrimaryAlias": "主模型别名",
-      "roleSnippet": "角色设置",
-      "roleSnippetCopy": "复制角色设置",
       "routingEngineHeading": "路由引擎",
       "routingEngineHelp": "由哪个规划器为每个请求选择候选链。",
       "routingLabel": "路由",
@@ -59500,8 +60207,13 @@
       "routingLocalHelp": "由网关在本地选择模型，此模式不执行应用中的路由插件。",
       "routingModeLabel": "路由模式",
       "routingRevisionUnavailable": "—",
+      "routingTabLive": "运行态与自检",
+      "routingTabProtection": "冷却、轮换与并发",
+      "routingTabStripping": "出站字段剥离",
+      "routingTabTimeouts": "超时与重试",
       "save": "保存",
       "saved": "已保存",
+      "selfCheckAliasQuickPick": "点击可用别名快速填入：",
       "selfCheckBillingWarning": "每个候选都会收到真实请求，并由对应供应商计费。",
       "selfCheckHeading": "上游自检",
       "selfCheckHelp": "按真实路由路径解析模型，并对每个候选发起一次最小请求。",
@@ -59548,13 +60260,20 @@
       "snapshotGeneratedAt": "{time}发布",
       "snapshotLabel": "路由快照",
       "snapshotNone": "尚未发布任何路由快照。",
-      "statAliases": "别名",
+      "startGateway": "启动网关",
       "statCalls": "已处理请求",
       "statCallsOpenLog": "打开请求日志",
-      "statLastCall": "最近请求",
+      "statLatencyPercentiles": "P50 / P95 延迟",
       "statNever": "从未",
-      "statProviders": "供应商",
+      "statRequestsErrorRate": "错误率 {rate}",
+      "statRoutingInventory": "路由资产",
+      "statRoutingInventorySub": "{providers} 供应商 · {aliases} 别名",
+      "statWindowCost": "近窗预估费用",
+      "statWindowCostSub": "基于最近 {count} 条日志",
+      "stopGateway": "停止网关",
       "strategyUnavailable": "策略 {strategy} 无法在本地执行；已改用 reliability。",
+      "streamHeaderTimeout": "流式响应头超时（秒）",
+      "streamHeaderTimeoutHelp": "限制流式请求等待上游返回 HTTP 响应头的最长时间，超时后可切换备用线路。留空继承流式空闲超时；0 表示不限。",
       "streamIdleTimeout": "流式空闲超时（秒）",
       "streamIdleTimeoutHelp": "上游在此时长内未发送任何字节时放弃该流式响应。填 0 表示无限等待——若上游始终不关闭连接，会泄漏一个并发槽。",
       "streamNo": "否",
@@ -59562,6 +60281,11 @@
       "streamOutcomeComplete": "已完成",
       "streamOutcomeError": "错误",
       "streamYes": "是",
+      "stripPreviewProvider": "预览目标供应商",
+      "stripPreviewTitle": "实时出站请求体剥离预览",
+      "stripTagAllowed": "例外放行",
+      "stripTagKept": "保留",
+      "stripTagRemoved": "已剥离",
       "strippedFields": "剥离的请求字段",
       "strippedFieldsHelp": "从每个上游请求体中移除的客户端字段（计费 / 隐私 / 行为开关）。点号路径可命中嵌套叶子。",
       "strippedFieldsPlaceholder": "service_tier, store",
@@ -59585,6 +60309,7 @@
         "budgetTokens": "{spent} / {max} Token",
         "budgetUnmetered": "不限额",
         "cancel": "取消",
+        "clearFilter": "显示全部",
         "description": "签发给 Agent 子进程的会话级冻结路由（ADR-0090）。",
         "detailAuthFailover": "鉴权故障转移",
         "detailBindings": "模型绑定",
@@ -59599,9 +60324,13 @@
         "details": "详情",
         "disabledDescription": "此能力关闭时不会签发任何票据，列表将始终为空。请在上方打开以开始签发。",
         "disabledTitle": "路由票据未启用",
+        "emptyFiltered": "没有符合筛选条件的路由票据。",
         "enableHelp": "仅保存在本机，默认关闭。",
         "enableLabel": "启用路由票据",
         "experimentalBadge": "实验性",
+        "filterActive": "活跃",
+        "filterAll": "全部",
+        "filterEnded": "已过期 / 已吊销",
         "no": "不允许",
         "noneActive": "尚未签发任何票据。",
         "refresh": "刷新",
@@ -59617,9 +60346,23 @@
         "title": "路由票据",
         "yes": "允许"
       },
+      "timelineConnect": "TCP/TLS 连接",
+      "timelineRequestTotal": "非流式总超时",
+      "timelineStreamHeader": "流式首响应头",
+      "timelineStreamIdle": "SSE 空闲中断",
+      "timeoutInherit": "{seconds} 秒（继承空闲）",
+      "timeoutUnlimited": "∞",
       "timeoutsHeading": "超时",
       "timeoutsHelp": "网关等待上游建立连接、返回响应以及保持流式输出的时长。",
       "title": "入站网关",
+      "topologyAllowlist": "IP 白名单",
+      "topologyAllowlistCount": "{count} 条 ({first})",
+      "topologyAllowlistEmpty": "0 条（拒绝全部）",
+      "topologyCaller": "外部调用方",
+      "topologyCallerLan": "局域网 / 本机",
+      "topologyHeading": "实时入站拓扑与安全态势",
+      "topologyListener": "监听绑定",
+      "topologyOrigin": "对外地址",
       "verifySnippet": "检查连接"
     },
     "general": {
@@ -60977,15 +61720,19 @@
         "currentBadge": "当前使用",
         "empty": "未在常见端口找到本地代理，可在「通用」分页手动配置。",
         "heading": "扫描本地代理",
-        "quickClash": "检测到 Clash / Mihomo 内核 v{version}（127.0.0.1:9090）——点击「立即检测」列出其端口。",
+        "quickClash": "检测到 Clash / Mihomo 内核（{version}）——点击「立即检测」列出其端口。",
         "results": "发现的代理",
         "running": "正在扫描端口…",
         "source": {
           "config": "已从客户端配置文件读取端口",
+          "env": "从系统环境变量 HTTP(S)_PROXY 继承",
           "port": "通过开放端口探测发现",
-          "process": "检测到客户端进程，使用其默认端口"
+          "process": "检测到客户端进程，使用其默认端口",
+          "system": "从操作系统代理设置读取"
         },
-        "subheading": "通过运行中的进程与配置文件发现 FlClash、Clash Verge Rev、Mihomo、v2rayN，并探测常见回环端口。",
+        "subheading": "自动扫描 OS 系统代理、环境变量、活跃 TUN/VPN 隧道、10+ 主流客户端（Clash Verge Rev、FlClash、Mihomo、Surge、sing-box、v2rayN、Proxyman 等）与常见回环端口。",
+        "tunBannerBody": "活跃虚拟隧道：{tunnels}。即使未填写本地代理端口，系统流量也可能已通过隧道转发。",
+        "tunBannerTitle": "检测到透明代理 / VPN 隧道运行中",
         "webUnsupported": "自动检测仅支持 Tauri 桌面端。"
       },
       "form": {
@@ -61016,9 +61763,15 @@
         "username": "用户名"
       },
       "ipInfo": {
-        "disabled": "IP 查询已关闭。开启后将从 ipinfo.io 获取当前公网 IP 及归属地。",
-        "enableHint": "从公共接口 ipinfo.io 获取当前公网 IP 与地理位置。请求走当前代理，因此显示的是代理的出口 IP。",
-        "enableLabel": "显示当前 IP 与位置",
+        "copyDiagnostics": "复制脱敏网络诊断",
+        "copyFailed": "无法复制网络诊断信息。",
+        "copySuccess": "已复制脱敏网络诊断信息。",
+        "directCardBadge": "对照基准",
+        "directCardTitle": "本机直连出口（绕过代理）",
+        "disabled": "IP 查询已关闭。开启后将通过多源容错（ipinfo.io → Cloudflare Trace → ip.sb）获取公网 IP 及归属地。",
+        "dnsLabel": "DNS 服务器",
+        "enableHint": "通过多源容错（ipinfo.io → Cloudflare Trace → ip.sb）与 60 秒缓存获取当前公网出口 IP；关闭后严格零外呼。",
+        "enableLabel": "显示当前 IP 与网络详情",
         "error": "获取 IP 信息失败：{error}",
         "fields": {
           "city": "城市",
@@ -61032,7 +61785,22 @@
           "timezone": "时区"
         },
         "heading": "当前公网 IP",
-        "refresh": "刷新"
+        "interfacesHeading": "本机网卡、局域网 IP 与 DNS",
+        "interfacesKind": {
+          "cellular": "蜂窝",
+          "ethernet": "有线",
+          "loopback": "回环",
+          "other": "网卡",
+          "virtual": "虚拟",
+          "vpn-tun": "VPN / TUN",
+          "wifi": "Wi-Fi"
+        },
+        "loading": "正在获取当前公网出口 IP…",
+        "providerBadge": "数据源：{provider}",
+        "proxiedCardBadge": "当前生效",
+        "proxiedCardTitle": "当前出口 IP",
+        "refresh": "刷新",
+        "tunnelsActive": "活跃隧道：{names}"
       },
       "mode": {
         "auto": "自动检测",
@@ -61045,19 +61813,39 @@
         "off": "直连，所有代理设置无效。"
       },
       "modeLabel": "代理模式",
+      "systemSummary": {
+        "followSystem": "同步系统代理",
+        "followSystemDone": "已从操作系统设置同步代理。",
+        "followSystemNone": "未检测到已启用的操作系统代理。",
+        "osProxyActive": "系统代理：{endpoint}（{source}）",
+        "source": {
+          "env": "系统环境变量",
+          "linux-gsettings": "Linux 系统代理",
+          "macos-scutil": "macOS 系统代理",
+          "none": "无",
+          "windows-registry": "Windows 系统代理"
+        },
+        "tunnels": "活跃 VPN/TUN：{tunnels}"
+      },
       "tabs": {
         "detection": "自动检测",
         "general": "通用",
-        "ipInfo": "IP",
+        "ipInfo": "网络详情",
         "test": "连通性测试"
       },
       "test": {
+        "authRequiredReachable": "网络可达（端点需鉴权/方法校验）",
+        "batchRun": "一键全测",
+        "batchRunning": "探测中…",
         "directConnection": "直连，未应用代理。",
         "failure": "失败",
         "latencyMs": "延迟",
+        "presetsLabel": "快捷测试目标",
+        "proxyAuthRequired": "代理需要认证（HTTP 407）",
         "proxyUrl": "代理通道",
         "run": "发送请求",
         "running": "发送中…",
+        "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
         "statusLabel": "HTTP 状态码",
         "success": "可达",
         "urlLabel": "测试 URL",
@@ -63577,6 +64365,8 @@
           "delegatedRegistries": "允许 E2B 使用你的凭据拉取的镜像仓库",
           "delegatedRegistriesHint": "每行一个镜像仓库主机。E2B 在自己的服务器上构建模板，因此私有镜像的拉取凭据只会交给这里列出的仓库；其他私有镜像会被拒绝。",
           "domain": "沙箱域名",
+          "maxHotIdle": "保持运行的空闲沙箱数",
+          "maxHotIdleHint": "留空关闭自动暂停。设为 0 时，暂停所有符合条件的空闲常驻沙箱。已暂停的沙箱仍占用并发名额。",
           "templateBuildTimeout": "模板构建超时（秒）",
           "templatePrefix": "模板前缀"
         },
@@ -63602,13 +64392,21 @@
           },
           "egressNetworkPolicy": "NetworkPolicy",
           "egressNone": "无",
+          "maxConcurrentPrepares": "并发准备数",
+          "maxConcurrentPreparesHint": "可填 3–8，留空默认为 4。每台主机上的沙箱启动和预热补充共用此上限。调高后可能增加 CPU 和内存占用，Pod 配额紧张时还可能拖慢启动。",
           "namespace": "命名空间",
           "nodeSelector": "节点选择器",
           "nodeSelectorPlaceholder": "key=value，每行一个",
           "podReadyTimeout": "就绪超时（秒）",
+          "prewarmMaxPods": "预热 Pod 数量上限",
+          "prewarmMaxPodsHint": "输入 1–4，留空默认为 1。开启预热后，该提供方会根据需求和可用资源调整预热数量。",
+          "prewarmSecs": "预热 Pod 保留时间（秒）",
+          "prewarmSecsHint": "留空关闭预热。输入 10–300 秒，为匹配的任务预留一次性 Pod。预热 Pod 会占用集群资源。",
           "runtimeClasses": "各隔离档的 RuntimeClass",
           "runtimeClassesHint": "只有已映射且集群中存在时，才提供 gVisor 和 VM 档。",
-          "serviceAccount": "服务账号"
+          "serviceAccount": "服务账号",
+          "singleInitBundleDigest": "支持单个初始化容器的 Agent 包摘要",
+          "singleInitBundleDigestHint": "请输入已验证支持 install --stage all 的 Agent 包摘要。仅在与固定的包摘要匹配时使用一个初始化容器，留空则保留三个。"
         },
         "label": "名称",
         "labelPlaceholder": "代替 ID 显示",
@@ -63617,6 +64415,7 @@
         "maxLifetime": "寿命（分钟）",
         "maxLifetimeHint": "每个沙箱到达此时长即被销毁，无论它在做什么。",
         "problem": {
+          "bundle_digest_invalid": "请输入 sha256:，后接 64 个小写十六进制字符。",
           "credential_required": "请输入凭据。",
           "domain_invalid": "请输入域名，例如 e2b.app。",
           "id_invalid": "使用 1–32 个小写字母、数字或短横线，以字母或数字开头，且不能为“local”。",
@@ -64147,6 +64946,19 @@
       "conflictWith": "与之冲突：",
       "description": "重新绑定全局快捷键。点击录制后按下你想要的键位组合。",
       "desktopOnly": "全局快捷键仅在桌面端可用。",
+      "dictation": {
+        "copied": "已将听写内容复制到剪贴板",
+        "copy": "复制文本",
+        "copyFailed": "复制失败，草稿已保留。",
+        "copyOnly": "请检查草稿，复制后粘贴到需要的位置。直接插入需要在 macOS 上授予辅助功能权限、开启桌面自动化，并将光标放在支持的输入框中，不要选中文字。",
+        "insert": "插入",
+        "target": "请检查草稿，确认后将插入到 {app} 中原来的光标位置。",
+        "targetChanged": "无法确认是否已插入。请先检查原输入框，再决定是否复制粘贴。",
+        "targetExpired": "原输入位置已过期。草稿已保留，可手动复制。",
+        "title": "听写",
+        "toggle": "开始或停止听写",
+        "unavailable": "无法打开听写，请再次按下快捷键。"
+      },
       "notSet": "未设置",
       "petClean": "宠物：清洁",
       "petFeed": "宠物：喂食",
@@ -64491,14 +65303,36 @@
         "xiaomiStylePlaceholder": "无风格"
       },
       "stt": {
-        "description": "组合输入框的语音输入按钮使用浏览器的 Web Speech API。请选择你常说的语言。",
+        "allowUpload": "允许将录音发送给此模型",
+        "auto": "自动 · 根据语意整理",
+        "autoFormat": "听写结束后自动排版",
+        "browser": "浏览器 · 实时",
+        "browserHint": "使用系统默认输入设备。浏览器可能将音频发送给其语音服务。",
+        "description": "选择听写识别方式和口述内容的排版规则。",
+        "formatHint": "排版会将文字和常用词发给输入辅助模型，即使识别在本机完成。模型调用可能收费。",
         "language": "语言",
+        "list": "分点列出",
+        "liveProviderHint": "说话时会实时发送音频，可能产生费用。取消只能停止后续发送。单次录音将在 5 分钟内自动结束。",
+        "local": "本地 Whisper · 实时",
+        "localHint": "首次使用需下载 Whisper Tiny，缓存后可在本机离线识别。单次录音将在 5 分钟内自动结束。",
         "micPermissionHint": "需要先授权一次麦克风权限,设备列表才会显示。",
         "microphone": "麦克风",
+        "microphoneDictation": "用于听写与实时语音。",
         "microphoneLiveOnly": "仅用于实时语音。语音输入使用系统默认麦克风。",
         "notSupported": "不支持",
+        "paragraphs": "自然分段",
+        "provider": "服务商转写",
+        "providerHint": "停止后会将整段录音提交给所选服务商转写，可能产生费用。单次录音将在 5 分钟内自动结束。",
+        "providerUnavailable": "请检查服务商地址和凭据。实时转写需要使用桌面端，并通过 HTTPS 连接。",
+        "saveFailed": "无法保存听写偏好。",
+        "source": "识别方式",
+        "style": "排版方式",
         "systemDefault": "系统默认",
-        "title": "语音转文字"
+        "termsHint": "仅在排版时辅助纠正用词。每行一个，最多 50 个，每个不超过 64 字。",
+        "termsPlaceholder": "豆包、Cognia、飞书",
+        "title": "语音转文字",
+        "uploadDestination": "音频发送至 {origin}",
+        "vocabulary": "常用词与专名"
       },
       "tts": {
         "add": "添加",
@@ -68790,6 +69624,7 @@
     },
     "overview": {
       "latestRun": {
+        "atLeast": "至少 {value}",
         "cost": "费用",
         "duration": "耗时",
         "none": "还没有运行。在上方启动小队，或在输入框把对话交给它。",
@@ -70103,6 +70938,10 @@
         "error": {
           "description": "本页捕获到的失败。",
           "label": "错误与调用栈"
+        },
+        "network": {
+          "description": "脱敏后的联网可达性、代理模式、活跃 VPN/TUN 隧道与 DNS 信息。",
+          "label": "网络诊断"
         },
         "recentErrors": {
           "description": "本次会话最近记录的错误。",
@@ -71674,10 +72513,11 @@
       "lspFindReferences": "查找某位置符号的所有引用。",
       "lspGotoDefinition": "查找某位置符号的定义所在。",
       "lspHover": "获取某位置符号的类型 / 签名 / 文档。",
+      "networkInfo": "脱敏网卡与局域网 IP、活跃 VPN/TUN 隧道、DNS 服务器与代理环境状态。",
       "searchProcesses": "按名称子串查找进程。",
       "shellExecuteAdvanced": "以 argv 形式运行单个程序，带白名单 + 黑名单 + 危险模式守卫；始终需要审批。",
       "startProcess": "从白名单启动程序，需要审批。",
-      "systemInfo": "平台、架构、Node 版本、CPU、内存、运行时长、主机名。",
+      "systemInfo": "平台、发行版、架构、CPU、内存、磁盘、运行时长与工具链（主机名/路径自动脱敏）。",
       "terminalReplKill": "信号终止 REPL 会话，可重复调用。",
       "terminalReplRead": "排空累积的 REPL 输出（默认销毁性读取）。返回 '{data, truncated, exited, exitCode}'。",
       "terminalReplSpawn": "打开持久化交互式 PTY（例如 python / sql REPL），返回 sessionId 供后续写入 / 读取。",

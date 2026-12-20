@@ -1,0 +1,15 @@
+{
+  "environmentUnsupported": "当前版本无法读取环境变量，$ENV 引用在这里不会生效。",
+  "invalidConfig": "部分取值不符合插件的设置结构：{fields}。未保存任何内容。",
+  "invalidDomain": "以下条目不是可以授予或撤回的域名：{entries}。未保存任何内容。",
+  "invalidPath": "插件的设置结构中已没有这一项。",
+  "mirroredClient": "此设备镜像了一台主机，请在主机上修改该插件的设置。",
+  "noConfigTest": "此插件没有声明连接测试。",
+  "notAMember": "当前工作区的 Cogset 不包含此插件，因此没有工作区设置。",
+  "notInstalled": "此插件已不再安装。",
+  "secretStoreUnavailable": "系统钥匙串拒绝了这次修改，未保存任何内容。",
+  "unknown": "出现问题：{message}",
+  "unknownEmpty": "出现问题。",
+  "unknownTool": "插件已不再提供这个工具。",
+  "workspaceUnavailable": "当前没有打开绑定了 Cogset 的工作区，因此没有可修改的工作区设置。"
+}

@@ -2,6 +2,7 @@
   "categoriesButton": "分类",
   "filteredBadge": "显示 {count}",
   "filtersButton": "筛选",
+  "filtersButtonActive": "筛选（已启用 {count} 项）",
   "resultsCount": "{count} / {total} 个插件",
   "resultsCountEmpty": "无匹配——已安装 {total} 个插件",
   "searchPlaceholder": "搜索插件…",

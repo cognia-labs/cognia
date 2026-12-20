@@ -612,7 +612,7 @@
     "installHintClaude": "Install the Claude Code CLI: `npm install -g @anthropic-ai/claude-code`, then reconnect.",
     "installHintCodex": "Install the OpenAI Codex CLI: `npm install -g @openai/codex` (or `brew install codex`), then reconnect.",
     "installHintGemini": "Install the Gemini CLI: `npm install -g @google/gemini-cli`, then reconnect.",
-    "installHintOpencode": "Install the OpenCode CLI: `npm install -g opencode-ai`, then reconnect."
+    "installHintOpencode": "Install the OpenCode CLI: `npm install -g @opencode/cli`, then reconnect."
   },
   "recoveryHint": {
     "adjustPermissionMode": "Adjust the agent's permission mode, or approve the action it asked for.",

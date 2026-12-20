@@ -6,15 +6,13 @@
     "build": "Build",
     "dev": "Start",
     "install": "Install…",
-    "lint": "Lint",
-    "new": "New"
+    "lint": "Lint"
   },
   "description": "Run the cognia CLI against a plugin project in a terminal tab.",
   "invalidProject": "No valid plugin.json found in that folder.",
   "launchDenied": "Terminal launch was denied.",
   "launchFailed": "Couldn't start the command: {message}",
-  "needsCli": "Install the cognia CLI above to enable these commands.",
-  "newScaffolded": "`plugin new` is running in the terminal. When it finishes, pick the folder it created and press Start to enter the dev loop.",
+  "needsCli": "Install the cognia CLI from the CLI status card to enable these commands.",
   "noProject": "No project selected.",
   "pickBundleTitle": "Select a plugin bundle to install",
   "pickProject": "Choose project…",

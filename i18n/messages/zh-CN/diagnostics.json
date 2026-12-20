@@ -612,7 +612,7 @@
     "installHintClaude": "安装 Claude Code CLI：`npm install -g @anthropic-ai/claude-code`，然后重新连接。",
     "installHintCodex": "安装 OpenAI Codex CLI：`npm install -g @openai/codex`（或 `brew install codex`），然后重新连接。",
     "installHintGemini": "安装 Gemini CLI：`npm install -g @google/gemini-cli`，然后重新连接。",
-    "installHintOpencode": "安装 OpenCode CLI：`npm install -g opencode-ai`，然后重新连接。"
+    "installHintOpencode": "安装 OpenCode CLI：`npm install -g @opencode/cli`，然后重新连接。"
   },
   "recoveryHint": {
     "adjustPermissionMode": "调整 Agent 的权限模式，或批准它请求的操作。",

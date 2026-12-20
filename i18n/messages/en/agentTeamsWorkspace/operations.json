@@ -98,7 +98,8 @@
     "decisionVersion": "Decision version {value}",
     "title": "Current durable run",
     "stopSummary": "Run stop summary",
-    "tokens": "{value} tokens"
+    "tokens": "{value} tokens",
+    "tokensAtLeast": "At least {value} tokens"
   },
   "stop": {
     "none": "No stop requested",

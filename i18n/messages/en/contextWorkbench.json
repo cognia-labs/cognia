@@ -523,11 +523,14 @@
     "menu": "Summary card options",
     "showOnCard": "Show on card",
     "rows": {
+      "context": "Context window",
       "progress": "Run progress",
       "needsYou": "Waiting for you",
       "changes": "Changes",
+      "subagents": "Subagents",
       "artifacts": "Artifacts",
       "sources": "Sources",
+      "environment": "Environment",
       "sharing": "Sharing"
     },
     "visibility": {
@@ -558,7 +561,21 @@
     "sourcesNone": "No sources used yet",
     "sourceCount": "{count, plural, one {# use} other {# uses}}",
     "addSource": "Manage sources and capabilities",
-    "viewAll": "View all"
+    "viewAll": "View all",
+    "collapseSidebar": "Collapse summary sidebar",
+    "contextTitle": "Context",
+    "contextTokens": "{used} / {max} tokens",
+    "contextAutoCompact": "Auto-compact at {percent}",
+    "contextNoData": "No usage reported yet",
+    "subagentsRunning": "{count, plural, one {# running} other {# running}}",
+    "subagentsCompleted": "{count, plural, one {# completed} other {# completed}}",
+    "subagentsNone": "None active",
+    "envSandboxOn": "OS Sandbox",
+    "envSandboxOff": "Unsandboxed",
+    "envSummary": "{skills, plural, one {# skill} other {# skills}} · {mcp} MCP",
+    "envSkillBadge": "skill",
+    "envMcpTools": "{count, plural, one {# tool} other {# tools}}",
+    "envNone": "Default runtime environment"
   },
   "navigation": {
     "tabs": "Labeled tabs",

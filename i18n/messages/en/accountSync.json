@@ -104,7 +104,9 @@
     "replaced": "Sync recovery key replaced.",
     "waiting": "{count, plural, one {# device is} other {# devices are}} waiting for approval",
     "review": "Review",
-    "keysUnavailable": "This device could not open its sync keys yet."
+    "keysUnavailable": "This device could not open its sync keys yet.",
+    "selfRemoveHint": "To remove this device from sync, remove it from another enrolled device so the remaining devices can seal a fresh encryption key.",
+    "onlyDeviceHint": "This is your only enrolled sync device. Add another device before removing this one."
   },
   "removed": {
     "title": "This device was removed from sync",

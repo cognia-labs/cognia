@@ -65,6 +65,10 @@
         "label": "运行时快照",
         "description": "本机运行时与环境的健康状态。"
       },
+      "network": {
+        "label": "网络诊断",
+        "description": "脱敏后的联网可达性、代理模式、活跃 VPN/TUN 隧道与 DNS 信息。"
+      },
       "recentErrors": {
         "label": "最近错误",
         "description": "本次会话最近记录的错误。"

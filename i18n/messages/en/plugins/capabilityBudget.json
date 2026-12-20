@@ -1,0 +1,22 @@
+{
+  "explainer": "Each tool that's on adds its name, description and input schema to every agent turn. A tool you switch off stays registered; agents stop seeing it from their next turn.",
+  "hideSchema": "Hide input schema",
+  "hideSchemaAria": "Hide the input schema of {tool}",
+  "listAria": "Agent tools",
+  "loadFailed": "Couldn't read this plugin's agent tools.",
+  "meterAria": "Context tokens of the tools that are on, out of all tools",
+  "notRegistered": "Not registered",
+  "notRegisteredHint": "Declared in the manifest; the plugin registers it when it runs.",
+  "ofTotal": "of ~{total, number} with every tool on",
+  "off": "Off",
+  "otherContributionsNone": "Nothing besides the agent tools above.",
+  "retry": "Try again",
+  "showSchema": "Input schema",
+  "showSchemaAria": "Show the input schema of {tool}",
+  "switchAria": "Offer {tool} to agents",
+  "title": "Agent tools",
+  "toggleFailed": "Couldn't switch {tool}",
+  "tokens": "{count, plural, one {~# token} other {~# tokens}} per agent turn",
+  "toolCount": "{enabled} of {total} on",
+  "toolTokens": "~{count, number} tok"
+}

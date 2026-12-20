@@ -12,7 +12,8 @@
   },
   "activity": {
     "duration": "{duration} ms",
-    "empty": "No build attempts yet. Start a Dev Session to run the initial build."
+    "empty": "No build attempts yet. Start a Dev Session to run the initial build.",
+    "title": "Attempt history"
   },
   "attemptState": {
     "active": "Active",
@@ -29,7 +30,8 @@
     "waiting": "Waiting for a verified runtime activation"
   },
   "desktopRequired": {
-    "description": "Manifest validation is available here, but building, installing, and activating local plugin code requires the Cognia desktop app.",
+    "description": "Manifest validation still works in the Manifest & scaffold view, but building, installing, and activating local plugin code requires the Cognia desktop app.",
+    "openValidator": "Validate a manifest",
     "title": "Desktop required for runtime activation"
   },
   "diagnostics": {
@@ -46,6 +48,15 @@
     "details": "Details",
     "empty": "Nothing logged yet.",
     "filter": "Structured logs for {pluginId}, generation {generation}",
+    "levelFilter": "Log level",
+    "levels": {
+      "all": "All",
+      "debug": "Debug",
+      "error": "Error",
+      "info": "Info",
+      "warn": "Warn"
+    },
+    "noMatch": "No lines at this level.",
     "title": "Runtime logs",
     "unverified": "Showing every generation for {pluginId}. No activation has been verified yet, so these lines may come from an earlier load.",
     "wasmDrainFailed": "Couldn't read the WASM host's log history:",
@@ -68,11 +79,6 @@
     "installing": "Installing",
     "quiescing": "Quiescing",
     "verifying": "Verifying"
-  },
-  "tabs": {
-    "activity": "Activity",
-    "advanced": "Advanced diagnostics",
-    "diagnostics": "Diagnostics"
   },
   "timeline": {
     "ariaLabel": "Current attempt stages"

@@ -210,7 +210,8 @@
       "duration": "耗时",
       "tokens": "Token",
       "cost": "费用",
-      "unknown": "未记录"
+      "unknown": "未记录",
+      "atLeast": "至少 {value}"
     },
     "tasks": {
       "title": "任务",

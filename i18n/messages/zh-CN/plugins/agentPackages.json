@@ -117,9 +117,9 @@
       "summary": "只做完成通知，别无其他。体积极小，不占模型上下文。"
     },
     "pi-mcp-adapter": {
-      "removeWhen": "只保留一个适配器。除非是要替换它，否则不要移除 —— 更绝不要与 pi-codemcp、pi-mcp-tools 并存。",
-      "risk": "MCP server 会执行本地或远程工具，并可能接触仓库数据。每个被提升的工具约 150–300 tokens；该适配器自身在超过 75 个时就会告警。",
-      "summary": "Pi 通往 MCP 的唯一路径：一个惰性代理工具、磁盘元数据缓存、重连与保活，并可把选中的工具提升为直接 schema。"
+      "removeWhen": "Pi 0.99+ 已原生内置 MCP；除非你需要用此扩展的惰性代理替换原生支持，否则无需安装，也不要与 pi-codemcp、pi-mcp-tools 并存。",
+      "risk": "安装 pi-mcp-adapter 会替换并禁用 Pi 内置 MCP（影响 `pi mcp`、codemode 集成与 MCP 2026-07-28）。MCP server 会执行本地或远程工具并接触仓库数据，每个提升工具约占 150–300 tokens。",
+      "summary": "可选第三方 MCP 代理扩展（替换 Pi 0.99+ 原生内置 MCP）：提供惰性代理工具、磁盘元数据缓存、重连保活及工具按需提升。"
     },
     "pi-memory": {
       "removeWhen": "如果 Cognia 自带的长期记忆已覆盖此需求，则移除本包；两者并存意味着两条互相竞争的召回路径。",
@@ -163,6 +163,34 @@
     "risk": "风险"
   },
   "catalogTitle": "已审阅目录",
+  "center": {
+    "budget": "预计使用 {tokens, number} 个令牌 · {tools, number} 个工具 · {commands, number} 条命令 · {servers, number} 个 MCP 服务器",
+    "conflicts": "重叠能力",
+    "detectedCount": "已检测到 {detected}/{total} 个宿主",
+    "disabled": "已停用",
+    "hostFilterLabel": "按宿主筛选扩展包",
+    "hosts": {
+      "all": "所有宿主",
+      "claude-code": "Claude Code",
+      "codex": "Codex CLI",
+      "cursor": "Cursor",
+      "gemini-cli": "Gemini CLI",
+      "opencode": "OpenCode",
+      "pi": "Pi"
+    },
+    "installCommand": "安装命令",
+    "managedSummary": "{count} 个扩展包 · 由 Cognia 管理",
+    "noPackages": "未声明扩展包。",
+    "readOnly": "只读。请在对应的应用中修改。",
+    "readOnlySummary": "{count} 个扩展包 · 只读",
+    "status": {
+      "desktop-required": "需要桌面端",
+      "failed": "无法读取扩展包",
+      "not-installed": "未安装",
+      "ok": "已检测到",
+      "unparseable": "无法解析注册表"
+    }
+  },
   "cli": {
     "detected": "PATH 中的 Pi {version}",
     "missingBody": "改动将直接写入 settings.json。这只是记录你的意图，并不会下载任何东西 —— Pi 会在下次启动时解析该包。",
@@ -180,7 +208,7 @@
     "saved": "已保存",
     "title": "包配置"
   },
-  "description": "已装入 Pi 编码 agent 的扩展包，以及它们每一轮对话的固定开销。",
+  "description": "管理 Pi 扩展包，查看其他编码助手声明的扩展包。",
   "desktopOnly": "Pi 扩展包管理需要桌面端：它要读取 Pi 的配置文件并调用 Pi 的 CLI。",
   "discouraged": {
     "action": "查看",

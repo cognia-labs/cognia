@@ -129,6 +129,22 @@
       "desktop-only": "需要桌面端",
       "invalid-embedded": "复制的文件无效",
       "unavailable": "不可用"
+    },
+    "agentPackages": {
+      "title": "Agent 扩展包",
+      "consent": "勾选要安装的 Pi 扩展包，导入前请核对每个来源。",
+      "agentOnly": "此 Cogpack 仅包含 Agent 扩展包，当前 Cogset 会继续生效。",
+      "install": "通过 Pi 安装 {name}",
+      "project": "项目目录：{path}",
+      "manualCommand": "请在对应宿主环境中手动执行此命令。",
+      "manual": "请在对应宿主应用中手动安装此扩展包。",
+      "needsWorkspace": "打开工作区后即可安装此项目扩展包。",
+      "alreadyInstalled": "已安装在此作用域",
+      "installed": "已安装",
+      "recorded": "已写入 Pi 设置，Pi 下次启动时会解析此扩展包。",
+      "failed": "安装失败",
+      "skipped": "已跳过",
+      "warning": "请查看 {name} 中需要处理的 Agent 扩展包。"
     }
   }
 }

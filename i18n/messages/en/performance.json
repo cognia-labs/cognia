@@ -490,6 +490,13 @@
   },
   "subtitle": "Live metrics for this window and the selected host — what is running, where the time goes, and evidence over time.",
   "system": {
+    "actions": {
+      "copy": "Copy redacted snapshot",
+      "copyFailed": "Could not copy system snapshot.",
+      "copySuccess": "Redacted system snapshot copied.",
+      "refresh": "Refresh",
+      "refreshFailed": "Could not refresh system details."
+    },
     "build": {
       "appVersion": "App version",
       "features": "Enabled features",
@@ -502,6 +509,14 @@
     "hardware": {
       "cores": "Logical cores",
       "cpu": "Processor",
+      "disk": "Storage",
+      "diskFree": "{available} free / {total}",
+      "gpu": "GPU / accelerator",
+      "power": "Power",
+      "powerAc": "AC power",
+      "powerBattery": "Battery",
+      "powerCharging": "charging",
+      "swap": "Swap",
       "title": "Hardware",
       "totalMemory": "Installed memory",
       "usedMemory": "Memory in use"
@@ -510,8 +525,10 @@
       "arch": "Architecture",
       "hostname": "Host name",
       "kernel": "Kernel",
+      "loadAvg": "Load average",
       "os": "Operating system",
-      "title": "Host"
+      "title": "Host",
+      "uptime": "Uptime"
     },
     "loading": "Reading system details…"
   },

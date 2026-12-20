@@ -1,6 +1,13 @@
 {
   "addSource": "Add a GitHub source",
   "clearSearch": "Clear search",
+  "cogpacks": {
+    "rejected": "{count, plural, =1 {One invalid Cogpack listing from {source} was hidden.} other {# invalid Cogpack listings from {source} were hidden.}}",
+    "review": "Review {name}",
+    "title": "Cogpacks",
+    "verifying": "Verifying…",
+    "verifyFailed": "Could not download or verify {name}. Check the source, file hash and publisher signature."
+  },
   "emptySearch": "No plugins match “{query}”.",
   "emptySection": "Nothing in this section yet.",
   "error": "Marketplace error: {message}",

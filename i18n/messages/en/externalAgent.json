@@ -995,6 +995,13 @@
       "providerAuthUnknown": "Provider sign-in status could not be checked.",
       "auth": {
         "title": "OpenCode accounts",
+        "useAccount": "Use",
+        "removeAccount": "Remove",
+        "connectApiKey": "Connect API key",
+        "apiKeyDialogTitle": "Connect {provider} with an API key",
+        "apiKeyLabel": "API key",
+        "accountLabel": "Account name (optional)",
+        "saveApiKey": "Save API key",
         "ownership": "These accounts belong to this OpenCode service. OpenCode stores and refreshes their credentials.",
         "refresh": "Refresh sign-in status",
         "empty": "No sign-in methods or accounts reported.",
@@ -1016,6 +1023,8 @@
         "cancel": "Cancel sign-in",
         "errors": {
           "load": "Could not check sign-in status. Refresh to try again.",
+          "credentialAction": "Could not update the account. Refresh and try again.",
+          "connectKey": "Could not save the API key. Check the key and try again.",
           "start": "Could not start authorization. Try again.",
           "status": "Could not check authorization. Retry or cancel this attempt.",
           "complete": "Could not submit the code. Check it and try again.",
@@ -1121,6 +1130,8 @@
         "oauth": "OAuth"
       },
       "signIn": "Sign in via Pi",
+      "signInProvider": "Sign in",
+      "signInProviderOpened": "Finish signing in to {provider} in the terminal, then re-check credentials.",
       "signInHint": "Opens Pi in the terminal. Run /login followed by the provider name there. Cognia never sees the credential.",
       "signInNeedsTerminal": "Signing in needs the integrated terminal, which this host cannot reach.",
       "signInOpened": "Pi is open in the terminal. Run /login followed by the provider name, then re-check.",

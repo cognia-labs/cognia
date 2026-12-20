@@ -129,6 +129,22 @@
       "desktop-only": "Needs the desktop app",
       "invalid-embedded": "Invalid copied files",
       "unavailable": "Not available"
+    },
+    "agentPackages": {
+      "title": "Agent packages",
+      "consent": "Select the Pi packages to install. Review each source before importing.",
+      "agentOnly": "This cogpack contains only agent packages. Your current Cogset will stay active.",
+      "install": "Install {name} with Pi",
+      "project": "Project folder: {path}",
+      "manualCommand": "Run this command yourself in the host environment.",
+      "manual": "Install this package in its host application.",
+      "needsWorkspace": "Open a workspace to install this project package.",
+      "alreadyInstalled": "Already installed in this scope",
+      "installed": "Installed",
+      "recorded": "Added to Pi settings. Pi will resolve this package on its next start.",
+      "failed": "Installation failed",
+      "skipped": "Skipped",
+      "warning": "Review the agent packages that need attention in {name}."
     }
   }
 }

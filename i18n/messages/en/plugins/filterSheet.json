@@ -1,13 +1,47 @@
 {
   "any": "Any",
   "apply": "Apply",
+  "capabilities": "Capabilities",
   "capability": "Capability",
+  "capabilityMode": {
+    "all": "Match all",
+    "any": "Match any"
+  },
+  "capabilityModeAria": "How to match capabilities",
+  "cogset": {
+    "alwaysOn": "Always on",
+    "member": "In the current cogset",
+    "outside": "Outside the active set"
+  },
+  "cogsetScope": "Cogset membership",
+  "configurable": "Configurable",
   "description": "Narrow the installed list by capability, permission, source, status, or tag.",
+  "hasDataTables": "Declares data tables",
   "hasUpdate": "Has update",
+  "maintenance": "Maintenance",
+  "optionAria": "{label} ({count, plural, one {# plugin} other {# plugins}})",
   "permission": "Permission",
+  "permissionRisk": "Permission risk",
+  "preset": {
+    "alwaysOn": "Always on",
+    "attention": "Needs attention",
+    "localDev": "Local development",
+    "sensitive": "Sensitive permissions",
+    "thirdParty": "Third party"
+  },
+  "presets": "Quick filters",
   "query": "Search",
   "queryPlaceholder": "name, id, description…",
   "reset": "Reset",
+  "resetCount": "Reset ({count})",
+  "risk": {
+    "none": "No permissions",
+    "sensitive": "Sensitive",
+    "standard": "Standard"
+  },
+  "runtime": "Runtime",
+  "showCount": "{count, plural, one {Show # plugin} other {Show # plugins}}",
+  "signature": "Publisher signature",
   "signedOnly": "Signed only",
   "sort": "Sort by",
   "sortMode": {

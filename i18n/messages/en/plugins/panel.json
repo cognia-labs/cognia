@@ -2,6 +2,7 @@
   "categoriesButton": "Categories",
   "filteredBadge": "{count} shown",
   "filtersButton": "Filters",
+  "filtersButtonActive": "Filters ({count} active)",
   "resultsCount": "{count} of {total} plugins",
   "resultsCountEmpty": "No matches — {total} plugins installed",
   "searchPlaceholder": "Search plugins…",

@@ -134,11 +134,13 @@
     "deleteConfirmPrompt": "输入「{name}」以确认永久删除。",
     "deleteHeading": "删除账户",
     "deleteHelp": "永久删除此账户及其所有本地数据，此操作无法撤销。",
+    "deleteCloudScopeNote": "仅删除本设备上的加密本地档案，不会注销你的 Cognia 云账号，也不会移除其他已同步设备。",
     "deleteScheduledInline": "已排定删除——点撤销可保留。",
     "deleteScheduledToast": "正在删除「{name}」",
     "deleteTokensMayRemainLive": "身份提供方可能仍保留着已删除账户的会话。请到身份提供方控制台确认已退出。",
     "description": "创建、重命名和移除此设备上的本地账户。",
     "editDisplayNameLabel": "账户名称",
+    "editDisplayNameHint": "仅修改本设备上此本地档案的名称（锁屏与档案切换器中显示），不会改变你的 Cognia 云账号名称或应用资料展示名。",
     "empty": "选择账户",
     "emptyList": "还没有本地账户",
     "listLabel": "本地账户",
@@ -390,7 +392,9 @@
     },
     "unaffiliated": {
       "title": "已登录，但还不属于任何组织",
-      "description": "兑换你收到的邀请；如果你正在搭建这套部署，则认领它。"
+      "description": "兑换你收到的邀请；如果你正在搭建这套部署，则认领它。",
+      "tabInvite": "我有邀请令牌",
+      "tabClaim": "认领新部署"
     },
     "invitation": {
       "title": "我有邀请",
@@ -558,7 +562,58 @@
       "description": "其中的对话和数据归 {name} 所有，因此不能以其他人的身份在这里登录。请以 {name} 登录，或为此账号使用另一个档案。",
       "unknownOwner": "另一个人",
       "signInAsOwner": "以 {name} 登录",
-      "manageProfiles": "使用其他档案"
+      "manageProfiles": "使用其他档案",
+      "ownerLabel": "档案所有者",
+      "noOverwriteNote": "未保存或覆盖此档案中的任何数据。"
+    },
+    "lastUsed": "上次使用",
+    "dividerOr": "或",
+    "pendingInvitationBanner": "有一份待处理的组织邀请，完成登录后将自动接受。",
+    "serverBar": {
+      "officialName": "Cognia Cloud",
+      "checking": "正在连接…",
+      "unavailable": "服务器不可用",
+      "switch": "切换服务器",
+      "back": "返回"
+    },
+    "serverPicker": {
+      "title": "选择登录服务器",
+      "description": "登录 Cognia 官方云，或连接到组织自托管网关。",
+      "officialTitle": "Cognia 官方云",
+      "officialDescription": "个人云同步与跨设备登录。",
+      "active": "当前",
+      "useOfficial": "使用官方云",
+      "selfHostedTitle": "自托管部署",
+      "selfHostedDescription": "输入组织的网关地址，自动检测可用的登录方式。",
+      "advancedTls": "自签名 TLS 证书指纹（可选）",
+      "connect": "连接并登录"
+    },
+    "handoff": {
+      "titleDesktop": "请在浏览器中完成登录",
+      "titleWeb": "请在弹出窗口中完成登录",
+      "titleMobile": "请在登录窗口中完成验证",
+      "titleSettling": "正在加载你的组织",
+      "descriptionDesktop": "已为你打开系统浏览器进行验证，完成后会自动返回 Cognia。",
+      "descriptionWeb": "请在弹出的窗口中完成验证。如果窗口被浏览器拦截，请点击下方重新打开。",
+      "descriptionMobile": "请在应用内浏览器完成验证，完成后会自动返回。",
+      "descriptionSettling": "正在核对你的组织成员身份并准备会话。",
+      "stepOpen": "打开验证窗口",
+      "stepVerify": "在身份提供方完成验证",
+      "stepFinish": "校验会话与工作区",
+      "reopen": "重新打开浏览器",
+      "copyLink": "复制登录链接",
+      "copied": "已复制链接",
+      "pasteToggle": "浏览器没有自动跳转？手动粘贴回调链接或授权码",
+      "pasteDetectedUrl": "已识别有效回调链接",
+      "pasteDetectedCode": "已识别授权码",
+      "pasteInvalid": "请粘贴完整的回调链接或授权码"
+    },
+    "footer": {
+      "profilePrefix": "档案：",
+      "profilesHeading": "本设备上的本地档案",
+      "manageProfiles": "管理或新建本地档案…",
+      "switchProfileTitle": "切换本地档案",
+      "lockedBadge": "需密码"
     }
   },
   "identity": {
@@ -677,6 +732,12 @@
       }
     },
     "signInOtherProfile": "请先切换到此配置文件再登录。",
+    "signOutConfirm": {
+      "title": "要在此设备上退出 Cognia 云账号吗？",
+      "changes": "将清除此档案的云端登录令牌、解除云端身份关联，并在身份提供方支持时请求远端撤销会话。",
+      "keeps": "本设备上的本地档案、加密对话、设置以及已配对的桌面主机均保持不变。",
+      "confirm": "退出登录"
+    },
     "access": {
       "title": "云端登录记录",
       "refresh": "刷新",

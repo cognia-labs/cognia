@@ -210,7 +210,8 @@
       "duration": "Duration",
       "tokens": "Tokens",
       "cost": "Cost",
-      "unknown": "Not recorded"
+      "unknown": "Not recorded",
+      "atLeast": "At least {value}"
     },
     "tasks": {
       "title": "Tasks",

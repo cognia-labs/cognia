@@ -41,11 +41,13 @@
     "title": "热重载活动"
   },
   "lifecycle": {
+    "description": "每个插件的 generation、期望与实际状态、提供的服务，以及资源计数。",
     "effects": "资源（活动 / 等待 / 失败）",
     "empty": "尚未观测到插件生命周期 generation。",
     "plugin": "插件",
     "services": "服务",
-    "state": "Generation 与状态"
+    "state": "Generation 与状态",
+    "title": "生命周期 Generation"
   },
   "managedIde": {
     "title": "托管 IDE 开发模式",
@@ -57,10 +59,10 @@
     "leaveFailed": "无法关闭开发模式：{message}",
     "leftDisabled": "已停用 {count} 个仅在本次开发模式中受信任的插件",
     "leftFailed": "无法停用 {pluginId}：{error}",
-    "tabs": {
+    "sections": {
       "trace": "Broker 通信",
-      "simulation": "权限",
-      "folders": "插件文件夹"
+      "simulation": "权限模拟",
+      "folders": "受信任的插件文件夹"
     },
     "trace": {
       "payloadsLabel": "保留载荷内容",
@@ -130,17 +132,55 @@
       "problems": "{count} 个问题"
     }
   },
+  "scaffold": {
+    "cliMissing": "尚未安装 Cognia CLI。安装后即可在这里运行该命令。",
+    "copied": "命令已复制。",
+    "copy": "复制命令",
+    "copyFailed": "无法复制命令：{message}",
+    "description": "在终端标签里运行 cognia plugin new。向导会在终端里询问描述、作者，以及是否生成签名密钥。",
+    "desktopOnly": "在这里运行需要桌面应用的终端。可复制命令到你自己的终端运行。",
+    "folderLabel": "创建位置",
+    "idInvalid": "只能使用小写字母、数字、连字符、下划线或点，首尾须为字母或数字，最多 {max} 个字符。",
+    "idLabel": "插件 ID",
+    "idPlaceholder": "my-plugin",
+    "installCli": "安装 Cognia CLI",
+    "kindLabel": "模板",
+    "kinds": {
+      "glance": "Glance 模块（TypeScript）",
+      "hybrid": "混合（前端 + Python）",
+      "library": "库（TypeScript）",
+      "python": "Python",
+      "ts": "前端（TypeScript）",
+      "vscode-extension": "VS Code 扩展",
+      "wasm": "WASM（Rust）"
+    },
+    "launchDenied": "终端启动被拒绝。",
+    "launchFailed": "无法启动命令：{message}",
+    "launched": "正在终端里生成 {id}。向导完成后，打开项目即可开始它的开发会话。",
+    "noFolder": "尚未选择文件夹。",
+    "openProject": "打开项目",
+    "pickFolder": "选择文件夹…",
+    "pickFolderTitle": "选择插件的创建位置",
+    "probing": "正在查找 Cognia CLI…",
+    "projectMissing": "{path} 下还没有 plugin.json。请先在终端里完成向导，再重试。",
+    "projectOpened": "已打开 {name}。按「启动」开始它的开发会话。",
+    "run": "在终端运行",
+    "title": "生成插件脚手架"
+  },
   "validator": {
     "description": "在不安装的前提下，校验 plugin.json 是否符合宿主 schema。",
     "errorsHeading": "错误",
     "invalid": "清单存在 {count, plural, other {# 个错误}}。",
     "noPermissions": "未声明任何权限。",
+    "parseError": "不是有效的 JSON：{message}",
+    "pasteLabel": "或粘贴 plugin.json 的内容",
     "permissionsHeading": "声明的权限",
     "pickButton": "选择 plugin.json 或目录",
+    "pickDesktopOnly": "选择文件需要桌面应用，请在下方粘贴清单内容。",
     "readError": "无法读取清单：{message}",
-    "tauriRequiredError": "清单校验器需要在桌面应用中使用。",
     "title": "清单校验器",
     "valid": "清单校验通过。",
+    "validatePasted": "校验粘贴的清单",
     "validating": "校验中…",
     "warningsHeading": "警告"
   },

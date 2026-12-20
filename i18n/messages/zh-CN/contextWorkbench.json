@@ -523,11 +523,14 @@
     "menu": "摘要卡片选项",
     "showOnCard": "卡片显示",
     "rows": {
+      "context": "上下文窗口",
       "progress": "运行进度",
       "needsYou": "等你处理",
       "changes": "改动",
+      "subagents": "子代理",
       "artifacts": "产物",
       "sources": "来源",
+      "environment": "运行环境",
       "sharing": "共享"
     },
     "visibility": {
@@ -558,7 +561,21 @@
     "sourcesNone": "还没有使用来源",
     "sourceCount": "{count} 次",
     "addSource": "管理来源与能力",
-    "viewAll": "查看全部"
+    "viewAll": "查看全部",
+    "collapseSidebar": "收起摘要侧栏",
+    "contextTitle": "上下文",
+    "contextTokens": "{used} / {max} tokens",
+    "contextAutoCompact": "自动压缩阈值 {percent}",
+    "contextNoData": "暂无用量数据",
+    "subagentsRunning": "{count} 个运行中",
+    "subagentsCompleted": "{count} 个已完成",
+    "subagentsNone": "暂无活跃子代理",
+    "envSandboxOn": "OS 沙箱",
+    "envSandboxOff": "未启用沙箱",
+    "envSummary": "{skills} 技能 · {mcp} MCP",
+    "envSkillBadge": "技能",
+    "envMcpTools": "{count} 工具",
+    "envNone": "默认运行环境"
   },
   "navigation": {
     "tabs": "文字标签页",

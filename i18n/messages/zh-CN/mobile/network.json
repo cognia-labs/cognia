@@ -7,12 +7,23 @@
     "wifi": "Wi-Fi"
   },
   "connectivity": {
+    "copyDiagnostics": "复制脱敏诊断",
+    "copyFailed": "无法复制网络诊断信息。",
+    "copySuccess": "已复制脱敏网络诊断信息。",
     "description": "本设备上报的实时网络状态。",
+    "egressLabel": "公网出口",
+    "metered": "计费/省流量",
     "offline": "离线",
     "online": "在线",
+    "probeButton": "测速",
+    "probeFailed": "不可达",
+    "probeHeading": "实时连通性探测",
+    "probeProbing": "探测中…",
+    "probeRelayLabel": "Cognia 信令中继",
     "statusLabel": "连接",
     "title": "连接状态",
-    "typeLabel": "连接类型"
+    "typeLabel": "连接类型",
+    "unpairedHostNote": "与桌面主机配对后，将自动同步直连中继与代理配置。"
   },
   "intro": "本设备当前的连接状态。代理和连接设置在已配对的桌面端配置。",
   "manageOnDesktop": "代理模式、主机/端口、认证和绕过规则均在已配对的桌面端。请在桌面端配置和测试。",

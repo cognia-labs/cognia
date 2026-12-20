@@ -98,7 +98,8 @@
     "decisionVersion": "决策版本 {value}",
     "title": "当前持久化运行",
     "stopSummary": "运行停止摘要",
-    "tokens": "{value} tokens"
+    "tokens": "{value} tokens",
+    "tokensAtLeast": "至少 {value} tokens"
   },
   "stop": {
     "none": "未请求停止",

@@ -4,6 +4,12 @@
   "desktopOnlyHint": "该分区需要 Cognia 桌面应用。",
   "detailSheetLabel": "插件详情",
   "devtools": "开发工具",
+  "devtoolsSub": {
+    "diagnostics": "API 与生命周期诊断",
+    "managed-ide": "托管 IDE 开发模式",
+    "manifest": "清单校验与脚手架",
+    "session": "开发会话与热重载"
+  },
   "discover": "发现",
   "governance": "治理",
   "governanceSub": {

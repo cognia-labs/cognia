@@ -38,15 +38,19 @@
     "currentBadge": "Active",
     "empty": "No local proxy found on the well-known ports. Configure one manually in the General tab.",
     "heading": "Detect a local proxy",
-    "quickClash": "Clash / Mihomo core v{version} detected on 127.0.0.1:9090 — run a detection to list its ports.",
+    "quickClash": "Clash / Mihomo core ({version}) detected — run a detection to list its ports.",
     "results": "Candidates",
     "running": "Probing local ports…",
     "source": {
       "config": "Port read from the client's config file",
+      "env": "Inherited from system HTTP(S)_PROXY environment variable",
       "port": "Found by open-port probe",
-      "process": "Client process detected, using its default port"
+      "process": "Client process detected, using its default port",
+      "system": "Read from operating system proxy settings"
     },
-    "subheading": "Discovers FlClash, Clash Verge Rev, Mihomo, and v2rayN via running processes and config files, then probes the well-known loopback ports.",
+    "subheading": "Checks OS system proxy, inherited env vars, active TUN/VPN tunnels, 10+ local proxy clients (Clash Verge Rev, FlClash, Mihomo, Surge, sing-box, v2rayN, Proxyman…), and common ports.",
+    "tunBannerTitle": "Transparent VPN / TUN tunnel active",
+    "tunBannerBody": "Detected virtual tunnel(s): {tunnels}. System-level traffic may already route through them even without a local proxy port.",
     "webUnsupported": "Auto-detection requires the Tauri desktop app."
   },
   "form": {
@@ -77,9 +81,15 @@
     "username": "Username"
   },
   "ipInfo": {
-    "disabled": "IP lookup is off. Turn it on to fetch your current public IP and location from ipinfo.io.",
-    "enableHint": "Fetch your current public IP and geolocation from the public ipinfo.io endpoint. Routes through the active proxy, so it reports the egress IP the proxy uses.",
-    "enableLabel": "Show current IP & location",
+    "copyDiagnostics": "Copy redacted network diagnostics",
+    "copyFailed": "Couldn't copy network diagnostics.",
+    "copySuccess": "Redacted network diagnostics copied.",
+    "directCardBadge": "Baseline",
+    "directCardTitle": "Direct egress (bypassing proxy)",
+    "disabled": "IP lookup is off. Turn it on to fetch your current public IP and location (ipinfo.io → Cloudflare Trace → ip.sb).",
+    "dnsLabel": "DNS",
+    "enableHint": "Fetch public egress IP with multi-source fallback (ipinfo.io → Cloudflare Trace → ip.sb) and 60s cache. Never contacts external endpoints when turned off.",
+    "enableLabel": "Show current IP & network details",
     "error": "Couldn't fetch IP info: {error}",
     "fields": {
       "city": "City",
@@ -93,7 +103,22 @@
       "timezone": "Time zone"
     },
     "heading": "Current public IP",
-    "refresh": "Refresh"
+    "interfacesHeading": "Local interfaces, LAN IP & DNS",
+    "interfacesKind": {
+      "cellular": "Cellular",
+      "ethernet": "Ethernet",
+      "loopback": "Loopback",
+      "other": "Interface",
+      "virtual": "Virtual",
+      "vpn-tun": "VPN / TUN",
+      "wifi": "Wi-Fi"
+    },
+    "loading": "Checking public egress IP…",
+    "providerBadge": "Source: {provider}",
+    "proxiedCardBadge": "Active route",
+    "proxiedCardTitle": "Current egress IP",
+    "refresh": "Refresh",
+    "tunnelsActive": "Active tunnels: {names}"
   },
   "mode": {
     "auto": "Auto-detected",
@@ -106,19 +131,39 @@
     "off": "Direct connections — ignore any proxy settings."
   },
   "modeLabel": "Proxy mode",
+  "systemSummary": {
+    "followSystem": "Sync from OS proxy",
+    "followSystemDone": "Synced proxy from operating system settings.",
+    "followSystemNone": "No enabled operating system proxy found.",
+    "osProxyActive": "OS system proxy: {endpoint} ({source})",
+    "source": {
+      "env": "Environment variable",
+      "linux-gsettings": "Linux system proxy",
+      "macos-scutil": "macOS system proxy",
+      "none": "None",
+      "windows-registry": "Windows system proxy"
+    },
+    "tunnels": "Active VPN/TUN: {tunnels}"
+  },
   "tabs": {
     "detection": "Auto-detect",
     "general": "General",
-    "ipInfo": "IP",
+    "ipInfo": "Network details",
     "test": "Test"
   },
   "test": {
+    "authRequiredReachable": "Reachable (auth/method required)",
+    "batchRun": "Test all presets",
+    "batchRunning": "Testing…",
     "directConnection": "Direct connection — no proxy applied.",
     "failure": "Failed",
     "latencyMs": "Latency",
+    "presetsLabel": "Quick targets",
+    "proxyAuthRequired": "Proxy authentication required (HTTP 407)",
     "proxyUrl": "Routed via",
     "run": "Send test",
     "running": "Sending…",
+    "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
     "statusLabel": "HTTP status",
     "success": "Reachable",
     "urlLabel": "Test URL",

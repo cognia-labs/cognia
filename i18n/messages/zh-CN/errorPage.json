@@ -31,6 +31,7 @@
     "runtime": "运行环境",
     "runtimeBrowser": "浏览器",
     "runtimeDesktop": "桌面应用",
+    "runtimeMobile": "移动应用",
     "title": "系统诊断"
   },
   "disablePlugin": "禁用插件",

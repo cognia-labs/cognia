@@ -1,4 +1,15 @@
 {
+  "calls": {
+    "chartLabel": "Calls and failures over the last {range}: {calls, number} calls, {failures, number} failures",
+    "empty": "No calls recorded in this window.",
+    "legendCalls": "Calls",
+    "legendFailures": "Failures"
+  },
+  "channel": {
+    "api": "API",
+    "command": "Command",
+    "tool": "Tool"
+  },
   "dataManagement": {
     "deleting": "Deleting…",
     "mirroredBlocked": "This plugin's data lives on the desktop that runs it. Delete it there.",
@@ -6,5 +17,90 @@
     "purged": "{count, plural, =0 {{pluginId} had no stored tables left to clear.} one {Deleted the data in # table for {pluginId}.} other {Deleted the data in # tables for {pluginId}.}}",
     "tableCount": "{count, plural, one {# table} other {# tables}}"
   },
-  "dependencyCount": "{count, plural, =0 {None declared} other {# declared}}"
+  "dependencyCount": "{count, plural, =0 {None declared} other {# declared}}",
+  "export": {
+    "button": "Export JSON",
+    "failed": "Couldn't save the telemetry: {message}",
+    "saved": "Telemetry saved to {location}"
+  },
+  "handlers": {
+    "empty": "No handler was called in this window.",
+    "meta": "{calls, plural, one {# call} other {# calls}}{failures, plural, =0 {} one { · # failure} other { · # failures}}",
+    "more": "{count, plural, one {# more handler} other {# more handlers}}",
+    "share": "{share} · P50 {p50}"
+  },
+  "kpi": {
+    "calls": "Calls",
+    "deltaNew": "New",
+    "deltaTitle": "{count, plural, =0 {No calls} one {# call} other {# calls}} in the previous {range}",
+    "failures": "{count, plural, =0 {No failures} one {# failure} other {# failures}}",
+    "latency": "P95 latency",
+    "latencyP50": "P50 {value}",
+    "none": "—",
+    "storage": "Local storage",
+    "storageTables": "{count, plural, =0 {No own tables} one {# own table} other {# own tables}}",
+    "successRate": "Success rate",
+    "successRingLabel": "{rate} of calls succeeded"
+  },
+  "latency": {
+    "chartLabel": "Latency percentiles: P50 {p50}, P90 {p90}, P95 {p95}, P99 {p99}",
+    "empty": "No latency recorded in this window.",
+    "note": "Estimated from latency buckets.",
+    "value": "Latency"
+  },
+  "mirroredNote": "This plugin runs on your desktop, so its calls, storage and schedules are recorded there.",
+  "range": {
+    "ariaLabel": "Time window",
+    "day": "24 h",
+    "month": "30 days",
+    "week": "7 days"
+  },
+  "runHealth": {
+    "empty": "No runs recorded yet.",
+    "lastFailure": "Last failure <time>{when}</time>",
+    "loading": "Loading runs…",
+    "status": {
+      "cancelled": "Cancelled",
+      "completed": "Succeeded",
+      "failed": "Failed",
+      "pending": "Pending",
+      "running": "Running",
+      "skipped": "Skipped"
+    },
+    "summary": "{rate} of finished runs succeeded",
+    "summaryNone": "No run has finished yet.",
+    "ticksLabel": "Latest runs of {task}, oldest first",
+    "title": "{count, plural, one {Latest run} other {Latest # runs}}"
+  },
+  "sections": {
+    "backup": "Backup and snapshots",
+    "calls": "Calls and failures",
+    "dependencies": "Dependencies and services",
+    "events": "Surface and lifecycle events",
+    "handlers": "Top handlers",
+    "latency": "Latency percentiles",
+    "resources": "Rate limits",
+    "schedules": "Scheduled jobs",
+    "storage": "Storage"
+  },
+  "storage": {
+    "barLabel": "Storage by table",
+    "empty": "Nothing is stored for this plugin yet.",
+    "entry": "{rows, plural, one {# row} other {# rows}} · {size}",
+    "kind": {
+      "host": "Kept by Cognia",
+      "plugin": "Plugin table"
+    },
+    "loading": "Estimating storage…",
+    "note": "Sizes are estimated from a sample of rows.",
+    "table": {
+      "pluginAnalytics": "Event counters",
+      "pluginAuditLog": "Permission audit",
+      "pluginDataSnapshotRows": "Snapshot rows",
+      "pluginDataSnapshots": "Data snapshots",
+      "pluginTelemetry": "Telemetry"
+    },
+    "total": "{size} in {rows, plural, one {# row} other {# rows}}",
+    "unavailable": "{count, plural, one {# table is} other {# tables are}} on disk but can't be read until the plugin declares {count, plural, one {it} other {them}} again: {tables}"
+  }
 }

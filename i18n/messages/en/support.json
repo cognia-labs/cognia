@@ -65,6 +65,10 @@
         "label": "Runtime snapshot",
         "description": "Health of the local runtime and environment."
       },
+      "network": {
+        "label": "Network diagnostics",
+        "description": "Redacted connectivity state, proxy mode, active VPN/TUN tunnels, and DNS."
+      },
       "recentErrors": {
         "label": "Recent errors",
         "description": "The last errors recorded in this session."

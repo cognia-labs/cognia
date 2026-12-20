@@ -134,11 +134,13 @@
     "deleteConfirmPrompt": "Type “{name}” to confirm permanent deletion.",
     "deleteHeading": "Delete account",
     "deleteHelp": "Permanently delete this account and all of its local data. This can't be undone.",
+    "deleteCloudScopeNote": "Deletes only this device’s encrypted local profile. Your Cognia cloud account and other synced devices are not deleted.",
     "deleteScheduledInline": "Scheduled for deletion — undo to keep it.",
     "deleteScheduledToast": "Deleting “{name}”",
     "deleteTokensMayRemainLive": "The identity provider may still hold a session for the deleted account. Sign out from the provider's own console to be sure.",
     "description": "Create, rename, and remove local accounts on this device.",
     "editDisplayNameLabel": "Account name",
+    "editDisplayNameHint": "Changes only this local profile’s name on this device (lock screen and profile switcher). Your Cognia cloud name and app display profile stay unchanged.",
     "empty": "Select an account",
     "emptyList": "No local accounts yet",
     "listLabel": "Local accounts",
@@ -390,7 +392,9 @@
     },
     "unaffiliated": {
       "title": "You are signed in, but not in an organization yet",
-      "description": "Redeem the invitation you were given, or claim this deployment if you are setting it up."
+      "description": "Redeem the invitation you were given, or claim this deployment if you are setting it up.",
+      "tabInvite": "I have an invitation",
+      "tabClaim": "Claim deployment"
     },
     "invitation": {
       "title": "I have an invitation",
@@ -558,7 +562,58 @@
       "description": "Its conversations and data stay with {name}, so signing in here as someone else is refused. Sign in as {name}, or use another profile for this account.",
       "unknownOwner": "another person",
       "signInAsOwner": "Sign in as {name}",
-      "manageProfiles": "Use another profile"
+      "manageProfiles": "Use another profile",
+      "ownerLabel": "Profile owner",
+      "noOverwriteNote": "Nothing was saved or overwritten on this profile."
+    },
+    "lastUsed": "Last used",
+    "dividerOr": "or",
+    "pendingInvitationBanner": "You have a pending organization invitation. It will be accepted automatically once you sign in.",
+    "serverBar": {
+      "officialName": "Cognia Cloud",
+      "checking": "Connecting…",
+      "unavailable": "Server unavailable",
+      "switch": "Switch server",
+      "back": "Back"
+    },
+    "serverPicker": {
+      "title": "Choose server",
+      "description": "Sign in to Cognia Cloud or connect to your organization’s self-hosted gateway.",
+      "officialTitle": "Cognia Cloud",
+      "officialDescription": "Personal cloud sync and cross-device sign-in.",
+      "active": "Current",
+      "useOfficial": "Use Cognia Cloud",
+      "selfHostedTitle": "Self-hosted deployment",
+      "selfHostedDescription": "Enter your organization’s gateway address to check available sign-in methods.",
+      "advancedTls": "Self-signed TLS fingerprint (optional)",
+      "connect": "Connect & sign in"
+    },
+    "handoff": {
+      "titleDesktop": "Continue in your browser",
+      "titleWeb": "Finish signing in in the popup",
+      "titleMobile": "Continue in the sign-in window",
+      "titleSettling": "Setting up your workspace",
+      "descriptionDesktop": "Your browser was opened for verification. Cognia will continue automatically once you finish.",
+      "descriptionWeb": "Complete verification in the opened popup window. If the browser blocked it, reopen the window below.",
+      "descriptionMobile": "Complete verification in the in-app browser to return automatically.",
+      "descriptionSettling": "Checking your organization memberships and preparing your session.",
+      "stepOpen": "Open verification window",
+      "stepVerify": "Complete sign-in with provider",
+      "stepFinish": "Verify session & workspace",
+      "reopen": "Reopen browser",
+      "copyLink": "Copy sign-in link",
+      "copied": "Link copied",
+      "pasteToggle": "Browser didn’t return? Paste callback URL or code",
+      "pasteDetectedUrl": "Valid callback URL detected",
+      "pasteDetectedCode": "Authorization code detected",
+      "pasteInvalid": "Paste the full callback URL or authorization code"
+    },
+    "footer": {
+      "profilePrefix": "Profile:",
+      "profilesHeading": "Local profiles on this device",
+      "manageProfiles": "Manage or create profiles…",
+      "switchProfileTitle": "Switch local profile",
+      "lockedBadge": "Locked"
     }
   },
   "identity": {
@@ -677,6 +732,12 @@
       }
     },
     "signInOtherProfile": "Switch to this profile to sign it in.",
+    "signOutConfirm": {
+      "title": "Sign out of Cognia Cloud on this device?",
+      "changes": "Clears this profile’s cloud sign-in tokens, releases its cloud identity link, and requests remote revocation where the provider supports it.",
+      "keeps": "Your local profile, encrypted conversations, settings, and paired desktop hosts stay untouched on this device.",
+      "confirm": "Sign out"
+    },
     "access": {
       "title": "Cloud logins",
       "refresh": "Refresh",

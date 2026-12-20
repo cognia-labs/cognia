@@ -91,6 +91,8 @@
       "domain": "沙箱域名",
       "templatePrefix": "模板前缀",
       "templateBuildTimeout": "模板构建超时（秒）",
+      "maxHotIdle": "保持运行的空闲沙箱数",
+      "maxHotIdleHint": "留空关闭自动暂停。设为 0 时，暂停所有符合条件的空闲常驻沙箱。已暂停的沙箱仍占用并发名额。",
       "delegatedRegistries": "允许 E2B 使用你的凭据拉取的镜像仓库",
       "delegatedRegistriesHint": "每行一个镜像仓库主机。E2B 在自己的服务器上构建模板，因此私有镜像的拉取凭据只会交给这里列出的仓库；其他私有镜像会被拒绝。"
     },
@@ -116,7 +118,15 @@
       "nodeSelector": "节点选择器",
       "nodeSelectorPlaceholder": "key=value，每行一个",
       "serviceAccount": "服务账号",
-      "podReadyTimeout": "就绪超时（秒）"
+      "podReadyTimeout": "就绪超时（秒）",
+      "maxConcurrentPrepares": "并发准备数",
+      "maxConcurrentPreparesHint": "可填 3–8，留空默认为 4。每台主机上的沙箱启动和预热补充共用此上限。调高后可能增加 CPU 和内存占用，Pod 配额紧张时还可能拖慢启动。",
+      "singleInitBundleDigest": "支持单个初始化容器的 Agent 包摘要",
+      "singleInitBundleDigestHint": "请输入已验证支持 install --stage all 的 Agent 包摘要。仅在与固定的包摘要匹配时使用一个初始化容器，留空则保留三个。",
+      "prewarmSecs": "预热 Pod 保留时间（秒）",
+      "prewarmSecsHint": "留空关闭预热。输入 10–300 秒，为匹配的任务预留一次性 Pod。预热 Pod 会占用集群资源。",
+      "prewarmMaxPods": "预热 Pod 数量上限",
+      "prewarmMaxPodsHint": "输入 1–4，留空默认为 1。开启预热后，该提供方会根据需求和可用资源调整预热数量。"
     },
     "problem": {
       "id_invalid": "使用 1–32 个小写字母、数字或短横线，以字母或数字开头，且不能为“local”。",
@@ -130,6 +140,7 @@
       "registry_invalid": "“{entry}”不是镜像仓库主机。",
       "namespace_invalid": "请使用 DNS 标签：小写字母、数字和短横线，最多 63 个。",
       "name_invalid": "请使用 DNS 名称：小写字母、数字、短横线和点。",
+      "bundle_digest_invalid": "请输入 sha256:，后接 64 个小写十六进制字符。",
       "node_selector_invalid": "“{entry}”不是 key=value 形式的标签。"
     },
     "cancel": "取消",

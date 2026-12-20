@@ -995,6 +995,13 @@
       "providerAuthUnknown": "无法检查提供商登录状态。",
       "auth": {
         "title": "OpenCode 账号",
+        "useAccount": "使用",
+        "removeAccount": "移除",
+        "connectApiKey": "使用 API 密钥连接",
+        "apiKeyDialogTitle": "使用 API 密钥连接 {provider}",
+        "apiKeyLabel": "API 密钥",
+        "accountLabel": "账号名称（选填）",
+        "saveApiKey": "保存 API 密钥",
         "ownership": "这些账号属于当前 OpenCode 服务，由 OpenCode 保存和刷新凭据。",
         "refresh": "刷新登录状态",
         "empty": "服务未报告登录方式或账号。",
@@ -1016,6 +1023,8 @@
         "cancel": "取消登录",
         "errors": {
           "load": "无法读取登录状态，请刷新重试。",
+          "credentialAction": "无法更新账户，请刷新后重试。",
+          "connectKey": "无法保存 API 密钥，请检查密钥后重试。",
           "start": "无法发起授权，请重试。",
           "status": "无法检查授权状态，请重试或取消本次授权。",
           "complete": "无法提交授权码，请检查后重试。",
@@ -1121,6 +1130,8 @@
         "oauth": "OAuth"
       },
       "signIn": "通过 Pi 登录",
+      "signInProvider": "登录",
+      "signInProviderOpened": "请在终端中完成 {provider} 登录，然后重新检查凭证。",
       "signInHint": "在终端中打开 Pi，在里面运行 /login 加提供方名称。Cognia 不会接触凭证。",
       "signInNeedsTerminal": "登录需要集成终端，而当前宿主无法使用它。",
       "signInOpened": "Pi 已在终端中打开。运行 /login 加提供方名称完成登录后，再重新检查。",

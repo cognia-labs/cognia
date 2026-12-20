@@ -4,6 +4,12 @@
   "desktopOnlyHint": "This section needs the Cognia desktop app.",
   "detailSheetLabel": "Plugin detail",
   "devtools": "Devtools",
+  "devtoolsSub": {
+    "diagnostics": "API & lifecycle",
+    "managed-ide": "Managed IDE Dev Mode",
+    "manifest": "Manifest & scaffold",
+    "session": "Session & hot reload"
+  },
   "discover": "Discover",
   "governance": "Governance",
   "governanceSub": {

@@ -6,6 +6,8 @@
   "byOwner": "by {owner}",
   "cancel": "Cancel",
   "catalogPath": "Catalog at {path}",
+  "cogpack": "Cogpack",
+  "cogpackCount": "{count, plural, =1 {1 Cogpack} other {# Cogpacks}}",
   "description": "Add a repository that ships a marketplace.json catalog. Its plugins appear in the browse grid, just like Claude Code's plugin marketplaces.",
   "empty": "No sources added yet.",
   "emptyCatalog": "This marketplace lists no plugins yet. You can still add it — anything published later shows up on the next refresh.",
@@ -34,5 +36,13 @@
   "syncedAt": "Synced {time}",
   "syncing": "Syncing…",
   "title": "GitHub marketplace sources",
-  "unreviewed": "cognia doesn't review these plugins. They run with the permissions they request — check the repository before you install anything from it."
+  "unreviewed": "cognia doesn't review these plugins. They run with the permissions they request — check the repository before you install anything from it.",
+  "catalogError": {
+    "no-catalog": "No marketplace.json yet. It is listed as soon as the repository publishes one.",
+    "invalid-json": "The marketplace.json file contains invalid JSON.",
+    "no-listing": "The marketplace.json file has no plugin or cogpack list."
+  },
+  "recommendedKind": {
+    "first-party": "First-party plugins and cogpacks, maintained by the Cognia team."
+  }
 }

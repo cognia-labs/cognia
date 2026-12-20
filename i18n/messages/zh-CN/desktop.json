@@ -948,7 +948,9 @@
       "worst": "最高",
       "loss": "失败",
       "samples": "探测次数",
-      "settings": "网络设置"
+      "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
+      "settings": "网络设置",
+      "tunnels": "VPN/TUN：{names}"
     }
   },
   "titleBar": {

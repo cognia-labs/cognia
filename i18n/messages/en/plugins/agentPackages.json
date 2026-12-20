@@ -117,9 +117,9 @@
       "summary": "A completion notification and nothing else. Tiny footprint and no model context."
     },
     "pi-mcp-adapter": {
-      "removeWhen": "Keep exactly one adapter. Remove this only if you replace it — never run it alongside pi-codemcp or pi-mcp-tools.",
-      "risk": "MCP servers execute local or remote tools and can receive repository data. Promoted tools cost roughly 150–300 tokens each; the adapter itself warns past 75.",
-      "summary": "Pi's only route to MCP: one lazy proxy tool, a disk metadata cache, reconnect and keepalive, and optional promotion of selected tools to direct schemas."
+      "removeWhen": "Remove unless you intentionally want to replace Pi 0.99+'s built-in MCP support with this extension's lazy proxy — never run it alongside pi-codemcp or pi-mcp-tools.",
+      "risk": "Installing pi-mcp-adapter disables Pi's native built-in MCP (`pi mcp` / codemode / MCP 2026-07-28). MCP servers execute local or remote tools and can receive repository data; promoted tools cost roughly 150–300 tokens each.",
+      "summary": "Optional third-party MCP proxy extension (replaces Pi 0.99+'s native built-in MCP): one lazy proxy tool, disk metadata cache, reconnect/keepalive, and optional tool promotion."
     },
     "pi-memory": {
       "removeWhen": "Remove if Cognia's own long-term memory already covers this; running both means two competing recall paths.",
@@ -163,6 +163,34 @@
     "risk": "Risk"
   },
   "catalogTitle": "Reviewed catalog",
+  "center": {
+    "budget": "{tokens, number} estimated tokens · {tools, number} tools · {commands, number} commands · {servers, number} MCP servers",
+    "conflicts": "Shared capabilities",
+    "detectedCount": "{detected} of {total} hosts detected",
+    "disabled": "Disabled",
+    "hostFilterLabel": "Filter packages by host",
+    "hosts": {
+      "all": "All hosts",
+      "claude-code": "Claude Code",
+      "codex": "Codex CLI",
+      "cursor": "Cursor",
+      "gemini-cli": "Gemini CLI",
+      "opencode": "OpenCode",
+      "pi": "Pi"
+    },
+    "installCommand": "Install command",
+    "managedSummary": "{count, plural, one {# package} other {# packages}} · Managed by Cognia",
+    "noPackages": "No packages declared.",
+    "readOnly": "Read only. Make changes in the host application.",
+    "readOnlySummary": "{count, plural, one {# package} other {# packages}} · Read only",
+    "status": {
+      "desktop-required": "Desktop app required",
+      "failed": "Could not read packages",
+      "not-installed": "Not installed",
+      "ok": "Detected",
+      "unparseable": "Could not parse registry"
+    }
+  },
   "cli": {
     "detected": "Pi {version} on PATH",
     "missingBody": "Changes will be written straight into settings.json instead. That records your intent, but it does not download anything — Pi resolves the package the next time it starts.",
@@ -180,7 +208,7 @@
     "saved": "Saved",
     "title": "Package configuration"
   },
-  "description": "Packages installed into the Pi coding agent, and what they cost you every turn.",
+  "description": "Manage Pi packages and review packages declared by other coding agents.",
   "desktopOnly": "Pi package management needs the desktop app: it reads Pi's settings file and runs Pi's CLI.",
   "discouraged": {
     "action": "Review",

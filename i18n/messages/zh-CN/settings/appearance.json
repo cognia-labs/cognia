@@ -837,6 +837,20 @@
     "label": "导航图标风格",
     "ordinary": "普通"
   },
+  "seasonal": {
+    "ambientEffectLabel": "全屏环境氛围特效",
+    "composerDecorationLabel": "输入框装饰层",
+    "description": "声明式冰霜角、顶部积雪帽与淡雅飘雪图层——内置冰雪主题与第三方季节插件共用同一套安全渲染引擎。",
+    "hideSnow": "隐藏飘雪",
+    "intensityLabel": "飘雪密度",
+    "none": "无",
+    "scaleWithContextHint": "随对话上下文占用率升高，平滑增厚输入框顶部积雪帽。",
+    "scaleWithContextLabel": "积雪厚度联动上下文进度",
+    "showComposerSnowHint": "在输入框上方显示局部飘雪与顶部积雪帽。",
+    "showComposerSnowLabel": "显示输入框飘雪",
+    "showSnow": "显示飘雪",
+    "title": "季节与环境氛围特效"
+  },
   "stylePack": {
     "packs": {
       "sharp": {
@@ -883,8 +897,10 @@
     "applyPartial": "已部分应用主题包「{name}」（已应用 {applied} 项；已跳过：{skipped}）。",
     "applySkippedAll": "未能应用主题包「{name}」（已跳过：{skipped}）。",
     "applySuccess": "已应用主题包「{name}」。",
-    "description": "插件贡献的一键套装——主题、字体、壁纸、密度、圆角与动效一起应用。",
-    "empty": "暂无可用主题包。启用一个贡献 themePacks 的插件后会显示在这里。",
+    "builtinSection": "内置主题包",
+    "description": "内置与插件贡献的一键套装——配色、字体、双色壁纸、磨砂材质、季节特效、密度与圆角一起应用。",
+    "empty": "暂无插件主题包。启用一个贡献 themePacks 的插件后会显示在这里。",
+    "pluginSection": "插件主题包",
     "title": "主题包"
   },
   "title": "外观",

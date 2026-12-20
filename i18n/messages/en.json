@@ -1458,6 +1458,8 @@
       "boundToAnother": {
         "description": "Its conversations and data stay with {name}, so signing in here as someone else is refused. Sign in as {name}, or use another profile for this account.",
         "manageProfiles": "Use another profile",
+        "noOverwriteNote": "Nothing was saved or overwritten on this profile.",
+        "ownerLabel": "Profile owner",
         "signInAsOwner": "Sign in as {name}",
         "title": "This profile belongs to {name}",
         "unknownOwner": "another person"
@@ -1566,6 +1568,7 @@
         "useOfficial": "Use the official account"
       },
       "description": "This deployment uses a shared identity provider. Sign in once and this profile is yours everywhere.",
+      "dividerOr": "or",
       "error": {
         "callbackMalformed": "That is not a callback address or code.",
         "generic": "Sign-in did not complete: {message}",
@@ -1574,6 +1577,33 @@
         "notInvited": "The server refused: that token is not a valid invitation.",
         "reauthRequired": "The session cannot mint an organization token. Sign in again.",
         "stateMismatch": "The callback belongs to a different sign-in attempt. Start again."
+      },
+      "footer": {
+        "lockedBadge": "Locked",
+        "manageProfiles": "Manage or create profiles…",
+        "profilePrefix": "Profile:",
+        "profilesHeading": "Local profiles on this device",
+        "switchProfileTitle": "Switch local profile"
+      },
+      "handoff": {
+        "copied": "Link copied",
+        "copyLink": "Copy sign-in link",
+        "descriptionDesktop": "Your browser was opened for verification. Cognia will continue automatically once you finish.",
+        "descriptionMobile": "Complete verification in the in-app browser to return automatically.",
+        "descriptionSettling": "Checking your organization memberships and preparing your session.",
+        "descriptionWeb": "Complete verification in the opened popup window. If the browser blocked it, reopen the window below.",
+        "pasteDetectedCode": "Authorization code detected",
+        "pasteDetectedUrl": "Valid callback URL detected",
+        "pasteInvalid": "Paste the full callback URL or authorization code",
+        "pasteToggle": "Browser didn’t return? Paste callback URL or code",
+        "reopen": "Reopen browser",
+        "stepFinish": "Verify session & workspace",
+        "stepOpen": "Open verification window",
+        "stepVerify": "Complete sign-in with provider",
+        "titleDesktop": "Continue in your browser",
+        "titleMobile": "Continue in the sign-in window",
+        "titleSettling": "Setting up your workspace",
+        "titleWeb": "Finish signing in in the popup"
       },
       "invitation": {
         "continueCurrent": "Continue to my current organization",
@@ -1591,6 +1621,7 @@
         "waitingBody": "You are signed in, but the identity service cannot be reached. The invitation is kept and continues by itself once you are back online.",
         "waitingTitle": "Waiting for the connection to accept the invitation"
       },
+      "lastUsed": "Last used",
       "legal": {
         "and": "and",
         "prefix": "By signing in, you agree to the",
@@ -1612,6 +1643,7 @@
         "recovered": "Signed in with a recovery passkey. Review your sign-in methods in Account settings.",
         "title": "Sign in to your Cognia account"
       },
+      "pendingInvitationBanner": "You have a pending organization invitation. It will be accepted automatically once you sign in.",
       "provider": {
         "apple": "Apple",
         "feishu": "Feishu",
@@ -1629,6 +1661,25 @@
         "revoked": "Your session was signed out elsewhere."
       },
       "retry": "Try again",
+      "serverBar": {
+        "back": "Back",
+        "checking": "Connecting…",
+        "officialName": "Cognia Cloud",
+        "switch": "Switch server",
+        "unavailable": "Server unavailable"
+      },
+      "serverPicker": {
+        "active": "Current",
+        "advancedTls": "Self-signed TLS fingerprint (optional)",
+        "connect": "Connect & sign in",
+        "description": "Sign in to Cognia Cloud or connect to your organization’s self-hosted gateway.",
+        "officialDescription": "Personal cloud sync and cross-device sign-in.",
+        "officialTitle": "Cognia Cloud",
+        "selfHostedDescription": "Enter your organization’s gateway address to check available sign-in methods.",
+        "selfHostedTitle": "Self-hosted deployment",
+        "title": "Choose server",
+        "useOfficial": "Use Cognia Cloud"
+      },
       "settling": "Looking up your organizations",
       "signInOutcome": {
         "incomplete": "The sign-in did not finish. Sign in again.",
@@ -1667,6 +1718,8 @@
       "titleGeneric": "Sign in to your organization",
       "unaffiliated": {
         "description": "Redeem the invitation you were given, or claim this deployment if you are setting it up.",
+        "tabClaim": "Claim deployment",
+        "tabInvite": "I have an invitation",
         "title": "You are signed in, but not in an organization yet"
       },
       "unavailable": {
@@ -1943,6 +1996,12 @@
       "signIn": "Sign in",
       "signInOtherProfile": "Switch to this profile to sign it in.",
       "signOut": "Sign out",
+      "signOutConfirm": {
+        "changes": "Clears this profile’s cloud sign-in tokens, releases its cloud identity link, and requests remote revocation where the provider supports it.",
+        "confirm": "Sign out",
+        "keeps": "Your local profile, encrypted conversations, settings, and paired desktop hosts stay untouched on this device.",
+        "title": "Sign out of Cognia Cloud on this device?"
+      },
       "signedOut": "This profile is not signed in to a cloud identity.",
       "state": {
         "active": "Active",
@@ -2002,6 +2061,7 @@
       "delete": "Delete",
       "deleteBlockedLast": "You can't delete the only local account.",
       "deleteCloudIdentityIncomplete": "The account was deleted, but its cloud sign-in could not be fully cleared ({steps}). Sign out from the identity provider's own console to be sure.",
+      "deleteCloudScopeNote": "Deletes only this device’s encrypted local profile. Your Cognia cloud account and other synced devices are not deleted.",
       "deleteConfirmPlaceholder": "Type the account name",
       "deleteConfirmPrompt": "Type “{name}” to confirm permanent deletion.",
       "deleteHeading": "Delete account",
@@ -2012,6 +2072,7 @@
       "description": "Create, rename, and remove local accounts on this device.",
       "deviceProtectionHelp": "This workspace opens automatically on this device. Set a password to enable locking and require it on future launches.",
       "displayNameRequired": "Enter an account name.",
+      "editDisplayNameHint": "Changes only this local profile’s name on this device (lock screen and profile switcher). Your Cognia cloud name and app display profile stay unchanged.",
       "editDisplayNameLabel": "Account name",
       "empty": "Select an account",
       "emptyList": "No local accounts yet",
@@ -2294,6 +2355,7 @@
       "fingerprint": "Device list fingerprint",
       "fingerprintHint": "Compare it with another device. If they differ, the sync service is showing them different lists.",
       "keysUnavailable": "This device could not open its sync keys yet.",
+      "onlyDeviceHint": "This is your only enrolled sync device. Add another device before removing this one.",
       "platform": {
         "desktop": "Desktop",
         "mobile": "Phone",
@@ -2308,6 +2370,7 @@
       "review": "Review",
       "rotate": "Rotate keys",
       "rotated": "Keys rotated.",
+      "selfRemoveHint": "To remove this device from sync, remove it from another enrolled device so the remaining devices can seal a fresh encryption key.",
       "thisDevice": "This device",
       "title": "Devices",
       "unnamed": "Unnamed device",
@@ -4242,7 +4305,8 @@
         "decisionVersion": "Decision version {value}",
         "stopSummary": "Run stop summary",
         "title": "Current durable run",
-        "tokens": "{value} tokens"
+        "tokens": "{value} tokens",
+        "tokensAtLeast": "At least {value} tokens"
       },
       "status": {
         "cancelled": "Cancelled",
@@ -9983,15 +10047,28 @@
         }
       },
       "voice": {
+        "cancelFormat": "Cancel formatting",
+        "cancelRecognition": "Cancel transcription",
+        "configureProvider": "Choose a transcription model and allow audio upload in Voice settings.",
+        "draftChanged": "The draft changed. Your edits were kept.",
+        "emptyDraft": "Dictate or type something first.",
         "errors": {
+          "busy": "Dictation is in use in another window. Stop it there and try again.",
           "generic": "Voice input failed. Please try again.",
           "noMicrophone": "No microphone available. Check your audio devices.",
           "noSpeech": "No speech detected. Try speaking closer to the microphone.",
           "notStarted": "Voice input didn't start. Check that Cognia may use the microphone, then try again.",
           "permissionDenied": "Microphone access denied. Allow microphone access for this app, then try again.",
-          "unsupported": "Voice typing isn't supported in this environment."
+          "unsupported": "Browser recognition is unavailable. Choose another engine in Voice settings."
         },
+        "formatDraft": "Format selection or draft",
+        "formatFailed": "Could not safely format this text. Original kept.",
+        "formatted": "Dictation formatted",
+        "formatting": "Formatting…",
         "grantMicAccess": "Allow microphone access",
+        "insert": "Insert text",
+        "insertFailed": "Could not insert. Select and copy the text above.",
+        "interim": "Live preview",
         "languageLabel": "Language",
         "listening": "Listening…",
         "live": {
@@ -10127,13 +10204,26 @@
           "unmute": "Unmute microphone"
         },
         "micPermissionDenied": "Microphone access is blocked — enable it in your system or browser settings.",
+        "microphoneDictation": "Used for dictation and live voice.",
         "microphoneLabel": "Microphone",
         "microphoneLiveOnly": "Used by live voice. Dictation records from the system default microphone.",
+        "modelFailed": "Could not load or run the local speech model. Check the first download and available storage.",
         "noMicFound": "No microphone found.",
+        "noModel": "Choose a model in Composer assistance to format text. Original kept.",
         "openSettings": "Open settings",
+        "preparing": "Preparing…",
+        "privacyBlocked": "Sensitive content detected. Original text kept.",
+        "providerFailed": "Transcription failed. Check the selected model and provider credentials.",
         "selectMicAria": "Select microphone",
         "startListening": "Start voice input",
         "stopListening": "Stop recording",
+        "timedOut": "Formatting timed out. Original text kept.",
+        "tooLong": "Recording exceeded the five-minute limit.",
+        "transcribing": "Transcribing…",
+        "transcript": "Transcript",
+        "transcriptHint": "Dictate, then review or edit the text here.",
+        "unchanged": "No changes needed",
+        "undo": "Restore transcript",
         "voiceSettings": "Voice settings"
       },
       "webLabel": "Web",
@@ -10506,6 +10596,7 @@
         "summaryUtility": "Utility"
       },
       "externalCredentialsRequired": "Agent credentials required",
+      "findInConversation": "Find in conversation",
       "forkAria": "Fork conversation",
       "forkSuccess": "Conversation forked. The new branch is now active.",
       "forkTooltip": "Fork conversation — branches a new conversation from this one's history",
@@ -10580,6 +10671,14 @@
         "searchAriaLabel": "Search presets",
         "searchPlaceholder": "Search presets…"
       },
+      "provenanceBacklinks": "Referenced by",
+      "provenanceChildren": "Child branches",
+      "provenanceCitedMessages": "Cited messages",
+      "provenanceDivergedAria": "Lineage · {count} (source diverged)",
+      "provenanceLabel": "Lineage · {count}",
+      "provenanceOrigin": "Origin",
+      "provenanceParent": "Parent branch",
+      "provenanceTitle": "Lineage & Citations",
       "providerUndoAria": "Provider Undo",
       "providerUndoConfirm": "Continue with Provider Undo",
       "providerUndoFailure": "Provider undo failed: {error}",
@@ -10589,6 +10688,7 @@
       "providerUndoWarningDescription": "The provider may revert conversation state and file changes. This is provider-native undo, not a compaction restore. This warning is remembered for this external-agent configuration.",
       "providerUndoWarningTitle": "Provider Undo may change files",
       "save": "Save",
+      "sessionActions": "Conversation actions",
       "sessionCommunication": "Conversation communication",
       "sheet": {
         "addKey": "Add an API key",
@@ -11908,6 +12008,7 @@
     "sourcesPart": {
       "agentKnowledgeHeader": "Agent Knowledge Base excerpts ({count})",
       "archiveMemory": "Archive memory",
+      "archiveShort": "Archive",
       "citationExpired": "The cited document version is no longer available.",
       "citationsLabel": "{count, plural, =1 {1 web source} other {# web sources}}",
       "degradedNotice": "Twin retrieval unavailable — this reply skipped the twin's documents.",
@@ -11917,9 +12018,12 @@
       "editMemorySave": "Save",
       "feedbackFailed": "Couldn't record that",
       "feedbackHelpful": "This was helpful",
+      "feedbackHelpfulShort": "Helpful",
       "feedbackOutdated": "This is out of date",
+      "feedbackOutdatedShort": "Outdated",
       "feedbackRecorded": "Thanks — noted for ranking",
       "feedbackWrong": "This didn't apply here",
+      "feedbackWrongShort": "Not relevant",
       "inspectMemory": "Open in memory console",
       "jumpMissing": "That message is no longer available.",
       "memoryArchiveFailed": "Couldn't archive memory",
@@ -11929,6 +12033,7 @@
       "memoryRestored": "Memory restored",
       "memorySaveFailed": "Couldn't update memory",
       "memorySaved": "Memory updated",
+      "openSourcesPanel": "Open panel",
       "originLabel": {
         "agentKnowledgeBase": "Agent KB",
         "anthropic": "Web",
@@ -11945,11 +12050,14 @@
       "projectHistoryHeader": "From this project's history ({count})",
       "projectKnowledgeHeader": "Project knowledge excerpts ({count})",
       "recalledMemoriesHeader": "Recalled memories ({count})",
+      "restoreShort": "Restore",
       "retrievedChunksHeader": "Retrieved chunks ({count})",
       "sourceLoadFailed": "Could not open the original source. Try again.",
       "sourceLoading": "Opening source…",
       "sourceUnavailable": "This source is unavailable or access has been revoked.",
       "styleSamplesHeader": "Style samples ({count})",
+      "toolbarPopoverTitle": "{count, plural, =1 {1 Source} other {# Sources}}",
+      "toolbarTrigger": "{count, plural, =1 {1 source} other {# sources}}",
       "undoArchiveMemory": "Undo archive",
       "usedSources": "{count, plural, =0 {No sources} =1 {Used 1 source} other {Used # sources}}",
       "viewInChat": "View in conversation",
@@ -16155,6 +16263,17 @@
       "changesPartial": "{count, plural, one {# workspace} other {# workspaces}} could not be read, so these totals are incomplete",
       "changesSummary": "{files, plural, one {# file} other {# files}} changed in {changes, plural, one {# recorded change} other {# recorded changes}}; line counts add up every change",
       "changesUnavailable": "Change tracking isn't available here",
+      "collapseSidebar": "Collapse summary sidebar",
+      "contextAutoCompact": "Auto-compact at {percent}",
+      "contextNoData": "No usage reported yet",
+      "contextTitle": "Context",
+      "contextTokens": "{used} / {max} tokens",
+      "envMcpTools": "{count, plural, one {# tool} other {# tools}}",
+      "envNone": "Default runtime environment",
+      "envSandboxOff": "Unsandboxed",
+      "envSandboxOn": "OS Sandbox",
+      "envSkillBadge": "skill",
+      "envSummary": "{skills, plural, one {# skill} other {# skills}} · {mcp} MCP",
       "linesAdded": "{count} lines added",
       "linesRemoved": "{count} lines removed",
       "linesUnknown": "Line counts aren't recorded for every changed file, so only the file count is shown.",
@@ -16171,14 +16290,20 @@
       "rows": {
         "artifacts": "Artifacts",
         "changes": "Changes",
+        "context": "Context window",
+        "environment": "Environment",
         "needsYou": "Waiting for you",
         "progress": "Run progress",
         "sharing": "Sharing",
-        "sources": "Sources"
+        "sources": "Sources",
+        "subagents": "Subagents"
       },
       "showOnCard": "Show on card",
       "sourceCount": "{count, plural, one {# use} other {# uses}}",
       "sourcesNone": "No sources used yet",
+      "subagentsCompleted": "{count, plural, one {# completed} other {# completed}}",
+      "subagentsNone": "None active",
+      "subagentsRunning": "{count, plural, one {# running} other {# running}}",
       "trigger": "Task summary",
       "triggerPending": "Task summary, {count, plural, one {# request} other {# requests}} waiting for you",
       "unpinCard": "Hide card",
@@ -17668,10 +17793,12 @@
         "routeDirect": "Direct connection",
         "routeProxy": "Through proxy {proxy}",
         "samples": "Probes",
+        "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
         "settings": "Network settings",
         "targetProvider": "Round trip to {host} ({provider})",
         "targetRelay": "Round trip to {host} (Cognia relay)",
         "title": "Network",
+        "tunnels": "VPN/TUN: {names}",
         "unreachable": "Unreachable",
         "upload": "Upload",
         "worst": "Worst"
@@ -19719,7 +19846,7 @@
       "installHintClaude": "Install the Claude Code CLI: `npm install -g @anthropic-ai/claude-code`, then reconnect.",
       "installHintCodex": "Install the OpenAI Codex CLI: `npm install -g @openai/codex` (or `brew install codex`), then reconnect.",
       "installHintGemini": "Install the Gemini CLI: `npm install -g @google/gemini-cli`, then reconnect.",
-      "installHintOpencode": "Install the OpenCode CLI: `npm install -g opencode-ai`, then reconnect."
+      "installHintOpencode": "Install the OpenCode CLI: `npm install -g @opencode/cli`, then reconnect."
     },
     "recoveryHint": {
       "adjustPermissionMode": "Adjust the agent's permission mode, or approve the action it asked for.",
@@ -20377,6 +20504,7 @@
       "runtime": "Runtime",
       "runtimeBrowser": "Browser",
       "runtimeDesktop": "Desktop app",
+      "runtimeMobile": "Mobile app",
       "title": "System diagnostics"
     },
     "disablePlugin": "Disable plugin",
@@ -23175,9 +23303,13 @@
       "opencode": {
         "agents": "Agents",
         "auth": {
+          "accountLabel": "Account name (optional)",
+          "apiKeyDialogTitle": "Connect {provider} with an API key",
+          "apiKeyLabel": "API key",
           "cancel": "Cancel sign-in",
           "choose": "Choose an option",
           "code": "Authorization code",
+          "connectApiKey": "Connect API key",
           "continue": "Continue to authorization",
           "dialogTitle": "Sign in to {provider}",
           "done": "Done",
@@ -23185,6 +23317,8 @@
           "errors": {
             "cancel": "Could not cancel authorization on the OpenCode service. Retry cancellation.",
             "complete": "Could not submit the code. Check it and try again.",
+            "connectKey": "Could not save the API key. Check the key and try again.",
+            "credentialAction": "Could not update the account. Refresh and try again.",
             "expired": "Authorization expired. Start a new sign-in.",
             "failed": "Authorization failed or was declined. Start a new sign-in.",
             "invalidUrl": "OpenCode returned an invalid authorization URL. Cancel this attempt and try again.",
@@ -23201,13 +23335,16 @@
           "ownership": "These accounts belong to this OpenCode service. OpenCode stores and refreshes their credentials.",
           "partial": "Plugins are still loading. Discovered capabilities are available now.",
           "refresh": "Refresh sign-in status",
+          "removeAccount": "Remove",
           "retryStatus": "Check authorization again",
+          "saveApiKey": "Save API key",
           "signInWith": "Sign in with {method}",
           "signedIn": "Connected",
           "starting": "Starting authorization…",
           "submit": "Submit code",
           "success": "Sign-in completed. The OpenCode service now manages this account.",
           "title": "OpenCode accounts",
+          "useAccount": "Use",
           "waiting": "Waiting for authorization…"
         },
         "checking": "Checking…",
@@ -23264,6 +23401,8 @@
         "signInHint": "Opens Pi in the terminal. Run /login followed by the provider name there. Cognia never sees the credential.",
         "signInNeedsTerminal": "Signing in needs the integrated terminal, which this host cannot reach.",
         "signInOpened": "Pi is open in the terminal. Run /login followed by the provider name, then re-check.",
+        "signInProvider": "Sign in",
+        "signInProviderOpened": "Finish signing in to {provider} in the terminal, then re-check credentials.",
         "status": {
           "invalid": "Invalid",
           "not_ready": "Not signed in",
@@ -33496,7 +33635,18 @@
       "aboutBackAria": "Back to Me",
       "aboutRow": "About",
       "account": {
+        "cloudBadgeLocal": "Local only",
+        "cloudBadgeOfficial": "Cognia Cloud",
+        "cloudBadgeOffline": "Offline",
+        "cloudBadgeReauth": "Sign in again",
+        "cloudBadgeSelfHosted": "Self-hosted",
+        "cloudManageAria": "Manage Cognia cloud account",
+        "cloudOfflineHint": "Offline · showing local profile",
+        "cloudReauthHint": "Your Cognia session needs to be renewed",
+        "cloudSignedOutHint": "Tap to sign in to Cognia Cloud or a self-hosted server",
         "fiveHourLabel": "5-hour quota",
+        "modelSubscriptionAria": "Manage model subscription",
+        "modelSubscriptionLabel": "Model subscription",
         "notSignedIn": "No Anthropic account active. Tap to sign in.",
         "resetIn": "resets in {remaining}",
         "sevenDayLabel": "7-day quota"
@@ -33538,6 +33688,9 @@
         "aboutBody": "Cognia reads only what your shell exposes — no telemetry leaves the device.",
         "aboutTitle": "About this readout",
         "actions": {
+          "copyDiagnostics": "Copy diagnostics",
+          "copyFailed": "Could not copy diagnostics.",
+          "copySuccess": "Redacted device diagnostics copied.",
           "enable": "Enable",
           "enabling": "Requesting…",
           "openSettings": "Settings",
@@ -33555,14 +33708,25 @@
           "unsupported": "Unsupported"
         },
         "biometricTestReason": "Verify your identity to test biometric unlock",
+        "cameraLabel": "Camera",
+        "connectionType": {
+          "cellular": "Cellular",
+          "none": "None",
+          "unknown": "Unknown",
+          "wifi": "Wi-Fi"
+        },
         "cpuCores": "CPU cores",
         "deviceKind": "Device type",
         "emulator": "Emulator",
+        "geolocationLabel": "Location",
         "hardwareTitle": "App & device",
         "language": "Language",
         "localLabel": "Local notifications",
+        "localNetworkHint": "Managed in system settings (iOS exposes no query API)",
+        "localNetworkLabel": "Local network discovery",
         "manufacturer": "Manufacturer",
         "memoryUsed": "Memory in use",
+        "microphoneLabel": "Microphone",
         "model": "Model",
         "network": "Network",
         "offline": "Offline",
@@ -33610,16 +33774,8 @@
       "feedbackRow": "Feedback & diagnostics",
       "goalsRow": "Goals",
       "help": {
-        "docsDescription": "Open the cognia docs site in the system browser.",
-        "docsLabel": "Documentation",
-        "githubDescription": "Browse the repository and release notes.",
-        "githubLabel": "Source on GitHub",
-        "legalTitle": "Legal",
-        "licenseDescription": "Licensed under GNU AGPL-3.0. Full notices live in About.",
-        "licenseLabel": "License",
         "movedDescription": "Documentation, resources, and AGPL-3.0 legal notices now live inside About.",
-        "openAbout": "Open About",
-        "resourcesTitle": "Resources"
+        "openAbout": "Open About"
       },
       "helpRow": "Help & docs",
       "hooksRow": "Hooks",
@@ -33958,12 +34114,23 @@
         "wifi": "Wi-Fi"
       },
       "connectivity": {
+        "copyDiagnostics": "Copy redacted diagnostics",
+        "copyFailed": "Could not copy network diagnostics.",
+        "copySuccess": "Network diagnostics copied.",
         "description": "Live network status reported by this device.",
+        "egressLabel": "Public egress",
+        "metered": "Metered",
         "offline": "Offline",
         "online": "Online",
+        "probeButton": "Probe relay",
+        "probeFailed": "Unreachable",
+        "probeHeading": "Live reachability probe",
+        "probeProbing": "Probing…",
+        "probeRelayLabel": "Cognia signaling relay",
         "statusLabel": "Connection",
         "title": "Connectivity",
-        "typeLabel": "Connection type"
+        "typeLabel": "Connection type",
+        "unpairedHostNote": "Pair with a desktop host to mirror STUN/TURN and proxy settings."
       },
       "intro": "This device's current connectivity. Proxy and connection settings are configured on the paired desktop.",
       "manageOnDesktop": "Proxy mode, host/port, authentication and bypass rules live on the paired desktop. Configure and test them there.",
@@ -35397,10 +35564,23 @@
       "disconnectKeepsBilling": "Disconnect (Billing Continues)",
       "freezePause": "Freeze Pause (Stops Execution)",
       "localCuaLocked": "Strictly locked to personal client.local devices with A12 8-attribute tamper verification.",
+      "platformOpsAuthorizedBadge": "Authorized · Platform Ops",
       "platformOpsGate": "Provider credentials, templates, and 18-field pool parameters require trusted Platform Ops identity.",
       "quoteConsentLabel": "I acknowledge the full-cost ceiling, 60m hard deadline, and that disconnect/pause does not stop provider billing.",
       "quoteTotalLabel": "Full-Cost Reserved Ceiling (5m quote lock)",
       "reclaimDestroy": "Save & Reclaim Destroy",
+      "stages": {
+        "active": "Active",
+        "destroying": "Destroying",
+        "paused": "Paused",
+        "pending_reconcile": "Pending Reconcile",
+        "provisioning": "Provisioning",
+        "quarantined": "Quarantined",
+        "quoted": "Quoted",
+        "reserved": "Reserved",
+        "settled": "Settled",
+        "verified": "Verified"
+      },
       "tabLocalCua": "Personal Local Docker CUA",
       "tabOrgDesktop": "My Org Cloud Desktop",
       "tabPlatformOps": "Platform Ops Only",
@@ -35448,6 +35628,9 @@
       "dimStorage": "Storage (Write-Time Hard Cap)",
       "dimTraffic": "Traffic & Desktops",
       "interactiveProtected": "Interactive lane protected (Member B p95 guarded)",
+      "laneDerivedUsed": "Background pool ({percent}%)",
+      "laneInteractiveReserve": "Interactive reserve ({percent}%)",
+      "laneSystemReserve": "System reserve ({percent}%)",
       "storageReadOnly": "Storage limit / low-watermark hit · Read-only + streaming export preserved",
       "title": "4-Dimension Quota Ledger & Interactive Protection",
       "unlimitedForbidden": "Unlimited quotas are disabled in multi-tenant org mode"
@@ -37889,6 +38072,13 @@
     },
     "subtitle": "Live metrics for this window and the selected host — what is running, where the time goes, and evidence over time.",
     "system": {
+      "actions": {
+        "copy": "Copy redacted snapshot",
+        "copyFailed": "Could not copy system snapshot.",
+        "copySuccess": "Redacted system snapshot copied.",
+        "refresh": "Refresh",
+        "refreshFailed": "Could not refresh system details."
+      },
       "build": {
         "appVersion": "App version",
         "features": "Enabled features",
@@ -37901,6 +38091,14 @@
       "hardware": {
         "cores": "Logical cores",
         "cpu": "Processor",
+        "disk": "Storage",
+        "diskFree": "{available} free / {total}",
+        "gpu": "GPU / accelerator",
+        "power": "Power",
+        "powerAc": "AC power",
+        "powerBattery": "Battery",
+        "powerCharging": "charging",
+        "swap": "Swap",
         "title": "Hardware",
         "totalMemory": "Installed memory",
         "usedMemory": "Memory in use"
@@ -37909,8 +38107,10 @@
         "arch": "Architecture",
         "hostname": "Host name",
         "kernel": "Kernel",
+        "loadAvg": "Load average",
         "os": "Operating system",
-        "title": "Host"
+        "title": "Host",
+        "uptime": "Uptime"
       },
       "loading": "Reading system details…"
     },
@@ -39288,10 +39488,15 @@
       "ariaLabel": "Active filters",
       "chip": {
         "capability": "Capability: {value}",
+        "cogset": "Cogset: {value}",
         "configurable": "Configurable",
+        "hasDataTables": "Declares data tables",
         "hasUpdate": "Has update",
         "permission": "Permission: {value}",
+        "permissionRisk": "Permission risk: {value}",
         "query": "Search: {value}",
+        "runtime": "Runtime: {value}",
+        "signature": "Signature: {value}",
         "signedOnly": "Signed only",
         "sort": "Sort: {value}",
         "source": "Source: {value}",
@@ -39420,9 +39625,9 @@
           "summary": "A completion notification and nothing else. Tiny footprint and no model context."
         },
         "pi-mcp-adapter": {
-          "removeWhen": "Keep exactly one adapter. Remove this only if you replace it — never run it alongside pi-codemcp or pi-mcp-tools.",
-          "risk": "MCP servers execute local or remote tools and can receive repository data. Promoted tools cost roughly 150–300 tokens each; the adapter itself warns past 75.",
-          "summary": "Pi's only route to MCP: one lazy proxy tool, a disk metadata cache, reconnect and keepalive, and optional promotion of selected tools to direct schemas."
+          "removeWhen": "Remove unless you intentionally want to replace Pi 0.99+'s built-in MCP support with this extension's lazy proxy — never run it alongside pi-codemcp or pi-mcp-tools.",
+          "risk": "Installing pi-mcp-adapter disables Pi's native built-in MCP (`pi mcp` / codemode / MCP 2026-07-28). MCP servers execute local or remote tools and can receive repository data; promoted tools cost roughly 150–300 tokens each.",
+          "summary": "Optional third-party MCP proxy extension (replaces Pi 0.99+'s native built-in MCP): one lazy proxy tool, disk metadata cache, reconnect/keepalive, and optional tool promotion."
         },
         "pi-memory": {
           "removeWhen": "Remove if Cognia's own long-term memory already covers this; running both means two competing recall paths.",
@@ -39466,6 +39671,34 @@
         "risk": "Risk"
       },
       "catalogTitle": "Reviewed catalog",
+      "center": {
+        "budget": "{tokens, number} estimated tokens · {tools, number} tools · {commands, number} commands · {servers, number} MCP servers",
+        "conflicts": "Shared capabilities",
+        "detectedCount": "{detected} of {total} hosts detected",
+        "disabled": "Disabled",
+        "hostFilterLabel": "Filter packages by host",
+        "hosts": {
+          "all": "All hosts",
+          "claude-code": "Claude Code",
+          "codex": "Codex CLI",
+          "cursor": "Cursor",
+          "gemini-cli": "Gemini CLI",
+          "opencode": "OpenCode",
+          "pi": "Pi"
+        },
+        "installCommand": "Install command",
+        "managedSummary": "{count, plural, one {# package} other {# packages}} · Managed by Cognia",
+        "noPackages": "No packages declared.",
+        "readOnly": "Read only. Make changes in the host application.",
+        "readOnlySummary": "{count, plural, one {# package} other {# packages}} · Read only",
+        "status": {
+          "desktop-required": "Desktop app required",
+          "failed": "Could not read packages",
+          "not-installed": "Not installed",
+          "ok": "Detected",
+          "unparseable": "Could not parse registry"
+        }
+      },
       "cli": {
         "detected": "Pi {version} on PATH",
         "missingBody": "Changes will be written straight into settings.json instead. That records your intent, but it does not download anything — Pi resolves the package the next time it starts.",
@@ -39483,7 +39716,7 @@
         "saved": "Saved",
         "title": "Package configuration"
       },
-      "description": "Packages installed into the Pi coding agent, and what they cost you every turn.",
+      "description": "Manage Pi packages and review packages declared by other coding agents.",
       "desktopOnly": "Pi package management needs the desktop app: it reads Pi's settings file and runs Pi's CLI.",
       "discouraged": {
         "action": "Review",
@@ -39783,6 +40016,28 @@
       "updateResult": "{ok} updated, {failed} failed",
       "updating": "Updating…"
     },
+    "capabilityBudget": {
+      "explainer": "Each tool that's on adds its name, description and input schema to every agent turn. A tool you switch off stays registered; agents stop seeing it from their next turn.",
+      "hideSchema": "Hide input schema",
+      "hideSchemaAria": "Hide the input schema of {tool}",
+      "listAria": "Agent tools",
+      "loadFailed": "Couldn't read this plugin's agent tools.",
+      "meterAria": "Context tokens of the tools that are on, out of all tools",
+      "notRegistered": "Not registered",
+      "notRegisteredHint": "Declared in the manifest; the plugin registers it when it runs.",
+      "ofTotal": "of ~{total, number} with every tool on",
+      "off": "Off",
+      "otherContributionsNone": "Nothing besides the agent tools above.",
+      "retry": "Try again",
+      "showSchema": "Input schema",
+      "showSchemaAria": "Show the input schema of {tool}",
+      "switchAria": "Offer {tool} to agents",
+      "title": "Agent tools",
+      "toggleFailed": "Couldn't switch {tool}",
+      "tokens": "{count, plural, one {~# token} other {~# tokens}} per agent turn",
+      "toolCount": "{enabled} of {total} on",
+      "toolTokens": "~{count, number} tok"
+    },
     "card": {
       "actionsMenuAria": "Plugin actions for {name}",
       "capabilityChipAria": "{capability} capability — {count} contributions",
@@ -39955,15 +40210,13 @@
         "build": "Build",
         "dev": "Start",
         "install": "Install…",
-        "lint": "Lint",
-        "new": "New"
+        "lint": "Lint"
       },
       "description": "Run the cognia CLI against a plugin project in a terminal tab.",
       "invalidProject": "No valid plugin.json found in that folder.",
       "launchDenied": "Terminal launch was denied.",
       "launchFailed": "Couldn't start the command: {message}",
-      "needsCli": "Install the cognia CLI above to enable these commands.",
-      "newScaffolded": "`plugin new` is running in the terminal. When it finishes, pick the folder it created and press Start to enter the dev loop.",
+      "needsCli": "Install the cognia CLI from the CLI status card to enable these commands.",
       "noProject": "No project selected.",
       "pickBundleTitle": "Select a plugin bundle to install",
       "pickProject": "Choose project…",
@@ -40031,6 +40284,22 @@
         "version": "Version"
       },
       "import": {
+        "agentPackages": {
+          "agentOnly": "This cogpack contains only agent packages. Your current Cogset will stay active.",
+          "alreadyInstalled": "Already installed in this scope",
+          "consent": "Select the Pi packages to install. Review each source before importing.",
+          "failed": "Installation failed",
+          "install": "Install {name} with Pi",
+          "installed": "Installed",
+          "manual": "Install this package in its host application.",
+          "manualCommand": "Run this command yourself in the host environment.",
+          "needsWorkspace": "Open a workspace to install this project package.",
+          "project": "Project folder: {path}",
+          "recorded": "Added to Pi settings. Pi will resolve this package on its next start.",
+          "skipped": "Skipped",
+          "title": "Agent packages",
+          "warning": "Review the agent packages that need attention in {name}."
+        },
         "cancel": "Cancel",
         "change": {
           "added": "Added",
@@ -40305,26 +40574,123 @@
       "arrayPlaceholder": "One value per line",
       "arrayRemove": "Remove",
       "arrayRemoveAria": "Remove item {index}",
-      "cancel": "Cancel",
-      "close": "Close",
+      "credentials": {
+        "envNameAria": "Environment variable for {name}",
+        "envPlaceholder": "VARIABLE_NAME",
+        "keepStored": "Keep the saved value",
+        "keychain": {
+          "missing": "Marked as saved, but the system keychain holds nothing for it.",
+          "pending": "Checking the system keychain…",
+          "resolved": "Saved in the system keychain.",
+          "unavailable": "The system keychain can't be read right now."
+        },
+        "remove": "Remove",
+        "removeAria": "Remove the saved {name}",
+        "removing": "Removing…",
+        "replace": "Replace",
+        "replacePlaceholder": "Enter a new value to replace the saved one",
+        "sharedAcrossScopes": "Credentials are shared by the global and workspace settings.",
+        "storageConfig": "This build has no system keychain, so credentials are kept in the plugin's saved settings on this device.",
+        "storageKeychain": "Credentials are kept in this device's system keychain; the saved settings hold only a placeholder, so backups, sync and cogpacks never carry them.",
+        "title": "Credentials",
+        "titleTestOnly": "Connection",
+        "useEnv": "Use environment variable",
+        "useEnvAria": "Read {name} from an environment variable",
+        "useValue": "Enter a value"
+      },
       "deprecated": "Deprecated",
-      "description": "Settings declared in the plugin's manifest.configSchema. Save to apply the new values on next activation.",
+      "description": "Settings this plugin declares in its manifest.",
+      "discard": "Discard",
       "emptyArray": "No items yet — use \"Add item\" to start.",
+      "env": {
+        "afterSave": "Reads ${name} once you save.",
+        "approve": "Read ${name}",
+        "approveFailed": "Couldn't approve the environment variable",
+        "approved": "The plugin now reads this environment variable",
+        "approving": "Approving…",
+        "notApproved": "${name} isn't read yet: the plugin or an import put this reference here, not you.",
+        "pending": "Checking ${name}…",
+        "resolved": "${name} is set; the plugin reads it.",
+        "unavailable": "Cognia couldn't read ${name} from its environment.",
+        "unset": "${name} isn't set in Cognia's environment, so the plugin gets an empty value.",
+        "unsetHint": "Cognia reads its own environment. An app opened from the Dock or Finder doesn't see variables exported in a shell profile.",
+        "unsupported": "This build can't read environment variables, so ${name} never resolves here."
+      },
+      "fieldReset": "{field} is back to its default",
+      "fieldResetFailed": "Couldn't reset {field}",
+      "json": {
+        "aria": "Settings as JSON",
+        "notObject": "The settings must be a JSON object.",
+        "secretKeys": "Credentials are edited in the Credentials section, not here: {keys}",
+        "secretsOmitted": "Credentials are left out of the JSON and kept as they are.",
+        "syntax": "This isn't valid JSON yet.",
+        "unknownKeys": "Not in the plugin's settings schema, so the plugin ignores them: {keys}"
+      },
+      "loadFailed": "Couldn't load this plugin's settings.",
       "loading": "Loading plugin configuration…",
       "loadingComponent": "Loading the plugin's settings panel…",
+      "modified": "Changed",
       "noSchema": "This plugin doesn't declare a configuration schema. Its raw config is shown below for reference.",
       "notFound": "This plugin is no longer installed, so there is nothing to configure.",
       "oneOfVariant": "Variant",
+      "resetField": "Reset",
+      "resetFieldAria": "Reset {field} to its default",
+      "retry": "Try again",
       "save": "Save",
       "saveFailed": "Couldn't save settings for {name}",
       "saved": "Settings saved for {name}",
+      "savedWriteThrough": "Also recorded on {name}, the cogset that's applied.",
       "saving": "Saving…",
+      "scope": {
+        "appliedLater": "They take effect whenever {name} is applied.",
+        "appliedNow": "{name} is applied now, so a save reaches the plugin at once.",
+        "form": "Form",
+        "formLocked": "Fix the JSON before switching back to the form.",
+        "global": "Global",
+        "globalHint": "The plugin's own settings, used wherever no workspace cogset sets them.",
+        "globalWritesThrough": "{name} is applied, so a save here is also recorded on that cogset.",
+        "inherited": "{name} has no settings of its own for this plugin yet and inherits the global ones; saving here gives it its own.",
+        "json": "JSON",
+        "mirrored": "{name} is edited on the host this device mirrors, so its settings are read-only here.",
+        "noWorkspace": "No workspace is open, so there are no workspace settings.",
+        "notMember": "{name}, the cogset of this workspace, doesn't include this plugin, so it has no workspace settings.",
+        "own": "{name}, the cogset of this workspace, has its own settings for this plugin.",
+        "scopeAria": "Settings scope",
+        "scopeLocked": "Save or discard your changes before switching scope.",
+        "unbound": "This workspace isn't bound to a cogset. Bind one to give this plugin settings for this workspace.",
+        "viewAria": "Settings view",
+        "workspace": "Workspace",
+        "workspaceNamed": "Workspace · {name}"
+      },
       "secretHide": "Hide value",
       "secretShow": "Show value",
-      "secretStorageNote": "Stored with this plugin's configuration on this device. Cognia does not sync it.",
+      "secretStorage": {
+        "config": "Kept in this plugin's saved settings on this device.",
+        "keychain": "Kept in this device's system keychain once the plugin is installed."
+      },
+      "test": {
+        "cancel": "Cancel",
+        "checkedAt": "at {time}",
+        "failed": "The plugin reported that the connection doesn't work.",
+        "hint": "Uses the values on screen, saved or not.",
+        "invalidConfig": "Fix these fields before testing: {fields}",
+        "passed": "Connection works.",
+        "run": "Test connection",
+        "running": "Testing…",
+        "threw": "The check failed with an error.",
+        "timeout": "The plugin didn't answer in time.",
+        "unavailable": "The plugin isn't running and couldn't be started for the test.",
+        "unhandled": "The plugin didn't run its check.",
+        "unresolved": "These were empty during the test: {fields}"
+      },
+      "unsavedCount": "{count, plural, =0 {No unsaved changes} one {# unsaved change} other {# unsaved changes}} · {scope}",
+      "unsavedField": "Unsaved change",
       "unsupportedField": "Unsupported field shape — fall back to raw JSON.",
       "validation": {
+        "enum": "Must be one of the listed options.",
+        "envName": "After $ENV: write a variable name: letters, digits and underscores, not starting with a digit.",
         "format": "Must be a valid {format}.",
+        "invalidType": "This value has the wrong type for this setting.",
         "max": "Must be ≤ {max}.",
         "maxItems": "Must have at most {max} items.",
         "maxLength": "Must be at most {max} characters.",
@@ -40332,7 +40698,8 @@
         "minItems": "Must have at least {min} items.",
         "minLength": "Must be at least {min} characters.",
         "notNumber": "Must be a number.",
-        "pattern": "Must match pattern {pattern}."
+        "pattern": "Must match pattern {pattern}.",
+        "required": "This setting is required."
       },
       "variantFallback": "Variant {index}"
     },
@@ -40840,6 +41207,17 @@
       "workflowTriggers": "Workflow triggers"
     },
     "detailData": {
+      "calls": {
+        "chartLabel": "Calls and failures over the last {range}: {calls, number} calls, {failures, number} failures",
+        "empty": "No calls recorded in this window.",
+        "legendCalls": "Calls",
+        "legendFailures": "Failures"
+      },
+      "channel": {
+        "api": "API",
+        "command": "Command",
+        "tool": "Tool"
+      },
       "dataManagement": {
         "deleting": "Deleting…",
         "mirroredBlocked": "This plugin's data lives on the desktop that runs it. Delete it there.",
@@ -40847,7 +41225,92 @@
         "purged": "{count, plural, =0 {{pluginId} had no stored tables left to clear.} one {Deleted the data in # table for {pluginId}.} other {Deleted the data in # tables for {pluginId}.}}",
         "tableCount": "{count, plural, one {# table} other {# tables}}"
       },
-      "dependencyCount": "{count, plural, =0 {None declared} other {# declared}}"
+      "dependencyCount": "{count, plural, =0 {None declared} other {# declared}}",
+      "export": {
+        "button": "Export JSON",
+        "failed": "Couldn't save the telemetry: {message}",
+        "saved": "Telemetry saved to {location}"
+      },
+      "handlers": {
+        "empty": "No handler was called in this window.",
+        "meta": "{calls, plural, one {# call} other {# calls}}{failures, plural, =0 {} one { · # failure} other { · # failures}}",
+        "more": "{count, plural, one {# more handler} other {# more handlers}}",
+        "share": "{share} · P50 {p50}"
+      },
+      "kpi": {
+        "calls": "Calls",
+        "deltaNew": "New",
+        "deltaTitle": "{count, plural, =0 {No calls} one {# call} other {# calls}} in the previous {range}",
+        "failures": "{count, plural, =0 {No failures} one {# failure} other {# failures}}",
+        "latency": "P95 latency",
+        "latencyP50": "P50 {value}",
+        "none": "—",
+        "storage": "Local storage",
+        "storageTables": "{count, plural, =0 {No own tables} one {# own table} other {# own tables}}",
+        "successRate": "Success rate",
+        "successRingLabel": "{rate} of calls succeeded"
+      },
+      "latency": {
+        "chartLabel": "Latency percentiles: P50 {p50}, P90 {p90}, P95 {p95}, P99 {p99}",
+        "empty": "No latency recorded in this window.",
+        "note": "Estimated from latency buckets.",
+        "value": "Latency"
+      },
+      "mirroredNote": "This plugin runs on your desktop, so its calls, storage and schedules are recorded there.",
+      "range": {
+        "ariaLabel": "Time window",
+        "day": "24 h",
+        "month": "30 days",
+        "week": "7 days"
+      },
+      "runHealth": {
+        "empty": "No runs recorded yet.",
+        "lastFailure": "Last failure <time>{when}</time>",
+        "loading": "Loading runs…",
+        "status": {
+          "cancelled": "Cancelled",
+          "completed": "Succeeded",
+          "failed": "Failed",
+          "pending": "Pending",
+          "running": "Running",
+          "skipped": "Skipped"
+        },
+        "summary": "{rate} of finished runs succeeded",
+        "summaryNone": "No run has finished yet.",
+        "ticksLabel": "Latest runs of {task}, oldest first",
+        "title": "{count, plural, one {Latest run} other {Latest # runs}}"
+      },
+      "sections": {
+        "backup": "Backup and snapshots",
+        "calls": "Calls and failures",
+        "dependencies": "Dependencies and services",
+        "events": "Surface and lifecycle events",
+        "handlers": "Top handlers",
+        "latency": "Latency percentiles",
+        "resources": "Rate limits",
+        "schedules": "Scheduled jobs",
+        "storage": "Storage"
+      },
+      "storage": {
+        "barLabel": "Storage by table",
+        "empty": "Nothing is stored for this plugin yet.",
+        "entry": "{rows, plural, one {# row} other {# rows}} · {size}",
+        "kind": {
+          "host": "Kept by Cognia",
+          "plugin": "Plugin table"
+        },
+        "loading": "Estimating storage…",
+        "note": "Sizes are estimated from a sample of rows.",
+        "table": {
+          "pluginAnalytics": "Event counters",
+          "pluginAuditLog": "Permission audit",
+          "pluginDataSnapshotRows": "Snapshot rows",
+          "pluginDataSnapshots": "Data snapshots",
+          "pluginTelemetry": "Telemetry"
+        },
+        "total": "{size} in {rows, plural, one {# row} other {# rows}}",
+        "unavailable": "{count, plural, one {# table is} other {# tables are}} on disk but can't be read until the plugin declares {count, plural, one {it} other {them}} again: {tables}"
+      }
     },
     "devSession": {
       "actions": {
@@ -40863,7 +41326,8 @@
       },
       "activity": {
         "duration": "{duration} ms",
-        "empty": "No build attempts yet. Start a Dev Session to run the initial build."
+        "empty": "No build attempts yet. Start a Dev Session to run the initial build.",
+        "title": "Attempt history"
       },
       "attemptState": {
         "active": "Active",
@@ -40880,7 +41344,8 @@
         "waiting": "Waiting for a verified runtime activation"
       },
       "desktopRequired": {
-        "description": "Manifest validation is available here, but building, installing, and activating local plugin code requires the Cognia desktop app.",
+        "description": "Manifest validation still works in the Manifest & scaffold view, but building, installing, and activating local plugin code requires the Cognia desktop app.",
+        "openValidator": "Validate a manifest",
         "title": "Desktop required for runtime activation"
       },
       "diagnostics": {
@@ -40897,6 +41362,15 @@
         "details": "Details",
         "empty": "Nothing logged yet.",
         "filter": "Structured logs for {pluginId}, generation {generation}",
+        "levelFilter": "Log level",
+        "levels": {
+          "all": "All",
+          "debug": "Debug",
+          "error": "Error",
+          "info": "Info",
+          "warn": "Warn"
+        },
+        "noMatch": "No lines at this level.",
         "title": "Runtime logs",
         "unverified": "Showing every generation for {pluginId}. No activation has been verified yet, so these lines may come from an earlier load.",
         "waiting": "Start a development session to see this plugin's output.",
@@ -40919,11 +41393,6 @@
         "installing": "Installing",
         "quiescing": "Quiescing",
         "verifying": "Verifying"
-      },
-      "tabs": {
-        "activity": "Activity",
-        "advanced": "Advanced diagnostics",
-        "diagnostics": "Diagnostics"
       },
       "timeline": {
         "ariaLabel": "Current attempt stages"
@@ -40972,11 +41441,13 @@
         "title": "Hot-reload activity"
       },
       "lifecycle": {
+        "description": "Each plugin's generation, its intended and actual state, the services it provides, and its effect counts.",
         "effects": "Effects (active / pending / failed)",
         "empty": "No lifecycle generations have been observed.",
         "plugin": "Plugin",
         "services": "Services",
-        "state": "Generation and state"
+        "state": "Generation and state",
+        "title": "Lifecycle generations"
       },
       "managedIde": {
         "description": "Inspect the Pro IDE broker, simulate permissions, and develop Pro IDE plugins from their folders. It lasts until you switch it off or quit, and nothing here is saved.",
@@ -41000,6 +41471,11 @@
         "leftDisabled": "{count, plural, one {Disabled # plugin that was} other {Disabled # plugins that were}} trusted only for this Dev Mode session",
         "leftFailed": "Could not disable {pluginId}: {error}",
         "off": "Off. Switch it on to record the broker trace, simulate permissions, and trust plugin folders.",
+        "sections": {
+          "folders": "Trusted plugin folders",
+          "simulation": "Permission simulation",
+          "trace": "Broker trace"
+        },
         "simulation": {
           "apply": "Simulate",
           "decision": "Decision",
@@ -41017,11 +41493,6 @@
           "pluginPlaceholder": "Choose a plugin",
           "remove": "Stop simulating {permission} for {pluginId}",
           "simulated": "Simulated"
-        },
-        "tabs": {
-          "folders": "Plugin folders",
-          "simulation": "Permissions",
-          "trace": "Broker trace"
         },
         "title": "Managed IDE Dev Mode",
         "toggleLabel": "Managed IDE Dev Mode",
@@ -41061,17 +41532,55 @@
           "simulated": "Simulated"
         }
       },
+      "scaffold": {
+        "cliMissing": "The Cognia CLI isn't installed. Install it to run the command here.",
+        "copied": "Command copied.",
+        "copy": "Copy command",
+        "copyFailed": "Couldn't copy the command: {message}",
+        "description": "Runs cognia plugin new in a terminal tab. The wizard there asks for the description, the author, and whether to generate a signing key.",
+        "desktopOnly": "Running it here needs the desktop app's terminal. Copy the command to run it in your own terminal.",
+        "folderLabel": "Create in",
+        "idInvalid": "Use lowercase letters, digits, hyphens, underscores, or dots, starting and ending with a letter or digit, at most {max} characters.",
+        "idLabel": "Plugin id",
+        "idPlaceholder": "my-plugin",
+        "installCli": "Install Cognia CLI",
+        "kindLabel": "Template",
+        "kinds": {
+          "glance": "Glance module (TypeScript)",
+          "hybrid": "Hybrid (frontend + Python)",
+          "library": "Library (TypeScript)",
+          "python": "Python",
+          "ts": "Frontend (TypeScript)",
+          "vscode-extension": "VS Code extension",
+          "wasm": "WASM (Rust)"
+        },
+        "launchDenied": "Terminal launch was denied.",
+        "launchFailed": "Couldn't start the command: {message}",
+        "launched": "Scaffolding {id} in the terminal. When the wizard finishes, open the project to start its dev session.",
+        "noFolder": "No folder chosen.",
+        "openProject": "Open project",
+        "pickFolder": "Choose folder…",
+        "pickFolderTitle": "Choose where to create the plugin",
+        "probing": "Looking for the Cognia CLI…",
+        "projectMissing": "No plugin.json in {path} yet. Finish the wizard in the terminal, then try again.",
+        "projectOpened": "Opened {name}. Press Start to begin its dev session.",
+        "run": "Run in terminal",
+        "title": "Scaffold a plugin"
+      },
       "validator": {
         "description": "Validate a plugin.json against the host schema without installing.",
         "errorsHeading": "Errors",
         "invalid": "Manifest has {count, plural, one {# error} other {# errors}}.",
         "noPermissions": "No permissions declared.",
+        "parseError": "Not valid JSON: {message}",
+        "pasteLabel": "Or paste the contents of plugin.json",
         "permissionsHeading": "Declared permissions",
         "pickButton": "Pick plugin.json or folder",
+        "pickDesktopOnly": "Picking a file needs the desktop app. Paste the manifest below instead.",
         "readError": "Couldn't read the manifest: {message}",
-        "tauriRequiredError": "The manifest validator requires the Cognia desktop app.",
         "title": "Manifest validator",
         "valid": "Manifest is valid.",
+        "validatePasted": "Validate pasted manifest",
         "validating": "Validating…",
         "warningsHeading": "Warnings"
       },
@@ -41175,13 +41684,47 @@
     "filterSheet": {
       "any": "Any",
       "apply": "Apply",
+      "capabilities": "Capabilities",
       "capability": "Capability",
+      "capabilityMode": {
+        "all": "Match all",
+        "any": "Match any"
+      },
+      "capabilityModeAria": "How to match capabilities",
+      "cogset": {
+        "alwaysOn": "Always on",
+        "member": "In the current cogset",
+        "outside": "Outside the active set"
+      },
+      "cogsetScope": "Cogset membership",
+      "configurable": "Configurable",
       "description": "Narrow the installed list by capability, permission, source, status, or tag.",
+      "hasDataTables": "Declares data tables",
       "hasUpdate": "Has update",
+      "maintenance": "Maintenance",
+      "optionAria": "{label} ({count, plural, one {# plugin} other {# plugins}})",
       "permission": "Permission",
+      "permissionRisk": "Permission risk",
+      "preset": {
+        "alwaysOn": "Always on",
+        "attention": "Needs attention",
+        "localDev": "Local development",
+        "sensitive": "Sensitive permissions",
+        "thirdParty": "Third party"
+      },
+      "presets": "Quick filters",
       "query": "Search",
       "queryPlaceholder": "name, id, description…",
       "reset": "Reset",
+      "resetCount": "Reset ({count})",
+      "risk": {
+        "none": "No permissions",
+        "sensitive": "Sensitive",
+        "standard": "Standard"
+      },
+      "runtime": "Runtime",
+      "showCount": "{count, plural, one {Show # plugin} other {Show # plugins}}",
+      "signature": "Publisher signature",
       "signedOnly": "Signed only",
       "sort": "Sort by",
       "sortMode": {
@@ -41295,6 +41838,13 @@
     "marketplace": {
       "addSource": "Add a GitHub source",
       "clearSearch": "Clear search",
+      "cogpacks": {
+        "rejected": "{count, plural, =1 {One invalid Cogpack listing from {source} was hidden.} other {# invalid Cogpack listings from {source} were hidden.}}",
+        "review": "Review {name}",
+        "title": "Cogpacks",
+        "verifyFailed": "Could not download or verify {name}. Check the source, file hash and publisher signature.",
+        "verifying": "Verifying…"
+      },
       "emptySearch": "No plugins match “{query}”.",
       "emptySection": "Nothing in this section yet.",
       "error": "Marketplace error: {message}",
@@ -41373,7 +41923,14 @@
       "alreadyAdded": "Already added",
       "byOwner": "by {owner}",
       "cancel": "Cancel",
+      "catalogError": {
+        "invalid-json": "The marketplace.json file contains invalid JSON.",
+        "no-catalog": "No marketplace.json yet. It is listed as soon as the repository publishes one.",
+        "no-listing": "The marketplace.json file has no plugin or cogpack list."
+      },
       "catalogPath": "Catalog at {path}",
+      "cogpack": "Cogpack",
+      "cogpackCount": "{count, plural, =1 {1 Cogpack} other {# Cogpacks}}",
       "description": "Add a repository that ships a marketplace.json catalog. Its plugins appear in the browse grid, just like Claude Code's plugin marketplaces.",
       "empty": "No sources added yet.",
       "emptyCatalog": "This marketplace lists no plugins yet. You can still add it — anything published later shows up on the next refresh.",
@@ -41386,6 +41943,9 @@
       "pluginCount": "{count, plural, =0 {no plugins} =1 {1 plugin} other {# plugins}}",
       "preview": "Preview",
       "recommendedHint": "Or paste any GitHub repository above.",
+      "recommendedKind": {
+        "first-party": "First-party plugins and cogpacks, maintained by the Cognia team."
+      },
       "recommendedTitle": "Recommended marketplaces",
       "refreshAll": "Refresh all",
       "refreshSource": "Refresh {name}",
@@ -41467,6 +42027,7 @@
       "categoriesButton": "Categories",
       "filteredBadge": "{count} shown",
       "filtersButton": "Filters",
+      "filtersButtonActive": "Filters ({count} active)",
       "resultsCount": "{count} of {total} plugins",
       "resultsCountEmpty": "No matches — {total} plugins installed",
       "searchPlaceholder": "Search plugins…",
@@ -41879,8 +42440,12 @@
       }
     },
     "resourceManager": {
-      "loadingUsage": "Loading recorded usage…",
-      "note": "Each operation draws from a token bucket: it allows a short burst, then refills at the sustained rate shown. Recorded counts are all-time totals, not usage within the current window.",
+      "bucket": "{percent} spent · {tokens, number} of {capacity, number} left",
+      "idle": "Every bucket is full: this plugin hasn't spent any of its limits recently.",
+      "loadingUsage": "Loading resource usage…",
+      "note": "Each operation draws from a token bucket: it allows a short burst, then refills at the sustained rate shown. Limits apply to every plugin, each with its own buckets, and are changed in Governance.",
+      "overridden": "Changed",
+      "overriddenTitle": "Default: {rate}",
       "rate": {
         "day": "{count, plural, =1 {{limit, number} per day} other {{limit, number} every # days}}",
         "hour": "{count, plural, =1 {{limit, number} per hour} other {{limit, number} every # hours}}",
@@ -41890,8 +42455,11 @@
         "total": "{limit, number} in total, never refilled"
       },
       "rateWithBurst": "{rate} · bursts up to {burst, number}",
-      "recorded": "{count, plural, =0 {No calls recorded} one {# call recorded (all time)} other {# calls recorded (all time)}}",
-      "recordedLast": "{recorded} · last <time>{date}</time>",
+      "recorded": "{count, plural, one {# call recorded} other {# calls recorded}}",
+      "recordedLast": "{recorded} · Last call <time>{date}</time>",
+      "ringLabel": "{key}: {percent} of the bucket spent",
+      "showAll": "Show all {count}",
+      "showLess": "Show fewer",
       "title": "Resource usage"
     },
     "rollback": {
@@ -41953,6 +42521,12 @@
       "desktopOnlyHint": "This section needs the Cognia desktop app.",
       "detailSheetLabel": "Plugin detail",
       "devtools": "Devtools",
+      "devtoolsSub": {
+        "diagnostics": "API & lifecycle",
+        "managed-ide": "Managed IDE Dev Mode",
+        "manifest": "Manifest & scaffold",
+        "session": "Session & hot reload"
+      },
       "discover": "Discover",
       "footEntryAria": "{section}: {status}",
       "governance": "Governance",
@@ -41972,6 +42546,21 @@
         "updates": "Updates available"
       },
       "navAria": "Plugin sections"
+    },
+    "settingsErrors": {
+      "environmentUnsupported": "This build can't read environment variables, so $ENV references never resolve here.",
+      "invalidConfig": "Some values don't match the plugin's settings schema: {fields}. Nothing was saved.",
+      "invalidDomain": "These aren't domains this plugin can be given or have taken away: {entries}. Nothing was saved.",
+      "invalidPath": "That setting no longer exists in the plugin's schema.",
+      "mirroredClient": "This device mirrors a host. Change this plugin's settings on the host.",
+      "noConfigTest": "This plugin doesn't declare a connection test.",
+      "notAMember": "The workspace's cogset doesn't include this plugin, so it has no workspace settings.",
+      "notInstalled": "This plugin is no longer installed.",
+      "secretStoreUnavailable": "The system keychain refused the change. Nothing was saved.",
+      "unknown": "Something went wrong: {message}",
+      "unknownEmpty": "Something went wrong.",
+      "unknownTool": "The plugin no longer offers this tool.",
+      "workspaceUnavailable": "No workspace with a cogset is open, so there are no workspace settings to change."
     },
     "shared": {
       "capabilityCount": "{count, plural, one {# capability} other {# capabilities}}",
@@ -50858,17 +51447,26 @@
       },
       "crashLogs": {
         "crashReports": "Crash reports",
+        "diagnosticsMode": "Diagnostics mode",
         "globalErrorHandlers": "Global error capture",
+        "inactive": "Inactive",
         "lastCrash": "Last crash",
         "logFootprint": "Log footprint",
         "nativeLogging": "Native logging",
-        "ready": "Ready",
+        "openLogs": "Inspect crash logs",
+        "ready": "Active",
         "retention": "Retention",
         "retentionValue": "{days}d / {reports} reports, keep {logs} logs",
+        "ringBufferMode": "In-memory error log ring",
         "title": "Crash & logs"
       },
       "deepLinkUnknown": "Cognia does not recognise this link",
       "description": "App version, build details, diagnostics, updates, and credits.",
+      "hero": {
+        "copyVersionAria": "Copy version and commit details",
+        "versionCopied": "Copied version details to clipboard.",
+        "versionCopyFailed": "Could not copy version details: {error}"
+      },
       "iconAlt": "{name} app icon",
       "install": {
         "action": "Install Cognia",
@@ -50876,9 +51474,11 @@
         "installed": "Installed — Cognia opens in its own window.",
         "iosStepAdd": "Tap “Add to Home Screen”.",
         "iosStepShare": "Tap the Share button in Safari.",
+        "pwaBadge": "PWA",
         "reloadNow": "Reload now",
-        "title": "Install the app",
+        "title": "Install & web updates",
         "unavailable": "This browser cannot be prompted in-app — use its “Install app” / “Add to Home Screen” menu entry if present.",
+        "updateBannerTitle": "New web version ready",
         "updateReady": "A new version was applied in the background and takes effect on the next launch.",
         "updateWaiting": "A new version is ready. Reload when convenient to switch without interrupting active work."
       },
@@ -50886,17 +51486,22 @@
         "acknowledgements": "Built with open source",
         "copyright": "© {year} {holder}. All rights reserved.",
         "dependencyDescription": "Direct runtime dependencies declared by this app. Version requirements and sources are declarations, not resolved installed versions.",
-        "dependencyToggle": "Runtime dependencies ({count})",
+        "dependencyEmpty": "No dependencies match “{query}”.",
+        "dependencySearchPlaceholder": "Filter packages or crates…",
+        "dependencyTabJs": "JS / TS ({count})",
+        "dependencyTabRust": "Rust workspace ({count})",
+        "dependencyToggle": "Open-source inventory ({count})",
         "license": "License",
         "privacy": "Privacy",
         "runtimeDependencies": "Runtime dependencies",
+        "rustCrateBadge": "Cargo crate",
+        "rustWorkspaceCrates": "Rust workspace crates",
         "terms": "Terms",
         "title": "Legal & credits",
         "viewLicense": "View license",
         "viewPrivacy": "Privacy policy",
         "viewTerms": "Terms of service"
       },
-      "metadataLoadFailed": "Failed to load app metadata.",
       "resources": {
         "community": {
           "description": "Ask questions and share ideas",
@@ -50907,8 +51512,9 @@
           "label": "Documentation"
         },
         "issues": {
-          "description": "File a bug or request a feature",
-          "label": "Report an issue"
+          "badge": "In-app",
+          "description": "Send a redacted diagnostics report or open a GitHub issue",
+          "label": "Report a problem"
         },
         "releases": {
           "description": "Version history and downloads",
@@ -50918,20 +51524,33 @@
           "description": "Browse the project on GitHub",
           "label": "Source code"
         },
+        "status": {
+          "description": "Check hosted relay and cloud service uptime",
+          "label": "Service status"
+        },
         "title": "Resources"
       },
       "system": {
         "arch": "Architecture",
-        "copy": "Copy diagnostics",
+        "copy": "Copy redacted diagnostics",
         "copyFailed": "Copy failed: {error}",
-        "copySuccess": "Diagnostics copied to clipboard.",
+        "copySuccess": "Redacted diagnostics copied to clipboard.",
         "dataDir": "Data directory",
+        "device": "Device",
+        "hidePreview": "Hide preview",
         "locale": "Locale",
+        "openDeviceInfo": "Device & permissions",
         "os": "Operating system",
+        "preview": "Preview",
+        "redactionBlocked": "Copy blocked: diagnostics still contained sensitive data after redaction.",
+        "reportProblem": "Report a problem",
         "reveal": "Open data folder",
         "revealFailed": "Could not open the data folder: {error}",
-        "title": "System",
-        "unavailable": "Unavailable"
+        "serviceWorker": "Service worker",
+        "storage": "Local storage",
+        "swActive": "Active · Offline ready",
+        "swInactive": "Not active",
+        "title": "System"
       },
       "tagline": "AI desktop companion for Claude Code",
       "title": "About",
@@ -50939,7 +51558,7 @@
         "alreadyLatest": "You're on the latest version.",
         "autoCheckDescription": "Check for a new version on launch and periodically while the app is running.",
         "autoCheckLabel": "Check for updates automatically",
-        "autoDownloadDescription": "Download the signed package in the background. Installation still requires confirmation.",
+        "autoDownloadDescription": "Download the signed package in the background (synced with Update Center). Installation still requires confirmation.",
         "autoDownloadLabel": "Download updates automatically",
         "catalogDegraded": "The signed update catalog was unreachable; this offer came from the fallback release feed (signature still verified on download).",
         "catalogMismatch": "The signed catalog offered this release, while the fallback release feed reported a different version. Installing verifies both match.",
@@ -50947,7 +51566,6 @@
         "checkIntervalLabel": "Check frequency",
         "checkUpdates": "Check for updates",
         "checking": "Checking…",
-        "desktopOnly": "Updates are delivered through the desktop app.",
         "download": "Download",
         "downloadedReady": "The signed update package is downloaded and ready to install.",
         "downloading": "Downloading…",
@@ -50966,6 +51584,11 @@
           "10080": "Weekly"
         },
         "lastChecked": "Last checked",
+        "macDmgDescription": "Signed macOS builds update via notarized DMG packages rather than silent in-place replacement. Background auto-download and automatic relaunch options are not used on macOS.",
+        "macDmgTitle": "macOS updates via signed DMG",
+        "mobileStoreBadge": "App store",
+        "mobileStoreDescription": "App binary updates are delivered through the App Store or Google Play. Open the Update Center to manage plugins, skills, and character packs.",
+        "mobileStoreTitle": "Delivered by your app store",
         "relaunchAfterInstallDescription": "Restart immediately after installation. On Windows, the installer may close the app regardless.",
         "relaunchAfterInstallLabel": "Restart after installing",
         "requestTimeoutDescription": "Maximum time allowed for the manifest and package requests.",
@@ -50992,18 +51615,24 @@
         "builtAt": "Built",
         "commit": "Commit",
         "engine": "Web engine",
-        "hideAdvanced": "Hide runtime details",
         "react": "React",
         "runtime": "Runtime",
-        "showAdvanced": "Show runtime details",
         "tauri": "Tauri",
         "title": "Version & build",
         "version": "Version"
       },
-      "versionLine": "version",
       "versionUnknown": "—",
       "webBadge": "Web preview",
       "whatsNew": {
+        "categories": {
+          "added": "Added",
+          "breaking": "Breaking",
+          "changed": "Changed",
+          "deprecated": "Deprecated",
+          "fixed": "Fixed",
+          "removed": "Removed",
+          "security": "Security"
+        },
         "currentBadge": "Installed",
         "dismiss": "Dismiss",
         "fullChangelog": "View full changelog",
@@ -52535,6 +53164,20 @@
         "title": "Reset appearance settings?"
       },
       "resetToDefault": "Reset {name} to default",
+      "seasonal": {
+        "ambientEffectLabel": "Ambient viewport effect",
+        "composerDecorationLabel": "Composer decoration",
+        "description": "Declarative frost, top-rim snowdrift, and gentle snowfall layers — works with built-in Glacier Winter and plugin seasonal packs.",
+        "hideSnow": "Hide snow",
+        "intensityLabel": "Particle density",
+        "none": "None",
+        "scaleWithContextHint": "Subtly deepens the composer top-rim snowdrift as the conversation context grows.",
+        "scaleWithContextLabel": "Scale snowdrift with context usage",
+        "showComposerSnowHint": "Show snowfall and snowdrift above the message composer.",
+        "showComposerSnowLabel": "Show composer snow",
+        "showSnow": "Show snow",
+        "title": "Seasonal & ambient effects"
+      },
       "settingsIcons": {
         "anime": "Anime",
         "hint": "Choose artwork for the main navigation and settings sidebar. Your preference is saved automatically.",
@@ -52587,8 +53230,10 @@
         "applyPartial": "Applied “{name}” ({applied} applied; skipped: {skipped}).",
         "applySkippedAll": "Could not apply “{name}” (skipped: {skipped}).",
         "applySuccess": "Applied theme pack “{name}”.",
-        "description": "One-click bundles contributed by plugins — theme, fonts, wallpaper, density, radius, and motion applied together.",
-        "empty": "No theme packs available. Enable a plugin that contributes themePacks to see them here.",
+        "builtinSection": "Built-in theme packs",
+        "description": "One-click bundles contributed by Cognia and plugins — theme, fonts, wallpapers, frosted surfaces, seasonal effects, density, and radius applied together.",
+        "empty": "No plugin theme packs available. Enable a plugin that contributes themePacks to see them here.",
+        "pluginSection": "Plugin theme packs",
         "title": "Theme packs"
       },
       "title": "Appearance",
@@ -58148,6 +58793,7 @@
           "google": "Google (language-model decisions)",
           "openai": "OpenAI (language-model decisions)",
           "openrouter": "OpenRouter (typesafe/jev)",
+          "systemone": "SystemOne (Google Decisions gateway)",
           "typesafe": "TypeSafe",
           "vercel": "Vercel AI Gateway (Jev)",
           "zen": "OpenCode Zen"
@@ -58159,6 +58805,9 @@
           "no_url": "The custom endpoint needs a URL."
         },
         "saveKey": "Save key",
+        "sessionId": "Session ID (optional)",
+        "sessionIdHint": "Sent as X-Aiden-Session-Id for local SystemOne gateways. Leave blank to reuse an automatic stable session ID.",
+        "sessionIdPlaceholder": "Auto-generated per session when left blank",
         "url": "URL",
         "urlRequired": "https://… (required)"
       },
@@ -58283,6 +58932,7 @@
       },
       "copyDebug": "Copy debug info",
       "copyDebugFailed": "Copy failed: {error}",
+      "copyDebugRedactionBlocked": "Copy blocked: debug info still contained sensitive data after redaction.",
       "copyDebugSuccess": "Debug info copied to clipboard.",
       "dataDir": "Data dir",
       "family": "Family",
@@ -58331,6 +58981,7 @@
       "notificationBody": "Test notification — your desktop integration is wired up.",
       "notificationDenied": "Notification permission not granted.",
       "notificationTitle": "Cognia",
+      "openAboutDiagnostics": "About & diagnostics",
       "osUnavailable": "OS info unavailable.",
       "pingFailed": "greet failed: {error}",
       "pingRust": "Ping Rust",
@@ -59148,9 +59799,12 @@
       "allowlistInvalid": "Enter an IPv4 address or CIDR range, such as 192.168.1.0/24.",
       "allowlistPlaceholder": "192.168.1.0/24",
       "allowlistRestoreLoopback": "Allow this machine ({entry})",
-      "anthropicSnippet": "Anthropic clients (Claude Code)",
+      "attentionCooldowns": "{count, plural, one {# parked upstream} other {# parked upstreams}}",
+      "attentionHeading": "Needs attention",
+      "attentionRestart": "{count, plural, one {# restart pending} other {# restarts pending}}",
       "authNote": "Use an API key as the credential — Authorization: Bearer '<key>' or x-api-key: '<key>'.",
       "autoStrategy": "Virtual model auto · effective strategy {strategy}",
+      "backoffSchedulePreview": "Backoff schedule: {steps} (cap {cap}ms)",
       "badgeRunning": "Running",
       "badgeStopped": "Stopped",
       "bindHelp": "Loopback keeps the gateway to this machine. LAN lets other devices on your network reach it — you must widen the IP allowlist below for that to take effect.",
@@ -59181,6 +59835,7 @@
       "clientConnectionsHeading": "Configure installed clients",
       "clientConnectionsHelp": "Apply the selected aliases to a client’s user settings. Cognia creates a dedicated gateway key limited to those aliases, saves a private backup first, and checks the local model list. Existing provider sign-ins are preserved.",
       "clientDesktopRequired": "Client configuration is available in the desktop app on the machine where the client is installed.",
+      "clientDriftNotice": "External edit detected: saved client config drifted from Cognia backup. Review or restore before reconnecting.",
       "clientDrifted": "Settings changed",
       "clientGemini": "Gemini CLI",
       "clientKeyUnavailable": "The saved gateway key is unavailable or disabled. Restore the previous settings, then connect again.",
@@ -59189,6 +59844,8 @@
       "clientOpencode": "OpenCode",
       "clientOtherAccount": "Managed by another local account",
       "clientPrecedenceHelp": "This checks the saved user configuration and the local gateway. Shell, project or organization settings can override it when the client starts. Restore previous settings before changing a managed connection.",
+      "clientPreviewDiffHide": "Hide diff",
+      "clientPreviewDiffShow": "Preview config diff",
       "clientRefresh": "Refresh status",
       "clientRestore": "Restore {client}",
       "clientRestoreButton": "Restore previous settings",
@@ -59247,15 +59904,21 @@
       "cooldownsRestoreProviderAria": "Restore parked accounts for {provider}",
       "copied": "Copied",
       "copy": "Copy",
+      "copyEndpoint": "Copy endpoint URL",
       "copyFailed": "Could not copy to the clipboard",
       "copyKey": "Copy key",
+      "copyKeyExport": "Copy export command",
       "costUnknown": "—",
       "createKey": "Create key",
       "createKeyHelp": "The secret is shown once, right after creation. Run API scopes can be granted here or later from the key's edit form.",
       "createScopesFailed": "The key was created, but its Run API scopes could not be granted: {error}. Grant them from the key's edit form.",
       "customApplied": "Custom gateway settings applied",
+      "customDiffSummary": "{count, plural, one {# field changed} other {# fields changed}}",
       "customHeading": "Custom configuration",
       "customHelp": "Edit and validate the complete gateway configuration as JSON or YAML.",
+      "customNoDiff": "Matches saved configuration",
+      "customRestartWarn": "{count, plural, one {# edited bind-time field} other {# edited bind-time fields}} ({fields}) will require a listener restart after Apply.",
+      "customUnset": "unset",
       "deleteKey": "Delete key",
       "deleteKeyConfirm": "Delete this key? Tools using it will stop working immediately.",
       "description": "Expose your configured providers as a local OpenAI- and Anthropic-compatible endpoint so external tools can borrow Cognia's routing and credentials.",
@@ -59296,12 +59959,16 @@
       "hideRawModels": "List aliases only",
       "hideRawModelsHelp": "Hide raw provider model ids from /v1/models — advertise routing aliases only. Direct provider:model calls still work.",
       "justNow": "just now",
+      "keyClearFilters": "Clear filters",
       "keyCopied": "Key copied",
       "keyCreated": "Created",
       "keyDisabled": "Disabled",
       "keyExpired": "Expired",
       "keyExpiry": "Expires",
       "keyExpiryHelp": "Leave blank for a key that never expires.",
+      "keyFilterActive": "Active",
+      "keyFilterAlerts": "Alerts",
+      "keyFilterAll": "All",
       "keyLastUsed": "Last used",
       "keyModels": "Allowed models",
       "keyModelsAll": "All models",
@@ -59312,6 +59979,11 @@
       "keyNameRequired": "Give the key a name so you can tell it apart later.",
       "keyNeverExpires": "Never",
       "keyNeverUsed": "Never used",
+      "keyPresetAgent": "Run API Agent",
+      "keyPresetCi": "CI lightweight",
+      "keyPresetClaude": "Claude Code",
+      "keyPresetFull": "Unrestricted",
+      "keyPresetsLabel": "Quick presets",
       "keyQuota": "Token quota",
       "keyQuotaHelp": "Cumulative input+output token budget for this key. Blank = unlimited. The gateway rejects the key once it is spent.",
       "keyQuotaNone": "Unlimited",
@@ -59324,10 +59996,15 @@
       "keyScopes": "Run API scopes",
       "keyScopesHelp": "What this key may do on the Router + Fusion Run API. A key with no scopes keeps working on the chat endpoints exactly as before, and /v1/runs refuses it.",
       "keyScopesNone": "none (passthrough only)",
+      "keySearchPlaceholder": "Filter keys by name or model…",
       "keyViewLogs": "View this key's requests",
       "keyViewLogsAria": "{usage} — view the requests made with {name}",
       "keysEmpty": "No keys yet — fill in the form above to create the first one.",
+      "keysEmptyFiltered": "No API keys match these filters",
       "keysHeading": "API keys",
+      "keysHealthAlerts": "{count, plural, one {# alert} other {# alerts}}",
+      "keysHealthEnabled": "{count} enabled",
+      "keysHealthTotal": "{count, plural, one {# key} other {# keys}}",
       "keysHelp": "Issue one scoped key per external tool. Each can be limited to specific models, given an expiry and its own rate limit, and disabled or deleted independently.",
       "keysLoadFailed": "API keys could not be read",
       "keysLoading": "Loading API keys…",
@@ -59368,12 +60045,16 @@
       "logHelp": "Every inbound request, kept across restarts.",
       "logLoadMore": "Load more",
       "logPolicyRevision": "Policy",
+      "logQuickFailover": "Failover only",
+      "logQuickStream": "Streaming only",
+      "logQuickSynth": "Synthesized only",
       "logRoutingLatency": "Routing time",
       "logRowDetailAria": "Toggle details for request {id}",
       "logSelectedDeployment": "Deployment",
       "logSessionRequests": "{count, plural, one {# request} other {# requests}}",
       "logSessionUnknown": "No session identity recorded",
       "logShowing": "Showing the latest {count, plural, one {# request} other {# requests}} that match",
+      "logStatusBarAria": "Request outcome breakdown",
       "logStrategy": "Strategy",
       "logSynthesized": "Answered by",
       "logSynthesizedValue": "The gateway itself (no upstream call)",
@@ -59392,51 +60073,55 @@
       "maxRetriesHelp": "Cap on candidates tried per request. 0 = walk the whole fallback chain.",
       "maxRetryWait": "Maximum retry wait (ms)",
       "maxRetryWaitHelp": "Cap the total delay spent waiting between upstream retry attempts. 0 disables the cap.",
+      "modelsPreviewAliasTag": "Alias",
+      "modelsPreviewCount": "{count, plural, one {# alias advertised} other {# aliases advertised}}",
+      "modelsPreviewRawNote": "Raw provider model IDs are also advertised unless List aliases only is enabled.",
+      "modelsPreviewTitle": "Live /v1/models preview",
       "nav": {
         "badgeNoKeyAria": "No usable API key",
         "badgeParkedKeysAria": "{count, plural, one {# parked upstream key} other {# parked upstream keys}}",
         "badgeRestartRequiredAria": "Gateway restart required",
         "groups": {
-          "observabilityGroup": "Observability",
-          "routingGroup": "Routing & protection",
-          "serviceGroup": "Service"
+          "observabilityGroup": "Observability & advanced",
+          "routingGroup": "Network, routing & guardrails",
+          "serviceGroup": "Service & connect"
         },
         "items": {
+          "connect": {
+            "description": "One-click CLIs and multi-protocol snippets",
+            "label": "Client connect"
+          },
           "custom": {
-            "description": "Raw JSON/YAML gateway config editor",
+            "description": "Live diff, restart pre-check and JSON/YAML editor",
             "label": "Custom"
           },
           "exposure": {
-            "description": "What /v1/models advertises",
-            "label": "Model exposure"
+            "description": "/v1/models preview, text privacy and bridges",
+            "label": "Exposure & privacy"
           },
           "keys": {
-            "description": "Scoped credentials and quotas",
+            "description": "Preset templates, filters and quotas",
             "label": "API keys"
           },
           "listener": {
-            "description": "Port, interface, allowlist and rate limit",
+            "description": "Topology, bind interface, allowlist and rate limit",
             "label": "Listener"
           },
           "logs": {
-            "description": "Recent calls, cost and errors",
+            "description": "Status bar, failover waterfall and usage ledger",
             "label": "Request log"
           },
           "overview": {
-            "description": "Run state, traffic and self-check",
+            "description": "Status deck, KPIs and quick actions",
             "label": "Overview"
           },
-          "reliability": {
-            "description": "Timeouts, retries and routing engine",
-            "label": "Reliability"
+          "routing": {
+            "description": "Self-check, timeouts, cooldowns, concurrency and stripping",
+            "label": "Routing & protection"
           },
           "tickets": {
-            "description": "Session-scoped frozen routes",
+            "description": "Budget progress, filters and frozen routes",
             "label": "Route tickets"
-          },
-          "upstream": {
-            "description": "Parked accounts, cooldowns, concurrency and stripping",
-            "label": "Upstream protection"
           }
         },
         "mobileTrigger": "Panels",
@@ -59445,20 +60130,44 @@
       "newKey": "New key",
       "newKeyHeading": "Key created",
       "newKeyReveal": "Copy this key now — for your security it is shown only once.",
-      "openaiSnippet": "OpenAI clients",
       "ordinaryClientsHelp": "Use a gateway API key and an exposed model or alias. Each role can request a different alias; the client decides which role it is asking for.",
       "ordinaryClientsTitle": "External clients",
       "overloadCooldown": "Overload cooldown (s)",
       "overloadCooldownHelp": "Park an account this long after a 529 overloaded response.",
       "port": "Port",
       "portHelp": "Port the listener binds to.",
+      "postureEmpty": "Empty allowlist · blocking all",
+      "postureLanBlocked": "LAN bind · loopback-only allowlist",
+      "postureLanSafe": "LAN exposed · CIDR allowlist active",
+      "postureLocal": "Loopback only",
       "privacyHeading": "Text privacy",
       "privacyMaskText": "Mask sensitive text before forwarding",
       "privacyMaskTextHelp": "When enabled, the gateway masks recognized sensitive text and restores its placeholders in replies. Images, audio and video are not redacted. Task access checks still apply.",
+      "privacyPreviewIn": "1. Client inbound",
+      "privacyPreviewOut": "3. Restored in reply",
+      "privacyPreviewSampleIn": "Contact alice@corp.example",
+      "privacyPreviewSampleOut": "Sent to alice@corp.example",
+      "privacyPreviewSampleUp": "Contact [EMAIL_1]",
+      "privacyPreviewTitle": "Text masking round-trip (media bytes are not redacted)",
+      "privacyPreviewUp": "2. Sent to upstream",
+      "privacyStatusOff": "Off (configure in Exposure & privacy)",
+      "protoSnippetsHeading": "Multi-protocol env & test snippets",
+      "protoSnippetsHelp": "The gateway natively serves Anthropic, OpenAI, Gemini, and Ollama protocols. Switch tabs to copy ready-to-run commands.",
+      "protoTabAnthropic": "Anthropic / Claude Code",
+      "protoTabCurl": "cURL",
+      "protoTabGemini": "Gemini (/v1beta)",
+      "protoTabOllama": "Ollama (/api)",
+      "protoTabOpenai": "OpenAI / Codex",
+      "protocolsHeading": "Active protocol surfaces",
       "publicOrigin": "Public origin",
       "publicOriginHelp": "Where callers reach this gateway when that is not the address the connection arrived on — behind a reverse proxy, a tunnel, or a mapped container port. Artifact download links are built from it. Leave it empty to keep deriving the address from each request.",
       "publicOriginInvalid": "Enter an origin such as https://gateway.example.com — scheme and host only, with no path.",
       "publicOriginPlaceholder": "https://gateway.example.com",
+      "quickActionConnect": "Connect CLI tools",
+      "quickActionLogs": "Inspect request log",
+      "quickActionNewKey": "Issue API key",
+      "quickActionProbe": "Run upstream probe",
+      "quickActionsHeading": "Quick actions",
       "quotaExceeded": "Quota spent",
       "quotaReset": "Quota usage reset",
       "rateLimit": "Global requests / minute",
@@ -59488,11 +60197,9 @@
       "roleAliasesLive": "Choices come from the models currently served by this gateway.",
       "roleAliasesUnavailable": "The host has not supplied a served alias list. Publish an alias and refresh status before building a role example.",
       "roleHelperAlias": "Helper model alias",
-      "roleModelsHelp": "Choose the main and helper aliases, then copy these environment settings into your own Claude Code launch. This does not modify any client files.",
-      "roleModelsTitle": "Claude Code role examples",
+      "roleModelsHelp": "Choose the main and helper aliases shared by installed client setup below and the protocol snippets. Editing these selectors does not modify client files until you click Apply.",
+      "roleModelsTitle": "Default role aliases",
       "rolePrimaryAlias": "Main model alias",
-      "roleSnippet": "Role settings",
-      "roleSnippetCopy": "Copy role settings",
       "routingEngineHeading": "Routing engine",
       "routingEngineHelp": "Which planner chooses the candidate chain for each request.",
       "routingLabel": "Routing",
@@ -59500,8 +60207,13 @@
       "routingLocalHelp": "The gateway chooses models locally. Application routing plugins are not applied in this mode.",
       "routingModeLabel": "Routing mode",
       "routingRevisionUnavailable": "—",
+      "routingTabLive": "Live & self-check",
+      "routingTabProtection": "Cooldowns & concurrency",
+      "routingTabStripping": "Field stripping",
+      "routingTabTimeouts": "Timeouts & retries",
       "save": "Save",
       "saved": "Saved",
+      "selfCheckAliasQuickPick": "Quick-pick live alias:",
       "selfCheckBillingWarning": "Each candidate receives a real request and is billed by that provider.",
       "selfCheckHeading": "Upstream self-check",
       "selfCheckHelp": "Resolve a model through the real routing path and fire one minimal request per candidate.",
@@ -59548,13 +60260,20 @@
       "snapshotGeneratedAt": "published {time}",
       "snapshotLabel": "Routing snapshot",
       "snapshotNone": "No routing snapshot has been published yet.",
-      "statAliases": "Aliases",
+      "startGateway": "Start gateway",
       "statCalls": "Requests served",
       "statCallsOpenLog": "Open the request log",
-      "statLastCall": "Last request",
+      "statLatencyPercentiles": "P50 / P95 latency",
       "statNever": "Never",
-      "statProviders": "Providers",
+      "statRequestsErrorRate": "Error rate {rate}",
+      "statRoutingInventory": "Routing inventory",
+      "statRoutingInventorySub": "{providers, plural, one {# provider} other {# providers}} · {aliases, plural, one {# alias} other {# aliases}}",
+      "statWindowCost": "Window est. cost",
+      "statWindowCostSub": "Across latest {count, plural, one {# request} other {# requests}}",
+      "stopGateway": "Stop gateway",
       "strategyUnavailable": "Strategy {strategy} is unavailable locally; reliability is being used.",
+      "streamHeaderTimeout": "Stream header timeout (s)",
+      "streamHeaderTimeoutHelp": "Max wait for upstream HTTP response headers on streaming requests so stalled upstreams fail over. Blank inherits stream idle timeout; 0 disables it.",
       "streamIdleTimeout": "Stream idle timeout (s)",
       "streamIdleTimeoutHelp": "Abandon a streaming response after this long with no bytes from the upstream. 0 waits forever, which leaks a concurrency slot if the upstream never closes.",
       "streamNo": "No",
@@ -59562,6 +60281,11 @@
       "streamOutcomeComplete": "Complete",
       "streamOutcomeError": "Error",
       "streamYes": "Yes",
+      "stripPreviewProvider": "Target provider",
+      "stripPreviewTitle": "Outbound payload strip preview",
+      "stripTagAllowed": "Re-permitted",
+      "stripTagKept": "Kept",
+      "stripTagRemoved": "Stripped",
       "strippedFields": "Stripped request fields",
       "strippedFieldsHelp": "Client fields removed from every upstream request (billing / privacy / behaviour toggles). Dotted paths reach nested leaves.",
       "strippedFieldsPlaceholder": "service_tier, store",
@@ -59585,6 +60309,7 @@
         "budgetTokens": "{spent} / {max} tokens",
         "budgetUnmetered": "Unmetered",
         "cancel": "Cancel",
+        "clearFilter": "Show all",
         "description": "Session-scoped frozen routes issued to agent subprocesses (ADR-0090).",
         "detailAuthFailover": "Auth failover",
         "detailBindings": "Model bindings",
@@ -59599,9 +60324,13 @@
         "details": "Details",
         "disabledDescription": "Nothing mints tickets while this capability is off, so the list would stay empty. Turn it on above to start issuing them.",
         "disabledTitle": "Route tickets are not enabled",
+        "emptyFiltered": "No tickets match this filter.",
         "enableHelp": "Stored locally for this install; off by default.",
         "enableLabel": "Enable route tickets",
         "experimentalBadge": "Experimental",
+        "filterActive": "Active",
+        "filterAll": "All",
+        "filterEnded": "Expired / Revoked",
         "no": "Not allowed",
         "noneActive": "No tickets have been issued yet.",
         "refresh": "Refresh",
@@ -59617,9 +60346,23 @@
         "title": "Route tickets",
         "yes": "Allowed"
       },
+      "timelineConnect": "TCP/TLS connect",
+      "timelineRequestTotal": "Non-stream total",
+      "timelineStreamHeader": "Stream header",
+      "timelineStreamIdle": "SSE idle abort",
+      "timeoutInherit": "{seconds}s (inherit)",
+      "timeoutUnlimited": "∞",
       "timeoutsHeading": "Timeouts",
       "timeoutsHelp": "How long the gateway waits for an upstream to connect, to answer, and to keep a stream alive.",
       "title": "Inbound Gateway",
+      "topologyAllowlist": "IP allowlist",
+      "topologyAllowlistCount": "{count} CIDR ({first})",
+      "topologyAllowlistEmpty": "0 (Block all)",
+      "topologyCaller": "Callers",
+      "topologyCallerLan": "LAN / Local",
+      "topologyHeading": "Inbound topology & posture",
+      "topologyListener": "Listener bind",
+      "topologyOrigin": "Public origin",
       "verifySnippet": "Check the connection"
     },
     "general": {
@@ -60977,15 +61720,19 @@
         "currentBadge": "Active",
         "empty": "No local proxy found on the well-known ports. Configure one manually in the General tab.",
         "heading": "Detect a local proxy",
-        "quickClash": "Clash / Mihomo core v{version} detected on 127.0.0.1:9090 — run a detection to list its ports.",
+        "quickClash": "Clash / Mihomo core ({version}) detected — run a detection to list its ports.",
         "results": "Candidates",
         "running": "Probing local ports…",
         "source": {
           "config": "Port read from the client's config file",
+          "env": "Inherited from system HTTP(S)_PROXY environment variable",
           "port": "Found by open-port probe",
-          "process": "Client process detected, using its default port"
+          "process": "Client process detected, using its default port",
+          "system": "Read from operating system proxy settings"
         },
-        "subheading": "Discovers FlClash, Clash Verge Rev, Mihomo, and v2rayN via running processes and config files, then probes the well-known loopback ports.",
+        "subheading": "Checks OS system proxy, inherited env vars, active TUN/VPN tunnels, 10+ local proxy clients (Clash Verge Rev, FlClash, Mihomo, Surge, sing-box, v2rayN, Proxyman…), and common ports.",
+        "tunBannerBody": "Detected virtual tunnel(s): {tunnels}. System-level traffic may already route through them even without a local proxy port.",
+        "tunBannerTitle": "Transparent VPN / TUN tunnel active",
         "webUnsupported": "Auto-detection requires the Tauri desktop app."
       },
       "form": {
@@ -61016,9 +61763,15 @@
         "username": "Username"
       },
       "ipInfo": {
-        "disabled": "IP lookup is off. Turn it on to fetch your current public IP and location from ipinfo.io.",
-        "enableHint": "Fetch your current public IP and geolocation from the public ipinfo.io endpoint. Routes through the active proxy, so it reports the egress IP the proxy uses.",
-        "enableLabel": "Show current IP & location",
+        "copyDiagnostics": "Copy redacted network diagnostics",
+        "copyFailed": "Couldn't copy network diagnostics.",
+        "copySuccess": "Redacted network diagnostics copied.",
+        "directCardBadge": "Baseline",
+        "directCardTitle": "Direct egress (bypassing proxy)",
+        "disabled": "IP lookup is off. Turn it on to fetch your current public IP and location (ipinfo.io → Cloudflare Trace → ip.sb).",
+        "dnsLabel": "DNS",
+        "enableHint": "Fetch public egress IP with multi-source fallback (ipinfo.io → Cloudflare Trace → ip.sb) and 60s cache. Never contacts external endpoints when turned off.",
+        "enableLabel": "Show current IP & network details",
         "error": "Couldn't fetch IP info: {error}",
         "fields": {
           "city": "City",
@@ -61032,7 +61785,22 @@
           "timezone": "Time zone"
         },
         "heading": "Current public IP",
-        "refresh": "Refresh"
+        "interfacesHeading": "Local interfaces, LAN IP & DNS",
+        "interfacesKind": {
+          "cellular": "Cellular",
+          "ethernet": "Ethernet",
+          "loopback": "Loopback",
+          "other": "Interface",
+          "virtual": "Virtual",
+          "vpn-tun": "VPN / TUN",
+          "wifi": "Wi-Fi"
+        },
+        "loading": "Checking public egress IP…",
+        "providerBadge": "Source: {provider}",
+        "proxiedCardBadge": "Active route",
+        "proxiedCardTitle": "Current egress IP",
+        "refresh": "Refresh",
+        "tunnelsActive": "Active tunnels: {names}"
       },
       "mode": {
         "auto": "Auto-detected",
@@ -61045,19 +61813,39 @@
         "off": "Direct connections — ignore any proxy settings."
       },
       "modeLabel": "Proxy mode",
+      "systemSummary": {
+        "followSystem": "Sync from OS proxy",
+        "followSystemDone": "Synced proxy from operating system settings.",
+        "followSystemNone": "No enabled operating system proxy found.",
+        "osProxyActive": "OS system proxy: {endpoint} ({source})",
+        "source": {
+          "env": "Environment variable",
+          "linux-gsettings": "Linux system proxy",
+          "macos-scutil": "macOS system proxy",
+          "none": "None",
+          "windows-registry": "Windows system proxy"
+        },
+        "tunnels": "Active VPN/TUN: {tunnels}"
+      },
       "tabs": {
         "detection": "Auto-detect",
         "general": "General",
-        "ipInfo": "IP",
+        "ipInfo": "Network details",
         "test": "Test"
       },
       "test": {
+        "authRequiredReachable": "Reachable (auth/method required)",
+        "batchRun": "Test all presets",
+        "batchRunning": "Testing…",
         "directConnection": "Direct connection — no proxy applied.",
         "failure": "Failed",
         "latencyMs": "Latency",
+        "presetsLabel": "Quick targets",
+        "proxyAuthRequired": "Proxy authentication required (HTTP 407)",
         "proxyUrl": "Routed via",
         "run": "Send test",
         "running": "Sending…",
+        "segments": "DNS {dns} · TCP {tcp} · TLS {tls} · TTFB {ttfb}",
         "statusLabel": "HTTP status",
         "success": "Reachable",
         "urlLabel": "Test URL",
@@ -63577,6 +64365,8 @@
           "delegatedRegistries": "Registries E2B may pull from with your credentials",
           "delegatedRegistriesHint": "One registry host per line. E2B builds templates on its own servers, so a private image's pull credential is handed to it only for the registries listed here; any other private image is refused.",
           "domain": "Sandbox domain",
+          "maxHotIdle": "Idle sandboxes to keep running",
+          "maxHotIdleHint": "Leave blank to disable automatic pausing. Set 0 to pause all eligible idle persistent sandboxes. Paused sandboxes still count toward the concurrency limit.",
           "templateBuildTimeout": "Template build timeout (seconds)",
           "templatePrefix": "Template prefix"
         },
@@ -63602,13 +64392,21 @@
           },
           "egressNetworkPolicy": "NetworkPolicy",
           "egressNone": "None",
+          "maxConcurrentPrepares": "Concurrent preparations",
+          "maxConcurrentPreparesHint": "Enter 3–8 or leave blank for 4. Starts and standby fills share this limit on each host. Raising it can increase CPU and memory use and slow down starts when Pod capacity is tight.",
           "namespace": "Namespace",
           "nodeSelector": "Node selector",
           "nodeSelectorPlaceholder": "key=value, one per line",
           "podReadyTimeout": "Ready timeout (seconds)",
+          "prewarmMaxPods": "Maximum standby Pods",
+          "prewarmMaxPodsHint": "Enter 1–4 or leave blank for 1. When prewarming is enabled, this provider adjusts the count based on demand and available capacity.",
+          "prewarmSecs": "Standby Pod lifetime (seconds)",
+          "prewarmSecsHint": "Leave blank to disable prewarming. Enter 10–300 to keep single-use Pods ready for matching runs. Standby Pods consume cluster resources.",
           "runtimeClasses": "RuntimeClass per isolation tier",
           "runtimeClassesHint": "gVisor and VM tiers are offered only when mapped and present in the cluster.",
-          "serviceAccount": "Service account"
+          "serviceAccount": "Service account",
+          "singleInitBundleDigest": "Agent bundle digest for one init container",
+          "singleInitBundleDigestHint": "Enter the digest of a bundle verified to support install --stage all. Only a matching pinned bundle uses one init container. Leave blank to keep three."
         },
         "label": "Name",
         "labelPlaceholder": "Shown instead of the ID",
@@ -63617,6 +64415,7 @@
         "maxLifetime": "Lifetime (minutes)",
         "maxLifetimeHint": "Every sandbox is destroyed at this age, whatever it is doing.",
         "problem": {
+          "bundle_digest_invalid": "Enter sha256: followed by 64 lowercase hexadecimal characters.",
           "credential_required": "Enter a credential.",
           "domain_invalid": "Enter a DNS name, such as e2b.app.",
           "id_invalid": "Use 1–32 lowercase letters, digits or dashes, starting with a letter or digit, and not “local”.",
@@ -64147,6 +64946,19 @@
       "conflictWith": "Conflicts with",
       "description": "Rebind the global hot-keys. Recording captures the next key combo you press.",
       "desktopOnly": "Global shortcuts are only available in the desktop build.",
+      "dictation": {
+        "copied": "Dictation copied to the clipboard",
+        "copy": "Copy text",
+        "copyFailed": "Couldn’t copy. Your draft is still here.",
+        "copyOnly": "Review your draft, then copy it and paste it where you want. Direct insertion requires macOS Accessibility, enabled desktop automation and a supported text field with no selection.",
+        "insert": "Insert",
+        "target": "Review your draft before inserting it at the original cursor in {app}.",
+        "targetChanged": "Couldn’t confirm insertion. Check the original field before copying and pasting.",
+        "targetExpired": "The insertion target expired. Your draft is still here. Copy it when ready.",
+        "title": "Dictation",
+        "toggle": "Start or stop dictation",
+        "unavailable": "Couldn’t open dictation. Try your shortcut again."
+      },
       "notSet": "Not set",
       "petClean": "Pet: clean",
       "petFeed": "Pet: feed",
@@ -64491,14 +65303,36 @@
         "xiaomiStylePlaceholder": "No style"
       },
       "stt": {
-        "description": "The composer's voice-input button uses your browser's Web Speech API. Pick the language you usually speak.",
+        "allowUpload": "Allow sending audio to this model",
+        "auto": "Auto · Follow the speaker",
+        "autoFormat": "Format after dictation",
+        "browser": "Browser · Live",
+        "browserHint": "Your browser may send audio to its speech service and uses the default input.",
+        "description": "Choose how to recognize and format speech in the composer.",
+        "formatHint": "Formatting sends text and vocabulary to the composer assistance model, even with on-device recognition. Usage may be billed.",
         "language": "Language",
+        "list": "Bulleted list",
+        "liveProviderHint": "Audio is sent live as you speak and may incur charges. Cancel stops future audio only. Recording stops before 5 minutes.",
+        "local": "On-device Whisper · Live",
+        "localHint": "The first use downloads Whisper Tiny. Recognition runs on this device after caching. Stops automatically before 5 minutes.",
         "micPermissionHint": "Grant microphone permission once for the device list to populate.",
         "microphone": "Microphone",
+        "microphoneDictation": "Used for dictation and live voice.",
         "microphoneLiveOnly": "Used by live voice. Dictation records from the system default microphone.",
         "notSupported": "Not supported",
+        "paragraphs": "Paragraphs",
+        "provider": "Transcription provider",
+        "providerHint": "After you stop, the selected provider receives the recording once and may charge for it. Recording stops before 5 minutes.",
+        "providerUnavailable": "Check the provider address and credentials. Live transcription requires the desktop app and HTTPS.",
+        "saveFailed": "Couldn't save dictation preferences.",
+        "source": "Recognition engine",
+        "style": "Formatting style",
         "systemDefault": "System default",
-        "title": "Speech-to-text"
+        "termsHint": "Spelling hints for formatting only. One per line, up to 50 terms of 64 characters each.",
+        "termsPlaceholder": "Cognia, WebView, Tauri",
+        "title": "Speech-to-text",
+        "uploadDestination": "Audio destination: {origin}",
+        "vocabulary": "Preferred spellings"
       },
       "tts": {
         "add": "Add",
@@ -68790,6 +69624,7 @@
     },
     "overview": {
       "latestRun": {
+        "atLeast": "At least {value}",
         "cost": "Cost",
         "duration": "Duration",
         "none": "No runs yet. Start the Squad above, or hand it a conversation from the composer.",
@@ -70103,6 +70938,10 @@
         "error": {
           "description": "The failure this page caught.",
           "label": "Error and stack trace"
+        },
+        "network": {
+          "description": "Redacted connectivity state, proxy mode, active VPN/TUN tunnels, and DNS.",
+          "label": "Network diagnostics"
         },
         "recentErrors": {
           "description": "The last errors recorded in this session.",
@@ -71674,10 +72513,11 @@
       "lspFindReferences": "Find all references to the symbol at a position.",
       "lspGotoDefinition": "Find where the symbol at a position is defined.",
       "lspHover": "Get type / signature / documentation for the symbol at a position.",
+      "networkInfo": "Redacted network interfaces, active VPN/TUN tunnels, DNS servers, and sanitized proxy env.",
       "searchProcesses": "Find processes whose name contains a substring.",
       "shellExecuteAdvanced": "Run a single program with argv, gated by allowlist + blocklist + dangerous-pattern guard. Always requires approval.",
       "startProcess": "Start a program from the allowlist. Requires approval.",
-      "systemInfo": "Platform, arch, node version, cpu, memory, uptime, hostname.",
+      "systemInfo": "Platform, OS distro, arch, CPU, memory, disk, uptime, toolchains (hostnames/paths redacted).",
       "terminalReplKill": "Signal-terminate a REPL session. Idempotent.",
       "terminalReplRead": "Drain accumulated REPL output (default: destructive read). Returns '{data, truncated, exited, exitCode}'.",
       "terminalReplSpawn": "Open a persistent interactive PTY (e.g. python / sql REPL). Returns sessionId for subsequent writes / reads.",

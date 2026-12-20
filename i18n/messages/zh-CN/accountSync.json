@@ -104,7 +104,9 @@
     "replaced": "同步恢复密钥已更换。",
     "waiting": "{count} 台设备正在等待批准",
     "review": "查看",
-    "keysUnavailable": "此设备暂时无法打开它的同步密钥。"
+    "keysUnavailable": "此设备暂时无法打开它的同步密钥。",
+    "selfRemoveHint": "如需将本机移出同步，请在另一台已同步设备上移除本机，以便其余设备共同封存新的加密密钥。",
+    "onlyDeviceHint": "本机是当前唯一登记的同步设备。如需移除本机，请先添加另一台同步设备。"
   },
   "removed": {
     "title": "此设备已从同步中移除",

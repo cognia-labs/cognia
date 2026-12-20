@@ -1,0 +1,22 @@
+{
+  "explainer": "每个开启的工具都会把名称、描述和输入结构加入每一轮 Agent 对话。关闭的工具仍保持注册，Agent 从下一轮起不再看到它。",
+  "hideSchema": "收起输入结构",
+  "hideSchemaAria": "收起 {tool} 的输入结构",
+  "listAria": "Agent 工具",
+  "loadFailed": "无法读取此插件的 Agent 工具。",
+  "meterAria": "已开启工具占用的上下文 Token，相对于全部工具",
+  "notRegistered": "未注册",
+  "notRegisteredHint": "已在 manifest 中声明，插件运行时才会注册。",
+  "ofTotal": "全部开启时约 {total, number}",
+  "off": "已关闭",
+  "otherContributionsNone": "除上方的 Agent 工具外没有其他运行时贡献。",
+  "retry": "重试",
+  "showSchema": "输入结构",
+  "showSchemaAria": "展开 {tool} 的输入结构",
+  "switchAria": "向 Agent 提供 {tool}",
+  "title": "Agent 工具",
+  "toggleFailed": "无法切换 {tool}",
+  "tokens": "每轮约 {count, plural, other {# 个 Token}}",
+  "toolCount": "已开启 {enabled} / {total}",
+  "toolTokens": "约 {count, number} tok"
+}

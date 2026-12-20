@@ -12,7 +12,8 @@
   },
   "activity": {
     "duration": "{duration} 毫秒",
-    "empty": "还没有构建尝试。启动开发会话后会立即执行首次构建。"
+    "empty": "还没有构建尝试。启动开发会话后会立即执行首次构建。",
+    "title": "构建尝试记录"
   },
   "attemptState": {
     "active": "已激活",
@@ -29,7 +30,8 @@
     "waiting": "等待可验证的 runtime 激活"
   },
   "desktopRequired": {
-    "description": "此处仍可校验 manifest，但构建、安装和激活本地插件代码需要 Cognia 桌面端。",
+    "description": "「清单校验与脚手架」视图里仍可校验清单，但构建、安装和激活本地插件代码需要 Cognia 桌面端。",
+    "openValidator": "校验清单",
     "title": "Runtime 激活需要桌面端"
   },
   "diagnostics": {
@@ -46,6 +48,15 @@
     "details": "详情",
     "empty": "还没有日志。",
     "filter": "{pluginId} 的结构化日志，generation {generation}",
+    "levelFilter": "日志级别",
+    "levels": {
+      "all": "全部",
+      "debug": "调试",
+      "error": "错误",
+      "info": "信息",
+      "warn": "警告"
+    },
+    "noMatch": "该级别下没有日志。",
     "title": "运行时日志",
     "unverified": "正在显示 {pluginId} 的全部 generation。尚未验证过任何一次激活，这些行可能来自上一次加载。",
     "wasmDrainFailed": "无法读取 WASM 宿主的日志记录：",
@@ -68,11 +79,6 @@
     "installing": "安装中",
     "quiescing": "卸载旧 runtime",
     "verifying": "验证中"
-  },
-  "tabs": {
-    "activity": "活动",
-    "advanced": "高级诊断",
-    "diagnostics": "诊断"
   },
   "timeline": {
     "ariaLabel": "当前尝试阶段"

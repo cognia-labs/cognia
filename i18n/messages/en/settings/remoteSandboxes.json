@@ -91,6 +91,8 @@
       "domain": "Sandbox domain",
       "templatePrefix": "Template prefix",
       "templateBuildTimeout": "Template build timeout (seconds)",
+      "maxHotIdle": "Idle sandboxes to keep running",
+      "maxHotIdleHint": "Leave blank to disable automatic pausing. Set 0 to pause all eligible idle persistent sandboxes. Paused sandboxes still count toward the concurrency limit.",
       "delegatedRegistries": "Registries E2B may pull from with your credentials",
       "delegatedRegistriesHint": "One registry host per line. E2B builds templates on its own servers, so a private image's pull credential is handed to it only for the registries listed here; any other private image is refused."
     },
@@ -116,7 +118,15 @@
       "nodeSelector": "Node selector",
       "nodeSelectorPlaceholder": "key=value, one per line",
       "serviceAccount": "Service account",
-      "podReadyTimeout": "Ready timeout (seconds)"
+      "podReadyTimeout": "Ready timeout (seconds)",
+      "maxConcurrentPrepares": "Concurrent preparations",
+      "maxConcurrentPreparesHint": "Enter 3–8 or leave blank for 4. Starts and standby fills share this limit on each host. Raising it can increase CPU and memory use and slow down starts when Pod capacity is tight.",
+      "singleInitBundleDigest": "Agent bundle digest for one init container",
+      "singleInitBundleDigestHint": "Enter the digest of a bundle verified to support install --stage all. Only a matching pinned bundle uses one init container. Leave blank to keep three.",
+      "prewarmSecs": "Standby Pod lifetime (seconds)",
+      "prewarmSecsHint": "Leave blank to disable prewarming. Enter 10–300 to keep single-use Pods ready for matching runs. Standby Pods consume cluster resources.",
+      "prewarmMaxPods": "Maximum standby Pods",
+      "prewarmMaxPodsHint": "Enter 1–4 or leave blank for 1. When prewarming is enabled, this provider adjusts the count based on demand and available capacity."
     },
     "problem": {
       "id_invalid": "Use 1–32 lowercase letters, digits or dashes, starting with a letter or digit, and not “local”.",
@@ -130,6 +140,7 @@
       "registry_invalid": "“{entry}” is not a registry host.",
       "namespace_invalid": "Use a DNS label: lowercase letters, digits and dashes, up to 63.",
       "name_invalid": "Use a DNS name: lowercase letters, digits, dashes and dots.",
+      "bundle_digest_invalid": "Enter sha256: followed by 64 lowercase hexadecimal characters.",
       "node_selector_invalid": "“{entry}” is not a key=value label."
     },
     "cancel": "Cancel",

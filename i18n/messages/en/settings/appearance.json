@@ -837,6 +837,20 @@
     "label": "Navigation icon style",
     "ordinary": "Ordinary"
   },
+  "seasonal": {
+    "ambientEffectLabel": "Ambient viewport effect",
+    "composerDecorationLabel": "Composer decoration",
+    "description": "Declarative frost, top-rim snowdrift, and gentle snowfall layers — works with built-in Glacier Winter and plugin seasonal packs.",
+    "hideSnow": "Hide snow",
+    "intensityLabel": "Particle density",
+    "none": "None",
+    "scaleWithContextHint": "Subtly deepens the composer top-rim snowdrift as the conversation context grows.",
+    "scaleWithContextLabel": "Scale snowdrift with context usage",
+    "showComposerSnowHint": "Show snowfall and snowdrift above the message composer.",
+    "showComposerSnowLabel": "Show composer snow",
+    "showSnow": "Show snow",
+    "title": "Seasonal & ambient effects"
+  },
   "stylePack": {
     "packs": {
       "sharp": {
@@ -883,8 +897,10 @@
     "applyPartial": "Applied “{name}” ({applied} applied; skipped: {skipped}).",
     "applySkippedAll": "Could not apply “{name}” (skipped: {skipped}).",
     "applySuccess": "Applied theme pack “{name}”.",
-    "description": "One-click bundles contributed by plugins — theme, fonts, wallpaper, density, radius, and motion applied together.",
-    "empty": "No theme packs available. Enable a plugin that contributes themePacks to see them here.",
+    "builtinSection": "Built-in theme packs",
+    "description": "One-click bundles contributed by Cognia and plugins — theme, fonts, wallpapers, frosted surfaces, seasonal effects, density, and radius applied together.",
+    "empty": "No plugin theme packs available. Enable a plugin that contributes themePacks to see them here.",
+    "pluginSection": "Plugin theme packs",
     "title": "Theme packs"
   },
   "title": "Appearance",
