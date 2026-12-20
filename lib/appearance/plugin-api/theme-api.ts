@@ -66,6 +66,12 @@ function getThemeState(): ThemeState {
   const colorPreset = store.colorTheme
   const customThemeId = store.activeCustomThemeId
   const activePluginThemeId = store.activePluginThemeId
+  const activeThemePackId = store.settings?.activeThemePackId ?? null
+  const activeCustomTheme = customThemeId
+    ? store.customThemes.find((theme) => theme.id === customThemeId)
+    : null
+  const activeThemeSourcePluginId =
+    activeCustomTheme?.sourcePluginId ?? activeCustomTheme?.ownerPluginId ?? null
 
   // A directly-activated plugin theme wins — reflect its palette so plugins
   // reading `getColors()` see what's actually painted.
@@ -84,6 +90,8 @@ function getThemeState(): ThemeState {
         colorPreset,
         customThemeId: null,
         activePluginThemeId,
+        activeThemePackId,
+        activeThemeSourcePluginId: pluginTheme.pluginId ?? null,
         colors: pluginTheme.colors,
         themeSource: "plugin",
         ...applied,
@@ -105,6 +113,8 @@ function getThemeState(): ThemeState {
     colorPreset,
     customThemeId,
     activePluginThemeId: activePluginThemeId ?? null,
+    activeThemePackId,
+    activeThemeSourcePluginId,
     colors: resolved.colors as ThemeColors,
     themeSource: resolved.themeSource,
     ...applied,
@@ -123,6 +133,7 @@ function createThemeChangeKey(state = useSettingsStore.getState()): string {
     accentColor: state.accentColor,
     customThemeId: state.activeCustomThemeId,
     activePluginThemeId: state.activePluginThemeId,
+    activeThemePackId: state.settings?.activeThemePackId ?? null,
     activeCustomTheme,
     density: applied.density,
     motion: applied.motion,

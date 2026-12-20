@@ -272,6 +272,77 @@ export interface DrawFrameOptions {
   scale: number
 }
 
+export interface AmbientParticleDrawArgs {
+  x: number
+  y: number
+  size: number
+  rotation: number
+  shape: "flake" | "dot" | "petal" | "star" | "spark"
+  color: string
+  alpha: number
+  seed?: number
+}
+
+/**
+ * Draw one ambient / composer-local particle reusing the exact same geometric
+ * shape primitives (`traceFlake`, `tracePetal`, `tracePolygonStar`) as the
+ * pointer-effect layer. Keeps all seasonal and pointer snow/petal/star visuals
+ * on one shared canvas renderer.
+ */
+export function drawAmbientParticle(
+  ctx: CanvasRenderingContext2D,
+  args: AmbientParticleDrawArgs
+): void {
+  const clampedAlpha = Math.min(Math.max(args.alpha, 0), 1)
+  if (clampedAlpha <= 0.002 || args.size <= 0) return
+
+  const [r, g, b] = toRgbTriple(args.color)
+  const paint = `rgba(${r}, ${g}, ${b}, ${clampedAlpha.toFixed(3)})`
+
+  ctx.save()
+  ctx.translate(args.x, args.y)
+  if (args.rotation !== 0) ctx.rotate(args.rotation)
+
+  switch (args.shape) {
+    case "flake": {
+      traceFlake(ctx, args.size)
+      ctx.strokeStyle = paint
+      ctx.lineWidth = Math.max(0.75, args.size * 0.2)
+      ctx.lineCap = "round"
+      ctx.stroke()
+      break
+    }
+    case "petal": {
+      tracePetal(ctx, args.size)
+      ctx.fillStyle = paint
+      ctx.fill("evenodd")
+      break
+    }
+    case "star": {
+      tracePolygonStar(ctx, 4, args.size * (1 + (args.seed ?? 0.3) * 0.35), args.size * 0.32)
+      ctx.fillStyle = paint
+      ctx.fill()
+      break
+    }
+    case "spark": {
+      tracePolygonStar(ctx, 4, args.size, args.size * 0.14)
+      ctx.fillStyle = paint
+      ctx.fill()
+      break
+    }
+    case "dot":
+    default: {
+      ctx.beginPath()
+      ctx.arc(0, 0, args.size, 0, Math.PI * 2)
+      ctx.fillStyle = paint
+      ctx.fill()
+      break
+    }
+  }
+
+  ctx.restore()
+}
+
 /** Clear and repaint the whole overlay for one frame. */
 export function drawFrame(
   ctx: CanvasRenderingContext2D,

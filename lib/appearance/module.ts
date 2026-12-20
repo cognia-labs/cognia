@@ -29,10 +29,17 @@ export default defineHostModule({
   // density and motion appliers the chat list and theme packs drive, contrast
   // helpers, and the VS Code theme parsers the extension installer reads.
   api: [
+    "components/appearance/ambient-effect-layer.tsx",
+    "components/appearance/composer-decoration-layer.tsx",
+    "lib/appearance/ambient-effect-registry.ts",
     "lib/appearance/background-fit.ts",
+    "lib/appearance/component-style-registry.ts",
+    "lib/appearance/composer-decoration-registry.ts",
     "lib/appearance/contrast.ts",
+    "lib/appearance/cursor/effects/effect-renderer.ts",
     "lib/appearance/density-applier.tsx",
     "lib/appearance/derive-variant.ts",
+    "lib/appearance/effects/ambient-particle-sim.ts",
     "lib/appearance/lock-screen-preferences.ts",
     "lib/appearance/motion-applier.tsx",
     "lib/appearance/presets.ts",

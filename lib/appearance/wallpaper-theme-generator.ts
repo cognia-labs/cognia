@@ -306,12 +306,15 @@ export async function analyzeWallpaperSource(
   try {
     const imageUrl = extractCssUrl(css)
     const image = await loadImage(imageUrl)
+    // SVGs without explicit `width`/`height` attributes can report `naturalWidth === 0`.
+    // Fall back to declared source metadata or a 16:9 ratio instead of producing NaN.
+    const naturalW =
+      image.naturalWidth > 0 ? image.naturalWidth : source.width > 0 ? source.width : 16
+    const naturalH =
+      image.naturalHeight > 0 ? image.naturalHeight : source.height > 0 ? source.height : 9
     const height = Math.max(
       MIN_SAMPLE_HEIGHT,
-      Math.min(
-        MAX_SAMPLE_HEIGHT,
-        Math.round((SAMPLE_WIDTH * image.naturalHeight) / image.naturalWidth)
-      )
+      Math.min(MAX_SAMPLE_HEIGHT, Math.round((SAMPLE_WIDTH * naturalH) / naturalW))
     )
     const canvas = document.createElement("canvas")
     canvas.width = SAMPLE_WIDTH

@@ -84,6 +84,15 @@ export const BUILTIN_GRADIENT_PRESETS: Wallpaper[] = [
     kind: "gradient",
     css: "radial-gradient(circle at 80% 12%, #ffd166 0%, transparent 22%), radial-gradient(circle at 30% 40%, #3b5bb5 0%, transparent 50%), linear-gradient(180deg, #0d1330 0%, #060a1e 100%)",
   }),
+  // ── Glacier Winter paired backdrops ───────────────────────────────────────
+  preset("gradient-glacier-dark", "Glacier Aurora · Dark", {
+    kind: "gradient",
+    css: "radial-gradient(ellipse 68% 50% at 24% 0%, rgba(56, 189, 248, 0.22) 0%, transparent 65%), radial-gradient(ellipse 58% 46% at 86% 10%, rgba(129, 140, 248, 0.16) 0%, transparent 70%), radial-gradient(ellipse 60% 42% at 50% 100%, rgba(186, 230, 253, 0.12) 0%, transparent 70%), linear-gradient(180deg, #09111d 0%, #070a0f 100%)",
+  }),
+  preset("gradient-glacier-light", "Alabaster Frost · Light", {
+    kind: "gradient",
+    css: "radial-gradient(ellipse 66% 48% at 20% 0%, rgba(56, 189, 248, 0.18) 0%, transparent 65%), radial-gradient(ellipse 54% 44% at 85% 8%, rgba(99, 102, 241, 0.11) 0%, transparent 68%), radial-gradient(ellipse 58% 40% at 50% 100%, rgba(14, 165, 233, 0.10) 0%, transparent 70%), linear-gradient(180deg, #eef6fc 0%, #f5f9fd 100%)",
+  }),
 ]
 
 /** Solid colors — handy for unobtrusive monochrome backgrounds. */
@@ -139,19 +148,36 @@ export function withAllWallpapers(
 }
 
 /**
+ * Resolve which wallpaper id should paint for the current theme variant.
+ * Paired `activeIds[variant]` wins when set; falls back to `activeId`.
+ */
+export function resolveEffectiveWallpaperId(
+  background: Pick<BackgroundSettings, "enabled" | "activeId" | "activeIds">,
+  variant?: "light" | "dark"
+): string | null {
+  if (!background.enabled) return null
+  if (variant && background.activeIds) {
+    const paired = background.activeIds[variant]
+    if (typeof paired === "string" && paired.length > 0) return paired
+  }
+  return background.activeId ?? null
+}
+
+/**
  * The wallpaper actually being painted, or null when the layer is off, nothing
  * is selected, or the selection points at a deleted row. The one lookup the
  * applier, the legibility guard and wallpaper-driven auto light/dark share, so
  * they cannot disagree about which image is up.
  */
 export function findActiveWallpaper(
-  background: Pick<BackgroundSettings, "enabled" | "activeId">,
+  background: Pick<BackgroundSettings, "enabled" | "activeId" | "activeIds">,
   userWallpapers: Wallpaper[] | undefined,
-  pluginWallpapers?: Wallpaper[]
+  pluginWallpapers?: Wallpaper[],
+  variant?: "light" | "dark"
 ): Wallpaper | null {
-  if (!background.enabled || !background.activeId) return null
+  const effectiveId = resolveEffectiveWallpaperId(background, variant)
+  if (!effectiveId) return null
   return (
-    withAllWallpapers(userWallpapers, pluginWallpapers).find((w) => w.id === background.activeId) ??
-    null
+    withAllWallpapers(userWallpapers, pluginWallpapers).find((w) => w.id === effectiveId) ?? null
   )
 }

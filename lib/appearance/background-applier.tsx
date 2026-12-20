@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { useTheme } from "next-themes"
 import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
 import { ensureBootCapability } from "@/lib/boot/capabilities"
@@ -21,7 +22,12 @@ import {
 import { planTransition } from "@/lib/appearance/wallpaper-transition"
 import { prefersReducedMotion } from "@/lib/appearance/reduced-motion"
 import { DEFAULT_WALLPAPER_ROTATION } from "@/types/appearance/wallpaper-rotation"
-import { findActiveWallpaper, isBuiltinPresetId, withAllWallpapers } from "@/lib/appearance/presets"
+import {
+  findActiveWallpaper,
+  isBuiltinPresetId,
+  resolveEffectiveWallpaperId,
+  withAllWallpapers,
+} from "@/lib/appearance/presets"
 import { getWindowRole, isSecondaryOverlayRole } from "@/lib/platform/window-role"
 import { useWallpaperRotation } from "@/hooks/appearance/use-wallpaper-rotation"
 import { writeLockScreenPreferences } from "@/lib/appearance/lock-screen-preferences"
@@ -64,6 +70,9 @@ export function BackgroundApplier(): null {
   const customCssScope = useSettingsStore((s) => s.customCssScope)
   const lockScreen = useSettingsStore((s) => s.lockScreen)
   const localAccountId = useAccountStore((s) => s.unlockedAccountId)
+  const { resolvedTheme } = useTheme()
+  const variant: "light" | "dark" | undefined =
+    resolvedTheme === "light" ? "light" : resolvedTheme === "dark" ? "dark" : undefined
 
   const pluginWallpapers = useSyncExternalStore(
     subscribePluginWallpapers,
@@ -81,19 +90,29 @@ export function BackgroundApplier(): null {
   // alongside the new wallpaper id used to decode the old image and cache its
   // analysis under the new wallpaper's key.
   const [painted, setPainted] = useState<{ id: string; css: string } | null>(null)
-  const { enabled: bgEnabled, activeId } = background
+  const { enabled: bgEnabled, activeId, activeIds } = background
+  const effectiveActiveId = resolveEffectiveWallpaperId(
+    { enabled: bgEnabled, activeId, activeIds },
+    variant
+  )
   const activeWallpaper = useMemo(
-    () => findActiveWallpaper({ enabled: bgEnabled, activeId }, wallpapers, pluginWallpapers),
-    [bgEnabled, activeId, wallpapers, pluginWallpapers]
+    () =>
+      findActiveWallpaper(
+        { enabled: bgEnabled, activeId, activeIds },
+        wallpapers,
+        pluginWallpapers,
+        variant
+      ),
+    [bgEnabled, activeId, activeIds, wallpapers, pluginWallpapers, variant]
   )
 
   // When a persisted plugin wallpaper is selected under an on-demand boot
   // profile, request `plugin-runtime` so its contribution registers and paints.
   useEffect(() => {
-    if (bgEnabled && activeId?.startsWith("plugin-") && !activeWallpaper) {
+    if (bgEnabled && effectiveActiveId?.startsWith("plugin-") && !activeWallpaper) {
       void ensureBootCapability("plugin-runtime").catch(() => undefined)
     }
-  }, [bgEnabled, activeId, activeWallpaper])
+  }, [bgEnabled, effectiveActiveId, activeWallpaper])
 
   const matchedPaintedCss =
     painted && activeWallpaper && painted.id === activeWallpaper.id ? painted.css : null
@@ -119,6 +138,7 @@ export function BackgroundApplier(): null {
 
     void applyBackground({
       background,
+      variant,
       wallpapers,
       pluginWallpapers,
       previousId: paintedIdRef.current,
@@ -147,7 +167,7 @@ export function BackgroundApplier(): null {
     return () => {
       cancelled = true
     }
-  }, [background, wallpapers, pluginWallpapers])
+  }, [background, variant, wallpapers, pluginWallpapers])
 
   useEffect(() => {
     const pending = pendingRef
@@ -168,7 +188,7 @@ export function BackgroundApplier(): null {
   useEffect(() => {
     if (!localAccountId) return
     const resolvedSettings = { ...DEFAULT_LOCK_SCREEN, ...(lockScreen ?? {}) }
-    const activeWallpaperId = background.enabled ? background.activeId : null
+    const activeWallpaperId = background.enabled ? effectiveActiveId : null
     const neededIds = new Set<string>()
     if (activeWallpaperId && !isBuiltinPresetId(activeWallpaperId)) {
       neededIds.add(activeWallpaperId)
@@ -191,7 +211,7 @@ export function BackgroundApplier(): null {
     localAccountId,
     lockScreen,
     background.enabled,
-    background.activeId,
+    effectiveActiveId,
     wallpapers,
     pluginWallpapers,
   ])
@@ -201,6 +221,7 @@ export function BackgroundApplier(): null {
 
 interface ApplyArgs {
   background: BackgroundSettings
+  variant?: "light" | "dark"
   wallpapers: Wallpaper[]
   pluginWallpapers: Wallpaper[]
   previousId: string | null
@@ -219,6 +240,7 @@ interface ApplyArgs {
 async function applyBackground(args: ApplyArgs): Promise<void> {
   const {
     background,
+    variant,
     wallpapers,
     pluginWallpapers,
     previousId,
@@ -238,14 +260,15 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
     return
   }
 
-  if (!background.enabled || !background.activeId) {
+  const effectiveId = resolveEffectiveWallpaperId(background, variant)
+  if (!background.enabled || !effectiveId) {
     disableBackground(body)
     onApplied(null, null, null)
     return
   }
 
   const list = withAllWallpapers(wallpapers, pluginWallpapers)
-  const wallpaper = list.find((w) => w.id === background.activeId)
+  const wallpaper = list.find((w) => w.id === effectiveId)
   if (!wallpaper) {
     disableBackground(body)
     onApplied(null, null, null)
@@ -276,7 +299,7 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
     reducedMotion: prefersReducedMotion(),
   })
 
-  const isSwap = previousId !== null && previousId !== background.activeId
+  const isSwap = previousId !== null && previousId !== effectiveId
   const animate = isSwap && rotation.enabled && plan.effective !== "none"
 
   body.style.setProperty(VAR_BLUR, `${background.blurPx}px`)
@@ -307,7 +330,7 @@ async function applyBackground(args: ApplyArgs): Promise<void> {
 
   applyScrim(body, { needsScrim, scope: background.scope })
 
-  onApplied(cssValue, background.activeId, wallpaper.source)
+  onApplied(cssValue, effectiveId, wallpaper.source)
 }
 
 function disableBackground(body: HTMLElement): void {

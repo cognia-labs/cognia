@@ -51,6 +51,7 @@ export const APPEARANCE_CONFIG_KEYS = [
   "autoMode",
   "monacoLink",
   "activeThemePackId",
+  "seasonalEffects",
   // ADR-0114 / ADR-0127: `messageDisplay` supersedes `agentFlowMode`; both are
   // exported so an old config still round-trips its legacy value while a new
   // one carries the live preference.
@@ -88,6 +89,7 @@ export const APPEARANCE_EXPORT_SCOPE_KEYS: Record<
     "activeCustomThemeId",
     "importedVscodeThemes",
     "activeThemePackId",
+    "seasonalEffects",
   ],
   layout: [
     "stylePack",
@@ -385,6 +387,47 @@ function validateAppearanceKey(
       if (value === null || typeof value === "string") return { ok: true, value }
       issues.push({ path, message: `expected string or null, got ${describeType(value)}` })
       return { ok: false }
+
+    case "seasonalEffects": {
+      if (!isPlainObject(value)) {
+        issues.push({ path, message: `expected object, got ${describeType(value)}` })
+        return { ok: false }
+      }
+      let ok = true
+      for (const field of ["enabled", "hideComposerSnow", "scaleSnowdriftWithContext"] as const) {
+        if (value[field] !== undefined && typeof value[field] !== "boolean") {
+          issues.push({
+            path: `${path}.${field}`,
+            message: `expected boolean, got ${describeType(value[field])}`,
+          })
+          ok = false
+        }
+      }
+      for (const field of ["ambientEffectId", "composerDecorationId"] as const) {
+        if (
+          value[field] !== undefined &&
+          value[field] !== null &&
+          typeof value[field] !== "string"
+        ) {
+          issues.push({
+            path: `${path}.${field}`,
+            message: `expected string or null, got ${describeType(value[field])}`,
+          })
+          ok = false
+        }
+      }
+      if (
+        value.intensity !== undefined &&
+        (typeof value.intensity !== "number" ||
+          !Number.isFinite(value.intensity) ||
+          value.intensity < 0.2 ||
+          value.intensity > 2)
+      ) {
+        issues.push({ path: `${path}.intensity`, message: "expected number between 0.2 and 2" })
+        ok = false
+      }
+      return ok ? { ok: true, value } : { ok: false }
+    }
 
     case "importedVscodeThemes": {
       if (!Array.isArray(value)) {
