@@ -48,12 +48,8 @@ import {
   type LibrarySmartCollection,
 } from "@/lib/db/files-library-types"
 import { sameFilesSection } from "@/lib/files-library/deep-link"
-import {
-  FILES_TYPE_GROUPS,
-  type FilesEntry,
-  type FilesSection,
-  type FilesTypeGroup,
-} from "@/lib/files-library/types"
+import { FILES_TYPE_GROUPS, type FilesEntry } from "@/lib/files-library/types"
+import { type FilesSection, type FilesTypeGroup } from "@/types/files-library/places"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 

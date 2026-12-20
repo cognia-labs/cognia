@@ -13,7 +13,8 @@ import {
   sortFilesEntries,
   type FilesQuery,
 } from "./filter"
-import type { FilesEntry, FilesSection } from "./types"
+import type { FilesEntry } from "./types"
+import type { FilesSection } from "@/types/files-library/places"
 
 function entry(overrides: Partial<FilesEntry> & Pick<FilesEntry, "key">): FilesEntry {
   return {

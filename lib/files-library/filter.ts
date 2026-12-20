@@ -24,14 +24,16 @@ import {
   isTrashSection,
   isVideoEntry,
   type FilesEntry,
-  type FilesLens,
   type FilesModifiedWithin,
   type FilesProjectScope,
-  type FilesSection,
   type FilesSizeBand,
   type FilesSort,
-  type FilesTypeGroup,
 } from "./types"
+import {
+  type FilesLens,
+  type FilesSection,
+  type FilesTypeGroup,
+} from "@/types/files-library/places"
 
 export interface FilesFilters {
   /** Empty = every format. */

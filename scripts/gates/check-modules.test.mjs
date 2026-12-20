@@ -1141,6 +1141,39 @@ test("validateUiManifest checks effects: named once each, loaded lazily", () => 
 const contract = (id, map = "PortMap") =>
   `export interface Port { x: 1 }\ndeclare module "@/lib/modules/ports" {\n  interface ${map} {\n    "${id}": Port\n  }\n}\n`
 
+test("G5: a port contract imports packages, types/**, foundation and kernel code only", () => {
+  const result = run({
+    [OWNERSHIP_FILE]: ownership({
+      modules: "kernel",
+      utils: "foundation",
+      pet: "module",
+      shell: "shell",
+    }),
+    "lib/modules/define.ts": DEFINE,
+    "types/modules/ports/pet.ts": [
+      'import type { Mood } from "@/types/pet/mood"',
+      'import type { Clock } from "@/lib/utils/clock"',
+      'import type { Registry } from "@/lib/modules/registry"',
+      'import type { Shape } from "@cognia/pet-contract/shape"',
+      'import type { Brain } from "@/lib/pet/brain"',
+      'import type { Frame } from "@/components/shell/frame"',
+      contract("pet"),
+    ].join("\n"),
+    "types/pet/mood.ts": "export type Mood = 1\n",
+    "lib/utils/clock.ts": "export type Clock = 1\n",
+    "lib/modules/registry.ts": "export type Registry = 1\n",
+    "lib/pet/brain.ts": "export type Brain = 1\n",
+    "components/shell/frame.tsx": "export type Frame = 1\n",
+  })
+  assert.deepEqual(
+    result.errors.filter((e) => e.includes("the port contract imports")),
+    [
+      'G5 types/modules/ports/pet.ts: the port contract imports lib/pet/brain.ts, code of the module "pet"; declare the shape in the contract, a package or types/**',
+      'G5 types/modules/ports/pet.ts: the port contract imports components/shell/frame.tsx, code of the shell "shell"; declare the shape in the contract, a package or types/**',
+    ]
+  )
+})
+
 test("declaredPorts reads one port per contract file under types/modules/ports/", () => {
   const sources = {
     "types/modules/ports/speech.ts": contract("speech"),

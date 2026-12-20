@@ -13,13 +13,12 @@ import {
   FILES_LENSES,
   FILES_MODIFIED_WITHIN,
   FILES_SIZE_BANDS,
-  type FilesLens,
   type FilesModifiedWithin,
   type FilesProjectScope,
-  type FilesSection,
   type FilesSizeBand,
   type FilesSort,
 } from "@/lib/files-library/types"
+import { type FilesLens, type FilesSection } from "@/types/files-library/places"
 import { persistLocalStorage } from "@/stores/persist-storage"
 import type { TeamShareAccessTarget } from "@/types/modules/ports/team-files"
 

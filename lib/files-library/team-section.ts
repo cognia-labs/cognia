@@ -14,7 +14,7 @@
 import type { TeamFileView } from "@/types/team-files"
 
 import type { FilesHeldBack } from "./ops"
-import type { FilesLens, FilesSection, FilesTeamSection } from "./types"
+import type { FilesLens, FilesSection, FilesTeamSection } from "@/types/files-library/places"
 
 const TEAM_FOLDER_PREFIX = "team-folder:"
 

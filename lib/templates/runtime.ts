@@ -25,11 +25,8 @@ import {
 import { isPublisherTrusted } from "@/lib/db/trusted-publishers"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { loadPort } from "@/lib/modules/ports"
-import {
-  createFullDomainAdapters,
-  type AgentTeamTemplatePort,
-  type FullDomainTemplatePorts,
-} from "./adapters"
+import { createFullDomainAdapters, type FullDomainTemplatePorts } from "./adapters"
+import { type AgentTeamTemplatePort } from "@/types/modules/ports/squad-templates"
 import { templateCatalog, type TemplateCatalog } from "./catalog"
 import type { TemplateJson } from "./contracts"
 import type { TemplateRepository } from "./repository"

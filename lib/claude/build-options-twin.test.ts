@@ -49,7 +49,7 @@ import { contextSourcesOf } from "@/lib/ai/agent/execution/contributions/context
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { readTwinInjectLog, __resetTwinInjectLog } from "@/lib/twin/runtime/inject-log"
 import type { Character } from "@cognia/agent-config-types"
-import type { TwinRuntimeDepsForBuild } from "./build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { IVectorStore } from "@cognia/vector/store"
 
 const dbFixture = createDbTestFixture()

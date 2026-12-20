@@ -60,7 +60,10 @@
  *                  providers and slash commands. Since M3, a tool name is
  *                  declared by one module, and every per-call tool is on the
  *                  sidecar's `PER_CALL_PLUGIN_TOOL_NAMES`; one module at most
- *                  places a context section in the `identity` slot.
+ *                  places a context section in the `identity` slot. A port
+ *                  contract (`types/modules/ports/`) imports packages,
+ *                  `types/**`, the foundation and the kernel, never a
+ *                  module's or a shell's code.
  *   G6 cycles      `dependsOn` across manifests is acyclic (blocking), the
  *                  largest strongly connected component of the headless
  *                  owner graph (value imports among lib/, stores/ and
@@ -94,6 +97,7 @@ import { createContext, importsIn, resolveModule } from "./convergence/counter.m
 import {
   GENERATED_FILES,
   GENERATOR,
+  contractFiles,
   declaredPorts,
   portContractErrors,
   lazyEntries,
@@ -995,6 +999,27 @@ export function portsAskedFor(sourceFile, isReaderModule) {
 }
 
 /**
+ * G5: a port contract states the port in its own terms. It may import a
+ * package, `types/**`, the foundation and the kernel, never a module's or a
+ * shell's code: the contract stands in front of the implementation, so it
+ * cannot need it to be read or extracted.
+ */
+export function portContractImportErrors(ctx, files, owners) {
+  const errors = []
+  for (const { file } of contractFiles(files))
+    for (const record of importsIn(ctx, file)) {
+      const target = resolveModule(ctx, record.spec, file)
+      if (!target || target.startsWith("types/")) continue
+      const owner = owners.get(target)
+      if (owner && (owner.class === "module" || owner.class === "shell"))
+        errors.push(
+          `G5 ${file}: the port contract imports ${target}, code of the ${owner.class} "${owner.owner}"; declare the shape in the contract, a package or types/**`
+        )
+    }
+  return errors
+}
+
+/**
  * Ports (G4, G5). A manifest module's `requires` names exactly the ports its
  * files ask for (with or without `?`), and a port it requires without `?` has
  * an active provider. A module does not require a port it provides.
@@ -1890,6 +1915,7 @@ export function computeModules(ctx) {
     ...dependsOnErrors(manifests, registry),
     ...registryErrors(ctx, manifests),
     ...portErrors(ctx, manifests, owners),
+    ...portContractImportErrors(ctx, files, owners),
     ...promptContributionErrors(ctx, manifests, owners),
     ...perCallToolErrors(ctx, manifests),
   ]

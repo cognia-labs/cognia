@@ -4,6 +4,7 @@ import type {
   AgentTeamTask,
 } from "@cognia/plugin-contract/types/agent/agent-team"
 import { isCredentialKey } from "./contracts"
+import type { AgentTeamTemplatePort } from "@/types/modules/ports/squad-templates"
 import { interpolateTemplatePayload, resolveTemplateInputs } from "./interpolate"
 import { diffPayload } from "./payload-diff"
 import type {
@@ -12,11 +13,7 @@ import type {
   TemplateJson,
   TemplateValidationIssue,
 } from "./contracts"
-import type {
-  TemplateDomainAdapter,
-  TemplateInstantiationResult,
-  TemplatePreflightPlan,
-} from "./service"
+import type { TemplateDomainAdapter, TemplatePreflightPlan } from "./service"
 
 export interface AgentTeamProjectionInput {
   team: AgentTeam
@@ -89,22 +86,6 @@ export type AgentTeamTemplatePayload = {
     metadata?: TemplateJson
   }>
   twinSlots: AgentTeamTwinSlot[]
-}
-
-export interface AgentTeamTemplatePort {
-  createTeam(
-    input: Record<string, unknown>
-  ): { id: string; leadId?: string } | Promise<{ id: string; leadId?: string }>
-  addTeammate(input: Record<string, unknown>): { id: string } | Promise<{ id: string }>
-  createTask(input: Record<string, unknown>): { id: string } | Promise<{ id: string }>
-  deleteTeam(teamId: string): void | Promise<void>
-  updateTeammate?(teammateId: string, patch: Record<string, unknown>): void | Promise<void>
-  snapshot(resourceIds: Array<{ domain: string; id: string }>): TemplateJson | Promise<TemplateJson>
-  update?(
-    resourceIds: Array<{ domain: string; id: string }>,
-    payload: TemplateJson
-  ): TemplateInstantiationResult | Promise<TemplateInstantiationResult>
-  isActive?(resourceIds: Array<{ domain: string; id: string }>): boolean | Promise<boolean>
 }
 
 export interface CrudTemplatePort {

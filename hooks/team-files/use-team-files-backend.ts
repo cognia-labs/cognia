@@ -30,7 +30,8 @@ import {
   teamParentPath,
   teamViewForLens,
 } from "@/lib/files-library/team-section"
-import type { FilesEntry, FilesLens, FilesTeamSection } from "@/lib/files-library/types"
+import type { FilesEntry } from "@/lib/files-library/types"
+import type { FilesLens, FilesTeamSection } from "@/types/files-library/places"
 import { isCapacitor } from "@/lib/platform/detect"
 import type { TeamFilesClient } from "@/lib/team-files/client"
 import { isTeamFilesError } from "@/lib/team-files/errors"

@@ -21,7 +21,8 @@ import {
 } from "@/lib/files-library/filter"
 import { childLibraryFolders } from "@/lib/files-library/folder-tree"
 import { teamSectionFolderId } from "@/lib/files-library/team-section"
-import type { FilesEntry, FilesSection } from "@/lib/files-library/types"
+import type { FilesEntry } from "@/lib/files-library/types"
+import type { FilesSection } from "@/types/files-library/places"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"
 

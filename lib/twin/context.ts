@@ -25,7 +25,7 @@
  */
 
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { ContextContribution } from "@/lib/modules/manifest-types"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import type { TwinIdentitySources } from "@/types/twin/context-sources"

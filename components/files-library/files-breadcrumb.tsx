@@ -28,7 +28,7 @@ import {
 } from "@/lib/db/files-library-types"
 import { libraryFolderPath } from "@/lib/files-library/folder-tree"
 import { teamFolderId } from "@/lib/files-library/team-section"
-import type { FilesSection, FilesTeamSection } from "@/lib/files-library/types"
+import type { FilesSection, FilesTeamSection } from "@/types/files-library/places"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
 

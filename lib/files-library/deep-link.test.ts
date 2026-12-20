@@ -8,7 +8,8 @@ import {
   sameFilesSection,
   serializeFilesSection,
 } from "./deep-link"
-import { FILES_LENSES, FILES_TYPE_GROUPS, type FilesSection } from "./types"
+import { FILES_LENSES, FILES_TYPE_GROUPS } from "./types"
+import { type FilesSection } from "@/types/files-library/places"
 
 function params(query: string) {
   return new URLSearchParams(query)

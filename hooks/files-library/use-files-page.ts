@@ -19,12 +19,8 @@ import type { LibraryFolder, LibrarySmartCollection } from "@/lib/db/files-libra
 import { extractMatchSnippet } from "@/lib/files-library/text-index"
 import { matchesLens, matchesProject, matchesSection } from "@/lib/files-library/filter"
 import type { FilesFolderMeta, FilesOps, FilesTrashedFolder } from "@/lib/files-library/ops"
-import {
-  isTrashSection,
-  type FilesEntry,
-  type FilesLens,
-  type FilesSection,
-} from "@/lib/files-library/types"
+import { isTrashSection, type FilesEntry } from "@/lib/files-library/types"
+import { type FilesLens, type FilesSection } from "@/types/files-library/places"
 import { hasLocalWorkspaceFiles } from "@/lib/files-library/workspace-files-io"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { useProjectStore } from "@/stores/project/project-store"

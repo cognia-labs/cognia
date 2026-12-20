@@ -36,7 +36,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
-import type { FilesLens, FilesSection } from "@/lib/files-library/types"
+import type { FilesLens, FilesSection } from "@/types/files-library/places"
 
 export type FilesEmptyCopy =
   | "search"

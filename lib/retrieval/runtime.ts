@@ -13,7 +13,7 @@
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import { createVectorStore, type IVectorStore } from "@cognia/vector/store"
-import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { RetrievalSettings } from "@/types/retrieval/settings"
 import { isRetrievalEmbeddingReady } from "./embedding-readiness"
 import { createLlmRerankScorer, lexicalRerankScorer } from "./rerank"

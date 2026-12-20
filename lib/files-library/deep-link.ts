@@ -13,13 +13,12 @@
 
 import { ROOT_LIBRARY_FOLDER_ID } from "@/lib/db/files-library-types"
 
+import { FILES_LENSES, FILES_TYPE_GROUPS } from "./types"
 import {
-  FILES_LENSES,
-  FILES_TYPE_GROUPS,
   type FilesLens,
   type FilesSection,
   type FilesTypeGroup,
-} from "./types"
+} from "@/types/files-library/places"
 
 export interface FilesLocation {
   section?: FilesSection

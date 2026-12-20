@@ -26,7 +26,7 @@
 import type { Character } from "@cognia/agent-config-types"
 import { hasNoLeakingPii } from "@cognia/redact"
 import type { TwinRerankerGuard } from "@/lib/twin/runtime/apply-twin-context"
-import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { TwinSettings } from "@cognia/plugin-contract/types/twin/index"
 import type { TeamTwinSummary } from "../team-run-context"
 import {

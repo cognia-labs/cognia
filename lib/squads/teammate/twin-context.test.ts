@@ -4,7 +4,7 @@ import {
   applyTeammateTwinContext,
   searchTwinKnowledge,
 } from "./twin-context"
-import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import { estimateFallbackTokens } from "@/lib/ai/tokens/fallback-estimator"
 import type { IVectorStore } from "@cognia/vector/store"
 import {

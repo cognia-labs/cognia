@@ -18,7 +18,7 @@ import type {
   SendMessageInput,
   TeamTaskStatus,
 } from "@cognia/plugin-contract/types/agent/agent-team"
-import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { ConcurrencyController } from "@/lib/workflow/runtime/concurrency-controller"
 import type { ModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
 import type { TeammatePool } from "./teammate/teammate-pool"

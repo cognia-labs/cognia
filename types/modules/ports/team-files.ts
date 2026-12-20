@@ -10,7 +10,7 @@
 // module inactive) there is no team location, no save entry and no picker.
 
 import type { ComponentType, ReactNode } from "react"
-import type { FilesLens, FilesSection, FilesTeamSection } from "@/lib/files-library/types"
+import type { FilesLens, FilesSection, FilesTeamSection } from "@/types/files-library/places"
 import type { TeamFileRunInput } from "@/types/team-files"
 
 export interface TeamFilesPlacesProps {

@@ -565,7 +565,7 @@ export async function buildAgentBoundContext(
   grants: readonly AgentCapabilityGrantV1[] | undefined
 ): Promise<{
   retrievalUserMessage?: string
-  twinDeps?: import("@/lib/claude/build-options").TwinRuntimeDepsForBuild
+  twinDeps?: import("@/types/modules/ports/retrieval-runtime").TwinRuntimeDepsForBuild
   twinUserMessage?: string
 }> {
   const grantKnowledge = foldCapabilityGrants(grants)?.knowledgeBases?.add ?? []

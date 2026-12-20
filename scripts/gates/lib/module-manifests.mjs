@@ -776,7 +776,7 @@ export function portEntries(source) {
 }
 
 /** The contract files: `types/modules/ports/<id>.ts`, tests and declarations aside. */
-function contractFiles(files) {
+export function contractFiles(files) {
   const found = []
   for (const file of files) {
     if (!file.startsWith(PORTS_DIR)) continue

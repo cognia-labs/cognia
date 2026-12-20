@@ -23,7 +23,7 @@
 
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-context"
-import type { TwinRuntimeDepsForBuild } from "@/lib/claude/build-options"
+import type { TwinRuntimeDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 
 /**
  * Resolve the per-run memory read-runtime.

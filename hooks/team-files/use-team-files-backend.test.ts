@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { OrgCapabilities, OrgCapabilitiesResult } from "@/lib/collab/capabilities"
 import { teamFolderId } from "@/lib/files-library/team-section"
-import type { FilesLens, FilesTeamSection } from "@/lib/files-library/types"
+import type { FilesLens, FilesTeamSection } from "@/types/files-library/places"
 import { TeamFilesClient } from "@/lib/team-files/client"
 import { TEAM_FILES_HELD_BACK } from "@/lib/team-files/files-entries"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"

@@ -16,7 +16,8 @@ import { useTranslations } from "next-intl"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { isFilesLens } from "@/lib/files-library/deep-link"
 import { teamViewForLens } from "@/lib/files-library/team-section"
-import { FILES_LENSES, isTrashSection, type FilesLens } from "@/lib/files-library/types"
+import { FILES_LENSES, isTrashSection } from "@/lib/files-library/types"
+import { type FilesLens } from "@/types/files-library/places"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 export interface FilesLensOption {
