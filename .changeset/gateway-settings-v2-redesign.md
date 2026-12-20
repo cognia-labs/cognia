@@ -1,0 +1,5 @@
+---
+"cognia-next": minor
+---
+
+Inbound Gateway settings v2 overhaul: added a persistent service header (live status, one-click endpoint copy, and start/stop control) and `old → new` restart diff pills, turned Overview into a focused command deck (active OpenAI/Anthropic/Gemini/Ollama surfaces, health attention pills, P50/P95 latency sparkline, and window cost), promoted Client Connect into a dedicated panel with Rust-accurate pre-apply config diff previews and 5-protocol snippets, consolidated Reliability and Upstream Protection into a 4-sub-tab Routing & Protection panel surfacing `streamHeaderTimeoutSecs` and an outbound payload strip preview, added live `/v1/models` and text privacy previews under Exposure & Privacy, enhanced API Keys (presets, health summary, filtering, export command copy), Request Log (status breakdown bar, quick filter chips, inline failover waterfall), Route Tickets (status filters, inline budget bars), and Custom Config (live field diffs and restart pre-check), while removing the superseded reliability and upstream panels and unused gateway i18n keys.
