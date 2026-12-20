@@ -27,9 +27,10 @@ spec:
           type: RuntimeDefault
       # Production: set `runtimeClassName: gvisor` via the tenant overlay
       # (cluster/runtimeclass-gvisor.yaml must be applied first).
-      # Grants pods create/attach for the k8s exec backend (runner Pods);
-      # inert while COGNIA_EXEC_BACKEND stays local-process.
+      # ADR-0272 F13: no Kubernetes SA token or Pod RBAC by default when
+      # execution is disabled; enable ../components/execution-namespace to opt in.
       serviceAccountName: cognia-server
+      automountServiceAccountToken: false
       containers:
         - name: cognia-server
           image: ghcr.io/cognia-labs/cognia-server:latest-full

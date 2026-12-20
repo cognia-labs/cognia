@@ -174,6 +174,7 @@ test("a first owner claims the deployment through GitHub, then invites a second 
   await signInWithGitHub(ownerContext, owner)
   await expect(owner.getByTestId("cloud-sign-in-person")).toContainText("Ada Owner")
 
+  await owner.getByTestId("cloud-sign-in-tab-claim").click()
   await owner.getByTestId("cloud-sign-in-credential").fill(credential)
   await owner.getByTestId("cloud-sign-in-org-name").fill("E2E Org")
   await owner.getByTestId("cloud-sign-in-claim-submit").click()

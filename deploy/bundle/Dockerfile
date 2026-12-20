@@ -133,9 +133,10 @@ COPY --from=musl /opt/cognia/musl /opt/cognia/musl
 COPY --from=manifest /out/bundle-manifest.json /opt/cognia/bundle-manifest.json
 # The installer refuses absolute or escaping symlinks and special files; run
 # every stage once so a bad tree fails here, not in someone's sandbox.
-RUN /opt/cognia/bin/cognia-sandboxd install --stage core --from /opt/cognia --to /tmp/check \
-    && /opt/cognia/bin/cognia-sandboxd install --stage libc --libc glibc --from /opt/cognia --to /tmp/check \
-    && /opt/cognia/bin/cognia-sandboxd install --stage libc --libc musl --from /opt/cognia --to /tmp/check \
+RUN /opt/cognia/bin/cognia-sandboxd install --stage all --from /opt/cognia --to /tmp/check \
+    && test -s /tmp/check/.cognia-stage-core \
+    && test -s /tmp/check/.cognia-stage-glibc \
+    && test -s /tmp/check/.cognia-stage-musl \
     && rm -rf /tmp/check
 
 FROM scratch

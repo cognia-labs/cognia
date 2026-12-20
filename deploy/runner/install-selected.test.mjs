@@ -355,7 +355,7 @@ test("The server's Full installer installs every master pin exactly, without ove
     assert.match(log, /install -g --ignore-scripts/)
     assert.match(
       log,
-      /rebuild -g --foreground-scripts --allow-scripts=@anthropic-ai\/claude-code,opencode-ai @anthropic-ai\/claude-code opencode-ai/
+      /rebuild -g --foreground-scripts --allow-scripts=@anthropic-ai\/claude-code,@opencode\/cli @anthropic-ai\/claude-code @opencode\/cli/
     )
     // Reviewed optional dependencies are dropped from under the package that
     // declared them; its other dependencies stay.

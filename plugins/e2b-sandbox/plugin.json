@@ -2,7 +2,7 @@
   "id": "cognia-e2b-sandbox",
   "name": "E2B Sandbox",
   "nameKey": "manifest.name",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "assets/icon.png",
   "description": "Adds the E2B MCP server preset (code execution in ephemeral Firecracker microVM sandboxes via @e2b/mcp-server), E2B connection settings, a /sandbox status report, and a Sandboxes panel. Workspace provisioning and the microVM execution tier are inactive in this build: the e2b SDK is not bundled.",
   "descriptionKey": "manifest.description",
@@ -25,11 +25,17 @@
   },
   "permissions": [
     "native:process",
+    "settings:read",
+    "settings:write",
     "secrets:read",
     "secrets:write",
     "extension:ui",
     "session:read"
   ],
+  "permissionJustifications": {
+    "settings:read": "Reads this plugin's connection settings and listens for changes.",
+    "settings:write": "Clears the API key field after the key is stored in the OS keyring."
+  },
   "configSchema": {
     "type": "object",
     "properties": {

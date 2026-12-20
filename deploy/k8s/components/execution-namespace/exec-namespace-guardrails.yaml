@@ -51,7 +51,6 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: cognia-server
-    namespace: cognia-ctrl
 ---
 apiVersion: v1
 kind: ResourceQuota

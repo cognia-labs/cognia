@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { authorizeRuntimeOperation, resolveMemberRuntimePartition } from "./member-partition.mjs"
 
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate)
@@ -118,6 +119,9 @@ export class AgentSupervisor {
     killGraceMs = 5_000,
     reapPollMs = 25,
     platform = process.platform,
+    deploymentMode = hostEnv.COGNIA_DEPLOYMENT_MODE ?? "single-user",
+    partitionBaseDir = hostEnv.COGNIA_WORKSPACE_PARTITIONS_DIR ??
+      path.join(path.resolve(workspaceRoot), ".partitions"),
   } = {}) {
     this.workspaceRoot = path.resolve(workspaceRoot)
     this.onEvent = onEvent
@@ -125,9 +129,19 @@ export class AgentSupervisor {
     this.killGraceMs = killGraceMs
     this.reapPollMs = reapPollMs
     this.platform = platform
+    this.multiTenant = /^(multi[-_]?tenant|cloud)$/i.test(String(deploymentMode).trim())
+    this.partitionBaseDir = path.resolve(partitionBaseDir)
     this.agents = new Map()
     this.completed = new Set()
     this.closing = false
+  }
+
+  resolveMemberPartition(coords) {
+    return resolveMemberRuntimePartition({
+      baseDir: this.partitionBaseDir,
+      mode: this.multiTenant ? "multi-tenant" : "single-user",
+      ...coords,
+    })
   }
 
   async spawn({
@@ -138,12 +152,42 @@ export class AgentSupervisor {
     cwd = this.workspaceRoot,
     outputStream = false,
     rawStdout = false,
+    partition = null,
+    partitionTicket = null,
   } = {}) {
     if (typeof id !== "string" || id.length === 0) {
       throw supervisorError("agent_id_required", "agent id is required")
     }
     if (this.closing) {
       throw supervisorError("agent_supervisor_closing", "agent supervisor is shutting down")
+    }
+    if (this.multiTenant || partition) {
+      const resolved = this.resolveMemberPartition(partition ?? {})
+      if (this.multiTenant && !partitionTicket) {
+        throw supervisorError(
+          "runtime_ticket_required",
+          "Multi-tenant agent spawn requires an audience-bound partitionTicket"
+        )
+      }
+      if (partitionTicket) {
+        const verdict = authorizeRuntimeOperation({
+          audience: partitionTicket.audience,
+          operation: "agent.spawn",
+          ticketPartitionKey: partitionTicket.partitionKey,
+          targetPartitionKey: resolved.partitionKey,
+          ticketRevoked: Boolean(partitionTicket.revoked),
+          expiresAtMs: partitionTicket.expiresAtMs,
+        })
+        if (!verdict.allowed) {
+          throw supervisorError(verdict.code, `Multi-tenant agent spawn refused: ${verdict.code}`)
+        }
+      }
+      env = {
+        ...env,
+        HOME: resolved.rootDir,
+        TMPDIR: resolved.tmpDir,
+        COGNIA_MEMBER_PARTITION_KEY: resolved.partitionKey,
+      }
     }
     const previous = this.agents.get(id)
     if (previous && !TERMINAL_STATES.has(previous.state)) {
@@ -290,14 +334,28 @@ export class AgentSupervisor {
     await record.done
   }
 
-  async killAll() {
+  async killAll({ internalShutdown = false } = {}) {
+    if (this.multiTenant && !internalShutdown) {
+      const verdict = authorizeRuntimeOperation({
+        audience: "agent",
+        operation: "agent.kill-all",
+        ticketPartitionKey: "multi-tenant",
+        targetPartitionKey: "multi-tenant",
+      })
+      if (!verdict.allowed) {
+        throw supervisorError(
+          verdict.code,
+          "agent.kill-all is forbidden in multi-tenant workspace runtime"
+        )
+      }
+    }
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
   }
 
   /** Runtime shutdown: refuse new agents, then stop every running one. */
   async close() {
     this.closing = true
-    await this.killAll()
+    await this.killAll({ internalShutdown: true })
   }
 
   status(id) {

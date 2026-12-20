@@ -223,6 +223,8 @@ VALID_CAPABILITIES = (
     "theme-pack",
     "fonts",
     "wallpapers",
+    "composer-decoration",
+    "ambient-effect",
     "quick-action",
     "cli-tools",
     "pi-package",
@@ -414,6 +416,12 @@ CAPABILITY_FIELDS = {
     "wallpapers": [
         "wallpapers",
     ],
+    "composer-decoration": [
+        "composerDecorations",
+    ],
+    "ambient-effect": [
+        "ambientEffects",
+    ],
     "quick-action": [
         "quickActions",
     ],
@@ -526,6 +534,8 @@ CAPABILITY_SUPPORT = {
     "theme-pack": "supported",
     "fonts": "supported",
     "wallpapers": "supported",
+    "composer-decoration": "supported",
+    "ambient-effect": "supported",
     "quick-action": "supported",
     "cli-tools": "supported",
     "pi-package": "supported",
@@ -609,6 +619,8 @@ CAPABILITY_INTRODUCED_VERSIONS = {
     "theme-pack": "0.1.0",
     "fonts": "0.1.0",
     "wallpapers": "0.1.0",
+    "composer-decoration": "0.1.0",
+    "ambient-effect": "0.1.0",
     "quick-action": "0.1.0",
     "cli-tools": "0.1.0",
     "pi-package": "0.1.0",
@@ -692,6 +704,8 @@ CAPABILITY_MINIMUM_HOST_VERSIONS = {
     "theme-pack": "0.1.0",
     "fonts": "0.1.0",
     "wallpapers": "0.1.0",
+    "composer-decoration": "0.1.0",
+    "ambient-effect": "0.1.0",
     "quick-action": "0.1.0",
     "cli-tools": "0.1.0",
     "pi-package": "0.1.0",
@@ -1108,6 +1122,20 @@ MANIFEST_CONTRIBUTIONS = [
         "field": "wallpapers",
         "capabilities": [
             "wallpapers",
+        ],
+        "execution": "host",
+    },
+    {
+        "field": "composerDecorations",
+        "capabilities": [
+            "composer-decoration",
+        ],
+        "execution": "host",
+    },
+    {
+        "field": "ambientEffects",
+        "capabilities": [
+            "ambient-effect",
         ],
         "execution": "host",
     },
@@ -3664,6 +3692,22 @@ PLUGIN_POINT_CONTRACTS = [
     },
     {
         "id": "appearance.density-preset",
+        "kind": "runtime",
+        "stability": "stable",
+        "status": "implemented",
+        "introducedIn": "0.5.0",
+        "permission": "extension:ui",
+    },
+    {
+        "id": "appearance.composer-decoration",
+        "kind": "runtime",
+        "stability": "stable",
+        "status": "implemented",
+        "introducedIn": "0.5.0",
+        "permission": "extension:ui",
+    },
+    {
+        "id": "appearance.ambient-effect",
         "kind": "runtime",
         "stability": "stable",
         "status": "implemented",

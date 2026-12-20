@@ -71,6 +71,66 @@ test.describe("web — main chat lifecycle", () => {
     await anthropic.stop()
   })
 
+  test("dictation previews revisions, formats just the spoken text and restores it on demand", async ({
+    page,
+  }) => {
+    const transcript = "先确认日期再通知同事"
+    const formatted = "先确认日期。\n再通知同事。"
+    anthropic.setMessagesScenario({ kind: "canned", text: JSON.stringify({ text: formatted }) })
+    await setCogniaSettings(page, {
+      dictation: { source: "browser", autoFormat: true, style: "paragraphs" },
+      composerAssistance: {
+        model: { enabled: true, providerOverride: "anthropic", model: "claude-haiku-4-5-20251001" },
+      },
+    })
+    await page.evaluate(() => {
+      class Recognizer extends EventTarget {
+        start() {
+          this.dispatchEvent(new Event("start"))
+          this.emit("先确认日", false)
+        }
+        emit(transcript: string, isFinal: boolean) {
+          const result = Object.assign([{ transcript }], { isFinal })
+          this.dispatchEvent(
+            Object.assign(new Event("result"), { resultIndex: 0, results: [result] })
+          )
+        }
+        stop() {
+          this.emit("先确认日期再通知同事", true)
+          this.dispatchEvent(new Event("end"))
+        }
+        abort() {
+          this.dispatchEvent(new Event("end"))
+        }
+      }
+      Object.defineProperty(window, "SpeechRecognition", { value: Recognizer, configurable: true })
+    })
+    const composer = await openNewChat(page)
+    await composer.fill("备注：")
+    await page.getByRole("button", { name: "More controls", exact: true }).first().click()
+    await page.getByRole("button", { name: "Start voice input", exact: true }).click()
+    await expect(page.getByText("先确认日", { exact: true })).toBeVisible()
+    await expect(composer).toHaveValue("备注：")
+    expect(anthropic.messagesCalls).toHaveLength(0)
+    await page.getByRole("button", { name: "Stop recording", exact: true }).click()
+    await expect(composer).toHaveValue("备注：" + formatted, { timeout: 20_000 })
+    expect(anthropic.messagesCalls).toHaveLength(1)
+    expect(JSON.stringify(anthropic.messagesCalls[0].messages)).not.toContain("备注")
+    // Closing More unmounts its controls. The toast must still restore this
+    // welcome draft while the original textarea is mounted and unchanged.
+    await page.getByRole("button", { name: "More controls", exact: true }).first().click()
+    await expect(page.getByRole("button", { name: "Voice settings", exact: true })).toHaveCount(0)
+    await page.getByRole("button", { name: "Restore transcript", exact: true }).click()
+    await expect(composer).toHaveValue("备注：" + transcript)
+    await page.getByRole("button", { name: "More controls", exact: true }).first().click()
+    await page.getByRole("button", { name: "Voice settings", exact: true }).click()
+    await expect(page.getByRole("switch", { name: "Format after dictation" })).toBeChecked()
+    await expect(page.getByRole("combobox", { name: "Recognition engine" })).toHaveText(
+      "Browser · Live"
+    )
+    await expect(page.getByRole("combobox", { name: "Formatting style" })).toHaveText("Paragraphs")
+  })
+
   test("@critical accumulates two durable turns in one conversation", async ({ page }) => {
     const composer = await openNewChat(page)
 

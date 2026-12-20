@@ -1,8 +1,27 @@
 # Dedicated execution-plane namespace component (ADR-0272 F13).
 # Separates runner/sandbox Pods from the control-plane namespace so untrusted
 # member workloads cannot read control Secrets, reach control Services, or
-# inherit control Pod specs.
+# inherit control Pod specs, and opts cognia-server into SA token mounting
+# strictly when Kubernetes runner execution is enabled.
+#
+# Note: keeps `egress-deny-metadata` intact on the control-plane namespace while
+# `exec-namespace-guardrails.yaml` enforces default-deny on execution Pods.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - exec-namespace-guardrails.yaml
+patches:
+  - target:
+      kind: StatefulSet
+      name: cognia-server
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/automountServiceAccountToken
+        value: true
+  - target:
+      kind: ServiceAccount
+      name: cognia-server
+    patch: |-
+      - op: replace
+        path: /automountServiceAccountToken
+        value: true

@@ -148,6 +148,12 @@ describe("e2b-sandbox manifest", () => {
     expect(packagedManifest.description).not.toMatch(/computer use/i)
   })
 
+  it("declares permission to watch settings and clear the key after keyring storage", () => {
+    expect(packagedManifest.permissions).toEqual(
+      expect.arrayContaining(["settings:read", "settings:write", "secrets:read", "secrets:write"])
+    )
+  })
+
   it("says the MCP preset needs its own key, since the plugin key cannot reach it", () => {
     const apiKey = packagedManifest.configSchema.properties.apiKey
     expect(apiKey.secret).toBe(true)

@@ -21,8 +21,8 @@ services:
   cognia-server:
     environment:
       COGNIA_ENVIRONMENT_BASELINE_FILE: /etc/cognia/environment-baseline.json
-      # ADR-0272 F04: preserve explicit 7 quota variables when layering runtime-environment.
-      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-/workspace-roots}
+      # ADR-0272 F04: preserve explicit 7 quota variables without masking unset workspace roots.
+      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-}
       COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX:-8}
       COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES:-5368709120}
       COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS:-8000}

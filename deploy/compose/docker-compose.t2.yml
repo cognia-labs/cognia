@@ -40,10 +40,11 @@ services:
       context: ../../
       dockerfile: deploy/docker/Dockerfile.docker-proxy
     environment:
-      # ADR-0272 F03: control-plane-only Unix socket (no shared-network TCP 2375).
+      # ADR-0272 F03: control-plane-only Unix socket gated by SO_PEERCRED for cognia-server UID 10001.
       COGNIA_DOCKER_PROXY_LISTEN: unix:///run/cognia-docker-proxy/docker.sock
       COGNIA_DOCKER_PROXY_UPSTREAM: unix:///var/run/docker.sock
-      COGNIA_DOCKER_PROXY_SOCKET_MODE: ${COGNIA_DOCKER_PROXY_SOCKET_MODE:-0660}
+      COGNIA_DOCKER_PROXY_ALLOWED_UIDS: ${COGNIA_DOCKER_PROXY_ALLOWED_UIDS:-10001}
+      COGNIA_DOCKER_PROXY_SOCKET_MODE: ${COGNIA_DOCKER_PROXY_SOCKET_MODE:-0666}
       COGNIA_DOCKER_PROXY_MAX_CONCURRENT: ${COGNIA_DOCKER_PROXY_MAX_CONCURRENT:-64}
       COGNIA_DOCKER_PROXY_REQUIRE_UNIX: ${COGNIA_DOCKER_PROXY_REQUIRE_UNIX:-true}
       COGNIA_DEPLOYMENT_MODE: ${COGNIA_DEPLOYMENT_MODE:-single-user}
@@ -94,8 +95,9 @@ services:
       COGNIA_SANDBOX_POOL_ENABLED: ${COGNIA_SANDBOX_POOL_ENABLED:-true}
       # ADR-0272 F03: control-plane Unix socket mounted solely into cognia-server.
       DOCKER_HOST: unix:///run/cognia-docker-proxy/docker.sock
-      # ADR-0272 F04: explicit 7-variable quota passthrough.
-      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-/workspace-roots}
+      # ADR-0272 F04: explicit 7-variable quota passthrough (preserve unset COGNIA_WORKSPACE_ROOTS_DIR
+      # so workspace_root_unconfigured fail-closed behavior is never masked).
+      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-}
       COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX:-8}
       COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES:-5368709120}
       COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS:-8000}
@@ -130,7 +132,7 @@ services:
       - cognia_workspaces:/workspaces
       - cognia_workspace_roots:/workspace-roots
       - cognia_runtime_secrets:/runtime-secrets:ro
-      - cognia_docker_proxy_socket:/run/cognia-docker-proxy:ro
+      - cognia_docker_proxy_socket:/run/cognia-docker-proxy
 
   workspace-runtime-default:
     profiles: [remote-browser]

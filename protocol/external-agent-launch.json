@@ -109,7 +109,12 @@
         "prefixes": ["OPENCODE_"],
         "secret": ["OPENCODE_CONFIG_CONTENT"]
       },
-      "stateRoots": [".config/opencode", ".local/share/opencode"],
+      "stateRoots": [
+        ".config/opencode",
+        ".local/share/opencode",
+        ".local/state/opencode",
+        ".cache/opencode"
+      ],
       "isolation": {
         "env": {
           "OPENCODE_CONFIG_DIR": "config/opencode",
@@ -117,8 +122,18 @@
           "XDG_STATE_HOME": "state",
           "XDG_CACHE_HOME": "cache"
         },
-        "sharedRoots": [".config/opencode", ".local/share/opencode"],
-        "denyReadable": [".config/opencode", ".local/share/opencode"]
+        "sharedRoots": [
+          ".config/opencode",
+          ".local/share/opencode",
+          ".local/state/opencode",
+          ".cache/opencode"
+        ],
+        "denyReadable": [
+          ".config/opencode",
+          ".local/share/opencode",
+          ".local/state/opencode",
+          ".cache/opencode"
+        ]
       }
     },
     {

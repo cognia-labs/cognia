@@ -12,8 +12,8 @@
     "@github/copilot": "1.0.84",
     "@google/gemini-cli": "0.74.0",
     "@openai/codex": "0.178.0",
+    "@opencode/cli": "2.6.4",
     "@qwen-code/qwen-code": "0.30.3",
-    "cline": "3.0.76",
-    "opencode-ai": "1.19.6"
+    "cline": "3.0.76"
   }
 }

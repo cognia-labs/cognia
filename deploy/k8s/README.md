@@ -128,3 +128,53 @@ envsubst` and apply it in the same namespace. Each rendered runtime receives
   mounts it read-only and reports it on `/v1/health` (`agentBundle`).
   Without it cognia-server refuses each routed agent before it starts
   (`workspace_runtime_command_missing`).
+
+## Preload sandbox images on an eligible node
+
+Run [prefetch-sandbox-images.mjs](./prefetch-sandbox-images.mjs) from the
+repository root before a planned burst on the Kubernetes sandbox provider
+(ADR-0221). Leave it out of interactive startup. The Job costs time, registry
+bandwidth and node disk space even when no one subsequently uses the images.
+
+Use an operator kubeconfig for a dedicated tenant namespace. The caller needs
+only create, get and delete on namespaced batch Jobs. No change to the server's
+Role is required. Use a node and RuntimeClass supporting
+[Kubernetes image volumes](https://kubernetes.io/docs/reference/storage/volume-types/#image).
+The feature is [enabled by default in Kubernetes 1.35](https://v1-35.docs.kubernetes.io/blog/2025/12/17/kubernetes-v1-35-release/).
+Confirm support on the actual worker runtime before relying on a cache hit.
+
+Set `SANDBOX_IMAGE` and `AGENT_BUNDLE_IMAGE` to the exact approved provider
+references. Set `BUSYBOX_IMAGE` to a separately trusted helper containing
+`/bin/busybox`. All three must be registry-qualified and pinned by SHA-256
+digest. The example renders JSON locally. Append `--execute` to launch it.
+
+```sh
+node deploy/k8s/prefetch-sandbox-images.mjs \
+  --namespace "$TENANT_NAMESPACE" --node "$WORKER_NODE" \
+  --image "$SANDBOX_IMAGE" --bundle "$AGENT_BUNDLE_IMAGE" \
+  --helper "$BUSYBOX_IMAGE" --deadline 180
+```
+
+- Match the provider's optional `--runtime-class`, `--service-account`,
+  repeated `--selector key=value` and repeated `--pull-secret name`. Use
+  names of existing pull Secrets. Never pass registry passwords on the CLI.
+- Each invocation targets one node through scheduler affinity. Normal taints,
+  resource checks and the provider's selectors still apply. Run serially on
+  selected nodes within the operator's quota. No background refill runs.
+- Only the helper executes, as UID 65532 with all capabilities dropped,
+  a read-only root and no service account token. Both target images are
+  read-only volumes. No user code, source checkout, host path, container
+  socket or privileged agent is needed. Use a namespace with default-deny
+  egress and no automatic sidecar injection.
+- Requests and limits are 10m CPU, 16 MiB RAM and 16 MiB ephemeral storage.
+  Budget the image layers separately on the node. The deadline is 1–3600
+  seconds. The Job has zero retry budget, with
+  [automatic cleanup](https://kubernetes.io/docs/concepts/workloads/controllers/job/#ttl-mechanism-for-finished-jobs)
+  60 seconds after termination as a backstop. Completion, failure and
+  interruption request foreground deletion using the original Job UID.
+- Success prints the Job identity, node, image digests and elapsed time.
+  Verify the next sandbox's `Pulled` events on the same node. Cache entries
+  may be evicted and credentials may need revalidation.
+  [Image pull policy](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy)
+  and provider admission remain unchanged. If the Job fails, inspect namespace
+  events. Do not relax isolation or run the tenant image's entrypoint to warm it.

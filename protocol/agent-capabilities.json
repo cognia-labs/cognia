@@ -1191,7 +1191,7 @@
           }
         }
       },
-      "note": "Current stable @opencode/client 2.0.0 /api contract; no V1 or beta fallback. Native SDK operations are exposed separately from the canonical chat surface.",
+      "note": "Current stable @opencode/client V2 /api contract; no V1 or beta fallback. Native SDK operations are exposed separately from the canonical chat surface.",
       "capabilities": {
         "streaming": {
           "level": "native",
@@ -1274,8 +1274,8 @@
           "evidence": "protocol-spec"
         },
         "subagents.native": {
-          "level": "unknown",
-          "evidence": "none"
+          "level": "native",
+          "evidence": "adapter-code"
         },
         "steer": {
           "level": "native",
@@ -1319,9 +1319,8 @@
           "evidence": "none"
         },
         "input.elicitation": {
-          "level": "unsupported",
-          "evidence": "protocol-spec",
-          "reasonKey": "noProtocolSlot"
+          "level": "native",
+          "evidence": "adapter-code"
         },
         "input.dialog": {
           "level": "unknown",
@@ -1386,9 +1385,8 @@
           "evidence": "none"
         },
         "models.list": {
-          "level": "unsupported",
-          "evidence": "protocol-spec",
-          "reasonKey": "noProtocolSlot"
+          "level": "native",
+          "evidence": "adapter-code"
         },
         "web.search": {
           "level": "unknown",

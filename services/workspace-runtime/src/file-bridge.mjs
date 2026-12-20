@@ -7,15 +7,7 @@ import crypto from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 
-function isWithin(root, candidate) {
-  const relative = path.relative(root, candidate)
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
-}
-
-function safeFilename(value) {
-  const name = path.basename(String(value)).replace(/[\0/\\]/g, "_")
-  return name || "download"
-}
+import { isWithin, safeFilename } from "./local-files.mjs"
 
 /** Scoped filesystem bridge handling file read, write, and upload staging for browser sessions. */
 export class WorkspaceFileBridge {

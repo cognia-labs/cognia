@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { authorizeRuntimeOperation, resolveMemberRuntimePartition } from "./member-partition.mjs"
+import { AgentSupervisor } from "./supervisor.mjs"
 
 test("isolates two members in the same org and workspace into disjoint profiles, downloads, and bearers", () => {
   const a = resolveMemberRuntimePartition({
@@ -96,4 +97,31 @@ test("enforces observe/control/agent ticket split, partition binding, and forbid
     }),
     { allowed: false, code: "agent_kill_all_forbidden_in_multi_tenant" }
   )
+})
+
+test("multi-tenant AgentSupervisor refuses spawn without partitionTicket and refuses killAll", async () => {
+  const supervisor = new AgentSupervisor({
+    deploymentMode: "multi-tenant",
+    partitionBaseDir: "/tmp/cognia-test-partitions",
+  })
+  await assert.rejects(
+    () =>
+      supervisor.spawn({
+        id: "run-1",
+        command: "node",
+        args: ["-v"],
+        partition: {
+          orgId: "org_acme",
+          memberId: "usr_alice",
+          workspaceId: "ws_core",
+          sessionGeneration: 1,
+        },
+      }),
+    (err) => err.code === "runtime_ticket_required"
+  )
+  await assert.rejects(
+    () => supervisor.killAll(),
+    (err) => err.code === "agent_kill_all_forbidden_in_multi_tenant"
+  )
+  await supervisor.close()
 })

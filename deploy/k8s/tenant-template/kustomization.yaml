@@ -27,8 +27,11 @@ namespace: cognia-tenant-CHANGE-ME
 resources:
   - ../base
   # - runners/pvc.yaml
-# components:
-#   - ../components/egress-deny-metadata
+components:
+  # ADR-0272 F13: remove blanket default-egress allow-all by default in tenant overlays.
+  - ../components/egress-deny-metadata
+  # Uncomment when enabling Kubernetes runner Pods in a dedicated execution namespace:
+  # - ../components/execution-namespace
 configMapGenerator:
   - name: cognia-config
     literals:

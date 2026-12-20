@@ -9,6 +9,7 @@ import crypto from "node:crypto"
 import http from "node:http"
 
 import { resolveCommand } from "./agent-commands.mjs"
+import { authorizeRuntimeOperation } from "./member-partition.mjs"
 import { PRIVATE_PROTOCOL_VERSION, protocolEnvelope } from "./protocol.mjs"
 
 const MAX_CONTROL_BODY_BYTES = 4 * 1024 * 1024
@@ -419,6 +420,37 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
   }
   return async (type, payload) => {
     const safePayload = payload ?? {}
+    const multiTenant =
+      Boolean(supervisor?.multiTenant) ||
+      /^(multi[-_]?tenant|cloud)$/i.test(String(process.env.COGNIA_DEPLOYMENT_MODE ?? "").trim())
+    if (multiTenant && type === "agent.kill-all") {
+      throw Object.assign(
+        new Error(
+          "Multi-tenant runtime operation denied: agent_kill_all_forbidden_in_multi_tenant"
+        ),
+        { code: "agent_kill_all_forbidden_in_multi_tenant" }
+      )
+    }
+    if (multiTenant && !safePayload.partitionTicket) {
+      throw Object.assign(new Error("Multi-tenant runtime operation requires partitionTicket"), {
+        code: "runtime_ticket_required",
+      })
+    }
+    if (safePayload.partitionTicket) {
+      const verdict = authorizeRuntimeOperation({
+        audience: safePayload.partitionTicket.audience,
+        operation: type,
+        ticketPartitionKey: safePayload.partitionTicket.partitionKey,
+        targetPartitionKey: safePayload.targetPartitionKey,
+        ticketRevoked: Boolean(safePayload.partitionTicket.revoked),
+        expiresAtMs: safePayload.partitionTicket.expiresAtMs,
+      })
+      if (!verdict.allowed) {
+        throw Object.assign(new Error(`Multi-tenant runtime operation denied: ${verdict.code}`), {
+          code: verdict.code,
+        })
+      }
+    }
     browser.assertSessionOperation?.(safePayload.sessionId, type, safePayload)
     const operation = Object.hasOwn(operations, type) ? operations[type] : undefined
     if (!operation)
