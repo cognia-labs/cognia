@@ -10,7 +10,6 @@ import path from "node:path"
 import type { TranscriptEntry, TranscriptFs } from "../../agent/transcript"
 import {
   __resetSessionSummariesForTesting,
-  listSessions,
   listSessionsAsync,
   runSliced,
   SUMMARY_INDEX_FILE,
@@ -38,13 +37,13 @@ const transcriptFs: TranscriptFs = {
   },
 }
 
-describe("listSessions", () => {
-  it("times its directory, index and stat reads as disk reads for /doctor (G06)", () => {
+describe("listSessionsAsync", () => {
+  it("times its directory, index and stat reads as disk reads for /doctor (G06)", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
     try {
       appendTranscript(home, "s", data.ses1[0])
       resetRenderDiagnostics()
-      listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
+      await listSessionsAsync(home, { readdir: (dir) => fs.readdirSync(dir) })
       expect(snapshotRenderDiagnostics().phases.diskReadMs?.count).toBeGreaterThanOrEqual(3)
     } finally {
       resetRenderDiagnostics()
@@ -52,17 +51,17 @@ describe("listSessions", () => {
     }
   })
 
-  it("reuses unchanged real summaries and invalidates on append and deletion", () => {
+  it("reuses unchanged real summaries and invalidates on append and deletion", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
-    const read = () => listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
+    const read = () => listSessionsAsync(home, { readdir: (dir) => fs.readdirSync(dir) })
     try {
       appendTranscript(home, "s", data.ses1[0])
-      const first = read()[0]
-      expect(read()[0]).toBe(first)
+      const first = (await read())[0]
+      expect((await read())[0]).toBe(first)
       appendTranscript(home, "s", data.ses1[2])
-      expect(read()[0].turns).toBe(2)
+      expect((await read())[0].turns).toBe(2)
       fs.unlinkSync(path.join(home, "sessions", "s.jsonl"))
-      expect(read()).toEqual([])
+      expect(await read()).toEqual([])
       const index = JSON.parse(
         fs.readFileSync(path.join(home, "sessions", SUMMARY_INDEX_FILE), "utf8")
       )
@@ -72,30 +71,26 @@ describe("listSessions", () => {
     }
   })
 
-  it("starts a new process from the persisted summaries and rereads only changed transcripts", () => {
+  it("starts a new process from the persisted summaries and rereads only changed transcripts", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
-    const read = () => listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })
+    const read = () => listSessionsAsync(home, { readdir: (dir) => fs.readdirSync(dir) })
     const readFile = jest.spyOn(fs, "readFileSync")
     const transcriptReads = () =>
       readFile.mock.calls.filter(([file]) => String(file).endsWith(".jsonl")).length
     try {
       for (const id of ["a", "b", "c"]) appendTranscript(home, id, data.ses1[0])
-      expect(read()).toHaveLength(3)
+      expect(await read()).toHaveLength(3)
       expect(transcriptReads()).toBe(3)
 
       __resetSessionSummariesForTesting()
       readFile.mockClear()
-      expect(
-        read()
-          .map((s) => s.sessionId)
-          .sort()
-      ).toEqual(["a", "b", "c"])
+      expect((await read()).map((s) => s.sessionId).sort()).toEqual(["a", "b", "c"])
       expect(transcriptReads()).toBe(0)
 
       appendTranscript(home, "b", data.ses1[2])
       appendTranscript(home, "d", data.ses2[0])
       readFile.mockClear()
-      const rows = read()
+      const rows = await read()
       expect(transcriptReads()).toBe(2)
       expect(rows.find((s) => s.sessionId === "b")?.turns).toBe(2)
       expect(rows[0].sessionId).toBe("d")
@@ -105,41 +100,41 @@ describe("listSessions", () => {
     }
   })
 
-  it("rebuilds from the transcripts when the persisted summaries are unreadable", () => {
+  it("rebuilds from the transcripts when the persisted summaries are unreadable", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-"))
     try {
       appendTranscript(home, "a", data.ses2[0])
       fs.writeFileSync(path.join(home, "sessions", SUMMARY_INDEX_FILE), "{not json")
       __resetSessionSummariesForTesting()
-      expect(listSessions(home, { readdir: (dir) => fs.readdirSync(dir) })).toEqual([
+      expect(await listSessionsAsync(home, { readdir: (dir) => fs.readdirSync(dir) })).toEqual([
         { sessionId: "a", title: "later session", turns: 1, updatedAt: 9 },
       ])
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
   })
-  it("round-trips encoded IDs even next to a malformed filename", () => {
+  it("round-trips encoded IDs even next to a malformed filename", async () => {
     const read = jest.fn((p: string) =>
       p.endsWith("id%3A1.jsonl") ? JSON.stringify(data.ses2[0]) : null
     )
     expect(
-      listSessions("/home", {
+      await listSessionsAsync("/home", {
         readdir: () => ["bad%.jsonl", "id%3A1.jsonl"],
         transcriptFs: { ...transcriptFs, read },
       })
     ).toEqual([{ sessionId: "id:1", title: "later session", turns: 1, updatedAt: 9 }])
   })
 
-  it("summarizes and sorts sessions by recency", () => {
+  it("summarizes and sorts sessions by recency", async () => {
     const readdir = () => ["ses1.jsonl", "ses2.jsonl", "empty.jsonl", "notes.txt"]
-    const out = listSessions("/home", { readdir, transcriptFs })
+    const out = await listSessionsAsync("/home", { readdir, transcriptFs })
     expect(out).toEqual([
       { sessionId: "ses2", title: "later session", turns: 1, updatedAt: 9 },
       { sessionId: "ses1", title: "first question here", turns: 2, updatedAt: 3 },
     ])
   })
 
-  it("keeps readable sessions when another transcript cannot be read", () => {
+  it("keeps readable sessions when another transcript cannot be read", async () => {
     const faultyFs = {
       ...transcriptFs,
       read: (p: string) => {
@@ -148,21 +143,21 @@ describe("listSessions", () => {
       },
     }
     expect(
-      listSessions("/home", {
+      await listSessionsAsync("/home", {
         readdir: () => ["broken.jsonl", "ses2.jsonl"],
         transcriptFs: faultyFs,
       })
     ).toEqual([{ sessionId: "ses2", title: "later session", turns: 1, updatedAt: 9 }])
   })
 
-  it("returns [] when the sessions dir cannot be read", () => {
+  it("returns [] when the sessions dir cannot be read", async () => {
     const readdir = () => {
       throw new Error("ENOENT")
     }
-    expect(listSessions("/home", { readdir, transcriptFs })).toEqual([])
+    expect(await listSessionsAsync("/home", { readdir, transcriptFs })).toEqual([])
   })
 
-  it("falls back to the first entry and an (empty) title when there is no user turn", () => {
+  it("falls back to the first entry and an (empty) title when there is no user turn", async () => {
     const fs: TranscriptFs = {
       append: () => {},
       mkdirp: () => {},
@@ -172,24 +167,27 @@ describe("listSessions", () => {
           JSON.stringify({ ts: 5, role: "system", content: "note" }),
         ].join("\n") + "\n",
     }
-    const out = listSessions("/home", { readdir: () => ["only.jsonl"], transcriptFs: fs })
+    const out = await listSessionsAsync("/home", {
+      readdir: () => ["only.jsonl"],
+      transcriptFs: fs,
+    })
     expect(out[0]).toEqual({ sessionId: "only", title: "(empty)", turns: 0, updatedAt: 5 })
   })
 
-  it("truncates very long titles", () => {
+  it("truncates very long titles", async () => {
     const long = "x".repeat(100)
     const fs: TranscriptFs = {
       append: () => {},
       mkdirp: () => {},
       read: () => JSON.stringify({ ts: 1, role: "user", content: long }) + "\n",
     }
-    const out = listSessions("/home", { readdir: () => ["s.jsonl"], transcriptFs: fs })
+    const out = await listSessionsAsync("/home", { readdir: () => ["s.jsonl"], transcriptFs: fs })
     expect(out[0].title.endsWith("…")).toBe(true)
     expect(out[0].title.length).toBe(60)
   })
 })
 
-describe("listSessionsAsync (B03)", () => {
+describe("listSessionsAsync slicing (B03)", () => {
   function seedHome(count: number) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "tui-sessions-async-"))
     for (let i = 0; i < count; i++) {
@@ -202,17 +200,6 @@ describe("listSessionsAsync (B03)", () => {
   afterEach(() => {
     jest.restoreAllMocks()
     __resetSessionSummariesForTesting()
-  })
-
-  it("lists exactly what the synchronous scan lists", async () => {
-    const home = seedHome(5)
-    try {
-      const sync = listSessions(home, { readdir })
-      __resetSessionSummariesForTesting()
-      expect(await listSessionsAsync(home, { readdir })).toEqual(sync)
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true })
-    }
   })
 
   it("hands the event loop back between slices of a long scan", async () => {

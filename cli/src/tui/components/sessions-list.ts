@@ -100,21 +100,14 @@ export function titleFrom(content: string): string {
   return oneLine.length > 60 ? oneLine.slice(0, 59) + "…" : oneLine || "(empty)"
 }
 
-export function listSessions(home: string, deps: SessionsListDeps): SessionSummary[] {
-  const scan = scanSessions(home, deps)
-  for (;;) {
-    const step = scan.next()
-    if (step.done) return step.value
-  }
-}
-
 /** How long one slice of a background scan may hold the event loop. */
 const SCAN_SLICE_MS = 8
 
 /**
- * `listSessions` for a periodic refresh: the same scan, handing the event loop
- * back every few milliseconds so keystrokes are not held behind a cold read of
- * a long history. Rejects with the signal's reason once aborted.
+ * Every saved session, newest first. The scan reads each changed transcript,
+ * so it hands the event loop back every few milliseconds: keystrokes are not
+ * held behind a cold read of a long history. Rejects with the signal's reason
+ * once aborted.
  */
 export async function listSessionsAsync(
   home: string,

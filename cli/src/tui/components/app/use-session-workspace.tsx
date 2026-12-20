@@ -518,7 +518,7 @@ function CatalogSidebar({
     // slices that keep keystrokes flowing, and one rescan runs at a time.
     const controller = new AbortController()
     let scanning = false
-    const update = () => setSessions(catalog.list(false))
+    const update = () => setSessions(catalog.list())
     const scan = async () => {
       if (scanning) return
       scanning = true

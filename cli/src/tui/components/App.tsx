@@ -74,7 +74,7 @@ import type { RunInstallResult, InstallMethod } from "../runtime/backend-install
 import { backendIdentity, backendModelMetaTarget } from "../runtime/backend-identity"
 import type { ListDirs } from "./FolderPicker"
 import { trustFolder as defaultTrustFolder } from "../../config/trusted-folders"
-import { listSessions, type ReadDir } from "./sessions-list"
+import { listSessionsAsync, type ReadDir } from "./sessions-list"
 import { recomputeSubagentModelRows } from "../runtime/subagent-models-model"
 import { useAskUserOverlay } from "../hooks/use-ask-user-overlay"
 import { useClipboardImageMonitor } from "../hooks/use-clipboard-image-monitor"
@@ -2608,22 +2608,48 @@ function SessionPane({
   // Past sessions as every list shows them: the title a sidebar rename gave,
   // and archived sessions left out the way the sidebar's "All" view leaves
   // them out (they stay reachable from its Archived tab and `/resume <id>`).
+  // The scan reads every transcript (B05): it runs in slices that hand the
+  // event loop back, so keys are handled while a long or cold history is read.
+  // A newer scan, a new conversation or a panel opened meanwhile retires it.
+  const sessionsScanRef = useRef<AbortController | null>(null)
+  const overlayKindRef = useRef(state.overlay.kind)
+  overlayKindRef.current = state.overlay.kind
   const readSessions = useMemo(() => {
     const fsRead: ReadDir =
       readdir ?? ((dir) => measurePhase("diskRead", () => fs.readdirSync(dir)))
-    return () => {
-      const presentation = workspace.catalog.presentation()
-      return listSessions(home, { readdir: fsRead, ...(transcriptFs ? { transcriptFs } : {}) })
-        .filter((item) => !presentation.get(item.sessionId)?.archived)
-        .map((item) => {
-          const title = presentation.get(item.sessionId)?.title
-          return title ? { ...item, title } : item
-        })
+    return async () => {
+      sessionsScanRef.current?.abort()
+      const controller = new AbortController()
+      sessionsScanRef.current = controller
+      const conversation = conversationRef.current
+      try {
+        const listed = await listSessionsAsync(
+          home,
+          { readdir: fsRead, ...(transcriptFs ? { transcriptFs } : {}) },
+          controller.signal
+        )
+        if (controller.signal.aborted || conversation !== conversationRef.current) return null
+        const presentation = workspace.catalog.presentation()
+        return listed
+          .filter((item) => !presentation.get(item.sessionId)?.archived)
+          .map((item) => {
+            const title = presentation.get(item.sessionId)?.title
+            return title ? { ...item, title } : item
+          })
+      } catch (error) {
+        if (controller.signal.aborted) return null
+        throw error
+      } finally {
+        if (sessionsScanRef.current === controller) sessionsScanRef.current = null
+      }
     }
   }, [home, readdir, transcriptFs, workspace.catalog])
+  useEffect(() => () => sessionsScanRef.current?.abort(), [])
 
-  const openSessions = useCallback(() => {
-    const items = readSessions()
+  const openSessions = useCallback(async () => {
+    const items = await readSessions()
+    // Retired, or the user opened another panel while the list was read.
+    if (items === null || overlayKindRef.current !== "none") return
     if (items.length === 0) {
       dispatch({
         type: "NOTICE",
@@ -2694,7 +2720,8 @@ function SessionPane({
   // the same list and resume path the `/sessions` browser uses.
   const resumeMostRecent = useCallback(
     async (prompt?: string): Promise<ResumeOutcome> => {
-      const items = readSessions()
+      const items = await readSessions()
+      if (items === null) return { kind: "failed" }
       if (items.length === 0) {
         dispatch({
           type: "NOTICE",

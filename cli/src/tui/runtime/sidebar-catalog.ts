@@ -12,7 +12,7 @@ import { realSessionStoreFs as disk } from "../../agent/session-store/paths"
 import { createSessionStore } from "../../agent/session-store/store"
 import { sessionTranscriptPath } from "../../agent/transcript"
 import { realCredentialsFs, writeAtomicFile } from "../../config/credentials"
-import { listSessions, listSessionsAsync } from "../components/sessions-list"
+import { listSessionsAsync } from "../components/sessions-list"
 import type { SessionSummary } from "../state/types"
 import { createCheckpointStore, realCheckpointFs } from "./checkpoint-store"
 import { measurePhase } from "./render-diagnostics"
@@ -208,16 +208,18 @@ export function createSidebarCatalog(home: string, persistent = true) {
   return {
     /** Search what the listed sessions said; absent when nothing is saved. */
     searchBodies,
-    // Local notifications merge into the previous disk scan. Only opening,
-    // selecting history and the visible panel's timer read other terminals.
-    list(scan = true): SidebarSession[] {
-      if (persistent && scan) adopt(listSessions(home, { readdir: disk.readdir }))
+    /**
+     * The last scan merged with this terminal's panes. Reads nothing: local
+     * notifications land here at once, other terminals and saved history
+     * only through `refresh`.
+     */
+    list(): SidebarSession[] {
       return rows()
     },
     /**
-     * The visible panel's periodic rescan. Reads the transcripts in slices that
-     * hand the event loop back, so typing stays responsive while a long or
-     * cold history is read; until it settles the panel keeps the last rows.
+     * Rescan saved history and the other terminals. Reads the transcripts in
+     * slices that hand the event loop back, so typing stays responsive while a
+     * long or cold history is read; until it settles `list` keeps the last rows.
      */
     async refresh(signal?: AbortSignal): Promise<SidebarSession[]> {
       if (persistent) adopt(await listSessionsAsync(home, { readdir: disk.readdir }, signal))

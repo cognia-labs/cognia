@@ -1601,7 +1601,7 @@ describe("App", () => {
       })
       type("/sessions")
       submit()
-      expect(container.textContent).toContain("Resume session")
+      await waitFor(() => expect(container.textContent).toContain("Resume session"))
       unavailable = true
       await act(async () => {
         __fireInput("", { return: true })
@@ -1628,6 +1628,7 @@ describe("App", () => {
     )
     type("/sessions")
     submit()
+    await waitFor(() => expect(container.textContent).toContain("Resume session"))
     await act(async () => {
       __fireInput("", { return: true })
       await Promise.resolve()
@@ -1700,13 +1701,80 @@ describe("App", () => {
     )
     type("/sessions")
     submit()
-    expect(container.textContent).toContain("Resume session")
+    await waitFor(() => expect(container.textContent).toContain("Resume session"))
     expect(container.textContent).toContain("resumed question")
     await act(async () => {
       __fireInput("", { return: true }) // resume the highlighted session
       await Promise.resolve()
     })
     await waitFor(() => expect(container.textContent).toContain("resumed answer"))
+  })
+
+  describe("past-session list (B05)", () => {
+    // Every transcript read outlasts one scan slice, so the scan hands the
+    // event loop back after each one.
+    function slowSessions() {
+      const reads = jest.fn()
+      const fsx: TranscriptFs = {
+        ...transcriptFs,
+        read: (file) => {
+          reads()
+          const start = performance.now()
+          while (performance.now() - start < 10) {
+            // Hold the thread the way a cold disk read does.
+          }
+          return transcriptFs.read(file.replace(/ses\d+\.jsonl$/, "ses1.jsonl"))
+        },
+      }
+      return { reads, fsx, files: ["ses1.jsonl", "ses2.jsonl", "ses3.jsonl"] }
+    }
+
+    it("reads past sessions without holding the keys typed meanwhile", async () => {
+      const { reads, fsx, files } = slowSessions()
+      const { create } = fakeSession()
+      const { container } = render(
+        <App
+          config={config}
+          sessionId="s1"
+          createSession={create}
+          home="/home"
+          readdir={() => files}
+          transcriptFs={fsx}
+        />
+      )
+      type("/sessions")
+      submit()
+      // The command returned before every transcript was read.
+      expect(reads.mock.calls.length).toBeLessThan(files.length)
+      await waitFor(() => expect(container.textContent).toContain("Resume session"))
+      expect(reads).toHaveBeenCalledTimes(files.length)
+    })
+
+    it("leaves a panel opened while the list was read in place", async () => {
+      const { reads, fsx, files } = slowSessions()
+      const { create } = fakeSession()
+      const { container } = render(
+        <App
+          config={config}
+          sessionId="s1"
+          createSession={create}
+          home="/home"
+          readdir={() => files}
+          transcriptFs={fsx}
+        />
+      )
+      type("/sessions")
+      submit()
+      type("/model")
+      submit()
+      expect(container.textContent).toContain("Switch model")
+      await waitFor(() => expect(reads).toHaveBeenCalledTimes(files.length))
+      await act(async () => {
+        await new Promise((resolve) => setImmediate(resolve))
+      })
+      expect(container.textContent).toContain("Switch model")
+      expect(container.textContent).not.toContain("Resume session")
+    })
   })
 
   it("cycles the permission mode on Shift+Tab", async () => {
@@ -1733,7 +1801,7 @@ describe("App", () => {
     submit()
     // /resume now opens the selection panel (like /sessions) rather than
     // jumping straight into the most recent session.
-    expect(container.textContent).toContain("Resume session")
+    await waitFor(() => expect(container.textContent).toContain("Resume session"))
     expect(container.textContent).toContain("resumed question")
     await act(async () => {
       __fireInput("", { return: true }) // resume the highlighted session
@@ -1769,7 +1837,7 @@ describe("App", () => {
     )
     type("/continue")
     submit()
-    expect(container.textContent).toContain("No past sessions to resume.")
+    await waitFor(() => expect(container.textContent).toContain("No past sessions to resume."))
   })
 
   it("resumes a specific session on /resume <id> and notices on an unknown id", async () => {
@@ -2831,7 +2899,7 @@ describe("App", () => {
     expect(container.textContent).toContain("/workflow")
   })
 
-  it("notes when there are no sessions to browse", () => {
+  it("notes when there are no sessions to browse", async () => {
     const { create } = fakeSession()
     const { container } = render(
       <App
@@ -2845,7 +2913,7 @@ describe("App", () => {
     )
     type("/sessions")
     submit()
-    expect(container.textContent).toContain("No past sessions")
+    await waitFor(() => expect(container.textContent).toContain("No past sessions"))
   })
 
   it("applies + persists a status-bar theme on /statusbar theme", async () => {
