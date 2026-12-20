@@ -239,6 +239,48 @@ _Avoid_: mute (silencing a group chat's notifications)
 The runtime that runs a conversation's turns: Claude Code, Codex or the built-in one.
 _Avoid_: agent runtime, 代理运行时, 运行时 (in UI copy)
 
+### Desktop pet _(ADR-0273)_
+
+**Pet**:
+The desktop companion: one Agent the person picked, drawn on the desktop by a skin, with one pet conversation; the UI calls it 桌宠.
+_Avoid_: companion, 伴侣 (Companion names paired devices and the Browser Companion), buddy, avatar
+
+**Pet conversation**:
+The one long-lived conversation with the current pet, pinned at the top of the conversation sidebar and shown in the pet card.
+_Avoid_: pet chat, pet transcript, talk
+
+**Pet figure**:
+The pet's animated body on the desktop, in its own window, drawn by the pet's skin; the UI calls it 立绘.
+_Avoid_: sprite (a skin format), overlay, avatar
+
+**Pet card**:
+The glass window beside the pet figure that shows the pet conversation, its composer and the activity tray.
+_Avoid_: popup, mini chat, quick chat
+
+**Activity tray**:
+The list in the pet card of work that needs you, is unread or is working, across conversations, Squads, workflows and scheduled tasks.
+_Avoid_: task list, live band (the sidebar's version)
+
+**Pet push**:
+A message the pet starts on its own in the pet conversation: a greeting, an interest brief or a schedule reminder.
+_Avoid_: proactive speech, idle chatter, bubble
+
+**Delivery**:
+A message that a plugin, a workflow or another conversation's Agent puts into the pet conversation verbatim, labelled with its source.
+_Avoid_: pet say, notification
+
+**Watch list**:
+The topics the person confirmed the pet may search for interest briefs.
+_Avoid_: interests (what memory merely suggests), subscriptions
+
+**Do not disturb**:
+A pause, for a chosen time, of pet pushes, deliveries and the pet figure's motion.
+_Avoid_: focus mode, quiet hours
+
+**Quiet hours**:
+The nightly window in which only schedule reminders may push.
+_Avoid_: do not disturb, snooze
+
 ## Decisions
 
 - **D1 — Parity target: both modes equal, standalone (BYOK) is the main line.**

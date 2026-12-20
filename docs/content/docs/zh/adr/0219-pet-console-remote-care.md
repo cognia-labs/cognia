@@ -5,7 +5,7 @@ description: "修订 ADR-0058 D9。宠物运行时（控制器、悬浮窗、托
 
 # ADR 0219 — 在已配对的手机上远程照看宠物
 
-**状态：** 已接受；2026-11-06 更新（控制台即「设置 → 宠物」，ADR-0058 D16）
+**状态：** 已接受；2026-11-06 更新（控制台即「设置 → 宠物」，ADR-0058 D16）；2026-12-20 被 [ADR-0273](./0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation) §12 修订：控制台改为精简的远程桌宠页，照护、商店、改名、soul 和桌宠聊天命令删除
 **日期：** 2026-10-09
 **修订：** [ADR-0058](./0058-desktop-pet-subsystem)（D9：“端到端仅限桌面壳”现在只约束宠物运行时，不再约束控制台）
 **相关：** [ADR-0027](./0027-mobile-offline-and-discovery)（伴侣同步）、[ADR-0021](./0021-webrtc-datachannel-wan-transport)（配对传输）

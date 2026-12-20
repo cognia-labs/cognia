@@ -5,7 +5,7 @@ description: "Backfills the architecture record for the pet subsystem (component
 
 # ADR-0058 — Desktop Pet Subsystem
 
-**Status**: Accepted (2026-07-01); amended 2026-09-25 (D9–D11), 2026-10-04 (D12–D13), 2026-11-06 (D16)
+**Status**: Accepted (2026-07-01); amended 2026-09-25 (D9–D11), 2026-10-04 (D12–D13), 2026-11-06 (D16); **superseded 2026-12-20 by [ADR-0273](./0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation)**
 **Authors**: Max Qian + Claude
 **Supersedes**: `docs/superpowers/specs/2026-06-02-pet-system-design.md`, `docs/superpowers/specs/2026-06-05-pet-llm-deepening-design.md`
 

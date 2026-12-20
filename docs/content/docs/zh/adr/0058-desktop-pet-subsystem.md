@@ -1,6 +1,6 @@
 ---
 title: "ADR-0058 — 桌面宠物子系统"
-description: "将宠物子系统（components/pet/、lib/pet/、hooks/pet/、stores/pet/、types/pet/、src-tauri/src/pet_window/）的架构记录回填其实际当前形状——三窗口角色模型（main/overlay/popup）、Dexie-vs-Zustand状态分割、子系统无关事件总线和三皮肤（SVG/Live2D/sprite-v2）渲染器——这些都未在其他地方记录。还记录了本波的新增内容：浏览器小部件与Tauri叠加层之间的统一drag/throw物理、可选的数字孪生环境感知信号、全局快捷键+持久自定义快捷方式修复、macOS窗口攀爬、托盘快速actions/mood显示，以及兼容 Codex 的精灵宠物导入。2026-09-25 修订（D9–D11）：宠物端到端仅限桌面壳，召唤经唯一入口并同时启用宠物，雷达报告以带「打开 Insights」操作的事件抵达宠物，⌘K 与可绑定快捷键均可触达宠物。2026-10-04 修订（D12–D13）：悬浮窗与弹出窗口在 DPI、多显示器、焦点与窗口生命周期上都正确，宠物设置写入跨窗口串行化，屏幕上只显示一只宠物，插件宠物 API 完整、受权限门控并如实反馈发放结果。2026-11-06 修订（D16）：不再有 /pet 页面，控制台就是「设置 → 宠物」分区，为列表 + 详情形态，「外观与设置」是左栏的一项。"
+description: "将宠物子系统（components/pet/、lib/pet/、hooks/pet/、stores/pet/、types/pet/、src-tauri/src/pet_window/）的架构记录回填其实际当前形状——三窗口角色模型（main/overlay/popup）、Dexie-vs-Zustand状态分割、子系统无关事件总线和三皮肤（SVG/Live2D/sprite-v2）渲染器——这些都未在其他地方记录。还记录了本波的新增内容：浏览器小部件与Tauri叠加层之间的统一drag/throw物理、可选的数字孪生环境感知信号、全局快捷键+持久自定义快捷方式修复、macOS窗口攀爬、托盘快速actions/mood显示，以及兼容 Codex 的精灵宠物导入。2026-09-25 修订（D9–D11）：宠物端到端仅限桌面壳，召唤经唯一入口并同时启用宠物，雷达报告以带「打开 Insights」操作的事件抵达宠物，⌘K 与可绑定快捷键均可触达宠物。2026-10-04 修订（D12–D13）：悬浮窗与弹出窗口在 DPI、多显示器、焦点与窗口生命周期上都正确，宠物设置写入跨窗口串行化，屏幕上只显示一只宠物，插件宠物 API 完整、受权限门控并如实反馈发放结果。2026-11-06 修订（D16）；**2026-12-20 被 [ADR-0273](./0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation) 取代**：不再有 /pet 页面，控制台就是「设置 → 宠物」分区，为列表 + 详情形态，「外观与设置」是左栏的一项。"
 ---
 
 # ADR-0058 — 桌面宠物子系统

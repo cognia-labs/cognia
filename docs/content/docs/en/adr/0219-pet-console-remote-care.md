@@ -5,7 +5,7 @@ description: "Amends ADR-0058 D9. The pet runtime (controller, overlay, tray, ag
 
 # ADR 0219 — Pet console remote care from a paired phone
 
-**Status:** Accepted; updated 2026-11-06 (the console is Settings → Pet, ADR-0058 D16)
+**Status:** Accepted; updated 2026-11-06 (the console is Settings → Pet, ADR-0058 D16); amended 2026-12-20 by [ADR-0273](./0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation) §12: the console becomes a slim remote pet page and the care, shop, rename, soul and pet-chat commands are deleted
 **Date:** 2026-10-09
 **Amends:** [ADR-0058](./0058-desktop-pet-subsystem) (D9: "desktop-shell only end to end" now applies to the pet runtime, not to the console)
 **Related:** [ADR-0027](./0027-mobile-offline-and-discovery) (companion sync), [ADR-0021](./0021-webrtc-datachannel-wan-transport) (pairing transport)
