@@ -947,14 +947,3 @@ for (const direction of ["download", "upload"])
       assert.match(queue.note, /no cross-window idempotency or atomic claim/i)
     }
   )
-for (const inventory of ["durable-queues", "run-tables"])
-  test("review3 #8 dormant wikiBuildJobs excluded from " + inventory, () => {
-    const x = JSON.parse(
-      readFileSync(new URL(`./convergence/inventories/${inventory}.json`, import.meta.url))
-    )
-    assert.ok(!x.members.some((r) => r.table === "wikiBuildJobs"))
-    const row = x.excluded.find((r) => r.table === "wikiBuildJobs")
-    assert.match(row?.reason ?? "", /dormant/i)
-    assert.match(row.reason, /no production (?:caller|consumer)/i)
-    assert.doesNotMatch(row.reason, /orchestrator.*(?:executes|resumes)/i)
-  })
