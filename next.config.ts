@@ -1,5 +1,6 @@
 import { execSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 
@@ -33,6 +34,17 @@ const isProd = process.env.NODE_ENV === "production"
  * dev`, where the frontend is just `pnpm dev`.
  */
 const isMobileBuild = process.env.NEXT_PUBLIC_PLATFORM === "mobile"
+// These are imported on intent and share a directory with always-mounted
+// controls. Give each its own async chunk so the controls do not download it.
+const devInteractionChunks = new Set([
+  "components/agent/external-agent/manager.tsx",
+  "components/artifact-app/publish-dialog.tsx",
+  "components/chat/composer/attachment-preview.tsx",
+  "components/chat/session-settings-sheet.tsx",
+  "components/global-search/global-search-dialog-content.tsx",
+  "components/settings/project-environment-manager.tsx",
+])
+
 const useRspack =
   process.env.NODE_ENV === "development" &&
   !isMobileBuild &&
@@ -90,6 +102,29 @@ const gitCommit = (() => {
   }
 })()
 const buildTime = process.env.NEXT_PUBLIC_BUILD_TIME || new Date().toISOString()
+const rustWorkspaceCrates = (() => {
+  if (process.env.NEXT_PUBLIC_RUST_WORKSPACE_CRATES) {
+    return process.env.NEXT_PUBLIC_RUST_WORKSPACE_CRATES
+  }
+  try {
+    const cargoToml = readFileSync(path.join(__dirname, "Cargo.toml"), "utf8")
+    const workspaceStart = cargoToml.indexOf("[workspace]")
+    const workspaceSection = workspaceStart >= 0 ? cargoToml.slice(workspaceStart) : cargoToml
+    // Strip TOML `# ...` line comments before matching `members = [...]` so
+    // commented quotes or closing brackets never truncate or inject fake crates.
+    const uncommented = workspaceSection
+      .split(/\r?\n/)
+      .map((line) => line.replace(/#.*$/, ""))
+      .join("\n")
+    const membersBlock = uncommented.match(/\bmembers\s*=\s*\[([\s\S]*?)\]/)
+    const members = membersBlock
+      ? (membersBlock[1].match(/"([^"]+)"/g) ?? []).map((entry) => entry.slice(1, -1))
+      : []
+    return JSON.stringify(members)
+  } catch {
+    return "[]"
+  }
+})()
 
 // Wave 4 / ADR-0026 — Serwist PWA.
 //
@@ -375,6 +410,14 @@ const nextConfig: NextConfig = {
   // both Tauri and Capacitor consume. `lucide-react`/`date-fns` are already in
   // Next's built-in default list, so they are intentionally omitted here.
   experimental: {
+    // Building the Pages → App navigation filter on the initial route scan
+    // invalidates all three dev compilers while the first App entry is added.
+    // Keep Next's normal filter if a Pages Router tree is ever introduced.
+    ...(useRspack &&
+    !existsSync(path.join(__dirname, "pages")) &&
+    !existsSync(path.join(__dirname, "src/pages"))
+      ? { clientRouterFilter: false }
+      : {}),
     // Release each mobile compiler's graph before the next one starts. Keeping
     // all graphs in the main process pushed iOS exports past 18 GiB locally.
     ...(isMobileBuild ? { webpackBuildWorker: true, webpackMemoryOptimizations: true } : {}),
@@ -405,6 +448,7 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_GIT_COMMIT: gitCommit,
     NEXT_PUBLIC_BUILD_TIME: buildTime,
+    NEXT_PUBLIC_RUST_WORKSPACE_CRATES: rustWorkspaceCrates,
     // Always defined so the E2E gates (`lib/dev/expose-test-globals.tsx` and
     // friends) compile to a constant. Next only inlines NEXT_PUBLIC_* vars that
     // are set at build time; an unset one stays a runtime read of the empty
@@ -639,16 +683,24 @@ const nextConfig: NextConfig = {
           ...(!isServer &&
             lazyClient && {
               // Root-alias import helpers all use the loader as their resource.
-              // Share their tiny HMR boundaries across async desktop chunks.
+              // Share their tiny HMR boundaries across async chunks.
               // The imported features keep their own on-demand entries.
-              ...(process.env.TAURI_ENV_PLATFORM && {
-                importHelpers: {
-                  test: /[\\/]scripts[\\/]build[\\/]dev-import-loader\.mjs$/,
-                  name: "dev-import-helpers",
-                  priority: 20,
-                  enforce: true,
-                },
-              }),
+              importHelpers: {
+                test: /[\\/]scripts[\\/]build[\\/]dev-import-loader\.mjs$/,
+                name: "dev-import-helpers",
+                priority: 20,
+                enforce: true,
+              },
+              // The loading entry and async routes both use the lightweight
+              // shell. Moving its dependencies during route discovery forces
+              // a full reload in the other tabs. Keep one stable chunk.
+              routeShell: {
+                test: /[\\/](?:node_modules[\\/]next-themes[\\/]|lib[\\/]platform[\\/]window-routes\.ts$)/,
+                chunks: "all",
+                name: "dev-route-shell",
+                priority: 20,
+                enforce: true,
+              },
               // Error and loading entries also render icons. Share their
               // data without moving the React entrypoints across chunks.
               icons: {
@@ -663,7 +715,17 @@ const nextConfig: NextConfig = {
                 minChunks: 1,
                 name(module: Webpack.Module) {
                   const file = path.relative(__dirname, module.nameForCondition())
-                  const group = path.dirname(file).split(path.sep).slice(0, 3)
+                  if (devInteractionChunks.has(file.split(path.sep).join("/"))) {
+                    return `dev-panel-${path.basename(file, ".tsx")}`
+                  }
+                  // Placement must not depend on the current set of routes.
+                  // Keep chat renderers and plugin implementations separate
+                  // from their shell controls even in a single-route session.
+                  const parts = path.dirname(file).split(path.sep)
+                  const separate =
+                    (parts[0] === "components" && parts[1] === "chat") ||
+                    (parts[0] === "lib" && parts[1] === "plugin")
+                  const group = parts.slice(0, separate ? 3 : 2)
                   return `dev-${group.join("-")}`
                 },
                 priority: 10,
@@ -671,7 +733,7 @@ const nextConfig: NextConfig = {
               },
               vendor: {
                 test: /[\\/]node_modules[\\/]/,
-                minChunks: 30,
+                minChunks: 12,
                 name: "dev-vendor",
                 priority: 10,
                 enforce: true,

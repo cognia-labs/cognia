@@ -412,6 +412,7 @@ const projectCommon: Config = {
   // worktree. It also stops the same test being collected and run twice.
   modulePathIgnorePatterns: [
     "<rootDir>/out/",
+    "<rootDir>/out-profile/",
     "<rootDir>/storybook-static/",
     "<rootDir>/.next/",
     "<rootDir>/.next-mobile-dev/",

@@ -91,6 +91,8 @@ const eslintConfig = defineConfig([
     // Bundled Monaco assets copied from node_modules by
     // scripts/copy-monaco-assets.mjs — minified vendor JS, never authored here.
     "public/monaco/**",
+    // ONNX Runtime loaders copied verbatim by scripts/build/copy-transformers-assets.mjs.
+    "public/transformers/ort-wasm-simd-threaded{,.asyncify}.mjs",
     // Offline React artifact runtime emitted by
     // scripts/build/build-artifact-runtime.mjs — minified bundles of react,
     // react-dom and @babel/standalone. The authored source is

@@ -306,3 +306,5 @@ plugin-sdk/python/build/
 /components/modules/generated/
 # Staged by scripts/build/copy-ocr-assets.mjs from the pinned PDF.js package.
 /public/ocr/pdf.worker.min.mjs
+# Staged from the installed Transformers.js ONNX runtime.
+/public/transformers/
