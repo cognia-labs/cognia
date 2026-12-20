@@ -70,3 +70,40 @@ export function setLiveVoiceTurnControlPrefs(
   const next = withLiveVoiceTurnControlPrefs(current, patch) as LiveVoiceSettings
   return speechSettingsView.update({ liveVoice: next })
 }
+
+export type DictationSettings = NonNullable<AppSettings["dictation"]>
+
+/** Also used on imported settings before forwarding vocabulary to the formatting model. */
+export function normalizeDictationHotwords(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const terms = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== "string") continue
+    const term = item.trim()
+    if (term && term.length <= 64 && !/[\r\n]/u.test(term)) terms.add(term)
+    if (terms.size >= 50) break
+  }
+  return [...terms]
+}
+
+// The store publishes only after persisting. Read after the previous write so
+// a second quick edit cannot accidentally restore revoked audio consent.
+let pendingDictationSave = Promise.resolve()
+export function updateDictationSettings(patch: DictationSettings): Promise<void> {
+  const save = pendingDictationSave.then(() => {
+    const prefs = speechSettingsView.get()?.dictation
+    const next = { ...prefs, ...patch }
+    if (
+      !next.allowUpload ||
+      next.providerId !== prefs?.providerId ||
+      next.modelId !== prefs?.modelId ||
+      next.source !== prefs?.source
+    ) {
+      delete next.uploadBinding
+      if (next.allowUpload) next.allowUpload = false
+    }
+    return speechSettingsView.update({ dictation: next })
+  })
+  pendingDictationSave = save.catch(() => {})
+  return save
+}

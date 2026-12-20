@@ -1,12 +1,14 @@
 import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
-jest.mock("@cognia/logging", () => ({ loggers: { tts: { info: jest.fn() } } }))
 
 const save = jest.fn()
 let settings: Record<string, unknown> | null = { sttLanguage: "en-US", language: "en" }
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (select: (s: unknown) => unknown) => select({ settings, save }),
+jest.mock("@/stores/settings/settings-store", () => ({
+  useSettingsStore: Object.assign((select: (s: unknown) => unknown) => select({ settings, save }), {
+    getState: () => ({ settings, save }),
+  }),
 }))
 
 import { SttCard } from "./stt-card"
@@ -25,6 +27,21 @@ beforeEach(() => {
 })
 
 describe("SttCard", () => {
+  it("opens the shared picker and lets a selected microphone return to system default", async () => {
+    settings = { selectedMicId: "desk" }
+    enumerateDevices.mockResolvedValue([
+      { kind: "audioinput", deviceId: "desk", label: "Desk mic" },
+    ])
+    const user = userEvent.setup()
+    render(<SttCard />)
+    const trigger = screen.getByRole("button", { name: "selectMicAria" })
+    await waitFor(() => expect(trigger).toHaveTextContent("Desk mic"))
+    await user.click(trigger)
+    await user.click(await screen.findByRole("option", { name: "systemDefault" }))
+    expect(save).toHaveBeenCalledWith({ selectedMicId: undefined })
+    expect(enumerateDevices).toHaveBeenCalledTimes(1)
+  })
+
   it("is a flat settings block titled as a section heading, not a card", async () => {
     const { container } = render(<SttCard />)
     expect(screen.getByRole("heading", { level: 2, name: "title" })).toBeInTheDocument()
@@ -79,4 +96,12 @@ describe("SttCard", () => {
     render(<SttCard />)
     await waitFor(() => expect(screen.queryByText("micPermissionHint")).not.toBeInTheDocument())
   })
+})
+
+it("supports on-device dictation where browser recognition is unavailable", async () => {
+  settings = { dictation: { source: "local" } }
+  render(<SttCard />)
+  expect(screen.queryByText("notSupported")).not.toBeInTheDocument()
+  expect(screen.getByTestId("stt-microphone-scope")).toHaveTextContent("microphoneDictation")
+  await waitFor(() => expect(enumerateDevices).toHaveBeenCalled())
 })

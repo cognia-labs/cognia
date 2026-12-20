@@ -514,6 +514,15 @@ describe("MicCapture.setDevice", () => {
 })
 
 describe("MicCapture.start ownership", () => {
+  it("shares a pending start so two callers cannot leak a second microphone", async () => {
+    const h = harness()
+    await Promise.all([h.capture.start(), h.capture.start()])
+    expect(h.getUserMedia).toHaveBeenCalledTimes(1)
+    expect(h.context.sources).toHaveLength(1)
+    await h.capture.dispose()
+    expect(h.streams[0].tracks[0].stopped).toBe(true)
+  })
+
   it("releases a microphone granted after the capture was disposed", async () => {
     let release: ((stream: FakeStream) => void) | undefined
     const h = harness({
@@ -548,12 +557,39 @@ describe("MicCapture.start ownership", () => {
     // Wait until the graph is mid-construction (module load pending).
     while (!releaseModule) await Promise.resolve()
     await h.capture.dispose()
+    expect(h.streams[0].tracks[0].stopped).toBe(true)
+    expect(h.context.closed).toBe(true)
     releaseModule?.()
 
     await expect(starting).rejects.toThrow("disposed while starting")
     expect(h.streams[0].tracks[0].stopped).toBe(true)
     expect(h.context.closed).toBe(true)
     expect(h.capture.isRunning).toBe(false)
+  })
+
+  it("releases the microphone immediately while waiting for a suspended context", async () => {
+    const h = harness()
+    h.context.state = "suspended"
+    const resuming = Promise.withResolvers<void>()
+    const resumed = Promise.withResolvers<void>()
+    h.context.resume = () => {
+      resuming.resolve()
+      return resumed.promise
+    }
+    const close = jest.spyOn(h.context, "close")
+    const starting = h.capture.start()
+    await resuming.promise
+    expect(h.capture.isRunning).toBe(false)
+    await h.capture.dispose()
+    expect(h.streams[0].tracks[0].stopped).toBe(true)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(h.worklet.port.onmessage).toBeNull()
+    expect(h.context.sources[0].disconnected).toBe(1)
+    resumed.resolve()
+    await expect(starting).rejects.toThrow("disposed while starting")
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(h.worklet.disconnected).toBe(1)
+    expect(h.context.sources[0].disconnected).toBe(1)
   })
 
   it("stops a handed-over preflight stream that start never consumed", async () => {

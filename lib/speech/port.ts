@@ -20,6 +20,12 @@ import { ttsOrchestrator } from "@/lib/tts/tts-orchestrator"
 import type { SpeechPort } from "@/types/modules/ports/speech"
 
 export const port: SpeechPort = {
+  dictation: {
+    async start(request) {
+      const { startDictation } = await import("./dictation")
+      return startDictation(request)
+    },
+  },
   readAloud: {
     getState: () => ttsOrchestrator.getState(),
     subscribe: (listener) => ttsOrchestrator.subscribe(listener),

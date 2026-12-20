@@ -22,6 +22,8 @@ describe("speech module manifest", () => {
   it("lists as public only what other modules open: live voice, the voice test, its settings and keys", () => {
     expect(speechModule.api).toEqual([
       "components/chat/composer/live-voice-dialog.tsx",
+      "components/settings/speech/dictation-settings.tsx",
+      "components/settings/speech/microphone-selector.tsx",
       "components/settings/speech/test-tts-button.tsx",
       "lib/speech/provider-keys.ts",
       "lib/speech/settings.ts",
@@ -37,6 +39,7 @@ describe("speech module manifest", () => {
         "ttsEnabled",
         "ttsProvider",
         "sttLanguage",
+        "dictation",
         "liveVoice",
         "ttsCustomSSML",
         "ttsPronunciationDictionary",

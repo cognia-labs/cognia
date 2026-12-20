@@ -35,6 +35,8 @@ export default defineHostModule({
   // voice with, and the speech preferences and provider keys others read.
   api: [
     "components/chat/composer/live-voice-dialog.tsx",
+    "components/settings/speech/dictation-settings.tsx",
+    "components/settings/speech/microphone-selector.tsx",
     "components/settings/speech/test-tts-button.tsx",
     "lib/speech/provider-keys.ts",
     "lib/speech/settings.ts",
@@ -46,6 +48,7 @@ export default defineHostModule({
   settings: {
     keys: [
       "sttLanguage",
+      "dictation",
       "selectedMicId",
       "ttsProvider",
       "systemVoice",

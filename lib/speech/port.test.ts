@@ -22,6 +22,7 @@ jest.mock("@/lib/tts/speak-selection", () => ({
   watchSelectionSpeech: jest.fn(),
 }))
 jest.mock("@/lib/tts/synthesize-speech", () => ({ synthesizeSpeech: jest.fn() }))
+jest.mock("./dictation", () => ({ startDictation: jest.fn() }))
 jest.mock("@/lib/voice/live/approval", () => ({
   isRealtimeToolApprovalRequestId: jest.fn(),
   grantRealtimeToolAlwaysAllow: jest.fn(),
@@ -41,8 +42,22 @@ import {
 } from "@/lib/voice/live/approval"
 
 import { port } from "./port"
+import { startDictation } from "./dictation"
 
 describe("the speech port's implementation", () => {
+  it("starts dictation only on an explicit request", async () => {
+    const request = {
+      source: "local" as const,
+      language: "en-US",
+      signal: new AbortController().signal,
+      onInterim: jest.fn(),
+      onError: jest.fn(),
+    }
+    expect(startDictation).not.toHaveBeenCalled()
+    await port.dictation.start(request)
+    expect(startDictation).toHaveBeenCalledWith(request)
+  })
+
   it("reads aloud through the one shared orchestrator", () => {
     const listener = jest.fn()
     expect(port.readAloud.getState()).toEqual({ playbackState: "idle" })

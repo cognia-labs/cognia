@@ -1,9 +1,10 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { MicIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { detectSpeechInputMode } from "@/components/ai-elements/speech-input"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Label } from "@/components/ui/label"
 import {
@@ -13,19 +14,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { DictationSettingsFields } from "./dictation-settings"
+import { MicrophoneSelector } from "./microphone-selector"
 import { Badge } from "@/components/ui/badge"
 import { speechSettingsView, useSpeechSettingsView } from "@/lib/speech/settings"
 import { SPEECH_LANGUAGES, resolveSttLanguage, type SpeechLanguageCode } from "@cognia/tts/speech"
 import { loggers } from "@cognia/logging"
 
-type MicDevice = { deviceId: string; label: string }
-
-/**
- * Speech-to-text card — configures the language used by the composer's
- * voice-input controls and the preferred microphone. The microphone only
- * reaches live voice: dictation records from the system default input, and
- * the card says so. Web Speech API support is detected at mount.
- */
+/** Recognition and recording preferences shared by the composer and desktop. */
 export function SttCard() {
   const t = useTranslations("settings.speech.stt")
   const settings = useSpeechSettingsView((s) => s)
@@ -34,28 +30,11 @@ export function SttCard() {
   // Unset follows the app language; the picker shows what dictation will use.
   const sttLanguage = resolveSttLanguage(settings?.sttLanguage, settings?.language)
   const selectedMicId = settings?.selectedMicId
+  const browser = (settings?.dictation?.source ?? "browser") === "browser"
 
   const [supported] = useState<boolean | null>(() =>
-    typeof window === "undefined"
-      ? null
-      : "SpeechRecognition" in window || "webkitSpeechRecognition" in window
+    typeof window === "undefined" ? null : detectSpeechInputMode() === "speech-recognition"
   )
-  const [mics, setMics] = useState<MicDevice[]>([])
-
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices) return
-    const fallbackLabel = t("microphone")
-    navigator.mediaDevices
-      .enumerateDevices()
-      .then((devices) => {
-        setMics(
-          devices
-            .filter((d) => d.kind === "audioinput" && d.deviceId)
-            .map((d) => ({ deviceId: d.deviceId, label: d.label || fallbackLabel }))
-        )
-      })
-      .catch(() => setMics([]))
-  }, [t])
 
   return (
     <SettingsBlock
@@ -63,7 +42,7 @@ export function SttCard() {
       title={t("title")}
       description={t("description")}
       badge={
-        supported === false ? (
+        browser && supported === false ? (
           <Badge variant="destructive" className="text-[10px]">
             {t("notSupported")}
           </Badge>
@@ -72,6 +51,7 @@ export function SttCard() {
       headingLevel={2}
       contentClassName="space-y-4"
     >
+      <DictationSettingsFields />
       <div className="space-y-2">
         <Label className="text-sm">{t("language")}</Label>
         <Select
@@ -97,35 +77,17 @@ export function SttCard() {
 
       <div className="space-y-2">
         <Label className="text-sm">{t("microphone")}</Label>
-        <Select
-          value={selectedMicId ?? "default"}
+        <MicrophoneSelector
+          value={selectedMicId}
+          showPermissionHint
           onValueChange={(value) => {
-            loggers.tts.info("settings.micChanged", { micId: value === "default" ? null : value })
-            void save({
-              selectedMicId: value === "default" ? undefined : value,
-            })
+            loggers.tts.info("settings.micChanged", { micId: value ?? null })
+            void save({ selectedMicId: value })
           }}
-        >
-          <SelectTrigger>
-            <SelectValue placeholder={t("systemDefault")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="default">{t("systemDefault")}</SelectItem>
-            {mics.map((m) => (
-              <SelectItem key={m.deviceId} value={m.deviceId}>
-                {m.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {/* Dictation runs on the Web Speech API, which has no device
-            parameter: only live voice honours this choice. */}
+        />
         <p className="text-xs text-muted-foreground" data-testid="stt-microphone-scope">
-          {t("microphoneLiveOnly")}
+          {browser ? t("microphoneLiveOnly") : t("microphoneDictation")}
         </p>
-        {mics.length === 0 && (
-          <p className="text-xs text-muted-foreground">{t("micPermissionHint")}</p>
-        )}
       </div>
     </SettingsBlock>
   )

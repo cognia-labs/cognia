@@ -13,6 +13,8 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import speechModule from "./module"
 import {
   getLiveVoiceTurnControlPrefs,
+  normalizeDictationHotwords,
+  updateDictationSettings,
   setLiveVoiceTurnControlPrefs,
   setTtsAutoPlay,
   setTtsEnabled,
@@ -78,5 +80,50 @@ describe("speech settings", () => {
         interruptionMode: "confirm",
       }),
     })
+  })
+})
+
+it("bounds the dictation vocabulary and removes blank, duplicate and invalid words", () => {
+  expect(
+    normalizeDictationHotwords([" 字节 ", "Cognia", "字节", " ", "a".repeat(65), null])
+  ).toEqual(["字节", "Cognia"])
+  expect(normalizeDictationHotwords(Array.from({ length: 80 }, (_, i) => String(i)))).toHaveLength(
+    50
+  )
+  expect(normalizeDictationHotwords("broken")).toEqual([])
+})
+
+it("serializes edits so an earlier consent revocation is never overwritten", async () => {
+  const set = (prefs: unknown) =>
+    useSettingsStore.setState({ settings: { id: "singleton", dictation: prefs } as never })
+  set({ allowUpload: true })
+  save().mockImplementationOnce(async ({ dictation }) => {
+    await Promise.resolve()
+    set(dictation)
+  })
+  await Promise.all([
+    updateDictationSettings({ allowUpload: false }),
+    updateDictationSettings({ style: "list" }),
+  ])
+  expect(save()).toHaveBeenLastCalledWith({ dictation: { allowUpload: false, style: "list" } })
+})
+
+it("forgets the authorization when a device changes provider, even if the caller leaves it out", async () => {
+  const prefs = {
+    source: "provider",
+    providerId: "openai",
+    modelId: "whisper-1",
+    allowUpload: true,
+    uploadBinding: "old",
+  }
+  useSettingsStore.setState({ settings: { id: "singleton", dictation: prefs } as never })
+  await updateDictationSettings({ modelId: "gpt-live-transcribe" })
+  expect(save()).toHaveBeenLastCalledWith({
+    dictation: {
+      source: "provider",
+      providerId: "openai",
+      modelId: "gpt-live-transcribe",
+      allowUpload: false,
+    },
   })
 })

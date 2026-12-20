@@ -177,6 +177,7 @@ export class MicCapture {
   > &
     MicCaptureOptions
   private context: CaptureContextLike | null = null
+  private starting: Promise<void> | null = null
   private stream: MediaStreamLike | null = null
   private source: AudioNodeLike | null = null
   private worklet: WorkletNodeLike | null = null
@@ -210,14 +211,23 @@ export class MicCapture {
   }
 
   get isRunning(): boolean {
-    return this.worklet !== null
+    return this.worklet !== null && !this.starting
   }
 
   /** Acquire the microphone and start emitting frames. Idempotent. */
   async start(): Promise<void> {
     if (this.disposed) throw new Error("MicCapture has been disposed")
+    if (this.starting) return this.starting
     if (this.worklet) return
+    this.starting = this.startGraph()
+    try {
+      await this.starting
+    } finally {
+      this.starting = null
+    }
+  }
 
+  private async startGraph(): Promise<void> {
     const {
       sampleRate,
       frameSamples,
@@ -242,11 +252,12 @@ export class MicCapture {
       throw disposedDuringStart()
     }
 
-    let context: CaptureContextLike | null = null
-    let source: AudioNodeLike | null = null
-    let worklet: WorkletNodeLike | null = null
+    // Hand each resource to dispose() before the next await. Both addModule
+    // and resume can stay pending long after a user cancels the recording.
+    this.stream = stream
     try {
-      context = audioContextFactory({ sampleRate })
+      const context = audioContextFactory({ sampleRate })
+      this.context = context
       if (!context.audioWorklet) {
         throw new Error("AudioWorklet is not supported in this environment")
       }
@@ -265,32 +276,22 @@ export class MicCapture {
       }
       if (this.disposed) throw disposedDuringStart()
 
-      worklet = createWorkletNode(context, CAPTURE_PROCESSOR_NAME)
-      worklet.port.onmessage = (event) => this.handleWorkletMessage(event.data)
+      this.worklet = createWorkletNode(context, CAPTURE_PROCESSOR_NAME)
+      this.worklet.port.onmessage = (event) => this.handleWorkletMessage(event.data)
 
-      source = context.createMediaStreamSource(stream)
-      source.connect(worklet)
+      this.source = context.createMediaStreamSource(stream)
+      this.source.connect(this.worklet)
 
       // A suspended context produces no render quanta at all. Resume is safe to
       // call when already running.
       if (context.state === "suspended") await context.resume()
       if (this.disposed) throw disposedDuringStart()
 
-      this.context = context
-      this.stream = stream
-      this.source = source
-      this.worklet = worklet
       this.watchTracks(stream)
       // Re-apply a mute requested before start so state can't silently drop.
       if (this.muted) this.applyMute(true)
     } catch (error) {
-      if (worklet) {
-        worklet.port.onmessage = null
-        worklet.disconnect()
-      }
-      source?.disconnect()
-      stopTracks(stream)
-      if (context) await context.close().catch(() => undefined)
+      await this.releaseGraph()
       throw error
     }
   }
@@ -314,7 +315,7 @@ export class MicCapture {
    */
   async setDevice(deviceId: string | undefined): Promise<void> {
     this.options.deviceId = deviceId
-    if (!this.context || !this.worklet) return
+    if (!this.isRunning) return
 
     const token = ++this.deviceSwitch
     const getUserMedia = this.options.getUserMedia ?? defaultGetUserMedia
@@ -365,10 +366,14 @@ export class MicCapture {
   /** Release the microphone and the audio graph. Safe to call repeatedly. */
   async dispose(): Promise<void> {
     this.disposed = true
-    this.unwatchTracks()
     // A preflight stream handed over but never consumed by start() is ours too.
     stopTracks(this.options.initialStream)
     this.options.initialStream = undefined
+    await this.releaseGraph()
+  }
+
+  private async releaseGraph(): Promise<void> {
+    this.unwatchTracks()
     if (this.worklet) {
       this.worklet.port.onmessage = null
       this.worklet.disconnect()
