@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { TagIcon } from "lucide-react"
 
 import {
@@ -32,11 +32,19 @@ function RuntimeChip({ label, value, testid }: { label: string; value: string; t
   )
 }
 
-/** Format an ISO build timestamp for display; passthrough on parse failure. */
-function formatBuildTime(iso: string): string {
+/** Format an ISO build timestamp using the active app locale; passthrough on failure. */
+function formatBuildTime(iso: string, locale: string): string {
   if (!iso) return ""
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date)
+  } catch {
+    return date.toLocaleString()
+  }
 }
 
 export interface VersionBuildCardProps {
@@ -46,11 +54,11 @@ export interface VersionBuildCardProps {
 
 /**
  * Version & build details: package version, native build number (Capacitor),
- * git commit + build time, and an expandable "advanced" block with runtime
- * versions (Tauri / React / web engine).
+ * git commit + locale-formatted build time, and runtime version chips.
  */
 export function VersionBuildCard({ nativeBuildLoader }: VersionBuildCardProps = {}) {
   const t = useTranslations("settings.about")
+  const locale = useLocale()
   const [nativeBuild, setNativeBuild] = useState<string | null>(null)
   const [runtime, setRuntime] = useState<RuntimeVersions | null>(null)
   const build = getBuildInfo()
@@ -68,7 +76,7 @@ export function VersionBuildCard({ nativeBuildLoader }: VersionBuildCardProps = 
     }
   }, [nativeBuildLoader])
 
-  const buildTime = formatBuildTime(build.buildTime)
+  const buildTime = formatBuildTime(build.buildTime, locale)
 
   return (
     <AboutCard icon={TagIcon} title={t("versionCard.title")} testid="about-version-card">

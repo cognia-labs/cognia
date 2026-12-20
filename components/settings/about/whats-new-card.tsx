@@ -1,9 +1,7 @@
 "use client"
 
-import type { MouseEvent } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { ExternalLinkIcon, SparklesIcon } from "lucide-react"
-import { toast } from "sonner"
 
 import {
   Accordion,
@@ -22,15 +20,30 @@ import {
   RELEASES,
   formatReleaseDate,
   pickLocalizedText,
+  type ReleaseHighlight,
   type ReleaseNote,
 } from "@/lib/updates/release-notes"
-import { openExternal } from "@/lib/tauri/opener"
 
 import { AboutCard } from "./about-card"
+import { AboutExternalLink } from "./about-external-link"
+
+const CATEGORY_VARIANT: Record<
+  ReleaseHighlight["category"],
+  "secondary" | "warning" | "destructive" | "outline"
+> = {
+  added: "secondary",
+  fixed: "outline",
+  changed: "outline",
+  security: "warning",
+  breaking: "destructive",
+  deprecated: "warning",
+  removed: "destructive",
+}
 
 /**
  * "What's new" accordion over the curated offline release notes synced from
  * `releases/notes/*.json` into `lib/updates/release-notes.ts`.
+ * Renders localized category badges and highlight descriptions (G17).
  */
 export function WhatsNewCard() {
   const t = useTranslations("settings.about")
@@ -42,23 +55,30 @@ export function WhatsNewCard() {
   const defaultOpen = matchingInstalled?.version ?? RELEASES[0]?.version
   const fullChangelogHref = websiteChangelogUrl(locale)
 
-  const openHref = (url: string) => (event: MouseEvent<HTMLAnchorElement>) => {
-    event.preventDefault()
-    void openExternal(url).catch((error: unknown) => {
-      toast.error(
-        t("whatsNew.openFailed", { error: error instanceof Error ? error.message : String(error) })
-      )
-    })
-  }
-
   const renderHighlights = (release: ReleaseNote) => {
     if (release.highlights && release.highlights.length > 0) {
-      return release.highlights.map((item) => (
-        <li key={item.id} className="flex gap-2">
-          <span aria-hidden className="mt-1.5 size-1 shrink-0 rounded-full bg-primary" />
-          <span className="min-w-0 text-pretty">{pickLocalizedText(item.title, locale)}</span>
-        </li>
-      ))
+      return release.highlights.map((item) => {
+        const description = item.description ? pickLocalizedText(item.description, locale) : ""
+        return (
+          <li key={item.id} className="flex items-start gap-2">
+            <Badge
+              variant={CATEGORY_VARIANT[item.category] ?? "secondary"}
+              className="mt-0.5 shrink-0 px-1.5 py-0 text-[10px]"
+              data-testid={`whatsnew-category-${item.id}`}
+            >
+              {t(`whatsNew.categories.${item.category}`)}
+            </Badge>
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="font-medium text-pretty text-foreground">
+                {pickLocalizedText(item.title, locale)}
+              </p>
+              {description && (
+                <p className="text-[11px] text-pretty text-muted-foreground">{description}</p>
+              )}
+            </div>
+          </li>
+        )
+      })
     }
     return release.highlightKeys.map((key) => (
       <li key={key} className="flex gap-2">
@@ -91,26 +111,23 @@ export function WhatsNewCard() {
                   </span>
                 </span>
               </AccordionTrigger>
-              <AccordionContent className="space-y-2">
+              <AccordionContent className="space-y-2.5">
                 {release.summary && (
                   <p className="text-xs text-foreground">
                     {pickLocalizedText(release.summary, locale)}
                   </p>
                 )}
-                <ul className="space-y-1.5 text-xs text-muted-foreground">
+                <ul className="space-y-2 text-xs text-muted-foreground">
                   {renderHighlights(release)}
                 </ul>
-                <a
+                <AboutExternalLink
                   href={versionLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={openHref(versionLink)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline"
+                  className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid={`whatsnew-release-link-${release.version}`}
                 >
                   {t("whatsNew.releasePage")}
                   <ExternalLinkIcon className="size-3" aria-hidden />
-                </a>
+                </AboutExternalLink>
               </AccordionContent>
             </AccordionItem>
           )
@@ -118,28 +135,22 @@ export function WhatsNewCard() {
       </Accordion>
 
       <div className="mt-2 flex flex-wrap items-center gap-4">
-        <a
+        <AboutExternalLink
           href={fullChangelogHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={openHref(fullChangelogHref)}
-          className="inline-flex h-8 items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline"
+          className="inline-flex h-8 items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="whatsnew-full-changelog"
         >
           {t("whatsNew.fullChangelog")}
           <ExternalLinkIcon className="size-3" aria-hidden />
-        </a>
-        <a
+        </AboutExternalLink>
+        <AboutExternalLink
           href={RELEASES_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={openHref(RELEASES_URL)}
-          className="inline-flex h-8 items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          className="inline-flex h-8 items-center gap-1 rounded-sm text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-testid="whatsnew-view-all"
         >
           {t("whatsNew.viewAll")}
           <ExternalLinkIcon className="size-3" aria-hidden />
-        </a>
+        </AboutExternalLink>
       </div>
     </AboutCard>
   )

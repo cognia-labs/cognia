@@ -17,7 +17,9 @@ import { SettingsEmptyState } from "./common/settings-section"
 import { useMediaQuery } from "@/hooks/ui"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { resetKeysForSection } from "@/lib/settings/section-keys"
+import { settingsHref } from "@/lib/settings/deep-link"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
+import { useUIStore } from "@/stores/ui/ui-store"
 import { useSettingsSectionReachability } from "@/hooks/settings/use-settings-section-reachability"
 import { useSettingFocus } from "@/hooks/settings/use-setting-focus"
 import {
@@ -476,6 +478,28 @@ function SettingsShellInner({ actions }: Props) {
     }
     router.replace(`/settings?${next.toString()}`, { scroll: false })
   }, [redirectTarget, requested, router, searchParams])
+
+  const pendingSettingsRequest = useUIStore((s) => s.pendingSettingsRequest)
+  const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
+
+  // Consume in-shell `requestOpenSettings(tab)` requests atomically via live
+  // store state so parent shells never double-navigate in the same commit,
+  // deprecated aliases resolve cleanly, and stale query params are stripped.
+  useEffect(() => {
+    const live =
+      typeof useUIStore.getState === "function"
+        ? useUIStore.getState().pendingSettingsRequest
+        : pendingSettingsRequest
+    if (!live) return
+    const targetTab = live.tab
+    clearPendingSettings()
+    if (!targetTab) return
+    const resolved: SettingsSectionId | undefined = isSection(targetTab)
+      ? targetTab
+      : DEPRECATED_REDIRECT[targetTab]
+    if (!resolved || resolved === activeSection) return
+    router.replace(settingsHref(resolved), { scroll: false })
+  }, [pendingSettingsRequest, clearPendingSettings, activeSection, router])
 
   const handleSectionSelect = (section: SettingsSectionId) => {
     pendingSourceRef.current = "sidebar"

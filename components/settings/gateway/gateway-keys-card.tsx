@@ -3,64 +3,47 @@
 /**
  * Gateway API keys manager (desktop only).
  *
- * Issues, scopes, edits, toggles, copies, and deletes the keyring-backed API
- * keys the inbound gateway authenticates against — the newapi "Tokens"
- * equivalent. Each key carries an optional model allowlist, expiry, per-minute
- * rate limit, and a cumulative token quota (drawn down per request; the gateway
- * rejects a key that has spent its budget). A freshly created key's secret is
- * shown exactly once (create returns the full value; every list afterwards is
- * redacted to a fingerprint).
- *
- * A key also carries Run API scopes (ADR-0188). A key without any is
- * passthrough-only — the chat endpoints exactly as before. Scopes can be
- * granted in the create form or later from the edit form. Rust's create
- * command still issues a scopeless key; the grant follows as an update once
- * the secret is safely on screen, so a failed grant never costs the secret.
- *
- * Creating a key is the panel's primary action, so it opens from the section
- * header with its form placed above the list (and open by default when no
- * keys exist) so growing key lists never push it off-screen.
- *
- * Each row shows recent per-key activity rolled up from the durable request
- * log via `summarizePerKeyUsage` and links directly to the request log
- * filtered to that key.
- *
- * The list distinguishes loading and read-failure states from an empty key
- * set so a transient read error never misleads the user into thinking their
- * existing keys are gone.
+ * Issues, scopes, edits, toggles, copies, exports, and deletes keyring-backed
+ * API keys the inbound gateway authenticates against. Includes quick scenario
+ * preset templates, a key health summary strip, and status/name filtering.
  */
 
-import { Spinner } from "@/components/ui/spinner"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
-import { useSecretReveal } from "@/hooks/use-secret-reveal"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   AlertTriangleIcon,
   CopyIcon,
+  FilterXIcon,
   KeyRoundIcon,
   LockIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SparklesIcon,
+  TerminalSquareIcon,
   Trash2Icon,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Snippet, SnippetCopyButton, SnippetInput } from "@/components/ai-elements/snippet"
+import { MotionCollapse, MotionReveal } from "@/components/chat/motion/motion-reveal"
+import { SettingsEmptyState } from "@/components/settings/common/settings-section"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
-import { Badge } from "@/components/ui/badge"
-import { MotionCollapse, MotionReveal } from "@/components/chat/motion/motion-reveal"
-import { SettingsEmptyState } from "@/components/settings/common/settings-section"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { useSecretReveal } from "@/hooks/use-secret-reveal"
 import { listGatewayRequestLog, summarizePerKeyUsage } from "@/lib/db/gateway-request-log"
+import { shellQuote } from "@/lib/mcp/config-transfer"
 import {
   gatewayCreateKey,
   gatewayDeleteKey,
@@ -86,6 +69,9 @@ export const KEY_USAGE_WINDOW = 500
 /** Quota share at which the usage bar turns to a warning. */
 const QUOTA_WARN_RATIO = 0.8
 
+type KeyStatusFilter = "all" | "active" | "alerts"
+type KeyPresetId = "claude" | "ci" | "agent" | "full"
+
 function parseCsv(value: string): string[] {
   return value
     .split(",")
@@ -93,7 +79,6 @@ function parseCsv(value: string): string[] {
     .filter(Boolean)
 }
 
-/** Parse a positive-integer field, or `null` when blank/invalid. */
 function parsePositiveInt(value: string): number | null {
   const trimmed = value.trim()
   if (!trimmed) return null
@@ -101,12 +86,10 @@ function parsePositiveInt(value: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null
 }
 
-/** Date input (yyyy-mm-dd) → epoch ms at end-of-day, or `null` when blank. */
 function parseExpiry(value: string): number | null {
   return value ? new Date(`${value}T23:59:59`).getTime() : null
 }
 
-/** Epoch ms → yyyy-mm-dd for a date input, or "" when unset. */
 function toDateInput(ms: number | null): string {
   if (ms == null) return ""
   const d = new Date(ms)
@@ -118,7 +101,6 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-/** Everything a key is created with and edited through. */
 interface KeyDraft {
   name: string
   models: string
@@ -137,6 +119,41 @@ const EMPTY_DRAFT: KeyDraft = {
   scopes: [],
 }
 
+const KEY_PRESETS: Record<KeyPresetId, Omit<KeyDraft, "name"> & { nameKey: string }> = {
+  claude: {
+    nameKey: "keyPresetClaude",
+    models: "",
+    expiry: "",
+    rate: "120",
+    quota: "2000000",
+    scopes: [],
+  },
+  ci: {
+    nameKey: "keyPresetCi",
+    models: "fast",
+    expiry: "",
+    rate: "30",
+    quota: "500000",
+    scopes: [],
+  },
+  agent: {
+    nameKey: "keyPresetAgent",
+    models: "",
+    expiry: "",
+    rate: "60",
+    quota: "1000000",
+    scopes: ["runs:create", "runs:read", "runs:cancel", "artifacts:read"],
+  },
+  full: {
+    nameKey: "keyPresetFull",
+    models: "",
+    expiry: "",
+    rate: "",
+    quota: "",
+    scopes: [...GATEWAY_RUN_API_SCOPES],
+  },
+}
+
 export function GatewayKeysCard({
   onChanged,
   onViewLogs,
@@ -144,13 +161,8 @@ export function GatewayKeysCard({
   accountLocked = false,
 }: {
   onChanged?: () => void
-  /** Open the request log narrowed to one key; each row's usage line links there. */
   onViewLogs?: (keyId: string) => void
   legacyKeyCount?: number
-  /**
-   * An account-scoped gateway with no unlocked account: Rust lists no keys and
-   * refuses to create one, so an empty list here means "locked", not "none".
-   */
   accountLocked?: boolean
 }) {
   const t = useTranslations("settings.gateway")
@@ -158,9 +170,7 @@ export function GatewayKeysCard({
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 })
   const [keys, setKeys] = useState<GatewayApiKeyRedacted[]>([])
-  /** The list has been read at least once, successfully or not. */
   const [loaded, setLoaded] = useState(false)
-  /** The last list read failed; whatever was read before stays visible. */
   const [listError, setListError] = useState<string | null>(null)
   const [retrying, setRetrying] = useState(false)
   const [freshKey, setFreshKey] = useState<GatewayApiKey | null>(null)
@@ -168,19 +178,19 @@ export function GatewayKeysCard({
   const [editId, setEditId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState<KeyDraft | null>(null)
   const [editNameError, setEditNameError] = useState(false)
-  /** The key whose mutation is in flight; its controls lock until it lands. */
   const [busyId, setBusyId] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
+  const [activePreset, setActivePreset] = useState<KeyPresetId | null>(null)
   const [draft, setDraft] = useState<KeyDraft>(EMPTY_DRAFT)
   const [nameError, setNameError] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<KeyStatusFilter>("all")
+  const [searchQuery, setSearchQuery] = useState("")
+  const deferredSearchQuery = useDeferredValue(searchQuery)
 
   const recentRows = useLiveQuery(() => listGatewayRequestLog({ limit: KEY_USAGE_WINDOW }), [])
   const usageByKey = useMemo(() => summarizePerKeyUsage(recentRows ?? []), [recentRows])
 
-  // Resolves either way; the outcome lands in `keys` / `listError`. The
-  // setState calls sit in promise callbacks — external-system updates, not
-  // synchronous effect-body writes (react-hooks/set-state-in-effect).
   const refresh = useCallback(
     () =>
       gatewayListKeys()
@@ -202,17 +212,53 @@ export function GatewayKeysCard({
     void refresh().finally(() => setRetrying(false))
   }
 
-  // With nothing to manage yet, creating a key is the only thing to do here,
-  // so the form is open and cannot be dismissed. A failed read is not "none".
   const createForced = loaded && listError === null && keys.length === 0 && !accountLocked
   const showCreate = !accountLocked && (createOpen || createForced)
 
+  const nowMs = now.getTime()
+  const { enabledCount, alertCount, displayedKeys } = useMemo(() => {
+    let enabled = 0
+    let alerts = 0
+    const needle = deferredSearchQuery.trim().toLowerCase()
+    const filtered: GatewayApiKeyRedacted[] = []
+    for (const k of keys) {
+      const expired = k.expiresAtMs != null && k.expiresAtMs <= nowMs
+      const overQuota = k.quotaTokens != null && k.quotaUsedTokens >= k.quotaTokens
+      const nearQuota =
+        k.quotaTokens != null &&
+        k.quotaTokens > 0 &&
+        k.quotaUsedTokens / k.quotaTokens >= QUOTA_WARN_RATIO
+      const hasAlert = !k.enabled || expired || overQuota || nearQuota
+      const isActive = k.enabled && !expired && !overQuota
+      if (isActive) enabled += 1
+      if (hasAlert) alerts += 1
+
+      if (statusFilter === "active" && !isActive) continue
+      if (statusFilter === "alerts" && !hasAlert) continue
+      if (
+        needle &&
+        !k.name.toLowerCase().includes(needle) &&
+        !k.modelAllowlist.join(" ").toLowerCase().includes(needle)
+      ) {
+        continue
+      }
+      filtered.push(k)
+    }
+    return { enabledCount: enabled, alertCount: alerts, displayedKeys: filtered }
+  }, [keys, nowMs, deferredSearchQuery, statusFilter])
+
+  const filtersActive = statusFilter !== "all" || searchQuery.trim() !== ""
+  const clearFilters = () => {
+    setStatusFilter("all")
+    setSearchQuery("")
+  }
+
   const closeCreate = () => {
     setCreateOpen(false)
+    setActivePreset(null)
     setNameError(false)
   }
 
-  /** Run one key's mutation with its controls locked; report failures. */
   const mutate = async (id: string, run: () => Promise<void>) => {
     setBusyId(id)
     try {
@@ -242,15 +288,11 @@ export function GatewayKeysCard({
         rateLimitPerMin: parsePositiveInt(draft.rate),
         quotaTokens: parsePositiveInt(draft.quota),
       })
-      // The secret goes on screen first: it is shown exactly once, so nothing
-      // that can still fail may stand between the user and it.
       setFreshKey(created)
       if (draft.scopes.length > 0) {
         try {
           await gatewayUpdateKey(created.id, { scopes: draft.scopes })
         } catch (e) {
-          // The key exists and works for passthrough; only the grant is
-          // missing, and the edit form can still apply it.
           toast.error(t("createScopesFailed", { error: errMsg(e) }))
         }
       }
@@ -268,7 +310,6 @@ export function GatewayKeysCard({
   const startEdit = (k: GatewayApiKeyRedacted) => {
     setConfirmDeleteId(null)
     setEditNameError(false)
-    // One form at a time: the create and edit forms share their field labels.
     closeCreate()
     setEditId(k.id)
     setEditDraft({
@@ -287,10 +328,35 @@ export function GatewayKeysCard({
     setEditNameError(false)
   }
 
+  const focusCreateName = () => {
+    requestAnimationFrame(() => {
+      document.getElementById("gw-key-name")?.focus()
+    })
+  }
+
   const openCreate = () => {
     closeEdit()
     setConfirmDeleteId(null)
     setCreateOpen(true)
+    focusCreateName()
+  }
+
+  const applyPreset = (presetId: KeyPresetId) => {
+    closeEdit()
+    setConfirmDeleteId(null)
+    setActivePreset(presetId)
+    const preset = KEY_PRESETS[presetId]
+    setDraft({
+      name: t(preset.nameKey),
+      models: preset.models,
+      expiry: preset.expiry,
+      rate: preset.rate,
+      quota: preset.quota,
+      scopes: [...preset.scopes],
+    })
+    setNameError(false)
+    setCreateOpen(true)
+    focusCreateName()
   }
 
   const onSaveEdit = async (id: string) => {
@@ -304,7 +370,6 @@ export function GatewayKeysCard({
         name: editDraft.name.trim(),
         modelAllowlist: parseCsv(editDraft.models),
         scopes: editDraft.scopes,
-        // `null` explicitly clears the optional value.
         expiresAtMs: parseExpiry(editDraft.expiry),
         rateLimitPerMin: parsePositiveInt(editDraft.rate),
         quotaTokens: parsePositiveInt(editDraft.quota),
@@ -324,7 +389,7 @@ export function GatewayKeysCard({
     if (await mutate(id, () => gatewayDeleteKey(id))) setConfirmDeleteId(null)
   }
 
-  const onCopySecret = async (id: string) => {
+  const onCopySecret = async (id: string, asExport = false) => {
     try {
       await revealSecret(async () => {
         const secret = await gatewayRevealKey(id)
@@ -332,12 +397,11 @@ export function GatewayKeysCard({
           toast.error(t("copyFailed"))
           return
         }
-        await navigator.clipboard.writeText(secret)
+        const payload = asExport ? `export COGNIA_GATEWAY_KEY=${shellQuote(secret)}` : secret
+        await navigator.clipboard.writeText(payload)
         toast.success(t("keyCopied"))
       })
     } catch (e) {
-      // Reported as a failure, not swallowed: the old path toasted "copied"
-      // even when the clipboard write had been refused.
       toast.error(e instanceof Error ? e.message : t("copyFailed"))
     }
   }
@@ -365,10 +429,9 @@ export function GatewayKeysCard({
         description={t("keysHelp")}
         badge={keys.length > 0 ? String(keys.length) : undefined}
         action={
-          // Not offered while the form is forced open (nothing to toggle) or
-          // while the account is locked (Rust refuses to create).
           createForced || accountLocked ? null : (
             <Button
+              type="button"
               size="sm"
               variant={showCreate ? "secondary" : "default"}
               onClick={() => (showCreate ? closeCreate() : openCreate())}
@@ -382,9 +445,54 @@ export function GatewayKeysCard({
           )
         }
       >
-        {/* The freshly-minted secret is shown exactly once, so it slides in
-          rather than popping — the entrance is what draws the eye to the one
-          thing on this screen that cannot be recovered later. */}
+        {keys.length > 0 ? (
+          <div
+            className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-xs"
+            data-testid="gateway-keys-health"
+          >
+            <Badge variant="outline">{t("keysHealthTotal", { count: keys.length })}</Badge>
+            <Badge variant="success">{t("keysHealthEnabled", { count: enabledCount })}</Badge>
+            {alertCount > 0 ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="h-5 rounded-full bg-warning px-2 text-[11px] text-warning-foreground hover:bg-warning/90"
+                onClick={() => setStatusFilter((cur) => (cur === "alerts" ? "all" : "alerts"))}
+              >
+                {t("keysHealthAlerts", { count: alertCount })}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!accountLocked ? (
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="gateway-key-presets">
+            <span className="text-xs text-muted-foreground">{t("keyPresetsLabel")}:</span>
+            {(
+              [
+                ["claude", "keyPresetClaude"],
+                ["ci", "keyPresetCi"],
+                ["agent", "keyPresetAgent"],
+                ["full", "keyPresetFull"],
+              ] as const
+            ).map(([id, labelKey]) => (
+              <Button
+                key={id}
+                type="button"
+                size="xs"
+                variant={activePreset === id && showCreate ? "default" : "outline"}
+                className="rounded-full"
+                onClick={() => applyPreset(id)}
+                data-testid={`gateway-key-preset-${id}`}
+              >
+                {id === "claude" ? <SparklesIcon className="size-3" aria-hidden /> : null}
+                {t(labelKey)}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+
         <MotionCollapse open={freshKey !== null}>
           {freshKey ? (
             <Alert data-testid="gateway-fresh-key">
@@ -404,6 +512,7 @@ export function GatewayKeysCard({
                     />
                   </Snippet>
                   <Button
+                    type="button"
                     size="sm"
                     variant="ghost"
                     className="self-end @md/gateway-pane:self-auto"
@@ -419,64 +528,106 @@ export function GatewayKeysCard({
         </MotionCollapse>
 
         <MotionCollapse open={showCreate}>
-          <form
-            id="gw-key-create"
-            aria-labelledby="gw-key-create-title"
-            className="flex flex-col gap-3 rounded-lg border border-transparent bg-muted/50 p-3 @lg/gateway-pane:p-4"
-            data-testid="gateway-key-create-form"
-            noValidate
-            onSubmit={(e) => {
-              e.preventDefault()
-              void onCreate()
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && !createForced) {
+          {showCreate ? (
+            <form
+              id="gw-key-create"
+              aria-labelledby="gw-key-create-title"
+              className="flex flex-col gap-3 rounded-lg border border-transparent bg-muted/50 p-3 @lg/gateway-pane:p-4"
+              data-testid="gateway-key-create-form"
+              noValidate
+              onSubmit={(e) => {
                 e.preventDefault()
-                closeCreate()
-              }
-            }}
-          >
-            <div className="space-y-0.5">
-              <h4 id="gw-key-create-title" className="text-sm font-medium">
-                {t("createKey")}
-              </h4>
-              <p className="text-xs text-muted-foreground">{t("createKeyHelp")}</p>
-            </div>
-            <FieldGroup className="grid gap-3 @lg/gateway-pane:grid-cols-2">
-              <KeyFormFields
-                idPrefix="gw-key"
-                draft={draft}
-                nameError={nameError}
-                placeholders
-                onChange={(patch) => {
-                  setDraft((current) => ({ ...current, ...patch }))
-                  if (patch.name !== undefined) setNameError(false)
-                }}
-              />
-              <KeyScopeFields
-                idPrefix="gw-key-scope"
-                scopes={draft.scopes}
-                testId="gateway-key-create-scopes"
-                onChange={(scopes) => setDraft((current) => ({ ...current, scopes }))}
-              />
-            </FieldGroup>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="submit" size="sm" disabled={creating}>
-                {creating ? (
-                  <Spinner className="size-4" aria-hidden />
-                ) : (
-                  <PlusIcon className="size-4" aria-hidden />
-                )}
-                {t("createKey")}
-              </Button>
-              {createForced ? null : (
-                <Button type="button" size="sm" variant="ghost" onClick={closeCreate}>
-                  {t("cancel")}
+                void onCreate()
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !createForced) {
+                  e.preventDefault()
+                  closeCreate()
+                }
+              }}
+            >
+              <div className="space-y-0.5">
+                <h4 id="gw-key-create-title" className="text-sm font-medium">
+                  {t("createKey")}
+                </h4>
+                <p className="text-xs text-muted-foreground">{t("createKeyHelp")}</p>
+              </div>
+              <FieldGroup className="grid grid-cols-1 gap-3 @lg/gateway-pane:grid-cols-2">
+                <KeyFormFields
+                  idPrefix="gw-key"
+                  draft={draft}
+                  nameError={nameError}
+                  placeholders
+                  onChange={(patch) => {
+                    setDraft((current) => ({ ...current, ...patch }))
+                    if (patch.name !== undefined) setNameError(false)
+                  }}
+                />
+                <KeyScopeFields
+                  idPrefix="gw-key-scope"
+                  scopes={draft.scopes}
+                  testId="gateway-key-create-scopes"
+                  onChange={(scopes) => setDraft((current) => ({ ...current, scopes }))}
+                />
+              </FieldGroup>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" size="sm" disabled={creating}>
+                  {creating ? (
+                    <Spinner className="size-4" aria-hidden />
+                  ) : (
+                    <PlusIcon className="size-4" aria-hidden />
+                  )}
+                  {t("createKey")}
                 </Button>
-              )}
-            </div>
-          </form>
+                {createForced ? null : (
+                  <Button type="button" size="sm" variant="ghost" onClick={closeCreate}>
+                    {t("cancel")}
+                  </Button>
+                )}
+              </div>
+            </form>
+          ) : null}
         </MotionCollapse>
+
+        {keys.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={statusFilter}
+              onValueChange={(value) => {
+                if (value) setStatusFilter(value as KeyStatusFilter)
+              }}
+              aria-label={t("keysHeading")}
+            >
+              <ToggleGroupItem value="all">{t("keyFilterAll")}</ToggleGroupItem>
+              <ToggleGroupItem value="active">{t("keyFilterActive")}</ToggleGroupItem>
+              <ToggleGroupItem value="alerts">{t("keyFilterAlerts")}</ToggleGroupItem>
+            </ToggleGroup>
+            <Input
+              value={searchQuery}
+              placeholder={t("keySearchPlaceholder")}
+              aria-label={t("keySearchPlaceholder")}
+              className="h-8 min-w-0 flex-1 basis-40 text-xs"
+              onChange={(e) => setSearchQuery(e.target.value)}
+              data-testid="gateway-keys-search"
+            />
+            {filtersActive ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-8"
+                onClick={clearFilters}
+                data-testid="gateway-keys-clear-filters"
+              >
+                <FilterXIcon className="size-3.5" aria-hidden />
+                {t("keyClearFilters")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
 
         {listError !== null ? (
           <Alert variant="destructive" data-testid="gateway-keys-error">
@@ -485,6 +636,7 @@ export function GatewayKeysCard({
             <AlertDescription className="flex w-full flex-col gap-2">
               <p className="break-words font-mono text-[11px]">{listError}</p>
               <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 className="self-start"
@@ -514,9 +666,6 @@ export function GatewayKeysCard({
             <Skeleton className="h-20" />
           </div>
         ) : keys.length === 0 ? (
-          // Only the locked account gets an empty state: with an unlocked one
-          // the create form above already says what to do, and after a failed
-          // read the error does.
           accountLocked ? (
             <SettingsEmptyState
               icon={<KeyRoundIcon className="size-5" />}
@@ -528,10 +677,21 @@ export function GatewayKeysCard({
               {t("keysEmpty")}
             </p>
           ) : null
+        ) : displayedKeys.length === 0 ? (
+          <SettingsEmptyState
+            icon={<FilterXIcon className="size-5" />}
+            title={t("keysEmptyFiltered")}
+            className="py-6"
+            action={
+              <Button type="button" size="sm" variant="outline" onClick={clearFilters}>
+                {t("keyClearFilters")}
+              </Button>
+            }
+          />
         ) : (
           <ItemGroup className="gap-2" data-testid="gateway-keys">
-            {keys.map((k, index) => {
-              const expired = k.expiresAtMs != null && k.expiresAtMs <= now.getTime()
+            {displayedKeys.map((k, index) => {
+              const expired = k.expiresAtMs != null && k.expiresAtMs <= nowMs
               const overQuota = k.quotaTokens != null && k.quotaUsedTokens >= k.quotaTokens
               const quotaRatio =
                 k.quotaTokens != null && k.quotaTokens > 0
@@ -597,16 +757,18 @@ export function GatewayKeysCard({
                         </KeyMeta>
                         <KeyMeta label={t("keyRecentUsage")}>
                           {onViewLogs ? (
-                            <button
+                            <Button
                               type="button"
-                              className="max-w-full truncate rounded-sm text-left underline decoration-muted-foreground/60 decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                              variant="link"
+                              size="xs"
+                              className="h-auto max-w-full justify-start p-0 text-[11px] font-normal text-foreground underline decoration-muted-foreground/60 decoration-dotted underline-offset-2 hover:decoration-solid"
                               onClick={() => onViewLogs(k.id)}
                               aria-label={t("keyViewLogsAria", { name: k.name, usage: usageText })}
                               title={t("keyViewLogs")}
                               data-testid={`gateway-key-usage-${k.id}`}
                             >
-                              {usageText}
-                            </button>
+                              <span className="truncate">{usageText}</span>
+                            </Button>
                           ) : (
                             <span data-testid={`gateway-key-usage-${k.id}`}>{usageText}</span>
                           )}
@@ -649,6 +811,7 @@ export function GatewayKeysCard({
                       />
                       {k.quotaTokens != null && (
                         <Button
+                          type="button"
                           size="icon-sm"
                           variant="ghost"
                           disabled={busy}
@@ -660,6 +823,7 @@ export function GatewayKeysCard({
                         </Button>
                       )}
                       <Button
+                        type="button"
                         size="icon-sm"
                         variant={isEditing ? "secondary" : "ghost"}
                         disabled={busy}
@@ -671,19 +835,29 @@ export function GatewayKeysCard({
                         <PencilIcon className="size-3.5" aria-hidden />
                       </Button>
                       <Button
+                        type="button"
                         size="icon-sm"
                         variant="ghost"
                         disabled={busy}
-                        onClick={() => void onCopySecret(k.id)}
+                        onClick={() => void onCopySecret(k.id, false)}
                         aria-label={`${t("copyKey")} ${k.name}`}
                         title={t("copyKey")}
                       >
                         <CopyIcon className="size-3.5" aria-hidden />
                       </Button>
-                      {/* Keep the delete trigger in place while confirmation
-                          expands below so toggling delete never reflows the
-                          row or shifts adjacent controls under the cursor. */}
                       <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void onCopySecret(k.id, true)}
+                        aria-label={`${t("copyKeyExport")} ${k.name}`}
+                        title={t("copyKeyExport")}
+                      >
+                        <TerminalSquareIcon className="size-3.5" aria-hidden />
+                      </Button>
+                      <Button
+                        type="button"
                         size="icon-sm"
                         variant={confirmDeleteId === k.id ? "secondary" : "ghost"}
                         disabled={busy}
@@ -697,29 +871,33 @@ export function GatewayKeysCard({
                     </ItemActions>
                     <div className="w-full basis-full">
                       <MotionCollapse open={confirmDeleteId === k.id}>
-                        <Alert variant="destructive" className="mt-1">
-                          <AlertDescription className="flex w-full flex-col gap-2 @md/gateway-pane:flex-row @md/gateway-pane:items-center">
-                            <p className="flex-1">{t("deleteKeyConfirm")}</p>
-                            <div className="flex flex-wrap gap-2">
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                disabled={busy}
-                                onClick={() => void onDelete(k.id)}
-                              >
-                                {busy ? <Spinner className="size-3.5 " aria-hidden /> : null}
-                                {t("deleteKey")}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => setConfirmDeleteId(null)}
-                              >
-                                {t("cancel")}
-                              </Button>
-                            </div>
-                          </AlertDescription>
-                        </Alert>
+                        {confirmDeleteId === k.id ? (
+                          <Alert variant="destructive" className="mt-1">
+                            <AlertDescription className="flex w-full flex-col gap-2 @md/gateway-pane:flex-row @md/gateway-pane:items-center">
+                              <p className="flex-1">{t("deleteKeyConfirm")}</p>
+                              <div className="flex flex-wrap gap-2">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="destructive"
+                                  disabled={busy}
+                                  onClick={() => void onDelete(k.id)}
+                                >
+                                  {busy ? <Spinner className="size-3.5" aria-hidden /> : null}
+                                  {t("deleteKey")}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  {t("cancel")}
+                                </Button>
+                              </div>
+                            </AlertDescription>
+                          </Alert>
+                        ) : null}
                       </MotionCollapse>
                       <MotionCollapse open={isEditing && editDraft !== null}>
                         {isEditing && editDraft ? (
@@ -737,11 +915,7 @@ export function GatewayKeysCard({
                             }}
                           >
                             <FieldGroup
-                              // `@lg/gateway-pane`, not `sm:` — this sits inside the
-                              // detail pane, which is a fraction of the window, so a
-                              // viewport breakpoint would split it into two columns
-                              // while the pane itself is still narrow.
-                              className="mt-2 grid gap-3 border-t pt-3 @lg/gateway-pane:grid-cols-2"
+                              className="mt-2 grid grid-cols-1 gap-3 border-t pt-3 @lg/gateway-pane:grid-cols-2"
                               data-testid={`gateway-key-edit-${k.id}`}
                             >
                               <KeyFormFields
@@ -761,7 +935,7 @@ export function GatewayKeysCard({
                               />
                               <div className="flex flex-wrap items-center gap-2 @lg/gateway-pane:col-span-2">
                                 <Button type="submit" size="sm" disabled={busy}>
-                                  {busy ? <Spinner className="size-3.5 " aria-hidden /> : null}
+                                  {busy ? <Spinner className="size-3.5" aria-hidden /> : null}
                                   {t("save")}
                                 </Button>
                                 <Button type="button" size="sm" variant="ghost" onClick={closeEdit}>
@@ -793,11 +967,6 @@ function KeyMeta({ label, children }: { label: string; children: React.ReactNode
   )
 }
 
-/**
- * The five fields a key is created with and edited through. One component for
- * both forms: they had drifted into two hand-copied blocks, and only the edit
- * copy had lost its help text.
- */
 function KeyFormFields({
   idPrefix,
   draft,
@@ -808,7 +977,6 @@ function KeyFormFields({
   idPrefix: string
   draft: KeyDraft
   nameError: boolean
-  /** Example values in the empty create form; the edit form holds real ones. */
   placeholders?: boolean
   onChange: (patch: Partial<KeyDraft>) => void
 }) {
@@ -877,10 +1045,6 @@ function KeyFormFields({
   )
 }
 
-/**
- * Run API scope switches, shared by the create and edit forms. Every scope the
- * Run API defines is offered, so none is unreachable from the UI.
- */
 function KeyScopeFields({
   idPrefix,
   scopes,

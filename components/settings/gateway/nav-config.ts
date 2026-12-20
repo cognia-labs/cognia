@@ -1,21 +1,21 @@
 /**
  * Panels of the Settings → Gateway master/detail pane.
  *
- * Replaces the six-card single scroll the section used to be (~2000px, no
- * secondary nav). The split follows the question each panel answers rather than
- * the order the features shipped in: "is it up and healthy" (service), "how
- * does it choose and protect upstreams" (routing), "what has it actually done"
- * (observability).
+ * Grouped around operator intent:
+ * - Service & connect: live health deck, one-click CLI / protocol onboarding, API keys.
+ * - Network, routing & guardrails: inbound listener, unified routing/protection, exposure/privacy.
+ * - Observability & advanced: request log, route tickets, validated raw JSON/YAML editor.
  *
- * Plain data so the nav, the deep-link resolver and the tests all read one list.
+ * Legacy deep links (`reliability`, `upstream`) resolve transparently to `routing`
+ * so existing bookmarks and docs links remain intact.
  */
 
 import {
-  ActivityIcon,
   EyeIcon,
   FileSlidersIcon,
   GaugeIcon,
   KeyRoundIcon,
+  PlugIcon,
   RadioIcon,
   ScrollTextIcon,
   ShieldIcon,
@@ -31,10 +31,10 @@ import type { GatewayBindTimeField } from "@/types/gateway"
 
 export type GatewayPanelId =
   | "overview"
-  | "listener"
+  | "connect"
   | "keys"
-  | "reliability"
-  | "upstream"
+  | "listener"
+  | "routing"
   | "exposure"
   | "logs"
   | "tickets"
@@ -46,22 +46,20 @@ export type GatewayNavItem = SettingsNavItem<GatewayPanelId>
 
 export type GatewayNavGroup = SettingsNavGroup<GatewayPanelId, GatewayNavGroupId>
 
-// Group ids are suffixed so `nav.groups.serviceGroup` never reads as
-// `nav.items.service` at a glance (the convention Appearance established).
 export const GATEWAY_NAV_GROUPS: readonly GatewayNavGroup[] = [
   {
     id: "serviceGroup",
     items: [
       { id: "overview", icon: GaugeIcon },
-      { id: "listener", icon: RadioIcon },
+      { id: "connect", icon: PlugIcon },
       { id: "keys", icon: KeyRoundIcon },
     ],
   },
   {
     id: "routingGroup",
     items: [
-      { id: "reliability", icon: ActivityIcon },
-      { id: "upstream", icon: ShieldIcon },
+      { id: "listener", icon: RadioIcon },
+      { id: "routing", icon: ShieldIcon },
       { id: "exposure", icon: EyeIcon },
     ],
   },
@@ -81,6 +79,20 @@ export const GATEWAY_NAV_ITEMS: readonly GatewayNavItem[] = GATEWAY_NAV_GROUPS.f
 
 const PANEL_IDS = panelIdSet(GATEWAY_NAV_ITEMS)
 
+const LEGACY_PANEL_REDIRECT: Readonly<Record<string, GatewayPanelId>> = {
+  reliability: "routing",
+  upstream: "routing",
+}
+
+export type GatewayRoutingSubTab = "live" | "timeouts" | "protection" | "stripping"
+
+const ROUTING_SUB_TABS: ReadonlySet<string> = new Set<GatewayRoutingSubTab>([
+  "live",
+  "timeouts",
+  "protection",
+  "stripping",
+])
+
 export const GATEWAY_PANEL_PARAM = "gatewayPanel"
 
 /**
@@ -90,42 +102,54 @@ export const GATEWAY_PANEL_PARAM = "gatewayPanel"
  */
 export const GATEWAY_LOG_KEY_PARAM = "gatewayLogKey"
 
+/** Sub-tab of the Routing & protection panel, carried in the URL for deep links. */
+export const GATEWAY_ROUTING_TAB_PARAM = "gatewayRoutingTab"
+
 /** Query params that belong to one panel and must not leak into the next. */
-export const GATEWAY_PANEL_SCOPED_PARAMS: readonly string[] = [GATEWAY_LOG_KEY_PARAM]
+export const GATEWAY_PANEL_SCOPED_PARAMS: readonly string[] = [
+  GATEWAY_LOG_KEY_PARAM,
+  GATEWAY_ROUTING_TAB_PARAM,
+]
+
+export function resolveGatewayRoutingSubTab(
+  rawPanel: string | null | undefined,
+  rawTab: string | null | undefined
+): GatewayRoutingSubTab {
+  if (rawTab && ROUTING_SUB_TABS.has(rawTab)) return rawTab as GatewayRoutingSubTab
+  if (rawPanel === "reliability") return "timeouts"
+  return "live"
+}
 
 /**
  * Panels that render and edit the persisted `GatewayConfig`. They wait for the
- * real config before mounting: the section starts from
- * `DEFAULT_GATEWAY_CONFIG`, and `persist` merges each patch into whatever it
- * holds — so an edit made before the load landed (or after it failed) would
- * have written the defaults over every untouched field. Keys, logs and tickets
- * read their own sources and stay usable either way.
+ * real config before mounting so edits can never overwrite saved values with
+ * `DEFAULT_GATEWAY_CONFIG`. Keys, logs and tickets read their own sources.
  */
 export const CONFIG_BACKED_PANELS: ReadonlySet<GatewayPanelId> = new Set<GatewayPanelId>([
   "overview",
+  "connect",
   "listener",
-  "reliability",
-  "upstream",
+  "routing",
   "exposure",
   "custom",
 ])
 
 export const DEFAULT_GATEWAY_PANEL: GatewayPanelId = "overview"
 
-/** Narrow an untrusted deep-link value, falling back to the overview. */
+/** Narrow an untrusted deep-link value, mapping retired panel ids and falling back to overview. */
 export function resolveGatewayPanel(raw: string | null | undefined): GatewayPanelId {
+  if (raw && raw in LEGACY_PANEL_REDIRECT) return LEGACY_PANEL_REDIRECT[raw]
   return resolvePanelId(raw, PANEL_IDS, DEFAULT_GATEWAY_PANEL)
 }
 
 /**
  * Which panel edits each bind-time field, so a pending restart badges the
- * panel the user would go back to. The Custom editor can change any of them,
- * but it is never where a field *lives*.
+ * panel the user would go back to.
  */
 export const BIND_TIME_FIELD_PANEL: Record<GatewayBindTimeField, GatewayPanelId> = {
   port: "listener",
   bindInterface: "listener",
   allowlist: "listener",
   rateLimitPerMin: "listener",
-  connectTimeoutSecs: "reliability",
+  connectTimeoutSecs: "routing",
 }

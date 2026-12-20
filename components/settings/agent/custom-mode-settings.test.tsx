@@ -67,7 +67,8 @@ const importModesMock = jest.fn()
 const customModeStoreRef: { current: Record<string, unknown> } = { current: {} }
 
 jest.mock("@/stores/agent/custom-mode-store", () => ({
-  useCustomModeStore: () => customModeStoreRef.current,
+  useCustomModeStore: (selector?: (s: typeof customModeStoreRef.current) => unknown) =>
+    selector ? selector(customModeStoreRef.current) : customModeStoreRef.current,
 }))
 
 let mockBuiltIns: AgentModeConfig[] = []

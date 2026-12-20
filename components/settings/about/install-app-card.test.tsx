@@ -4,9 +4,16 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const promptInstallMock = jest.fn<Promise<string>, []>()
+const reloadForUpdateMock = jest.fn<Promise<void>, []>(async () => {})
 let mockStatus = "unavailable"
+let mockUpdateStatus = "idle"
 jest.mock("@/hooks/use-install-prompt", () => ({
-  useInstallPrompt: () => ({ status: mockStatus, install: promptInstallMock }),
+  useInstallPrompt: () => ({
+    status: mockStatus,
+    install: promptInstallMock,
+    updateStatus: mockUpdateStatus,
+    reloadForUpdate: reloadForUpdateMock,
+  }),
 }))
 
 const detectPlatformMock = jest.fn(() => "web")
@@ -24,7 +31,9 @@ import { InstallAppCard } from "./install-app-card"
 
 beforeEach(() => {
   mockStatus = "unavailable"
+  mockUpdateStatus = "idle"
   promptInstallMock.mockReset()
+  reloadForUpdateMock.mockClear()
   detectPlatformMock.mockReturnValue("web")
   trackEventMock.mockClear()
 })
@@ -83,5 +92,13 @@ describe("<InstallAppCard />", () => {
     render(<InstallAppCard />)
     expect(screen.queryByTestId("install-app-action")).not.toBeInTheDocument()
     expect(screen.getByRole("list")).toBeInTheDocument()
+  })
+
+  it("surfaces waiting PWA service-worker updates with an inline reload button (G07)", async () => {
+    mockUpdateStatus = "waiting"
+    render(<InstallAppCard />)
+    expect(screen.getByTestId("pwa-update-banner")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("pwa-update-reload"))
+    await waitFor(() => expect(reloadForUpdateMock).toHaveBeenCalledTimes(1))
   })
 })

@@ -214,6 +214,34 @@ describe("DecisionProviderCard", () => {
     expect(await screen.findByText("status.ready")).toBeInTheDocument()
   })
 
+  it("labels systemone preset as native with a full endpoint URL, optional session ID, and no copilot validation", async () => {
+    const user = userEvent.setup()
+    mockSettings = {
+      decisions: {
+        providerId: "builtin:decisions-http",
+        http: { preset: "systemone", url: "http://127.0.0.1:8788/v1/systemone" },
+      },
+    }
+    render(<DecisionProviderCard />)
+    expect(screen.getByText("traits.native")).toBeInTheDocument()
+    expect(screen.getByText("traits.copilotNotValidated")).toBeInTheDocument()
+    expect(screen.getByText("http.endpointUrlHint")).toBeInTheDocument()
+    const sessionInput = screen.getByLabelText("http.sessionId")
+    expect(sessionInput).toBeInTheDocument()
+    await user.type(sessionInput, "s")
+    expect(save).toHaveBeenLastCalledWith({
+      decisions: {
+        providerId: "builtin:decisions-http",
+        http: {
+          preset: "systemone",
+          url: "http://127.0.0.1:8788/v1/systemone",
+          sessionId: "s",
+        },
+      },
+    })
+    expect(await screen.findByText("status.ready")).toBeInTheDocument()
+  })
+
   it("does not inherit copilot validation for an overridden native model", async () => {
     mockSettings = {
       decisions: {

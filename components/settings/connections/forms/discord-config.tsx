@@ -31,7 +31,10 @@ import { connectorsHttpRequest } from "@/lib/connectors/tauri/commands"
 import { emitCredentialsRotated } from "@/lib/connectors/credentials-events"
 import { connectorWebhookPath } from "@/lib/connectors/server-transport"
 import { useConnectorIngress } from "@/hooks/use-connector-ingress"
-import { WebhookUrlCard } from "@/components/settings/connections/forms/shared/webhook-url-card"
+import {
+  copyTextWithToast,
+  WebhookUrlCard,
+} from "@/components/settings/connections/forms/shared/webhook-url-card"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { TransportMode } from "@/types/connectors/adapter"
 import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
@@ -138,14 +141,8 @@ export function DiscordConfigDialog({
     muted !== (row?.muted ?? false) ||
     quietHours !== (row?.quietHours ?? null)
 
-  const handleCopyWebhookUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success(t("webhookUrlCopied"))
-    } catch {
-      toast.error(t("connectionFailedToast"))
-    }
-  }
+  const handleCopyWebhookUrl = (url: string) =>
+    copyTextWithToast(url, t("webhookUrlCopied"), t("connectionFailedToast"))
 
   const handleTest = async () => {
     if (!botToken.trim()) {

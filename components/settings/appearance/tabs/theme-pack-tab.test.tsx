@@ -73,13 +73,16 @@ describe("ThemePackTab", () => {
     })
     render(<ThemePackTab />)
     expect(screen.getByText("Sunset")).toBeInTheDocument()
-    fireEvent.click(screen.getByText("apply"))
-    // "sunset" is a host colour preset → save({ colorTheme }) + radius write.
-    expect(save).toHaveBeenCalledWith({ colorTheme: "sunset" })
+    fireEvent.click(screen.getByRole("button", { name: "apply: Sunset" }))
+    // "sunset" is a host colour preset → single batched save with colorTheme, radius, and canonical pack id.
+    expect(save).toHaveBeenCalledTimes(1)
     expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ radius: expect.objectContaining({ base: 0.5 }) })
+      expect.objectContaining({
+        colorTheme: "sunset",
+        radius: expect.objectContaining({ base: 0.5 }),
+        activeThemePackId: "demo.sunset",
+      })
     )
-    expect(save).toHaveBeenCalledWith({ activeThemePackId: "sunset" })
     expect(toastSuccess).toHaveBeenCalledWith("applySuccess")
   })
 
@@ -96,7 +99,7 @@ describe("ThemePackTab", () => {
     })
     render(<ThemePackTab />)
     expect(screen.getByText("active")).toBeInTheDocument()
-    fireEvent.click(screen.getByText("apply"))
+    fireEvent.click(screen.getByRole("button", { name: "apply: Partial Pack" }))
     expect(toastInfo).toHaveBeenCalledWith("applyPartial")
   })
 

@@ -7,7 +7,11 @@ jest.mock("@/lib/platform/os", () => ({ detectOsFamily: jest.fn(() => "windows")
 jest.mock("@/lib/tauri/opener", () => ({ openExternal: jest.fn(async () => {}) }))
 
 const isTauriMock = jest.fn<boolean, []>(() => true)
-jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
+const isCapacitorMock = jest.fn<boolean, []>(() => false)
+jest.mock("@/lib/tauri", () => ({
+  isTauri: () => isTauriMock(),
+  isCapacitor: () => isCapacitorMock(),
+}))
 
 const fetchCatalogMock = jest.fn<Promise<unknown>, unknown[]>(async () => ({
   status: "unconfigured",
@@ -79,6 +83,7 @@ const toastMock = toast as unknown as {
 beforeEach(() => {
   jest.clearAllMocks()
   isTauriMock.mockReturnValue(true)
+  isCapacitorMock.mockReturnValue(false)
   jest.mocked(detectOsFamily).mockReturnValue("windows")
   settingsState.settings = {
     updates: { ...defaultUpdateSettings },
@@ -166,11 +171,34 @@ describe("<UpdateCard />", () => {
     }
   )
 
-  it("disables checking and explains on web", () => {
+  it("omits desktop updater chrome on web where InstallAppCard owns PWA updates (G07)", () => {
     isTauriMock.mockReturnValue(false)
+    isCapacitorMock.mockReturnValue(false)
+    const { container } = render(<UpdateCard />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it("shows app store update notice and Update Center action on Capacitor mobile (G07)", () => {
+    isTauriMock.mockReturnValue(false)
+    isCapacitorMock.mockReturnValue(true)
     render(<UpdateCard />)
-    expect(screen.getByTestId("updates-desktop-only")).toBeInTheDocument()
-    expect(screen.getByTestId("check-updates")).toBeDisabled()
+    expect(screen.getByTestId("updates-mobile-store-notice")).toBeInTheDocument()
+    expect(screen.getByTestId("open-update-center")).toBeInTheDocument()
+    expect(screen.queryByTestId("check-updates")).not.toBeInTheDocument()
+  })
+
+  it("replaces in-place switches with explicit signed-DMG guidance on macOS (G06)", () => {
+    jest.mocked(detectOsFamily).mockReturnValue("macos")
+    render(<UpdateCard />)
+    expect(screen.getByTestId("updates-macos-dmg-notice")).toBeInTheDocument()
+    expect(screen.queryByTestId("auto-download-updates-toggle")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("relaunch-after-update-toggle")).not.toBeInTheDocument()
+  })
+
+  it("persists autoDownload through atomic saveUpdateSettings (G05)", async () => {
+    render(<UpdateCard />)
+    fireEvent.click(screen.getByTestId("auto-download-updates-toggle"))
+    await waitFor(() => expect(saveUpdateSettingsMock).toHaveBeenCalledWith({ autoDownload: true }))
   })
 
   it("reports already-latest and records last-checked", async () => {
@@ -432,7 +460,7 @@ describe("<UpdateCard />", () => {
     await waitFor(() => expect(screen.getByTestId("download-update")).toBeInTheDocument())
     isTauriMock.mockReturnValue(false)
     fireEvent.click(screen.getByTestId("download-update"))
-    await waitFor(() => expect(screen.getByTestId("download-update")).not.toBeDisabled())
+    await waitFor(() => expect(screen.queryByTestId("download-update")).not.toBeInTheDocument())
     expect(screen.queryByTestId("update-downloaded")).not.toBeInTheDocument()
   })
 

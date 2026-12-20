@@ -37,6 +37,10 @@ import { ManagedDesktopMonitorPanel } from "./managed-desktop-monitor"
 import { ManagedDesktopTemplates } from "./managed-desktop-templates"
 import { ManagedDesktopQualification } from "./managed-desktop-qualification"
 import {
+  MemberCloudDesktopPanel,
+  type MemberCloudDesktopPanelProps,
+} from "./member-cloud-desktop-panel"
+import {
   isQualificationRunActive,
   qualificationRunsFor,
 } from "@/lib/automation/managed-desktop-qualification"
@@ -49,6 +53,7 @@ const LOCAL: ManagedDesktopTarget = { kind: "local" }
 export function ManagedDesktopSettings({
   target = LOCAL,
   framed = true,
+  memberDesktopPanel,
 }: {
   target?: ManagedDesktopTarget
   /**
@@ -56,6 +61,8 @@ export function ManagedDesktopSettings({
    * Sandbox chapter): the heading steps down below the chapter's own 13px one.
    */
   framed?: boolean
+  /** Optional ADR-0272 S02/F12 dedicated member cloud desktop & local CUA panel. */
+  memberDesktopPanel?: Omit<MemberCloudDesktopPanelProps, "className">
 }) {
   const owner = useAccountStore((state) => state.unlockedAccountId)
   const locked = useAccountStore((state) => state.locked)
@@ -70,15 +77,24 @@ export function ManagedDesktopSettings({
     target.kind === "local" ? "local" : target.hostId,
     hostConfig,
   ])
-  return <ManagedDesktopSettingsBody key={identity} target={target} framed={framed} />
+  return (
+    <ManagedDesktopSettingsBody
+      key={identity}
+      target={target}
+      framed={framed}
+      memberDesktopPanel={memberDesktopPanel}
+    />
+  )
 }
 
 function ManagedDesktopSettingsBody({
   target,
   framed,
+  memberDesktopPanel,
 }: {
   target: ManagedDesktopTarget
   framed: boolean
+  memberDesktopPanel?: Omit<MemberCloudDesktopPanelProps, "className">
 }) {
   const t = useTranslations("settings.managedDesktops")
   const [configs, setConfigs] = useState<ManagedDesktopConfigSummary[]>([])
@@ -185,6 +201,7 @@ function ManagedDesktopSettingsBody({
         />
       ) : null}
       <ManagedDesktopMonitorPanel target={target} />
+      {memberDesktopPanel ? <MemberCloudDesktopPanel {...memberDesktopPanel} /> : null}
       <ManagedDesktopCleanup />
       <ManagedDesktopTemplates
         target={target}

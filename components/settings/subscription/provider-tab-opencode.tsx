@@ -67,7 +67,7 @@ export function ProviderTabOpencode() {
       <p className="text-xs text-muted-foreground">
         {t("quotaConsoleOnly")}{" "}
         <a
-          href="https://opencode.ai/docs/zen"
+          href="https://opencode.ai/docs/console/models/"
           target="_blank"
           rel="noreferrer"
           className="underline underline-offset-2 hover:text-foreground"

@@ -95,14 +95,19 @@ test("shows lifecycle state separately from health", () => {
   expect(screen.getByText("Unknown")).toBeInTheDocument()
 })
 
-test("add flow creates a connection with the typed name", async () => {
+test("add flow creates a connection with the typed name and F12 non-zero CPU/RAM defaults", async () => {
   renderTab()
   fireEvent.click(screen.getByText("Add connection"))
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "lab" } })
   fireEvent.click(screen.getByText("Save"))
   await waitFor(() =>
     expect(actions.create).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "lab", image: "cognia-cua-desktop:0.3.46-2" })
+      expect.objectContaining({
+        name: "lab",
+        image: "cognia-cua-desktop:0.3.46-2",
+        cpus: "2.0",
+        memoryMb: 4096,
+      })
     )
   )
 })

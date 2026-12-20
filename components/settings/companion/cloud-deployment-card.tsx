@@ -27,11 +27,12 @@
  * rather than as the official account.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { CloudIcon, LogInIcon, LogOutIcon, SearchCheckIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
+import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -63,6 +64,7 @@ import {
   type DeploymentSourceDeps,
 } from "@/lib/identity/deployment-source"
 import { officialDeployment, type OfficialDeployment } from "@/lib/identity/official-deployment"
+import { requestCloudSignIn } from "@/lib/identity/sign-in-request"
 import { useCloudSignOut } from "@/hooks/account/use-cloud-sign-out"
 import { useAccountStore } from "@/stores/account/account-store"
 
@@ -75,7 +77,9 @@ export interface CloudDeploymentCardDeps {
   signOut?: (localAccountId: string) => Promise<CloudSignOutOutcome>
   /** Opens the issuer's logout page. Defaults to the platform opener. */
   openUrl?: (url: string) => Promise<boolean>
-  /** What "sign in" does once the offline choice is withdrawn. */
+  /** Ask the gate for its sign-in screen in-place. Defaults to the request bus. */
+  requestSignIn?: (localAccountId: string) => void
+  /** @deprecated Kept for legacy test seams; production uses `requestSignIn` in-place. */
   reload?: () => void
   /** Forget the desktop host's own trust anchor. Defaults to the Tauri command. */
   clearHost?: () => Promise<boolean>
@@ -93,10 +97,6 @@ export interface CloudDeploymentCardProps {
   deps?: CloudDeploymentCardDeps
 }
 
-function defaultReload(): void {
-  window.location.reload()
-}
-
 export function CloudDeploymentCard({
   frame = "block",
   manageConnectionOnly = false,
@@ -104,6 +104,7 @@ export function CloudDeploymentCard({
 }: CloudDeploymentCardProps) {
   const t = useTranslations("account.cloud.deployment")
   const tCloud = useTranslations("account.cloud")
+  const tIdentity = useTranslations("account.identity")
   const depsRef = useRef(deps)
   useEffect(() => {
     depsRef.current = deps
@@ -112,6 +113,7 @@ export function CloudDeploymentCard({
     ...(deps.signOut ? { signOut: deps.signOut } : {}),
     ...(deps.openUrl ? { openUrl: deps.openUrl } : {}),
   })
+  const { confirm, dialog: confirmDialog } = useConfirmDialog()
   const servedAccountId = useAccountStore(
     (store) => store.unlockedAccountId ?? store.activeAccountId
   )
@@ -252,10 +254,25 @@ export function CloudDeploymentCard({
       return
     }
     forgetOfflineChoice(localAccountId)
-    ;(depsRef.current.reload ?? defaultReload)()
+    ;(depsRef.current.requestSignIn ?? requestCloudSignIn)(localAccountId)
   }
 
-  const signOut = async () => {
+  const signOut = async (event: MouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget
+    const confirmed = await confirm({
+      title: tIdentity("signOutConfirm.title"),
+      description: tIdentity("signOutConfirm.changes"),
+      details: (
+        <p className="text-muted-foreground" data-testid="cloud-deployment-sign-out-keeps">
+          {tIdentity("signOutConfirm.keeps")}
+        </p>
+      ),
+      confirmLabel: tIdentity("signOutConfirm.confirm"),
+      destructive: true,
+      restoreFocus: () => trigger,
+      testid: "cloud-deployment-sign-out-dialog",
+    })
+    if (!confirmed) return
     setBusy(true)
     try {
       // The hook announces the outcome; the card shows what the profile now reads.
@@ -440,7 +457,7 @@ export function CloudDeploymentCard({
                 variant="outline"
                 disabled={busy || !isServedProfile}
                 title={!isServedProfile ? t("signInOtherProfile") : undefined}
-                onClick={() => void signOut()}
+                onClick={(event) => void signOut(event)}
                 data-testid="cloud-deployment-sign-out"
               >
                 <LogOutIcon data-icon="inline-start" />
@@ -498,6 +515,7 @@ export function CloudDeploymentCard({
         </div>
       ) : null}
       {stored && !editing ? current : form}
+      {confirmDialog}
     </div>
   )
 

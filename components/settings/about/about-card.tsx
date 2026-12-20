@@ -19,9 +19,12 @@ export interface AboutCardProps {
 }
 
 /**
- * Shared chrome for every About card: a tinted header rail with an icon plate
- * and title, and a padded body. Centralising it keeps the six cards visually
- * identical and lets the section grid treat them as interchangeable tiles.
+ * Shared chrome for every About Bento card: a rounded elevated tile matching
+ * `AboutHero`, with a tinted header rail and evenly padded body.
+ *
+ * Opts out of `[data-settings-panel]` flattening (G12) so the Bento tiles keep
+ * rounded borders, `--card-shadow`, `gap-0`, `py-0`, and matching header/body
+ * horizontal padding inside both `SettingsShell` and mobile `/me/about`.
  */
 export function AboutCard({
   icon: Icon,
@@ -35,22 +38,20 @@ export function AboutCard({
   return (
     <Card
       data-testid={testid}
+      data-about-bento-card=""
       className={cn(
-        "h-full gap-0 overflow-hidden py-0 transition-colors duration-200 hover:border-foreground/15",
+        "h-full gap-0 overflow-hidden rounded-xl py-0 transition-colors duration-200 hover:border-foreground/15",
+        "[[data-settings-panel]_&]:gap-0 [[data-settings-panel]_&]:rounded-xl [[data-settings-panel]_&]:border [[data-settings-panel]_&]:border-transparent [[data-settings-panel]_&]:py-0 [[data-settings-panel]_&]:shadow-(--card-shadow) [[data-settings-panel]_&]:last:border-b [[data-settings-panel]_&]:hover:border-foreground/15",
         className
       )}
     >
-      {/* `[.border-b]:pb-3` and the panel `px-3`: the shared CardHeader pads a
-          bordered header to pb-6 and zeroes its sides inside a settings
-          panel, which left this tinted rail twice as tall below the title
-          and its icon plate flush against the rail's edge. */}
       <CardHeader
-        className="flex flex-row items-center gap-3 border-b bg-muted/40 px-4 py-3 sm:px-5 [.border-b]:pb-3 [[data-settings-panel]_&]:px-3"
+        className="flex flex-row items-center gap-3 border-b bg-muted/40 px-4 py-3 sm:px-5 [.border-b]:pb-3 [[data-settings-panel]_&]:gap-3 [[data-settings-panel]_&]:px-4 sm:[[data-settings-panel]_&]:px-5"
         data-testid={testid ? `${testid}-header` : undefined}
       >
         <span
           aria-hidden
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent bg-card shadow-(--card-shadow) text-muted-foreground shadow-sm"
+          className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent bg-card shadow-(--card-shadow) text-muted-foreground"
         >
           <Icon className="size-4" />
         </span>
@@ -59,7 +60,12 @@ export function AboutCard({
         </CardTitle>
         {action ? <span className="shrink-0">{action}</span> : null}
       </CardHeader>
-      <CardContent className={cn("flex-1 px-4 py-4 sm:px-5", contentClassName)}>
+      <CardContent
+        className={cn(
+          "flex-1 px-4 py-4 sm:px-5 [[data-settings-panel]_&]:px-4 sm:[[data-settings-panel]_&]:px-5",
+          contentClassName
+        )}
+      >
         {children}
       </CardContent>
     </Card>

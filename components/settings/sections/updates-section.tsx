@@ -22,7 +22,6 @@ import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { UpdateCenter } from "@/components/updates/update-center"
 import { loggers } from "@cognia/logging"
-import { readUpdateCenterSettings } from "@/lib/updates/runtime"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   DEFAULT_UPDATE_CENTER_SETTINGS,
@@ -33,12 +32,12 @@ import {
 export function UpdatesSection() {
   const t = useTranslations("updates")
   const raw = useSettingsStore((s) => s.settings?.updateCenter)
-  const save = useSettingsStore((s) => s.save)
+  const saveUpdateSettings = useSettingsStore((s) => s.saveUpdateSettings)
   const settings: UpdateCenterSettings = { ...DEFAULT_UPDATE_CENTER_SETTINGS, ...(raw ?? {}) }
 
   const persist = async (patch: Partial<UpdateCenterSettings>) => {
     try {
-      await save({ updateCenter: { ...readUpdateCenterSettings(), ...patch } })
+      await saveUpdateSettings({ updateCenter: patch })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       loggers.app.error("updates.settingsSaveFailed", error)

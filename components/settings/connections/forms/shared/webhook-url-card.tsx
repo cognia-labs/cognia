@@ -26,12 +26,27 @@
 import { useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
 import { ExternalLinkIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Surface } from "@/components/surface/surface"
 import type { ConnectorIngress } from "@/hooks/use-connector-ingress"
+
+/** Copy a URL or token to the clipboard and surface the outcome via toast. */
+export async function copyTextWithToast(
+  text: string,
+  successMessage: string,
+  fallbackErrorMessage?: string
+): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast.success(successMessage)
+  } catch (err) {
+    toast.error(fallbackErrorMessage ?? (err instanceof Error ? err.message : String(err)))
+  }
+}
 
 /** Key names every consuming namespace must define. Pinned by the catalogue test. */
 export const WEBHOOK_URL_CARD_KEYS = [

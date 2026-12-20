@@ -5,20 +5,19 @@
  *
  * Brand path data for Next.js / React / Tauri / Capacitor / Tailwind CSS /
  * shadcn-ui / Radix UI is vendored from Simple Icons (CC0,
- * https://simpleicons.org) so the credits show real, recognizable marks
- * without adding an npm dependency — the same convention as
- * `components/connectors/platform-icons`. Each mark is a 24×24 `currentColor`
- * path, tinted by the entry's `tint` class so the vendor colour survives both
- * themes. Zustand and next-intl have no Simple Icons entry, so they keep a
- * lucide glyph.
+ * https://simpleicons.org). Declared runtime JS dependencies and Rust Cargo
+ * workspace crates follow in a collapsible, searchable `PackageInfo` explorer.
  */
 
-import type { ComponentType } from "react"
-import { ChevronDownIcon, LanguagesIcon, LayersIcon } from "lucide-react"
+import { useMemo, useState, type ComponentType } from "react"
+import { ChevronDownIcon, LanguagesIcon, LayersIcon, SearchIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Input } from "@/components/ui/input"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   PackageInfo,
   PackageInfoContent,
@@ -28,8 +27,14 @@ import {
   PackageInfoName,
   PackageInfoVersion,
 } from "@/components/ai-elements/package-info"
-import { APP_NAME, APP_RUNTIME_DEPENDENCIES, APP_VERSION } from "@/lib/app-metadata"
-import { openExternal } from "@/lib/tauri/opener"
+import {
+  APP_NAME,
+  APP_RUNTIME_DEPENDENCIES,
+  APP_VERSION,
+  APP_WORKSPACE_CRATES,
+} from "@/lib/app-metadata"
+
+import { AboutExternalLink } from "./about-external-link"
 
 type MarkProps = { className?: string }
 
@@ -123,44 +128,67 @@ const STACK: StackEntry[] = [
   { name: "next-intl", url: "https://next-intl.dev", mark: LanguagesIcon, tint: "text-foreground" },
 ]
 
+export interface TechStackProps {
+  /** Test seam for injecting Rust workspace crates without env mutation. */
+  rustCrates?: ReadonlyArray<string>
+}
+
 /**
- * Tech-stack credits as a tile grid: each entry is a real brand mark on a
- * tinted plate above its name, and opens the project's site. Two columns on a
- * phone, three from `sm` up. Declared runtime dependencies follow in a
- * collapsible PackageInfo section.
+ * Tech-stack credits as a tile grid + collapsible searchable PackageInfo
+ * explorer spanning direct JS/TS runtime dependencies and Rust Cargo workspace
+ * crates.
  */
-export function TechStack() {
+export function TechStack({ rustCrates = APP_WORKSPACE_CRATES }: TechStackProps = {}) {
   const t = useTranslations("settings.about")
+  const [activeTab, setActiveTab] = useState<"js" | "rust">("js")
+  const [query, setQuery] = useState("")
+
+  const normalizedQuery = query.trim().toLowerCase()
+  const filteredJs = useMemo(
+    () =>
+      normalizedQuery
+        ? APP_RUNTIME_DEPENDENCIES.filter(
+            ({ name, requirement }) =>
+              name.toLowerCase().includes(normalizedQuery) ||
+              requirement.toLowerCase().includes(normalizedQuery)
+          )
+        : APP_RUNTIME_DEPENDENCIES,
+    [normalizedQuery]
+  )
+  const filteredRust = useMemo(
+    () =>
+      normalizedQuery
+        ? rustCrates.filter((crate) => crate.toLowerCase().includes(normalizedQuery))
+        : rustCrates,
+    [normalizedQuery, rustCrates]
+  )
+
+  const totalCount = APP_RUNTIME_DEPENDENCIES.length + rustCrates.length
+
   return (
     <PackageInfo
       name={APP_NAME}
       currentVersion={APP_VERSION}
       className="rounded-none border-0 bg-transparent p-0"
     >
-      <div
-        className="grid grid-cols-2 gap-2 sm:grid-cols-3"
-        data-testid="acknowledgements"
-        role="list"
-      >
+      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-testid="acknowledgements">
         {STACK.map(({ name, url, mark: Mark, tint }) => (
-          <Button
-            key={name}
-            type="button"
-            variant="outline"
-            role="listitem"
-            onClick={() => void openExternal(url)}
-            data-testid={`stack-${name}`}
-            className="group h-auto justify-start gap-2.5 rounded-lg bg-background/40 p-2.5 text-left font-normal transition-all duration-200 hover:-translate-y-px hover:border-foreground/20 hover:bg-accent/50 hover:shadow-sm"
-          >
-            <span
-              className={`flex size-7 shrink-0 items-center justify-center rounded-md bg-current/10 ${tint}`}
+          <li key={name}>
+            <AboutExternalLink
+              href={url}
+              data-testid={`stack-${name}`}
+              className="group flex h-auto w-full items-center justify-start gap-2.5 rounded-lg border border-border bg-background/40 p-2.5 text-left font-normal transition-all duration-200 hover:-translate-y-px hover:border-foreground/20 hover:bg-accent/50 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Mark className="size-4" />
-            </span>
-            <span className="min-w-0 truncate text-xs font-medium">{name}</span>
-          </Button>
+              <span
+                className={`flex size-7 shrink-0 items-center justify-center rounded-md bg-current/10 ${tint}`}
+              >
+                <Mark className="size-4" />
+              </span>
+              <span className="min-w-0 truncate text-xs font-medium">{name}</span>
+            </AboutExternalLink>
+          </li>
         ))}
-      </div>
+      </ul>
       <Collapsible className="mt-4">
         <PackageInfoHeader>
           <PackageInfoName />
@@ -175,8 +203,9 @@ export function TechStack() {
             variant="ghost"
             size="sm"
             className="group mt-2 w-full justify-between text-xs"
+            data-testid="dependencies-toggle"
           >
-            {t("legal.dependencyToggle", { count: APP_RUNTIME_DEPENDENCIES.length })}
+            {t("legal.dependencyToggle", { count: totalCount })}
             <ChevronDownIcon
               aria-hidden
               className="size-3.5 transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
@@ -184,19 +213,95 @@ export function TechStack() {
           </Button>
         </CollapsibleTrigger>
         <CollapsibleContent>
-          <PackageInfoContent className="max-h-80 overflow-y-auto overscroll-contain">
-            <div role="list" aria-label={t("legal.runtimeDependencies")} className="divide-y">
-              {APP_RUNTIME_DEPENDENCIES.map(({ name, requirement }) => (
-                <PackageInfoDependency
-                  key={name}
-                  role="listitem"
-                  name={name}
-                  version={requirement}
-                  className="gap-3 py-2 text-xs [&>span]:min-w-0 [&>span]:break-all [&>span:last-child]:max-w-[50%] [&>span:last-child]:text-right"
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) => setActiveTab(value as "js" | "rust")}
+            className="mt-2 gap-2"
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              {rustCrates.length > 0 && (
+                <TabsList aria-label={t("legal.runtimeDependencies")} className="h-8 shrink-0">
+                  <TabsTrigger value="js" className="h-7 px-2.5 text-xs" data-testid="deps-tab-js">
+                    {t("legal.dependencyTabJs", { count: APP_RUNTIME_DEPENDENCIES.length })}
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="rust"
+                    className="h-7 px-2.5 text-xs"
+                    data-testid="deps-tab-rust"
+                  >
+                    {t("legal.dependencyTabRust", { count: rustCrates.length })}
+                  </TabsTrigger>
+                </TabsList>
+              )}
+              <div className="relative flex-1">
+                <SearchIcon
+                  aria-hidden
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
                 />
-              ))}
+                <Input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={t("legal.dependencySearchPlaceholder")}
+                  aria-label={t("legal.dependencySearchPlaceholder")}
+                  data-testid="deps-search-input"
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
             </div>
-          </PackageInfoContent>
+
+            <PackageInfoContent className="max-h-80 overflow-y-auto overscroll-contain">
+              <TabsContent value="js" className="mt-0">
+                {filteredJs.length > 0 ? (
+                  <div role="list" aria-label={t("legal.runtimeDependencies")} className="divide-y">
+                    {filteredJs.map(({ name, requirement }) => (
+                      <PackageInfoDependency
+                        key={name}
+                        role="listitem"
+                        name={name}
+                        version={requirement}
+                        className="gap-3 py-2 text-xs [&>span]:min-w-0 [&>span]:break-all [&>span:last-child]:max-w-[50%] [&>span:last-child]:text-right"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="py-4 text-center text-xs text-muted-foreground">
+                    {t("legal.dependencyEmpty", { query })}
+                  </p>
+                )}
+              </TabsContent>
+              {rustCrates.length > 0 && (
+                <TabsContent value="rust" className="mt-0">
+                  {filteredRust.length > 0 ? (
+                    <div
+                      role="list"
+                      aria-label={t("legal.rustWorkspaceCrates")}
+                      className="divide-y"
+                    >
+                      {filteredRust.map((cratePath) => (
+                        <div
+                          key={cratePath}
+                          role="listitem"
+                          className="flex items-center justify-between gap-3 py-2 text-xs"
+                        >
+                          <span className="min-w-0 font-mono break-all text-foreground">
+                            {cratePath}
+                          </span>
+                          <Badge variant="outline" className="shrink-0 text-[10px]">
+                            {t("legal.rustCrateBadge")}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="py-4 text-center text-xs text-muted-foreground">
+                      {t("legal.dependencyEmpty", { query })}
+                    </p>
+                  )}
+                </TabsContent>
+              )}
+            </PackageInfoContent>
+          </Tabs>
         </CollapsibleContent>
       </Collapsible>
     </PackageInfo>

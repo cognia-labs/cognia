@@ -3,35 +3,17 @@
 /**
  * Settings → Gateway → Route tickets (ADR-0090).
  *
- * Session-scoped frozen routes. `gateway_mint_route_ticket` /
- * `gateway_revoke_route_ticket` / `gateway_list_route_tickets` had existed
- * since Phase 2 with zero callers anywhere in the app, because the
- * `gatewayAgentRouteTickets` flag defaults OFF and nothing ever wrote the
- * localStorage layer that could turn it on — env at build time was the only
- * lever. This panel is the first reader AND, via `setAgentExecutionFlag`, the
- * first writer; the issuer this list reflects is
- * `lib/gateway/mint-session-ticket.ts`, called from `buildSendOptions` once a
- * spec resolves to a gateway route.
- *
- * Working Rule 7 (dormancy on all three axes) is why the flag-off state renders
- * an explicit "not enabled" surface rather than a plain empty list: an empty
- * list would read as "no tickets right now", which is indistinguishable from
- * the capability being switched off, and is exactly the failure this repo keeps
- * hitting. Pinned by `route-tickets-panel.test.tsx`.
- *
- * Each ticket expands to what it actually grants — operations, budget and its
- * spend, the frozen candidate chain and model bindings. All of it came back
- * from `gateway_list_route_tickets`; only the id, session and expiry were
- * shown, which is not enough to decide whether to revoke one. Revoking cuts a
- * live agent session off mid-run, so it asks first.
+ * Session-scoped frozen routes with Working Rule 7 explicit dormancy, status
+ * filtering (`all` / `active` / `ended`), inline token budget progress bars on
+ * each ticket card, expandable metadata, and confirmed revocation.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   AlertTriangleIcon,
   ChevronRightIcon,
-  Loader2Icon,
+  FilterXIcon,
   RefreshCwIcon,
   TicketIcon,
 } from "lucide-react"
@@ -51,8 +33,11 @@ import {
   ItemGroup,
   ItemTitle,
 } from "@/components/ui/item"
+import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useAgentExecutionFlag } from "@/hooks/agent/use-agent-execution-flag"
 import { setAgentExecutionFlag } from "@/lib/ai/agent/execution/feature-flags"
 import { gatewayListRouteTickets, gatewayRevokeRouteTicket } from "@/lib/tauri/gateway"
@@ -62,8 +47,10 @@ import type { GatewayRouteTicket, GatewayTicketOperation } from "@/types/gateway
 import { GatewayPanelSection, GatewayPanelStack } from "../shared/panel-section"
 import { SinceTime } from "../shared/since-time"
 
-/** Tickets expire and get minted on their own; re-read this often while visible. */
 const TICKET_POLL_MS = 15_000
+const BUDGET_WARN_RATIO = 0.8
+
+type TicketFilter = "all" | "active" | "ended"
 
 /** What a ticket minted before operation scoping existed may do (Rust default). */
 export const LEGACY_TICKET_OPERATIONS: readonly GatewayTicketOperation[] = [
@@ -74,28 +61,21 @@ export const LEGACY_TICKET_OPERATIONS: readonly GatewayTicketOperation[] = [
 
 export function GatewayRouteTicketsPanel() {
   const t = useTranslations("settings.gateway.tickets")
+  const now = useNow({ updateInterval: 15_000 })
   const [tickets, setTickets] = useState<GatewayRouteTicket[]>([])
   const [loaded, setLoaded] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [statusFilter, setStatusFilter] = useState<TicketFilter>("all")
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null)
   const [revokingId, setRevokingId] = useState<string | null>(null)
 
-  // The flag lives in localStorage, which does not exist while the page is
-  // prerendered. `useSyncExternalStore` gives the prerender a stable `false`
-  // and swaps to the real value on hydration — without the mount-effect
-  // setState that mirroring into component state would need.
   const enabled = useAgentExecutionFlag("gatewayAgentRouteTickets")
 
-  // Promise callbacks rather than async/await: every setState below then lands
-  // in an external-system callback instead of reading as a synchronous write
-  // from the effect body (react-hooks/set-state-in-effect).
   const refresh = useCallback(
     () =>
       gatewayListRouteTickets()
         .then(setTickets)
-        // The gateway may simply not be running; an empty list is the honest
-        // rendering and the panel already explains the prerequisites.
         .catch(() => setTickets([]))
         .finally(() => setLoaded(true)),
     []
@@ -111,9 +91,6 @@ export function GatewayRouteTicketsPanel() {
   }, [enabled, refresh])
 
   const onToggle = useCallback((next: boolean) => {
-    // The store notifies its subscribers, and the snapshot re-reads the
-    // resolved value — so a private-mode / quota failure surfaces as the toggle
-    // snapping back rather than as a false "on".
     setAgentExecutionFlag("gatewayAgentRouteTickets", next)
   }, [])
 
@@ -138,6 +115,15 @@ export function GatewayRouteTicketsPanel() {
     },
     [refresh, t]
   )
+
+  const nowMs = now.getTime()
+  const filteredTickets = useMemo(() => {
+    if (statusFilter === "all") return tickets
+    return tickets.filter((ticket) => {
+      const ended = Boolean(ticket.revoked) || ticket.expiresAtMs <= nowMs
+      return statusFilter === "active" ? !ended : ended
+    })
+  }, [nowMs, statusFilter, tickets])
 
   return (
     <GatewayPanelStack>
@@ -178,6 +164,7 @@ export function GatewayRouteTicketsPanel() {
             badge={tickets.length > 0 ? String(tickets.length) : undefined}
             action={
               <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 disabled={refreshing}
@@ -192,10 +179,25 @@ export function GatewayRouteTicketsPanel() {
               </Button>
             }
           >
+            {loaded && tickets.length > 0 ? (
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                value={statusFilter}
+                onValueChange={(value) => {
+                  if (value) setStatusFilter(value as TicketFilter)
+                }}
+                aria-label={t("activeHeading")}
+                data-testid="gateway-tickets-filter"
+              >
+                <ToggleGroupItem value="all">{t("filterAll")}</ToggleGroupItem>
+                <ToggleGroupItem value="active">{t("filterActive")}</ToggleGroupItem>
+                <ToggleGroupItem value="ended">{t("filterEnded")}</ToggleGroupItem>
+              </ToggleGroup>
+            ) : null}
+
             {!loaded ? (
-              // Distinct from the empty state on purpose: rendering the (empty)
-              // list container while the first read is still in flight claims
-              // "no tickets" before anything has been read.
               <div
                 className="flex flex-col gap-2"
                 data-testid="gateway-tickets-loading"
@@ -212,12 +214,31 @@ export function GatewayRouteTicketsPanel() {
                   className="py-6"
                 />
               </div>
+            ) : filteredTickets.length === 0 ? (
+              <div data-testid="gateway-tickets-empty-filtered">
+                <SettingsEmptyState
+                  icon={<FilterXIcon className="size-5" />}
+                  title={t("emptyFiltered")}
+                  className="py-6"
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setStatusFilter("all")}
+                    >
+                      {t("clearFilter")}
+                    </Button>
+                  }
+                />
+              </div>
             ) : (
               <ItemGroup className="gap-2" data-testid="gateway-tickets">
-                {tickets.map((ticket, index) => (
+                {filteredTickets.map((ticket, index) => (
                   <MotionReveal key={ticket.ticketId} index={index}>
                     <TicketRow
                       ticket={ticket}
+                      now={now}
                       expanded={expandedId === ticket.ticketId}
                       confirmingRevoke={confirmRevokeId === ticket.ticketId}
                       revoking={revokingId === ticket.ticketId}
@@ -244,6 +265,7 @@ export function GatewayRouteTicketsPanel() {
 
 function TicketRow({
   ticket,
+  now,
   expanded,
   confirmingRevoke,
   revoking,
@@ -252,6 +274,7 @@ function TicketRow({
   onRevoke,
 }: {
   ticket: GatewayRouteTicket
+  now: Date
   expanded: boolean
   confirmingRevoke: boolean
   revoking: boolean
@@ -261,12 +284,15 @@ function TicketRow({
 }) {
   const t = useTranslations("settings.gateway.tickets")
   const format = useFormatter()
-  const now = useNow({ updateInterval: 15_000 })
   const revoked = Boolean(ticket.revoked)
   const operations = ticket.operations ?? LEGACY_TICKET_OPERATIONS
   const budget = ticket.budget
   const bindings = Object.entries(ticket.modelBindings)
   const detailId = `gw-ticket-detail-${ticket.ticketId}`
+  const tokenRatio =
+    budget?.maxTokens != null && budget.maxTokens > 0
+      ? Math.min((budget.spentTokens ?? 0) / budget.maxTokens, 1)
+      : null
 
   return (
     <Item
@@ -275,7 +301,7 @@ function TicketRow({
       variant="muted"
       className={cn("items-start", revoked && "opacity-70")}
     >
-      <ItemContent className="min-w-0 basis-56">
+      <ItemContent className="min-w-0 basis-56 gap-1.5">
         <ItemTitle className="w-full min-w-0 flex-wrap">
           <span className="truncate font-mono text-xs">{ticket.ticketId}</span>
           <Badge variant={revoked ? "destructive" : "secondary"} className="text-[10px]">
@@ -283,8 +309,6 @@ function TicketRow({
           </Badge>
         </ItemTitle>
         <ItemDescription className="line-clamp-none text-[11px]">
-          {/* Rust sweeps expired tickets on the next list, which can be up to a
-              poll away — until then say "expired", not "expires 5 seconds ago". */}
           {ticket.expiresAtMs <= now.getTime()
             ? t("ticketMetaExpired", {
                 session: ticket.sessionId,
@@ -296,9 +320,37 @@ function TicketRow({
                 expires: format.relativeTime(new Date(ticket.expiresAtMs), now),
               })}
         </ItemDescription>
+        {tokenRatio != null && budget?.maxTokens != null ? (
+          <div
+            className="flex max-w-xs flex-col gap-1"
+            data-testid={`gateway-ticket-bar-${ticket.ticketId}`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+              <span>
+                {t("budgetTokens", {
+                  spent: format.number(budget.spentTokens ?? 0),
+                  max: format.number(budget.maxTokens),
+                })}
+              </span>
+              <span>{Math.round(tokenRatio * 100)}%</span>
+            </div>
+            <Progress
+              value={Math.round(tokenRatio * 100)}
+              aria-label={t("detailBudget")}
+              className={cn(
+                "h-1.5",
+                tokenRatio >= 1
+                  ? "[&_[data-slot=progress-indicator]]:bg-destructive"
+                  : tokenRatio >= BUDGET_WARN_RATIO &&
+                      "[&_[data-slot=progress-indicator]]:bg-warning"
+              )}
+            />
+          </div>
+        ) : null}
       </ItemContent>
       <ItemActions className="max-w-full flex-wrap justify-end">
         <Button
+          type="button"
           size="sm"
           variant="ghost"
           onClick={onToggleExpanded}
@@ -315,6 +367,7 @@ function TicketRow({
           {t("details")}
         </Button>
         <Button
+          type="button"
           size="sm"
           variant={confirmingRevoke ? "secondary" : "ghost"}
           disabled={revoked || revoking}
@@ -328,20 +381,28 @@ function TicketRow({
 
       <div className="w-full basis-full">
         <MotionCollapse open={confirmingRevoke}>
-          <Alert variant="destructive" className="mt-1">
-            <AlertDescription className="flex w-full flex-col gap-2 @md/gateway-pane:flex-row @md/gateway-pane:items-center">
-              <p className="flex-1">{t("revokeConfirm")}</p>
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="destructive" disabled={revoking} onClick={onRevoke}>
-                  {revoking ? <Loader2Icon className="size-3.5 animate-spin" aria-hidden /> : null}
-                  {t("revokeConfirmAction")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={onToggleRevoke}>
-                  {t("cancel")}
-                </Button>
-              </div>
-            </AlertDescription>
-          </Alert>
+          {confirmingRevoke ? (
+            <Alert variant="destructive" className="mt-1">
+              <AlertDescription className="flex w-full flex-col gap-2 @md/gateway-pane:flex-row @md/gateway-pane:items-center">
+                <p className="flex-1">{t("revokeConfirm")}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={revoking}
+                    onClick={onRevoke}
+                  >
+                    {revoking ? <Spinner className="size-3.5" aria-hidden /> : null}
+                    {t("revokeConfirmAction")}
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={onToggleRevoke}>
+                    {t("cancel")}
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          ) : null}
         </MotionCollapse>
 
         <MotionCollapse open={expanded}>

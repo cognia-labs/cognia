@@ -93,7 +93,7 @@ describe("ProviderTabOpencode", () => {
     expect(screen.getByText("quotaConsoleOnly")).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "quotaConsoleLink" })).toHaveAttribute(
       "href",
-      "https://opencode.ai/docs/zen"
+      "https://opencode.ai/docs/console/models/"
     )
     expect(screen.getByText("opencode")).toBeInTheDocument()
     expect(screen.getByText("anthropic")).toBeInTheDocument()

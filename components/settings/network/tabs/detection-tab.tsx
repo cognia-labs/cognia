@@ -12,7 +12,7 @@
  * `networkProxy` (mode flips to `auto`) and pushes the new config to Rust.
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { invoke } from "@tauri-apps/api/core"
 import { CheckCircle2Icon, AlertTriangleIcon, RefreshCwIcon } from "lucide-react"
@@ -24,27 +24,23 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 import { useSettingsStore } from "@/stores/settings"
 import { applyProxyToRust } from "@/stores/network-proxy"
+import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
 import { isTauri } from "@/lib/tauri"
 import {
   DEFAULT_NETWORK_PROXY_SETTINGS,
+  type ExtendedProxyCandidate,
   type NetworkProxySettings,
-  type ProxyCandidate,
   type ProxyProtocol,
 } from "@/types/network/proxy"
 
-function candidateToProtocol(kind: ProxyCandidate["kind"]): ProxyProtocol {
+function candidateToProtocol(kind: ExtendedProxyCandidate["kind"]): ProxyProtocol {
   if (kind === "socks5") return "socks5"
   return "http" // both "http" and "clash" map to HTTP
 }
 
-/**
- * Build the next `networkProxy` payload from a detection candidate. Pulled
- * out of the component body so the React Compiler doesn't flag the
- * `Date.now()` call inside the event handler as render-time impurity.
- */
 function buildAppliedConfig(
   current: NetworkProxySettings,
-  candidate: ProxyCandidate
+  candidate: ExtendedProxyCandidate
 ): NetworkProxySettings {
   return {
     ...current,
@@ -60,12 +56,21 @@ export function NetworkDetectionTab() {
   const t = useTranslations("settings.network")
   const settings = useSettingsStore((s) => s.settings?.networkProxy)
   const save = useSettingsStore((s) => s.save)
+  const { snapshot: netSnapshot } = useNetworkSnapshot()
 
-  const [candidates, setCandidates] = useState<ProxyCandidate[] | null>(null)
+  const [candidates, setCandidates] = useState<ExtendedProxyCandidate[] | null>(null)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** Version reported by the quick `proxy_identify_clash` mount probe. */
   const [clashVersion, setClashVersion] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const cfg: NetworkProxySettings = settings ?? DEFAULT_NETWORK_PROXY_SETTINGS
 
@@ -99,12 +104,12 @@ export function NetworkDetectionTab() {
     setRunning(true)
     setError(null)
     try {
-      const result = await invoke<ProxyCandidate[]>("proxy_detect")
-      setCandidates(result)
+      const result = await invoke<ExtendedProxyCandidate[]>("proxy_detect")
+      if (mountedRef.current) setCandidates(result)
     } catch (e) {
-      setError(String(e))
+      if (mountedRef.current) setError(String(e))
     } finally {
-      setRunning(false)
+      if (mountedRef.current) setRunning(false)
     }
   }
 
@@ -117,11 +122,13 @@ export function NetworkDetectionTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const apply = async (candidate: ProxyCandidate) => {
+  const apply = async (candidate: ExtendedProxyCandidate) => {
     const next = buildAppliedConfig(cfg, candidate)
     await save({ networkProxy: next })
     void applyProxyToRust(next)
   }
+
+  const activeTunnels = netSnapshot.activeTunnels
 
   return (
     <div className="space-y-4">
@@ -141,6 +148,25 @@ export function NetworkDetectionTab() {
           {t("detection.button")}
         </Button>
       </div>
+
+      {activeTunnels.length > 0 && (
+        <Card data-testid="detection-tun-banner">
+          <CardContent className="flex flex-col gap-1 p-3 text-xs">
+            <p className="font-medium text-primary">{t("detection.tunBannerTitle")}</p>
+            <p className="text-muted-foreground">
+              {t("detection.tunBannerBody", {
+                tunnels: activeTunnels
+                  .map((tun) =>
+                    tun.ipv4?.[0]
+                      ? `${tun.name} (${tun.kind} · ${tun.ipv4[0]})`
+                      : `${tun.name} (${tun.kind})`
+                  )
+                  .join(", "),
+              })}
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {error && (
         <Card>

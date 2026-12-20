@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { KeyboardIcon, RotateCcwIcon } from "lucide-react"
@@ -14,6 +14,7 @@ import { CHAT_COPILOT_COMMAND_ID } from "@/lib/reply-copilot/screen/overlay-clie
 import { CAPTURE_DESKTOP_REGION_COMMAND_ID } from "@/lib/chat/desktop-region-delivery"
 import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
 import { Button } from "@/components/ui/button"
+import { DICTATION_SHORTCUT_ID } from "@/lib/shortcuts/ipc"
 import { useShortcutStore } from "@/lib/shortcuts/registry"
 import { parseKeyEvent, formatKeybinding } from "@/lib/shortcuts/utils"
 import type { Chord } from "@/lib/shortcuts/types"
@@ -97,7 +98,8 @@ const SELECTION_SHORTCUT_DEFAULTS = [
 /**
  * Ids with no built-in OS-level default (unlike `BUILT_IN_DEFAULTS`, Rust
  * never seeds these — see `seed_builtins`) — the row starts unbound ("Not
- * set") until the user records one. `id` must match a command registered in
+ * set") until the user records one. Except for native dictation, each
+ * `id` must match a command registered in
  * `lib/plugin/commands/registry.ts` so the bound chord actually dispatches
  * somewhere. The pet's ids come from the same list `lib/pet/commands.ts`
  * registers from, and `PetMount` registers all of them on the main desktop
@@ -108,6 +110,8 @@ const OPTIONAL_SHORTCUT_IDS = [
   PET_WINDOW_COMMAND_ID,
   ...PET_WINDOW_ACTION_COMMAND_IDS,
   ...PET_INTERACTION_COMMAND_IDS,
+  // Native only. A plugin command must never be able to start the microphone.
+  DICTATION_SHORTCUT_ID,
   // Registered by `ChatCopilotInitializer` in the main desktop window.
   CHAT_COPILOT_COMMAND_ID,
   // Registered by `RegionCaptureInitializer` where the picker is supported;
@@ -131,9 +135,7 @@ export function ShortcutsSection() {
   const unbind = useShortcutStore((s) => s.unbind)
   const conflictFor = useShortcutStore((s) => s.conflictFor)
   const [recorder, setRecorder] = useState<RecorderState | null>(null)
-  const recorderRef = useRef<RecorderState | null>(null)
-  // eslint-disable-next-line react-hooks/refs -- sync ref during render so the keydown handler captures latest recorder; standard pattern for ref-tracked async state.
-  recorderRef.current = recorder
+  const recordingId = recorder?.id
   const trayItems = useTrayStore((s) => s.items)
 
   useEffect(() => {
@@ -142,22 +144,28 @@ export function ShortcutsSection() {
   }, [hydrated, hydrate])
 
   useEffect(() => {
-    if (!recorder) return
-    function onKey(e: KeyboardEvent) {
+    if (!recordingId) return
+    // Conflict checks cross IPC. Only the latest key for this recording may win.
+    let sequence = 0
+    const onKey = (e: KeyboardEvent) => {
       e.preventDefault()
       e.stopPropagation()
       if (e.key === "Control" || e.key === "Alt" || e.key === "Shift" || e.key === "Meta") {
         return
       }
-      const chord = parseKeyEvent(e)
-      void (async () => {
-        const owner = await conflictFor(chord, recorderRef.current?.id)
-        setRecorder({ id: recorderRef.current!.id, chord, conflict: owner })
-      })()
+      const chord = parseKeyEvent(e, "global")
+      const request = ++sequence
+      setRecorder({ id: recordingId, chord: null, conflict: null })
+      void conflictFor(chord, recordingId).then((conflict) => {
+        if (request === sequence) setRecorder({ id: recordingId, chord, conflict })
+      })
     }
     window.addEventListener("keydown", onKey, true)
-    return () => window.removeEventListener("keydown", onKey, true)
-  }, [recorder, conflictFor])
+    return () => {
+      sequence++
+      window.removeEventListener("keydown", onKey, true)
+    }
+  }, [recordingId, conflictFor])
 
   if (!isTauri()) {
     return (
@@ -238,6 +246,7 @@ export function ShortcutsSection() {
     "pet.sleep": t("petSleep", { fallback: "Pet: sleep" }),
     "pet.clean": t("petClean", { fallback: "Pet: clean" }),
     "pet.treat": t("petTreat", { fallback: "Pet: treat" }),
+    [DICTATION_SHORTCUT_ID]: t("dictation.toggle"),
     "chat-copilot.capture": t("chatCopilotCapture"),
     "chat.captureDesktopRegion": t("chatCaptureDesktopRegion"),
   }
@@ -282,17 +291,16 @@ export function ShortcutsSection() {
       <ul className="divide-y rounded-md border border-transparent bg-card shadow-(--card-shadow)">
         {rows.map((row) => {
           const isRecording = recorder?.id === row.id
+          const chord = isRecording ? recorder?.chord : row.chord
           return (
             <li key={row.id} className="flex items-center justify-between gap-3 px-3 py-2">
               <div>
                 <div className="text-sm font-medium">{row.label}</div>
                 <div className="font-mono text-xs text-muted-foreground">
-                  {isRecording
-                    ? recorder?.chord
-                      ? formatKeybinding(recorder.chord)
-                      : t("pressKey", { fallback: "Press any key…" })
-                    : row.chord
-                      ? formatKeybinding(row.chord)
+                  {chord
+                    ? formatKeybinding(chord, undefined, "global")
+                    : isRecording
+                      ? t("pressKey", { fallback: "Press any key…" })
                       : t("notSet", { fallback: "Not set" })}
                 </div>
                 {isRecording && recorder?.conflict && recorder.conflict !== row.id && (

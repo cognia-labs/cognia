@@ -8,7 +8,9 @@ import {
   GATEWAY_NAV_GROUPS,
   GATEWAY_NAV_ITEMS,
   GATEWAY_PANEL_SCOPED_PARAMS,
+  GATEWAY_ROUTING_TAB_PARAM,
   resolveGatewayPanel,
+  resolveGatewayRoutingSubTab,
 } from "./nav-config"
 
 describe("gateway nav-config", () => {
@@ -22,22 +24,25 @@ describe("gateway nav-config", () => {
     expect(new Set(ids).size).toBe(ids.length)
     expect(ids.sort()).toEqual(
       [
+        "connect",
         "custom",
         "exposure",
         "keys",
         "listener",
         "logs",
         "overview",
-        "reliability",
+        "routing",
         "tickets",
-        "upstream",
       ].sort()
     )
   })
 
-  it("resolves a known deep link", () => {
-    expect(resolveGatewayPanel("upstream")).toBe("upstream")
+  it("resolves known deep links and legacy panel redirects", () => {
+    expect(resolveGatewayPanel("connect")).toBe("connect")
+    expect(resolveGatewayPanel("routing")).toBe("routing")
     expect(resolveGatewayPanel("custom")).toBe("custom")
+    expect(resolveGatewayPanel("reliability")).toBe("routing")
+    expect(resolveGatewayPanel("upstream")).toBe("routing")
   })
 
   it("falls back to the default for unknown, empty and absent values", () => {
@@ -48,15 +53,21 @@ describe("gateway nav-config", () => {
   })
 
   it("gates exactly the panels that edit the persisted config", () => {
-    // Keys, logs and tickets read their own sources, so a config that has not
-    // loaded must not hide them.
     expect([...CONFIG_BACKED_PANELS].sort()).toEqual(
-      ["custom", "exposure", "listener", "overview", "reliability", "upstream"].sort()
+      ["connect", "custom", "exposure", "listener", "overview", "routing"].sort()
     )
   })
 
-  it("scopes the log key filter param to the log panel", () => {
+  it("scopes the log key filter and routing sub-tab params", () => {
     expect(GATEWAY_PANEL_SCOPED_PARAMS).toContain(GATEWAY_LOG_KEY_PARAM)
+    expect(GATEWAY_PANEL_SCOPED_PARAMS).toContain(GATEWAY_ROUTING_TAB_PARAM)
+  })
+
+  it("resolves routing sub-tabs and defaults legacy reliability links to timeouts", () => {
+    expect(resolveGatewayRoutingSubTab("routing", "stripping")).toBe("stripping")
+    expect(resolveGatewayRoutingSubTab("reliability", null)).toBe("timeouts")
+    expect(resolveGatewayRoutingSubTab("routing", "unknown")).toBe("live")
+    expect(resolveGatewayRoutingSubTab(null, undefined)).toBe("live")
   })
 
   it("routes every bind-time field to a real panel other than the raw editor", () => {

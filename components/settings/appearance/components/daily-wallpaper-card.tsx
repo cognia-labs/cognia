@@ -17,6 +17,7 @@
 import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { AlertTriangleIcon, CheckCircle2Icon, GlobeIcon, RefreshCwIcon } from "lucide-react"
+import { AppearanceToggleRow as ToggleRow } from "./appearance-toggle-row"
 
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
@@ -395,30 +396,5 @@ export function DailyWallpaperCard({ daily, onChange, onFetchNow }: DailyWallpap
         </div>
       </fieldset>
     </Surface>
-  )
-}
-
-interface ToggleRowProps {
-  label: string
-  hint: string
-  checked: boolean
-  onChange: (next: boolean) => void
-  testId: string
-}
-
-function ToggleRow({ label, hint, checked, onChange, testId }: ToggleRowProps) {
-  return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0 space-y-0.5">
-        <Label className="text-[11px]">{label}</Label>
-        <p className="text-[11px] text-muted-foreground">{hint}</p>
-      </div>
-      <Switch
-        checked={checked}
-        onCheckedChange={onChange}
-        aria-label={label}
-        data-testid={testId}
-      />
-    </div>
   )
 }

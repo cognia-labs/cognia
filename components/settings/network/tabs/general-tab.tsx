@@ -34,8 +34,11 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
+import { toast } from "sonner"
 
 import { ProxyApplicationStatus } from "@/components/settings/network/proxy-application-status"
+import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
+import { isTauri } from "@/lib/tauri"
 import { useSettingsStore } from "@/stores/settings"
 import {
   applyProxyToRust,
@@ -63,6 +66,9 @@ export function NetworkGeneralTab() {
   const save = useSettingsStore((s) => s.save)
 
   const cfg: NetworkProxySettings = settings ?? DEFAULT_NETWORK_PROXY_SETTINGS
+  const { snapshot: netSnapshot } = useNetworkSnapshot()
+  const sysProxy = netSnapshot.systemProxy
+  const activeTunnels = netSnapshot.activeTunnels
 
   const [bypassDraft, setBypassDraft] = useState("")
 
@@ -184,10 +190,68 @@ export function NetworkGeneralTab() {
     await persist({ bypass: cfg.bypass.filter((b) => b !== entry) })
   }
 
+  const syncFromOsProxy = async () => {
+    const ep = sysProxy?.enabled ? (sysProxy.https ?? sysProxy.http ?? sysProxy.socks) : undefined
+    if (!ep) {
+      toast.info(t("systemSummary.followSystemNone"))
+      return
+    }
+    const protocol: ProxyProtocol = sysProxy?.https || sysProxy?.http ? "http" : "socks5"
+    // Persist as `manual` so startup `maybeAutoDetectProxy()` (which only
+    // rewrites `mode: "auto"`) never silently replaces the synced OS endpoint.
+    await persist({
+      mode: "manual",
+      protocol,
+      host: ep.host,
+      port: ep.port,
+      bypass: sysProxy?.bypass.length
+        ? Array.from(new Set([...cfg.bypass, ...sysProxy.bypass]))
+        : cfg.bypass,
+      lastDetectedAt: Date.now(),
+    })
+    toast.success(t("systemSummary.followSystemDone"))
+  }
+
   const disabled = cfg.mode === "off"
+  const osEndpoint = sysProxy?.enabled ? (sysProxy.https ?? sysProxy.http ?? sysProxy.socks) : null
 
   return (
     <div className="space-y-6">
+      {isTauri() && (osEndpoint || activeTunnels.length > 0) && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 p-3 text-xs"
+          data-testid="network-system-summary"
+        >
+          <div className="space-y-1">
+            {osEndpoint && sysProxy && (
+              <p className="font-medium">
+                {t("systemSummary.osProxyActive", {
+                  endpoint: `${osEndpoint.host}:${osEndpoint.port}`,
+                  source: t(`systemSummary.source.${sysProxy.source}`),
+                })}
+              </p>
+            )}
+            {activeTunnels.length > 0 && (
+              <p className="text-muted-foreground">
+                {t("systemSummary.tunnels", {
+                  tunnels: activeTunnels.map((tun) => `${tun.name} (${tun.kind})`).join(", "),
+                })}
+              </p>
+            )}
+          </div>
+          {osEndpoint && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void syncFromOsProxy()}
+              data-testid="network-sync-os-proxy"
+            >
+              {t("systemSummary.followSystem")}
+            </Button>
+          )}
+        </div>
+      )}
       <ProxyApplicationStatus />
       {/* Mode */}
       <div className="space-y-2">

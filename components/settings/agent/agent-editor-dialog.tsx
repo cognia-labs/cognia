@@ -636,7 +636,8 @@ export function AgentEditorDialog({
   const tGateway = useTranslations("externalAgent.cogniaModel")
   const tRoleModels = useTranslations("externalAgent.roleModels")
   const tSiwc = useTranslations("siwc")
-  const { getAgent, getAllAgents } = useExternalAgentStore()
+  const getAgent = useExternalAgentStore((s) => s.getAgent)
+  const getAllAgents = useExternalAgentStore((s) => s.getAllAgents)
   const [customName, setCustomName] = useState(false)
   const uniquePresetName = useCallback(
     (name: string) =>

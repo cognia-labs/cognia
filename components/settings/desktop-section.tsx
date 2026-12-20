@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -7,8 +8,19 @@ import { Switch } from "@/components/ui/switch"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "sonner"
-import { CopyIcon, ExternalLinkIcon, LaptopIcon, PowerIcon, ServerIcon } from "lucide-react"
+import {
+  CopyIcon,
+  ExternalLinkIcon,
+  InfoIcon,
+  LaptopIcon,
+  PowerIcon,
+  ServerIcon,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
+import { APP_VERSION } from "@/lib/app-version"
+import { hasNoLeakingPii, redactText } from "@cognia/redact"
+import { redactHomePath } from "@/lib/support-report/app-facts"
+import { settingsHref } from "@/lib/settings/deep-link"
 import { isTauri } from "@/lib/tauri"
 import {
   AutostartStateMismatchError,
@@ -209,23 +221,28 @@ export function DesktopSection() {
   }
 
   const handleCopyDebug = async () => {
+    const safeDataDir = appDataDir ? redactHomePath(appDataDir) : null
     const lines = [
-      `App: Cognia ${typeof window !== "undefined" ? "" : ""}`,
+      `App: Cognia ${APP_VERSION}`,
       osInfo
         ? `OS: ${osInfo.osType} ${osInfo.version} (${osInfo.arch}, ${osInfo.family})`
         : "OS: (unknown)",
       osInfo?.locale ? `Locale: ${osInfo.locale}` : null,
-      osInfo?.hostname ? `Hostname: ${osInfo.hostname}` : null,
-      appDataDir ? `Data dir: ${appDataDir}` : null,
+      osInfo?.hostname ? "Hostname: [REDACTED_HOST]" : null,
+      safeDataDir ? `Data dir: ${safeDataDir}` : null,
       `User agent: ${typeof navigator !== "undefined" ? navigator.userAgent : "n/a"}`,
     ].filter(Boolean)
-    const text = lines.join("\n")
+    const text = redactText(redactHomePath(lines.join("\n"))).redacted
     try {
+      if (!hasNoLeakingPii(text)) {
+        toast.error(t("copyDebugRedactionBlocked"))
+        return
+      }
       await writeClipboardText(text)
       loggers.app.info("desktop.copyDebug", { length: text.length })
       toast.success(t("copyDebugSuccess"))
     } catch (err) {
-      const errorText = err instanceof Error ? err.message : String(err)
+      const errorText = redactHomePath(err instanceof Error ? err.message : String(err))
       loggers.app.error("desktop.copyDebugFailed", err)
       toast.error(t("copyDebugFailed", { error: errorText }))
     }
@@ -496,6 +513,12 @@ export function DesktopSection() {
           </Button>
           <Button variant="ghost" size="sm" onClick={() => void handleOpenDocs()}>
             {t("tauriDocs")}
+          </Button>
+          <Button asChild variant="ghost" size="sm" data-testid="desktop-open-about-diagnostics">
+            <Link href={settingsHref("about")}>
+              <InfoIcon className="mr-1.5 size-3.5" aria-hidden />
+              {t("openAboutDiagnostics")}
+            </Link>
           </Button>
         </div>
       </section>

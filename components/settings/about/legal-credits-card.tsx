@@ -1,27 +1,32 @@
 "use client"
 
-import { useTranslations } from "next-intl"
-import { ScaleIcon } from "lucide-react"
+import { useLocale, useTranslations } from "next-intl"
+import { ExternalLinkIcon, ScaleIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
 import { COPYRIGHT_HOLDER, COPYRIGHT_START_YEAR, LICENSE_NAME } from "@/lib/app-metadata"
-import { LICENSE_URL, PRIVACY_URL, TERMS_URL } from "@/lib/constants/external-urls"
-import { openExternal } from "@/lib/tauri/opener"
+import { LICENSE_URL, privacyUrl, termsUrl } from "@/lib/constants/external-urls"
 
 import { AboutCard } from "./about-card"
+import { AboutExternalLink } from "./about-external-link"
 import { InfoRow } from "./info-row"
 import { TechStack } from "./tech-stack"
 
+const LINK_CLASS =
+  "inline-flex items-center gap-1 rounded-sm text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+
 /**
- * Legal + credits: copyright line, licence, privacy policy, and open-source
- * acknowledgements (tech-stack badges). The repo has no licence file yet, so
- * when {@link LICENSE_NAME} is null we show only the repo licence link.
+ * Legal + credits: copyright line, AGPL-3.0 licence badge & link, locale-aware
+ * privacy policy and terms of service, and searchable open-source credits.
  */
 export function LegalCreditsCard({ currentYear }: { currentYear?: number } = {}) {
   const t = useTranslations("settings.about")
+  const locale = useLocale()
   const year = currentYear ?? new Date().getFullYear()
   const copyrightRange =
     year > COPYRIGHT_START_YEAR ? `${COPYRIGHT_START_YEAR}–${year}` : `${COPYRIGHT_START_YEAR}`
+  const localizedPrivacyUrl = privacyUrl(locale)
+  const localizedTermsUrl = termsUrl(locale)
 
   return (
     <AboutCard icon={ScaleIcon} title={t("legal.title")} testid="about-legal-card">
@@ -37,16 +42,23 @@ export function LegalCreditsCard({ currentYear }: { currentYear?: number } = {})
           label={t("legal.license")}
           value={
             <span className="inline-flex items-center gap-2">
-              {LICENSE_NAME && <span className="font-mono">{LICENSE_NAME}</span>}
-              <Button
-                variant="link"
-                size="sm"
-                className="h-auto p-0 text-xs"
-                onClick={() => void openExternal(LICENSE_URL)}
+              {LICENSE_NAME && (
+                <Badge
+                  variant="secondary"
+                  className="font-mono text-[11px]"
+                  data-testid="license-badge"
+                >
+                  {LICENSE_NAME}
+                </Badge>
+              )}
+              <AboutExternalLink
+                href={LICENSE_URL}
+                className={LINK_CLASS}
                 data-testid="view-license"
               >
                 {t("legal.viewLicense")}
-              </Button>
+                <ExternalLinkIcon className="size-3" aria-hidden />
+              </AboutExternalLink>
             </span>
           }
           testid="row-license"
@@ -54,30 +66,28 @@ export function LegalCreditsCard({ currentYear }: { currentYear?: number } = {})
         <InfoRow
           label={t("legal.privacy")}
           value={
-            <Button
-              variant="link"
-              size="sm"
-              className="h-auto p-0 text-xs"
-              onClick={() => void openExternal(PRIVACY_URL)}
+            <AboutExternalLink
+              href={localizedPrivacyUrl}
+              className={LINK_CLASS}
               data-testid="view-privacy"
             >
               {t("legal.viewPrivacy")}
-            </Button>
+              <ExternalLinkIcon className="size-3" aria-hidden />
+            </AboutExternalLink>
           }
           testid="row-privacy"
         />
         <InfoRow
           label={t("legal.terms")}
           value={
-            <Button
-              variant="link"
-              size="sm"
-              className="h-auto p-0 text-xs"
-              onClick={() => void openExternal(TERMS_URL)}
+            <AboutExternalLink
+              href={localizedTermsUrl}
+              className={LINK_CLASS}
               data-testid="view-terms"
             >
               {t("legal.viewTerms")}
-            </Button>
+              <ExternalLinkIcon className="size-3" aria-hidden />
+            </AboutExternalLink>
           }
           testid="row-terms"
         />

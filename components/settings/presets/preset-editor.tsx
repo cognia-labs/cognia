@@ -42,7 +42,7 @@ export {
   type PresetEditorState,
 } from "./preset-editor-state"
 
-interface Props {
+interface CommonProps {
   initial?: PresetEditorState
   skillsCatalog: Skill[]
   mcpCatalog: McpServer[]
@@ -63,13 +63,24 @@ interface Props {
    * on the team-level default system prompt instead of supplying their own.
    */
   requireContent?: boolean
+}
+
+interface PresetVariantProps extends CommonProps {
+  variant?: "preset"
+  modelField?: never
+  unsetLabel?: never
+  hidePermissionMode?: never
+  parameterHint?: never
+}
+
+interface MemberVariantProps extends CommonProps {
   /**
    * `member` edits an Agent Team member: the preset library's decoration
    * (icon, color, category) and Advanced section (working directory, agent
    * mode, default and favorite flags) have no member meaning and are hidden,
    * and the host supplies the provider/model pair field.
    */
-  variant?: "preset" | "member"
+  variant: "member"
   /** Member variant: the provider/model pair field, rendered by the host. */
   modelField?: (props: { state: PresetEditorState; onPatch: PresetEditorOnPatch }) => ReactNode
   /** Member variant: label of the permission and effort selects' unset option. */
@@ -77,8 +88,10 @@ interface Props {
   /** Member variant: hide the permission cap (a lead runs no tools). */
   hidePermissionMode?: boolean
   /** Member variant: where the effort and permission settings apply. */
-  parameterHint?: ReactNode
+  parameterHint?: ReactNode | ((props: { state: PresetEditorState }) => ReactNode)
 }
+
+type Props = PresetVariantProps | MemberVariantProps
 
 export function PresetEditor({
   initial,
@@ -159,6 +172,13 @@ export function PresetEditor({
     }
   }
 
+  const resolvedParameterHint =
+    member && parameterHint
+      ? typeof parameterHint === "function"
+        ? parameterHint({ state })
+        : parameterHint
+      : undefined
+
   return (
     <div className="space-y-3">
       <IdentitySection state={state} onPatch={onPatch} showDecoration={!member} />
@@ -168,7 +188,7 @@ export function PresetEditor({
         {...(member && modelField ? { modelField: modelField({ state, onPatch }) } : {})}
         {...(member && unsetLabel ? { unsetLabel } : {})}
         {...(member && hidePermissionMode ? { hidePermissionMode } : {})}
-        {...(member && parameterHint ? { parameterHint } : {})}
+        {...(resolvedParameterHint ? { parameterHint: resolvedParameterHint } : {})}
       />
       <ToolsSection
         state={state}

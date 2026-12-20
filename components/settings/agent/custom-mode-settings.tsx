@@ -75,6 +75,7 @@ import {
   SETTINGS_DETAIL_PANE_CLASS,
   SettingsMasterDetail,
 } from "@/components/settings/common/settings-master-detail"
+import { useShallow } from "zustand/react/shallow"
 import {
   useCustomModeStore,
   type CustomModeConfig,
@@ -156,7 +157,19 @@ export function CustomModeSettings() {
     exportAllModes,
     importMode,
     importModes,
-  } = useCustomModeStore()
+  } = useCustomModeStore(
+    useShallow((s) => ({
+      customModes: s.customModes,
+      rejectedImports: s.rejectedImports,
+      createMode: s.createMode,
+      deleteMode: s.deleteMode,
+      duplicateMode: s.duplicateMode,
+      exportMode: s.exportMode,
+      exportAllModes: s.exportAllModes,
+      importMode: s.importMode,
+      importModes: s.importModes,
+    }))
+  )
 
   // Local state
   const [searchQuery, setSearchQuery] = useState("")

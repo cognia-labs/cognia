@@ -75,9 +75,23 @@ jest.mock("@tauri-apps/api/core", () => ({
 }))
 const appDataDirMock = jest.fn().mockResolvedValue("/data")
 jest.mock("@tauri-apps/api/path", () => ({ appDataDir: () => appDataDirMock() }))
-jest.mock("@cognia/logging", () => ({
-  loggers: { app: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } },
-}))
+jest.mock("@cognia/logging", () => {
+  const noop = () => ({
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: noop,
+  })
+  return {
+    loggers: new Proxy(
+      {
+        app: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), child: noop },
+      },
+      { get: (target, prop) => (prop in target ? target[prop as keyof typeof target] : noop()) }
+    ),
+  }
+})
 // The tray quick-panel settings render inside this page and read their config
 // through `invoke` on mount. Left real, that read consumes the
 // `invokeMock.mockRejectedValueOnce` the desktop-action tests arm for the

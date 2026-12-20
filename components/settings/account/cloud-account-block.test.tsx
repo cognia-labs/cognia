@@ -135,7 +135,7 @@ describe("CloudAccountBlock", () => {
     expect(screen.getByTestId("account-cloud-deployment")).toHaveTextContent("deployment.official")
   })
 
-  it("sends a self-hosted sign-in to the Identity tab and names the host", async () => {
+  it("asks the gate directly for a self-hosted sign-in and names the host", async () => {
     loadSnapshotMock.mockResolvedValue(snapshot({ status: "signed-out" }, SELF_HOSTED))
     const user = userEvent.setup()
     await renderBlock()
@@ -143,8 +143,8 @@ describe("CloudAccountBlock", () => {
       'deployment.selfHosted:{"host":"cloud.acme.example"}'
     )
     await user.click(screen.getByTestId("account-cloud-sign-in"))
-    expect(openIdentity).toHaveBeenCalledTimes(1)
-    expect(requestCloudSignInMock).not.toHaveBeenCalled()
+    expect(requestCloudSignInMock).toHaveBeenCalledWith("acct_a")
+    expect(openIdentity).not.toHaveBeenCalled()
   })
 
   it("shows an official account as signed in with no organization to choose", async () => {

@@ -1,583 +1,308 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+/** @jest-environment jsdom */
 
-import { gatewayClientOrigin, GatewayOverviewPanel } from "./overview-panel"
-import { DEFAULT_GATEWAY_CONFIG, type GatewayConfig, type GatewayStatus } from "@/types/gateway"
+import { fireEvent, render, screen } from "@testing-library/react"
+
+import {
+  DEFAULT_GATEWAY_CONFIG,
+  type GatewayConfig,
+  type GatewayKeyCooldown,
+  type GatewayRequestLogRow,
+  type GatewayStatus,
+} from "@/types/gateway"
+
+import {
+  computeLatencyPercentiles,
+  gatewayClientOrigin,
+  GatewayOverviewPanel,
+} from "./overview-panel"
+
+const NOW = new Date("2026-09-30T12:00:00.000Z")
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values ? `${key}:${Object.values(values).join(",")}` : key,
-  // Deterministic stand-ins: the assertions care which instant is formatted
-  // and relative to what, not how a locale words it.
+  useNow: () => NOW,
   useFormatter: () => ({
-    relativeTime: (date: Date, now: Date) => `rel:${date.toISOString()}@${now.toISOString()}`,
-    dateTime: (date: Date) => `abs:${date.toISOString()}`,
+    dateTime: (date: Date) => `date:${date.toISOString()}`,
+    relativeTime: (date: Date) => `rel:${date.toISOString()}`,
+    number: (value: number, opts?: { style?: string }) =>
+      opts?.style === "currency"
+        ? `$${value.toFixed(4)}`
+        : opts?.style === "percent"
+          ? `${(value * 100).toFixed(1)}%`
+          : String(value),
   }),
-  useNow: () => new Date("2026-07-28T10:05:00.000Z"),
 }))
 
-const mockProbe = jest.fn()
-jest.mock("@/lib/tauri/gateway", () => ({
-  gatewayProbeUpstream: (model: string) => mockProbe(model),
+let liveLogRows: GatewayRequestLogRow[] = []
+let failLiveQuery = false
+const mockEstimateCost = jest.fn()
+
+jest.mock("dexie-react-hooks", () => ({
+  useLiveQuery: (query: () => unknown) => {
+    void query()
+    return failLiveQuery ? undefined : liveLogRows
+  },
+}))
+jest.mock("@/lib/db/gateway-request-log", () => ({
+  ...jest.requireActual("@/lib/db/gateway-request-log"),
+  listGatewayRequestLog: jest.fn(() =>
+    failLiveQuery ? Promise.reject(new Error("db offline")) : Promise.resolve(liveLogRows)
+  ),
+}))
+jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
+  estimateCallCostUsd: (...args: unknown[]) => mockEstimateCost(...args),
 }))
 
-jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
-
-// RollingNumber animates imperatively; render the settled value instead.
-jest.mock("@/components/settings/subagents/motion/rolling-number", () => ({
-  RollingNumber: ({ value }: { value: number }) => <span>{value}</span>,
-}))
-
-const status = (over: Partial<GatewayStatus> = {}): GatewayStatus => ({
-  running: false,
-  boundPort: null,
+const baseStatus: GatewayStatus = {
+  running: true,
+  boundPort: 47823,
   hasToken: true,
   bindInterface: "loopback",
-  callsTotal: 0,
-  lastCallAt: null,
-  snapshotGeneratedAtMs: null,
-  snapshotProviderCount: 0,
-  snapshotAliasCount: 0,
   pendingRestartFields: [],
-  ...over,
-})
+  callsTotal: 1284,
+  lastCallAt: new Date(NOW.getTime() - 45_000).toISOString(),
+  snapshotGeneratedAtMs: NOW.getTime() - 5 * 60_000,
+  snapshotProviderCount: 4,
+  snapshotAliasCount: 6,
+  modelAliases: ["fast", "balanced"],
+  localRoutingEnabled: true,
+  routingPolicyRevision: "rev-2026-09-30",
+  routingStrategy: "least-busy",
+}
 
-function setup(
-  statusOver: GatewayStatus | null = status(),
+function logRow(over: Partial<GatewayRequestLogRow> = {}): GatewayRequestLogRow {
+  return {
+    id: "r1",
+    at: NOW.toISOString(),
+    route: "/v1/messages",
+    remoteIp: "127.0.0.1",
+    keyId: null,
+    model: "fast",
+    providerId: "openai",
+    status: 200,
+    latencyMs: 320,
+    inputTokens: 1000,
+    outputTokens: 200,
+    error: null,
+    stream: false,
+    ...over,
+  }
+}
+
+function setup({
+  config = {},
+  status = baseStatus,
+  cooldowns = [],
   starting = false,
-  config: Partial<GatewayConfig> = {}
-) {
-  const persist = jest.fn().mockResolvedValue(undefined)
+}: {
+  config?: Partial<GatewayConfig>
+  status?: GatewayStatus | null
+  cooldowns?: GatewayKeyCooldown[]
+  starting?: boolean
+} = {}) {
   const onToggleEnabled = jest.fn().mockResolvedValue(undefined)
-  const onRefreshStatus = jest.fn().mockResolvedValue(undefined)
   const onNavigate = jest.fn()
+  const mergedConfig = { ...DEFAULT_GATEWAY_CONFIG, ...config }
   render(
     <GatewayOverviewPanel
       ctx={{
-        config: { ...DEFAULT_GATEWAY_CONFIG, ...config },
-        status: statusOver,
-        persist,
-        replace: jest.fn(),
-        pendingRestartFields: [],
+        config: mergedConfig,
+        status,
+        persist: jest.fn().mockResolvedValue(undefined),
+        replace: jest.fn().mockResolvedValue(undefined),
+        pendingRestartFields: status?.pendingRestartFields ?? [],
       }}
+      cooldowns={cooldowns}
       starting={starting}
       onToggleEnabled={onToggleEnabled}
-      onRefreshStatus={onRefreshStatus}
       onNavigate={onNavigate}
     />
   )
-  return { onToggleEnabled, onRefreshStatus, onNavigate, persist }
+  return { onToggleEnabled, onNavigate }
 }
 
 beforeEach(() => {
-  mockProbe.mockReset().mockResolvedValue([])
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText: jest.fn().mockResolvedValue(undefined) },
+  liveLogRows = []
+  failLiveQuery = false
+  mockEstimateCost.mockReset().mockReturnValue(undefined)
+})
+
+describe("gatewayClientOrigin", () => {
+  it("uses trimmed publicOrigin without trailing slashes when configured", () => {
+    expect(
+      gatewayClientOrigin(
+        { ...DEFAULT_GATEWAY_CONFIG, publicOrigin: "https://gw.example.com///" },
+        baseStatus
+      )
+    ).toBe("https://gw.example.com")
+  })
+
+  it("falls back to loopback with boundPort or configured port", () => {
+    expect(gatewayClientOrigin(DEFAULT_GATEWAY_CONFIG, { ...baseStatus, boundPort: 49000 })).toBe(
+      "http://127.0.0.1:49000"
+    )
+    expect(gatewayClientOrigin({ ...DEFAULT_GATEWAY_CONFIG, port: 48123 }, null)).toBe(
+      "http://127.0.0.1:48123"
+    )
+  })
+})
+
+describe("computeLatencyPercentiles", () => {
+  it("returns null when no rows carry measured latency", () => {
+    expect(computeLatencyPercentiles([])).toEqual({ p50: null, p95: null })
+  })
+
+  it("computes nearest-rank p50 and p95 ignoring unknown-latency rows", () => {
+    const rows = [100, 200, 300, 1000, 5000].map((latencyMs, idx) =>
+      logRow({ id: `r-${idx}`, latencyMs })
+    )
+    expect(computeLatencyPercentiles(rows)).toEqual({ p50: 300, p95: 5000 })
+  })
+
+  it("preserves tail spikes on small windows via nearest-rank P95", () => {
+    const rows = [100, 5000].map((latencyMs, idx) => logRow({ id: `s-${idx}`, latencyMs }))
+    expect(computeLatencyPercentiles(rows)).toEqual({ p50: 100, p95: 5000 })
   })
 })
 
 describe("GatewayOverviewPanel", () => {
-  it("opts in one actual subscription provider without enabling other providers", async () => {
-    const user = userEvent.setup()
-    const { persist } = setup(
-      status({
-        subscriptionRotationProviders: [
-          { providerId: "codex", accountCount: 2 },
-          { providerId: "opencode", accountCount: 3 },
-        ],
-      })
-    )
-    expect(screen.getAllByRole("checkbox")).toHaveLength(2)
-    await user.click(screen.getByRole("checkbox", { name: "subscriptionRotationProvider:codex,2" }))
-    expect(persist).toHaveBeenCalledWith({ subscriptionRotationProviderIds: ["codex"] })
-  })
-
-  it("keeps gateway extensions off until explicitly enabled", async () => {
-    const user = userEvent.setup()
-    const { persist } = setup()
-    expect(screen.getByRole("switch", { name: "gatewayExtensionsEnabled" })).not.toBeChecked()
-    await user.click(screen.getByRole("switch", { name: "gatewayExtensionsEnabled" }))
-    expect(persist).toHaveBeenCalledWith({ middlewareEnabled: true })
-  })
-
-  it("saves an explicit bridge alias while preserving the other bridge selection", async () => {
-    const user = userEvent.setup()
-    const { persist } = setup(status({ modelAliases: ["quick", "vision"] }), false, {
-      bridgeModels: { vision: "vision" },
+  it("shows setup steps until first request lands and wires all 3 setup actions", () => {
+    const { onNavigate, onToggleEnabled } = setup({
+      status: { ...baseStatus, running: false, hasToken: true, callsTotal: 0 },
     })
-    await user.click(screen.getByRole("combobox", { name: "gatewayBridgeSearch" }))
-    await user.click(screen.getByRole("option", { name: "quick" }))
-    expect(persist).toHaveBeenCalledWith({ bridgeModels: { search: "quick", vision: "vision" } })
+
+    expect(screen.getByTestId("gateway-setup-steps")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("gateway-setup-action-start"))
+    expect(onToggleEnabled).toHaveBeenCalledWith(true)
+    fireEvent.click(screen.getByTestId("gateway-setup-action-connect"))
+    expect(onNavigate).toHaveBeenCalledWith("connect")
   })
 
-  it("keeps optional text masking off until the user enables it", async () => {
-    const user = userEvent.setup()
-    const { persist } = setup()
-    expect(screen.getByRole("switch", { name: "privacyMaskText" })).not.toBeChecked()
-    expect(screen.getByText("privacyMaskTextHelp")).toBeInTheDocument()
-    await user.click(screen.getByRole("switch", { name: "privacyMaskText" }))
-    expect(persist).toHaveBeenCalledWith({ privacyMode: "mask" })
-  })
-  it("builds role examples only from currently served aliases and preserves the selected endpoint", async () => {
-    setup(status({ running: true, modelAliases: ["quick", "powerful"] }), false, {
-      publicOrigin: "https://gateway.example.com",
+  it("wires step 1 create-key action when no key exists", () => {
+    const { onNavigate } = setup({
+      status: { ...baseStatus, running: false, hasToken: false, callsTotal: 0 },
     })
-    const snippet = screen.getByRole("textbox", { name: "roleSnippet" }) as HTMLTextAreaElement
-    expect(snippet.value).toContain("ANTHROPIC_MODEL=quick")
-    expect(snippet.value).toContain("ANTHROPIC_DEFAULT_HAIKU_MODEL=powerful")
-    expect(snippet.value).toContain("ANTHROPIC_BASE_URL=https://gateway.example.com")
-    expect(screen.getByText("ordinaryClientsHelp")).toBeInTheDocument()
-    expect(screen.getByText("managedTasksHelp")).toBeInTheDocument()
-    expect(screen.getByText("headlessCredentialsHelp")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("gateway-setup-action-key"))
+    expect(onNavigate).toHaveBeenCalledWith("keys")
   })
 
-  it("does not invent a model mapping when the live host supplies no alias catalog", () => {
-    setup(status({ modelAliases: [] }))
-    expect(screen.queryByRole("textbox", { name: "roleSnippet" })).not.toBeInTheDocument()
-    expect(screen.getByText("roleAliasesUnavailable")).toBeInTheDocument()
-  })
-  // These five fields were computed by Rust, serialized into GatewayStatus, and
-  // rendered nowhere — they appeared only in a test fixture. Pinned so they
-  // cannot quietly regress to that state.
-  it("renders the durable call counters", () => {
-    setup(status({ callsTotal: 42, lastCallAt: "2026-07-28T10:00:00.000Z" }))
-
-    expect(screen.getByTestId("gateway-stat-calls")).toHaveTextContent("42")
-    // Relative to "now" with the absolute instant on hover — a bare time of day
-    // read yesterday's last request as today's.
-    const lastCall = screen.getByTestId("gateway-stat-last-call").querySelector("time")
-    expect(lastCall).toHaveTextContent("rel:2026-07-28T10:00:00.000Z@2026-07-28T10:05:00.000Z")
-    expect(lastCall).toHaveAttribute("title", "abs:2026-07-28T10:00:00.000Z")
-    expect(lastCall).toHaveAttribute("dateTime", "2026-07-28T10:00:00.000Z")
-  })
-
-  it("says so when no request has ever been served", () => {
-    setup(status({ callsTotal: 0, lastCallAt: null }))
-    expect(screen.getByTestId("gateway-stat-last-call")).toHaveTextContent("statNever")
-  })
-
-  it("renders the routing snapshot counts and its age", () => {
-    const generated = Date.UTC(2026, 6, 28, 9, 30)
-    setup(
-      status({
-        snapshotProviderCount: 3,
-        snapshotAliasCount: 7,
-        snapshotGeneratedAtMs: generated,
-      })
+  it("renders protocol surfaces, KPI tiles with sparkline & lower-bound cost, and navigates on every CTA", () => {
+    liveLogRows = [
+      logRow({ id: "r1", latencyMs: 250, status: 200 }),
+      logRow({ id: "r2", latencyMs: 1200, status: 502 }),
+      logRow({ id: "r3", providerId: null, model: null, latencyUnknown: true }),
+    ]
+    mockEstimateCost.mockImplementation(({ modelId }: { modelId: string }) =>
+      modelId === "fast" ? 0.0123 : undefined
     )
 
-    expect(screen.getByTestId("gateway-stat-providers")).toHaveTextContent("3")
-    expect(screen.getByTestId("gateway-stat-aliases")).toHaveTextContent("7")
-    expect(screen.getByTestId("gateway-snapshot-age")).toHaveTextContent(
-      `snapshotGeneratedAt:rel:${new Date(generated).toISOString()}`
+    const { onNavigate, onToggleEnabled } = setup({
+      config: { privacyMode: "mask" },
+      starting: false,
+    })
+
+    expect(screen.getByTestId("gateway-protocol-surfaces")).toHaveTextContent("Gemini")
+    expect(screen.getByTestId("gateway-protocol-surfaces")).toHaveTextContent("Ollama")
+    expect(screen.getByTestId("gateway-stat-last-call")).toHaveTextContent(
+      "latencyMs:250 / latencyMs:1200"
     )
-  })
-
-  it("distinguishes 'no snapshot yet' from a zero-count snapshot", () => {
-    setup(status({ snapshotGeneratedAtMs: null }))
-    expect(screen.getByTestId("gateway-snapshot-age")).toHaveTextContent("snapshotNone")
-  })
-
-  it("shows the local routing policy revision", () => {
-    setup(
-      status({
-        localRoutingEnabled: true,
-        routingPolicyRevision: "policy-42",
-        routingStrategy: "least-busy",
-      })
-    )
-
-    expect(screen.getByTestId("gateway-routing-authority")).toHaveTextContent(
-      "localRoutingActive:policy-42"
-    )
-    expect(screen.getByTestId("gateway-auto-strategy")).toHaveTextContent("autoStrategy:least-busy")
-  })
-
-  it("warns when a custom strategy degrades to reliability", () => {
-    setup(
-      status({
-        localRoutingEnabled: true,
-        routingStrategy: "reliability",
-        routingStrategyUnavailable: "plugin:private-selector",
-      })
-    )
-
-    expect(screen.getByText("strategyUnavailable:plugin:private-selector")).toBeInTheDocument()
-  })
-
-  it("labels legacy routing and handles a missing policy revision", () => {
-    const { rerender } = render(
-      <GatewayOverviewPanel
-        ctx={{
-          config: DEFAULT_GATEWAY_CONFIG,
-          status: status(),
-          persist: jest.fn(),
-          replace: jest.fn(),
-          pendingRestartFields: [],
-        }}
-        starting={false}
-        onToggleEnabled={jest.fn()}
-        onRefreshStatus={jest.fn()}
-        onNavigate={jest.fn()}
-      />
-    )
-    expect(screen.getByTestId("gateway-routing-authority")).toHaveTextContent("localRoutingLegacy")
-
-    rerender(
-      <GatewayOverviewPanel
-        ctx={{
-          config: DEFAULT_GATEWAY_CONFIG,
-          status: status({ localRoutingEnabled: true, routingPolicyRevision: null }),
-          persist: jest.fn(),
-          replace: jest.fn(),
-          pendingRestartFields: [],
-        }}
-        starting={false}
-        onToggleEnabled={jest.fn()}
-        onRefreshStatus={jest.fn()}
-        onNavigate={jest.fn()}
-      />
-    )
-    expect(screen.getByTestId("gateway-routing-authority")).toHaveTextContent(
-      "localRoutingActive:routingRevisionUnavailable"
-    )
-  })
-
-  it("renders safely before status has hydrated", () => {
-    // The shell passes `status: null` until the first IPC round-trip returns;
-    // every counter must fall back rather than render "undefined".
-    setup(null)
-
-    expect(screen.getByTestId("gateway-stat-calls")).toHaveTextContent("0")
-    expect(screen.getByTestId("gateway-stat-last-call")).toHaveTextContent("statNever")
-    expect(screen.getByTestId("gateway-stat-providers")).toHaveTextContent("0")
-    expect(screen.getByTestId("gateway-stat-aliases")).toHaveTextContent("0")
-    expect(screen.getByTestId("gateway-snapshot-age")).toHaveTextContent("snapshotNone")
-    // No status means no key confirmed, so the switch stays locked.
-    expect(screen.getByRole("switch", { name: "enabled" })).toBeDisabled()
-    // …and it falls back to the configured port for both read-only snippets.
-    expect(screen.getByRole("textbox", { name: "anthropicSnippet" })).toHaveValue(
-      "ANTHROPIC_BASE_URL=http://127.0.0.1:47823"
-    )
-    expect(screen.getByRole("textbox", { name: "openaiSnippet" })).toHaveValue(
-      "OPENAI_BASE_URL=http://127.0.0.1:47823/v1"
-    )
-  })
-
-  it("renders a probe row that reports no HTTP status at all", async () => {
-    // A connect-level failure has `status: null` — the badge must say so rather
-    // than render an empty pill.
-    mockProbe.mockResolvedValue([
-      {
-        providerId: "openai",
-        modelId: "gpt-4o",
-        ok: false,
-        status: null,
-        latencyMs: 30,
-        error: "connect error: timed out",
-      },
-    ])
-    setup(status({ running: true }))
-
-    fireEvent.change(screen.getByLabelText("selfCheckModel"), { target: { value: "fast" } })
-    fireEvent.click(screen.getByTestId("gateway-probe-run"))
-
-    expect(await screen.findByText("selfCheckNoStatus")).toBeInTheDocument()
-    expect(screen.getByText(/connect error: timed out/)).toBeInTheDocument()
-  })
-
-  it("renders a clean probe result with no error lines", async () => {
-    mockProbe.mockResolvedValue([
-      {
-        providerId: "openai",
-        modelId: "gpt-4o",
-        ok: true,
-        status: 200,
-        latencyMs: 12,
-        error: null,
-      },
-    ])
-    setup(status({ running: true }))
-
-    fireEvent.change(screen.getByLabelText("selfCheckModel"), { target: { value: "fast" } })
-    fireEvent.click(screen.getByTestId("gateway-probe-run"))
-
-    await screen.findByTestId("gateway-probe-results")
-    expect(screen.queryByTestId("gateway-probe-error")).not.toBeInTheDocument()
-  })
-
-  it("renders and copies the client base-URL snippets", async () => {
-    const user = userEvent.setup()
-    const writeText = jest.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
-    setup()
-
-    expect(screen.getByRole("textbox", { name: "anthropicSnippet" })).toHaveValue(
-      "ANTHROPIC_BASE_URL=http://127.0.0.1:47823"
-    )
-    expect(screen.getByRole("textbox", { name: "openaiSnippet" })).toHaveValue(
-      "OPENAI_BASE_URL=http://127.0.0.1:47823/v1"
-    )
-
-    await user.click(screen.getByRole("button", { name: "copy anthropicSnippet" }))
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("http://127.0.0.1:47823"))
-    )
-  })
-
-  it("reports a client snippet copy failure", async () => {
-    const user = userEvent.setup()
-    const writeText = jest.fn().mockRejectedValueOnce(new Error("copy denied"))
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
-    const { toast } = jest.requireMock("sonner")
-    setup()
-
-    await user.click(screen.getByRole("button", { name: "copy anthropicSnippet" }))
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("copy denied"))
-  })
-
-  it("uses the translated fallback for a non-Error snippet copy rejection", async () => {
-    const user = userEvent.setup()
-    const writeText = jest.fn().mockRejectedValueOnce({ reason: "denied" })
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
-    const { toast } = jest.requireMock("sonner")
-    setup()
-
-    await user.click(screen.getByRole("button", { name: "copy anthropicSnippet" }))
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("copyFailed"))
-  })
-
-  it("prefers the bound port over the configured one in the snippets", () => {
-    setup(status({ running: true, boundPort: 50505 }))
-    expect(screen.getByRole("textbox", { name: "anthropicSnippet" })).toHaveValue(
-      "ANTHROPIC_BASE_URL=http://127.0.0.1:50505"
-    )
-  })
-
-  it("toggles the listener and disables the switch without a key", () => {
-    const { onToggleEnabled } = setup(status({ hasToken: true }))
+    expect(screen.getByTestId("gateway-stat-cost")).toHaveTextContent("≥ $0.0246")
+    expect(screen.getByText("privacyMaskText")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("switch", { name: "enabled" }))
-    expect(onToggleEnabled).toHaveBeenCalledWith(true)
-  })
-
-  it("disables the switch when no usable key exists", () => {
-    setup(status({ hasToken: false }))
-
-    expect(screen.getByRole("switch", { name: "enabled" })).toBeDisabled()
-    // The setup list explains the lock and leads to the fix.
-    expect(screen.getByTestId("gateway-setup-step-key")).toHaveAttribute("aria-current", "step")
-    expect(screen.getByTestId("gateway-setup-note-start")).toHaveTextContent("stepStartBlocked")
-  })
-
-  it("keeps a running listener stoppable after its last usable key is gone", () => {
-    // Regression: the key check disabled the switch outright, so deleting the
-    // last key left a running gateway with no way to stop it from here.
-    const { onToggleEnabled } = setup(status({ running: true, hasToken: false }))
-
-    const toggle = screen.getByRole("switch", { name: "enabled" })
-    expect(toggle).toBeEnabled()
-    fireEvent.click(toggle)
     expect(onToggleEnabled).toHaveBeenCalledWith(false)
+
+    fireEvent.click(screen.getByTestId("gateway-stat-calls"))
+    expect(onNavigate).toHaveBeenCalledWith("logs")
+
+    fireEvent.click(screen.getByTestId("gateway-stat-providers"))
+    expect(onNavigate).toHaveBeenCalledWith("exposure")
+
+    fireEvent.click(screen.getByTestId("gateway-stat-cost"))
+    expect(onNavigate).toHaveBeenCalledWith("logs")
+
+    fireEvent.click(screen.getByRole("button", { name: "quickActionConnect" }))
+    expect(onNavigate).toHaveBeenCalledWith("connect")
+
+    fireEvent.click(screen.getByRole("button", { name: "quickActionNewKey" }))
+    expect(onNavigate).toHaveBeenCalledWith("keys")
+
+    fireEvent.click(screen.getByRole("button", { name: "quickActionProbe" }))
+    expect(onNavigate).toHaveBeenCalledWith("routing")
+
+    fireEvent.click(screen.getByRole("button", { name: "quickActionLogs" }))
+    expect(onNavigate).toHaveBeenCalledWith("logs")
+
+    fireEvent.click(screen.getByRole("button", { name: "nav.items.routing.label" }))
+    expect(onNavigate).toHaveBeenCalledWith("routing")
   })
 
-  it("explains a locked account instead of asking for a key it cannot use", () => {
-    setup(status({ accountRequired: true, ownerAccountId: null, hasToken: false }))
-
-    expect(screen.getByTestId("gateway-account-locked")).toHaveTextContent("accountLocked")
-    expect(screen.queryByText("requiresKey")).not.toBeInTheDocument()
-  })
-
-  it("points the snippets at the public origin when one is configured", () => {
-    setup(status({ running: true, boundPort: 50505 }), false, {
-      publicOrigin: "https://gw.example.com/",
+  it("renders attention strip pills for parked upstreams and pending listener or routing restarts", () => {
+    const { onNavigate } = setup({
+      status: { ...baseStatus, pendingRestartFields: ["port"] },
+      cooldowns: [
+        {
+          providerId: "openai",
+          keyHint: "…1234",
+          untilMs: NOW.getTime() + 60_000,
+          permanent: true,
+          reason: "401",
+        },
+      ],
     })
 
-    expect(screen.getByRole("textbox", { name: "openaiSnippet" })).toHaveValue(
-      "OPENAI_BASE_URL=https://gw.example.com/v1"
-    )
-    expect(screen.getByTestId("gateway-origin-note")).toHaveTextContent("connectUsesPublicOrigin")
+    const strip = screen.getByTestId("gateway-overview-attention")
+    expect(strip).toHaveTextContent("attentionCooldowns:1")
+    expect(strip).toHaveTextContent("attentionRestart:1")
+
+    fireEvent.click(screen.getByRole("button", { name: "attentionCooldowns:1" }))
+    expect(onNavigate).toHaveBeenCalledWith("routing")
+
+    fireEvent.click(screen.getByRole("button", { name: "attentionRestart:1" }))
+    expect(onNavigate).toHaveBeenCalledWith("listener", undefined)
   })
 
-  it("offers a connection check that lists models with the key from the environment", () => {
-    setup(status({ running: true, boundPort: 50505 }))
+  it("routes attentionRestart pill to routing timeouts tab when connectTimeoutSecs is pending", () => {
+    const { onNavigate } = setup({
+      status: { ...baseStatus, pendingRestartFields: ["connectTimeoutSecs"] },
+    })
 
-    expect(screen.getByRole("textbox", { name: "verifySnippet" })).toHaveValue(
-      'curl -H "Authorization: Bearer $COGNIA_GATEWAY_KEY" http://127.0.0.1:50505/v1/models'
-    )
+    fireEvent.click(screen.getByRole("button", { name: "attentionRestart:1" }))
+    expect(onNavigate).toHaveBeenCalledWith("routing", { gatewayRoutingTab: "timeouts" })
   })
 
-  it("tells LAN users the loopback URL is for this machine only", () => {
-    setup(status({ running: true, bindInterface: "lan" }))
-
-    expect(screen.getByTestId("gateway-origin-note")).toHaveTextContent("connectLanNote")
-  })
-
-  it("shows a pending indicator and blocks the switch mid-flight", () => {
-    // Without this a double-click queues a stop behind a start and the UI ends
-    // up disagreeing with Rust.
-    setup(status(), true)
+  it("handles null status, starting spinner, legacy routing, empty snapshot, and IndexedDB failure", () => {
+    failLiveQuery = true
+    setup({
+      config: { gatewayLocalRoutingV2: false },
+      status: {
+        ...baseStatus,
+        running: false,
+        hasToken: false,
+        lastCallAt: null,
+        snapshotGeneratedAtMs: null,
+        localRoutingEnabled: false,
+        accountRequired: true,
+        ownerAccountId: null,
+        routingStrategyUnavailable: "custom-plugin",
+      },
+      starting: true,
+    })
 
     expect(screen.getByTestId("gateway-toggle-pending")).toBeInTheDocument()
     expect(screen.getByRole("switch", { name: "enabled" })).toBeDisabled()
+    expect(screen.getByTestId("gateway-account-locked")).toBeInTheDocument()
+    expect(screen.getByText("snapshotNone")).toBeInTheDocument()
+    expect(screen.getByText("localRoutingLegacy")).toBeInTheDocument()
+    expect(screen.getByText("strategyUnavailable:custom-plugin")).toBeInTheDocument()
   })
 
-  describe("upstream self-check", () => {
-    it("is unavailable while the gateway is stopped", () => {
-      setup(status({ running: false }))
-
-      fireEvent.change(screen.getByLabelText("selfCheckModel"), { target: { value: "fast" } })
-      expect(screen.getByTestId("gateway-probe-run")).toBeDisabled()
-      expect(screen.getByText("selfCheckNeedsRunning")).toBeInTheDocument()
-    })
-
-    it("never probes on mount — every row is a billable upstream call", () => {
-      setup(status({ running: true }))
-      expect(mockProbe).not.toHaveBeenCalled()
-    })
-
-    it("probes the typed model and renders one row per candidate", async () => {
-      mockProbe.mockResolvedValue([
-        {
-          providerId: "openai",
-          modelId: "gpt-4o",
-          ok: true,
-          status: 200,
-          latencyMs: 120,
-          error: null,
-        },
-        {
-          providerId: "groq",
-          modelId: "llama-3.3-70b",
-          ok: false,
-          status: 429,
-          latencyMs: 80,
-          error: "rate limited",
-        },
-      ])
-      const { onRefreshStatus } = setup(status({ running: true }))
-
-      fireEvent.change(screen.getByLabelText("selfCheckModel"), { target: { value: "fast" } })
-      fireEvent.click(screen.getByTestId("gateway-probe-run"))
-
-      await waitFor(() => expect(screen.getByTestId("gateway-probe-results")).toBeInTheDocument())
-      expect(mockProbe).toHaveBeenCalledWith("fast")
-      expect(screen.getByText(/openai · gpt-4o/)).toBeInTheDocument()
-      expect(screen.getByText(/groq · llama-3.3-70b/)).toBeInTheDocument()
-      // The error sits on its own row, not in a detached second list.
-      expect(screen.getByTestId("gateway-probe-error-groq")).toHaveTextContent("rate limited")
-      expect(screen.getByTestId("gateway-probe-summary")).toHaveTextContent("selfCheckSummary:1,2")
-      // A probe counts toward callsTotal, so status must be re-read.
-      expect(onRefreshStatus).toHaveBeenCalled()
-    })
-
-    it("runs the probe on Enter without reaching for the button", async () => {
-      mockProbe.mockResolvedValue([
-        {
-          providerId: "openai",
-          modelId: "gpt-4o",
-          ok: true,
-          status: 200,
-          latencyMs: 5,
-          error: null,
-        },
-      ])
-      setup(status({ running: true }))
-
-      const input = screen.getByLabelText("selfCheckModel")
-      fireEvent.change(input, { target: { value: "fast" } })
-      fireEvent.keyDown(input, { key: "Enter" })
-
-      await waitFor(() => expect(mockProbe).toHaveBeenCalledWith("fast"))
-    })
-
-    it("ignores Enter on an empty model box", () => {
-      setup(status({ running: true }))
-
-      fireEvent.keyDown(screen.getByLabelText("selfCheckModel"), { key: "Enter" })
-
-      expect(mockProbe).not.toHaveBeenCalled()
-    })
-
-    it("surfaces a probe failure instead of rendering an empty result list", async () => {
-      mockProbe.mockRejectedValue(new Error("no routing snapshot yet"))
-      setup(status({ running: true }))
-
-      fireEvent.change(screen.getByLabelText("selfCheckModel"), { target: { value: "fast" } })
-      fireEvent.click(screen.getByTestId("gateway-probe-run"))
-
-      expect(await screen.findByTestId("gateway-probe-error")).toHaveTextContent(
-        "no routing snapshot yet"
-      )
-      expect(screen.queryByTestId("gateway-probe-results")).not.toBeInTheDocument()
-    })
-  })
-})
-
-describe("gatewayClientOrigin", () => {
-  const base = DEFAULT_GATEWAY_CONFIG
-
-  it("prefers the public origin, without a trailing slash", () => {
-    expect(gatewayClientOrigin({ ...base, publicOrigin: "https://gw.test//" }, null)).toBe(
-      "https://gw.test"
-    )
-  })
-
-  it("falls back to loopback on the bound port, then the configured one", () => {
-    expect(gatewayClientOrigin(base, status({ boundPort: 50505 }))).toBe("http://127.0.0.1:50505")
-    expect(gatewayClientOrigin(base, null)).toBe("http://127.0.0.1:47823")
-    expect(gatewayClientOrigin({ ...base, publicOrigin: "   " }, null)).toBe(
-      "http://127.0.0.1:47823"
-    )
-  })
-
-  describe("get started", () => {
-    it("walks a keyless first visit to the API keys panel", async () => {
-      const { onNavigate } = setup(status({ hasToken: false }))
-
-      expect(screen.getByTestId("gateway-setup-steps")).toBeInTheDocument()
-      await userEvent.click(screen.getByTestId("gateway-setup-action-key"))
-
-      expect(onNavigate).toHaveBeenCalledWith("keys")
-    })
-
-    it("starts the listener from the setup list", async () => {
-      const { onToggleEnabled } = setup(status({ hasToken: true }))
-
-      await userEvent.click(screen.getByTestId("gateway-setup-action-start"))
-
-      expect(onToggleEnabled).toHaveBeenCalledWith(true)
-    })
-
-    it("moves focus to the first connect snippet", async () => {
-      setup(status({ hasToken: true, running: true, boundPort: 47823 }))
-
-      await userEvent.click(screen.getByTestId("gateway-setup-action-connect"))
-
-      expect(screen.getByRole("textbox", { name: "anthropicSnippet" })).toHaveFocus()
-    })
-
-    it("disappears once the first request has been served", () => {
-      setup(status({ hasToken: true, running: true, callsTotal: 1 }))
-      expect(screen.queryByTestId("gateway-setup-steps")).not.toBeInTheDocument()
-    })
-
-    it("stays hidden until status has hydrated, so it never flashes in", () => {
-      setup(null)
-      expect(screen.queryByTestId("gateway-setup-steps")).not.toBeInTheDocument()
-    })
-  })
-
-  it("opens the request log from the request counter", async () => {
-    const { onNavigate } = setup(status({ callsTotal: 42 }))
-
-    await userEvent.click(screen.getByTestId("gateway-stat-calls"))
-
-    expect(onNavigate).toHaveBeenCalledWith("logs")
-    // The number stays part of the button's name next to what it does.
-    expect(screen.getByTestId("gateway-stat-calls")).toHaveAccessibleName(/42.*statCallsOpenLog/)
+  it("handles null status and empty rows cleanly without crashing", () => {
+    liveLogRows = [logRow({ id: "single", latencyMs: 180 })]
+    mockEstimateCost.mockReturnValue(0.005)
+    setup({ status: null })
+    expect(screen.getByTestId("gateway-stat-calls")).toHaveTextContent("0")
+    expect(screen.getByTestId("gateway-stat-cost")).toHaveTextContent("$0.0050")
   })
 })

@@ -63,14 +63,17 @@ const mockTestReader = jest.fn()
 let mockSettings: Partial<AppSettings>
 
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: () => ({
-    settings: mockSettings,
-    setWebReader: mockSetReader,
-    setWebReaderEntry: mockSetEntry,
-    setWebReaderDefault: mockSetDefault,
-    setWebReaderExternalFallback: mockSetFallback,
-    setWebReaderDistillation: mockSetDistillation,
-  }),
+  useSettingsStore: (selector?: (s: Record<string, unknown>) => unknown) => {
+    const state = {
+      settings: mockSettings,
+      setWebReader: mockSetReader,
+      setWebReaderEntry: mockSetEntry,
+      setWebReaderDefault: mockSetDefault,
+      setWebReaderExternalFallback: mockSetFallback,
+      setWebReaderDistillation: mockSetDistillation,
+    }
+    return selector ? selector(state) : state
+  },
 }))
 jest.mock("./search-sections", () => ({ useSearchSectionNav: () => mockNavigate }))
 const mockHostFetch = jest.fn()

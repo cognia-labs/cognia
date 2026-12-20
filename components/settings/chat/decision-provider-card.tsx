@@ -184,7 +184,7 @@ export function DecisionProviderCard() {
       : (selected.validatedQuestionSets ?? []).includes(COPILOT_QUESTION_SET)
     : false
   const probabilityKind = getDecisionProbabilityKind(http)
-  const usesBaseUrl = !["typesafe", "legacy"].includes(preset.adapter)
+  const usesBaseUrl = !["typesafe", "systemone", "legacy"].includes(preset.adapter)
   const missingProvider = Boolean(decisions.providerId) && !selected
 
   return (
@@ -324,6 +324,22 @@ export function DecisionProviderCard() {
               onChange={(event) => updateHttp({ model: event.target.value || undefined })}
             />
           </div>
+          {preset.adapter === "systemone" ? (
+            <div className="space-y-1">
+              <Label htmlFor="decision-http-session-id" className="text-xs">
+                {t("http.sessionId")}
+              </Label>
+              <Input
+                id="decision-http-session-id"
+                aria-label={t("http.sessionId")}
+                className="h-8 text-xs"
+                placeholder={t("http.sessionIdPlaceholder")}
+                value={http.sessionId ?? ""}
+                onChange={(event) => updateHttp({ sessionId: event.target.value || undefined })}
+              />
+              <p className="text-xs text-muted-foreground">{t("http.sessionIdHint")}</p>
+            </div>
+          ) : null}
           <div className="space-y-1">
             <Label htmlFor="decision-http-key" className="text-xs">
               {t("http.key")}

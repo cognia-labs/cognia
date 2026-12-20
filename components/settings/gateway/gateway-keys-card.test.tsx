@@ -906,4 +906,55 @@ describe("GatewayKeysCard — Run API scopes (ADR-0188 D8)", () => {
       expect(within(row).getByLabelText(scope)).toBeInTheDocument()
     }
   })
+
+  it("prefills the create form from a quick preset and filters without forcing create open", async () => {
+    mockList.mockResolvedValue([redacted({ name: "Laptop" })])
+    render(<GatewayKeysCard />)
+    await screen.findByText("Laptop")
+
+    expect(screen.getByTestId("gateway-keys-health")).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId("gateway-keys-search"), { target: { value: "no-match" } })
+    expect(screen.getByText("keysEmptyFiltered")).toBeInTheDocument()
+    expect(screen.queryByTestId("gateway-key-create-form")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("gateway-keys-clear-filters"))
+    expect(screen.getByText("Laptop")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("gateway-key-preset-agent"))
+    expect(screen.getByTestId("gateway-key-create-form")).toBeInTheDocument()
+    expect((screen.getByLabelText("keyName") as HTMLInputElement).value).toBe("keyPresetAgent")
+  })
+
+  it("copies an export command for a key via revealSecret and filters active vs alert keys", async () => {
+    const writeText = jest.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+    mockReveal.mockResolvedValue("sk-cognia-secret")
+    mockList.mockResolvedValue([
+      redacted({
+        id: "k-ok",
+        name: "Healthy",
+        enabled: true,
+        quotaTokens: 1000,
+        quotaUsedTokens: 10,
+      }),
+      redacted({
+        id: "k-over",
+        name: "Spent",
+        enabled: true,
+        quotaTokens: 100,
+        quotaUsedTokens: 100,
+      }),
+    ])
+    render(<GatewayKeysCard />)
+    await screen.findByText("Healthy")
+
+    fireEvent.click(screen.getByRole("button", { name: "copyKeyExport Healthy" }))
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("export COGNIA_GATEWAY_KEY=sk-cognia-secret")
+    )
+
+    fireEvent.click(screen.getByText("keyFilterActive"))
+    expect(screen.getByText("Healthy")).toBeInTheDocument()
+    expect(screen.queryByText("Spent")).not.toBeInTheDocument()
+  })
 })

@@ -28,7 +28,7 @@ import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
 import { useAdapterHealth } from "@/hooks/connectors/use-adapter-health"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"
-import { WebhookUrlCard } from "./shared/webhook-url-card"
+import { copyTextWithToast, WebhookUrlCard } from "./shared/webhook-url-card"
 import { connectorWebhookPath } from "@/lib/connectors/server-transport"
 import { useConnectorIngress } from "@/hooks/use-connector-ingress"
 import { CredentialInput } from "./_shared/credential-input"
@@ -107,14 +107,7 @@ export function QQOfficialConfigDialog({
   // could not receive anything and gave no clue why.
   const webhookPath = row ? connectorWebhookPath("qq-official", row.id) : null
 
-  const handleCopyWebhookUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success(t("webhookUrlCopied"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const handleCopyWebhookUrl = (url: string) => copyTextWithToast(url, t("webhookUrlCopied"))
   const desktop = reach.available
 
   const dirty =

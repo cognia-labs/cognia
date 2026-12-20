@@ -392,3 +392,9 @@ describe("settings-nav-config", () => {
 it("provides an ordinary icon for Squads, drawn from the name its manifest gives", () => {
   expect(SETTINGS_NAV.find((entry) => entry.id === "squads")?.icon).toBe(resolveLucideIcon("Users"))
 })
+
+it("includes bilingual search keywords for the About section (G16)", () => {
+  expect(SETTINGS_SEARCH_KEYWORDS.about).toEqual(
+    expect.arrayContaining(["license", "agpl", "privacy", "关于", "版本", "许可证", "开源"])
+  )
+})

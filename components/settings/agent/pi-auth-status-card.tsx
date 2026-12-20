@@ -9,7 +9,12 @@ import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { usePiAuthStatus } from "@/hooks/agent/use-pi-auth-status"
-import type { PiAuthProbeStatus, PiListedModel } from "@cognia/agent-pi/auth"
+import {
+  buildPiAuthLoginArgs,
+  type PiAuthProbeStatus,
+  type PiListedModel,
+} from "@cognia/agent-pi/auth"
+import { extractPiAgentDirArg } from "@cognia/agent-pi/rpc-client"
 import { terminalAvailable } from "@/lib/terminal/pick-transport"
 import { shellQuote } from "@/lib/mcp/config-transfer"
 import {
@@ -120,25 +125,32 @@ export function PiAuthStatusCard({ agentId, connected }: PiAuthStatusCardProps) 
   const canOpenTerminal = terminalAvailable()
 
   /**
-   * Sign in where Pi keeps its credentials: in Pi. Cognia opens Pi's own TUI
-   * in the integrated terminal, and the user runs `/login <provider>` there.
-   * Cognia never types, reads or stores the credential (ADR-0119).
+   * Sign in where Pi keeps its credentials: in Pi. When a specific provider is
+   * known, run Pi 1.5.1+'s `pi auth login <provider>` (exits cleanly once
+   * done); otherwise open Pi's TUI so the user can pick any provider via
+   * `/login`. Cognia never types, reads or stores the credential (ADR-0119).
    */
-  const openSignIn = async () => {
+  const openSignIn = async (provider?: string) => {
     if (!agent || !terminalEnv || terminalEnv.kind === "unavailable") return
     setSigningIn(true)
     try {
-      const sharedEnv =
-        agent.process?.env && Object.keys(agent.process.env).length > 0
-          ? { env: agent.process.env }
-          : {}
-      await runInTerminalDock(
-        shellQuote(agent.process?.command || "pi"),
-        agent.process?.cwd ?? "",
-        "",
-        terminalEnv.kind === "isolated" ? { env: terminalEnv.env } : sharedEnv
-      )
-      toast.message(t("signInOpened"))
+      const processEnv = agent.process?.env
+      const envOption =
+        terminalEnv.kind === "isolated"
+          ? { env: { ...(processEnv ?? {}), ...terminalEnv.env } }
+          : processEnv && Object.keys(processEnv).length > 0
+            ? { env: processEnv }
+            : {}
+      const binary = shellQuote(agent.process?.command || "pi")
+      const agentDir = extractPiAgentDirArg(agent.process?.args)
+      const parts = [
+        binary,
+        ...(agentDir ? ["--agent-dir", shellQuote(agentDir)] : []),
+        ...(provider ? buildPiAuthLoginArgs(provider).map((arg) => shellQuote(arg)) : []),
+      ]
+      const command = parts.join(" ")
+      await runInTerminalDock(command, agent.process?.cwd ?? "", "", envOption)
+      toast.message(provider ? t("signInProviderOpened", { provider }) : t("signInOpened"))
     } catch (error) {
       toast.error(
         t("signInFailed", { reason: error instanceof Error ? error.message : String(error) })
@@ -225,6 +237,20 @@ export function PiAuthStatusCard({ agentId, connected }: PiAuthStatusCardProps) 
                   <Badge variant={VARIANTS[verdict.status]} className="text-[10px]">
                     {t(`status.${verdict.status}`)}
                   </Badge>
+                  {verdict.provider &&
+                    (verdict.status === "not_ready" || verdict.status === "invalid") && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[10px]"
+                        onClick={() => void openSignIn(verdict.provider ?? undefined)}
+                        disabled={!canOpenTerminal || !!terminalReason || signingIn}
+                        data-testid={`pi-auth-provider-sign-in-${verdict.provider}`}
+                      >
+                        {t("signInProvider")}
+                      </Button>
+                    )}
                 </div>
               </div>
             )

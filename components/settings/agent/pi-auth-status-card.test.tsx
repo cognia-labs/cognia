@@ -387,3 +387,49 @@ it("keeps connected adapter discovery in the checking state", () => {
   expect(screen.getByTestId("pi-auth-checking")).toBeInTheDocument()
   expect(screen.queryByText(enMessages.settings.piAuth.notConnected)).not.toBeInTheDocument()
 })
+
+it("launches `pi auth login <provider>` directly for a provider that is not ready or invalid", async () => {
+  hookValue.status = {
+    listing: "ok",
+    verdicts: [
+      { status: "ready", provider: "deepseek", authType: "api_key" },
+      { status: "not_ready", provider: "openai", reason: "credentials_not_configured" },
+    ],
+    models: [],
+  }
+  renderCard()
+  expect(screen.queryByTestId("pi-auth-provider-sign-in-deepseek")).not.toBeInTheDocument()
+  await userEvent.click(screen.getByTestId("pi-auth-provider-sign-in-openai"))
+  expect(runInTerminalDock).toHaveBeenCalledWith("pi auth login openai", "/work", "", {})
+  expect(toast.message).toHaveBeenCalledWith(
+    enMessages.settings.piAuth.signInProviderOpened.replace("{provider}", "openai")
+  )
+})
+
+it("forwards --agent-dir from process.args and preserves process.env alongside isolated env in openSignIn", async () => {
+  mockPiAgent = {
+    ...mockPiAgent,
+    stateIsolation: "isolated",
+    process: {
+      command: "pi",
+      cwd: "/work",
+      args: ["--mode", "rpc", "--agent-dir", "/custom/pi dir"],
+      env: { HTTPS_PROXY: "http://127.0.0.1:7890" },
+    },
+  }
+  resolveEnv.mockResolvedValue({ kind: "isolated", env: { PI_CODING_AGENT_DIR: "/isolated/pi" } })
+  hookValue.status = {
+    listing: "ok",
+    verdicts: [{ status: "not_ready", provider: "openai", reason: "credentials_not_configured" }],
+    models: [],
+  }
+  renderCard()
+  await waitFor(() => expect(screen.getByTestId("pi-auth-provider-sign-in-openai")).toBeEnabled())
+  await userEvent.click(screen.getByTestId("pi-auth-provider-sign-in-openai"))
+  expect(runInTerminalDock).toHaveBeenCalledWith(
+    "pi --agent-dir '/custom/pi dir' auth login openai",
+    "/work",
+    "",
+    { env: { HTTPS_PROXY: "http://127.0.0.1:7890", PI_CODING_AGENT_DIR: "/isolated/pi" } }
+  )
+})

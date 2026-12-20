@@ -59,6 +59,35 @@ describe("RemoteSandboxProviderEditor", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it("keeps zero distinct from a blank E2B idle limit and rechecks concurrency", async () => {
+    const { save } = renderEditor({
+      existing: {
+        id: "cloud",
+        kind: "e2b",
+        credential: { env: "E2B_API_KEY" },
+        settings: { maxHotIdle: 0 },
+      },
+    })
+    const field = screen.getByRole("textbox", { name: t.e2b.maxHotIdle })
+    expect(field).toHaveValue("0")
+    expect(screen.queryByLabelText(t.kubernetes.prewarmSecs)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(t.kubernetes.maxConcurrentPrepares)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(t.kubernetes.prewarmMaxPods)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(t.kubernetes.singleInitBundleDigest)).not.toBeInTheDocument()
+    fireEvent.change(field, { target: { value: "3" } })
+    fireEvent.change(screen.getByLabelText(t.maxConcurrent), { target: { value: "2" } })
+    fireEvent.click(saveButton())
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      t.problem.out_of_range.replace("{min}", "0").replace("{max}", "2")
+    )
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: "" } })
+    await act(async () => {
+      fireEvent.click(saveButton())
+    })
+    expect(save.mock.calls[0]?.[0].e2b.maxHotIdle).toBe("")
+  })
+
   it("names every problem once a save is tried, and does not save", async () => {
     const { save } = renderEditor()
     await act(async () => {
@@ -87,6 +116,27 @@ describe("RemoteSandboxProviderEditor", () => {
     expect(screen.getByText(t.editTitle.replace("{label}", "Prod cluster"))).toBeInTheDocument()
     expect(screen.getByText(t.credential.keep)).toBeInTheDocument()
     expect(screen.getByLabelText(t.kubernetes.namespace)).toHaveValue("cognia")
+    const standby = screen.getByRole("textbox", { name: t.kubernetes.prewarmSecs })
+    expect(standby).toHaveValue("")
+    expect(screen.queryByLabelText(t.e2b.maxHotIdle)).not.toBeInTheDocument()
+    fireEvent.change(standby, { target: { value: "9" } })
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      t.problem.out_of_range.replace("{min}", "10").replace("{max}", "300")
+    )
+    fireEvent.change(standby, { target: { value: "45" } })
+    const cap = screen.getByRole("textbox", { name: t.kubernetes.prewarmMaxPods })
+    expect(cap).toHaveValue("")
+    expect(cap).toHaveAccessibleDescription(t.kubernetes.prewarmMaxPodsHint)
+    fireEvent.change(cap, { target: { value: "5" } })
+    fireEvent.click(saveButton())
+    expect(save).not.toHaveBeenCalled()
+    expect(cap).toBeInvalid()
+    expect(cap).toHaveAccessibleDescription(
+      t.problem.out_of_range.replace("{min}", "1").replace("{max}", "4")
+    )
+    fireEvent.change(cap, { target: { value: "3" } })
+    expect(cap).toBeValid()
+    expect(cap).toHaveAccessibleDescription(t.kubernetes.prewarmMaxPodsHint)
     // The kind is fixed once a provider exists.
     expect(screen.getByLabelText(t.kind)).toBeDisabled()
     fireEvent.change(screen.getByLabelText(t.kubernetes.namespace), {
@@ -99,6 +149,60 @@ describe("RemoteSandboxProviderEditor", () => {
     expect(editingId).toBe("cluster")
     expect(draft.credential).toBe("")
     expect(draft.kubernetes.namespace).toBe("sandboxes")
+    expect(draft.kubernetes.prewarmSecs).toBe("45")
+    expect(draft.kubernetes.prewarmMaxPods).toBe("3")
+  })
+
+  it("reports invalid preparation limits and clears a saved limit", async () => {
+    const { save } = renderEditor({
+      existing: { ...cluster, settings: { ...cluster.settings, maxConcurrentPrepares: 8 } },
+      storedSecretIds: ["remote-sandbox:cluster"],
+      existingIds: ["cluster"],
+    })
+    const field = screen.getByRole("textbox", { name: t.kubernetes.maxConcurrentPrepares })
+    expect(field).toHaveValue("8")
+    expect(field).toHaveAccessibleDescription(t.kubernetes.maxConcurrentPreparesHint)
+    fireEvent.change(field, { target: { value: "9" } })
+    fireEvent.click(saveButton())
+    expect(save).not.toHaveBeenCalled()
+    expect(field).toBeInvalid()
+    expect(field).toHaveAccessibleDescription(
+      t.problem.out_of_range.replace("{min}", "3").replace("{max}", "8")
+    )
+    fireEvent.change(field, { target: { value: "" } })
+    expect(field).toBeValid()
+    await act(async () => {
+      fireEvent.click(saveButton())
+    })
+    expect(save.mock.calls[0]?.[0].kubernetes.maxConcurrentPrepares).toBe("")
+  })
+
+  it("accepts a verified bundle digest without enabling standby Pods", async () => {
+    const { save } = renderEditor({
+      existing: cluster,
+      existingIds: ["cluster"],
+      storedSecretIds: ["remote-sandbox:cluster"],
+    })
+    const field = screen.getByRole("textbox", { name: t.kubernetes.singleInitBundleDigest })
+    expect(field).toHaveValue("")
+    expect(field).toHaveAccessibleDescription(t.kubernetes.singleInitBundleDigestHint)
+    fireEvent.change(field, { target: { value: "sha256:abc" } })
+    fireEvent.click(saveButton())
+    expect(field).toBeInvalid()
+    expect(field).toHaveAccessibleDescription(t.problem.bundle_digest_invalid)
+    expect(save).not.toHaveBeenCalled()
+    const digest = "sha256:" + "1b".repeat(32)
+    fireEvent.change(field, { target: { value: digest } })
+    expect(field).toBeValid()
+    expect(field).toHaveAccessibleDescription(t.kubernetes.singleInitBundleDigestHint)
+    await act(async () => {
+      fireEvent.click(saveButton())
+    })
+    expect(save.mock.calls[0]?.[0].kubernetes).toMatchObject({
+      singleInitBundleDigest: digest,
+      prewarmSecs: "",
+      prewarmMaxPods: "",
+    })
   })
 
   it("says a NetworkPolicy allowlist is recorded and not enforced", () => {

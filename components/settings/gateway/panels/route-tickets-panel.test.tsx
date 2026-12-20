@@ -283,4 +283,54 @@ describe("GatewayRouteTicketsPanel", () => {
 
     expect(await screen.findByTestId("gateway-tickets-empty")).toBeInTheDocument()
   })
+
+  it("shows inline token budget progress bar and filters active vs ended tickets", async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ gatewayAgentRouteTickets: true }))
+    mockList.mockResolvedValue([
+      ticket({
+        ticketId: "rt_active",
+        budget: { maxTokens: 100_000, spentTokens: 85_000 },
+      }),
+      ticket({ ticketId: "rt_revoked", revoked: true }),
+    ])
+
+    render(<GatewayRouteTicketsPanel />)
+    await screen.findByText("rt_active")
+
+    expect(screen.getByTestId("gateway-ticket-bar-rt_active")).toHaveTextContent("85%")
+    fireEvent.click(screen.getByText("filterEnded"))
+    expect(screen.queryByText("rt_active")).not.toBeInTheDocument()
+    expect(screen.getByText("rt_revoked")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText("filterActive"))
+    expect(screen.getByText("rt_active")).toBeInTheDocument()
+    expect(screen.queryByText("rt_revoked")).not.toBeInTheDocument()
+  })
+
+  it("renders filtered empty state and clearFilter button when filter matches zero tickets", async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ gatewayAgentRouteTickets: true }))
+    mockList.mockResolvedValue([ticket({ ticketId: "rt_only_active", revoked: false })])
+
+    render(<GatewayRouteTicketsPanel />)
+    await screen.findByText("rt_only_active")
+
+    fireEvent.click(screen.getByText("filterEnded"))
+    expect(screen.getByTestId("gateway-tickets-empty-filtered")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "clearFilter" }))
+    expect(screen.getByText("rt_only_active")).toBeInTheDocument()
+  })
+
+  it("renders destructive budget bar when token spend reaches or exceeds 100%", async () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ gatewayAgentRouteTickets: true }))
+    mockList.mockResolvedValue([
+      ticket({
+        ticketId: "rt_spent",
+        budget: { maxTokens: 500, spentTokens: 600 },
+      }),
+    ])
+
+    render(<GatewayRouteTicketsPanel />)
+    await screen.findByText("rt_spent")
+    expect(screen.getByTestId("gateway-ticket-bar-rt_spent")).toHaveTextContent("100%")
+  })
 })

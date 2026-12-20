@@ -3,39 +3,30 @@
 /**
  * Inbound LLM Gateway settings (desktop only).
  *
- * A master/detail shell over the persisted `gateway_*` config. Individual
- * panels live under `./panels/`; this shell owns the shared state (config,
- * status, cooldowns), deep linking, the restart action, and the layout.
- *
- * Layout mirrors `appearance-section.tsx`: `SettingsMasterDetail` owns the
- * nav/detail split, tiering the rail off the pane's own width
- * (full → compact → icon → drawer) rather than the viewport, which is reduced
- * by the app rail and settings sidebar. The detail pane owns its scroll and
- * declares `@container/gateway-pane` so panel internals size off the pane.
- *
- * Config-backed panels mount only after the persisted config loads
- * (`GatewayConfigGate`). Because local state initializes from
- * `DEFAULT_GATEWAY_CONFIG`, gating on a successful load prevents a failed read
- * from displaying defaults as saved values and overwriting real config on the
- * first edit.
- *
- * Panels cross-link via `navigate` (e.g. Overview setup steps → API keys, key
- * usage → filtered request log).
- *
- * Listener status is polled while the page is visible so crash states and
- * live request counters stay up to date without waiting for a manual edit.
+ * Master/detail shell over the persisted `gateway_*` config. Keeps a persistent
+ * service header strip (status pill, one-click endpoint copy, direct start/stop)
+ * visible across all nine panels while individual panels own their domain UI.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { AlertTriangleIcon, NetworkIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  CopyIcon,
+  NetworkIcon,
+  PlayIcon,
+  SquareIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { MotionStatusSwap } from "@/components/chat/motion/motion-reveal"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
+import { Spinner } from "@/components/ui/spinner"
 import { PanelTransition } from "@/components/settings/common/panel-transition"
 import {
   SETTINGS_DETAIL_PANE_CLASS,
@@ -62,7 +53,7 @@ import {
 
 import { GatewayConfigGate, type GatewayConfigLoadState } from "./components/config-gate"
 import { GatewayNav, type GatewayNavBadge } from "./components/gateway-nav"
-import { GatewayRestartBanner } from "./components/restart-banner"
+import { GatewayRestartBanner, type GatewayRestartFieldDiff } from "./components/restart-banner"
 import {
   BIND_TIME_FIELD_PANEL,
   CONFIG_BACKED_PANELS,
@@ -70,14 +61,17 @@ import {
   GATEWAY_NAV_GROUPS,
   GATEWAY_PANEL_PARAM,
   GATEWAY_PANEL_SCOPED_PARAMS,
+  GATEWAY_ROUTING_TAB_PARAM,
   resolveGatewayPanel,
+  resolveGatewayRoutingSubTab,
   type GatewayPanelId,
+  type GatewayRoutingSubTab,
 } from "./nav-config"
-import { GatewayOverviewPanel } from "./panels/overview-panel"
+import { gatewayClientOrigin, GatewayOverviewPanel } from "./panels/overview-panel"
+import { GatewayConnectPanel } from "./panels/connect-panel"
 import { GatewayListenerPanel } from "./panels/listener-panel"
 import { GatewayKeysCard } from "./gateway-keys-card"
-import { GatewayReliabilityPanel } from "./panels/reliability-panel"
-import { GatewayUpstreamPanel } from "./panels/upstream-panel"
+import { GatewayRoutingPanel } from "./panels/routing-panel"
 import { GatewayExposurePanel } from "./panels/exposure-panel"
 import { GatewayLogViewer } from "./gateway-log-viewer"
 import { GatewayRouteTicketsPanel } from "./panels/route-tickets-panel"
@@ -130,28 +124,47 @@ export function GatewaySection() {
   const [restarting, setRestarting] = useState(false)
   const [configLoad, setConfigLoad] = useState<GatewayConfigLoadState>({ kind: "loading" })
   const [retryingConfig, setRetryingConfig] = useState(false)
+  const [copiedEndpoint, setCopiedEndpoint] = useState(false)
+  const panelBodyRef = useRef<HTMLDivElement>(null)
 
-  const activePanel = resolveGatewayPanel(searchParams.get(GATEWAY_PANEL_PARAM))
+  const rawPanelParam = searchParams.get(GATEWAY_PANEL_PARAM)
+  const activePanel = resolveGatewayPanel(rawPanelParam)
+  const routingSubTab = resolveGatewayRoutingSubTab(
+    rawPanelParam,
+    searchParams.get(GATEWAY_ROUTING_TAB_PARAM)
+  )
   const logKeyFilter = searchParams.get(GATEWAY_LOG_KEY_PARAM)
   const pendingRestartFields = status?.pendingRestartFields ?? NO_PENDING_FIELDS
+
+  // Reset the detail pane scroll when switching panels so arriving at a new
+  // panel never inherits the previous panel's scroll offset.
+  useEffect(() => {
+    if (panelBodyRef.current) panelBodyRef.current.scrollTop = 0
+  }, [activePanel])
+
+  const setStatusIfChanged = useCallback((next: GatewayStatus) => {
+    setStatus((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+  }, [])
+
+  const setCooldownsIfChanged = useCallback((next: GatewayKeyCooldown[]) => {
+    setCooldowns((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+  }, [])
 
   const refreshStatus = useCallback(
     () =>
       gatewayGetStatus()
-        .then(setStatus)
+        .then(setStatusIfChanged)
         .catch(() => {}),
-    []
+    [setStatusIfChanged]
   )
 
   const refreshConfigAndStatus = useCallback(async () => {
     const [nextConfig, nextStatus] = await Promise.all([gatewayGetConfig(), gatewayGetStatus()])
     setConfig(nextConfig)
     setConfigLoad({ kind: "ready" })
-    setStatus(nextStatus)
-  }, [])
+    setStatusIfChanged(nextStatus)
+  }, [setStatusIfChanged])
 
-  // Resolves either way: the outcome lands in `configLoad`, which is what the
-  // config-backed panels gate on.
   const loadConfig = useCallback(
     () =>
       gatewayGetConfig()
@@ -168,12 +181,13 @@ export function GatewaySection() {
     void loadConfig().finally(() => setRetryingConfig(false))
   }, [loadConfig])
 
-  const refreshCooldowns = useCallback(() => gatewayListCooldowns().then(setCooldowns), [])
+  const refreshCooldowns = useCallback(
+    () => gatewayListCooldowns().then(setCooldownsIfChanged),
+    [setCooldownsIfChanged]
+  )
 
   useEffect(() => {
     if (!desktop) return
-    // setState in promise callbacks — external-system updates, not synchronous
-    // effect-body writes (react-hooks/set-state-in-effect).
     void loadConfig()
     void refreshStatus()
     void refreshCooldowns().catch(() => {})
@@ -181,9 +195,6 @@ export function GatewaySection() {
 
   useEffect(() => {
     if (!desktop) return
-    // Cooldowns lift on their own and the listener serves traffic on its own,
-    // so both are re-read on a timer — but only while someone can see them.
-    // A hidden window skips the tick and catches up the moment it is shown.
     const pollStatus = () => {
       if (isPageVisible()) void refreshStatus()
     }
@@ -204,17 +215,6 @@ export function GatewaySection() {
     }
   }, [desktop, refreshStatus, refreshCooldowns])
 
-  // Mirror of `config` for `persist`, which must read the *current* config
-  // synchronously without re-creating itself on every edit. Reading it out of a
-  // `setConfig` updater does not work: React only runs updaters eagerly when the
-  // fiber has no pending lanes, and the status/cooldown polls above keep one in
-  // flight — so the read fell back to DEFAULT_GATEWAY_CONFIG and a single toggle
-  // shipped `port`, `allowlist`, `exposedModels` and `disableKeywords` back to
-  // their defaults.
-  //
-  // Closing over `config` instead would drop a patch whenever two land before
-  // the next render — the second would start from the pre-first snapshot — so
-  // the ref is the coalescing point, not just a staleness dodge.
   const configRef = useRef(config)
   // eslint-disable-next-line react-hooks/refs -- sync during render so `persist` reads the config of the render it was called from; the same ref-tracked-async-state pattern as `components/settings/shortcuts-section.tsx`.
   configRef.current = config
@@ -226,8 +226,6 @@ export function GatewaySection() {
         await gatewayUpdateConfig(next)
         configRef.current = next
         setConfig(next)
-        // Rust decides whether the edit is served live or pending a restart;
-        // re-read rather than guess.
         await refreshStatus()
       } catch (e) {
         await refreshConfigAndStatus().catch(() => {})
@@ -292,8 +290,6 @@ export function GatewaySection() {
     } catch (e) {
       toast.error(errorMessage(e))
     } finally {
-      // Either way the authoritative state changed (a failed start leaves the
-      // listener stopped), so the banner and the switch must re-read it.
       await refreshConfigAndStatus().catch(() => {})
       setRestarting(false)
     }
@@ -315,17 +311,57 @@ export function GatewaySection() {
 
   const onSelect = useCallback((id: GatewayPanelId) => navigate(id), [navigate])
 
-  // The log rewrites its own key filter in place, so a reload or a shared link
-  // reopens it narrowed the same way — without touching the active panel.
   const onLogKeyFilterChange = useCallback(
     (keyId: string | null) => navigate("logs", { [GATEWAY_LOG_KEY_PARAM]: keyId }),
     [navigate]
   )
 
+  const onRoutingSubTabChange = useCallback(
+    (tab: GatewayRoutingSubTab) => navigate("routing", { [GATEWAY_ROUTING_TAB_PARAM]: tab }),
+    [navigate]
+  )
+
+  const endpoint = useMemo(() => gatewayClientOrigin(config, status), [config, status])
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    },
+    []
+  )
+
+  const onCopyEndpoint = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(endpoint)
+      setCopiedEndpoint(true)
+      toast.success(t("copied"))
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopiedEndpoint(false), 1800)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("copyFailed"))
+    }
+  }, [endpoint, t])
+
+  const restartDiffs = useMemo<GatewayRestartFieldDiff[]>(() => {
+    if (!status?.running || configLoad.kind !== "ready") return []
+    const out: GatewayRestartFieldDiff[] = []
+    for (const field of pendingRestartFields) {
+      if (field === "port" && status.boundPort != null && status.boundPort !== config.port) {
+        out.push({ field, from: String(status.boundPort), to: String(config.port) })
+      } else if (field === "bindInterface" && status.bindInterface !== config.bindInterface) {
+        out.push({
+          field,
+          from: t(status.bindInterface === "lan" ? "bindLan" : "bindLoopback"),
+          to: t(config.bindInterface === "lan" ? "bindLan" : "bindLoopback"),
+        })
+      }
+    }
+    return out
+  }, [config.bindInterface, config.port, configLoad.kind, pendingRestartFields, status, t])
+
   const badges = useMemo(() => {
     const result: Partial<Record<GatewayPanelId, GatewayNavBadge>> = {}
-    // Without a key the listener cannot start at all — surface that from any
-    // panel rather than only on the one card that mentions it.
     if (status && !status.hasToken) {
       result.keys = {
         text: "!",
@@ -333,15 +369,27 @@ export function GatewaySection() {
         ariaLabel: t("nav.badgeNoKeyAria"),
       }
     }
-    if (cooldowns.length > 0) {
-      result.upstream = {
-        text: String(cooldowns.length),
-        variant: cooldowns.some((c) => c.permanent) ? "destructive" : "secondary",
-        ariaLabel: t("nav.badgeParkedKeysAria", { count: cooldowns.length }),
+    const routingPending = pendingRestartFields.some(
+      (field) => BIND_TIME_FIELD_PANEL[field] === "routing"
+    )
+    if (cooldowns.length > 0 || routingPending) {
+      const onlyRestart = routingPending && cooldowns.length === 0
+      const parkedLabel = t("nav.badgeParkedKeysAria", { count: cooldowns.length })
+      const restartLabel = t("nav.badgeRestartRequiredAria")
+      result.routing = {
+        text: onlyRestart ? "!" : String(cooldowns.length),
+        variant: routingPending || cooldowns.some((c) => c.permanent) ? "destructive" : "secondary",
+        ariaLabel: onlyRestart
+          ? restartLabel
+          : routingPending
+            ? `${parkedLabel} · ${restartLabel}`
+            : parkedLabel,
       }
     }
     for (const field of pendingRestartFields) {
-      result[BIND_TIME_FIELD_PANEL[field]] = {
+      const targetPanel = BIND_TIME_FIELD_PANEL[field]
+      if (targetPanel === "routing") continue
+      result[targetPanel] = {
         text: "!",
         variant: "destructive",
         ariaLabel: t("nav.badgeRestartRequiredAria"),
@@ -349,6 +397,17 @@ export function GatewaySection() {
     }
     return result
   }, [status, cooldowns, pendingRestartFields, t])
+
+  const panelContext = useMemo<GatewayPanelContext>(
+    () => ({
+      config,
+      status,
+      persist,
+      replace,
+      pendingRestartFields,
+    }),
+    [config, status, persist, replace, pendingRestartFields]
+  )
 
   if (!desktop) {
     return (
@@ -359,24 +418,19 @@ export function GatewaySection() {
     )
   }
 
-  const panelContext: GatewayPanelContext = {
-    config,
-    status,
-    persist,
-    replace,
-    pendingRestartFields,
-  }
+  const running = status?.running ?? false
+  const lifecycleBusy = starting || restarting
+  const canToggleHeader =
+    configLoad.kind === "ready" && !lifecycleBusy && (running || Boolean(status?.hasToken))
 
-  // An element, not a `renderPanel(...)` call: `panelContext` carries
-  // `persist`, which reads `configRef`, and calling a plain function here makes
-  // that a render-phase ref access. Letting React own the call also gives each
-  // panel its own fiber, which is what `PanelTransition` keys on anyway.
   const panelBody = (
     <GatewayPanelBody
       panel={activePanel}
+      routingSubTab={routingSubTab}
+      onRoutingSubTabChange={onRoutingSubTabChange}
       panelContext={panelContext}
       cooldowns={cooldowns}
-      starting={starting}
+      starting={lifecycleBusy}
       onToggleEnabled={onToggleEnabled}
       refreshStatus={refreshStatus}
       refreshCooldowns={refreshCooldowns}
@@ -405,7 +459,48 @@ export function GatewaySection() {
           </Label>
           <p className="text-xs text-muted-foreground">{t("description")}</p>
         </div>
-        {status ? <GatewayHeaderStatus status={status} /> : null}
+        {status ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <GatewayHeaderStatus status={status} />
+            {configLoad.kind === "ready" ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="font-mono text-[11px]"
+                onClick={() => void onCopyEndpoint()}
+                aria-label={t("copyEndpoint")}
+                title={t("copyEndpoint")}
+                data-testid="gateway-header-endpoint"
+              >
+                <span className="max-w-44 truncate">{endpoint}</span>
+                {copiedEndpoint ? (
+                  <CheckIcon className="size-3" aria-hidden />
+                ) : (
+                  <CopyIcon className="size-3" aria-hidden />
+                )}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="xs"
+              variant={running ? "outline" : "default"}
+              disabled={!canToggleHeader}
+              title={!running && !status.hasToken ? t("requiresKey") : undefined}
+              onClick={() => void onToggleEnabled(!running)}
+              data-testid="gateway-header-toggle"
+            >
+              {lifecycleBusy ? (
+                <Spinner className="size-3" aria-hidden />
+              ) : running ? (
+                <SquareIcon className="size-3" aria-hidden />
+              ) : (
+                <PlayIcon className="size-3" aria-hidden />
+              )}
+              {t(running ? "stopGateway" : "startGateway")}
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <SettingsMasterDetail
@@ -417,16 +512,15 @@ export function GatewaySection() {
         navWidth={320}
         triggerTestId="gateway-mobile-nav-trigger"
       >
-        {/* `@container/gateway-shell` sizes the banner; the body below keeps
-            its own `@container/gateway-pane` for the panels. Both are the
-            detail pane, not the window. */}
         <div className={cn(SETTINGS_DETAIL_PANE_CLASS, "@container/gateway-shell")}>
           <GatewayRestartBanner
             pending={pendingRestartFields}
+            diffs={restartDiffs}
             restarting={restarting}
             onRestart={() => void onRestart()}
           />
           <div
+            ref={panelBodyRef}
             className="min-h-0 flex-1 overflow-y-auto p-3 @container/gateway-pane @lg/gateway-shell:p-4"
             data-testid="gateway-panel-body"
           >
@@ -450,11 +544,6 @@ export function GatewaySection() {
   )
 }
 
-/**
- * Run state beside the section title, so "is it up, and where" is answered
- * from every panel — the Overview switch is one click away at most, but the
- * question comes up on all nine.
- */
 function GatewayHeaderStatus({ status }: { status: GatewayStatus }) {
   const t = useTranslations("settings.gateway")
   const running = status.running
@@ -482,6 +571,8 @@ function GatewayHeaderStatus({ status }: { status: GatewayStatus }) {
 
 interface RenderArgs {
   panel: GatewayPanelId
+  routingSubTab: GatewayRoutingSubTab
+  onRoutingSubTabChange: (tab: GatewayRoutingSubTab) => void
   panelContext: GatewayPanelContext
   cooldowns: GatewayKeyCooldown[]
   starting: boolean
@@ -489,7 +580,6 @@ interface RenderArgs {
   refreshStatus: () => Promise<void>
   refreshCooldowns: () => Promise<void>
   navigate: GatewayNavigate
-  /** The request log's key filter from the URL; `null` = every key. */
   logKeyFilter: string | null
   onLogKeyFilterChange: (keyId: string | null) => void
 }
@@ -497,6 +587,8 @@ interface RenderArgs {
 function GatewayPanelBody(args: RenderArgs) {
   const {
     panel,
+    routingSubTab,
+    onRoutingSubTabChange,
     panelContext,
     cooldowns,
     starting,
@@ -512,12 +604,14 @@ function GatewayPanelBody(args: RenderArgs) {
       return (
         <GatewayOverviewPanel
           ctx={panelContext}
+          cooldowns={cooldowns}
           starting={starting}
           onToggleEnabled={onToggleEnabled}
-          onRefreshStatus={refreshStatus}
           onNavigate={navigate}
         />
       )
+    case "connect":
+      return <GatewayConnectPanel ctx={panelContext} onNavigate={navigate} />
     case "listener":
       return <GatewayListenerPanel ctx={panelContext} />
     case "keys":
@@ -529,13 +623,14 @@ function GatewayPanelBody(args: RenderArgs) {
           onViewLogs={(keyId) => navigate("logs", { [GATEWAY_LOG_KEY_PARAM]: keyId })}
         />
       )
-    case "reliability":
-      return <GatewayReliabilityPanel ctx={panelContext} />
-    case "upstream":
+    case "routing":
       return (
-        <GatewayUpstreamPanel
+        <GatewayRoutingPanel
           ctx={panelContext}
           cooldowns={cooldowns}
+          activeTab={routingSubTab}
+          onTabChange={onRoutingSubTabChange}
+          onRefreshStatus={refreshStatus}
           onRefreshCooldowns={refreshCooldowns}
         />
       )

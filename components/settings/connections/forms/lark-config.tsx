@@ -58,7 +58,10 @@ import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
 import { refreshSelfBotOpenId } from "@/lib/connectors/adapters/lark/build"
 import { useConnectorIngress, type ConnectorIngress } from "@/hooks/use-connector-ingress"
-import { WebhookUrlCard } from "@/components/settings/connections/forms/shared/webhook-url-card"
+import {
+  copyTextWithToast,
+  WebhookUrlCard,
+} from "@/components/settings/connections/forms/shared/webhook-url-card"
 import {
   useAdapterCredentials,
   type UseAdapterCredentialsResult,
@@ -376,23 +379,9 @@ export function LarkConfigDialog({ open, onOpenChange, row, onCreated }: LarkCon
     }
   }
 
-  const handleCopyWebhookUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success(t("webhookUrlCopied"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const handleCopyWebhookUrl = (url: string) => copyTextWithToast(url, t("webhookUrlCopied"))
 
-  const handleCopyRedirectUri = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success(t("redirectUriCopied"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const handleCopyRedirectUri = (url: string) => copyTextWithToast(url, t("redirectUriCopied"))
 
   const handleSave = async () => {
     const appearanceError = validateLarkCardPresentation(cardPresentation)

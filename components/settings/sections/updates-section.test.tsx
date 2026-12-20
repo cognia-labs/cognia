@@ -12,27 +12,35 @@ jest.mock("@/components/updates/update-center", () => ({
   ),
 }))
 
-const saveMock = jest.fn(async (_patch: Record<string, unknown>) => {})
-const settingsState = {
-  settings: { updateCenter: { channel: "stable", backgroundDownloadDesktop: false } } as Record<
-    string,
-    unknown
-  >,
-  save: saveMock,
-}
-jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: Object.assign(
-    (selector: (s: typeof settingsState) => unknown) => selector(settingsState),
-    { getState: () => settingsState }
-  ),
-}))
+jest.mock("@/lib/db/settings", () => ({ saveSettings: jest.fn() }))
+
+import {
+  DEFAULT_BUILTIN_TOOLS,
+  DEFAULT_UPDATE_CENTER_SETTINGS,
+  type AppSettings,
+} from "@cognia/agent-config-types"
+import { saveSettings } from "@/lib/db/settings"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 
 import { UpdatesSection } from "./updates-section"
+
+const saveMock = jest.fn(async (_patch: Partial<AppSettings>) => {})
+const current: AppSettings = {
+  id: "singleton",
+  alwaysAllowTools: [],
+  builtinTools: { ...DEFAULT_BUILTIN_TOOLS },
+  updateCenter: DEFAULT_UPDATE_CENTER_SETTINGS,
+}
 
 beforeEach(() => {
   saveMock.mockClear()
   toastError.mockClear()
-  settingsState.settings = { updateCenter: { channel: "stable", backgroundDownloadDesktop: false } }
+  useSettingsStore.setState({ settings: current })
+  jest.mocked(saveSettings).mockImplementation(async (input) => {
+    const patch = typeof input === "function" ? input(current) : input
+    await saveMock(patch)
+    return { ...current, ...patch }
+  })
 })
 
 describe("UpdatesSection", () => {
@@ -48,18 +56,28 @@ describe("UpdatesSection", () => {
   })
 
   it("shows a canary install as beta rather than a blank control", () => {
-    settingsState.settings = { updateCenter: { channel: "canary" } }
+    useSettingsStore.setState({
+      settings: {
+        ...current,
+        updateCenter: { ...DEFAULT_UPDATE_CENTER_SETTINGS, channel: "canary" },
+      },
+    })
     render(<UpdatesSection />)
     expect(screen.getByTestId("update-channel")).toHaveTextContent("Beta")
   })
 
-  it("persists the background-download toggle", async () => {
+  it("persists the background-download toggle and mirrors updates.autoDownload with full defaults (G05)", async () => {
     render(<UpdatesSection />)
     fireEvent.click(screen.getByTestId("update-background-download"))
     await waitFor(() =>
       expect(saveMock).toHaveBeenCalledWith(
         expect.objectContaining({
           updateCenter: expect.objectContaining({ backgroundDownloadDesktop: true }),
+          updates: expect.objectContaining({
+            autoDownload: true,
+            autoCheck: true,
+            checkIntervalMinutes: expect.any(Number),
+          }),
         })
       )
     )

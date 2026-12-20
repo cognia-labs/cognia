@@ -93,4 +93,10 @@ describe("NetworkIpInfoTab", () => {
     })
     expect(fetchIpInfoMock).toHaveBeenCalledTimes(1)
   })
+
+  it("shows loading skeleton immediately while initial auto-fetch is in flight (N4)", () => {
+    fetchIpInfoMock.mockReturnValue(new Promise(() => {}))
+    render(<NetworkIpInfoTab />)
+    expect(screen.getByTestId("ip-info-loading")).toBeInTheDocument()
+  })
 })

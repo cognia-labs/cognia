@@ -256,7 +256,7 @@ export function AgentInspector({
     setTab("overview")
     setFocusInstance(target)
   }
-  const { getAgentValidity } = useExternalAgentStore()
+  const runtimeValidity = useExternalAgentStore((s) => s.agentValidity[agent.id])
 
   // Even a metadata-only write goes through the lifecycle service. Having one
   // path bypass the service is how the store and the live adapter drifted
@@ -353,7 +353,6 @@ export function AgentInspector({
     }
   }, [draft, baseDraft, agent, applyUpdate, t, tErrors, tManage])
 
-  const runtimeValidity = getAgentValidity(agent.id)
   const ecosystem =
     runtimeValidity?.ecosystem ??
     agent.validitySnapshot?.ecosystem ??

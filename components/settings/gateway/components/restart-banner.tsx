@@ -4,27 +4,19 @@
  * "The running listener is not serving what you saved" — pinned above every
  * gateway panel while Rust reports bind-time edits.
  *
- * Bind-time fields live on two panels (Listener, Reliability) and the raw
- * editor can change any of them, but the restart action used to exist only on
- * the Listener panel, and the pending state only in that panel's memory: an
- * edit made from Custom showed a badge with nothing to press, and closing
- * Settings forgot the edit had not applied. The banner is one control for all
- * three, fed by `GatewayStatus.pendingRestartFields`.
+ * Optionally renders exact `from → to` diff chips when the bound values are
+ * known (e.g. `boundPort` vs `config.port`, `status.bindInterface` vs
+ * `config.bindInterface`) so operators can inspect what restarting will apply.
  */
 
-import { Spinner } from "@/components/ui/spinner"
 import { useFormatter, useTranslations } from "next-intl"
 import { RotateCwIcon } from "lucide-react"
 
 import { MotionCollapse } from "@/components/chat/motion/motion-reveal"
 import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
 import type { GatewayBindTimeField } from "@/types/gateway"
 
-/**
- * Each field as a noun for the middle of a sentence. Not the form labels:
- * those are capitalised and carry units ("Connect timeout (s)"), which read
- * wrongly once listed inside "still uses the previous …".
- */
 export const BIND_TIME_FIELD_NAME_KEYS: Record<GatewayBindTimeField, string> = {
   port: "bindTimeFieldNames.port",
   bindInterface: "bindTimeFieldNames.bindInterface",
@@ -33,14 +25,22 @@ export const BIND_TIME_FIELD_NAME_KEYS: Record<GatewayBindTimeField, string> = {
   connectTimeoutSecs: "bindTimeFieldNames.connectTimeoutSecs",
 }
 
+export interface GatewayRestartFieldDiff {
+  field: GatewayBindTimeField
+  from: string
+  to: string
+}
+
 export interface GatewayRestartBannerProps {
   pending: readonly GatewayBindTimeField[]
+  diffs?: readonly GatewayRestartFieldDiff[]
   restarting: boolean
   onRestart: () => void
 }
 
 export function GatewayRestartBanner({
   pending,
+  diffs = [],
   restarting,
   onRestart,
 }: GatewayRestartBannerProps) {
@@ -58,7 +58,7 @@ export function GatewayRestartBanner({
         >
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <RotateCwIcon className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            <div className="min-w-0 space-y-0.5">
+            <div className="min-w-0 space-y-1">
               <p className="text-sm font-medium">
                 {t("restartBannerTitle", { count: pending.length })}
               </p>
@@ -70,6 +70,23 @@ export function GatewayRestartBanner({
                   ),
                 })}
               </p>
+              {diffs.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 pt-0.5" data-testid="gateway-restart-diffs">
+                  {diffs.map((diff) => (
+                    <span
+                      key={diff.field}
+                      className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 font-mono text-[11px]"
+                    >
+                      <span className="font-sans text-muted-foreground">
+                        {t(BIND_TIME_FIELD_NAME_KEYS[diff.field])}:
+                      </span>
+                      <span className="text-muted-foreground line-through">{diff.from}</span>
+                      <span aria-hidden>→</span>
+                      <span className="font-semibold text-warning-ink">{diff.to}</span>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
           <Button
@@ -80,7 +97,7 @@ export function GatewayRestartBanner({
             data-testid="gateway-restart-listener"
           >
             {restarting ? (
-              <Spinner className="mr-1.5 size-3.5 " aria-hidden />
+              <Spinner className="mr-1.5 size-3.5" aria-hidden />
             ) : (
               <RotateCwIcon className="mr-1.5 size-3.5" aria-hidden />
             )}

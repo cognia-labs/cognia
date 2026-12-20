@@ -52,4 +52,18 @@ describe("GatewayRestartBanner", () => {
       expect(BIND_TIME_FIELD_NAME_KEYS[field]).toBeTruthy()
     }
   })
+
+  it("renders old-to-new diff chips when provided", () => {
+    render(
+      <GatewayRestartBanner
+        pending={["port"]}
+        diffs={[{ field: "port", from: "47800", to: "47823" }]}
+        restarting={false}
+        onRestart={jest.fn()}
+      />
+    )
+    const diffs = screen.getByTestId("gateway-restart-diffs")
+    expect(diffs).toHaveTextContent("47800")
+    expect(diffs).toHaveTextContent("47823")
+  })
 })

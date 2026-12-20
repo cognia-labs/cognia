@@ -139,6 +139,52 @@ function createFixtureTransport(state: FixtureState): Transport {
     },
     gateway_reveal_key: (args) => state.keys.find((k) => k.id === args.id)?.secret ?? null,
     gateway_list_route_tickets: () => [],
+    gateway_client_status: () => ({
+      ownerAccountId: "acct-story",
+      accountGeneration: 1,
+      clients: [
+        {
+          client: "claude-code",
+          installed: true,
+          path: "~/.claude/settings.json",
+          sourcePaths: ["~/.claude/settings.json"],
+          revision: "rev-1",
+          state: "configured",
+          modelAlias: "powerful",
+          helperAlias: "fast",
+          endpoint: `http://127.0.0.1:${state.status.boundPort ?? state.config.port}`,
+          backupPaths: ["~/.cognia/backups/claude-code.json"],
+          connectionVerified: true,
+          supportsHelper: true,
+          errorCode: null,
+        },
+        {
+          client: "codex",
+          installed: true,
+          path: "~/.codex/config.toml",
+          sourcePaths: ["~/.codex/config.toml"],
+          revision: "rev-2",
+          state: "unmanaged",
+          modelAlias: null,
+          helperAlias: null,
+          endpoint: null,
+          backupPaths: [],
+          connectionVerified: false,
+          supportsHelper: true,
+          errorCode: null,
+        },
+      ],
+    }),
+    gateway_client_connect: () => ({
+      ownerAccountId: "acct-story",
+      accountGeneration: 1,
+      clients: [],
+    }),
+    gateway_client_rollback: () => ({
+      ownerAccountId: "acct-story",
+      accountGeneration: 1,
+      clients: [],
+    }),
     gateway_probe_upstream: () => [
       {
         providerId: "anthropic",
@@ -220,6 +266,7 @@ const inUse = (): FixtureState => {
       boundPort: 47800,
       callsTotal: 1284,
       lastCallAt: new Date(Date.now() - 42_000).toISOString(),
+      modelAliases: ["fast", "balanced", "powerful"],
     },
     keys: [
       {
@@ -308,10 +355,10 @@ export const DesktopFirstRun = desktop(firstRun, "overview")
 export const DesktopKeysEmpty = desktop(firstRun, "keys")
 /** A running gateway with traffic, a pending restart and parked accounts. */
 export const DesktopOverview = desktop(inUse, "overview")
+export const DesktopConnect = desktop(inUse, "connect")
 export const DesktopKeys = desktop(inUse, "keys")
 export const DesktopListener = desktop(inUse, "listener")
-export const DesktopReliability = desktop(inUse, "reliability")
-export const DesktopUpstream = desktop(inUse, "upstream")
+export const DesktopRouting = desktop(inUse, "routing")
 /** The log opened from a key's usage line, narrowed to that key. */
 export const DesktopLogsForKey = desktop(inUse, "logs", 1040, { gatewayLogKey: "key-laptop" })
 /** A narrow pane: the nav collapses and the panels stack. */

@@ -32,7 +32,7 @@
  */
 
 import { Spinner } from "@/components/ui/spinner"
-import { Fragment, useEffect, useMemo, useState } from "react"
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
@@ -97,6 +97,7 @@ import type { GatewayApiKeyRedacted, GatewayRequestLogRow } from "@/types/gatewa
 import { GatewayPanelSection } from "./shared/panel-section"
 
 type Outcome = "all" | "ok" | "errors"
+type QuickFilter = "none" | "failover" | "stream" | "synth"
 
 const ALL_KEYS = "all"
 
@@ -141,8 +142,13 @@ export function GatewayLogViewer({
   const t = useTranslations("settings.gateway")
   const format = useFormatter()
   const [outcome, setOutcome] = useState<Outcome>("all")
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>("none")
   const [model, setModel] = useState("")
   const [sessionId, setSessionId] = useState("")
+  // Defer text filter queries so fast typing does not trigger redundant
+  // full IndexedDB table scans on every intermediate character.
+  const deferredModel = useDeferredValue(model)
+  const deferredSessionId = useDeferredValue(sessionId)
   const [view, setView] = useState<"requests" | "sessions">("requests")
   const [usageSessionId, setUsageSessionId] = useState<string | null>(null)
   const [localKeyFilter, setLocalKeyFilter] = useState<string>(ALL_KEYS)
@@ -159,24 +165,37 @@ export function GatewayLogViewer({
   const [clearing, setClearing] = useState(false)
 
   useEffect(() => {
-    // Key id → name map for the log's Key column + filter dropdown.
+    let cancelled = false
     gatewayListKeys()
-      .then(setKeys)
+      .then((next) => {
+        if (!cancelled) setKeys(next)
+      })
       .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [])
 
-  const keyName = (id: string | null): string => {
-    if (!id) return "—"
-    return keys.find((k) => k.id === id)?.name ?? id.slice(0, 8)
-  }
+  const keyNameById = useMemo(() => new Map(keys.map((k) => [k.id, k.name])), [keys])
+  const keyName = useCallback(
+    (id: string | null): string => {
+      if (!id) return "—"
+      return keyNameById.get(id) ?? id.slice(0, 8)
+    },
+    [keyNameById]
+  )
   // A filter for a key that is not in the list (deleted, or the list has not
   // loaded) still needs an option, or the trigger renders empty.
-  const orphanKeyFilter =
-    keyFilter !== ALL_KEYS && !keys.some((k) => k.id === keyFilter) ? keyFilter : null
+  const orphanKeyFilter = keyFilter !== ALL_KEYS && !keyNameById.has(keyFilter) ? keyFilter : null
   const filtersActive =
-    outcome !== "all" || model.trim() !== "" || sessionId.trim() !== "" || keyFilter !== ALL_KEYS
+    outcome !== "all" ||
+    quickFilter !== "none" ||
+    model.trim() !== "" ||
+    sessionId.trim() !== "" ||
+    keyFilter !== ALL_KEYS
   const clearFilters = () => {
     setOutcome("all")
+    setQuickFilter("none")
     setModel("")
     setSessionId("")
     setUsageSessionId(null)
@@ -187,11 +206,12 @@ export function GatewayLogViewer({
     useLiveQuery(() => {
       const filter: GatewayRequestLogFilter = { limit }
       if (outcome !== "all") filter.outcome = outcome
-      if (model.trim()) filter.model = model.trim()
+      if (quickFilter !== "none") filter.quickFilter = quickFilter
+      if (deferredModel.trim()) filter.model = deferredModel.trim()
       if (keyFilter !== ALL_KEYS) filter.keyId = keyFilter
-      if (sessionId.trim()) filter.sessionId = sessionId.trim()
+      if (deferredSessionId.trim()) filter.sessionId = deferredSessionId.trim()
       return listGatewayRequestLog(filter)
-    }, [outcome, model, keyFilter, sessionId, limit]) ?? NO_ROWS
+    }, [outcome, quickFilter, deferredModel, keyFilter, deferredSessionId, limit]) ?? NO_ROWS
 
   const groups = useMemo(
     () =>
@@ -201,11 +221,24 @@ export function GatewayLogViewer({
     [rows, view]
   )
 
-  const summary = summarizeGatewayUsage(rows)
+  const summary = useMemo(() => summarizeGatewayUsage(rows), [rows])
+  const okCount = Math.max(0, summary.requests - summary.errors - (summary.cancelled ?? 0))
   const costs = useMemo(() => new Map(rows.map((row) => [row.id, rowCostUsd(row)])), [rows])
-  const pricedCosts = [...costs.values()].filter((cost): cost is number => cost !== undefined)
-  const totalCost = pricedCosts.length > 0 ? pricedCosts.reduce((a, b) => a + b, 0) : undefined
+  const { pricedCount, totalCost } = useMemo(() => {
+    let priced = 0
+    let sum = 0
+    for (const cost of costs.values()) {
+      if (cost !== undefined) {
+        priced += 1
+        sum += cost
+      }
+    }
+    return { pricedCount: priced, totalCost: priced > 0 ? sum : undefined }
+  }, [costs])
   const canLoadMore = rows.length >= limit && limit < GATEWAY_REQUEST_LOG_CAP
+  const toggleRow = useCallback((id: string) => {
+    setExpanded((cur) => (cur === id ? null : id))
+  }, [])
 
   // "Arrived while you were watching" — anything logged after the panel opened.
   // Derived from the row's own timestamp rather than by diffing renders, so a
@@ -361,14 +394,62 @@ export function GatewayLogViewer({
           value={
             totalCost === undefined
               ? t("costUnknown")
-              : `${pricedCosts.length < costs.size ? "≥ " : ""}${formatUsd(totalCost)}`
+              : `${pricedCount < costs.size ? "≥ " : ""}${formatUsd(totalCost)}`
           }
           testId="gateway-usage-cost"
         />
       </div>
-      {/* The tiles total the rows below, not the whole log — say so, since a
-          filter or the page window changes every number. With no rows the
-          empty state below already says why everything is zero. */}
+      {summary.requests > 0 ? (
+        <div
+          className="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-muted"
+          role="img"
+          aria-label={t("logStatusBarAria")}
+          data-testid="gateway-log-status-bar"
+        >
+          {okCount > 0 ? (
+            <div
+              className="bg-success"
+              style={{ width: `${(okCount / summary.requests) * 100}%` }}
+            />
+          ) : null}
+          {(summary.cancelled ?? 0) > 0 ? (
+            <div
+              className="bg-warning"
+              style={{ width: `${((summary.cancelled ?? 0) / summary.requests) * 100}%` }}
+            />
+          ) : null}
+          {summary.errors > 0 ? (
+            <div
+              className="bg-destructive"
+              style={{ width: `${(summary.errors / summary.requests) * 100}%` }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-1.5" data-testid="gateway-log-quick-filters">
+        {(
+          [
+            ["failover", "logQuickFailover"],
+            ["stream", "logQuickStream"],
+            ["synth", "logQuickSynth"],
+          ] as const
+        ).map(([id, labelKey]) => (
+          <Button
+            key={id}
+            type="button"
+            size="xs"
+            variant={quickFilter === id ? "default" : "outline"}
+            className="rounded-full"
+            aria-pressed={quickFilter === id}
+            onClick={() => setQuickFilter((cur) => (cur === id ? "none" : id))}
+            data-testid={`gateway-log-quick-${id}`}
+          >
+            {t(labelKey)}
+          </Button>
+        ))}
+      </div>
+
       {rows.length > 0 ? (
         <p className="-mt-2 text-[11px] text-muted-foreground" data-testid="gateway-usage-scope">
           {t(filtersActive ? "summaryScopeFiltered" : "summaryScope", { count: rows.length })}
@@ -556,7 +637,7 @@ export function GatewayLogViewer({
                         costLabel={cost === undefined ? t("costUnknown") : formatUsd(cost)}
                         isFresh={new Date(r.at).getTime() > openedAt}
                         isExpanded={expanded === r.id}
-                        onToggle={() => setExpanded((cur) => (cur === r.id ? null : r.id))}
+                        onToggle={toggleRow}
                       />
                     )
                   })}
@@ -584,7 +665,7 @@ export function GatewayLogViewer({
   )
 }
 
-function LogRow({
+const LogRow = memo(function LogRow({
   row,
   keyName,
   costLabel,
@@ -597,22 +678,29 @@ function LogRow({
   costLabel: string
   isFresh: boolean
   isExpanded: boolean
-  onToggle: () => void
+  onToggle: (id: string) => void
 }) {
   const t = useTranslations("settings.gateway")
   const format = useFormatter()
   const tokens = `${format.number(row.inputTokens ?? 0)} / ${format.number(row.outputTokens ?? 0)}`
   const attempts = row.attempts ?? []
+  const handleToggle = () => onToggle(row.id)
 
   return (
     <>
-      <TableRow className={cn(isExpanded && "border-b-0 bg-muted/40")}>
+      <TableRow
+        className={cn("cursor-pointer", isExpanded && "border-b-0 bg-muted/40")}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("button,a,input,select")) return
+          handleToggle()
+        }}
+      >
         <TableCell className="py-1">
           <Button
             type="button"
             variant="ghost"
             size="icon-xs"
-            onClick={onToggle}
+            onClick={handleToggle}
             aria-expanded={isExpanded}
             aria-label={t("logRowDetailAria", { id: row.id })}
             className="text-muted-foreground"
@@ -681,124 +769,192 @@ function LogRow({
         </TableCell>
       </TableRow>
       {/* Borderless while closed: an always-mounted detail row otherwise draws
-          a second rule under every request. */}
+          a second rule under every request; detail subtree mounts lazily only when open. */}
       <TableRow className={cn("hover:bg-transparent", !isExpanded && "border-0")}>
         <TableCell colSpan={9} className="p-0">
           <MotionCollapse open={isExpanded}>
-            <div
-              className="flex flex-col gap-2 bg-muted/40 px-3 pb-2.5 pt-1 text-[11px]"
-              data-testid={`gateway-log-detail-${row.id}`}
-            >
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
-                <Detail label={t("colProvider")} className={DETAIL_BELOW_XL}>
-                  {row.providerId ?? "—"}
-                </Detail>
-                <Detail label={t("colKey")} className={DETAIL_BELOW_2XL}>
-                  {keyName}
-                </Detail>
-                <Detail label={t("colTokens")} className={DETAIL_BELOW_XL}>
-                  {tokens}
-                </Detail>
-                <Detail label={t("colCost")} className={DETAIL_BELOW_2XL}>
-                  {costLabel}
-                </Detail>
-                <Detail label={t("colRoute")}>{row.route}</Detail>
-                {row.sessionId ? (
-                  <Detail label={t("colSession")} wrap>
-                    {row.sessionId}
+            {isExpanded ? (
+              <div
+                className="flex flex-col gap-2 bg-muted/40 px-3 pb-2.5 pt-1 text-[11px]"
+                data-testid={`gateway-log-detail-${row.id}`}
+              >
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                  <Detail label={t("colProvider")} className={DETAIL_BELOW_XL}>
+                    {row.providerId ?? "—"}
                   </Detail>
-                ) : null}
-                <Detail label={t("colRemoteIp")}>{row.remoteIp}</Detail>
-                <Detail label={t("colStream")}>
-                  {row.stream ? t("streamYes") : t("streamNo")}
-                </Detail>
-                {row.stream && row.streamOutcome ? (
-                  <Detail label={t("colStreamOutcome")}>
-                    {row.streamOutcome === "error"
-                      ? t("streamOutcomeError")
-                      : row.streamOutcome === "cancelled"
-                        ? t("streamOutcomeCancelled")
-                        : t("streamOutcomeComplete")}
+                  <Detail label={t("colKey")} className={DETAIL_BELOW_2XL}>
+                    {keyName}
                   </Detail>
-                ) : null}
-                {row.synthesized ? (
-                  <Detail label={t("logSynthesized")}>{t("logSynthesizedValue")}</Detail>
-                ) : null}
-                {row.keyFingerprint ? (
-                  <Detail label={t("logUpstreamKey")}>{row.keyFingerprint}</Detail>
-                ) : null}
-                {row.strategy ? <Detail label={t("logStrategy")}>{row.strategy}</Detail> : null}
-                {row.distribution ? (
-                  <Detail label={t("logDistribution")}>{row.distribution}</Detail>
-                ) : null}
-                {row.selectedDeployment ? (
-                  <Detail label={t("logSelectedDeployment")}>{row.selectedDeployment}</Detail>
-                ) : null}
-                {row.routingLatencyMs != null ? (
-                  <Detail label={t("logRoutingLatency")}>
-                    {t("latencyMs", { ms: row.routingLatencyMs })}
+                  <Detail label={t("colTokens")} className={DETAIL_BELOW_XL}>
+                    {tokens}
                   </Detail>
-                ) : null}
-                {row.policyRevision ? (
-                  <Detail label={t("logPolicyRevision")}>{row.policyRevision}</Detail>
-                ) : null}
-                {row.decisionId ? (
-                  <Detail label={t("logDecisionId")}>{row.decisionId}</Detail>
-                ) : null}
-                {row.fallbackReason ? (
-                  <Detail label={t("logFallbackReason")} wrap>
-                    {row.fallbackReason}
+                  <Detail label={t("colCost")} className={DETAIL_BELOW_2XL}>
+                    {costLabel}
                   </Detail>
-                ) : null}
-                {row.error ? (
-                  <Detail label={t("colError")} wrap tone="error">
-                    {row.error}
+                  <Detail label={t("colRoute")}>{row.route}</Detail>
+                  {row.sessionId ? (
+                    <Detail label={t("colSession")} wrap>
+                      {row.sessionId}
+                    </Detail>
+                  ) : null}
+                  <Detail label={t("colRemoteIp")}>{row.remoteIp}</Detail>
+                  <Detail label={t("colStream")}>
+                    {row.stream ? t("streamYes") : t("streamNo")}
                   </Detail>
-                ) : null}
-              </dl>
+                  {row.stream && row.streamOutcome ? (
+                    <Detail label={t("colStreamOutcome")}>
+                      {row.streamOutcome === "error"
+                        ? t("streamOutcomeError")
+                        : row.streamOutcome === "cancelled"
+                          ? t("streamOutcomeCancelled")
+                          : t("streamOutcomeComplete")}
+                    </Detail>
+                  ) : null}
+                  {row.synthesized ? (
+                    <Detail label={t("logSynthesized")}>{t("logSynthesizedValue")}</Detail>
+                  ) : null}
+                  {row.keyFingerprint ? (
+                    <Detail label={t("logUpstreamKey")}>{row.keyFingerprint}</Detail>
+                  ) : null}
+                  {row.strategy ? <Detail label={t("logStrategy")}>{row.strategy}</Detail> : null}
+                  {row.distribution ? (
+                    <Detail label={t("logDistribution")}>{row.distribution}</Detail>
+                  ) : null}
+                  {row.selectedDeployment ? (
+                    <Detail label={t("logSelectedDeployment")}>{row.selectedDeployment}</Detail>
+                  ) : null}
+                  {row.routingLatencyMs != null ? (
+                    <Detail label={t("logRoutingLatency")}>
+                      {t("latencyMs", { ms: row.routingLatencyMs })}
+                    </Detail>
+                  ) : null}
+                  {row.policyRevision ? (
+                    <Detail label={t("logPolicyRevision")}>{row.policyRevision}</Detail>
+                  ) : null}
+                  {row.decisionId ? (
+                    <Detail label={t("logDecisionId")}>{row.decisionId}</Detail>
+                  ) : null}
+                  {row.fallbackReason ? (
+                    <Detail label={t("logFallbackReason")} wrap>
+                      {row.fallbackReason}
+                    </Detail>
+                  ) : null}
+                  {row.error ? (
+                    <Detail label={t("colError")} wrap tone="error">
+                      {row.error}
+                    </Detail>
+                  ) : null}
+                </dl>
 
-              {attempts.length > 0 ? (
-                <div className="flex flex-col gap-1" data-testid={`gateway-log-attempts-${row.id}`}>
-                  <p className="text-muted-foreground">
-                    {t("logAttempts", { count: attempts.length })}
-                  </p>
-                  <ol className="flex flex-col gap-1 border-l pl-3">
-                    {attempts.map((attempt, index) => {
-                      const ok = attempt.status != null && attempt.status < 400
-                      return (
-                        <li
-                          key={`${attempt.providerId}-${attempt.modelId}-${index}`}
-                          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
-                        >
-                          <span className="tabular-nums text-muted-foreground">{index + 1}.</span>
-                          <span className="min-w-0 truncate">
-                            {attempt.providerId} · {attempt.modelId}
-                          </span>
-                          <Badge
-                            variant={ok ? "secondary" : "destructive"}
-                            className="px-1.5 py-0 text-[10px]"
+                {attempts.length > 0 ? (
+                  <div
+                    className="flex flex-col gap-1.5"
+                    data-testid={`gateway-log-attempts-${row.id}`}
+                  >
+                    <p className="text-muted-foreground">
+                      {t("logAttempts", { count: attempts.length })}
+                    </p>
+                    <AttemptWaterfall attempts={attempts} />
+                    <ol className="flex flex-col gap-1 border-l pl-3">
+                      {attempts.map((attempt, index) => {
+                        const ok = attempt.status != null && attempt.status < 400
+                        return (
+                          <li
+                            key={`${attempt.providerId}-${attempt.modelId}-${index}`}
+                            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"
                           >
-                            {attempt.status ?? t("selfCheckNoStatus")}
-                          </Badge>
-                          <span className="tabular-nums text-muted-foreground">
-                            {t("latencyMs", { ms: attempt.latencyMs })}
-                          </span>
-                          {attempt.reason ? (
-                            <span className="basis-full break-words text-muted-foreground">
-                              {attempt.reason}
+                            <span className="tabular-nums text-muted-foreground">{index + 1}.</span>
+                            <span className="min-w-0 truncate">
+                              {attempt.providerId} · {attempt.modelId}
                             </span>
-                          ) : null}
-                        </li>
-                      )
-                    })}
-                  </ol>
-                </div>
-              ) : null}
-            </div>
+                            <Badge
+                              variant={ok ? "secondary" : "destructive"}
+                              className="px-1.5 py-0 text-[10px]"
+                            >
+                              {attempt.status ?? t("selfCheckNoStatus")}
+                            </Badge>
+                            <span className="tabular-nums text-muted-foreground">
+                              {t("latencyMs", { ms: attempt.latencyMs })}
+                            </span>
+                            {attempt.reason ? (
+                              <span className="basis-full break-words text-muted-foreground">
+                                {attempt.reason}
+                              </span>
+                            ) : null}
+                          </li>
+                        )
+                      })}
+                    </ol>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </MotionCollapse>
         </TableCell>
       </TableRow>
     </>
+  )
+})
+
+function AttemptWaterfall({
+  attempts,
+}: {
+  attempts: NonNullable<GatewayRequestLogRow["attempts"]>
+}) {
+  const t = useTranslations("settings.gateway")
+  const sanitized = attempts.map((attempt) => ({
+    attempt,
+    ms: Number.isFinite(attempt.latencyMs) && attempt.latencyMs > 0 ? attempt.latencyMs : 0,
+  }))
+  const totalMs = Math.max(
+    sanitized.reduce((sum, item) => sum + item.ms, 0),
+    1
+  )
+  const bars = sanitized.reduce<
+    Array<{
+      attempt: (typeof attempts)[number]
+      ms: number
+      leftPct: number
+      widthPct: number
+      ok: boolean
+    }>
+  >((acc, { attempt, ms }) => {
+    const offsetMs = acc.reduce((sum, item) => sum + item.ms, 0)
+    const leftPct = Math.min(94, Math.round((offsetMs / totalMs) * 100))
+    const widthPct = Math.min(100 - leftPct, Math.max(6, Math.round((ms / totalMs) * 100)))
+    const ok = attempt.status != null && attempt.status < 400
+    acc.push({ attempt, ms, leftPct, widthPct, ok })
+    return acc
+  }, [])
+
+  return (
+    <div
+      className="flex flex-col gap-1.5 rounded-md border bg-background px-2.5 py-2"
+      data-testid="gateway-log-waterfall"
+    >
+      {bars.map(({ attempt, leftPct, widthPct, ok }, index) => (
+        <div
+          key={`${attempt.providerId}-${attempt.modelId}-${index}`}
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 @md/gateway-pane:grid-cols-[150px_minmax(0,1fr)_auto]"
+        >
+          <span className="truncate font-mono text-[11px]">
+            {attempt.providerId} · {attempt.modelId}
+          </span>
+          <div className="relative col-span-2 h-2 overflow-hidden rounded bg-muted @md/gateway-pane:col-span-1">
+            <div
+              className={cn("absolute inset-y-0 rounded", ok ? "bg-success" : "bg-destructive")}
+              style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+            />
+          </div>
+          <Badge
+            variant={ok ? "secondary" : "destructive"}
+            className="px-1.5 py-0 text-[10px] tabular-nums"
+          >
+            {attempt.status ?? t("selfCheckNoStatus")} · {t("latencyMs", { ms: attempt.latencyMs })}
+          </Badge>
+        </div>
+      ))}
+    </div>
   )
 }
 

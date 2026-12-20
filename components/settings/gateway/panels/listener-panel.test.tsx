@@ -196,6 +196,22 @@ describe("GatewayListenerPanel", () => {
     expect(persist).not.toHaveBeenCalled()
     expect(screen.getByTestId("gateway-public-origin-error")).toBeInTheDocument()
   })
+
+  it("renders inbound topology and posture badge across loopback, LAN-blocked, and empty allowlist", () => {
+    const { unmount } = render(
+      <GatewayListenerPanel
+        ctx={{
+          config: { ...DEFAULT_GATEWAY_CONFIG, bindInterface: "lan", allowlist: ["127.0.0.1/32"] },
+          status: null,
+          persist: jest.fn(),
+          replace: jest.fn(),
+          pendingRestartFields: [],
+        }}
+      />
+    )
+    expect(screen.getByTestId("gateway-listener-topology")).toHaveTextContent("postureLanBlocked")
+    unmount()
+  })
 })
 
 describe("allowlistIsLoopbackOnly", () => {

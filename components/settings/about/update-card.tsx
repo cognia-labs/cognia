@@ -1,10 +1,11 @@
 "use client"
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react"
-import { useTranslations } from "next-intl"
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   DownloadIcon,
+  InfoIcon,
   LayoutListIcon,
   RefreshCwIcon,
   RocketIcon,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Progress } from "@/components/ui/progress"
@@ -26,7 +28,7 @@ import {
 import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { loggers } from "@cognia/logging"
-import { isTauri } from "@/lib/tauri"
+import { isCapacitor, isTauri } from "@/lib/tauri"
 import { detectOsFamily } from "@/lib/platform/os"
 import { openExternal } from "@/lib/tauri/opener"
 import {
@@ -61,6 +63,20 @@ import { InfoRow } from "./info-row"
 const CHECK_INTERVALS = [15, 60, 360, 720, 1440, 10080] as const
 const REQUEST_TIMEOUTS = [15, 30, 60, 120, 300] as const
 
+function formatTimestamp(ms: number | null | undefined, locale: string): string | null {
+  if (!ms) return null
+  const date = new Date(ms)
+  if (Number.isNaN(date.getTime())) return null
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date)
+  } catch {
+    return date.toLocaleString()
+  }
+}
+
 function PreferenceRow({
   label,
   description,
@@ -85,20 +101,35 @@ function PreferenceRow({
   )
 }
 
-export function UpdateCard() {
+export interface UpdateCardProps {
+  /** Story / test seam to render Desktop or Mobile branches outside their native shell. */
+  platformOverride?: "tauri" | "mobile" | "web"
+  /** Story / test seam to preview macOS signed-DMG vs Windows/Linux in-place controls. */
+  osFamilyOverride?: "macos" | "windows" | "linux"
+}
+
+export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardProps = {}) {
   const t = useTranslations("settings.about")
   const tUpdates = useTranslations("updates")
+  const locale = useLocale()
   const rawUpdateSettings = useSettingsStore((s) => s.settings?.updates)
+  const rawUpdateCenter = useSettingsStore((s) => s.settings?.updateCenter)
   const lastUpdateCheckAt = useSettingsStore((s) => s.settings?.lastUpdateCheckAt)
   const save = useSettingsStore((s) => s.save)
   const saveUpdateSettings = useSettingsStore((s) => s.saveUpdateSettings)
   const updateSettings = resolveUpdateSettings(rawUpdateSettings)
 
+  // Single effective truth for desktop background downloads (G05): prefer
+  // `updateCenter.backgroundDownloadDesktop` when explicitly set, falling back
+  // to legacy `updates.autoDownload`.
+  const effectiveAutoDownload =
+    rawUpdateCenter?.backgroundDownloadDesktop ?? updateSettings.autoDownload
+  const activeChannel =
+    rawUpdateCenter?.channel === "canary" ? "beta" : (rawUpdateCenter?.channel ?? "stable")
+
   const [checking, setChecking] = useState(false)
   const [available, setAvailable] = useState<AvailableUpdate | null>(null)
-  const [lastChecked, setLastChecked] = useState<string | null>(() =>
-    lastUpdateCheckAt ? new Date(lastUpdateCheckAt).toLocaleString() : null
-  )
+  const [checkedAtOverride, setCheckedAtOverride] = useState<number | null>(null)
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const [checkedPolicy, setCheckedPolicy] = useState<ReturnType<
@@ -116,14 +147,62 @@ export function UpdateCard() {
   )
   const [progress, setProgress] = useState<UpdateProgress | null>(null)
 
-  const desktop = isTauri()
+  const desktop = platformOverride ? platformOverride === "tauri" : isTauri()
+  const mobile = platformOverride ? platformOverride === "mobile" : isCapacitor()
   useEffect(() => {
     if (desktop) ensureDesktopReadinessGuard()
   }, [desktop])
-  const installsInPlace = desktopInstallsInPlace(detectOsFamily())
+
+  const lastChecked = useMemo(
+    () => formatTimestamp(checkedAtOverride ?? lastUpdateCheckAt, locale),
+    [checkedAtOverride, lastUpdateCheckAt, locale]
+  )
+
+  // On the browser shell, `InstallAppCard` owns the full-width PWA install +
+  // service-worker update + Update Center surface (G07 / G13), avoiding a
+  // disabled desktop updater card and an orphan Bento grid slot.
+  if (!desktop && !mobile) {
+    return null
+  }
+
+  // Capacitor mobile receives main app binary updates via App Store / Google
+  // Play, while plugins/skills/packs update inside `/me/updates`.
+  if (mobile && !desktop) {
+    return (
+      <AboutCard
+        icon={RocketIcon}
+        title={t("updates.title")}
+        action={<Badge variant="secondary">{t("updates.mobileStoreBadge")}</Badge>}
+        testid="about-update-card"
+      >
+        <Alert data-testid="updates-mobile-store-notice">
+          <InfoIcon className="size-4" aria-hidden />
+          <AlertTitle className="text-sm">{t("updates.mobileStoreTitle")}</AlertTitle>
+          <AlertDescription className="text-xs">
+            {t("updates.mobileStoreDescription")}
+          </AlertDescription>
+        </Alert>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => openUpdateCenter()}
+            data-testid="open-update-center"
+          >
+            <LayoutListIcon className="mr-2 size-4" aria-hidden />
+            {tUpdates("aboutLink")}
+          </Button>
+        </div>
+      </AboutCard>
+    )
+  }
+
+  const installsInPlace = desktopInstallsInPlace(osFamilyOverride ?? detectOsFamily())
 
   const persistUpdateSettings = async (patch: Partial<typeof updateSettings>) => {
     try {
+      // `saveUpdateSettings` atomically mirrors `autoDownload` into
+      // `settings.updateCenter.backgroundDownloadDesktop` on one serialized queue (G05).
       await saveUpdateSettings(patch)
     } catch (error) {
       const errorText = error instanceof Error ? error.message : String(error)
@@ -134,7 +213,7 @@ export function UpdateCard() {
 
   const recordSuccessfulCheck = async () => {
     const checkedAt = Date.now()
-    setLastChecked(new Date(checkedAt).toLocaleString())
+    setCheckedAtOverride(checkedAt)
     try {
       await save({ lastUpdateCheckAt: checkedAt })
     } catch (error) {
@@ -196,7 +275,8 @@ export function UpdateCard() {
       setAvailable(update)
       setCheckedPolicy(policy)
       toast.success(t("updates.updateAvailableToast", { version: update.version }))
-      if (updateSettings.autoDownload && installsInPlace && !update.catalogMismatch) {
+      if (effectiveAutoDownload && installsInPlace && !update.catalogMismatch) {
+        setChecking(false)
         await runDownload(update, policy)
       }
     } catch (error) {
@@ -307,42 +387,30 @@ export function UpdateCard() {
   const busy = checking || downloading || installing
 
   return (
-    <AboutCard icon={RocketIcon} title={t("updates.title")} testid="about-update-card">
-      {!desktop && (
-        <p
-          className="mb-3 rounded-lg border border-dashed bg-muted/30 px-3 py-2 text-xs text-pretty text-muted-foreground"
-          data-testid="updates-desktop-only"
+    <AboutCard
+      icon={RocketIcon}
+      title={t("updates.title")}
+      action={
+        <Badge
+          variant={activeChannel === "beta" ? "warning" : "secondary"}
+          data-testid="update-channel-badge"
         >
-          {t("updates.desktopOnly")}
-        </p>
-      )}
+          {tUpdates(`settings.channel.${activeChannel}`)}
+        </Badge>
+      }
+      testid="about-update-card"
+    >
       {lastChecked && (
         <InfoRow label={t("updates.lastChecked")} value={lastChecked} testid="row-last-checked" />
       )}
 
-      {/*
-        This card installs the desktop package and nothing else. Extensions,
-        the CLI, plugins, skills and packs live in the Update Center, so the
-        link is here rather than a second, partial copy of that list.
-      */}
-      <Button
-        variant="outline"
-        size="sm"
-        className="mt-2"
-        onClick={() => openUpdateCenter()}
-        data-testid="open-update-center"
-      >
-        <LayoutListIcon className="mr-2 size-4" />
-        {tUpdates("aboutLink")}
-      </Button>
-
       <div className="mt-2 flex flex-wrap gap-2">
         <Button
           onClick={handleCheck}
-          disabled={busy || !desktop || restartRequired}
+          disabled={busy || restartRequired}
           data-testid="check-updates"
         >
-          <RefreshCwIcon className={`mr-2 size-4 ${checking ? "animate-spin" : ""}`} />
+          <RefreshCwIcon className={`mr-2 size-4 ${checking ? "animate-spin" : ""}`} aria-hidden />
           {checking ? t("updates.checking") : t("updates.checkUpdates")}
         </Button>
         {available && installsInPlace && !downloaded && (
@@ -352,7 +420,10 @@ export function UpdateCard() {
             disabled={busy || Boolean(available.catalogMismatch)}
             data-testid="download-update"
           >
-            <DownloadIcon className={`mr-2 size-4 ${downloading ? "animate-pulse" : ""}`} />
+            <DownloadIcon
+              className={`mr-2 size-4 ${downloading ? "animate-pulse" : ""}`}
+              aria-hidden
+            />
             {downloading ? t("updates.downloading") : t("updates.download")}
           </Button>
         )}
@@ -362,7 +433,10 @@ export function UpdateCard() {
             disabled={busy || (installsInPlace && Boolean(available.catalogMismatch))}
             data-testid={installsInPlace ? "install-update" : "open-release-page"}
           >
-            <DownloadIcon className={`mr-2 size-4 ${installing ? "animate-pulse" : ""}`} />
+            <DownloadIcon
+              className={`mr-2 size-4 ${installing ? "animate-pulse" : ""}`}
+              aria-hidden
+            />
             {!installsInPlace
               ? tUpdates("recovery.openReleasePage")
               : installing
@@ -372,10 +446,18 @@ export function UpdateCard() {
         )}
         {restartRequired && (
           <Button onClick={() => void handleRestart()} data-testid="restart-update">
-            <RotateCcwIcon className="mr-2 size-4" />
+            <RotateCcwIcon className="mr-2 size-4" aria-hidden />
             {t("updates.restartNow")}
           </Button>
         )}
+        <Button
+          variant="outline"
+          onClick={() => openUpdateCenter()}
+          data-testid="open-update-center"
+        >
+          <LayoutListIcon className="mr-2 size-4" aria-hidden />
+          {tUpdates("aboutLink")}
+        </Button>
       </div>
 
       {(downloading || installing) && (
@@ -432,54 +514,62 @@ export function UpdateCard() {
         </Alert>
       )}
 
-      {desktop && (
-        <>
-          <Separator className="my-4" />
-          <div className="divide-y">
-            <PreferenceRow
-              htmlFor="settings-auto-check-updates"
-              label={t("updates.autoCheckLabel")}
-              description={t("updates.autoCheckDescription")}
+      {!installsInPlace && (
+        <Alert className="mt-3" data-testid="updates-macos-dmg-notice">
+          <InfoIcon className="size-4" aria-hidden />
+          <AlertTitle className="text-sm">{t("updates.macDmgTitle")}</AlertTitle>
+          <AlertDescription className="text-xs">{t("updates.macDmgDescription")}</AlertDescription>
+        </Alert>
+      )}
+
+      <Separator className="my-4" />
+      <div className="divide-y">
+        <PreferenceRow
+          htmlFor="settings-auto-check-updates"
+          label={t("updates.autoCheckLabel")}
+          description={t("updates.autoCheckDescription")}
+        >
+          <Switch
+            id="settings-auto-check-updates"
+            checked={updateSettings.autoCheck}
+            onCheckedChange={(autoCheck) => void persistUpdateSettings({ autoCheck })}
+            aria-label={t("updates.autoCheckLabel")}
+            data-testid="auto-check-updates-toggle"
+          />
+        </PreferenceRow>
+        <PreferenceRow
+          htmlFor="settings-update-check-interval"
+          label={t("updates.checkIntervalLabel")}
+          description={t("updates.checkIntervalDescription")}
+        >
+          <Select
+            value={String(updateSettings.checkIntervalMinutes)}
+            onValueChange={(value) =>
+              void persistUpdateSettings({ checkIntervalMinutes: Number(value) })
+            }
+            disabled={!updateSettings.autoCheck}
+          >
+            <SelectTrigger
+              id="settings-update-check-interval"
+              className="w-40"
+              aria-label={t("updates.checkIntervalLabel")}
+              data-testid="update-check-interval"
             >
-              <Switch
-                id="settings-auto-check-updates"
-                checked={updateSettings.autoCheck}
-                onCheckedChange={(autoCheck) => void persistUpdateSettings({ autoCheck })}
-                aria-label={t("updates.autoCheckLabel")}
-                data-testid="auto-check-updates-toggle"
-              />
-            </PreferenceRow>
-            <PreferenceRow
-              htmlFor="settings-update-check-interval"
-              label={t("updates.checkIntervalLabel")}
-              description={t("updates.checkIntervalDescription")}
-            >
-              <Select
-                value={String(updateSettings.checkIntervalMinutes)}
-                onValueChange={(value) =>
-                  void persistUpdateSettings({ checkIntervalMinutes: Number(value) })
-                }
-                disabled={!updateSettings.autoCheck}
-              >
-                <SelectTrigger
-                  id="settings-update-check-interval"
-                  className="w-40"
-                  aria-label={t("updates.checkIntervalLabel")}
-                  data-testid="update-check-interval"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {CHECK_INTERVALS.map((minutes) => (
-                      <SelectItem key={minutes} value={String(minutes)}>
-                        {t(`updates.intervals.${minutes}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </PreferenceRow>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {CHECK_INTERVALS.map((minutes) => (
+                  <SelectItem key={minutes} value={String(minutes)}>
+                    {t(`updates.intervals.${minutes}`)}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </PreferenceRow>
+        {installsInPlace && (
+          <>
             <PreferenceRow
               htmlFor="settings-auto-download-updates"
               label={t("updates.autoDownloadLabel")}
@@ -487,8 +577,7 @@ export function UpdateCard() {
             >
               <Switch
                 id="settings-auto-download-updates"
-                checked={updateSettings.autoDownload}
-                disabled={!installsInPlace}
+                checked={effectiveAutoDownload}
                 onCheckedChange={(autoDownload) => void persistUpdateSettings({ autoDownload })}
                 aria-label={t("updates.autoDownloadLabel")}
                 data-testid="auto-download-updates-toggle"
@@ -502,7 +591,6 @@ export function UpdateCard() {
               <Switch
                 id="settings-relaunch-after-update"
                 checked={updateSettings.relaunchAfterInstall}
-                disabled={!installsInPlace}
                 onCheckedChange={(relaunchAfterInstall) =>
                   void persistUpdateSettings({ relaunchAfterInstall })
                 }
@@ -510,52 +598,52 @@ export function UpdateCard() {
                 data-testid="relaunch-after-update-toggle"
               />
             </PreferenceRow>
-            <PreferenceRow
-              htmlFor="settings-update-timeout"
-              label={t("updates.requestTimeoutLabel")}
-              description={t("updates.requestTimeoutDescription")}
+          </>
+        )}
+        <PreferenceRow
+          htmlFor="settings-update-timeout"
+          label={t("updates.requestTimeoutLabel")}
+          description={t("updates.requestTimeoutDescription")}
+        >
+          <Select
+            value={String(updateSettings.requestTimeoutSeconds)}
+            onValueChange={(value) =>
+              void persistUpdateSettings({ requestTimeoutSeconds: Number(value) })
+            }
+          >
+            <SelectTrigger
+              id="settings-update-timeout"
+              className="w-40"
+              aria-label={t("updates.requestTimeoutLabel")}
+              data-testid="update-request-timeout"
             >
-              <Select
-                value={String(updateSettings.requestTimeoutSeconds)}
-                onValueChange={(value) =>
-                  void persistUpdateSettings({ requestTimeoutSeconds: Number(value) })
-                }
-              >
-                <SelectTrigger
-                  id="settings-update-timeout"
-                  className="w-40"
-                  aria-label={t("updates.requestTimeoutLabel")}
-                  data-testid="update-request-timeout"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {REQUEST_TIMEOUTS.map((seconds) => (
-                      <SelectItem key={seconds} value={String(seconds)}>
-                        {t("updates.timeoutSeconds", { seconds })}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </PreferenceRow>
-            <PreferenceRow
-              htmlFor="settings-update-use-proxy"
-              label={t("updates.useProxyLabel")}
-              description={t("updates.useProxyDescription")}
-            >
-              <Switch
-                id="settings-update-use-proxy"
-                checked={updateSettings.useProxy}
-                onCheckedChange={(useProxy) => void persistUpdateSettings({ useProxy })}
-                aria-label={t("updates.useProxyLabel")}
-                data-testid="update-use-proxy-toggle"
-              />
-            </PreferenceRow>
-          </div>
-        </>
-      )}
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {REQUEST_TIMEOUTS.map((seconds) => (
+                  <SelectItem key={seconds} value={String(seconds)}>
+                    {t("updates.timeoutSeconds", { seconds })}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </PreferenceRow>
+        <PreferenceRow
+          htmlFor="settings-update-use-proxy"
+          label={t("updates.useProxyLabel")}
+          description={t("updates.useProxyDescription")}
+        >
+          <Switch
+            id="settings-update-use-proxy"
+            checked={updateSettings.useProxy}
+            onCheckedChange={(useProxy) => void persistUpdateSettings({ useProxy })}
+            aria-label={t("updates.useProxyLabel")}
+            data-testid="update-use-proxy-toggle"
+          />
+        </PreferenceRow>
+      </div>
       <DesktopActiveWorkDialog
         summary={pendingActiveWork?.summary ?? null}
         onWait={() => setPendingActiveWork(null)}

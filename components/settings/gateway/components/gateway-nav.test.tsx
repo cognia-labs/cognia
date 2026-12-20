@@ -44,30 +44,27 @@ describe("GatewayNav", () => {
     const { onSelect } = renderNav()
 
     expect(screen.getByTestId("gateway-nav-item-overview")).toHaveAttribute("aria-current", "true")
-    fireEvent.click(screen.getByTestId("gateway-nav-item-upstream"))
-    expect(onSelect).toHaveBeenCalledWith("upstream")
+    fireEvent.click(screen.getByTestId("gateway-nav-item-routing"))
+    expect(onSelect).toHaveBeenCalledWith("routing")
   })
 
   it("renders badges only where supplied", () => {
     renderNav({
       badges: {
-        upstream: { text: "2", ariaLabel: "2 parked upstream keys" },
+        routing: { text: "2", ariaLabel: "2 parked upstream keys" },
         keys: { text: "!", variant: "destructive", ariaLabel: "No usable API key" },
       },
     })
 
-    expect(screen.getByTestId("gateway-nav-badge-upstream")).toHaveTextContent("2")
+    expect(screen.getByTestId("gateway-nav-badge-routing")).toHaveTextContent("2")
     expect(screen.getByTestId("gateway-nav-badge-keys")).toHaveTextContent("!")
     expect(screen.queryByTestId("gateway-nav-badge-overview")).not.toBeInTheDocument()
   })
 
   it("gives every badge a name that says what it means", () => {
-    // The keys badge is a bare `!` — a screen reader announced "exclamation
-    // mark" and nothing else, so the one state the badge exists to warn about
-    // was the one state it could not communicate.
     renderNav({
       badges: {
-        upstream: { text: "2", ariaLabel: "2 parked upstream keys" },
+        routing: { text: "2", ariaLabel: "2 parked upstream keys" },
         keys: { text: "!", variant: "destructive", ariaLabel: "No usable API key" },
       },
     })
@@ -77,9 +74,6 @@ describe("GatewayNav", () => {
   })
 
   it("paints the active row's own background when motion is reduced", () => {
-    // Under `reduce` the shared-layout pill is dropped entirely (only one
-    // element may ever carry a layoutId), so the row must supply the highlight
-    // itself or the selection becomes invisible.
     reduce = true
     renderNav()
 

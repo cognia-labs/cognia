@@ -20,7 +20,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { connectorWebhookPath } from "@/lib/connectors/server-transport"
 import { useConnectorIngress } from "@/hooks/use-connector-ingress"
-import { WebhookUrlCard } from "@/components/settings/connections/forms/shared/webhook-url-card"
+import {
+  copyTextWithToast,
+  WebhookUrlCard,
+} from "@/components/settings/connections/forms/shared/webhook-url-card"
 import { createAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { emitCredentialsRotated } from "@/lib/connectors/credentials-events"
 import { getWechatOaAccessToken } from "@/lib/connectors/adapters/wechat-oa/auth"
@@ -92,14 +95,7 @@ export function WechatOaConfigDialog({
 
   const webhookPath = row ? connectorWebhookPath("wechat-oa", row.id) : null
 
-  const handleCopyWebhookUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success(t("webhookUrlCopied"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const handleCopyWebhookUrl = (url: string) => copyTextWithToast(url, t("webhookUrlCopied"))
 
   const handleTest = async () => {
     if (!appId.trim() || !appSecret.trim()) {

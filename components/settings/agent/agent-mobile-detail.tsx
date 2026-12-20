@@ -435,13 +435,20 @@ function MobileDetail({
               row("arguments", saved.processArgs),
               row("cwd", saved.processCwd),
             ]
-          : [
-              row("endpoint", saved.networkEndpoint),
-              row(
-                "apiKey",
-                agent.credentialRefs?.apiKey || agent.network?.apiKey ? t("mobileDetailSaved") : ""
-              ),
-            ]}
+          : agent.protocol !== "opencode-v2" ||
+              Boolean(
+                saved.networkEndpoint || agent.credentialRefs?.apiKey || agent.network?.apiKey
+              )
+            ? [
+                row("endpoint", saved.networkEndpoint),
+                row(
+                  "apiKey",
+                  agent.credentialRefs?.apiKey || agent.network?.apiKey
+                    ? t("mobileDetailSaved")
+                    : ""
+                ),
+              ]
+            : null}
       </MeSection>
       <MeSection title={t("mobileDetailBehaviour")} withSeparators>
         {row("permission", t(PERMISSION_MODE_LABEL_KEY[permission]))}

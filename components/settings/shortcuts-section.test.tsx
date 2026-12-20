@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, act } from "@testing-library/react"
+import { render, screen, fireEvent, act, within } from "@testing-library/react"
 import { ShortcutsSection } from "./shortcuts-section"
 import { __resetShortcutStoreForTesting, useShortcutStore } from "@/lib/shortcuts/registry"
 
@@ -110,8 +110,8 @@ describe("ShortcutsSection", () => {
     it("renders 'Not set' with no Clear button until the user records one", () => {
       render(<ShortcutsSection />)
       expect(screen.getByText("Toggle desktop pet")).toBeInTheDocument()
-      // The window toggle, 8 desktop pet controls, 6 nurture commands, and the chat copilot.
-      expect(screen.getAllByText("Not set")).toHaveLength(16)
+      // The window toggle, 8 desktop pet controls, 6 nurture commands, the chat copilot and dictation.
+      expect(screen.getAllByText("Not set")).toHaveLength(17)
       expect(screen.getByText("Pet: open quick menu")).toBeInTheDocument()
       expect(screen.getByText("Pet: toggle click-through")).toBeInTheDocument()
       expect(screen.getByText("Pet: toggle focus")).toBeInTheDocument()
@@ -141,7 +141,7 @@ describe("ShortcutsSection", () => {
       invoke.mockResolvedValue(undefined)
       useShortcutStore.setState({ bindings: { "pet.feed": "ctrl+alt+f" }, hydrated: true })
       render(<ShortcutsSection />)
-      expect(screen.getAllByText("Not set")).toHaveLength(15)
+      expect(screen.getAllByText("Not set")).toHaveLength(16)
       fireEvent.click(screen.getByLabelText("Clear"))
       await act(async () => {
         await Promise.resolve()
@@ -163,6 +163,72 @@ describe("ShortcutsSection", () => {
         await Promise.resolve()
       })
       expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "chat-copilot.capture" })
+    })
+
+    it("lets users opt into a global dictation key and clear it", async () => {
+      invoke.mockResolvedValue(undefined)
+      useShortcutStore.setState({ bindings: { "speech.dictation": "ctrl+alt+d" }, hydrated: true })
+      render(<ShortcutsSection />)
+      expect(screen.getByText("dictation.toggle")).toBeVisible()
+      expect(screen.getByText("Ctrl+Alt+D")).toBeVisible()
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("Clear"))
+      })
+      expect(invoke).toHaveBeenCalledWith("shortcut_unbind", { id: "speech.dictation" })
+    })
+
+    it.each([
+      { modifiers: { metaKey: true }, chord: "meta+d", label: "⌘D" },
+      { modifiers: { ctrlKey: true }, chord: "ctrl+d", label: "⌃D" },
+    ])(
+      "records and displays $chord for dictation on macOS",
+      async ({ modifiers, chord, label }) => {
+        const platform = jest.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel")
+        try {
+          invoke.mockResolvedValue(undefined)
+          useShortcutStore.setState({ bindings: {}, hydrated: true })
+          render(<ShortcutsSection />)
+          const row = within(screen.getByText("dictation.toggle").closest("li")!)
+          fireEvent.click(row.getByRole("button", { name: "Record" }))
+          fireEvent.keyDown(window, { key: "d", code: "KeyD", ...modifiers })
+          expect(await row.findByText(label)).toBeVisible()
+          expect(invoke).toHaveBeenCalledWith("shortcut_check_conflict", {
+            chord,
+            ignoringId: "speech.dictation",
+          })
+          await act(async () => {
+            fireEvent.click(row.getByRole("button", { name: "Save" }))
+          })
+          expect(invoke).toHaveBeenCalledWith("shortcut_bind", { id: "speech.dictation", chord })
+          expect(row.getByText(label)).toBeVisible()
+        } finally {
+          platform.mockRestore()
+        }
+      }
+    )
+
+    it("ignores a late conflict check for an earlier dictation chord", async () => {
+      let resolveFirst!: (owner: string | null) => void
+      const first = new Promise<string | null>((resolve) => {
+        resolveFirst = resolve
+      })
+      invoke.mockImplementation(async (command: string, args?: { chord: string }) =>
+        command === "shortcut_check_conflict" && args?.chord === "ctrl+d" ? first : null
+      )
+      useShortcutStore.setState({ bindings: {}, hydrated: true })
+      render(<ShortcutsSection />)
+      const row = within(screen.getByText("dictation.toggle").closest("li")!)
+      fireEvent.click(row.getByRole("button", { name: "Record" }))
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true })
+      expect(await row.findByText("Ctrl+K")).toBeVisible()
+      fireEvent.keyDown(window, { key: "d", ctrlKey: true })
+      expect(row.getByRole("button", { name: "Save" })).toBeDisabled()
+      fireEvent.keyDown(window, { key: "j", ctrlKey: true })
+      expect(await row.findByText("Ctrl+J")).toBeVisible()
+      await act(async () => resolveFirst("tray.show"))
+      expect(row.getByText("Ctrl+J")).toBeVisible()
+      expect(row.getByRole("button", { name: "Save" })).toBeEnabled()
+      expect(row.queryByText("Ctrl+D")).toBeNull()
     })
 
     it("offers a row for capturing a screen region where the picker exists", async () => {
@@ -214,8 +280,8 @@ describe("ShortcutsSection", () => {
         hydrated: true,
       })
       render(<ShortcutsSection />)
-      // Only the 8 desktop pet controls, 6 nurture rows, and the chat copilot still say so.
-      expect(screen.getAllByText("Not set")).toHaveLength(15)
+      // Only the 8 desktop pet controls, 6 nurture rows, the chat copilot and dictation still say so.
+      expect(screen.getAllByText("Not set")).toHaveLength(16)
       const clearButton = screen.getByLabelText("Clear")
       fireEvent.click(clearButton)
       await act(async () => {

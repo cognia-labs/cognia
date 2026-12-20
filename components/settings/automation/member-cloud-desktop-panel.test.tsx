@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, args?: Record<string, unknown>) =>
@@ -12,7 +13,8 @@ jest.mock("next-intl", () => ({
 import { MemberCloudDesktopPanel } from "./member-cloud-desktop-panel"
 
 describe("MemberCloudDesktopPanel", () => {
-  it("separates org cloud desktop, A12 local CUA tamper rejection, and platform-ops gate", () => {
+  it("separates org cloud desktop, A12 local CUA tamper rejection, and localized platform-ops gate", async () => {
+    const user = userEvent.setup()
     const onReclaim = jest.fn()
     render(
       <MemberCloudDesktopPanel
@@ -21,22 +23,25 @@ describe("MemberCloudDesktopPanel", () => {
         quoteTotalLabel="$0.68 USD"
         cleanupErrorCode="provider_receipt_required"
         a12IntegrityOk={false}
+        canAccessPlatformOps
         onReclaimDestroy={onReclaim}
       />
     )
 
+    expect(screen.getByText("stages.pending_reconcile")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent("provider_receipt_required")
     const reclaimBtn = screen.getByRole("button", { name: "reclaimDestroy" })
     expect(reclaimBtn).toBeDisabled()
-    fireEvent.click(screen.getByRole("checkbox"))
+    await user.click(screen.getByRole("checkbox", { name: "quoteConsentLabel" }))
     expect(reclaimBtn).toBeEnabled()
-    fireEvent.click(reclaimBtn)
+    await user.click(reclaimBtn)
     expect(onReclaim).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByRole("tab", { name: "tabLocalCua" }))
+    await user.click(screen.getByRole("tab", { name: "tabLocalCua" }))
     expect(screen.getByText("a12Tampered")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("tab", { name: "tabPlatformOps" }))
+    await user.click(screen.getByRole("tab", { name: "tabPlatformOps" }))
     expect(screen.getByText("platformOpsGate")).toBeInTheDocument()
+    expect(screen.getByText("platformOpsAuthorizedBadge")).toBeInTheDocument()
   })
 })

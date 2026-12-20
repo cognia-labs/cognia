@@ -24,6 +24,7 @@ import {
   isHttpAuthorizationUrl,
   visibleOAuthFields,
   type FormAnswer,
+  type IntegrationKeyMethod,
   type IntegrationOAuthMethod,
   type OpenCodeV2Auth,
 } from "@cognia/agent-opencode/v2-auth"
@@ -41,12 +42,21 @@ export function OpencodeAuthPanel({
   const t = useTranslations("externalAgent.settings.opencode.auth")
   const { controller, snapshot, available, failed } = useOpencodeAuth(agentId, connected)
   const integrations = snapshot.integrations.filter(
-    (entry) => entry.methods.length || entry.connections.length
+    (entry) =>
+      entry.methods.length ||
+      (controller?.canConnectKey && entry.keyMethods.length) ||
+      entry.connections.length
   )
   const [selection, setSelection] = useState<{
     integrationID: string
     name: string
     method: IntegrationOAuthMethod
+    controller: OpenCodeV2Auth
+  }>()
+  const [keySelection, setKeySelection] = useState<{
+    integrationID: string
+    name: string
+    method: IntegrationKeyMethod
     controller: OpenCodeV2Auth
   }>()
 
@@ -76,9 +86,9 @@ export function OpencodeAuthPanel({
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">{t("ownership")}</p>
-      {snapshot.error === "load" && (
+      {(snapshot.error === "load" || snapshot.error === "credentialAction") && (
         <p role="alert" className="text-xs text-destructive">
-          {t("errors.load")}
+          {t(`errors.${snapshot.error}`)}
         </p>
       )}
       {(snapshot.discovery === "loading" || snapshot.discovery === "partial") && (
@@ -97,15 +107,45 @@ export function OpencodeAuthPanel({
             <p className="text-xs text-muted-foreground">{t("notSignedIn")}</p>
           )}
           {entry.connections.map((connection) => (
-            <p
+            <div
               key={connection.id ?? connection.label}
-              className="flex flex-wrap items-center gap-2 text-xs"
+              className="flex flex-wrap items-center justify-between gap-2 text-xs"
             >
-              <span>{connection.label}</span>
-              <Badge variant={connection.needsAuth ? "outline" : "secondary"}>
-                {t(connection.needsAuth ? "needsAuth" : "signedIn")}
-              </Badge>
-            </p>
+              <span className="flex flex-wrap items-center gap-2">
+                <span>{connection.label}</span>
+                <Badge variant={connection.needsAuth ? "outline" : "secondary"}>
+                  {t(connection.needsAuth ? "needsAuth" : "signedIn")}
+                </Badge>
+              </span>
+              {connection.id && controller.canManageCredentials && (
+                <span className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() =>
+                      void controller
+                        .activateCredential(connection.id!)
+                        .then((ok) => ok && void onAuthenticated())
+                    }
+                  >
+                    {t("useAccount")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px] text-destructive"
+                    onClick={() =>
+                      void controller
+                        .removeCredential(connection.id!)
+                        .then((ok) => ok && void onAuthenticated())
+                    }
+                  >
+                    {t("removeAccount")}
+                  </Button>
+                </span>
+              )}
+            </div>
           ))}
           <div className="flex flex-wrap gap-2">
             {entry.methods.map((method) => (
@@ -128,6 +168,24 @@ export function OpencodeAuthPanel({
                 {t("signInWith", { method: method.label })}
               </Button>
             ))}
+            {controller.canConnectKey &&
+              entry.keyMethods.map((method, index) => (
+                <Button
+                  key={`key-${index}`}
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setKeySelection({
+                      integrationID: entry.id,
+                      name: entry.name,
+                      method,
+                      controller,
+                    })
+                  }
+                >
+                  {t("connectApiKey")}
+                </Button>
+              ))}
           </div>
         </div>
       ))}
@@ -139,7 +197,92 @@ export function OpencodeAuthPanel({
           onClose={() => setSelection(undefined)}
         />
       )}
+      {keySelection && keySelection.controller === controller && (
+        <OpencodeKeyDialog
+          key={`${keySelection.integrationID}:key`}
+          controller={controller}
+          selection={keySelection}
+          onClose={() => setKeySelection(undefined)}
+        />
+      )}
     </div>
+  )
+}
+
+function OpencodeKeyDialog({
+  controller,
+  selection,
+  onClose,
+}: {
+  controller: OpenCodeV2Auth
+  selection: { integrationID: string; name: string; method: IntegrationKeyMethod }
+  onClose: () => void
+}) {
+  const t = useTranslations("externalAgent.settings.opencode.auth")
+  const state = controller.getSnapshot()
+  const prefix = useId()
+  const [apiKey, setApiKey] = useState("")
+  const [label, setLabel] = useState("")
+  const busy = state.phase === "submitting"
+  return (
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next && !busy) onClose()
+      }}
+    >
+      <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{t("apiKeyDialogTitle", { provider: selection.name })}</DialogTitle>
+          <DialogDescription>{t("ownership")}</DialogDescription>
+        </DialogHeader>
+        {state.error === "connectKey" && (
+          <p role="alert" className="text-sm text-destructive">
+            {t("errors.connectKey")}
+          </p>
+        )}
+        <form
+          className="space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void controller.connectKey(selection.integrationID, apiKey, label).then((ok) => {
+              if (ok) onClose()
+            })
+          }}
+        >
+          <FieldGroup>
+            <Field>
+              <Label htmlFor={`${prefix}-key`}>{t("apiKeyLabel")}</Label>
+              <Input
+                id={`${prefix}-key`}
+                type="password"
+                autoComplete="off"
+                required
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <Label htmlFor={`${prefix}-label`}>{t("accountLabel")}</Label>
+              <Input
+                id={`${prefix}-label`}
+                autoComplete="off"
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+              />
+            </Field>
+          </FieldGroup>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
+              {t("cancel")}
+            </Button>
+            <Button type="submit" disabled={busy || !apiKey.trim()}>
+              {t("saveApiKey")}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 

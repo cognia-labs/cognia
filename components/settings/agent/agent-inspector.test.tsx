@@ -36,7 +36,12 @@ jest.mock("@/lib/ai/agent/external/lifecycle/service", () => ({
 
 jest.mock("@/stores/agent/external-agent-store", () => ({
   useExternalAgentStore: (sel?: (s: Record<string, unknown>) => unknown) => {
-    const s = { getAgentValidity: () => undefined, agentFailures: {}, clearAgentFailure: jest.fn() }
+    const s = {
+      agentValidity: {},
+      getAgentValidity: () => undefined,
+      agentFailures: {},
+      clearAgentFailure: jest.fn(),
+    }
     return sel ? sel(s) : s
   },
 }))

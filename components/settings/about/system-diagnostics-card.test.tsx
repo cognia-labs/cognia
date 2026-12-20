@@ -78,15 +78,15 @@ function renderWithData() {
 }
 
 describe("<SystemDiagnosticsCard />", () => {
-  it("renders OS, arch, locale and data dir", async () => {
+  it("renders OS, arch, locale and home-redacted data dir", async () => {
     renderWithData()
     await waitFor(() => expect(screen.getByTestId("row-os")).toHaveTextContent("Windows 11"))
     expect(screen.getByTestId("row-arch")).toHaveTextContent("x86_64")
     expect(screen.getByTestId("row-locale")).toHaveTextContent("en-US")
-    expect(screen.getByTestId("row-data-dir")).toHaveTextContent("C:/Users/me/cognia")
+    expect(screen.getByTestId("row-data-dir")).toHaveTextContent("~/cognia")
   })
 
-  it("copies a diagnostics bundle to the clipboard", async () => {
+  it("copies a redacted diagnostics bundle (scrubbing hostname and home username) to clipboard (G03)", async () => {
     renderWithData()
     await waitFor(() => screen.getByTestId("row-data-dir"))
     fireEvent.click(screen.getByTestId("copy-diagnostics"))
@@ -94,8 +94,18 @@ describe("<SystemDiagnosticsCard />", () => {
     const text = writeClipboardTextMock.mock.calls[0]![0]
     expect(text).toContain("App: Cognia 9.9.9")
     expect(text).toContain("OS: Windows 11")
-    expect(text).toContain("Data dir: C:/Users/me/cognia")
+    expect(text).toContain("Data dir: ~/cognia")
+    expect(text).toContain("Hostname: [REDACTED_HOST]")
+    expect(text).not.toContain("C:/Users/me/")
     expect(toastMock.success).toHaveBeenCalled()
+  })
+
+  it("toggles inline redacted diagnostics preview", async () => {
+    renderWithData()
+    await waitFor(() => screen.getByTestId("preview-diagnostics"))
+    expect(screen.queryByTestId("diagnostics-preview")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("preview-diagnostics"))
+    expect(screen.getByTestId("diagnostics-preview")).toHaveTextContent("Hostname: [REDACTED_HOST]")
   })
 
   it("surfaces a copy failure via toast", async () => {
@@ -113,31 +123,36 @@ describe("<SystemDiagnosticsCard />", () => {
     await waitFor(() => expect(revealInExplorerMock).toHaveBeenCalledWith("C:/Users/me/cognia"))
   })
 
-  it("degrades gracefully with no OS info or data dir", async () => {
+  it("shows real web locale and diagnostics mode instead of fake Unavailable off-desktop (G11)", async () => {
     render(
       <SystemDiagnosticsCard
         osLoader={async () => null}
         dataDirLoader={async () => null}
         diagnosticsLoader={async () => null}
         nativeLoggingLoader={async () => null}
+        errorCaptureProbe={() => false}
       />
     )
-    await waitFor(() => expect(screen.getByTestId("row-locale-fallback")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("row-locale")).toBeInTheDocument())
+    expect(screen.queryByTestId("row-locale-fallback")).not.toBeInTheDocument()
+    expect(screen.getByTestId("row-crash-mode")).toBeInTheDocument()
+    expect(screen.getByTestId("row-global-error-handlers")).toHaveTextContent("Inactive")
     expect(screen.queryByTestId("reveal-data-dir")).not.toBeInTheDocument()
     expect(screen.getByTestId("copy-diagnostics")).toBeInTheDocument()
   })
 
-  it("renders the crash & logs section with retention + native logging", async () => {
+  it("renders the crash & logs section with locale-formatted last crash, retention + native logging", async () => {
     renderWithData()
     await waitFor(() => expect(screen.getByTestId("row-crash-count")).toHaveTextContent("2"))
     expect(screen.getByTestId("row-global-error-handlers")).toBeInTheDocument()
-    expect(screen.getByTestId("row-last-crash")).toHaveTextContent("2026-06-10T08:00:00Z")
+    expect(screen.getByTestId("row-last-crash")).toHaveTextContent("2026")
+    expect(screen.getByTestId("row-last-crash")).not.toHaveTextContent("2026-06-10T08:00:00Z")
     expect(screen.getByTestId("row-log-footprint")).toHaveTextContent("3.0 MB")
     expect(screen.getByTestId("row-retention")).toBeInTheDocument()
     expect(screen.getByTestId("row-native-logging")).toHaveTextContent("full / healthy")
   })
 
-  it("shows the unavailable fallback when diagnostics are absent (web)", async () => {
+  it("shows the ring-buffer diagnostics mode when native crash diagnostics are absent", async () => {
     render(
       <SystemDiagnosticsCard
         osLoader={async () => OS}
@@ -146,7 +161,7 @@ describe("<SystemDiagnosticsCard />", () => {
         nativeLoggingLoader={async () => null}
       />
     )
-    await waitFor(() => expect(screen.getByTestId("row-crash-unavailable")).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId("row-crash-mode")).toBeInTheDocument())
     expect(screen.getByTestId("row-global-error-handlers")).toBeInTheDocument()
   })
 

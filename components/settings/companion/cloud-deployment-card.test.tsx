@@ -104,10 +104,15 @@ function deps(overrides: Partial<CloudDeploymentCardDeps> = {}): CloudDeployment
     discover: jest.fn(async () => ready as DeploymentDiscovery),
     readState: jest.fn(async () => ({ status: "signed-out" }) as CloudSessionState),
     signOut: jest.fn(async () => outcome({})),
+    requestSignIn: jest.fn(),
     reload: jest.fn(),
     storage: { local: memory() },
     ...overrides,
   }
+}
+
+async function confirmSignOut() {
+  fireEvent.click(await screen.findByTestId("cloud-deployment-sign-out-dialog-confirm"))
 }
 
 beforeEach(() => {
@@ -289,6 +294,10 @@ describe("CloudDeploymentCard", () => {
     expect(await screen.findByTestId("cloud-deployment-session")).toHaveTextContent("Ada")
     expect(screen.getByText(FP)).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("cloud-deployment-sign-out"))
+    expect(await screen.findByTestId("cloud-deployment-sign-out-keeps")).toHaveTextContent(
+      "account.identity.signOutConfirm.keeps"
+    )
+    await confirmSignOut()
     await waitFor(() => expect(d.signOut).toHaveBeenCalledWith("acct_a"))
     expect(toast.success).toHaveBeenCalled()
     expect(d.readState).toHaveBeenCalledTimes(2)
@@ -330,6 +339,7 @@ describe("CloudDeploymentCard", () => {
     render(<CloudDeploymentCard deps={options} />)
 
     fireEvent.click(await screen.findByRole("button", { name: "account.cloud.deployment.signOut" }))
+    await confirmSignOut()
 
     await waitFor(() => expect(toast.success).toHaveBeenCalled())
     expect(signOutFromLogto).toHaveBeenCalledWith({
@@ -341,7 +351,7 @@ describe("CloudDeploymentCard", () => {
     expect(order).toEqual(["clear", "identity", "return"])
   })
 
-  it("lets a signed-out profile sign in by withdrawing the offline choice and reloading", async () => {
+  it("lets a signed-out profile sign in in-place by withdrawing the offline choice without reloading", async () => {
     const local = memory()
     local.setItem(
       "cognia.cloud.deployment.acct_a",
@@ -353,7 +363,8 @@ describe("CloudDeploymentCard", () => {
     expect(await screen.findByTestId("cloud-deployment-session")).toHaveTextContent("signed-out")
     fireEvent.click(screen.getByTestId("cloud-deployment-sign-in"))
     expect(sessionStorage.getItem(`${CLOUD_OFFLINE_KEY_PREFIX}.acct_a`)).toBeNull()
-    expect(d.reload).toHaveBeenCalled()
+    expect(d.requestSignIn).toHaveBeenCalledWith("acct_a")
+    expect(d.reload).not.toHaveBeenCalled()
   })
 
   it("forgets the deployment here and on the host, and change pre-fills the form", async () => {
@@ -558,9 +569,11 @@ describe("CloudDeploymentCard", () => {
       "ada@example.com"
     )
     fireEvent.click(screen.getByTestId("cloud-deployment-sign-out"))
+    await confirmSignOut()
     await waitFor(() => expect(toast.warning).toHaveBeenCalled())
     expect(tryOpenUrl).toHaveBeenCalledWith("https://logto.example/end")
     fireEvent.click(screen.getByTestId("cloud-deployment-sign-out"))
+    await confirmSignOut()
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect((toast.error as jest.Mock).mock.calls[0][0]).toContain("network down")
   })
@@ -615,6 +628,7 @@ describe("CloudDeploymentCard", () => {
     expect(screen.getByTestId("cloud-deployment-sign-out")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("cloud-deployment-sign-out"))
+    await confirmSignOut()
     await waitFor(() =>
       expect(screen.getByTestId("cloud-deployment-session")).toHaveTextContent("session.offline")
     )

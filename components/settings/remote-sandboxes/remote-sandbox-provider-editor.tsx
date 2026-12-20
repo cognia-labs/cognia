@@ -489,6 +489,27 @@ function EditorForm({
                 }
               />
             </Field>
+            <Field
+              id={fieldId("single-init-bundle-digest")}
+              label={t("kubernetes.singleInitBundleDigest")}
+              hint={t("kubernetes.singleInitBundleDigestHint")}
+              problem={problemFor("kubernetes.singleInitBundleDigest")}
+              className="sm:col-span-2"
+            >
+              <Input
+                id={fieldId("single-init-bundle-digest")}
+                aria-describedby={fieldId("single-init-bundle-digest-detail")}
+                aria-invalid={!!problemFor("kubernetes.singleInitBundleDigest")}
+                value={draft.kubernetes.singleInitBundleDigest}
+                spellCheck={false}
+                autoCapitalize="none"
+                onChange={(event) =>
+                  editK8s("kubernetes.singleInitBundleDigest", {
+                    singleInitBundleDigest: event.target.value,
+                  })
+                }
+              />
+            </Field>
           </>
         )}
       </div>
@@ -538,6 +559,81 @@ function EditorForm({
             }
           />
         </Field>
+        {draft.kind === "e2b" ? (
+          <Field
+            id={fieldId("max-hot-idle")}
+            label={t("e2b.maxHotIdle")}
+            hint={t("e2b.maxHotIdleHint")}
+            problem={problemFor("e2b.maxHotIdle")}
+            className="sm:col-span-3"
+          >
+            <Input
+              id={fieldId("max-hot-idle")}
+              inputMode="numeric"
+              aria-describedby={fieldId("max-hot-idle-detail")}
+              aria-invalid={!!problemFor("e2b.maxHotIdle")}
+              value={draft.e2b.maxHotIdle}
+              onChange={(event) => editE2b("e2b.maxHotIdle", { maxHotIdle: event.target.value })}
+            />
+          </Field>
+        ) : (
+          <div className="grid gap-3 sm:col-span-3 sm:grid-cols-2">
+            <Field
+              id={fieldId("prewarm-secs")}
+              label={t("kubernetes.prewarmSecs")}
+              hint={t("kubernetes.prewarmSecsHint")}
+              problem={problemFor("kubernetes.prewarmSecs")}
+            >
+              <Input
+                id={fieldId("prewarm-secs")}
+                inputMode="numeric"
+                aria-describedby={fieldId("prewarm-secs-detail")}
+                aria-invalid={!!problemFor("kubernetes.prewarmSecs")}
+                value={draft.kubernetes.prewarmSecs}
+                onChange={(event) =>
+                  editK8s("kubernetes.prewarmSecs", { prewarmSecs: event.target.value })
+                }
+              />
+            </Field>
+            <Field
+              id={fieldId("prewarm-max-pods")}
+              label={t("kubernetes.prewarmMaxPods")}
+              hint={t("kubernetes.prewarmMaxPodsHint")}
+              problem={problemFor("kubernetes.prewarmMaxPods")}
+            >
+              <Input
+                id={fieldId("prewarm-max-pods")}
+                inputMode="numeric"
+                aria-describedby={fieldId("prewarm-max-pods-detail")}
+                aria-invalid={!!problemFor("kubernetes.prewarmMaxPods")}
+                value={draft.kubernetes.prewarmMaxPods}
+                onChange={(event) =>
+                  editK8s("kubernetes.prewarmMaxPods", { prewarmMaxPods: event.target.value })
+                }
+              />
+            </Field>
+            <Field
+              id={fieldId("max-concurrent-prepares")}
+              label={t("kubernetes.maxConcurrentPrepares")}
+              hint={t("kubernetes.maxConcurrentPreparesHint")}
+              problem={problemFor("kubernetes.maxConcurrentPrepares")}
+              className="sm:col-span-2"
+            >
+              <Input
+                id={fieldId("max-concurrent-prepares")}
+                inputMode="numeric"
+                aria-describedby={fieldId("max-concurrent-prepares-detail")}
+                aria-invalid={!!problemFor("kubernetes.maxConcurrentPrepares")}
+                value={draft.kubernetes.maxConcurrentPrepares}
+                onChange={(event) =>
+                  editK8s("kubernetes.maxConcurrentPrepares", {
+                    maxConcurrentPrepares: event.target.value,
+                  })
+                }
+              />
+            </Field>
+          </div>
+        )}
       </fieldset>
 
       {saveProblem ? <RemoteSandboxesProblemText problem={saveProblem} /> : null}
@@ -581,11 +677,13 @@ function Field({
       </Label>
       {children}
       {problem ? (
-        <p role="alert" className="text-xs text-destructive">
+        <p id={`${id}-detail`} role="alert" className="text-xs text-destructive">
           {t(problem.code, problem.values ?? {})}
         </p>
       ) : hint ? (
-        <p className="text-xs text-muted-foreground">{hint}</p>
+        <p id={`${id}-detail`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
       ) : null}
     </div>
   )

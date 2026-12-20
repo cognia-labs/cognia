@@ -20,12 +20,14 @@ import {
   themePackPreviewSrc,
   type RegisteredThemePack,
 } from "@/lib/theme/theme-pack-registry"
+import { BUILTIN_THEME_PACKS } from "@/lib/themes"
 import {
   listPluginThemes,
   subscribeThemeRegistry,
   type PluginTheme,
 } from "@/lib/theme/theme-registry"
 import { applyThemePack } from "@/lib/theme/theme-pack-applier"
+import { SeasonalEffectsCard } from "../components/seasonal-effects-card"
 
 // Stable empty fallbacks for the SSR / pre-hydration snapshot.
 const EMPTY_PACKS: RegisteredThemePack[] = []
@@ -58,6 +60,11 @@ export function ThemePackTab() {
         motion: settings?.motion,
         density: settings?.density,
         customThemes: settings?.customThemes,
+        background: settings?.background,
+        componentStyles: settings?.componentStyles,
+        cursor: settings?.cursor,
+        seasonalEffects: settings?.seasonalEffects,
+        messageDisplay: settings?.messageDisplay,
       },
       pluginThemes,
       save,
@@ -86,82 +93,104 @@ export function ThemePackTab() {
     }
   }
 
+  const renderPackGrid = (items: readonly RegisteredThemePack[]) => (
+    <div
+      className="grid gap-3"
+      style={{ gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))" }}
+    >
+      {items.map((pack) => {
+        // Through the same boundary every other plugin binary goes through:
+        // a manifest string is not a URL this page may fetch on sight
+        // (`themePackPreviewSrc`). Resolved per variant so a pack whose one
+        // rejected preview has a usable twin still shows the twin.
+        const light = themePackPreviewSrc(pack.pluginId, pack.preview?.light)
+        const dark = themePackPreviewSrc(pack.pluginId, pack.preview?.dark)
+        const preview = resolvedTheme === "light" ? (light ?? dark) : (dark ?? light)
+        const canonicalPackId = `${pack.pluginId}.${pack.id}`
+        const isActive = activeThemePackId === canonicalPackId || activeThemePackId === pack.id
+
+        return (
+          <Card
+            key={`${pack.pluginId}.${pack.id}`}
+            className="flex min-w-0 flex-col overflow-hidden"
+          >
+            {preview && (
+              <div className="relative aspect-[16/7] overflow-hidden border-b bg-muted">
+                {/* eslint-disable-next-line @next/next/no-img-element -- plugin previews can be data URLs or runtime-resolved asset URLs in a static export */}
+                <img
+                  src={preview}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  className="size-full object-cover transition-transform duration-300 hover:scale-[1.02] motion-reduce:transition-none"
+                  data-testid={`theme-pack-preview-${pack.id}`}
+                />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
+              </div>
+            )}
+            <div className="flex flex-1 flex-col gap-2 p-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium">{pack.name}</p>
+                  {isActive && (
+                    <Badge variant="secondary" className="text-[10px]">
+                      {t("active")}
+                    </Badge>
+                  )}
+                </div>
+                {pack.pluginName && (
+                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                    {pack.pluginName}
+                  </p>
+                )}
+                {pack.description && (
+                  <p className="text-xs text-muted-foreground">{pack.description}</p>
+                )}
+              </div>
+              <Button
+                size="sm"
+                className="mt-auto self-start"
+                onClick={() => onApply(pack)}
+                aria-label={`${t("apply")}: ${pack.name}`}
+              >
+                {t("apply")}
+              </Button>
+            </div>
+          </Card>
+        )
+      })}
+    </div>
+  )
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <div className="space-y-1">
         <Label className="text-sm">{t("title")}</Label>
         <p className="text-xs text-muted-foreground">{t("description")}</p>
       </div>
 
-      {packs.length === 0 ? (
-        <p className="text-xs italic text-muted-foreground">{t("empty")}</p>
-      ) : (
-        <div
-          className="grid gap-3"
-          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))" }}
-        >
-          {packs.map((pack) => {
-            // Through the same boundary every other plugin binary goes through:
-            // a manifest string is not a URL this page may fetch on sight
-            // (`themePackPreviewSrc`). Resolved per variant so a pack whose one
-            // rejected preview has a usable twin still shows the twin.
-            const light = themePackPreviewSrc(pack.pluginId, pack.preview?.light)
-            const dark = themePackPreviewSrc(pack.pluginId, pack.preview?.dark)
-            const preview = resolvedTheme === "light" ? (light ?? dark) : (dark ?? light)
-            const isActive = activeThemePackId === pack.id
-
-            return (
-              <Card
-                key={`${pack.pluginId}.${pack.id}`}
-                className="flex min-w-0 flex-col overflow-hidden"
-              >
-                {preview && (
-                  <div className="relative aspect-[16/7] overflow-hidden border-b bg-muted">
-                    {/* eslint-disable-next-line @next/next/no-img-element -- plugin previews can be data URLs or runtime-resolved asset URLs in a static export */}
-                    <img
-                      src={preview}
-                      alt=""
-                      aria-hidden
-                      loading="lazy"
-                      className="size-full object-cover transition-transform duration-300 hover:scale-[1.02] motion-reduce:transition-none"
-                      data-testid={`theme-pack-preview-${pack.id}`}
-                    />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
-                  </div>
-                )}
-                <div className="flex flex-1 flex-col gap-2 p-3">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-medium">{pack.name}</p>
-                      {isActive && (
-                        <Badge variant="secondary" className="text-[10px]">
-                          {t("active")}
-                        </Badge>
-                      )}
-                    </div>
-                    {pack.pluginName && (
-                      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                        {pack.pluginName}
-                      </p>
-                    )}
-                    {pack.description && (
-                      <p className="text-xs text-muted-foreground">{pack.description}</p>
-                    )}
-                  </div>
-                  <Button
-                    size="sm"
-                    className="mt-auto self-start"
-                    onClick={() => onApply(pack)}
-                    aria-label={`${t("apply")}: ${pack.name}`}
-                  >
-                    {t("apply")}
-                  </Button>
-                </div>
-              </Card>
-            )
-          })}
+      {BUILTIN_THEME_PACKS.length > 0 ? (
+        <div className="space-y-2">
+          <Label className="text-xs text-muted-foreground">{t("builtinSection")}</Label>
+          {renderPackGrid(BUILTIN_THEME_PACKS)}
         </div>
-      )}
+      ) : null}
+
+      <div className="space-y-2">
+        <Label className="text-xs text-muted-foreground">{t("pluginSection")}</Label>
+        {packs.length === 0 ? (
+          <p className="text-xs italic text-muted-foreground">{t("empty")}</p>
+        ) : (
+          renderPackGrid(packs)
+        )}
+      </div>
+
+      <SeasonalEffectsCard
+        value={settings?.seasonalEffects}
+        onChange={(seasonalEffects) => {
+          void save({ seasonalEffects })
+        }}
+      />
     </div>
   )
 }

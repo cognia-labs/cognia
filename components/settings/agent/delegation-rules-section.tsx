@@ -50,6 +50,7 @@ import {
 } from "@/lib/ai/agent/external/config/instance-family"
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
 import { Route } from "lucide-react"
+import { useShallow } from "zustand/react/shallow"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import {
   selectDelegationRules,
@@ -118,7 +119,14 @@ export function DelegationRulesSection({
     [storedAgents]
   )
   const { addDelegationRule, updateDelegationRule, removeDelegationRule, reorderDelegationRules } =
-    useExternalAgentStore()
+    useExternalAgentStore(
+      useShallow((s) => ({
+        addDelegationRule: s.addDelegationRule,
+        updateDelegationRule: s.updateDelegationRule,
+        removeDelegationRule: s.removeDelegationRule,
+        reorderDelegationRules: s.reorderDelegationRules,
+      }))
+    )
   const hasEnabledAgents = agents.some((agent) => agent.enabled)
   const [errors, setErrors] = useState<Partial<Record<"name" | "matcher" | "target", string>>>({})
   const nameRef = useRef<HTMLInputElement>(null)

@@ -6,7 +6,22 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 jest.mock("@/lib/updates/release-notes", () => ({
   ...jest.requireActual("@/lib/updates/release-notes"),
   RELEASES: [
-    { version: "0.1.0", date: "2026-05-30", highlightKeys: ["foundation", "crossPlatform"] },
+    {
+      version: "0.1.0",
+      date: "2026-05-30",
+      highlightKeys: ["foundation", "crossPlatform"],
+      highlights: [
+        {
+          id: "foundation",
+          category: "added",
+          title: { en: "Initial public foundation release", zh: "首个公开基础版本发布" },
+          description: {
+            en: "Core workspace and verification baseline.",
+            zh: "核心工作空间与发布校验基线。",
+          },
+        },
+      ],
+    },
   ],
 }))
 
@@ -23,11 +38,13 @@ beforeEach(() => {
 })
 
 describe("<WhatsNewCard />", () => {
-  it("renders the latest release expanded with UTC date and translated highlights (A01, A03)", () => {
+  it("renders the latest release expanded with UTC date, category badge, and highlight description (A01, A03, G17)", () => {
     render(<WhatsNewCard />)
     expect(screen.getByTestId("whatsnew-trigger-0.1.0")).toHaveTextContent("0.1.0")
     expect(screen.getByTestId("whatsnew-trigger-0.1.0")).toHaveTextContent("May 30, 2026")
+    expect(screen.getByTestId("whatsnew-category-foundation")).toHaveTextContent("Added")
     expect(screen.getByText("Initial public foundation release")).toBeInTheDocument()
+    expect(screen.getByText("Core workspace and verification baseline.")).toBeInTheDocument()
   })
 
   it("provides native links to the website changelog and GitHub releases and surfaces open errors (A02)", async () => {

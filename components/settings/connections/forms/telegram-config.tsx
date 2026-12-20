@@ -33,7 +33,10 @@ import type { TransportMode } from "@/types/connectors/adapter"
 import { defaultTriggerPolicyFor } from "@/types/connectors/policy"
 import { connectorWebhookPath } from "@/lib/connectors/server-transport"
 import { useConnectorIngress } from "@/hooks/use-connector-ingress"
-import { WebhookUrlCard } from "@/components/settings/connections/forms/shared/webhook-url-card"
+import {
+  copyTextWithToast,
+  WebhookUrlCard,
+} from "@/components/settings/connections/forms/shared/webhook-url-card"
 import { useAdapterCredentials } from "@/hooks/connectors/use-adapter-credentials"
 import { AdapterFormSections, type FormSection } from "./_shared/adapter-form-sections"
 import { CredentialInput } from "./_shared/credential-input"
@@ -149,14 +152,7 @@ export function TelegramConfigDialog({
     }
   }
 
-  const handleCopyWebhookUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success(t("webhookUrlCopied"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
-  }
+  const handleCopyWebhookUrl = (url: string) => copyTextWithToast(url, t("webhookUrlCopied"))
 
   const handleSave = async () => {
     if (!displayName.trim()) {

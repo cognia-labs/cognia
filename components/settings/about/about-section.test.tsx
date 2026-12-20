@@ -4,6 +4,9 @@
 import { render, screen } from "@testing-library/react"
 
 jest.mock("./about-hero", () => ({ AboutHero: () => <div data-testid="s-hero" /> }))
+jest.mock("./post-upgrade-whats-new", () => ({
+  PostUpgradeWhatsNew: () => <div data-testid="s-post-upgrade" />,
+}))
 jest.mock("./version-build-card", () => ({
   VersionBuildCard: () => <div data-testid="s-version" />,
 }))
@@ -26,6 +29,7 @@ describe("<AboutSection />", () => {
     expect(screen.getByTestId("about-section")).toBeInTheDocument()
     for (const id of [
       "s-hero",
+      "s-post-upgrade",
       "s-version",
       "s-system",
       "s-update",

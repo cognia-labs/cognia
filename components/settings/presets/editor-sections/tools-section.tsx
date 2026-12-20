@@ -10,8 +10,8 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { Input } from "@/components/ui/input"
-import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
+import { ItemMultiSelect } from "@/components/shared/item-multi-select"
 import { SettingsCard } from "@/components/settings/common/settings-section"
 import type { McpServer, Skill } from "@cognia/agent-config-types"
 
@@ -153,121 +153,4 @@ function parseChips(text: string): string[] {
     .split(/[,\n]/)
     .map((s) => s.trim())
     .filter(Boolean)
-}
-
-interface MultiSelectProps {
-  label: string
-  helpText?: string
-  items: Array<{ id: string; name: string; description?: string }>
-  selectedIds: string[]
-  onChange: (ids: string[]) => void
-  allowEmpty?: boolean
-  emptyHint?: string
-}
-
-function ItemMultiSelect({
-  label,
-  helpText,
-  items,
-  selectedIds,
-  onChange,
-  allowEmpty,
-  emptyHint,
-}: MultiSelectProps) {
-  const tSection = useTranslations("presets.editor.sections.tools")
-  const toggle = (id: string) => {
-    if (selectedIds.includes(id)) {
-      onChange(selectedIds.filter((x) => x !== id))
-    } else {
-      onChange([...selectedIds, id])
-    }
-  }
-
-  const move = (id: string, dir: -1 | 1) => {
-    const idx = selectedIds.indexOf(id)
-    if (idx < 0) return
-    const target = idx + dir
-    if (target < 0 || target >= selectedIds.length) return
-    const next = [...selectedIds]
-    ;[next[idx], next[target]] = [next[target], next[idx]]
-    onChange(next)
-  }
-
-  return (
-    <div className="space-y-1">
-      <Label className="text-xs">{label}</Label>
-      {helpText && <p className="text-[11px] text-muted-foreground">{helpText}</p>}
-      {selectedIds.length === 0 && allowEmpty && emptyHint && (
-        <p className="text-[11px] italic text-muted-foreground">{emptyHint}</p>
-      )}
-      <div className="flex flex-wrap gap-1.5">
-        {items.length === 0 ? (
-          <p className="text-[11px] italic text-muted-foreground">{tSection("noneDefined")}</p>
-        ) : (
-          items.map((it) => {
-            const active = selectedIds.includes(it.id)
-            const order = active ? selectedIds.indexOf(it.id) + 1 : null
-            return (
-              <Button
-                key={it.id}
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => toggle(it.id)}
-                className={
-                  "h-auto gap-1 rounded-pill px-2 py-0.5 text-xs font-normal " +
-                  (active
-                    ? "border-primary bg-primary/10 text-foreground"
-                    : "border-border bg-muted/30 text-muted-foreground hover:bg-muted")
-                }
-                title={it.description}
-              >
-                {order !== null && (
-                  <span className="font-mono text-[10px] text-muted-foreground">#{order}</span>
-                )}
-                {it.name}
-              </Button>
-            )
-          })
-        )}
-      </div>
-      {selectedIds.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <span className="text-[11px] text-muted-foreground">{tSection("reorderLabel")}</span>
-          {selectedIds.map((id) => {
-            const it = items.find((x) => x.id === id)
-            if (!it) return null
-            return (
-              <span
-                key={id}
-                className="inline-flex items-center gap-0.5 rounded border bg-background px-1 text-[11px]"
-              >
-                {it.name}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => move(id, -1)}
-                  className="size-5 text-muted-foreground hover:text-foreground"
-                  aria-label={`Move ${it.name} up`}
-                >
-                  ↑
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => move(id, 1)}
-                  className="size-5 text-muted-foreground hover:text-foreground"
-                  aria-label={`Move ${it.name} down`}
-                >
-                  ↓
-                </Button>
-              </span>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
 }

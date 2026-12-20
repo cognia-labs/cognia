@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { useTranslations, useFormatter } from "next-intl"
 import { ArrowDown, ArrowUp } from "lucide-react"
 import {
@@ -40,7 +41,16 @@ const MAX_ATTEMPTS_OPTIONS = [1, 2, MAX_OPERATION_ATTEMPTS] as const
 export function WebReaderSettings() {
   const t = useTranslations("webReaderSettings")
   const format = useFormatter()
-  const store = useSettingsStore()
+  const store = useSettingsStore(
+    useShallow((s) => ({
+      settings: s.settings,
+      setWebReader: s.setWebReader,
+      setWebReaderDefault: s.setWebReaderDefault,
+      setWebReaderExternalFallback: s.setWebReaderExternalFallback,
+      setWebReaderDistillation: s.setWebReaderDistillation,
+      setWebReaderEntry: s.setWebReaderEntry,
+    }))
+  )
   const settings = store.settings
   const navigate = useSearchSectionNav()
   const normalized = normalizeWebReaderSettings(settings?.webReader)

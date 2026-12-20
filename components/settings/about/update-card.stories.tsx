@@ -4,12 +4,10 @@ import { UpdateCard } from "./update-card"
 import { resetStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
-// Store-reading + Tauri-branching card. It reads `settings.updates.autoCheck`
-// from `useSettingsStore` and gates the updater UI on `isTauri()`. In Storybook
-// (web) `isTauri()` is false, so this stories the web/fallback path: a
-// "updates ship via desktop" notice and a disabled "check for updates" button —
-// the auto-check toggle only mounts on desktop. The settings store is reset
-// between stories so no state leaks in.
+// Store-reading + platform-branching update card. Uses `platformOverride` and
+// `osFamilyOverride` seams so Storybook can preview Desktop in-place, Desktop
+// macOS signed-DMG, and Mobile app-store branches (on Web, `InstallAppCard`
+// owns the update track so `UpdateCard` renders nothing).
 const meta = {
   title: "Settings/About/UpdateCard",
   component: UpdateCard,
@@ -22,5 +20,17 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** Web/fallback path: desktop-only notice + disabled check button. */
-export const Default: Story = {}
+/** Desktop Windows/Linux in-place updater controls. */
+export const DesktopInPlace: Story = {
+  args: { platformOverride: "tauri", osFamilyOverride: "windows" },
+}
+
+/** Desktop macOS signed-DMG guidance without in-place background switches. */
+export const DesktopMacOsDmg: Story = {
+  args: { platformOverride: "tauri", osFamilyOverride: "macos" },
+}
+
+/** Mobile Capacitor app-store update notice + Update Center handoff. */
+export const MobileStore: Story = {
+  args: { platformOverride: "mobile" },
+}

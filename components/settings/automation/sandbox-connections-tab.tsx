@@ -92,6 +92,9 @@ export function sandboxConnectionSummary(connection: SandboxConnectionRow): stri
   }
 }
 
+const LOCAL_DEFAULT_CUA_CPUS = "2.0"
+const LOCAL_DEFAULT_CUA_MEMORY_MB = "4096"
+
 export interface SandboxConnectionsTabProps {
   /**
    * Draw the registry's own Card, title and description (Settings). `false`
@@ -122,8 +125,8 @@ function LocalSandboxConnectionsTab({
   const [image, setImage] = useState(DEFAULT_DOCKER_SANDBOX_IMAGE)
   const [host, setHost] = useState("127.0.0.1")
   const [networkMode, setNetworkMode] = useState("")
-  const [cpus, setCpus] = useState("")
-  const [memoryMb, setMemoryMb] = useState("")
+  const [cpus, setCpus] = useState(LOCAL_DEFAULT_CUA_CPUS)
+  const [memoryMb, setMemoryMb] = useState(LOCAL_DEFAULT_CUA_MEMORY_MB)
   const [workspaceHostPath, setWorkspaceHostPath] = useState("")
   const [workspaceContainerPath, setWorkspaceContainerPath] = useState("/workspace")
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -149,8 +152,8 @@ function LocalSandboxConnectionsTab({
     setImage(DEFAULT_DOCKER_SANDBOX_IMAGE)
     setHost("127.0.0.1")
     setNetworkMode("")
-    setCpus("")
-    setMemoryMb("")
+    setCpus(LOCAL_DEFAULT_CUA_CPUS)
+    setMemoryMb(LOCAL_DEFAULT_CUA_MEMORY_MB)
     setWorkspaceHostPath("")
     setWorkspaceContainerPath("/workspace")
   }

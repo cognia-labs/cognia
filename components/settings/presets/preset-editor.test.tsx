@@ -98,7 +98,35 @@ describe("PresetEditor", () => {
     expect(onSave.mock.calls[0][0]).toMatchObject({ providerId: "openai", model: "gpt-5.6" })
   })
 
+  it("supports a state-aware parameterHint render function in the member variant", () => {
+    render(
+      <PresetEditor
+        variant="member"
+        initial={{ ...named, externalAgentPresetId: "codex" }}
+        skillsCatalog={[]}
+        mcpCatalog={[]}
+        onCancel={jest.fn()}
+        onSave={jest.fn(async () => {})}
+        parameterHint={({ state }) => `hint:${state.externalAgentPresetId ?? "none"}`}
+        extraSections={({ onPatch }) => (
+          <button type="button" onClick={() => onPatch({ externalAgentPresetId: undefined })}>
+            Clear external preset
+          </button>
+        )}
+      />
+    )
+    expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent("hint:codex")
+    fireEvent.click(screen.getByRole("button", { name: "Clear external preset" }))
+    expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent("hint:none")
+  })
+
   it("ignores the member-only props in the preset variant", () => {
+    const invalidProps = {
+      hidePermissionMode: true,
+      unsetLabel: "Custom Unset",
+      parameterHint: "Member-only hint",
+      modelField: () => <div data-testid="host-model-field" />,
+    } as unknown as Record<string, never>
     render(
       <PresetEditor
         initial={named}
@@ -106,12 +134,13 @@ describe("PresetEditor", () => {
         mcpCatalog={[]}
         onCancel={jest.fn()}
         onSave={jest.fn()}
-        hidePermissionMode
-        modelField={() => <div data-testid="host-model-field" />}
+        {...invalidProps}
       />
     )
     expect(screen.queryByTestId("host-model-field")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("capability-parameter-hint")).not.toBeInTheDocument()
     expect(screen.getByTestId("preset-permission-mode")).toBeInTheDocument()
+    expect(screen.getByTestId("preset-effort")).not.toHaveTextContent("Custom Unset")
   })
 
   it("passes extra sections the shared state and patcher", () => {

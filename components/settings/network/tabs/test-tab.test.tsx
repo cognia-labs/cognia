@@ -95,10 +95,31 @@ describe("NetworkTestTab", () => {
     })
   })
 
-  it("shows the web-unsupported notice when not in Tauri", () => {
+  it("shows the web-unsupported notice and disables send when not in Tauri", () => {
     isTauriMock.mockReturnValue(false)
     render(<NetworkTestTab />)
     expect(screen.getByText("test.webUnsupported")).toBeInTheDocument()
+    expect(screen.getByText("test.run").closest("button")).toBeDisabled()
+  })
+
+  it("lets users switch URLs via accessible preset buttons and run batch tests", async () => {
+    invokeMock.mockResolvedValue({
+      ok: false,
+      status: 407,
+      latencyMs: 31,
+      reachability: "proxy-auth-required",
+    })
+    render(<NetworkTestTab />)
+    fireEvent.click(screen.getByTestId("proxy-test-preset-github"))
+    expect(screen.getByLabelText("test.urlLabel")).toHaveValue("https://api.github.com")
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("proxy-test-batch"))
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("proxy-test-batch-results")).toBeInTheDocument()
+    })
+    expect(screen.getAllByText("test.proxyAuthRequired").length).toBeGreaterThanOrEqual(1)
   })
 
   it("renders direct connection text only for an explicit direct route", async () => {
@@ -115,5 +136,27 @@ describe("NetworkTestTab", () => {
     await waitFor(() => {
       expect(screen.getByText("test.directConnection")).toBeInTheDocument()
     })
+  })
+
+  it("renders auth-or-method-rejected (405/401) as reachable and shows segmented timings (N1 / N8)", async () => {
+    invokeMock.mockResolvedValue({
+      ok: true,
+      latencyMs: 198,
+      status: 405,
+      reachability: "auth-or-method-rejected",
+      dnsMs: 18,
+      tcpMs: 32,
+      tlsMs: 64,
+      ttfbMs: 84,
+      route: { kind: "proxy", protocol: "http", host: "127.0.0.1", port: 7897 },
+    })
+    render(<NetworkTestTab />)
+    await act(async () => {
+      fireEvent.click(screen.getByText("test.run"))
+    })
+    await waitFor(() => {
+      expect(screen.getByText("test.authRequiredReachable")).toBeInTheDocument()
+    })
+    expect(screen.getByTestId("proxy-test-segments")).toBeInTheDocument()
   })
 })

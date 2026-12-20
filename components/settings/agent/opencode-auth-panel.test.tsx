@@ -26,7 +26,7 @@ function fixture(mode: "auto" | "code" = "auto", form?: FormField[], activation?
     model: {
       list: jest.fn(async () => {
         await activation
-        return { data: [] }
+        return { data: [{ id: "m" }] }
       }),
     },
     event: {
@@ -212,4 +212,69 @@ it("does not claim no sign-in methods until activation completes", async () => {
   expect(screen.queryByText("No sign-in methods or accounts reported.")).not.toBeInTheDocument()
   finish()
   expect(await screen.findByText("No sign-in methods or accounts reported.")).toBeVisible()
+})
+
+it("supports API key connect and credential activate/remove actions when exposed", async () => {
+  const user = userEvent.setup()
+  const connectKey = jest.fn(async () => {})
+  const activate = jest.fn(async () => {}).mockRejectedValueOnce(new Error("offline"))
+  const remove = jest.fn(async () => {})
+  const client = {
+    model: { list: jest.fn(async () => ({ data: [{ id: "m" }] })) },
+    event: {
+      subscribe: ({ signal }: { signal: AbortSignal }) => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "server.connected" }
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) resolve()
+            else signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+        },
+      }),
+    },
+    integration: {
+      list: jest.fn(async () => ({
+        data: [
+          {
+            id: "anthropic",
+            name: "Anthropic",
+            methods: [{ type: "key", label: "API key" }],
+            connections: [{ type: "credential", id: "cred_1", label: "Work", method: "key" }],
+          },
+        ],
+      })),
+      oauth: { connect: jest.fn(), status: jest.fn(), complete: jest.fn(), cancel: jest.fn() },
+      connect: { key: connectKey, external: jest.fn() },
+    },
+    credential: { activate, remove },
+  }
+  jest.mocked(getExternalAgentManager).mockReturnValue({
+    getAdapterExtension: () => ({ getAuthClient: () => client }),
+    addLifecycleListener: jest.fn(() => () => {}),
+    getAgent: () => ({ config: { process: { cwd: "/repo" } } }),
+  } as never)
+  render(<OpencodeAuthPanel agentId="a" connected onAuthenticated={jest.fn(async () => {})} />)
+
+  await user.click(await screen.findByRole("button", { name: "Connect API key" }))
+  await user.type(await screen.findByLabelText("API key"), "sk-ant-key")
+  await user.click(screen.getByRole("button", { name: "Save API key" }))
+  await waitFor(() =>
+    expect(connectKey).toHaveBeenCalledWith(
+      expect.objectContaining({ integrationID: "anthropic", key: "sk-ant-key" }),
+      expect.anything()
+    )
+  )
+
+  await user.click(screen.getByRole("button", { name: "Use" }))
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not update the account")
+  await user.click(screen.getByRole("button", { name: "Use" }))
+  await waitFor(() => expect(activate).toHaveBeenCalledTimes(2))
+  await waitFor(() =>
+    expect(activate).toHaveBeenCalledWith({ credentialID: "cred_1" }, expect.anything())
+  )
+
+  await user.click(screen.getByRole("button", { name: "Remove" }))
+  await waitFor(() =>
+    expect(remove).toHaveBeenCalledWith({ credentialID: "cred_1" }, expect.anything())
+  )
 })

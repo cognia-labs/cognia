@@ -15,10 +15,10 @@ import { appendGatewayRequestLog, clearGatewayRequestLog } from "@/lib/db/gatewa
 import { GatewayRestartBanner } from "./components/restart-banner"
 import { GatewayLogViewer } from "./gateway-log-viewer"
 import type { GatewayPanelContext } from "./gateway-section"
+import { GatewayConnectPanel } from "./panels/connect-panel"
 import { GatewayListenerPanel } from "./panels/listener-panel"
 import { GatewayOverviewPanel } from "./panels/overview-panel"
-import { GatewayReliabilityPanel } from "./panels/reliability-panel"
-import { GatewayUpstreamPanel } from "./panels/upstream-panel"
+import { GatewayRoutingPanel } from "./panels/routing-panel"
 
 // `GatewaySection` renders only the desktop-only notice in a browser (see
 // `gateway-section.stories.tsx`), but the config panels take everything they
@@ -189,11 +189,19 @@ export const Overview: Story = {
     <Pane width={paneWidth}>
       <GatewayOverviewPanel
         ctx={ctx}
+        cooldowns={cooldowns}
         starting={false}
         onToggleEnabled={async () => {}}
-        onRefreshStatus={async () => {}}
         onNavigate={() => {}}
       />
+    </Pane>
+  ),
+}
+
+export const Connect: Story = {
+  render: ({ paneWidth }) => (
+    <Pane width={paneWidth}>
+      <GatewayConnectPanel ctx={ctx} onNavigate={() => {}} />
     </Pane>
   ),
 }
@@ -206,18 +214,15 @@ export const Listener: Story = {
   ),
 }
 
-export const Reliability: Story = {
+export const Routing: Story = {
   render: ({ paneWidth }) => (
     <Pane width={paneWidth}>
-      <GatewayReliabilityPanel ctx={ctx} />
-    </Pane>
-  ),
-}
-
-export const Upstream: Story = {
-  render: ({ paneWidth }) => (
-    <Pane width={paneWidth}>
-      <GatewayUpstreamPanel ctx={ctx} cooldowns={cooldowns} onRefreshCooldowns={async () => {}} />
+      <GatewayRoutingPanel
+        ctx={ctx}
+        cooldowns={cooldowns}
+        onRefreshStatus={async () => {}}
+        onRefreshCooldowns={async () => {}}
+      />
     </Pane>
   ),
 }

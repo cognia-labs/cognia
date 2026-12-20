@@ -664,4 +664,72 @@ describe("GatewayLogViewer", () => {
     expect(detail).toHaveTextContent("colStreamOutcome")
     expect(detail).toHaveTextContent("streamOutcomeError")
   })
+
+  it("renders status breakdown bar, quick filters, and inline failover waterfall", async () => {
+    const user = userEvent.setup()
+    mockSummary.mockImplementation((rows: GatewayRequestLogRow[]) => ({
+      requests: rows.length,
+      errors: 0,
+      cancelled: 0,
+      unknownLatencyCount: 0,
+      inputTokens: 10,
+      outputTokens: 20,
+      avgLatencyMs: 500,
+    }))
+    liveRows = [
+      row({
+        id: "r-failover",
+        stream: true,
+        attempts: [
+          { providerId: "openai", modelId: "gpt-5", status: 429, latencyMs: 180 },
+          { providerId: "anthropic", modelId: "claude", status: 200, latencyMs: 820 },
+        ],
+      }),
+      row({ id: "r-synth", synthesized: true, stream: false }),
+    ]
+    render(<GatewayLogViewer />)
+
+    expect(screen.getByTestId("gateway-log-status-bar")).toBeInTheDocument()
+    await user.click(screen.getByTestId("gateway-log-quick-failover"))
+    expect(lastFilter).toEqual(expect.objectContaining({ quickFilter: "failover" }))
+
+    await user.click(screen.getAllByRole("button", { name: "logRowDetailAria" })[0])
+    const waterfall = await screen.findByTestId("gateway-log-waterfall")
+    expect(waterfall).toBeInTheDocument()
+
+    await user.click(screen.getByTestId("gateway-log-clear-filters"))
+    expect(lastFilter).not.toHaveProperty("quickFilter")
+  })
+
+  it("keeps a visible waterfall bar for a tiny/0ms second attempt behind a dominant first attempt", async () => {
+    const user = userEvent.setup()
+    mockSummary.mockReturnValue({
+      requests: 1,
+      errors: 0,
+      cancelled: 0,
+      unknownLatencyCount: 0,
+      inputTokens: 10,
+      outputTokens: 20,
+      avgLatencyMs: 10000,
+    })
+    liveRows = [
+      row({
+        id: "r-dom",
+        attempts: [
+          { providerId: "openai", modelId: "gpt-5", status: 504, latencyMs: 10_000 },
+          { providerId: "anthropic", modelId: "claude", status: 200, latencyMs: 0 },
+        ],
+      }),
+    ]
+    render(<GatewayLogViewer />)
+    await user.click(screen.getByRole("button", { name: "logRowDetailAria" }))
+    const wf = await screen.findByTestId("gateway-log-waterfall")
+    const bars = wf.querySelectorAll("[style*='width']")
+    expect(bars).toHaveLength(2)
+    expect((bars[1] as HTMLElement).style.width).toBe("6%")
+
+    // Clicking the row body itself toggles collapse cleanly.
+    await user.click(screen.getByText("fast"))
+    expect(screen.queryByTestId("gateway-log-detail-r-dom")).not.toBeInTheDocument()
+  })
 })

@@ -57,14 +57,27 @@ import { subscribeDeploymentSource } from "@/lib/identity/deployment-source"
 import { loadOrgSwitchSnapshot, type OrgSwitchSnapshot } from "@/lib/identity/org-switch"
 import { requestCloudSignIn } from "@/lib/identity/sign-in-request"
 import { UserBindingRegistry } from "@/lib/identity/user-binding"
+import { cn } from "@/lib/utils"
 
 import type { UserBindingRow } from "@/lib/accounts/account-db"
+
+export interface CloudAccountBlockDeps {
+  loadSnapshot?: (localAccountId: string) => Promise<OrgSwitchSnapshot>
+  readLastKnown?: (
+    localAccountId: string,
+    state: CloudSessionState
+  ) => Promise<UserBindingRow | null>
+  readOrgName?: (orgId: string) => Promise<string | null>
+  requestSignIn?: (localAccountId: string) => void
+}
 
 export interface CloudAccountBlockProps {
   /** The profile the runtime serves. The block reads and acts for it only. */
   localAccountId: string | null
   /** Open this profile's cloud identity page (the manager's Identity tab). */
   onOpenIdentity: () => void
+  /** Optional seam for Storybook and tests. Production omits this. */
+  deps?: CloudAccountBlockDeps
 }
 
 /** Where this profile stands with its cloud deployment, in one word. */
@@ -165,14 +178,20 @@ function hostOf(baseUrl: string): string {
   }
 }
 
-export function CloudAccountBlock({ localAccountId, onOpenIdentity }: CloudAccountBlockProps) {
+export function CloudAccountBlock({
+  localAccountId,
+  onOpenIdentity,
+  deps = {},
+}: CloudAccountBlockProps) {
   const t = useTranslations("settings.account.cloud")
   const [reading, setReading] = useState<CloudReading | null>(null)
   const [failure, setFailure] = useState<{ localAccountId: string; message: string } | null>(null)
   const requestRef = useRef(0)
   const servedRef = useRef(localAccountId)
+  const depsRef = useRef(deps)
   useEffect(() => {
     servedRef.current = localAccountId
+    depsRef.current = deps
   })
 
   const load = useCallback(async () => {
@@ -183,11 +202,19 @@ export function CloudAccountBlock({ localAccountId, onOpenIdentity }: CloudAccou
     // profile it was taken for is still the one served.
     const current = () => request === requestRef.current && servedRef.current === requestedFor
     try {
-      const snapshot = await loadOrgSwitchSnapshot(requestedFor)
-      const lastKnown = await readLastKnown(requestedFor, snapshot.state)
+      const snapshot = await (depsRef.current.loadSnapshot ?? loadOrgSwitchSnapshot)(requestedFor)
+      const lastKnown = await (depsRef.current.readLastKnown ?? readLastKnown)(
+        requestedFor,
+        snapshot.state
+      )
       const orgId =
         snapshot.state.status === "active" ? snapshot.state.identity.orgId : lastKnown?.orgId
-      const orgName = await resolveOrgName(snapshot, orgId)
+      const orgName =
+        orgId && depsRef.current.readOrgName
+          ? (snapshot.memberships?.find((row) => row.orgId === orgId)?.orgName ??
+              (await depsRef.current.readOrgName(orgId))) ||
+            null
+          : await resolveOrgName(snapshot, orgId)
       if (!current()) return
       setReading({ localAccountId: requestedFor, snapshot, lastKnown, orgName })
       setFailure(null)
@@ -341,8 +368,8 @@ export function CloudAccountBlock({ localAccountId, onOpenIdentity }: CloudAccou
 
   const signIn = () => {
     if (!localAccountId) return
-    if (discovery.status === "official") {
-      requestCloudSignIn(localAccountId)
+    if (discovery.status === "official" || discovery.status === "ready") {
+      ;(depsRef.current.requestSignIn ?? requestCloudSignIn)(localAccountId)
       return
     }
     onOpenIdentity()
@@ -356,6 +383,33 @@ export function CloudAccountBlock({ localAccountId, onOpenIdentity }: CloudAccou
     error: t("status.error"),
     "other-deployment": t("status.otherDeployment"),
   }[standing]
+
+  const statusDotClass = {
+    "signed-in": "bg-emerald-500",
+    "signed-out": "bg-muted-foreground/50",
+    reauth: "bg-amber-500",
+    offline: "bg-sky-500",
+    error: "bg-destructive",
+    "other-deployment": "bg-amber-500",
+  }[standing]
+
+  const statusPillClass = {
+    "signed-in": "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    "signed-out": "border-border/80 bg-muted/40 text-muted-foreground",
+    reauth: "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+    offline: "border-sky-500/30 bg-sky-500/10 text-sky-800 dark:text-sky-300",
+    error: "border-destructive/30 bg-destructive/10 text-destructive",
+    "other-deployment": "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+  }[standing]
+
+  const deploymentDotClass =
+    discovery.status === "official"
+      ? "bg-emerald-500"
+      : discovery.status === "ready"
+        ? "bg-primary"
+        : discovery.status === "unavailable"
+          ? "bg-destructive"
+          : "bg-muted-foreground/40"
 
   return (
     <SettingsBlock
@@ -384,15 +438,30 @@ export function CloudAccountBlock({ localAccountId, onOpenIdentity }: CloudAccou
         </div>
       }
     >
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+      <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-xs">
         <dt className="text-muted-foreground">{t("deploymentLabel")}</dt>
-        <dd className="min-w-0 truncate" data-testid="account-cloud-deployment">
-          {deployment}
+        <dd className="flex min-w-0 items-center gap-1.5" data-testid="account-cloud-deployment">
+          <span
+            className={cn("size-1.5 shrink-0 rounded-full", deploymentDotClass)}
+            aria-hidden="true"
+          />
+          <span className="truncate font-medium">{deployment}</span>
         </dd>
         <dt className="text-muted-foreground">{t("statusLabel")}</dt>
         <dd>
           {/* Announced as text, so a change of standing never rests on colour. */}
-          <span role="status" data-testid="account-cloud-status">
+          <span
+            role="status"
+            data-testid="account-cloud-status"
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium",
+              statusPillClass
+            )}
+          >
+            <span
+              className={cn("size-1.5 shrink-0 rounded-full", statusDotClass)}
+              aria-hidden="true"
+            />
             {statusText}
           </span>
         </dd>

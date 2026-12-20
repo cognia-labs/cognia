@@ -3,23 +3,9 @@
 /**
  * Settings → Gateway → Listener — where the gateway binds and who may reach it.
  *
- * `GatewayState` splits its config in two: request-time fields (timeouts, retry
- * policy, model exposure, per-key limits) are read live on every request, while
- * bind-time fields — port, interface, allowlist, the global rate limit — are
- * snapshotted when the listener starts and do nothing until it is restarted.
- *
- * Each bind-time field carries a `BindTimeBadge`, and the restart itself lives
- * in the section-level banner, driven by Rust's `pendingRestartFields`. This
- * panel used to track "dirty" itself: the allowlist flag died with the panel
- * on navigation, the interface comparison read a status field Rust filled from
- * the *saved* config (so it cleared on the next status read), and the global
- * rate limit sat on the Reliability panel under an "applies immediately"
- * badge while Rust only read it at bind.
- *
- * The two allowlist warnings carry their own fix. An empty list refuses this
- * machine too, so its alert restores loopback in one click; a LAN bind whose
- * list only admits loopback offers each private IPv4 range as a one-click
- * add — individually, so the list stays as tight as the LAN warning asks.
+ * Leads with a live inbound network topology & security posture strip
+ * (`Callers → IP allowlist → Listener bind → Public origin`) followed by the
+ * listener bind settings and access control fields.
  */
 
 import { useCallback, useState } from "react"
@@ -33,13 +19,14 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { isValidAllowlistEntry, isValidPublicOrigin } from "@/lib/gateway/config-schema"
+import { cn } from "@/lib/utils"
 import { type GatewayBindInterface } from "@/types/gateway"
 
-import { ChipInput } from "../shared/chip-input"
-import { BindTimeBadge } from "../shared/bind-time-badge"
 import { DeferredTextInput } from "../../common/deferred-text-input"
 import { NumberRow } from "../../common/number-row"
 import type { GatewayPanelContext } from "../gateway-section"
+import { BindTimeBadge } from "../shared/bind-time-badge"
+import { ChipInput } from "../shared/chip-input"
 import { GatewayPanelSection, GatewayPanelStack } from "../shared/panel-section"
 
 export interface GatewayListenerPanelProps {
@@ -64,8 +51,6 @@ export function allowlistIsLoopbackOnly(allowlist: readonly string[]): boolean {
 export function GatewayListenerPanel({ ctx }: GatewayListenerPanelProps) {
   const t = useTranslations("settings.gateway")
   const { config, persist, pendingRestartFields } = ctx
-  // A malformed public origin is refused by the Rust config validator, which
-  // would surface as an opaque toast. Catch it here and say which field.
   const [publicOriginError, setPublicOriginError] = useState(false)
 
   const commitPublicOrigin = useCallback(
@@ -75,20 +60,73 @@ export function GatewayListenerPanel({ ctx }: GatewayListenerPanelProps) {
         return
       }
       setPublicOriginError(false)
-      // Empty means unset, and `null` is what the Rust `Option<String>` reads.
       void persist({ publicOrigin: next.trim() === "" ? null : next.trim() })
     },
     [persist]
   )
 
   const lan = config.bindInterface === "lan"
-  // Rust admits a connection only when an entry matches, so an empty list
-  // refuses every caller — this machine included.
   const allowlistEmpty = config.allowlist.length === 0
   const lanUnreachable = lan && allowlistIsLoopbackOnly(config.allowlist)
+  const bindPending =
+    pendingRestartFields.includes("port") || pendingRestartFields.includes("bindInterface")
+
+  const posture = allowlistEmpty
+    ? { variant: "destructive" as const, label: t("postureEmpty"), tone: "danger" as const }
+    : lanUnreachable
+      ? { variant: "warning" as const, label: t("postureLanBlocked"), tone: "warn" as const }
+      : lan
+        ? { variant: "secondary" as const, label: t("postureLanSafe"), tone: "ok" as const }
+        : { variant: "success" as const, label: t("postureLocal"), tone: "ok" as const }
 
   return (
     <GatewayPanelStack>
+      <div className="space-y-2" data-testid="gateway-listener-topology">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-medium">{t("topologyHeading")}</span>
+          <Badge variant={posture.variant} className="text-[10px]">
+            {posture.label}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/45 p-3 text-xs">
+          <TopologyNode
+            label={t("topologyCaller")}
+            value={lan ? t("topologyCallerLan") : "127.0.0.1"}
+          />
+          <span className="text-muted-foreground" aria-hidden>
+            →
+          </span>
+          <TopologyNode
+            label={t("topologyAllowlist")}
+            value={
+              allowlistEmpty
+                ? t("topologyAllowlistEmpty")
+                : t("topologyAllowlistCount", {
+                    count: config.allowlist.length,
+                    first: config.allowlist[0],
+                  })
+            }
+            tone={posture.tone}
+          />
+          <span className="text-muted-foreground" aria-hidden>
+            →
+          </span>
+          <TopologyNode
+            label={t("topologyListener")}
+            value={`${lan ? "0.0.0.0" : "127.0.0.1"}:${config.port}`}
+            tone={bindPending ? "warn" : "ok"}
+          />
+          {config.publicOrigin ? (
+            <>
+              <span className="text-muted-foreground" aria-hidden>
+                →
+              </span>
+              <TopologyNode label={t("topologyOrigin")} value={config.publicOrigin} />
+            </>
+          ) : null}
+        </div>
+      </div>
+
       <GatewayPanelSection title={t("listenerHeading")} description={t("listenerHelp")}>
         <NumberRow
           id="gw-port"
@@ -106,10 +144,6 @@ export function GatewayListenerPanel({ ctx }: GatewayListenerPanelProps) {
             <Label id="gw-bind-interface-label">{t("bindInterface")}</Label>
             <BindTimeBadge field="bindInterface" pending={pendingRestartFields} />
           </div>
-          {/* Spaced, not joined: the two labels carry their addresses and need
-              ~340px side by side, so a narrow pane wraps them — which reads as
-              two options when they are separate chips and as a broken control
-              when they are one segmented bar. */}
           <ToggleGroup
             type="single"
             variant="outline"
@@ -193,6 +227,7 @@ export function GatewayListenerPanel({ ctx }: GatewayListenerPanelProps) {
               <AlertDescription className="flex w-full flex-col gap-2">
                 <p>{t("allowlistEmpty")}</p>
                 <Button
+                  type="button"
                   size="sm"
                   variant="outline"
                   className="self-start"
@@ -213,6 +248,7 @@ export function GatewayListenerPanel({ ctx }: GatewayListenerPanelProps) {
                   {PRIVATE_LAN_RANGES.map((range) => (
                     <Button
                       key={range}
+                      type="button"
                       size="sm"
                       variant="outline"
                       className="font-mono text-xs"
@@ -242,5 +278,28 @@ export function GatewayListenerPanel({ ctx }: GatewayListenerPanelProps) {
         />
       </GatewayPanelSection>
     </GatewayPanelStack>
+  )
+}
+
+function TopologyNode({
+  label,
+  value,
+  tone = "ok",
+}: {
+  label: string
+  value: string
+  tone?: "ok" | "warn" | "danger"
+}) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 flex-col gap-0.5 rounded-md border bg-card px-2.5 py-1.5",
+        tone === "warn" && "border-warning/60",
+        tone === "danger" && "border-destructive/60"
+      )}
+    >
+      <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>
+      <span className="max-w-48 truncate font-mono text-xs font-medium">{value}</span>
+    </div>
   )
 }

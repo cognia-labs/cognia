@@ -25,6 +25,8 @@ jest.mock("next/navigation", () => ({
 // The overview stub re-exposes the shell's own callbacks so the start/stop and
 // config-write paths stay covered without dragging the real panel in.
 jest.mock("./panels/overview-panel", () => ({
+  gatewayClientOrigin: (cfg: GatewayConfig, st: GatewayStatus | null) =>
+    cfg.publicOrigin?.trim().replace(/\/+$/, "") || `http://127.0.0.1:${st?.boundPort ?? cfg.port}`,
   GatewayOverviewPanel: ({
     ctx,
     onToggleEnabled,
@@ -113,13 +115,13 @@ jest.mock("./gateway-keys-card", () => ({
     </div>
   ),
 }))
-jest.mock("./panels/reliability-panel", () => ({
-  GatewayReliabilityPanel: () => <div data-testid="panel-reliability" />,
+jest.mock("./panels/connect-panel", () => ({
+  GatewayConnectPanel: () => <div data-testid="panel-connect" />,
 }))
 const mockRefreshCooldownError = jest.fn()
-jest.mock("./panels/upstream-panel", () => ({
-  GatewayUpstreamPanel: ({ onRefreshCooldowns }: { onRefreshCooldowns: () => Promise<void> }) => (
-    <div data-testid="panel-upstream">
+jest.mock("./panels/routing-panel", () => ({
+  GatewayRoutingPanel: ({ onRefreshCooldowns }: { onRefreshCooldowns: () => Promise<void> }) => (
+    <div data-testid="panel-routing">
       <button
         type="button"
         onClick={() => void onRefreshCooldowns().catch(mockRefreshCooldownError)}
@@ -386,9 +388,9 @@ describe("GatewaySection", () => {
   })
 
   it("propagates manual cooldown refresh failures so the panel can report them", async () => {
-    searchString = "gatewayPanel=upstream"
+    searchString = "gatewayPanel=routing"
     render(<GatewaySection />)
-    await screen.findByTestId("panel-upstream")
+    await screen.findByTestId("panel-routing")
     const error = new Error("cooldowns unavailable")
     mockListCooldowns.mockRejectedValueOnce(error)
     await userEvent.click(screen.getByRole("button", { name: "refresh parked accounts" }))
@@ -396,10 +398,12 @@ describe("GatewaySection", () => {
   })
 
   it.each([
+    ["connect", "panel-connect"],
     ["listener", "panel-listener"],
     ["keys", "panel-keys"],
-    ["reliability", "panel-reliability"],
-    ["upstream", "panel-upstream"],
+    ["routing", "panel-routing"],
+    ["reliability", "panel-routing"],
+    ["upstream", "panel-routing"],
     ["exposure", "panel-exposure"],
     ["custom", "panel-custom"],
     ["logs", "panel-logs"],
@@ -423,9 +427,9 @@ describe("GatewaySection", () => {
     render(<GatewaySection />)
     await screen.findByTestId("panel-overview")
 
-    await user.click(screen.getByTestId("gateway-nav-item-upstream"))
+    await user.click(screen.getByTestId("gateway-nav-item-routing"))
 
-    expect(replace).toHaveBeenCalledWith("?gatewayPanel=upstream", { scroll: false })
+    expect(replace).toHaveBeenCalledWith("?gatewayPanel=routing", { scroll: false })
   })
 
   it("preserves unrelated query params when switching panels", async () => {
@@ -461,23 +465,23 @@ describe("GatewaySection", () => {
     expect(mockGetStatus).toHaveBeenCalled()
   })
 
-  it("badges the upstream panel with the parked-key count from any panel", async () => {
+  it("badges the routing panel with the parked-key count from any panel", async () => {
     mockListCooldowns.mockResolvedValue([
       { providerId: "openai", keyHint: "…1", untilMs: 0, permanent: false, reason: "429" },
       { providerId: "groq", keyHint: "…2", untilMs: 0, permanent: false, reason: "429" },
     ])
     render(<GatewaySection />)
 
-    expect(await screen.findByTestId("gateway-nav-badge-upstream")).toHaveTextContent("2")
+    expect(await screen.findByTestId("gateway-nav-badge-routing")).toHaveTextContent("2")
   })
 
-  it("uses a destructive upstream badge when any cooldown is permanent", async () => {
+  it("uses a destructive routing badge when any cooldown is permanent", async () => {
     mockListCooldowns.mockResolvedValue([
       { providerId: "openai", keyHint: "…1", untilMs: 0, permanent: true, reason: "revoked" },
     ])
     render(<GatewaySection />)
 
-    expect(await screen.findByTestId("gateway-nav-badge-upstream")).toHaveAttribute(
+    expect(await screen.findByTestId("gateway-nav-badge-routing")).toHaveAttribute(
       "data-variant",
       "destructive"
     )
@@ -487,7 +491,7 @@ describe("GatewaySection", () => {
     render(<GatewaySection />)
     await screen.findByTestId("panel-overview")
 
-    expect(screen.queryByTestId("gateway-nav-badge-upstream")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("gateway-nav-badge-routing")).not.toBeInTheDocument()
   })
 
   it("renders the mobile nav trigger for the sub-md layout", async () => {
@@ -663,7 +667,11 @@ describe("GatewaySection", () => {
       render(<GatewaySection />)
 
       expect(await screen.findByTestId("gateway-nav-badge-listener")).toHaveTextContent("!")
-      expect(screen.getByTestId("gateway-nav-badge-reliability")).toHaveTextContent("!")
+      expect(screen.getByTestId("gateway-nav-badge-routing")).toHaveTextContent("!")
+      expect(screen.getByTestId("gateway-nav-badge-routing")).toHaveAttribute(
+        "aria-label",
+        "nav.badgeRestartRequiredAria"
+      )
       // The raw editor can change any field but owns none of them.
       expect(screen.queryByTestId("gateway-nav-badge-custom")).not.toBeInTheDocument()
     })
@@ -892,6 +900,60 @@ describe("GatewaySection", () => {
       })
 
       expect(mockGetStatus).not.toHaveBeenCalled()
+    })
+
+    it("surfaces persistent header endpoint copy, header start/stop toggle, localized restart diffs, and combined routing badge", async () => {
+      const user = userEvent.setup()
+      const writeText = jest.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+      mockGetConfig.mockResolvedValue(config({ enabled: true, port: 49000, bindInterface: "lan" }))
+      mockGetStatus.mockResolvedValue(
+        status({
+          running: true,
+          boundPort: 47823,
+          bindInterface: "loopback",
+          pendingRestartFields: ["port", "bindInterface", "connectTimeoutSecs"],
+        })
+      )
+      mockListCooldowns.mockResolvedValue([
+        { providerId: "openai", keyHint: "…1", untilMs: 0, permanent: false, reason: "429" },
+      ])
+      render(<GatewaySection />)
+
+      const epBtn = await screen.findByTestId("gateway-header-endpoint")
+      expect(epBtn).toHaveTextContent("http://127.0.0.1:47823")
+      await user.click(epBtn)
+      expect(writeText).toHaveBeenCalledWith("http://127.0.0.1:47823")
+
+      const diffs = screen.getByTestId("gateway-restart-diffs")
+      expect(diffs).toHaveTextContent("47823")
+      expect(diffs).toHaveTextContent("49000")
+      expect(diffs).toHaveTextContent("bindLoopback")
+      expect(diffs).toHaveTextContent("bindLan")
+
+      expect(screen.getByTestId("gateway-nav-badge-routing")).toHaveAttribute(
+        "aria-label",
+        "nav.badgeParkedKeysAria:1 · nav.badgeRestartRequiredAria"
+      )
+
+      await user.click(screen.getByTestId("gateway-header-toggle"))
+      await waitFor(() => expect(mockStop).toHaveBeenCalled())
+    })
+
+    it("explains why the header Start button is disabled without a key and resets scroll on panel change", async () => {
+      mockGetStatus.mockResolvedValue(status({ running: false, hasToken: false }))
+      const { rerender } = render(<GatewaySection />)
+
+      const toggleBtn = await screen.findByTestId("gateway-header-toggle")
+      expect(toggleBtn).toBeDisabled()
+      expect(toggleBtn).toHaveAttribute("title", "requiresKey")
+
+      const body = screen.getByTestId("gateway-panel-body")
+      body.scrollTop = 320
+      searchString = "gatewayPanel=logs"
+      rerender(<GatewaySection />)
+      await screen.findByTestId("panel-logs")
+      expect(body.scrollTop).toBe(0)
     })
   })
 })

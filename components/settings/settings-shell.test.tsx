@@ -6,8 +6,9 @@
  * section components) are stubbed so the test isolates shell routing/branching.
  */
 
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useUIStore } from "@/stores/ui/ui-store"
 
 let mockSection = "appearance"
 const replace = jest.fn()
@@ -472,5 +473,22 @@ describe("SettingsShell — section view telemetry (audit F06)", () => {
       source: "deep_link",
       reachable: true,
     })
+  })
+})
+
+describe("SettingsShell — in-shell pendingSettingsRequest (G01)", () => {
+  beforeEach(() => {
+    replace.mockClear()
+    mockSection = "about"
+    useUIStore.getState().clearPendingSettings()
+  })
+
+  it("switches immediately when requestOpenSettings targets another section from inside Settings", () => {
+    render(<SettingsShell />)
+    act(() => {
+      useUIStore.getState().requestOpenSettings("updates")
+    })
+    expect(replace).toHaveBeenCalledWith("/settings?section=updates", { scroll: false })
+    expect(useUIStore.getState().pendingSettingsRequest).toBeNull()
   })
 })

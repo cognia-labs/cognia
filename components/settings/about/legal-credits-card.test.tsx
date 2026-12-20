@@ -23,9 +23,13 @@ describe("<LegalCreditsCard />", () => {
     expect(screen.getByTestId("copyright-line")).not.toHaveTextContent("–")
   })
 
-  it("links to license, privacy, and terms", () => {
+  it("links to AGPL-3.0 license, privacy, and terms using semantic anchors (G04, G14)", () => {
     render(<LegalCreditsCard currentYear={2026} />)
-    fireEvent.click(screen.getByTestId("view-license"))
+    expect(screen.getByTestId("license-badge")).toHaveTextContent("AGPL-3.0")
+    const license = screen.getByTestId("view-license")
+    expect(license.tagName).toBe("A")
+    expect(license).toHaveAttribute("href", LICENSE_URL)
+    fireEvent.click(license)
     expect(openExternalMock).toHaveBeenCalledWith(LICENSE_URL)
     fireEvent.click(screen.getByTestId("view-privacy"))
     expect(openExternalMock).toHaveBeenCalledWith(PRIVACY_URL)
