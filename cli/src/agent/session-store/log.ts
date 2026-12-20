@@ -282,6 +282,10 @@ export function createSessionMaterializer(
     }
   }
 
+  // A snapshot owns every object it returns. The fold keeps mutating its own
+  // tool calls (`resultText`, `isError`) and permission entries (`decision`) as
+  // later envelopes arrive, so handing those out would let a handle's `turns`
+  // and `permissions`, captured at open, change under replay and export.
   const snapshot = (): MaterializedSession => {
     // Splice assistant turns in after their matching user turn, in turn order.
     const assembled: CanonicalTurn[] = []
@@ -298,7 +302,7 @@ export function createSessionMaterializer(
           turnId: `${turnId}:assistant`,
           role: "assistant",
           text,
-          ...(calls.length > 0 ? { toolCalls: calls } : {}),
+          ...(calls.length > 0 ? { toolCalls: calls.map((call) => ({ ...call })) } : {}),
           at: assistantAt.get(turnId),
           ...(turnUsage
             ? {
@@ -328,8 +332,8 @@ export function createSessionMaterializer(
 
     return {
       turns: assembled,
-      permissions: [...permissions],
-      checkpoints: [...checkpoints],
+      permissions: permissions.map((entry) => ({ ...entry })),
+      checkpoints: checkpoints.map((entry) => ({ ...entry })),
       ...(usage ? { usage: { ...usage } } : {}),
       lastAssistantText,
     }

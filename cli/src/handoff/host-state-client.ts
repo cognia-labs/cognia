@@ -625,32 +625,30 @@ export async function attachLocalHost(
   const bufferedAgentEvents: AgentEventEnvelope[] = []
   let snapshotReady = false
   let initialRecordPersisted = false
-  const BINDING_CHECK_THROTTLE_MS = 500
-  let lastBindingCheckedAt = 0
-  let lastBindingActive = true
+  // The verdict for the attachment file as it was when last read, keyed by the
+  // file's identity. Streaming tokens check the binding on every event; a stat
+  // is cheap, a read + JSON.parse per chunk is not. Any detach (unlink) or
+  // re-attach (an atomic rename: a new inode) changes the identity, so the
+  // very next event re-reads instead of trusting a verdict a timer kept alive.
+  let cachedBinding: { identity: string; active: boolean } | null = null
   const isBindingActive = (forceCheck = false): boolean => {
     if (options.signal?.aborted) return false
     if (!initialRecordPersisted) return true
-    // Injected test readers observe synchronous in-memory mutations immediately;
-    // on real disk, throttle binding verification so high-frequency streaming
-    // tokens do not trigger sync readFileSync + JSON.parse on every chunk.
-    const now = Date.now()
-    if (
-      !forceCheck &&
-      !deps.readFile &&
-      lastBindingCheckedAt > 0 &&
-      now - lastBindingCheckedAt < BINDING_CHECK_THROTTLE_MS
-    ) {
-      return lastBindingActive
-    }
     try {
+      // Injected readers (tests, incognito's in-memory record) have no file
+      // identity to key on and are cheap: read them every time.
+      if (deps.readFile) return sameAttachedBinding(readAttachedHost(deps), record)
+      const identity = attachedHostFileIdentity(deps)
+      if (identity === null) {
+        cachedBinding = null
+        return false
+      }
+      if (!forceCheck && cachedBinding?.identity === identity) return cachedBinding.active
       const active = sameAttachedBinding(readAttachedHost(deps), record)
-      lastBindingCheckedAt = now
-      lastBindingActive = active
+      cachedBinding = { identity, active }
       return active
     } catch {
-      lastBindingCheckedAt = now
-      lastBindingActive = false
+      cachedBinding = null
       return false
     }
   }
@@ -756,6 +754,21 @@ export async function attachLocalHost(
     options.onAgentEvent?.(event)
   }
   return { record, client, snapshot, subscriptions }
+}
+
+/**
+ * Identity of `attached-host.json` on disk, or `null` when it is gone. Every
+ * writer replaces the file atomically (new inode); nanosecond mtime, ctime and
+ * size also catch a writer that rewrites it in place.
+ */
+function attachedHostFileIdentity(deps: HostStateCommandDeps): string | null {
+  try {
+    const stat = fs.statSync(attachedHostStatePath(deps.home), { bigint: true })
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+    throw error
+  }
 }
 
 export function detachLocalHost(deps: HostStateCommandDeps = {}): void {

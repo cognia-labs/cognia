@@ -7,6 +7,7 @@ import type {
 
 import {
   appendEnvelopes,
+  createSessionMaterializer,
   decodeEventLog,
   encodeEnvelope,
   materializeSession,
@@ -263,6 +264,40 @@ describe("materializeSession", () => {
       checkpoints: [],
       lastAssistantText: "",
     })
+  })
+
+  it("never lets a later fold mutate a snapshot it already handed out", () => {
+    const materializer = createSessionMaterializer([
+      envelope({ kind: "user-input", text: "run it" }, "t1"),
+      envelope(
+        { kind: "tool-call", toolName: "Bash", input: { command: "ls" }, toolCallId: "c1" },
+        "t1"
+      ),
+      envelope({ kind: "permission-request", requestId: "p1", toolName: "Bash" }, "t1"),
+    ])
+    const opened = materializer.snapshot()
+    const openedCopy = structuredClone(opened)
+
+    // A resumed turn keeps appending under the same turnId: a result for the
+    // call already seen, a second call, and the decision for the old request.
+    materializer.apply([
+      envelope({ kind: "tool-result", toolName: "Bash", toolCallId: "c1", result: "ok" }, "t1"),
+      envelope(
+        { kind: "tool-call", toolName: "Read", input: { path: "a" }, toolCallId: "c2" },
+        "t1"
+      ),
+      envelope({ kind: "permission-resolved", requestId: "p1", behavior: "allow" }, "t1"),
+      envelope({ kind: "checkpoint", checkpointId: "cp1" }, "t1"),
+    ])
+
+    expect(opened).toEqual(openedCopy)
+    const latest = materializer.snapshot()
+    expect(latest.turns[1]?.toolCalls).toEqual([
+      { callId: "c1", toolName: "Bash", input: { command: "ls" }, resultText: "ok" },
+      { callId: "c2", toolName: "Read", input: { path: "a" } },
+    ])
+    expect(latest.permissions[0]?.decision).toBe("allow")
+    expect(latest.checkpoints).toHaveLength(1)
   })
 
   it("folds thousands of tool calls and results in linear time (A25)", () => {

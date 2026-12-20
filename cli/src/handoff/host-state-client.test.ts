@@ -1,3 +1,7 @@
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
 import {
   createEmptyHostStateSession,
   hostStateDigest,
@@ -594,6 +598,148 @@ describe("local HostState attach client", () => {
     expect(readAttachedHost(io)).toBeNull()
     expect(onSnapshot).toHaveBeenCalledTimes(1)
   })
+})
+
+describe("attached binding on disk", () => {
+  const tempHomes: string[] = []
+  afterAll(() => {
+    for (const dir of tempHomes) fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  test.each(["detach", "re-attach"] as const)(
+    "never forwards an agent event once another process ran %s",
+    async (change) => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-binding-"))
+      tempHomes.push(home)
+      const endpointFile = path.join(home, "cli-endpoint.json")
+      fs.writeFileSync(
+        endpointFile,
+        JSON.stringify({ baseUrl: "http://127.0.0.1:47823", devToken: "tok" })
+      )
+      const controller = new AbortController()
+      const envelope = (seq: number) => ({
+        schemaVersion: 1,
+        eventId: `event-${seq}`,
+        sequence: seq,
+        sessionId: "session-a",
+        runId: "run-1",
+        turnId: "turn-1",
+        attemptId: "attempt-1",
+        hostRef: "host-a",
+        runtime: "anthropic-agent-sdk",
+        timestamp: "2026-08-14T00:00:00.000Z",
+        event: { kind: "text-delta", delta: `msg-${seq}` },
+      })
+      const state = createEmptyHostStateSession("target-a", "session-a")
+      let releaseSecondPoll!: () => void
+      const secondPollGate = new Promise<void>((resolve) => {
+        releaseSecondPoll = resolve
+      })
+      let secondPollStarted!: () => void
+      const secondPollInFlight = new Promise<void>((resolve) => {
+        secondPollStarted = resolve
+      })
+      let thirdPollStarted!: () => void
+      const thirdPollInFlight = new Promise<void>((resolve) => {
+        thirdPollStarted = resolve
+      })
+      let polls = 0
+      const fetcher = jest.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/api/dev/health")) {
+          return { ok: true, status: 200, json: async () => ({ ok: true }) } as Response
+        }
+        if (url.endsWith("/api/dev/host-state/status")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, result: writableStatus() }),
+          } as Response
+        }
+        if (url.endsWith("/api/dev/host-state/snapshot")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              result: {
+                channel: state.channel,
+                hostId: "host-a",
+                hostGeneration: 3,
+                cutHostSeq: 7,
+                revision: state.revision,
+                digest: hostStateDigest(state),
+                state,
+              },
+            }),
+          } as Response
+        }
+        if (url.includes("/api/dev/host-state/agent-events")) {
+          polls += 1
+          if (polls === 2) {
+            secondPollStarted()
+            await secondPollGate
+          }
+          if (polls >= 3) {
+            thirdPollStarted()
+            // Park until the test cancels the attachment, as a real long poll does.
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+                once: true,
+              })
+            })
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, events: [envelope(polls)], cursor: polls, gap: false }),
+          } as Response
+        }
+        throw new Error(`unexpected url ${url}`)
+      })
+      const received: string[] = []
+      let firstDelivered!: () => void
+      const firstEvent = new Promise<void>((resolve) => {
+        firstDelivered = resolve
+      })
+      // Real disk: no injected reader, so the binding check keys on the file.
+      const deps = {
+        home,
+        homedir: home,
+        env: { COGNIA_CLI_ENDPOINT_FILE: endpointFile },
+        fetch: fetcher as unknown as typeof fetch,
+      }
+      const connection = await attachLocalHost(
+        {
+          targetId: "target-a",
+          sessionId: "session-a",
+          signal: controller.signal,
+          onAgentEvent: (event) => {
+            received.push(event.eventId)
+            if (event.eventId === "event-1") firstDelivered()
+          },
+        },
+        deps
+      )
+      await Promise.all([firstEvent, secondPollInFlight])
+
+      const file = attachedHostStatePath(home)
+      if (change === "detach") {
+        detachLocalHost(deps)
+      } else {
+        // Another `/attach` replaces the record atomically, as every writer does.
+        const next = { ...connection.record, attachedAt: connection.record.attachedAt + 1 }
+        fs.writeFileSync(`${file}.tmp`, JSON.stringify(next))
+        fs.renameSync(`${file}.tmp`, file)
+      }
+      // The next event arrives well inside the old 500 ms verdict window.
+      releaseSecondPoll()
+      await thirdPollInFlight
+      controller.abort()
+      await Promise.allSettled(connection.subscriptions)
+
+      expect(received).toEqual(["event-1"])
+    }
+  )
 })
 
 describe("transient host-state files (A04)", () => {
