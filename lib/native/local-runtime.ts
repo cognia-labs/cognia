@@ -10,13 +10,17 @@
  * status, the Rust-owned live-turn registry, start and restart.
  */
 
+import { APP_VERSION, parseEngine } from "@/lib/app-metadata"
+import { isBrowserOnline } from "@/lib/network/network-snapshot"
 import { isTauri, transport } from "@/lib/tauri"
-import { detectOsFamily } from "@/lib/platform/os"
+import { isCapacitor } from "@/lib/platform/detect"
+import { detectOsFamily, parseOsVersionFromUserAgent } from "@/lib/platform/os"
 import type { LocalRuntimeDiagnostics } from "@/lib/logging/crash-log"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 
 export type { LocalRuntimeDiagnostics }
+export { parseOsVersionFromUserAgent }
 
 interface SyncHealthState {
   lastSyncAt: number | null
@@ -80,20 +84,23 @@ async function readTauriEnv(): Promise<Record<string, unknown>> {
 
 function readWebEnv(): Record<string, unknown> {
   if (typeof navigator === "undefined") {
-    return { runtime: "server" }
+    return { runtime: "server", appVersion: APP_VERSION }
   }
   // `platform` is the resolved OS family, in the same vocabulary the Tauri
   // branch uses, so a report never reads `MacIntel` for an Apple Silicon Mac
-  // (or for an iPad). The frozen `navigator.platform` string is deliberately
-  // NOT kept beside it: `userAgent` is one line above and strictly more
-  // informative, so the raw value would add no evidence and put the very
-  // string this field exists to correct back into a report someone reads.
+  // (or for an iPad). Populating `appVersion`, `osVersion`, `engine`, and
+  // `isCapacitor` prevents ErrorDiagnosticsCard from showing `—` on Web/Mobile (S11).
+  const capacitor = isCapacitor()
   return {
-    runtime: "browser",
+    runtime: capacitor ? "mobile" : "browser",
+    isCapacitor: capacitor,
+    appVersion: APP_VERSION,
+    osVersion: parseOsVersionFromUserAgent(navigator.userAgent),
+    engine: parseEngine(navigator.userAgent) ?? undefined,
     userAgent: navigator.userAgent,
     language: navigator.language,
     platform: detectOsFamily(),
-    online: typeof navigator.onLine === "boolean" ? navigator.onLine : undefined,
+    online: isBrowserOnline(),
   }
 }
 

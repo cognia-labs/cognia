@@ -7,30 +7,11 @@
 // `http` for our representation.
 
 import type { McpServer } from "@cognia/agent-config-types"
-import type { McpImportDraft } from "@/lib/db/mcp-servers"
 import type { McpAgentAdapter } from "./index"
-import { denormalizeMcpEntry, dropInvalidDrafts, normalizeMcpEntry } from "./shared"
+import { parseMcpConfigMap, projectMcpConfigMap } from "./shared"
 
-interface RawCursorConfig {
-  mcpServers?: Record<string, unknown>
-  [key: string]: unknown
-}
-
-function asRoot(value: unknown): RawCursorConfig | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null
-  return value as RawCursorConfig
-}
-
-function parse(value: unknown): McpImportDraft[] {
-  const root = asRoot(value)
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return []
-  const out: McpImportDraft[] = []
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw)
-    if (!norm) continue
-    out.push({ name, transport: norm.transport, config: norm.config })
-  }
-  return dropInvalidDrafts(out)
+function parse(value: unknown) {
+  return parseMcpConfigMap(value)
 }
 
 function project(
@@ -38,23 +19,7 @@ function project(
   servers: McpServer[],
   managedNames?: ReadonlySet<string>
 ): unknown {
-  const root: RawCursorConfig = asRoot(existing) ?? {}
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = Object.create(null)
-
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value
-    }
-  }
-
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: "type",
-    })
-  }
-
-  return { ...root, mcpServers: next }
+  return projectMcpConfigMap(existing, servers, managedNames)
 }
 
 export const CURSOR_AGENT: McpAgentAdapter = {

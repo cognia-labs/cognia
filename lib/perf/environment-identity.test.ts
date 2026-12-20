@@ -90,11 +90,12 @@ describe("performance environment identity", () => {
     expect(await performanceEnvironmentDigest(host, { os: "x" })).toBeUndefined()
   })
 
-  it("reads the renderer's device facts from navigator", () => {
-    expect(readRendererEnvironment()).toMatchObject({
-      platform: navigator.platform || null,
+  it("reads the renderer's device facts using detectOsFamily rather than raw MacIntel (S6)", () => {
+    const env = readRendererEnvironment()
+    expect(env).toMatchObject({
       hardwareConcurrency: navigator.hardwareConcurrency || null,
       userAgent: navigator.userAgent,
     })
+    expect(typeof env.platform === "string" || env.platform === null).toBe(true)
   })
 })

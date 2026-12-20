@@ -12,9 +12,9 @@
  * without an impure read in the render body.
  */
 
-import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { InboxChip } from "./inbox-chip"
+import { useSharedNow } from "@/hooks/use-shared-now"
 import { isOverdue } from "@/lib/connectors/sla"
 import type { ConversationStatus } from "@/lib/db/conversation-overrides"
 
@@ -41,13 +41,10 @@ function humanizeRemaining(ms: number): string {
 
 export function SlaBadge({ nextResponseDueAt, status, escalatedStep }: SlaBadgeProps) {
   const t = useTranslations("inbox.sla")
-  const [now, setNow] = useState<number>(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(id)
-  }, [])
+  const active = Boolean(nextResponseDueAt) && status !== "resolved"
+  const now = useSharedNow(30_000, active)
 
-  if (!nextResponseDueAt || status === "resolved") return null
+  if (!active || !nextResponseDueAt) return null
 
   const overdue = isOverdue({ nextResponseDueAt, status }, now)
   const remaining = nextResponseDueAt - now

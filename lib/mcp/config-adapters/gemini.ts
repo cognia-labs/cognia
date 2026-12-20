@@ -11,7 +11,7 @@
 import type { McpServer } from "@cognia/agent-config-types"
 import type { McpImportDraft } from "@/lib/db/mcp-servers"
 import type { McpAgentAdapter } from "./index"
-import { dropInvalidDrafts, normalizeMcpEntry } from "./shared"
+import { dropInvalidDrafts, normalizeMcpEntry, projectMcpConfigMap } from "./shared"
 
 interface RawGeminiConfig {
   mcpServers?: Record<string, unknown>
@@ -71,21 +71,7 @@ function project(
   servers: McpServer[],
   managedNames?: ReadonlySet<string>
 ): unknown {
-  const root: RawGeminiConfig = asRoot(existing) ?? {}
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = Object.create(null)
-
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value
-    }
-  }
-
-  for (const server of servers) {
-    next[server.name] = emit(server)
-  }
-
-  return { ...root, mcpServers: next }
+  return projectMcpConfigMap(existing, servers, managedNames, { emitEntry: emit })
 }
 
 export const GEMINI_AGENT: McpAgentAdapter = {

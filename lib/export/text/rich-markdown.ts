@@ -20,6 +20,7 @@ import {
   stripPromptPreambleFromParts,
 } from "@/lib/chat/prompt-preamble"
 import type { ExportLabels } from "@/lib/export/labels"
+import { isWithheldMessage, stripAnonymousPartFields as stripPartPrivateFields } from "../jsonl"
 
 export interface RichExportData {
   session: ChatSession
@@ -134,43 +135,6 @@ export interface RichJsonExportData extends Pick<
    * strips sender/actor identity and private metadata from every message.
    */
   anonymous?: boolean
-}
-
-function isWithheldMessage(message: StoredMessage): boolean {
-  const marks = (message.metadata as { personalMarks?: unknown } | undefined)?.personalMarks
-  return (
-    Array.isArray(marks) &&
-    marks.some(
-      (mark) =>
-        typeof mark === "object" &&
-        mark !== null &&
-        (mark as { source?: unknown }).source === "withheld"
-    )
-  )
-}
-
-function stripPartPrivateFields(parts: StoredMessage["parts"]): StoredMessage["parts"] {
-  if (!Array.isArray(parts)) return parts
-  return parts.map((part) => {
-    if (!part || typeof part !== "object") return part
-    const record = part as Record<string, unknown>
-    if (
-      !("providerMetadata" in record) &&
-      !("callProviderMetadata" in record) &&
-      !("rawInput" in record) &&
-      !("rawOutput" in record)
-    ) {
-      return part
-    }
-    const {
-      providerMetadata: _pm,
-      callProviderMetadata: _cpm,
-      rawInput: _ri,
-      rawOutput: _ro,
-      ...rest
-    } = record
-    return rest as StoredMessage["parts"][number]
-  })
 }
 
 function sanitizeJsonMessage(

@@ -664,6 +664,30 @@ function maskBody(
     }
     if (object(value)) {
       if (!inToolArgs) {
+        // SystemOne / Google Decisions multimodal input parts carry binary base64 in `data`.
+        const systemOneMediaMimeOk =
+          typeof value.mime_type === "string" &&
+          isValidNonTextMimeType(value.mime_type) &&
+          ((value.type === "image" && value.mime_type.toLowerCase().startsWith("image/")) ||
+            (value.type === "audio" && value.mime_type.toLowerCase().startsWith("audio/")) ||
+            (value.type === "video" && value.mime_type.toLowerCase().startsWith("video/")) ||
+            (value.type === "document" && value.mime_type.toLowerCase() === "application/pdf"))
+        if (
+          effectiveParentField === "input" &&
+          systemOneMediaMimeOk &&
+          typeof value.data === "string" &&
+          KNOWN_BINARY_MAGIC_RE.test(value.data) &&
+          isValidOpaqueBase64(value.data)
+        ) {
+          return Object.fromEntries(
+            Object.entries(value).map(([k, v]) => [
+              k,
+              k === "type" || k === "mime_type" || k === "data"
+                ? v
+                : walk(v, k, false, inDynamicMap, value, effectiveParentField),
+            ])
+          )
+        }
         // Anthropic redacted_thinking carries an opaque vendor blob in `data`.
         if (value.type === "redacted_thinking" && isSafeVendorSignature(value.data)) {
           return Object.fromEntries(

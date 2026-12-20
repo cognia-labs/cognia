@@ -429,9 +429,10 @@ describe("session list gating", () => {
     expect(useSessionsMock).not.toHaveBeenCalled()
   })
 
-  it("runs it once open", () => {
+  it("runs it once open", async () => {
     useSessionsMock.mockClear()
     renderDialog({ open: true })
+    await screen.findByRole("dialog")
     expect(useSessionsMock).toHaveBeenCalledWith(
       expect.objectContaining({ crossWorkspace: true, enabled: true })
     )
@@ -750,6 +751,7 @@ it("feeds embedded aside rows to discovery without relying on main-list exposure
     },
   ]
   renderDialog({ open: true })
+  await screen.findByRole("dialog")
   const ctx = lastSearchOptions().ctx as ReturnType<typeof makeTestContext>
   expect(ctx.sessions.map((s) => s.id)).toEqual(["parent", "aside"])
   const { sessionsProvider } = await import("@/lib/global-search/providers/sessions")
@@ -777,7 +779,7 @@ it("hides empty-query suggestions immediately while a newly typed query is still
   searchState.loading = true
   try {
     renderDialog({ open: true })
-    expect(screen.getByText("Deploy notes")).toBeInTheDocument()
+    expect(await screen.findByText("Deploy notes")).toBeInTheDocument()
 
     const input = screen.getByTestId("global-search-input")
     fireEvent.change(input, { target: { value: "settings" } })

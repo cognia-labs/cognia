@@ -5,6 +5,7 @@
  * availability and consumer grants, performs authenticated requests, and
  * manages approval-gated integration jobs.
  */
+import { passesLuhn } from "@cognia/redact"
 import {
   assertPersonalEgress,
   runPersonalEgressOperation,
@@ -312,22 +313,6 @@ const JSON_OPAQUE_STRING_PAIR_RE =
 const JSON_OPAQUE_ID_NUMBER_PAIR_RE =
   /"(meeting_id|meeting_no|reserve_id|room_id)"(\s*:\s*)([67]\d{18})\b/gi
 const JSON_MEETING_IDS_ARRAY_RE = /"(meeting_ids|reserve_ids|room_ids)"(\s*:\s*)\[([^\]]*)\]/gi
-
-function passesLuhn(digits: string): boolean {
-  let sum = 0
-  let double = false
-  for (let i = digits.length - 1; i >= 0; i--) {
-    let d = digits.charCodeAt(i) - 48
-    if (d < 0 || d > 9) return false
-    if (double) {
-      d *= 2
-      if (d > 9) d -= 9
-    }
-    sum += d
-    double = !double
-  }
-  return sum % 10 === 0
-}
 
 const EMBEDDED_CARD_CANDIDATE_RE = /\b\d(?:[ -]?\d){12,18}\b/g
 

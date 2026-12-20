@@ -4,7 +4,58 @@
  */
 export * from "@cognia/plugin-contract/types/network/proxy"
 
-import type { ProxyRuntimeStatus } from "@cognia/plugin-contract/types/network/proxy"
+import type {
+  ProxyCandidate,
+  ProxyCandidateSource,
+  ProxyClientId,
+  ProxyRuntimeStatus,
+  ProxyTestResult,
+} from "@cognia/plugin-contract/types/network/proxy"
+
+/** Host-extended proxy client ids beyond the frozen plugin-contract union (N2). */
+export type ExtendedProxyClientId =
+  ProxyClientId | "clashx" | "surge" | "sing-box" | "hiddify" | "nekoray" | "proxyman"
+
+/** Host-extended evidence layer union including OS system proxy & boot ENV (N2). */
+export type ExtendedProxyCandidateSource = ProxyCandidateSource | "system" | "env"
+
+export interface ExtendedProxyCandidate extends Omit<ProxyCandidate, "client" | "source"> {
+  client?: ExtendedProxyClientId
+  source?: ExtendedProxyCandidateSource
+}
+
+export interface SystemProxyEndpoint {
+  host: string
+  port: number
+}
+
+export type SystemProxySource =
+  "macos-scutil" | "windows-registry" | "linux-gsettings" | "env" | "none"
+
+export interface SystemProxySnapshot {
+  source: SystemProxySource
+  enabled: boolean
+  http?: SystemProxyEndpoint
+  https?: SystemProxyEndpoint
+  socks?: SystemProxyEndpoint
+  pacUrl?: string
+  bypass: string[]
+}
+
+export type ProxyTestReachability =
+  | "reachable"
+  | "auth-or-method-rejected"
+  | "proxy-auth-required"
+  | "http-error"
+  | "transport-failed"
+
+export interface ExtendedProxyTestResult extends ProxyTestResult {
+  reachability?: ProxyTestReachability
+  dnsMs?: number
+  tcpMs?: number
+  tlsMs?: number
+  ttfbMs?: number
+}
 
 /**
  * A long-lived process that carries the proxy policy in its environment

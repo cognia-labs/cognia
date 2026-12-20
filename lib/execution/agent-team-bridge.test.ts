@@ -177,6 +177,22 @@ describe("AgentTeam ExecutionRun bridge", () => {
       expect(run?.latestSnapshot?.usage).toEqual({ ...usage, costUsd: 0.01 })
     })
 
+    it("says on the snapshot when the spend is a floor", async () => {
+      await ensureAgentTeamExecutionRun(sourceRun)
+      await reportTeamRunUsage(
+        sourceRun.id,
+        { ...usage, costUsd: 0.01, unmeteredTurns: 1, unpricedTurns: 1 },
+        200
+      )
+      const run = await getDb().executionRuns.get(agentTeamExecutionRunId(sourceRun.id))
+      expect(run?.latestSnapshot?.usage).toEqual({
+        ...usage,
+        costUsd: 0.01,
+        unmeteredTurns: 1,
+        unpricedTurns: 1,
+      })
+    })
+
     /** A usage report must never be what creates an execution run. */
     it("does nothing for a run that has no execution run", async () => {
       await reportTeamRunUsage("never-started", usage, 200)

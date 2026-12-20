@@ -168,6 +168,8 @@ export async function reportTeamRunUsage(
           completionTokens: usage.completionTokens,
           totalTokens: usage.totalTokens,
           ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+          ...(usage.unmeteredTurns ? { unmeteredTurns: usage.unmeteredTurns } : {}),
+          ...(usage.unpricedTurns ? { unpricedTurns: usage.unpricedTurns } : {}),
           wallTimeMs: usage.wallTimeMs,
         },
         { ts, visibility: "summary", sourceEventId: `agent-team:${sourceRunId}:usage:${ts}` }

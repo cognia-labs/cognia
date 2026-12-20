@@ -418,6 +418,78 @@ describe("a Python run is addressable", () => {
     isTauriValue = true
   })
 
+  it("does not launch Python after an earlier abort", async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await executeCodeWithSandboxPriority({
+      code: "pass",
+      language: "py",
+      runId: "pre-aborted",
+      signal: controller.signal,
+    })
+    expect(result).toMatchObject({ success: false, exitCode: 130 })
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it("retries an early Stop until the host registers the run and reports its real exit", async () => {
+    jest.useFakeTimers({ doNotFake: ["performance"] })
+    try {
+      const controller = new AbortController()
+      let finish!: (value: unknown) => void
+      mockedInvoke
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve
+            })
+        )
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+      const pending = executeCodeWithSandboxPriority({
+        code: "pass",
+        language: "python",
+        runId: "stop-during-startup",
+        signal: controller.signal,
+        sandboxed: true,
+      })
+      controller.abort()
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(mockedInvoke).toHaveBeenCalledTimes(3)
+      expect(mockedInvoke).toHaveBeenNthCalledWith(3, "canvas_cancel_python", {
+        runId: "stop-during-startup",
+      })
+      finish({ stdout: "partial", stderr: "", exit_code: 130, duration_ms: 20 })
+      await expect(pending).resolves.toMatchObject({ exitCode: 130, stdout: "partial" })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("stops retrying when Python beats Stop to completion", async () => {
+    jest.useFakeTimers({ doNotFake: ["performance"] })
+    try {
+      const controller = new AbortController()
+      mockedInvoke
+        .mockImplementationOnce(async () => {
+          controller.abort()
+          await Promise.resolve()
+          return { stdout: "done", stderr: "", exit_code: 0, duration_ms: 2 }
+        })
+        .mockResolvedValueOnce(false)
+      const result = await executeCodeWithSandboxPriority({
+        code: "pass",
+        language: "python",
+        runId: "finished-early",
+        signal: controller.signal,
+      })
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(result.exitCode).toBe(0)
+      expect(mockedInvoke).toHaveBeenCalledTimes(2)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("carries the run id to the host", async () => {
     // Without it, Stop aborts a controller only the renderer can see and the
     // interpreter runs on to its timeout.

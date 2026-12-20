@@ -5,7 +5,7 @@
 // adapter that owns the file knows about these — this module just provides
 // the canonical normalize/denormalize used when shapes match.
 
-import type { McpTransport } from "@cognia/agent-config-types"
+import type { McpServer, McpTransport } from "@cognia/agent-config-types"
 import type { McpImportDraft } from "@/lib/db/mcp-servers"
 
 /**
@@ -65,6 +65,18 @@ export function normalizeMcpEntry(
   return { transport, config: cfg }
 }
 
+interface McpEntryOptions {
+  /** Which key the agent stamps the type into. null = omit (claude-desktop). */
+  typeKey?: "type" | null
+  /** Which key the agent uses for URL (windsurf: serverUrl). */
+  urlKey?: string
+  /**
+   * Gemini-style splitter: writes SSE servers under `url` and HTTP servers
+   * under `httpUrl`. Mutually exclusive with `urlKey`.
+   */
+  geminiUrlSplit?: boolean
+}
+
 /**
  * Inverse of `normalizeMcpEntry`. Produce the on-disk shape for a single
  * server entry on the given agent.
@@ -72,17 +84,7 @@ export function normalizeMcpEntry(
 export function denormalizeMcpEntry(
   transport: McpTransport,
   config: Record<string, unknown>,
-  opts: {
-    /** Which key the agent stamps the type into. null = omit (claude-desktop). */
-    typeKey?: "type" | null
-    /** Which key the agent uses for URL (windsurf: serverUrl). */
-    urlKey?: string
-    /**
-     * Gemini-style splitter: writes SSE servers under `url` and HTTP servers
-     * under `httpUrl`. Mutually exclusive with `urlKey`.
-     */
-    geminiUrlSplit?: boolean
-  } = {}
+  opts: McpEntryOptions = {}
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...config }
   const typeKey = opts.typeKey === undefined ? "type" : opts.typeKey
@@ -124,4 +126,71 @@ export function dropInvalidDrafts(drafts: McpImportDraft[]): McpImportDraft[] {
     }
     return true
   })
+}
+
+export function asConfigRoot(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+/**
+ * Parse a standard JSON MCP config object whose server map lives at `root[key]`
+ * (defaults to `"mcpServers"`).
+ */
+export function parseMcpConfigMap(
+  value: unknown,
+  opts: {
+    key?: string
+    urlKey?: string
+    forceTransport?: McpTransport
+  } = {}
+): McpImportDraft[] {
+  const root = asConfigRoot(value)
+  const mapKey = opts.key ?? "mcpServers"
+  const rawMap = root?.[mapKey]
+  if (!rawMap || typeof rawMap !== "object") return []
+  const out: McpImportDraft[] = []
+  for (const [name, raw] of Object.entries(rawMap as Record<string, unknown>)) {
+    const norm = normalizeMcpEntry(raw, {
+      urlKey: opts.urlKey,
+      forceTransport: opts.forceTransport,
+    })
+    if (!norm) continue
+    out.push({ name, transport: norm.transport, config: norm.config })
+  }
+  return dropInvalidDrafts(out)
+}
+
+/**
+ * Project canonical MCP servers onto an existing JSON config tree at `root[key]`,
+ * preserving all unrelated top-level keys and any entries not in `managedNames`.
+ */
+export function projectMcpConfigMap(
+  existing: unknown | null,
+  servers: McpServer[],
+  managedNames?: ReadonlySet<string>,
+  opts: McpEntryOptions & {
+    key?: string
+    emitEntry?: (server: McpServer) => Record<string, unknown>
+  } = {}
+): Record<string, unknown> {
+  const root = asConfigRoot(existing) ?? {}
+  const mapKey = opts.key ?? "mcpServers"
+  const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
+  const next: Record<string, unknown> = Object.create(null)
+
+  const existingMap = root[mapKey]
+  if (existingMap && typeof existingMap === "object") {
+    for (const [name, value] of Object.entries(existingMap as Record<string, unknown>)) {
+      if (!managedSet.has(name)) next[name] = value
+    }
+  }
+
+  for (const server of servers) {
+    next[server.name] = opts.emitEntry
+      ? opts.emitEntry(server)
+      : denormalizeMcpEntry(server.transport, server.config, opts)
+  }
+
+  return { ...root, [mapKey]: next }
 }

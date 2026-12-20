@@ -406,6 +406,8 @@ export interface GatewayModelMetadata {
   supportsVideo?: boolean
   supportsStreaming?: boolean
   supportsStructuredOutput?: boolean
+  supportsDecisions?: boolean
+  supportedEndpoints?: string[]
 }
 
 /**

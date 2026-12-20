@@ -8,7 +8,12 @@
 import type { McpServer } from "@cognia/agent-config-types"
 import type { McpImportDraft } from "@/lib/db/mcp-servers"
 import type { McpAgentAdapter } from "./index"
-import { denormalizeMcpEntry, dropInvalidDrafts, normalizeMcpEntry } from "./shared"
+import {
+  dropInvalidDrafts,
+  normalizeMcpEntry,
+  parseMcpConfigMap,
+  projectMcpConfigMap,
+} from "./shared"
 
 interface RawClaudeConfig {
   mcpServers?: Record<string, unknown>
@@ -66,29 +71,11 @@ function project(
 ): unknown {
   // Start from the existing tree so every unrelated key (auth, telemetry,
   // projects[*], etc.) is preserved verbatim.
-  const root: RawClaudeConfig = asRoot(existing) ?? {}
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = Object.create(null)
-
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value
-    }
-  }
-
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: "type",
-    })
-  }
-
-  return { ...root, mcpServers: next }
+  return projectMcpConfigMap(existing, servers, managedNames)
 }
 
 function parseProjected(value: unknown): McpImportDraft[] {
-  const root = asRoot(value)
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return []
-  return dropInvalidDrafts(entriesFromMap(root.mcpServers))
+  return parseMcpConfigMap(value)
 }
 
 export const CLAUDE_CODE_AGENT: McpAgentAdapter = {

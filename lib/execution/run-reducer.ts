@@ -475,11 +475,15 @@ export function usageFrom(payload: Record<string, unknown>): RunUsageSnapshot | 
     return undefined
   }
   const costUsd = count(payload.costUsd)
+  const unmeteredTurns = count(payload.unmeteredTurns)
+  const unpricedTurns = count(payload.unpricedTurns)
   return {
     promptTokens,
     completionTokens,
     totalTokens,
     ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(unmeteredTurns ? { unmeteredTurns } : {}),
+    ...(unpricedTurns ? { unpricedTurns } : {}),
     wallTimeMs,
   }
 }

@@ -10,12 +10,12 @@
  * runner's `isInQuietRange` so the UI and the delivery gate agree.
  */
 
-import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { InboxChip } from "./inbox-chip"
 import { MoonIcon } from "lucide-react"
 import { useAdapterInstance } from "@/hooks/connectors/use-adapter-instance"
 import { useConversationOverride } from "@/hooks/connectors/use-conversation-overrides"
+import { useSharedNow } from "@/hooks/use-shared-now"
 import { isInQuietRange } from "@/lib/notifications/policy/quiet-hours"
 
 interface QuietHoursChipProps {
@@ -27,15 +27,11 @@ export function QuietHoursChip({ adapterId, conversationKey }: QuietHoursChipPro
   const t = useTranslations("inbox.quietHours")
   const adapter = useAdapterInstance(adapterId)
   const override = useConversationOverride(conversationKey)
-  // Re-tick once a minute so the active/inactive state stays current without
-  // an impure read in the render body.
-  const [now, setNow] = useState<number>(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(id)
-  }, [])
-
   const quiet = override?.quietHours ?? adapter?.quietHours
+  // Shares one visibility-aware 60s ticker across all inbox chips and starts
+  // zero timers when no quiet-hours policy applies.
+  const now = useSharedNow(60_000, Boolean(quiet))
+
   if (!quiet) return null
 
   const active = isInQuietRange(now, quiet.from, quiet.to, quiet.tz)

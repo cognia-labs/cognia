@@ -44,6 +44,11 @@ export function useNetworkProxy(): NetworkProxySettings {
   return stored ?? DEFAULT_NETWORK_PROXY_SETTINGS
 }
 
+/** React hook returning the configured signaling URL (or `undefined` for built-in default). */
+export function useConfiguredSignalingUrl(): string | undefined {
+  return useSettingsStore((s) => s.settings?.signalingUrl)
+}
+
 /** Non-hook accessor — for IPC plumbing & tests. */
 export function getNetworkProxy(): NetworkProxySettings {
   return useSettingsStore.getState().settings?.networkProxy ?? DEFAULT_NETWORK_PROXY_SETTINGS

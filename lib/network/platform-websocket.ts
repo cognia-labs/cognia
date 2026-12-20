@@ -109,6 +109,8 @@ async function openNative(
   const id = createHandleId()
   const unlisteners: ConnectorUnlistenFn[] = []
   let closed = false
+  let opening = true
+  let cancelled = false
   const teardown = () => {
     for (const unlisten of unlisteners) {
       try {
@@ -120,61 +122,68 @@ async function openNative(
     unlisteners.length = 0
   }
 
-  unlisteners.push(
-    await connectorListen<string>(`connectors://ws/${id}/message`, (event) => {
-      options.onMessage?.(event.payload)
-    })
-  )
-
-  unlisteners.push(
-    await connectorListen<string>(`connectors://ws/${id}/binary`, (event) => {
-      options.onBinary?.(decodeBase64(event.payload))
-    })
-  )
-  unlisteners.push(
-    await connectorListen<string>(`connectors://ws/${id}/error`, (event) => {
-      options.onError?.(event.payload)
-    })
-  )
-  unlisteners.push(
-    await connectorListen<unknown>(`connectors://ws/${id}/close`, (event) => {
-      if (closed) return
-      closed = true
-      const payload = event.payload as { code?: unknown; reason?: unknown } | null | undefined
-      const code = typeof payload?.code === "number" ? payload.code : null
-      const reason = typeof payload?.reason === "string" ? payload.reason : null
-      teardown()
-      options.onClose?.({ code, reason })
-    })
-  )
-
-  const socket: PlatformWebSocket = {
-    id,
-    kind: "native",
-    send: (data) => connectorsWsSend(id, data),
-    close: async () => {
-      if (closed) return
-      closed = true
-      teardown()
-      await connectorsWsClose(id)
-    },
-  }
-  onPrepared?.(socket)
-
   try {
+    unlisteners.push(
+      await connectorListen<string>(`connectors://ws/${id}/message`, (event) => {
+        options.onMessage?.(event.payload)
+      })
+    )
+
+    unlisteners.push(
+      await connectorListen<string>(`connectors://ws/${id}/binary`, (event) => {
+        options.onBinary?.(decodeBase64(event.payload))
+      })
+    )
+    unlisteners.push(
+      await connectorListen<string>(`connectors://ws/${id}/error`, (event) => {
+        options.onError?.(event.payload)
+      })
+    )
+    unlisteners.push(
+      await connectorListen<unknown>(`connectors://ws/${id}/close`, (event) => {
+        if (closed) return
+        closed = true
+        const payload = event.payload as { code?: unknown; reason?: unknown } | null | undefined
+        const code = typeof payload?.code === "number" ? payload.code : null
+        const reason = typeof payload?.reason === "string" ? payload.reason : null
+        teardown()
+        options.onClose?.({ code, reason })
+      })
+    )
+
+    const socket: PlatformWebSocket = {
+      id,
+      kind: "native",
+      send: (data) => connectorsWsSend(id, data),
+      close: async () => {
+        if (closed) return
+        closed = true
+        teardown()
+        // The native handle enters the registry only after the upgrade succeeds.
+        // During that wait detach now and release the handle as soon as it exists.
+        if (opening) {
+          cancelled = true
+          return
+        }
+        await connectorsWsClose(id)
+      },
+    }
+    onPrepared?.(socket)
+    if (cancelled) return socket
     // Rust raises here when the target would be proxied but the user disabled
     // WebSocket proxying. Every listener already exists before the handshake.
     const openedId = await open(id)
+    opening = false
     if (openedId !== id) {
       await connectorsWsClose(openedId).catch(() => undefined)
       throw new Error("native WebSocket returned a different handle id")
     }
+    if (cancelled) await connectorsWsClose(id)
+    return socket
   } catch (error) {
     teardown()
     throw error
   }
-
-  return socket
 }
 
 function openBrowser(
@@ -298,4 +307,183 @@ export async function createPlatformWebSocket(
         ? new WebSocket(target, [...protocols])
         : new WebSocket(target))
   return openBrowser(url, options, factory)
+}
+
+// The SDK starts draining above 1 MiB. Allow another frame before failing
+// closed, and cap tiny frames independently of their byte count.
+const SDK_MAX_BUFFERED_BYTES = 2 * 1024 * 1024
+const SDK_MAX_BUFFERED_FRAMES = 1024
+const SDK_KEY_PROTOCOL = "openai-insecure-api-key."
+
+/** The provider SDK uses a browser subprotocol for its bearer token. Native
+ * handshakes support Authorization directly. Never send both auth channels. */
+function sdkHandshake(
+  protocols: string | string[] = [],
+  headers: Record<string, string | undefined> = {}
+) {
+  const handshake: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    if (name.toLowerCase() === "sec-websocket-protocol")
+      throw new Error("Conflicting WebSocket protocols")
+    handshake[name] = value
+  }
+  const offered: string[] = []
+  for (const protocol of typeof protocols === "string" ? [protocols] : protocols) {
+    if (!protocol || /[\s,]/u.test(protocol)) throw new Error("Invalid WebSocket protocol")
+    if (!protocol.startsWith(SDK_KEY_PROTOCOL)) {
+      offered.push(protocol)
+      continue
+    }
+    const token = protocol.slice(SDK_KEY_PROTOCOL.length)
+    if (!token || Object.keys(handshake).some((key) => key.toLowerCase() === "authorization")) {
+      throw new Error("Invalid WebSocket credentials")
+    }
+    handshake.Authorization = `Bearer ${token}`
+  }
+  return { protocols: offered, headers: handshake }
+}
+
+type SdkFrame = string | Uint8Array
+
+function frameSize(data: SdkFrame | ArrayBuffer) {
+  return typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength
+}
+
+/**
+ * Constructor-shaped adapter for SDK clients with synchronous send().
+ * The SDK maps abort to close(), including while an upgrade is pending.
+ * Keep the async connector as the single owner of native transport policy.
+ */
+export class PlatformSdkWebSocket {
+  readyState = 0
+  bufferedAmount = 0
+  binaryType?: string
+  onopen: ((event: unknown) => void) | null = null
+  onmessage: ((event: { data: unknown }) => void) | null = null
+  onerror: ((event: unknown) => void) | null = null
+  onclose: ((event: unknown) => void) | null = null
+
+  private socket?: PlatformWebSocket
+  private readonly outgoing: Array<{ data: SdkFrame; bytes: number }> = []
+  private readonly early: SdkFrame[] = []
+  private earlyBytes = 0
+
+  constructor(
+    url: string | URL,
+    protocols?: string | string[],
+    options?: {
+      headers?: Record<string, string | undefined>
+    }
+  ) {
+    if (!isTauri()) throw new PlatformWebSocketHeadersUnsupportedError()
+    let target: URL
+    try {
+      target = new URL(url)
+    } catch {
+      throw new Error("Invalid WebSocket URL")
+    }
+    if (target.protocol !== "wss:" || target.username || target.password)
+      throw new Error("A secure WebSocket URL is required")
+    const handshake = sdkHandshake(protocols, options?.headers)
+    void createPlatformWebSocket(
+      target.href,
+      {
+        ...handshake,
+        onMessage: (data) => this.receive(data),
+        onBinary: (data) => this.receive(data),
+        onError: () => this.finish(1006, true),
+        onClose: ({ code }) => this.finish(code ?? 1006, code !== 1000),
+      },
+      {
+        onNativePrepared: (socket) => {
+          if (this.readyState === 3) void socket.close().catch(() => {})
+          else this.socket = socket
+        },
+      }
+    )
+      .then(() => {
+        if (this.readyState !== 0) return
+        this.readyState = 1
+        this.onopen?.({})
+        for (const frame of this.early) this.receive(frame)
+        this.early.length = 0
+        this.earlyBytes = 0
+      })
+      .catch(() => this.finish(1006, true))
+  }
+
+  private receive(data: SdkFrame) {
+    if (this.readyState === 0) {
+      this.earlyBytes += frameSize(data)
+      if (
+        this.earlyBytes > SDK_MAX_BUFFERED_BYTES ||
+        this.early.length >= SDK_MAX_BUFFERED_FRAMES
+      ) {
+        this.finish(1009, true)
+      } else {
+        this.early.push(data)
+      }
+    } else if (this.readyState === 1) {
+      this.onmessage?.({
+        data:
+          typeof data !== "string" && this.binaryType === "arraybuffer"
+            ? data.slice().buffer
+            : data,
+      })
+    }
+  }
+
+  send(data: SdkFrame | ArrayBuffer): void {
+    if (this.readyState !== 1 || !this.socket) throw new Error("WebSocket is not open")
+    const bytes = frameSize(data)
+    if (
+      this.bufferedAmount + bytes > SDK_MAX_BUFFERED_BYTES ||
+      this.outgoing.length >= SDK_MAX_BUFFERED_FRAMES
+    ) {
+      this.finish(1009, true)
+      throw new Error("WebSocket send buffer full")
+    }
+    // Capture the caller's bytes before it reuses the audio buffer.
+    const frame =
+      typeof data === "string"
+        ? data
+        : data instanceof ArrayBuffer
+          ? new Uint8Array(data.slice(0))
+          : Uint8Array.from(data)
+    this.outgoing.push({ data: frame, bytes })
+    this.bufferedAmount += bytes
+    if (this.outgoing.length === 1) void this.drain(this.socket)
+  }
+
+  private async drain(socket: PlatformWebSocket) {
+    while (this.outgoing.length) {
+      const { data, bytes } = this.outgoing[0]
+      try {
+        await socket.send(data)
+      } catch {
+        this.finish(1006, true)
+        return
+      }
+      if (this.readyState !== 1) return
+      this.outgoing.shift()
+      this.bufferedAmount -= bytes
+    }
+  }
+
+  close(code = 1000, _reason?: string): void {
+    this.finish(code, false)
+  }
+
+  private finish(code: number, failed: boolean): void {
+    if (this.readyState === 3) return
+    this.readyState = 3
+    this.outgoing.length = this.early.length = 0
+    this.bufferedAmount = 0
+    void this.socket?.close().catch(() => {})
+    this.socket = undefined
+    // Transport errors and peer-provided reasons may contain credentials.
+    if (failed) this.onerror?.(new Error("WebSocket transport failed"))
+    this.onclose?.({ code })
+  }
 }

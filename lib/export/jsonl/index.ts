@@ -40,7 +40,8 @@ export interface JsonlExportOptions {
   anonymous?: boolean
 }
 
-function isWithheldMessage(message: StoredMessage): boolean {
+/** Whether a message carries a `source: "withheld"` personal mark. */
+export function isWithheldMessage(message: StoredMessage): boolean {
   const marks = (message.metadata as { personalMarks?: unknown } | undefined)?.personalMarks
   return (
     Array.isArray(marks) &&
@@ -53,7 +54,8 @@ function isWithheldMessage(message: StoredMessage): boolean {
   )
 }
 
-function stripAnonymousPartFields(parts: StoredMessage["parts"]): StoredMessage["parts"] {
+/** Strip provider/tool metadata fields from message parts for anonymous export. */
+export function stripAnonymousPartFields(parts: StoredMessage["parts"]): StoredMessage["parts"] {
   if (!Array.isArray(parts)) return parts
   return parts.map((part) => {
     if (!part || typeof part !== "object") return part

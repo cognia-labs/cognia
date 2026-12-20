@@ -49,8 +49,8 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value)
 }
 
-export async function digestEvalDependency(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(value))
+export async function sha256PrefixedText(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value)
   const hash = await crypto.subtle.digest(
     "SHA-256",
     bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
@@ -58,6 +58,14 @@ export async function digestEvalDependency(value: unknown): Promise<string> {
   return `sha256:${Array.from(new Uint8Array(hash))
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("")}`
+}
+
+export async function sha256PrefixedJson(value: unknown): Promise<string> {
+  return sha256PrefixedText(JSON.stringify(value))
+}
+
+export async function digestEvalDependency(value: unknown): Promise<string> {
+  return sha256PrefixedText(canonicalJson(value))
 }
 
 export function estimateEvalTaskCost(

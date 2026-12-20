@@ -10,6 +10,7 @@
  * next to the capture, never part of the identity.
  */
 
+import { detectOsFamily } from "@/lib/platform/os"
 import type { PerfSourceDescriptor, SystemDetails } from "./backend/types"
 import { sha256Hex } from "./digest"
 
@@ -99,14 +100,20 @@ export async function performanceEnvironmentDigest(
   return identity ? sha256Hex(JSON.stringify(identity)) : undefined
 }
 
-/** The Renderer's device facts, read once at capture start. */
+/**
+ * The Renderer's device facts, read once at capture start.
+ * Uses `detectOsFamily()` rather than the frozen `navigator.platform` string
+ * so Apple Silicon Macs and iPads never collapse to `"MacIntel"` (S6).
+ */
 export function readRendererEnvironment(): RendererEnvironmentSnapshot {
   if (typeof navigator === "undefined") {
     return { platform: null, hardwareConcurrency: null, deviceMemoryGb: null, userAgent: null }
   }
   const deviceMemory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+  const family = detectOsFamily()
+  const platform = family !== "unknown" ? family : navigator.platform || null
   return {
-    platform: navigator.platform || null,
+    platform,
     hardwareConcurrency: navigator.hardwareConcurrency || null,
     deviceMemoryGb: typeof deviceMemory === "number" ? deviceMemory : null,
     userAgent: navigator.userAgent || null,

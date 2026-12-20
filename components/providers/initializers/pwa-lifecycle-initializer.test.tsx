@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 const attachMock = jest.fn(() => jest.fn())
+const setPwaUpdateStatusMock = jest.fn()
 jest.mock("@/lib/pwa/install-state", () => ({
   attachInstallListeners: () => attachMock(),
+  setPwaUpdateStatus: (...args: unknown[]) => setPwaUpdateStatusMock(...args),
 }))
 
 const detectPlatformMock = jest.fn(() => "web")

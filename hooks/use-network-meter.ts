@@ -23,6 +23,7 @@ import {
   probeLatency,
   readNetworkCounters,
   resolveLatencyTarget,
+  type ActiveTunnel,
   type InterfaceCounters,
   type LatencySample,
   type LatencyTarget,
@@ -52,6 +53,8 @@ export interface NetworkMeter {
   txHistory: (number | null)[]
   /** Counted interfaces from the latest read, busiest first. */
   interfaces: InterfaceCounters[]
+  /** Active VPN/TUN tunnels excluded from byte totals (N6). */
+  activeTunnels?: ActiveTunnel[]
   /** Where latency is measured to, or `null` when there is nowhere to go. */
   target: LatencyTarget | null
   latency: LatencySample | null
@@ -100,6 +103,7 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
   const [txHistory, setTxHistory] = useState<(number | null)[]>([])
   const [throughput, setThroughput] = useState<Throughput | null>(null)
   const [interfaces, setInterfaces] = useState<InterfaceCounters[]>([])
+  const [activeTunnels, setActiveTunnels] = useState<ActiveTunnel[]>([])
   const [latencyState, setLatencyState] = useState<{
     url: string | null
     history: LatencySample[]
@@ -122,6 +126,7 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
         lastCounters.current = next
         setAvailable(true)
         setInterfaces(next.interfaces)
+        setActiveTunnels(next.activeTunnels ?? [])
         if (!prev) return
         const rate = computeThroughput(prev, next)
         setThroughput(rate)
@@ -187,6 +192,7 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
     rxHistory,
     txHistory,
     interfaces,
+    activeTunnels,
     target,
     latency: latencyHistory.at(-1) ?? null,
     latencyHistory,

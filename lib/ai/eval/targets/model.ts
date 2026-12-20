@@ -12,6 +12,7 @@ import {
 import type { EvalCase, EvalSample } from "@/types/eval/eval"
 import { evalInputParts, type EvalTarget } from "@cognia/eval-core"
 import { isConfirmedLocalProvider } from "../provider-locality"
+import { sha256PrefixedText as digestText } from "../project-service"
 
 const PART_SEPARATOR = "\u001eCOGNIA_EVAL_PART\u001e"
 
@@ -67,17 +68,6 @@ const defaultDeps: PureModelEvalTargetDeps = {
     throw new Error(`Evaluation asset ${assetId} is unavailable`)
   },
   now: () => performance.now(),
-}
-
-async function digestText(value: string): Promise<string> {
-  const bytes = new TextEncoder().encode(value)
-  const hash = await crypto.subtle.digest(
-    "SHA-256",
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-  )
-  return `sha256:${Array.from(new Uint8Array(hash))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")}`
 }
 
 function gatedTextParts(

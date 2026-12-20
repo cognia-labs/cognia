@@ -22,6 +22,14 @@ jest.mock(
   { virtual: true }
 )
 
+const getAppInfoMock = jest.fn(async () => ({
+  kind: "ok" as const,
+  value: { name: "Cognia", version: "1.2.3", build: "1042", id: "com.cognia.mobile" },
+}))
+jest.mock("@/lib/capacitor/app", () => ({
+  getAppInfo: () => getAppInfoMock(),
+}))
+
 import {
   APP_NAME,
   APP_RUNTIME_DEPENDENCIES,
@@ -33,6 +41,7 @@ import {
   getNativeBuildNumber,
   getReleaseChannel,
   getRuntimeVersions,
+  getWorkspaceCrates,
   parseEngine,
 } from "./app-metadata"
 import pkg from "../package.json" with { type: "json" }
@@ -73,7 +82,17 @@ describe("constants", () => {
     expect(APP_NAME).toBe("Cognia")
     expect(COPYRIGHT_HOLDER).toBe("AstroAir")
     expect(COPYRIGHT_START_YEAR).toBe(2025)
-    expect(LICENSE_NAME).toBeNull()
+    expect(LICENSE_NAME).toBe("AGPL-3.0")
+  })
+
+  it("parses and sorts build-time Rust workspace crates safely", () => {
+    expect(getWorkspaceCrates('["src-tauri","crates/cognia-core","crates/cognia-cli"]')).toEqual([
+      "crates/cognia-cli",
+      "crates/cognia-core",
+      "src-tauri",
+    ])
+    expect(getWorkspaceCrates("not-json")).toEqual([])
+    expect(getWorkspaceCrates(undefined)).toEqual([])
   })
 })
 
@@ -156,6 +175,16 @@ describe("getNativeBuildNumber", () => {
     expect(await getNativeBuildNumber(async () => "4242")).toBe("4242")
   })
   it("returns null off-Capacitor without a loader", async () => {
+    expect(await getNativeBuildNumber()).toBeNull()
+  })
+  it("reads the native build through lib/capacitor/app#getAppInfo on Capacitor", async () => {
+    isCapacitorMock.mockReturnValue(true)
+    expect(await getNativeBuildNumber()).toBe("1042")
+    expect(getAppInfoMock).toHaveBeenCalled()
+  })
+  it("returns null when Capacitor App plugin is unsupported", async () => {
+    isCapacitorMock.mockReturnValue(true)
+    getAppInfoMock.mockResolvedValueOnce({ kind: "unsupported" } as never)
     expect(await getNativeBuildNumber()).toBeNull()
   })
 })

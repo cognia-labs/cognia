@@ -9,6 +9,7 @@ import {
   type EvalCase,
 } from "@cognia/eval-core"
 import { matchToolArguments } from "@cognia/eval-core/scorers/tool-correctness"
+import { sha256PrefixedJson as digest } from "./project-service"
 import {
   createEvalDataKey,
   decryptEvalArtifact,
@@ -51,17 +52,6 @@ interface EvalReviewBundlePayload {
   blindedAssignmentDigest: string
   assignments: BlindPublicAssignment[]
   votes: EvalReviewVoteRow[]
-}
-
-async function digest(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(value))
-  const hash = await crypto.subtle.digest(
-    "SHA-256",
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-  )
-  return `sha256:${Array.from(new Uint8Array(hash))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")}`
 }
 
 export async function createBlindReviewBatch(

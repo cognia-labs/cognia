@@ -1110,6 +1110,26 @@ describe("usage", () => {
     expect(snapshot.usage).toEqual({ ...counts, totalTokens: 40, costUsd: 0.02 })
   })
 
+  it("keeps a floor's unmetered and unpriced turn counts, never a zero count", () => {
+    const snapshot = reduceRunEvents(baseRun, [
+      event({
+        type: "usage.reported",
+        seq: 1,
+        payload: { ...counts, costUsd: 0.02, unmeteredTurns: 1, unpricedTurns: 2 },
+      }),
+    ])
+    expect(snapshot.usage).toEqual({
+      ...counts,
+      costUsd: 0.02,
+      unmeteredTurns: 1,
+      unpricedTurns: 2,
+    })
+    const exact = reduceRunEvents(baseRun, [
+      event({ type: "usage.reported", seq: 1, payload: { ...counts, unpricedTurns: 0 } }),
+    ])
+    expect(exact.usage).toEqual(counts)
+  })
+
   it("has no usage until one is reported", () => {
     const snapshot = reduceRunEvents(baseRun, [event({ type: "run.started", seq: 1 })])
     expect(snapshot.usage).toBeUndefined()

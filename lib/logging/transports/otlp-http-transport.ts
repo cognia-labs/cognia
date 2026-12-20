@@ -28,7 +28,7 @@ import type { StructuredLogEntry, Transport, TransportHealthSnapshot } from "@/t
 import { emitLoggerDiagnostic } from "@cognia/logging/core"
 import { recordDrop, type LogDropCounts, type LogDropReason } from "@cognia/logging/types/transport"
 import type { AgentTraceSpan } from "@/types/agent-trace/span"
-import { AGENT_TRACE_SPAN_KIND } from "@/types/agent-trace/span"
+import { extractSpanFromEntry } from "./agent-trace-transport"
 import { hasNoLeakingPii } from "@cognia/redact"
 import { type OtlpResourceMetadata, spansToOtlp } from "@cognia/agent-trace/span-to-otlp"
 import {
@@ -666,20 +666,6 @@ export class OtlpHttpTransport implements Transport {
 
 function newAbortController(): AbortController | null {
   return typeof AbortController !== "undefined" ? new AbortController() : null
-}
-
-function extractSpanFromEntry(entry: StructuredLogEntry): AgentTraceSpan | null {
-  const data = entry.data as Record<string, unknown> | undefined
-  if (!data || data.kind !== AGENT_TRACE_SPAN_KIND) return null
-  const span = data.span
-  if (
-    !span ||
-    typeof span !== "object" ||
-    typeof (span as Record<string, unknown>).id !== "string"
-  ) {
-    return null
-  }
-  return span as AgentTraceSpan
 }
 
 function exportedMetadata(

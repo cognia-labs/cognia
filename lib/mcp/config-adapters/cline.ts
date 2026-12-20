@@ -8,33 +8,11 @@
 // JSON-based agents, with a couple of extra fields we round-trip but don't
 // otherwise interpret: `alwaysAllow: string[]`, `disabled: boolean`.
 
-import type { McpImportDraft } from "@/lib/db/mcp-servers"
 import type { McpAgentAdapter } from "./index"
-import { dropInvalidDrafts, normalizeMcpEntry } from "./shared"
+import { parseMcpConfigMap } from "./shared"
 
-interface RawClineConfig {
-  mcpServers?: Record<string, unknown>
-  [key: string]: unknown
-}
-
-function asRoot(value: unknown): RawClineConfig | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null
-  return value as RawClineConfig
-}
-
-function parse(value: unknown): McpImportDraft[] {
-  const root = asRoot(value)
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return []
-  const out: McpImportDraft[] = []
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    const norm = normalizeMcpEntry(raw)
-    if (!norm) continue
-    // Cline's `disabled: true` semantically maps to our `enabled: false` for
-    // the projected target — but since cline is read-only, we only carry it
-    // through metadata-style: it doesn't override the import.
-    out.push({ name, transport: norm.transport, config: norm.config })
-  }
-  return dropInvalidDrafts(out)
+function parse(value: unknown) {
+  return parseMcpConfigMap(value)
 }
 
 function project(): unknown {

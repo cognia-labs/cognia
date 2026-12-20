@@ -23,7 +23,9 @@ jest.mock("@/lib/connectors/events", () => ({
 const mockIsTauri = jest.fn(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => mockIsTauri() }))
 
+import { connectorListen } from "@/lib/connectors/events"
 import {
+  PlatformSdkWebSocket,
   PlatformWebSocketHeadersUnsupportedError,
   createPlatformWebSocket,
   withSubprotocolHeader,
@@ -175,6 +177,212 @@ describe("createPlatformWebSocket on Tauri", () => {
       "WebSocket proxying is disabled"
     )
   })
+})
+
+describe("PlatformSdkWebSocket", () => {
+  const url = "wss://voice.example.test/realtime"
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  it("keeps auth on the native handshake and releases early frames after open", async () => {
+    connectorsWsOpen.mockImplementationOnce(async () => {
+      emit(`connectors://ws/${HANDLE_ID}/message`, "ready")
+      return HANDLE_ID
+    })
+    const socket = new PlatformSdkWebSocket(
+      new URL(url),
+      ["realtime", "openai-insecure-api-key.test-token"],
+      {
+        headers: { "x-extra": "preserved", "x-missing": undefined },
+      }
+    )
+    const events: unknown[] = []
+    socket.binaryType = "arraybuffer"
+    socket.onopen = () => events.push("open")
+    socket.onmessage = ({ data }) => events.push(data)
+    expect(socket.readyState).toBe(0)
+    await tick()
+    expect(socket.readyState).toBe(1)
+    expect(connectorsWsOpen).toHaveBeenCalledWith(
+      url,
+      {
+        "Sec-WebSocket-Protocol": "realtime",
+        Authorization: "Bearer test-token",
+        "x-extra": "preserved",
+      },
+      HANDLE_ID
+    )
+    emit(`connectors://ws/${HANDLE_ID}/binary`, "AP8=")
+    expect(events).toEqual(["open", "ready", Uint8Array.from([0, 255]).buffer])
+    socket.close(1000)
+    socket.close()
+    expect(connectorsWsClose).toHaveBeenCalledTimes(1)
+    expect(listeners.size).toBe(0)
+  })
+
+  it("never passes provider auth to browser sockets, insecure endpoints, or duplicate auth channels", () => {
+    const protocols = ["realtime", "openai-insecure-api-key.test-token"]
+    expect(
+      () => new PlatformSdkWebSocket(url, protocols, { headers: { authorization: "Bearer other" } })
+    ).toThrow()
+    expect(() => new PlatformSdkWebSocket("ws://voice.example.test", protocols)).toThrow()
+    expect(
+      () => new PlatformSdkWebSocket("wss://name:password@voice.example.test", protocols)
+    ).toThrow()
+    expect(
+      () => new PlatformSdkWebSocket(url, "realtime, openai-insecure-api-key.test-token")
+    ).toThrow()
+    mockIsTauri.mockReturnValue(false)
+    expect(() => new PlatformSdkWebSocket(url, protocols)).toThrow()
+    expect(connectorsWsOpen).not.toHaveBeenCalled()
+  })
+
+  it("skips native open if the SDK closes while listeners are being attached", async () => {
+    const socket = new PlatformSdkWebSocket(url)
+    socket.close()
+    await tick()
+    expect(connectorsWsOpen).not.toHaveBeenCalled()
+    expect(listeners.size).toBe(0)
+  })
+
+  it("releases earlier subscriptions if setup fails before the handshake", async () => {
+    const detach = jest.fn()
+    jest
+      .mocked(connectorListen)
+      .mockResolvedValueOnce(detach)
+      .mockRejectedValueOnce(new Error("listener setup failed"))
+    const socket = new PlatformSdkWebSocket(url)
+    socket.onerror = jest.fn()
+    await tick()
+    expect(detach).toHaveBeenCalledTimes(1)
+    expect(socket.onerror).toHaveBeenCalledTimes(1)
+    expect(socket.readyState).toBe(3)
+    expect(connectorsWsOpen).not.toHaveBeenCalled()
+  })
+
+  it("handles header-authenticated providers without a browser subprotocol", async () => {
+    const socket = new PlatformSdkWebSocket(url, undefined, {
+      headers: { authorization: "Bearer native" },
+    })
+    socket.onerror = jest.fn()
+    socket.onclose = jest.fn()
+    await tick()
+    expect(connectorsWsOpen).toHaveBeenCalledWith(
+      url,
+      { authorization: "Bearer native" },
+      HANDLE_ID
+    )
+    emit(`connectors://ws/${HANDLE_ID}/close`, { code: 1000, reason: "not forwarded" })
+    expect(socket.onerror).not.toHaveBeenCalled()
+    expect(socket.onclose).toHaveBeenCalledWith({ code: 1000 })
+    expect(connectorsWsClose).not.toHaveBeenCalled()
+    expect(listeners.size).toBe(0)
+  })
+
+  it("detaches listeners on abort during handshake and closes the late native handle", async () => {
+    let resolveOpen!: (id: string) => void
+    connectorsWsOpen.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        resolveOpen = resolve
+      })
+    )
+    const socket = new PlatformSdkWebSocket(url)
+    socket.onopen = jest.fn()
+    socket.onclose = jest.fn()
+    await tick()
+    expect(connectorsWsOpen).toHaveBeenCalledTimes(1)
+    socket.close()
+    expect(listeners.size).toBe(0)
+    expect(connectorsWsClose).not.toHaveBeenCalled()
+    resolveOpen(HANDLE_ID)
+    await tick()
+    expect(socket.readyState).toBe(3)
+    expect(socket.onopen).not.toHaveBeenCalled()
+    expect(socket.onclose).toHaveBeenCalledTimes(1)
+    expect(connectorsWsClose).toHaveBeenCalledWith(HANDLE_ID)
+  })
+
+  it("queues session, binary audio and commit in order with byte-accurate backpressure", async () => {
+    let sent!: () => void
+    connectorsWsSend.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        sent = resolve
+      })
+    )
+    const socket = new PlatformSdkWebSocket(url, "realtime", { headers: { "api-key": "test" } })
+    expect(() => socket.send("early")).toThrow()
+    await tick()
+    expect(connectorsWsOpen).toHaveBeenCalledWith(
+      url,
+      {
+        "Sec-WebSocket-Protocol": "realtime",
+        "api-key": "test",
+      },
+      HANDLE_ID
+    )
+    const audio = Uint8Array.from([1, 2, 3])
+    socket.send("开")
+    socket.send(audio.subarray(1))
+    socket.send(audio.buffer)
+    audio.fill(0)
+    socket.send("commit")
+    expect(socket.bufferedAmount).toBe(14)
+    expect(connectorsWsSend).toHaveBeenCalledTimes(1)
+    sent()
+    await tick()
+    expect(connectorsWsSend.mock.calls.map(([, data]) => data)).toEqual([
+      "开",
+      Uint8Array.from([2, 3]),
+      Uint8Array.from([1, 2, 3]),
+      "commit",
+    ])
+    expect(socket.bufferedAmount).toBe(0)
+    socket.close()
+  })
+
+  it("aborts a saturated queue and drops unsent frames", async () => {
+    let sent!: () => void
+    connectorsWsSend.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        sent = resolve
+      })
+    )
+    const socket = new PlatformSdkWebSocket(url)
+    socket.onerror = jest.fn()
+    await tick()
+    socket.send("pending")
+    socket.send("discard")
+    expect(() => socket.send(new Uint8Array(2 * 1024 * 1024))).toThrow()
+    sent()
+    await tick()
+    expect(socket.onerror).toHaveBeenCalledTimes(1)
+    expect(socket.bufferedAmount).toBe(0)
+    expect(socket.readyState).toBe(3)
+    expect(connectorsWsSend).toHaveBeenCalledTimes(1)
+    expect(connectorsWsClose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["open", "send", "read", "close"])(
+    "surfaces %s failures without provider diagnostics",
+    async (stage) => {
+      const secret = "private diagnostic"
+      if (stage === "open") connectorsWsOpen.mockRejectedValueOnce(new Error(secret))
+      if (stage === "send") connectorsWsSend.mockRejectedValueOnce(new Error(secret))
+      const socket = new PlatformSdkWebSocket(url)
+      const events: string[] = []
+      socket.onerror = (event) => events.push(String(event))
+      socket.onclose = (event) => events.push(JSON.stringify(event))
+      await tick()
+      if (stage === "send") socket.send("audio")
+      if (stage === "read") emit(`connectors://ws/${HANDLE_ID}/error`, secret)
+      if (stage === "close")
+        emit(`connectors://ws/${HANDLE_ID}/close`, { code: 1006, reason: secret })
+      await tick()
+      expect(socket.readyState).toBe(3)
+      expect(events).toHaveLength(2)
+      expect(events.join(" ")).not.toContain(secret)
+      expect(listeners.size).toBe(0)
+    }
+  )
 })
 
 describe("createPlatformWebSocket off Tauri", () => {

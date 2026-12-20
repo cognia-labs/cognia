@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import { MobileShellWrapper } from "./mobile-shell-wrapper"
 import { useSettingsStore as realSettingsStore } from "@/stores/settings/settings-store"
+import { useUIStore } from "@/stores/ui/ui-store"
 import type { MobileTabLayout } from "@/types/shell/mobile-tabs"
 
 const platformMock = jest.fn(() => "mobile")
@@ -23,9 +24,10 @@ jest.mock("@/hooks/ui/use-mobile", () => ({
 
 const pathnameMock = jest.fn(() => "/")
 const replaceMock = jest.fn()
+const pushMock = jest.fn()
 jest.mock("next/navigation", () => ({
   usePathname: () => pathnameMock(),
-  useRouter: () => ({ replace: replaceMock }),
+  useRouter: () => ({ replace: replaceMock, push: pushMock }),
 }))
 
 jest.mock("next/link", () => {
@@ -893,6 +895,21 @@ describe("<MobileShellWrapper />", () => {
       </MobileShellWrapper>
     )
     expect(useMobileUnreadMock).toHaveBeenLastCalledWith(false)
+  })
+
+  it("routes pendingSettingsRequest('updates') directly to /me/updates on compact shell (G01)", () => {
+    platformMock.mockReturnValue("mobile")
+    compactMock.mockReturnValue(true)
+    pathnameMock.mockReturnValue("/me/about")
+    pushMock.mockClear()
+    useUIStore.getState().requestOpenSettings("updates")
+    render(
+      <MobileShellWrapper>
+        <div>about</div>
+      </MobileShellWrapper>
+    )
+    expect(pushMock).toHaveBeenCalledWith("/me/updates")
+    expect(useUIStore.getState().pendingSettingsRequest).toBeNull()
   })
 
 })

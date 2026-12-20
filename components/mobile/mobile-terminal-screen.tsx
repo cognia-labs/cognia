@@ -114,13 +114,25 @@ export function MobileTerminalScreen() {
   useEffect(() => {
     const viewport = window.visualViewport
     if (!viewport) return
-    const update = () => setViewportHeight(Math.round(viewport.height))
+    let rafId: number | null = null
+    const update = () => {
+      const next = Math.round(viewport.height)
+      setViewportHeight((prev) => (prev === next ? prev : next))
+    }
+    const schedule = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        update()
+      })
+    }
     update()
-    viewport.addEventListener("resize", update)
-    viewport.addEventListener("scroll", update)
+    viewport.addEventListener("resize", schedule, { passive: true })
+    viewport.addEventListener("scroll", schedule, { passive: true })
     return () => {
-      viewport.removeEventListener("resize", update)
-      viewport.removeEventListener("scroll", update)
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      viewport.removeEventListener("resize", schedule)
+      viewport.removeEventListener("scroll", schedule)
     }
   }, [])
 

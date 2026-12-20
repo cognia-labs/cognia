@@ -65,6 +65,10 @@ export interface CodeExecutionRequest {
 const PYTHON_LANGUAGES: ReadonlySet<string> = new Set(["python", "py"])
 const IFRAME_LANGUAGES: ReadonlySet<string> = new Set(["javascript", "js", "html", "css"])
 
+export function isPythonLanguage(language: string): boolean {
+  return PYTHON_LANGUAGES.has(language.toLowerCase())
+}
+
 const DEFAULT_TIMEOUT_MS = 30000
 const CANVAS_FRAME_CSP = serializeFrameCsp([
   ["default-src", "'none'"],
@@ -204,17 +208,36 @@ async function executePythonViaTauri(
   }
   const start = nowMs()
   const runId = req.runId
-  // Aborting the renderer's controller used to be the whole of "Stop", and the
-  // interpreter never heard about it. The host kills the process now, and the
-  // in-flight invoke returns with exit code 130.
-  const onAbort = runId
-    ? () => {
-        void invoke("canvas_cancel_python", { runId }).catch((err) => {
-          loggers.canvas.warn("canvas python cancel failed", { runId, error: String(err) })
-        })
-      }
-    : null
-  if (onAbort) req.signal?.addEventListener("abort", onAbort, { once: true })
+  if (req.signal?.aborted) {
+    return {
+      success: false,
+      sandbox: "tauri-python",
+      stdout: "",
+      stderr: "",
+      exitCode: 130,
+      durationMs: 0,
+      executionTime: 0,
+    }
+  }
+  // IPC can dispatch Stop before the run has registered. Retry only a
+  // negative acknowledgement while this exact run is still outstanding.
+  let settled = false
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let delay = 16
+  const onAbort = () => {
+    if (!runId || settled) return
+    void invoke<boolean>("canvas_cancel_python", { runId })
+      .then((accepted) => {
+        if (accepted === false && !settled) {
+          retry = setTimeout(onAbort, delay)
+          delay = Math.min(delay * 2, 250)
+        }
+      })
+      .catch((err) => {
+        loggers.canvas.warn("canvas python cancel failed", { runId, error: String(err) })
+      })
+  }
+  req.signal?.addEventListener("abort", onAbort, { once: true })
   try {
     const res = (await invoke("canvas_run_python", {
       code: req.code,
@@ -222,13 +245,15 @@ async function executePythonViaTauri(
       sandboxed: req.sandboxed ?? false,
       runId,
     })) as TauriPythonResponse
+    const durationMs = res.duration_ms || Math.round(nowMs() - start)
     return {
       success: res.exit_code === 0,
       sandbox: "tauri-python",
       stdout: res.stdout,
       stderr: res.stderr,
       exitCode: res.exit_code,
-      durationMs: res.duration_ms || Math.round(nowMs() - start),
+      durationMs,
+      executionTime: durationMs,
     }
   } catch (err) {
     return {
@@ -240,7 +265,9 @@ async function executePythonViaTauri(
       error: String(err),
     }
   } finally {
-    if (onAbort) req.signal?.removeEventListener("abort", onAbort)
+    settled = true
+    clearTimeout(retry)
+    req.signal?.removeEventListener("abort", onAbort)
   }
 }
 
@@ -261,7 +288,7 @@ export function codeExecutionAvailability(
   isDesktop: boolean
 ): { available: boolean; reason: CodeExecutionUnavailableReason | null } {
   const lang = (language ?? "javascript").toLowerCase()
-  if (PYTHON_LANGUAGES.has(lang)) {
+  if (isPythonLanguage(lang)) {
     // Python is a child process, so only the desktop shell has one to spawn.
     return isDesktop
       ? { available: true, reason: null }
@@ -275,7 +302,7 @@ export async function executeCodeWithSandboxPriority(
   req: CodeExecutionRequest
 ): Promise<UnifiedCodeExecutionResult> {
   const lang = (req.language ?? "javascript").toLowerCase()
-  if (PYTHON_LANGUAGES.has(lang)) {
+  if (isPythonLanguage(lang)) {
     return executePythonViaTauri(req)
   }
   if (IFRAME_LANGUAGES.has(lang)) {

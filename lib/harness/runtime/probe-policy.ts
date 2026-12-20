@@ -147,6 +147,7 @@ export const PROBE_SESSION_TOOLS: ReadonlySet<string> = new Set([
   "load_skill_resource",
   "current_time",
   "system_info",
+  "network_info",
   "a2ui_create_surface",
   "a2ui_update_components",
   "a2ui_data_model_update",

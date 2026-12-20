@@ -191,6 +191,10 @@ const RegionCaptureInitializer = dynamic(
   () => import("./region-capture-initializer").then((m) => m.RegionCaptureInitializer),
   { ssr: false }
 )
+const DictationInitializer = dynamic(
+  () => import("./dictation-initializer").then((m) => m.DictationInitializer),
+  { ssr: false }
+)
 // The browser's download history (ADR-0201): fed here, not by the pane, so a
 // download from a headless agent session still lands in the history.
 const BrowserDownloadsInitializer = dynamic(
@@ -272,6 +276,7 @@ export function DesktopOnlyInitializers() {
           in the main boot profile too, or a capture waits undelivered and
           its end notice is lost until a desktop-tools route opens. */}
       <RegionCaptureInitializer />
+      <DictationInitializer />
       {requested ? (
         <>
           <CodexUsageSchedulerInitializer />

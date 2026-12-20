@@ -16,10 +16,10 @@ function mkServer(
 }
 
 describe("opencode adapter — metadata", () => {
-  it("is a writable JSON adapter", () => {
+  it("is a writable JSONC adapter", () => {
     expect(OPENCODE_AGENT.id).toBe("opencode")
     expect(OPENCODE_AGENT.writable).toBe(true)
-    expect(OPENCODE_AGENT.format).toBe("json")
+    expect(OPENCODE_AGENT.format).toBe("jsonc")
   })
 })
 
@@ -75,6 +75,39 @@ describe("opencode adapter — parse", () => {
     })
   })
 
+  it("parses native V2 mcp.servers entries while ignoring mcp.timeout", () => {
+    const drafts = OPENCODE_AGENT.parse({
+      mcp: {
+        timeout: { startup: 30000, catalog: 30000, execution: 60000 },
+        servers: {
+          playwright: {
+            type: "local",
+            command: ["npx", "@playwright/mcp"],
+            disabled: false,
+            environment: { HEADLESS: "1" },
+          },
+          docs: {
+            type: "remote",
+            url: "https://mcp.example.com/mcp",
+            headers: { Authorization: "Bearer x" },
+          },
+        },
+      },
+    })
+    expect(drafts).toEqual([
+      {
+        name: "playwright",
+        transport: "stdio",
+        config: { command: "npx", args: ["@playwright/mcp"], env: { HEADLESS: "1" } },
+      },
+      {
+        name: "docs",
+        transport: "http",
+        config: { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer x" } },
+      },
+    ])
+  })
+
   it("drops entries with an empty or non-array command", () => {
     const drafts = OPENCODE_AGENT.parse({
       mcp: {
@@ -88,18 +121,18 @@ describe("opencode adapter — parse", () => {
 })
 
 describe("opencode adapter — project", () => {
-  it("flattens command + args into one array", () => {
+  it("writes native V2 mcp.servers with flattened command + args and disabled flag", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({
         name: "fs",
         transport: "stdio",
         config: { command: "npx", args: ["-y", "pkg"], env: { K: "v" } },
       }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.fs).toEqual({
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.fs).toEqual({
       type: "local",
       command: ["npx", "-y", "pkg"],
-      enabled: true,
+      disabled: false,
       environment: { K: "v" },
     })
   })
@@ -107,15 +140,15 @@ describe("opencode adapter — project", () => {
   it("omits environment when there are no env vars", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "fs", transport: "stdio", config: { command: "npx" } }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.fs).toEqual({ type: "local", command: ["npx"], enabled: true })
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.fs).toEqual({ type: "local", command: ["npx"], disabled: false })
   })
 
   it("writes remote servers with type remote", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "api", transport: "http", config: { url: "https://x" } }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.api).toEqual({ type: "remote", url: "https://x", enabled: true })
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.api).toEqual({ type: "remote", url: "https://x", disabled: false })
   })
 
   it("carries headers onto a remote server", () => {
@@ -125,11 +158,11 @@ describe("opencode adapter — project", () => {
         transport: "http",
         config: { url: "https://x", headers: { Authorization: "Bearer t" } },
       }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.api).toEqual({
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.api).toEqual({
       type: "remote",
       url: "https://x",
-      enabled: true,
+      disabled: false,
       headers: { Authorization: "Bearer t" },
     })
   })
@@ -137,48 +170,88 @@ describe("opencode adapter — project", () => {
   it("omits an empty headers map", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "api", transport: "http", config: { url: "https://x", headers: {} } }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.api).not.toHaveProperty("headers")
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.api).not.toHaveProperty("headers")
   })
 
   it("falls back to an empty url when config has none", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "api", transport: "http", config: {} }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.api.url).toBe("")
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.api.url).toBe("")
   })
 
   it("falls back to an empty command when a stdio config has none", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "b", transport: "stdio", config: {} }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.b.command).toEqual([""])
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.b.command).toEqual([""])
   })
 
   it("maps sse to opencode's single remote kind", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "s", transport: "sse", config: { url: "https://x/sse" } }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.s.type).toBe("remote")
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.s.type).toBe("remote")
   })
 
-  it("honours the server's enabled toggle", () => {
+  it("honours the server's enabled toggle as V2 disabled", () => {
     const out = OPENCODE_AGENT.project(null, [
       mkServer({ name: "fs", transport: "stdio", config: { command: "npx" }, enabled: false }),
-    ]) as { mcp: Record<string, Record<string, unknown>> }
-    expect(out.mcp.fs.enabled).toBe(false)
+    ]) as { mcp: { servers: Record<string, Record<string, unknown>> } }
+    expect(out.mcp.servers.fs.disabled).toBe(true)
   })
 
-  it("preserves unmanaged root keys and servers", () => {
+  it("preserves unmanaged V2 servers and mcp.timeout", () => {
+    const out = OPENCODE_AGENT.project(
+      {
+        plugins: ["a"],
+        mcp: {
+          timeout: { catalog: 30000 },
+          servers: { keep: { type: "local", command: ["k"] } },
+        },
+      },
+      [mkServer({ name: "new", transport: "stdio", config: { command: "n" } })]
+    ) as {
+      plugins: string[]
+      mcp: { timeout: Record<string, number>; servers: Record<string, unknown> }
+    }
+    expect(out.plugins).toEqual(["a"])
+    expect(out.mcp.timeout).toEqual({ catalog: 30000 })
+    expect(out.mcp.servers.keep).toEqual({ type: "local", command: ["k"] })
+    expect(out.mcp.servers.new).toEqual({ type: "local", command: ["n"], disabled: false })
+  })
+
+  it("preserves a pure legacy V1 flat mcp file without mixing V1 and V2 formats", () => {
     const out = OPENCODE_AGENT.project(
       { plugin: ["a"], mcp: { keep: { type: "local", command: ["k"] } } },
       [mkServer({ name: "new", transport: "stdio", config: { command: "n" } })]
     ) as Record<string, unknown>
     expect(out.plugin).toEqual(["a"])
     expect((out.mcp as Record<string, unknown>).keep).toEqual({ type: "local", command: ["k"] })
+    expect((out.mcp as Record<string, unknown>).new).toEqual({
+      type: "local",
+      command: ["n"],
+      enabled: true,
+    })
   })
 
-  it("drops a managed name on flush", () => {
+  it("drops a managed name on flush for both V2 and legacy V1 files", () => {
+    const v2 = OPENCODE_AGENT.project(
+      {
+        mcp: {
+          servers: {
+            fs: { type: "local", command: ["old"] },
+            x: { type: "local", command: ["x"] },
+          },
+        },
+      },
+      [],
+      new Set(["fs"])
+    ) as { mcp: { servers: Record<string, unknown> } }
+    expect(v2.mcp.servers.fs).toBeUndefined()
+    expect(v2.mcp.servers.x).toEqual({ type: "local", command: ["x"] })
+
     const out = OPENCODE_AGENT.project(
       { mcp: { fs: { type: "local", command: ["old"] }, x: { type: "local", command: ["x"] } } },
       [],

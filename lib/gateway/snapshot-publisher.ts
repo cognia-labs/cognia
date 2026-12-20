@@ -114,6 +114,8 @@ export function gatewayModelMetadata(
     "supportsVideo",
     "supportsStreaming",
     "supportsStructuredOutput",
+    "supportsDecisions",
+    "supportedEndpoints",
   ] as const
   return {
     id: modelId,

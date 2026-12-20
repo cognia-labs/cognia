@@ -4,7 +4,7 @@ import { useEffect } from "react"
 import { toast } from "sonner"
 
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
-import { attachInstallListeners } from "@/lib/pwa/install-state"
+import { attachInstallListeners, setPwaUpdateStatus } from "@/lib/pwa/install-state"
 import { detectPlatform } from "@/lib/platform/detect"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { loggers } from "@cognia/logging"
@@ -105,6 +105,9 @@ export function PwaLifecycleInitializer() {
         if (notifiedWithoutRef) return
         notifiedWithoutRef = true
       }
+      // Surface waiting state synchronously so About/InstallAppCard reflects
+      // the waiting worker even while the runtime i18n catalog loads.
+      setPwaUpdateStatus("waiting", activateWaiting)
       void getRuntimeTranslator("settings.about.install").then((t) => {
         if (disposed) return
         toast.info(t("updateWaiting"), {
@@ -155,6 +158,7 @@ export function PwaLifecycleInitializer() {
         return
       }
       if (hadController) {
+        setPwaUpdateStatus("ready", () => window.location.reload())
         void getRuntimeTranslator("settings.about.install").then((t) => {
           if (disposed) return
           toast.info(t("updateReady"), {
@@ -174,6 +178,7 @@ export function PwaLifecycleInitializer() {
 
     return () => {
       disposed = true
+      setPwaUpdateStatus("idle", null)
       detach()
       serwist?.removeEventListener?.("waiting", onWaiting)
       window.removeEventListener("appinstalled", onInstalled)

@@ -17,6 +17,7 @@ import {
 } from "@/lib/db/eval-lab"
 import { getDb } from "@/lib/db/schema"
 import { decryptEvalArtifact } from "./artifact-crypto"
+import { sha256PrefixedJson as evidenceDigest } from "./project-service"
 
 export interface EvalFinalizationScope {
   db: ReturnType<typeof getDb>
@@ -130,17 +131,6 @@ export function planAdaptiveStage(
 ): EvalAdaptivePlanItem[] {
   if (completedRepetition >= manifest.adaptiveRepetitions.maximum) return []
   return planEvalRepetition(evidence, manifest.decisionPolicy, completedRepetition)
-}
-
-async function evidenceDigest(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(value))
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-  )
-  return `sha256:${Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")}`
 }
 
 /** Persist adaptive work or the terminal recommendation before completion. */

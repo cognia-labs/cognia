@@ -42,7 +42,9 @@ import { usePlatform } from "@/hooks/use-platform"
 import { usesCompactShell } from "@/lib/shell/compact-shell"
 import { needsFullViewport } from "@/lib/shell/full-viewport-routes"
 import { useMobileUnread } from "@/hooks/shell/use-unread-sessions"
+import { compactSettingsHref } from "@/lib/settings/deep-link"
 import { useSettingsStore } from "@/stores/settings"
+import { useUIStore } from "@/stores/ui/ui-store"
 import { cn } from "@/lib/utils"
 
 import { MobileGlobalSearchHost } from "./mobile-global-search-host"
@@ -114,6 +116,25 @@ export function MobileShellWrapper({ children, badges, className }: MobileShellW
   }, [nativeMobile, launchCarriesTarget, settingsHydrated, resolvedTabs.defaultLanding, router])
 
   const unreadCounts = useMobileUnread(compactShell)
+  const pendingSettingsRequest = useUIStore((s) => s.pendingSettingsRequest)
+  const clearPendingSettings = useUIStore((s) => s.clearPendingSettings)
+
+  // Resolve `requestOpenSettings(tab)` from ANY compact/mobile route using
+  // live store state so child effects (`SettingsShell` or `AppShellMobile`)
+  // never race with this parent effect in the same commit.
+  useEffect(() => {
+    if (!compactShell || pathname.startsWith("/settings")) return
+    const live =
+      typeof useUIStore.getState === "function"
+        ? useUIStore.getState().pendingSettingsRequest
+        : pendingSettingsRequest
+    if (!live) return
+    clearPendingSettings()
+    const target = compactSettingsHref(live.tab)
+    if (target !== pathname) {
+      router.push(target)
+    }
+  }, [compactShell, pendingSettingsRequest, clearPendingSettings, pathname, router])
   const badgeEnabled = useSettingsStore(
     (s) => s.settings?.notificationPreferences?.badge !== false
   )

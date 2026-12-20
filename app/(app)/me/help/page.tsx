@@ -1,51 +1,42 @@
 "use client"
 
 /**
- * Static help / documentation entry. Provides ext-link rows to the docs
- * site, GitHub repo, and a short legal/credits paragraph (mirrors the
- * pieces of `AboutSection` that are useful on a phone).
+ * Legacy `/me/help` compatibility route.
+ *
+ * Help links, documentation, source repository, and AGPL-3.0 legal notices now
+ * live in one place under `/me/about` (`AboutSection`). Redirects immediately
+ * so existing deep links stay valid without maintaining a second contradictory
+ * copy of resource/license rows.
  */
 
+import { useEffect } from "react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { BookOpenIcon, ExternalLinkIcon, CodeIcon, ScaleIcon } from "lucide-react"
+import { ArrowRightIcon } from "lucide-react"
 
-import { MeRow } from "@/components/mobile/me/me-row"
-import { MeSection } from "@/components/mobile/me/me-section"
 import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
-import { DOCS_URL, GITHUB_URL } from "@/lib/constants/external-urls"
+import { Button } from "@/components/ui/button"
 
 export default function MobileHelpPage() {
+  const router = useRouter()
   const t = useTranslations("mobile.me")
   const tHelp = useTranslations("mobile.me.help")
+
+  useEffect(() => {
+    router.replace("/me/about")
+  }, [router])
+
   return (
-    <SubPageShell title={t("helpRow")} backAria={t("appearanceBackAria")} testid="mobile-help-page">
-      <div className="flex flex-col gap-4">
-        <MeSection title={tHelp("resourcesTitle")} testid="help-section-resources">
-          <MeRow
-            icon={BookOpenIcon}
-            label={tHelp("docsLabel")}
-            description={tHelp("docsDescription")}
-            value={<ExternalLinkIcon className="size-3.5" aria-hidden="true" />}
-            href={DOCS_URL}
-            testid="help-row-docs"
-          />
-          <MeRow
-            icon={CodeIcon}
-            label={tHelp("githubLabel")}
-            description={tHelp("githubDescription")}
-            value={<ExternalLinkIcon className="size-3.5" aria-hidden="true" />}
-            href={GITHUB_URL}
-            testid="help-row-github"
-          />
-        </MeSection>
-        <MeSection title={tHelp("legalTitle")} testid="help-section-legal">
-          <MeRow
-            icon={ScaleIcon}
-            label={tHelp("licenseLabel")}
-            description={tHelp("licenseDescription")}
-            testid="help-row-license"
-          />
-        </MeSection>
+    <SubPageShell title={t("helpRow")} backAria={t("aboutBackAria")} testid="mobile-help-page">
+      <div className="flex flex-col items-start gap-3 py-4">
+        <p className="text-sm text-muted-foreground">{tHelp("movedDescription")}</p>
+        <Button asChild size="sm" variant="outline" data-testid="help-redirect-about">
+          <Link href="/me/about">
+            {tHelp("openAbout")}
+            <ArrowRightIcon className="ms-1.5 size-4" aria-hidden="true" />
+          </Link>
+        </Button>
       </div>
     </SubPageShell>
   )

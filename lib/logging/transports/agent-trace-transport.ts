@@ -204,7 +204,7 @@ export class AgentTraceTransport implements Transport {
 }
 
 /** Pull the embedded `AgentTraceSpan` out of a span-shaped log entry. */
-function extractSpanFromEntry(entry: StructuredLogEntry): AgentTraceSpan | null {
+export function extractSpanFromEntry(entry: StructuredLogEntry): AgentTraceSpan | null {
   const data = entry.data as Record<string, unknown> | undefined
   if (!data || data.kind !== AGENT_TRACE_SPAN_KIND) return null
   const span = data.span

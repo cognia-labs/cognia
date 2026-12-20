@@ -6,11 +6,11 @@
  * Mounted unconditionally by both the desktop and mobile shells solely to keep
  * `app.commandPalette.toggle` (⌘K) and `onCommandPaletteRequest` awake on
  * every route. The ~2,400-file search engine, action dispatchers, and cmdk UI
- * (`global-search-dialog-content.tsx`) stay behind `next/dynamic` until the
+ * (`global-search-dialog-content.tsx`) stay in an async chunk until the
  * user actually opens search for the first time.
  */
 
-import dynamic from "next/dynamic"
+import { useDeferredPanel } from "@/hooks/ui/use-deferred-panel"
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { PointerEvent as ReactPointerEvent } from "react"
 
@@ -19,10 +19,8 @@ import type { GlobalSearchHost } from "@/hooks/global-search/use-global-search-a
 import type { GlobalSearchScope } from "@/lib/global-search/types"
 import { onCommandPaletteRequest } from "@/lib/shell/command-palette-request"
 
-const GlobalSearchDialogContent = dynamic(
-  () => import("./global-search-dialog-content").then((m) => m.GlobalSearchDialogContent),
-  { ssr: false }
-)
+const loadDialog = () =>
+  import("./global-search-dialog-content").then((m) => m.GlobalSearchDialogContent)
 
 /**
  * How the user last drove the list. `touch` suppresses the active-row styling;
@@ -77,17 +75,11 @@ export function GlobalSearchDialog({
 }: GlobalSearchDialogProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const open = controlledOpen ?? uncontrolledOpen
-  const [mounted, setMounted] = useState(Boolean(open))
   const [pendingSeed, setPendingSeed] = useState<PendingSeed | null>(null)
   const seedCounterRef = useRef(0)
 
-  if (open && !mounted) {
-    setMounted(true)
-  }
-
   const setOpen = useCallback(
     (next: boolean) => {
-      if (next) setMounted(true)
       if (controlledOpen === undefined) setUncontrolledOpen(next)
       onOpenChange?.(next)
     },
@@ -125,15 +117,10 @@ export function GlobalSearchDialog({
     { allowInEditable: true, preventDefault: true }
   )
 
-  if (!mounted) return null
-
-  return (
-    <GlobalSearchDialogContent
-      host={host}
-      open={open}
-      onOpenChange={setOpen}
-      pendingSeed={pendingSeed}
-      isControlled={controlledOpen !== undefined}
-    />
+  return useDeferredPanel(
+    open,
+    loadDialog,
+    { host, open, onOpenChange: setOpen, pendingSeed, isControlled: controlledOpen !== undefined },
+    () => setOpen(false)
   )
 }

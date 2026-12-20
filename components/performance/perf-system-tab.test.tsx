@@ -109,6 +109,41 @@ describe("PerfSystemTab", () => {
     expect(screen.queryByTestId("perf-system-loading")).not.toBeInTheDocument()
   })
 
+  it("renders extended S7 fields (uptime, disk, GPU, power) and reflects live memory updates (S8)", async () => {
+    const load = jest.fn().mockResolvedValue(
+      details({
+        uptimeSec: 90_000,
+        swapTotalBytes: 4 * 1024 ** 3,
+        swapUsedBytes: 1024 ** 3,
+        disks: [
+          {
+            mountPoint: "/",
+            totalBytes: 500 * 1024 ** 3,
+            availableBytes: 100 * 1024 ** 3,
+            isDataDirDisk: true,
+          },
+        ],
+        gpus: [{ name: "Apple M3 Max", backend: "metal" }],
+        power: { onAcPower: true, batteryLevel: 0.9, charging: true },
+      })
+    )
+    render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <PerfSystemTab load={load} liveUsedMemoryBytes={40 * 1024 ** 3} />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId("perf-system-uptime")).toHaveTextContent("1d 1h 0m")
+    )
+    expect(screen.getByTestId("perf-system-used-mem")).toHaveTextContent("40.0 GB")
+    expect(screen.getByTestId("perf-system-mem-bar")).toBeInTheDocument()
+    expect(screen.getByTestId("perf-system-disk")).toBeInTheDocument()
+    expect(screen.getByTestId("perf-system-gpu")).toHaveTextContent("Apple M3 Max (metal)")
+    expect(screen.getByTestId("perf-system-power")).toHaveTextContent("90%")
+    expect(screen.getByTestId("perf-system-refresh")).toBeInTheDocument()
+    expect(screen.getByTestId("perf-system-copy")).toBeInTheDocument()
+  })
+
   it("ignores a resolution that lands after unmount", async () => {
     let resolve: (d: SystemDetails) => void = () => {}
     const { unmount } = renderTab(() => new Promise<SystemDetails>((r) => (resolve = r)))

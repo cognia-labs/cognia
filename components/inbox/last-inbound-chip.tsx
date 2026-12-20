@@ -12,22 +12,17 @@
  * pluralisation branches, so it earns its own file and suite.
  */
 
-import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { InboxChip } from "./inbox-chip"
 import { useLastInboundForConversation } from "@/hooks/connectors/use-last-inbound"
+import { useSharedNow } from "@/hooks/use-shared-now"
 
 export function LastInboundChip({ conversationKey }: { conversationKey: string }) {
   const t = useTranslations("inbox.conversationHeader")
   const lastAt = useLastInboundForConversation(conversationKey)
-  // Lazy init keeps Date.now() out of the render body; the interval re-ticks
-  // the chip every 30s so "5 minutes ago" stays current without polluting
-  // the render path with impure reads.
-  const [now, setNow] = useState<number>(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(id)
-  }, [])
+  // Shares one visibility-aware 30s ticker across all inbox chips and starts
+  // zero timers when the conversation has no inbound messages yet.
+  const now = useSharedNow(30_000, lastAt !== null)
 
   if (lastAt === null) return null
 

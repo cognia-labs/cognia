@@ -20,6 +20,7 @@ import {
   createContext,
   useContext,
   useId,
+  useMemo,
   useState,
   type ComponentType,
   type ReactNode,
@@ -67,8 +68,9 @@ export function SessionRowSheetMenu({
   children: ReactNode
 }) {
   const [page, setPage] = useState(MAIN_PAGE)
+  const value = useMemo(() => ({ page, setPage, onPicked }), [page, onPicked])
   return (
-    <SheetMenuContext.Provider value={{ page, setPage, onPicked }}>
+    <SheetMenuContext.Provider value={value}>
       <div className="flex flex-col px-2 pb-3" role="group" aria-label={label}>
         {children}
       </div>

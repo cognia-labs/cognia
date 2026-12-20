@@ -22,6 +22,7 @@ import {
 } from "@/lib/ai/provider-consumption"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 import { applyPiiGate } from "@/lib/workflow/nodes/ai/pii-gate"
+import { sha256PrefixedJson as digestTargetPayload } from "./project-service"
 import {
   completeEvalTask,
   recordEvalAttempt,
@@ -383,17 +384,6 @@ function defaultBuildTarget({
       resolveAsset: (assetId) => artifactResolver(artifactKey, assetId, !confirmedLocal, scope),
     }
   )
-}
-
-async function digestTargetPayload(value: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(value))
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-  )
-  return `sha256:${Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")}`
 }
 
 async function prepareAgentTargetCase(

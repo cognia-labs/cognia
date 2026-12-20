@@ -2,6 +2,7 @@ import {
   buildGatewaySnapshot,
   enrichSnapshotWithSubscriptionCreds,
   enrichSnapshotWithSubscriptionPools,
+  gatewayModelMetadata,
   loadSnapshotProfileMeta,
   type SnapshotSettingsSlice,
 } from "./snapshot-publisher"
@@ -1033,4 +1034,38 @@ it("uses Anthropic authentication while preserving explicit subscription headers
     })
   )
   expect(responses.providers[0].apiFlavor).toBe("responses")
+})
+
+it("projects supportedEndpoints and supportsDecisions into gateway model metadata", () => {
+  const meta = gatewayModelMetadata(
+    {
+      customProviders: [
+        {
+          id: "aiden-8788",
+          name: "Aiden 8788",
+          enabled: true,
+          protocol: "openai",
+          baseURL: "http://127.0.0.1:8788/v1",
+          discoveredModels: [
+            {
+              id: "gemini-decision-2",
+              supportsDecisions: true,
+              supportedEndpoints: ["/api/v1/systemone"],
+              supportsStreaming: false,
+              supportsVision: true,
+            },
+          ],
+        } as never,
+      ],
+    },
+    "aiden-8788",
+    "gemini-decision-2"
+  )
+  expect(meta).toMatchObject({
+    id: "gemini-decision-2",
+    supportsDecisions: true,
+    supportedEndpoints: ["/api/v1/systemone"],
+    supportsStreaming: false,
+    supportsVision: true,
+  })
 })

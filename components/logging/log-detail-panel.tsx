@@ -11,6 +11,7 @@
 import { useState, useMemo, useCallback } from "react"
 import { useTranslations, useLocale } from "next-intl"
 import { toast } from "sonner"
+import { JsonTree } from "@/components/shared/json-tree"
 import {
   X,
   Copy,
@@ -156,100 +157,6 @@ const RELATED_CONTEXT = 20
  * its widest unbreakable child — a long source path or a related-log row — and
  * clips everything else at that width. */
 const SCROLL_AREA_BLOCK = "[&_[data-slot=scroll-area-viewport]>div]:!block"
-
-function JsonPrimitive({ value }: { value: unknown }) {
-  if (typeof value === "string") {
-    // i18n-exempt: JSON syntax literal in the raw log value renderer
-    return <span className="text-chart-2">&quot;{value}&quot;</span>
-  }
-  if (typeof value === "number") {
-    return <span className="text-chart-3">{value}</span>
-  }
-  if (typeof value === "boolean") {
-    return <span className="text-chart-1">{String(value)}</span>
-  }
-  if (value === null) {
-    // i18n-exempt: JSON syntax literal in the raw log value renderer
-    return <span className="text-chart-1">null</span>
-  }
-  return <span>{String(value)}</span>
-}
-
-function JsonTreeNode({
-  label,
-  value,
-  depth = 0,
-  defaultExpanded = depth === 0,
-}: {
-  label?: string
-  value: unknown
-  depth?: number
-  defaultExpanded?: boolean
-}) {
-  const isArray = Array.isArray(value)
-  const isObject = value !== null && typeof value === "object" && !isArray
-  const entries = isArray
-    ? (value as unknown[]).map((entry, index) => [String(index), entry] as const)
-    : isObject
-      ? Object.entries(value as Record<string, unknown>)
-      : []
-  const isCollapsible = isArray || isObject
-  const [open, setOpen] = useState(defaultExpanded)
-  const t = useTranslations("logging")
-
-  if (!isCollapsible) {
-    return (
-      <div className="font-mono text-xs leading-5" style={{ paddingLeft: depth * 12 }}>
-        {label ? (
-          <>
-            {/* i18n-exempt: JSON syntax literal in the raw log value renderer */}
-            <span className="text-chart-4">&quot;{label}&quot;</span>
-            <span>: </span>
-          </>
-        ) : null}
-        <JsonPrimitive value={value} />
-      </div>
-    )
-  }
-
-  const wrapperOpen = isArray ? "[" : "{"
-  const wrapperClose = isArray ? "]" : "}"
-
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <div style={{ paddingLeft: depth * 12 }}>
-        <CollapsibleTrigger className="flex items-center gap-1 text-xs font-mono hover:text-foreground">
-          {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-          {/* i18n-exempt: JSON syntax literal in the raw log value renderer */}
-          {label ? <span className="text-chart-4">&quot;{label}&quot;:</span> : null}
-          <span>{wrapperOpen}</span>
-          <span className="text-muted-foreground">
-            {isArray
-              ? t("detail.jsonItems", { count: entries.length })
-              : t("detail.jsonKeys", { count: entries.length })}
-          </span>
-        </CollapsibleTrigger>
-        <CollapsibleContent className="space-y-1 pt-1">
-          {entries.map(([entryLabel, entryValue]) => (
-            <JsonTreeNode
-              key={`${label || "root"}-${entryLabel}`}
-              label={isArray ? `[${entryLabel}]` : entryLabel}
-              value={entryValue}
-              depth={depth + 1}
-              defaultExpanded={depth === 0}
-            />
-          ))}
-          <div
-            className="font-mono text-xs leading-5 text-muted-foreground"
-            style={{ paddingLeft: 12 }}
-          >
-            {wrapperClose}
-          </div>
-        </CollapsibleContent>
-      </div>
-    </Collapsible>
-  )
-}
 
 function CopyButton({
   text,
@@ -545,7 +452,15 @@ export function LogDetailPanel({
   // The JSON tree only depends on `log.data`; memoizing the element keeps the
   // recursive Collapsible tree from re-rendering on unrelated parent updates
   // (e.g. relatedLogs churning on every poll).
-  const dataTree = useMemo(() => (log.data ? <JsonTreeNode value={log.data} /> : null), [log.data])
+  const formatJsonCount = useCallback(
+    (count: number, isArray: boolean) =>
+      isArray ? t("detail.jsonItems", { count }) : t("detail.jsonKeys", { count }),
+    [t]
+  )
+  const dataTree = useMemo(
+    () => (log.data ? <JsonTree value={log.data} formatCount={formatJsonCount} /> : null),
+    [log.data, formatJsonCount]
+  )
 
   const hasPivots = Boolean(onFocusTrace || onFocusSession || onOpenTrace)
 

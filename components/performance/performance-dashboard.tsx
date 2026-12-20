@@ -150,8 +150,8 @@ export function PerformanceDashboard() {
   const hostAvailable = hostState === "live" || hostHistory.length > 0
   const latestHost = hostHistory.at(-1) ?? null
   const hostReports = (capability: string) => Boolean(hostSource?.capabilities.includes(capability))
-  // Span hotspots and system facts come from the Rust sampler inside this
-  // desktop app; the Node host reports neither.
+  // Span hotspots require the Rust sampler (`tauri-rust`); system facts are
+  // capability-gated via `host.system-details` (supported by both Rust and Node hosts).
   const rustHost = hostSource?.runtimeKind === "tauri-rust"
 
   const hostSection = (
@@ -398,7 +398,11 @@ export function PerformanceDashboard() {
                 )}
               </TabsContent>
               <TabsContent value="system">
-                {hostSection("system", rustHost, <PerfSystemTab />)}
+                {hostSection(
+                  "system",
+                  hostReports("host.system-details") || rustHost,
+                  <PerfSystemTab liveUsedMemoryBytes={latestHost?.systemMemory?.usedBytes} />
+                )}
               </TabsContent>
             </Tabs>
           </TabsContent>

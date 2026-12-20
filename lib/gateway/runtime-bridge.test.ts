@@ -1027,3 +1027,32 @@ it("preserves prototype-shaped JSON fields during masking", async () => {
   })) as { body: Record<string, unknown> }
   expect(Object.hasOwn(result.body, "__proto__")).toBe(true)
 })
+
+it("masks SystemOne text & question PII while keeping binary input image data intact", async () => {
+  const pngB64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+  const result = (await dispatchGatewayRuntimeCommand("gateway_privacy_prepare", {
+    ...context,
+    body: {
+      model: "gemini-decision-2",
+      input: [
+        { type: "text", text: "Reach me at alice@example.com" },
+        { type: "image", mime_type: "image/png", data: pngB64 },
+      ],
+      questions: {
+        contact: {
+          type: "noul",
+          instructions: "Does this mention bob@example.com?",
+        },
+      },
+    },
+  })) as {
+    body: {
+      input: Array<Record<string, unknown>>
+      questions: { contact: { instructions: string } }
+    }
+  }
+  expect(result.body.input[0].text).not.toContain("alice@example.com")
+  expect(result.body.input[1].data).toBe(pngB64)
+  expect(result.body.questions.contact.instructions).not.toContain("bob@example.com")
+})

@@ -1,6 +1,6 @@
 import { bindPersonalOperationSources, personalOperationSources } from "./personal-operation"
 /** Host-owned run taint and message provenance, separate from credential authority. */
-import Dexie from "dexie"
+import Dexie, { type Transaction } from "dexie"
 import type { UIMessage } from "ai"
 import {
   mergePersonalMarks,
@@ -301,10 +301,9 @@ export function personalMessageMetadata(
  * while the chain waits for the read: durable chat acceptance commits a
  * framed background result's transcript row exactly that way.
  */
-function transactionCoversExecutionRuns(transaction: Dexie.Transaction): boolean {
-  for (let current: Dexie.Transaction | undefined | null = transaction; current;) {
+function transactionCoversExecutionRuns(transaction: Transaction): boolean {
+  for (let current: Transaction | undefined = transaction; current; current = current.parent) {
     if (current.storeNames.includes("executionRuns")) return true
-    current = current.parent
   }
   return false
 }

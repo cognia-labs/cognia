@@ -59,6 +59,10 @@ import { WorkspaceInvitations } from "@/components/workspace/workspace-invitatio
 import { WorkspaceMembershipAudit } from "@/components/workspace/workspace-membership-audit"
 import { WorkspaceInviteDialog } from "@/components/workspace/workspace-invite-dialog"
 import { SessionHandoverList } from "@/components/workspace/workspace-ownerless-sessions"
+import {
+  OffboardingQuarantinePanel,
+  type OffboardingQuarantinePanelProps,
+} from "./offboarding-quarantine-panel"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
@@ -140,10 +144,15 @@ type RosterView =
 export interface OrganizationPeopleSectionProps {
   /** Test seam for the admin hook. Production passes nothing. */
   adminDeps?: UseMembershipAdminDeps
+  /** Optional ADR-0272 Q2 30-day offboarding quarantine & paused service principal panel. */
+  offboardingQuarantine?: Omit<OffboardingQuarantinePanelProps, "className">
 }
 
 /** Settings section for viewing the organization roster, managing org roles, pausing or offboarding members, and reconciling directory state. */
-export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSectionProps = {}) {
+export function OrganizationPeopleSection({
+  adminDeps,
+  offboardingQuarantine,
+}: OrganizationPeopleSectionProps = {}) {
   const t = useTranslations("organization.people")
   const tSection = useTranslations("organization.settingsSection.people")
   const tMembers = useTranslations("workspace.members")
@@ -671,6 +680,7 @@ export function OrganizationPeopleSection({ adminDeps }: OrganizationPeopleSecti
           onApplied={reread}
         />
       ) : null}
+      {offboardingQuarantine ? <OffboardingQuarantinePanel {...offboardingQuarantine} /> : null}
       {view.status === "ready" && view.roster.pendingHandovers.length > 0 ? (
         <SettingsCard
           icon={<MessagesSquareIcon className="size-4" />}

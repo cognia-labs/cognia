@@ -9,6 +9,7 @@ jest.mock("next/dynamic", () => (loader: () => unknown) => {
   const consent = String(loader).includes("consent-overlay")
   const inventory = String(loader).includes("use-sandbox-connections")
   const lsp = String(loader).includes("editor-lsp-runtime-initializer")
+  const dictation = String(loader).includes("dictation-initializer")
   const regionCapture = String(loader).includes("region-capture-initializer")
   const Stub = () => (
     <span
@@ -16,6 +17,7 @@ jest.mock("next/dynamic", () => (loader: () => unknown) => {
       data-consent-overlay={consent || undefined}
       data-lsp={lsp || undefined}
       data-docker-inventory={inventory || undefined}
+      data-dictation={dictation || undefined}
       data-region-capture={regionCapture || undefined}
     />
   )
@@ -98,7 +100,7 @@ describe("DesktopOnlyInitializers", () => {
     // GlancePublisherInitializer joined for the tray panel, ADR-0225.
     // HarnessEvolutionInitializer joined for Harness Evolution, ADR-0237.
     // Best-of-N recovery was retired. Docker inventory joins at boot.)
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(31)
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(32)
     expect(mockMarkDesktopReady).toHaveBeenCalledWith("desktop-tools")
   })
 
@@ -110,8 +112,9 @@ describe("DesktopOnlyInitializers", () => {
       container = render(<DesktopOnlyInitializers />).container
     })
     expect(container.querySelectorAll('[data-docker-inventory="true"]')).toHaveLength(1)
-    // Tray panel, glance publisher, consent overlay, region picker and Docker inventory.
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(5)
+    // Tray panel, glance publisher, consent overlay, region picker, dictation and Docker inventory.
+    expect(container.querySelectorAll('[data-dictation="true"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(6)
   })
 
   it("takes region picker results and end notices before any desktop-tools route", async () => {

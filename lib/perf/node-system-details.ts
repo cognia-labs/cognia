@@ -23,9 +23,14 @@ export interface NodeSystemDetailsDeps {
   os: Pick<
     typeof import("node:os"),
     "platform" | "release" | "version" | "arch" | "hostname" | "cpus" | "totalmem" | "freemem"
-  >
+  > & {
+    uptime?: () => number
+    loadavg?: () => number[]
+  }
   /** Reads a small text file; rejects when it is missing or unreadable. */
   readText: (path: string) => Promise<string>
+  /** Reads filesystem capacity for a mount point (best-effort, S7). */
+  statfs?: (path: string) => Promise<{ blocks: number; bavail: number; bsize: number }>
   env: Record<string, string | undefined>
 }
 
@@ -71,10 +76,32 @@ async function firstReadable<T>(
 export async function gatherNodeSystemDetails(deps: NodeSystemDetailsDeps): Promise<SystemDetails> {
   const { os } = deps
   const cpus = os.cpus()
-  const [distribution, hostname] = await Promise.all([
+  const [distribution, hostname, rootDisk] = await Promise.all([
     firstReadable(deps.readText, OS_RELEASE_PATHS, parseOsRelease),
     firstReadable(deps.readText, [HOST_HOSTNAME_PATH], (text) => text.trim() || null),
+    (async () => {
+      if (!deps.statfs) return null
+      try {
+        const st = await deps.statfs("/")
+        const totalBytes = st.blocks * st.bsize
+        const availableBytes = st.bavail * st.bsize
+        if (Number.isFinite(totalBytes) && totalBytes > 0) {
+          return {
+            mountPoint: "/",
+            totalBytes,
+            availableBytes: Math.max(0, availableBytes),
+            isDataDirDisk: true,
+          }
+        }
+      } catch {
+        // Unsupported filesystem or permission denied — degrade gracefully.
+      }
+      return null
+    })(),
   ])
+  const load = os.loadavg?.()
+  const loadAvg: [number, number, number] | null =
+    Array.isArray(load) && load.length === 3 ? [load[0], load[1], load[2]] : null
   return {
     // The distribution where one is known; the platform id otherwise.
     os: distribution?.name ?? os.platform(),
@@ -87,6 +114,9 @@ export async function gatherNodeSystemDetails(deps: NodeSystemDetailsDeps): Prom
     cpuCount: cpus.length,
     totalMemoryBytes: os.totalmem(),
     usedMemoryBytes: os.totalmem() - os.freemem(),
+    uptimeSec: typeof os.uptime === "function" ? Math.round(os.uptime()) : null,
+    disks: rootDisk ? [rootDisk] : [],
+    loadAvg,
     appVersion: deps.env.npm_package_version ?? "unknown",
     tauriVersion: "unsupported",
     profile: deps.env.NODE_ENV ?? "development",
@@ -101,6 +131,7 @@ export async function nodeSystemDetails(): Promise<SystemDetails> {
   return gatherNodeSystemDetails({
     os,
     readText: (path) => fs.readFile(path, "utf8"),
+    statfs: typeof fs.statfs === "function" ? (path) => fs.statfs(path) : undefined,
     env: process.env,
   })
 }

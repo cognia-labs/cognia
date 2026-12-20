@@ -11,7 +11,7 @@ export default function MobileAboutPage() {
     <SubPageShell
       settingsPanel
       title={t("aboutRow")}
-      backAria={t("appearanceBackAria")}
+      backAria={t("aboutBackAria")}
       testid="mobile-about-page"
     >
       <AboutSection />

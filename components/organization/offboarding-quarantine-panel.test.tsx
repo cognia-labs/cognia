@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, args?: Record<string, unknown>) =>
@@ -12,7 +13,8 @@ jest.mock("next-intl", () => ({
 import { OffboardingQuarantinePanel } from "./offboarding-quarantine-panel"
 
 describe("OffboardingQuarantinePanel", () => {
-  it("renders Q2 30-day offboarding quarantine and paused service principal handoff", () => {
+  it("renders Q2 30-day offboarding quarantine and paused service principal handoff", async () => {
+    const user = userEvent.setup()
     const onAssign = jest.fn()
     render(
       <OffboardingQuarantinePanel
@@ -41,7 +43,7 @@ describe("OffboardingQuarantinePanel", () => {
     expect(screen.getByText('quarantineBadge:{"days":28}')).toBeInTheDocument()
     expect(screen.getByText("servicePrincipalPaused")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "servicePrincipalHandoff" }))
+    await user.click(screen.getByRole("button", { name: "servicePrincipalHandoff" }))
     expect(onAssign).toHaveBeenCalledWith("svc_alert_bot")
   })
 })

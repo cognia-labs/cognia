@@ -25,13 +25,30 @@ import { localTransport } from "@/lib/tauri/transport-instance"
 import { restBaseOf } from "@/lib/ai/operations/handlers/http"
 import type { ProviderResolution } from "@/lib/ai/provider-consumption"
 import { relayHealthUrl } from "@/lib/signaling/relay-health"
-import type { ProxyRouteSummary } from "@/types/network/proxy"
+import type { ProxyRouteSummary, SystemProxySnapshot } from "@/types/network/proxy"
+
+/** Mirror of `cognia_net::net_meter::InterfaceKind`. */
+export type InterfaceKind =
+  "wifi" | "ethernet" | "cellular" | "vpn-tun" | "loopback" | "virtual" | "other"
+
+/** Mirror of `cognia_net::net_meter::TunnelKind`. */
+export type TunnelKind = "tun" | "wireguard" | "tailscale" | "vpn"
+
+/** Mirror of `cognia_net::net_meter::ActiveTunnel`. */
+export interface ActiveTunnel {
+  name: string
+  kind: TunnelKind
+  ipv4?: string[]
+}
 
 /** Mirror of `cognia_net::net_meter::InterfaceCounters`. */
 export interface InterfaceCounters {
   name: string
   rxBytes: number
   txBytes: number
+  kind?: InterfaceKind
+  ipv4?: string[]
+  ipv6?: string[]
 }
 
 /** Mirror of `cognia_net::net_meter::NetworkCounters`. */
@@ -42,6 +59,12 @@ export interface NetworkCounters {
   interfaces: InterfaceCounters[]
   /** Wall-clock ms of the read. */
   atMs: number
+  /** Active VPN/TUN virtual interfaces (excluded from totals, N6). */
+  activeTunnels?: ActiveTunnel[]
+  /** Host DNS servers (cached best-effort, N5). */
+  dnsServers?: string[]
+  /** Host OS proxy snapshot (cached best-effort, N2). */
+  systemProxy?: SystemProxySnapshot | null
 }
 
 /** Mirror of `cognia_net::net_meter::LatencySample`. */
@@ -55,6 +78,10 @@ export interface LatencySample {
   route: ProxyRouteSummary | null
   error: string | null
   atMs: number
+  dnsMs?: number | null
+  tcpMs?: number | null
+  tlsMs?: number | null
+  ttfbMs?: number | null
 }
 
 export interface Throughput {

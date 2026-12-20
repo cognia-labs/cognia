@@ -8,32 +8,13 @@
 //   Linux:   not officially supported
 
 import type { McpServer } from "@cognia/agent-config-types"
-import type { McpImportDraft } from "@/lib/db/mcp-servers"
 import type { McpAgentAdapter } from "./index"
-import { denormalizeMcpEntry, dropInvalidDrafts, normalizeMcpEntry } from "./shared"
+import { parseMcpConfigMap, projectMcpConfigMap } from "./shared"
 
-interface RawDesktopConfig {
-  mcpServers?: Record<string, unknown>
-  [key: string]: unknown
-}
-
-function asRoot(value: unknown): RawDesktopConfig | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null
-  return value as RawDesktopConfig
-}
-
-function parse(value: unknown): McpImportDraft[] {
-  const root = asRoot(value)
-  if (!root?.mcpServers || typeof root.mcpServers !== "object") return []
-  const out: McpImportDraft[] = []
-  for (const [name, raw] of Object.entries(root.mcpServers)) {
-    // Claude Desktop is stdio-only; force the transport even if a stray
-    // `url` is present (would have been ignored by Claude Desktop anyway).
-    const norm = normalizeMcpEntry(raw, { forceTransport: "stdio" })
-    if (!norm) continue
-    out.push({ name, transport: norm.transport, config: norm.config })
-  }
-  return dropInvalidDrafts(out)
+function parse(value: unknown) {
+  // Claude Desktop is stdio-only; force the transport even if a stray
+  // `url` is present (would have been ignored by Claude Desktop anyway).
+  return parseMcpConfigMap(value, { forceTransport: "stdio" })
 }
 
 function project(
@@ -51,23 +32,7 @@ function project(
     }
   }
 
-  const root: RawDesktopConfig = asRoot(existing) ?? {}
-  const managedSet = managedNames ?? new Set(servers.map((s) => s.name))
-  const next: Record<string, unknown> = Object.create(null)
-
-  if (root.mcpServers && typeof root.mcpServers === "object") {
-    for (const [name, value] of Object.entries(root.mcpServers)) {
-      if (!managedSet.has(name)) next[name] = value
-    }
-  }
-
-  for (const server of servers) {
-    next[server.name] = denormalizeMcpEntry(server.transport, server.config, {
-      typeKey: null,
-    })
-  }
-
-  return { ...root, mcpServers: next }
+  return projectMcpConfigMap(existing, servers, managedNames, { typeKey: null })
 }
 
 export const CLAUDE_DESKTOP_AGENT: McpAgentAdapter = {

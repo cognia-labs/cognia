@@ -1,24 +1,33 @@
 "use client"
 
 /**
- * Device info & permissions surface for `/me/device-info`. Surfaces:
+ * Device info & permissions surface for `/me/device-info` (S4 / S10).
+ *
+ * Surfaces:
  *   • App version / build (via `@capacitor/app`).
  *   • Detailed hardware / OS metadata (via `@capacitor/device`) — model,
- *     manufacturer, OS, WebView, memory, storage, battery, language —
- *     supplemented with `navigator`-derived figures (screen, CPU cores,
- *     network) that work in any shell.
- *   • Permission status for biometric / local notifications, each with an
- *     inline action: request the OS prompt, deep-link to system settings,
- *     or run a biometric test.
- *
- * Every read swallows errors — missing plugins / web fallbacks collapse to
- * "unsupported" rows rather than crashing the page.
+ *     manufacturer, OS, WebView, memory, storage (with usage bar), battery
+ *     (with usage bar), language — plus reactive network connectivity via
+ *     `useNetworkStatus()`.
+ *   • One-tap Copy Redacted Diagnostics (`redactDiagnosticsText`).
+ *   • Permission status for biometric, local notifications, camera, location,
+ *     and microphone (read-only checks), plus an iOS Local Network settings
+ *     shortcut (Apple exposes no programmatic query API for Local Network).
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { AlertTriangleIcon, BellIcon, ShieldCheckIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  BellIcon,
+  CameraIcon,
+  ClipboardCopyIcon,
+  MapPinIcon,
+  MicIcon,
+  ShieldCheckIcon,
+  WifiIcon,
+} from "lucide-react"
 
 import { AnimatedActionIcon } from "@/components/shared/animated-action-icon"
 import { SettingsIcon as AnimatedSettingsIcon } from "@/components/ui/settings"
@@ -34,17 +43,21 @@ import {
 } from "@/components/ui/item"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { useNetworkStatus } from "@/hooks/use-network-status"
 import { APP_VERSION } from "@/lib/app-version"
 import {
   isAvailable as biometricIsAvailable,
   verify as biometricVerify,
   type AvailabilityInfo,
 } from "@/lib/capacitor/biometric"
+import { checkCameraPermission } from "@/lib/capacitor/camera"
+import { checkGeolocationPermission } from "@/lib/capacitor/geolocation"
 import {
   checkPermission as checkLocal,
   emitNotificationPermissionGranted,
   requestPermission as requestLocal,
 } from "@/lib/capacitor/local-notifications"
+import { checkMicrophonePermission } from "@/lib/capacitor/microphone"
 import { getAppInfo } from "@/lib/capacitor/app"
 import {
   getDeviceInfo,
@@ -53,6 +66,9 @@ import {
   type DeviceDetails,
 } from "@/lib/capacitor/device"
 import { openAppSettings } from "@/lib/capacitor/app-settings"
+import { redactDiagnosticsText } from "@/lib/security/redact-diagnostics"
+import { formatSystemBytes } from "@/lib/system/system-profile"
+import { writeClipboardText } from "@/lib/tauri/clipboard"
 
 interface AppInfo {
   version: string
@@ -85,6 +101,9 @@ interface Permissions {
   biometric: BiometricStatus
   biometryType?: string
   localNotifications: PermissionStatus
+  camera?: PermissionStatus
+  geolocation?: PermissionStatus
+  microphone?: PermissionStatus
 }
 
 async function loadPermissions(): Promise<Permissions> {
@@ -94,9 +113,6 @@ async function loadPermissions(): Promise<Permissions> {
     const out = await biometricIsAvailable()
     if (out.kind === "ok") {
       const value = out.value as AvailabilityInfo
-      // `@capgo/capacitor-native-biometric` reports availability, not a
-      // grant/deny permission — map it onto its own status vocabulary so the
-      // badge reads "Ready" / "Not enrolled" instead of a misleading "Granted".
       biometric = value.available ? "available" : "unavailable"
       biometryType =
         value.biometryType && value.biometryType !== "NONE" ? value.biometryType : undefined
@@ -113,10 +129,23 @@ async function loadPermissions(): Promise<Permissions> {
     localNotifications = "unsupported"
   }
 
-  return { biometric, biometryType, localNotifications }
+  const [camOut, geoOut, micOut] = await Promise.all([
+    checkCameraPermission().catch(() => ({ kind: "unsupported" as const })),
+    checkGeolocationPermission().catch(() => ({ kind: "unsupported" as const })),
+    checkMicrophonePermission().catch(() => ({ kind: "unsupported" as const })),
+  ])
+
+  return {
+    biometric,
+    biometryType,
+    localNotifications,
+    camera: camOut.kind === "ok" ? camOut.value : "unsupported",
+    geolocation: geoOut.kind === "ok" ? geoOut.value : "unsupported",
+    microphone: micOut.kind === "ok" ? micOut.value : "unsupported",
+  }
 }
 
-function notifVariant(s: PermissionStatus): "outline" | "secondary" {
+function permVariant(s: PermissionStatus): "outline" | "secondary" {
   return s === "granted" ? "secondary" : "outline"
 }
 
@@ -124,24 +153,10 @@ function biometricVariant(s: BiometricStatus): "outline" | "secondary" {
   return s === "available" ? "secondary" : "outline"
 }
 
-/** Human-friendly byte size. Returns null for missing / non-finite values. */
-function formatBytes(bytes?: number): string | null {
-  if (bytes == null || !Number.isFinite(bytes)) return null
-  const units = ["B", "KB", "MB", "GB", "TB"]
-  let v = bytes
-  let i = 0
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024
-    i++
-  }
-  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
-}
-
 interface NavigatorInfo {
   language?: string
   screen?: string
   cores?: number
-  online?: boolean
 }
 
 function readNavigatorInfo(): NavigatorInfo {
@@ -149,7 +164,6 @@ function readNavigatorInfo(): NavigatorInfo {
   const info: NavigatorInfo = {
     language: navigator.language || undefined,
     cores: typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : undefined,
-    online: typeof navigator.onLine === "boolean" ? navigator.onLine : undefined,
   }
   if (typeof window !== "undefined" && window.screen?.width) {
     info.screen = `${window.screen.width}×${window.screen.height}`
@@ -157,7 +171,16 @@ function readNavigatorInfo(): NavigatorInfo {
   return info
 }
 
-type InfoRow = { label: string; value: string; mono?: boolean }
+function MiniProgressBar({ pct, testId }: { pct: number; testId: string }) {
+  const clamped = Math.min(100, Math.max(0, Math.round(pct)))
+  return (
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" data-testid={testId}>
+      <div className="h-full rounded-full bg-primary/70 transition-all" style={{ width: `${clamped}%` }} />
+    </div>
+  )
+}
+
+type InfoRow = { label: string; value: string; mono?: boolean; progressPct?: number; barTestId?: string }
 
 export interface DeviceInfoCardProps {
   /** Loader overrides (tests). */
@@ -179,15 +202,24 @@ export function DeviceInfoCard({
   verifier = biometricVerify,
 }: DeviceInfoCardProps = {}) {
   const t = useTranslations("mobile.me.device")
+  const { status: netStatus } = useNetworkStatus()
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null)
   const [device, setDevice] = useState<DeviceDetails | null>(null)
   const [perms, setPerms] = useState<Permissions | null>(null)
   const [requesting, setRequesting] = useState(false)
   const [testing, setTesting] = useState(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const refreshPermissions = useCallback(async () => {
     const p = await (permissionsLoader ?? loadPermissions)()
-    setPerms(p)
+    if (mountedRef.current) setPerms(p)
   }, [permissionsLoader])
 
   useEffect(() => {
@@ -217,7 +249,7 @@ export function DeviceInfoCard({
       }
       await refreshPermissions()
     } finally {
-      setRequesting(false)
+      if (mountedRef.current) setRequesting(false)
     }
   }, [requester, refreshPermissions])
 
@@ -225,13 +257,14 @@ export function DeviceInfoCard({
     setTesting(true)
     try {
       const outcome = await verifier({ reason: t("biometricTestReason"), title: t("biometricLabel") })
+      if (!mountedRef.current) return
       if (outcome.kind === "verified") {
         toast.success(t("toastTestSuccess"))
       } else if (outcome.kind !== "cancelled") {
         toast.error(t("toastTestFailed"))
       }
     } finally {
-      setTesting(false)
+      if (mountedRef.current) setTesting(false)
     }
   }, [verifier, t])
 
@@ -260,15 +293,21 @@ export function DeviceInfoCard({
     rows.push({ label: t("webview"), value: device.webViewVersion, mono: true })
   }
   if (device?.isVirtual) rows.push({ label: t("deviceKind"), value: t("emulator") })
-  const memUsed = formatBytes(device?.memUsed)
-  if (memUsed) rows.push({ label: t("memoryUsed"), value: memUsed, mono: true })
-  const diskFree = formatBytes(device?.realDiskFree)
-  const diskTotal = formatBytes(device?.realDiskTotal)
-  if (diskFree) {
+  const memUsed = device?.memUsed != null ? formatSystemBytes(device.memUsed) : null
+  if (memUsed && memUsed !== "—") rows.push({ label: t("memoryUsed"), value: memUsed, mono: true })
+  const diskFree = device?.realDiskFree != null ? formatSystemBytes(device.realDiskFree) : null
+  const diskTotal = device?.realDiskTotal != null ? formatSystemBytes(device.realDiskTotal) : null
+  if (diskFree && diskFree !== "—") {
+    const usedPct =
+      device?.realDiskTotal && device.realDiskTotal > 0 && device.realDiskFree != null
+        ? ((device.realDiskTotal - device.realDiskFree) / device.realDiskTotal) * 100
+        : undefined
     rows.push({
       label: t("storageFree"),
-      value: diskTotal ? `${diskFree} / ${diskTotal}` : diskFree,
+      value: diskTotal && diskTotal !== "—" ? `${diskFree} / ${diskTotal}` : diskFree,
       mono: true,
+      progressPct: usedPct,
+      barTestId: "device-storage-bar",
     })
   }
   if (device?.batteryLevel != null) {
@@ -277,19 +316,43 @@ export function DeviceInfoCard({
       label: t("battery"),
       value: device.isCharging ? t("batteryCharging", { level: pct }) : `${pct}%`,
       mono: true,
+      progressPct: pct,
+      barTestId: "device-battery-bar",
     })
   }
   const language = device?.languageCode ?? nav.language
   if (language) rows.push({ label: t("language"), value: language, mono: true })
   if (nav.screen) rows.push({ label: t("screen"), value: nav.screen, mono: true })
   if (nav.cores != null) rows.push({ label: t("cpuCores"), value: String(nav.cores), mono: true })
-  if (nav.online != null) {
-    rows.push({ label: t("network"), value: nav.online ? t("online") : t("offline") })
-  }
+
+  // Reactive network row via useNetworkStatus() (S10).
+  const networkValue = netStatus.connected
+    ? netStatus.connectionType !== "unknown" && netStatus.connectionType !== "none"
+      ? `${t("online")} · ${t(`connectionType.${netStatus.connectionType}`)}`
+      : t("online")
+    : t("offline")
+  rows.push({ label: t("network"), value: networkValue })
 
   const biometric = perms?.biometric ?? "unsupported"
   const notif = perms?.localNotifications ?? "unknown"
+  const camera = perms?.camera
+  const geolocation = perms?.geolocation
+  const microphone = perms?.microphone
   const webviewOutdated = isAndroidWebViewOutdated(device)
+
+  const onCopyDiagnostics = async () => {
+    const lines = [
+      ...rows.map((r) => `${r.label}: ${r.value}`),
+      `Permissions: biometric=${biometric}, notifications=${notif}${camera ? `, camera=${camera}` : ""}${geolocation ? `, location=${geolocation}` : ""}${microphone ? `, microphone=${microphone}` : ""}`,
+      `User agent: ${userAgent}`,
+    ].join("\n")
+    try {
+      await writeClipboardText(redactDiagnosticsText(lines))
+      toast.success(t("actions.copySuccess"))
+    } catch {
+      toast.error(t("actions.copyFailed"))
+    }
+  }
 
   return (
     <div className="flex flex-col gap-5" data-testid="device-info-card">
@@ -306,19 +369,35 @@ export function DeviceInfoCard({
         </Alert>
       ) : null}
 
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 gap-1.5 text-xs"
+          onClick={() => void onCopyDiagnostics()}
+          data-testid="device-copy-diagnostics"
+        >
+          <ClipboardCopyIcon className="size-3.5" aria-hidden="true" />
+          {t("actions.copyDiagnostics")}
+        </Button>
+      </div>
+
       <MeSection title={t("hardwareTitle")}>
         <div className="flex flex-col gap-2 px-3 py-3 text-xs">
           {rows.map((row) => (
-            <div key={row.label} className="flex items-baseline justify-between gap-3">
-              <span className="shrink-0 text-muted-foreground">{row.label}</span>
-              <span className={`min-w-0 text-right ${row.mono ? "font-mono" : ""}`}>
-                {row.value}
-              </span>
+            <div key={row.label} className="space-y-1">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">{row.label}</span>
+                <span className={`min-w-0 text-right ${row.mono ? "font-mono" : ""}`}>
+                  {row.value}
+                </span>
+              </div>
+              {row.progressPct != null && row.barTestId ? (
+                <MiniProgressBar pct={row.progressPct} testId={row.barTestId} />
+              ) : null}
             </div>
           ))}
-          {/* The user agent is the one value long enough to need its own line.
-              Right-aligned beside its label it broke into four ragged lines
-              that were harder to read than the string it was showing. */}
           <div className="flex flex-col gap-1 border-t pt-2">
             <span className="text-muted-foreground">{t("userAgent")}</span>
             <span className="font-mono leading-relaxed break-all">{userAgent}</span>
@@ -328,15 +407,6 @@ export function DeviceInfoCard({
 
       <MeSection title={t("permissionsTitle")}>
         <Item size="sm" className="px-3 py-2.5" data-testid="device-row-biometric">
-          {/* `grow basis-56` rather than the default `flex-1`: flex lines break
-              from the hypothetical main size, and `flex-1` pins the basis to 0,
-              so the label column reported zero width and the row never wrapped.
-              It squeezed "Biometric (Face ID / fingerprint)" into about 90px
-              instead, three lines tall beside its own badge and button. The
-              basis is written into the shorthand so tailwind-merge drops the
-              primitive's `flex-1` rather than leaving both declarations to
-              race on stylesheet order. 12rem is the widest basis that still
-              leaves a short label its badge on the same line at 375px. */}
           <ItemContent className="min-w-0 flex-[1_1_12rem]">
             <ItemTitle className="flex items-center gap-1.5 text-sm">
               <ShieldCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -392,7 +462,7 @@ export function DeviceInfoCard({
             </ItemTitle>
           </ItemContent>
           <ItemActions className="ml-auto gap-2">
-            <Badge variant={notifVariant(notif)}>{t(`status.${notif}`)}</Badge>
+            <Badge variant={permVariant(notif)}>{t(`status.${notif}`)}</Badge>
             {notif === "prompt" ? (
               <Button
                 type="button"
@@ -423,6 +493,117 @@ export function DeviceInfoCard({
             ) : null}
           </ItemActions>
         </Item>
+
+        {camera && (
+          <>
+            <ItemSeparator />
+            <Item size="sm" className="px-3 py-2.5" data-testid="device-row-camera">
+              <ItemContent className="min-w-0 flex-[1_1_12rem]">
+                <ItemTitle className="flex items-center gap-1.5 text-sm">
+                  <CameraIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  {t("cameraLabel")}
+                </ItemTitle>
+              </ItemContent>
+              <ItemActions className="ml-auto gap-2">
+                <Badge variant={permVariant(camera)}>{t(`status.${camera}`)}</Badge>
+                {camera === "denied" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 touch-target"
+                    onClick={() => void settingsOpener()}
+                  >
+                    {t("actions.openSettings")}
+                  </Button>
+                )}
+              </ItemActions>
+            </Item>
+          </>
+        )}
+
+        {geolocation && (
+          <>
+            <ItemSeparator />
+            <Item size="sm" className="px-3 py-2.5" data-testid="device-row-geolocation">
+              <ItemContent className="min-w-0 flex-[1_1_12rem]">
+                <ItemTitle className="flex items-center gap-1.5 text-sm">
+                  <MapPinIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  {t("geolocationLabel")}
+                </ItemTitle>
+              </ItemContent>
+              <ItemActions className="ml-auto gap-2">
+                <Badge variant={permVariant(geolocation)}>{t(`status.${geolocation}`)}</Badge>
+                {geolocation === "denied" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 touch-target"
+                    onClick={() => void settingsOpener()}
+                  >
+                    {t("actions.openSettings")}
+                  </Button>
+                )}
+              </ItemActions>
+            </Item>
+          </>
+        )}
+
+        {microphone && (
+          <>
+            <ItemSeparator />
+            <Item size="sm" className="px-3 py-2.5" data-testid="device-row-microphone">
+              <ItemContent className="min-w-0 flex-[1_1_12rem]">
+                <ItemTitle className="flex items-center gap-1.5 text-sm">
+                  <MicIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  {t("microphoneLabel")}
+                </ItemTitle>
+              </ItemContent>
+              <ItemActions className="ml-auto gap-2">
+                <Badge variant={permVariant(microphone)}>{t(`status.${microphone}`)}</Badge>
+                {microphone === "denied" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 touch-target"
+                    onClick={() => void settingsOpener()}
+                    data-testid="device-microphone-settings"
+                  >
+                    {t("actions.openSettings")}
+                  </Button>
+                )}
+              </ItemActions>
+            </Item>
+          </>
+        )}
+
+        {device?.operatingSystem?.toLowerCase() === "ios" && (
+          <>
+            <ItemSeparator />
+            <Item size="sm" className="px-3 py-2.5" data-testid="device-row-local-network">
+              <ItemContent className="min-w-0 flex-[1_1_12rem]">
+                <ItemTitle className="flex items-center gap-1.5 text-sm">
+                  <WifiIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  {t("localNetworkLabel")}
+                </ItemTitle>
+                <ItemDescription className="text-xs">{t("localNetworkHint")}</ItemDescription>
+              </ItemContent>
+              <ItemActions className="ml-auto gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 touch-target"
+                  onClick={() => void settingsOpener()}
+                >
+                  {t("actions.openSettings")}
+                </Button>
+              </ItemActions>
+            </Item>
+          </>
+        )}
       </MeSection>
 
       <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">{t("aboutBody")}</p>

@@ -1,8 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 
+import type { OrgSwitchSnapshot } from "@/lib/identity/org-switch"
+import { officialDeployment } from "@/lib/identity/official-deployment"
 import type { AnthropicCredentialData, SubscriptionUsageRow } from "@/types/subscription"
 
 // ---------------------------------------------------------------------------
@@ -28,36 +30,57 @@ jest.mock("@/lib/subscription/anthropic/hooks", () => ({
   }),
 }))
 
-// Mirror the real hook's precedence (custom profile > credential email
-// prefix) against the same mocked credential ref, plus a profile ref the
-// tests can flip. The full precedence matrix is covered by the hook's own
-// suite (`lib/profile/use-user-profile.test.ts`).
 const profileRef: { current: { displayName?: string; avatarDataUrl?: string } } = { current: {} }
 
 jest.mock("@/lib/profile/use-user-profile", () => ({
   useUserProfile: () => {
     const custom = profileRef.current.displayName?.trim()
-    const email = credentialRef.current?.email
-    const derived = email && email.includes("@") ? email.split("@")[0] : null
     return {
       profile: profileRef.current,
       loaded: true,
-      resolvedDisplayName: custom || derived || null,
+      resolvedDisplayName: custom || null,
       resolvedAvatarUrl: profileRef.current.avatarDataUrl || null,
-      email: email ?? "",
+      email: credentialRef.current?.email ?? "",
       credentialLoading: false,
       save: jest.fn(async () => undefined),
     }
   },
 }))
 
+let mockAccounts: Array<{ id: string; displayName: string }> = []
+let mockActiveAccountId: string | null = null
+
+jest.mock("@/stores/account/account-store", () => ({
+  selectActiveAccount: (state: {
+    accounts: Array<{ id: string; displayName: string }>
+    activeAccountId: string | null
+  }) => state.accounts.find((a) => a.id === state.activeAccountId) ?? null,
+  useAccountStore: (
+    selector: (state: {
+      accounts: Array<{ id: string; displayName: string }>
+      activeAccountId: string | null
+      unlockedAccountId: string | null
+    }) => unknown
+  ) =>
+    selector({
+      accounts: mockAccounts,
+      activeAccountId: mockActiveAccountId,
+      unlockedAccountId: mockActiveAccountId,
+    }),
+}))
+
+const loadSnapshotMock = jest.fn<Promise<OrgSwitchSnapshot>, [string]>()
+jest.mock("@/lib/identity/org-switch", () => ({
+  loadOrgSwitchSnapshot: (localAccountId: string) => loadSnapshotMock(localAccountId),
+}))
+
 import { AccountCard } from "./account-card"
 
-beforeEach(() => {
-  credentialRef.current = null
-  usageRef.current = null
-  profileRef.current = {}
-})
+const OFFICIAL = officialDeployment({
+  enabled: "1",
+  issuer: "https://id.cognia.cn/api/auth",
+  audience: "https://sync.cognia.cn",
+})!
 
 const PRO_CRED: AnthropicCredentialData = {
   accessToken: "tok",
@@ -65,74 +88,129 @@ const PRO_CRED: AnthropicCredentialData = {
   expiresAtMs: Date.now() + 3_600_000,
   mode: "subscription",
   scope: "x",
-  email: "ada@example.com",
+  email: "ada@anthropic.example",
   plan: "pro",
   storedAtMs: Date.now(),
 }
 
+beforeEach(() => {
+  credentialRef.current = null
+  usageRef.current = null
+  profileRef.current = {}
+  mockAccounts = []
+  mockActiveAccountId = null
+  loadSnapshotMock.mockReset()
+  loadSnapshotMock.mockResolvedValue({
+    discovery: { status: "official", deployment: OFFICIAL, reason: "no-host" },
+    state: { status: "signed-out" },
+    memberships: null,
+    membershipsError: null,
+  })
+})
+
+async function renderCard() {
+  const result = render(<AccountCard />)
+  await act(async () => {
+    await Promise.resolve()
+  })
+  return result
+}
+
 describe("<AccountCard />", () => {
-  it("renders 'not signed in' fallback when credential is null", () => {
-    render(<AccountCard />)
-    // next-intl is globally mocked to resolve real i18n strings — the
-    // fallback names come from i18n/messages/en.json.
+  it("shows local-only Cognia state and links to /me/cloud-account without claiming an Anthropic account is missing", async () => {
+    await renderCard()
     expect(screen.getByTestId("account-card-name")).toHaveTextContent("Signed-out")
-    expect(screen.getByTestId("account-card-plan")).toHaveTextContent("Local account")
-    expect(screen.queryByTestId("account-card-email")).toBeNull()
+    expect(screen.getByTestId("account-card-cloud-status")).toHaveTextContent("Local only")
+    expect(screen.getByTestId("account-card-cloud-hint")).toHaveTextContent(
+      "Tap to sign in to Cognia Cloud or a self-hosted server"
+    )
+    expect(screen.getByTestId("account-card-cloud-link")).toHaveAttribute(
+      "href",
+      "/me/cloud-account"
+    )
+    expect(screen.queryByTestId("account-card-subscription")).toBeNull()
   })
 
-  it("shows a person glyph, not the placeholder's initials, when there is no name", () => {
-    render(<AccountCard />)
+  it("shows a person glyph, not placeholder initials, when no name is available", async () => {
+    await renderCard()
     const placeholder = screen.getByTestId("account-card-avatar-placeholder")
-    // Was "SI" (from "Signed-out") — and "未登" in Chinese.
     expect(placeholder).not.toHaveTextContent("SI")
     expect(placeholder.querySelector("svg")).not.toBeNull()
   })
 
-  it("keeps initials once there is a real name", () => {
-    credentialRef.current = PRO_CRED
-    render(<AccountCard />)
-    expect(screen.queryByTestId("account-card-avatar-placeholder")).toBeNull()
-    expect(screen.getByText("AD")).toBeInTheDocument()
+  it("displays active Cognia Cloud identity and email even without an Anthropic model subscription (G1/G9)", async () => {
+    mockAccounts = [{ id: "acct_a", displayName: "Work Phone" }]
+    mockActiveAccountId = "acct_a"
+    loadSnapshotMock.mockResolvedValue({
+      discovery: { status: "official", deployment: OFFICIAL, reason: "no-host" },
+      state: {
+        status: "active",
+        session: {
+          issuer: OFFICIAL.issuer,
+          clientId: OFFICIAL.nativeClientId,
+          resource: OFFICIAL.audience,
+          scopes: ["openid"],
+          accessToken: "tok",
+          expiresAt: Date.now() + 3_600_000,
+        },
+        identity: {
+          userId: "usr_ada",
+          logtoSubject: "sub_ada",
+          displayName: "Ada Lovelace",
+          email: "ada@cognia.example",
+        },
+      },
+      memberships: null,
+      membershipsError: null,
+    })
+
+    await renderCard()
+    expect(screen.getByTestId("account-card-name")).toHaveTextContent("Ada Lovelace")
+    expect(screen.getByTestId("account-card-cloud-status")).toHaveTextContent("Cognia Cloud")
+    expect(screen.getByTestId("account-card-email")).toHaveTextContent("ada@cognia.example")
+    expect(screen.getByText("AL")).toBeInTheDocument()
+    expect(screen.queryByTestId("account-card-subscription")).toBeNull()
   })
 
-  it("renders the name from the email prefix + uppercased plan", () => {
-    credentialRef.current = PRO_CRED
-    render(<AccountCard />)
-    expect(screen.getByTestId("account-card-name")).toHaveTextContent("ada")
-    expect(screen.getByTestId("account-card-plan")).toHaveTextContent("PRO")
-    expect(screen.getByTestId("account-card-email")).toHaveTextContent("ada@example.com")
+  it("shows reauth-required warning status when the Cognia session needs renewal", async () => {
+    mockAccounts = [{ id: "acct_a", displayName: "Work Phone" }]
+    mockActiveAccountId = "acct_a"
+    loadSnapshotMock.mockResolvedValue({
+      discovery: { status: "official", deployment: OFFICIAL, reason: "no-host" },
+      state: { status: "reauth-required", reason: "expired", sessionMetadata: null },
+      memberships: null,
+      membershipsError: null,
+    })
+
+    await renderCard()
+    expect(screen.getByTestId("account-card-name")).toHaveTextContent("Work Phone")
+    expect(screen.getByTestId("account-card-cloud-status")).toHaveTextContent("Sign in again")
+    expect(screen.getByTestId("account-card-cloud-hint")).toHaveTextContent(
+      "Your Cognia session needs to be renewed"
+    )
   })
 
-  it("prefers the custom profile name over the credential email prefix", () => {
-    credentialRef.current = PRO_CRED
-    profileRef.current = { displayName: "Custom Max" }
-    render(<AccountCard />)
+  it("prefers custom profile display name and avatar image over fallback names", async () => {
+    mockAccounts = [{ id: "acct_a", displayName: "Work Phone" }]
+    mockActiveAccountId = "acct_a"
+    profileRef.current = {
+      displayName: "Custom Max",
+      avatarDataUrl: "data:image/webp;base64,AA",
+    }
+    const { rerender } = await renderCard()
     expect(screen.getByTestId("account-card-name")).toHaveTextContent("Custom Max")
-    // Plan + email stay credential-driven.
-    expect(screen.getByTestId("account-card-plan")).toHaveTextContent("PRO")
-    expect(screen.getByTestId("account-card-email")).toHaveTextContent("ada@example.com")
-  })
-
-  it("renders the custom avatar image when set, initials otherwise", () => {
-    credentialRef.current = PRO_CRED
-    profileRef.current = { avatarDataUrl: "data:image/webp;base64,AA" }
-    const { rerender } = render(<AccountCard />)
     expect(screen.getByTestId("account-card-avatar-img")).toHaveAttribute(
       "src",
       "data:image/webp;base64,AA"
     )
 
-    profileRef.current = {}
+    profileRef.current = { displayName: "Custom Max" }
     rerender(<AccountCard />)
     expect(screen.queryByTestId("account-card-avatar-img")).toBeNull()
+    expect(screen.getByText("CM")).toBeInTheDocument()
   })
 
-  it("links to /me/subscription", () => {
-    render(<AccountCard />)
-    expect(screen.getByRole("link")).toHaveAttribute("href", "/me/subscription")
-  })
-
-  it("renders usage progress bars when latest snapshot is present", () => {
+  it("renders a separate model subscription strip linking to /me/subscription with 5h/7d quota bars when active", async () => {
     credentialRef.current = PRO_CRED
     usageRef.current = {
       fetchedAt: Date.now(),
@@ -145,17 +223,17 @@ describe("<AccountCard />", () => {
       overageDisabledReason: null,
       rawHeaders: {},
     }
-    render(<AccountCard />)
+
+    await renderCard()
+    const subLink = screen.getByTestId("account-card-subscription")
+    expect(subLink).toHaveAttribute("href", "/me/subscription")
+    expect(screen.getByTestId("account-card-plan")).toHaveTextContent("PRO")
+    expect(screen.getByTestId("account-card-subscription-email")).toHaveTextContent(
+      "ada@anthropic.example"
+    )
     const progressBars = screen.getAllByRole("progressbar")
     expect(progressBars).toHaveLength(2)
     expect(progressBars[0]).toHaveAttribute("aria-label", "5-hour quota")
     expect(progressBars[1]).toHaveAttribute("aria-label", "7-day quota")
-  })
-
-  it("omits the usage section when no snapshot is available", () => {
-    credentialRef.current = PRO_CRED
-    usageRef.current = null
-    render(<AccountCard />)
-    expect(screen.queryAllByRole("progressbar")).toHaveLength(0)
   })
 })

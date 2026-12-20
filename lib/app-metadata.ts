@@ -15,6 +15,7 @@ import { version as reactVersion } from "react"
 import pkg from "../package.json" with { type: "json" }
 
 import { APP_VERSION } from "@/lib/app-version"
+import { getAppInfo } from "@/lib/capacitor/app"
 import { isCapacitor, isTauri } from "@/lib/tauri"
 
 export { APP_VERSION }
@@ -28,17 +29,33 @@ export const APP_RUNTIME_DEPENDENCIES: ReadonlyArray<{ name: string; requirement
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, requirement]) => ({ name, requirement }))
 
+/** Rust Cargo workspace members injected at build time from root `Cargo.toml`. */
+export function getWorkspaceCrates(
+  raw: string | undefined = process.env.NEXT_PUBLIC_RUST_WORKSPACE_CRATES
+): ReadonlyArray<string> {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+      .sort((left, right) => left.localeCompare(right))
+  } catch {
+    return []
+  }
+}
+
+export const APP_WORKSPACE_CRATES: ReadonlyArray<string> = getWorkspaceCrates()
+
 /** Copyright holder + the year the project started (for the legal line). */
 export const COPYRIGHT_HOLDER = "AstroAir"
 export const COPYRIGHT_START_YEAR = 2025
 
 /**
- * Displayed licence label. The repository has no root `LICENSE` file and
- * `package.json` declares no `license` field, so this is intentionally `null`
- * until a licence is chosen — the legal card then shows only the
- * "View licence" repo link rather than fabricating a name.
+ * Displayed licence label. Mirrors the repository root `LICENSE` file
+ * (GNU Affero General Public License v3.0).
  */
-export const LICENSE_NAME: string | null = null
+export const LICENSE_NAME: string | null = "AGPL-3.0"
 
 export type ReleaseChannel = "stable" | "rc" | "beta" | "alpha" | "dev"
 
@@ -120,14 +137,12 @@ export async function getAppName(): Promise<string> {
   return APP_NAME
 }
 
-interface CapacitorAppShape {
-  getInfo(): Promise<{ name: string; version: string; build: string; id: string }>
-}
-
 /**
  * Native build number from `@capacitor/app` (Capacitor shell only). Returns
- * `null` on web/Tauri or when the plugin is unavailable. Mirrors the loader
- * used by `components/mobile/me/version-row.tsx`.
+ * `null` on web/Tauri or when the plugin is unavailable. Delegates to
+ * `lib/capacitor/app.ts#getAppInfo`, which reads through
+ * `window.Capacitor.Plugins.App` (bare dynamic imports fail inside static
+ * export WebViews).
  */
 export async function getNativeBuildNumber(
   loader?: () => Promise<string | null>
@@ -135,12 +150,8 @@ export async function getNativeBuildNumber(
   if (loader) return loader()
   if (!isCapacitor()) return null
   try {
-    const moduleId = "@capacitor/app"
-    const mod = (await import(/* webpackIgnore: true */ moduleId)) as {
-      App: CapacitorAppShape
-    }
-    const info = await mod.App.getInfo()
-    return info.build
+    const out = await getAppInfo()
+    return out.kind === "ok" && out.value.build ? out.value.build : null
   } catch {
     return null
   }

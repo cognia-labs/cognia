@@ -31,6 +31,7 @@ interface ProxiedRequestInput {
   blockPrivate?: boolean
   downloadPolicy?: BinaryDownloadPolicy
   maxResponseBytes?: number
+  bypassProxy?: boolean
 }
 
 interface ProxiedRequestOutput {
@@ -72,6 +73,8 @@ export interface ProxyFetchOptions extends RequestInit {
   downloadPolicy?: BinaryDownloadPolicy
   /** Bound decoded response bytes before base64 IPC or browser-side buffering. */
   maxResponseBytes?: number
+  /** Diagnostic bypass of the active desktop proxy (public targets only, N5). */
+  bypassProxy?: boolean
 }
 
 export interface BinaryDownloadPolicy {
@@ -146,7 +149,14 @@ async function tauriProxiedFetch(
   input: RequestInfo | URL,
   init: ProxyFetchOptions = {}
 ): Promise<Response> {
-  const { timeout, blockPrivateHosts, downloadPolicy, maxResponseBytes, ...requestInit } = init
+  const {
+    timeout,
+    blockPrivateHosts,
+    downloadPolicy,
+    maxResponseBytes,
+    bypassProxy,
+    ...requestInit
+  } = init
   const request = new Request(input, requestInit)
   if (request.signal.aborted) throw request.signal.reason ?? abortError()
   const id = requestId()
@@ -196,6 +206,7 @@ async function tauriProxiedFetch(
       ...(blockPrivateHosts ? { blockPrivate: true } : {}),
       ...(downloadPolicy ? { downloadPolicy } : {}),
       ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
+      ...(bypassProxy ? { bypassProxy: true } : {}),
     }
     const capabilities = await Promise.race([
       invoke<{ downloadPolicyVersion?: number; requestAdmissionVersion?: number }>(
@@ -274,7 +285,14 @@ async function browserFetch(
   input: RequestInfo | URL,
   init: ProxyFetchOptions = {}
 ): Promise<Response> {
-  const { timeout, blockPrivateHosts, downloadPolicy, maxResponseBytes, ...requestInit } = init
+  const {
+    timeout,
+    blockPrivateHosts,
+    downloadPolicy,
+    maxResponseBytes,
+    bypassProxy: _bypassProxy,
+    ...requestInit
+  } = init
   if (downloadPolicy) throw new Error("download_policy_unsupported")
   const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined
   if (blockPrivateHosts) {

@@ -234,6 +234,18 @@ describe("file-operations in the browser", () => {
 })
 
 describe("Tauri fs capability grants", () => {
+  it("scopes chat workspace provisioning to the desktop app-local managed directory", async () => {
+    const { default: desktop } = await import("@/src-tauri/capabilities/desktop.json")
+    const paths = desktop.permissions
+      .filter(({ identifier }) => identifier === "fs:scope")
+      .flatMap(({ allow }) => allow.map(({ path }) => path))
+    expect(desktop.windows).toEqual(["main"])
+    expect(paths.filter((path) => path.startsWith("$APPLOCALDATA"))).toEqual([
+      "$APPLOCALDATA/managed-workspaces",
+      "$APPLOCALDATA/managed-workspaces/**",
+    ])
+  })
+
   /**
    * Every `@tauri-apps/plugin-fs` command this module calls needs its own ACL
    * permission in `src-tauri/capabilities/default.json`. An ungranted command

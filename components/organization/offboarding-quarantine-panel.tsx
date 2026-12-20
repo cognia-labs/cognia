@@ -31,7 +31,7 @@ export interface OffboardingQuarantinePanelProps {
 
 /**
  * Q2 30-day offboarding quarantine preview & queue + Team Service Principals
- * auto-pause & handoff (ADR-0272 §3.2 / §6 / Q2 / Pages 08 & 12).
+ * auto-pause & handoff (ADR-0272 §3.2 / §6 / Q2).
  */
 export function OffboardingQuarantinePanel({
   previewMemberName,
@@ -54,7 +54,7 @@ export function OffboardingQuarantinePanel({
         </div>
 
         {previewMemberName ? (
-          <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-900 dark:text-amber-200">
+          <p className="mt-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-warning-ink">
             {t("offboardingPreviewBody", { memberName: previewMemberName })}
           </p>
         ) : null}
@@ -93,7 +93,7 @@ export function OffboardingQuarantinePanel({
           {pausedServicePrincipals.map((sp) => (
             <li
               key={sp.serviceId}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2"
             >
               <div>
                 <div className="flex flex-wrap items-center gap-1.5">

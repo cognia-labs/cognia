@@ -1,4 +1,5 @@
 import type { McpServer } from "@cognia/agent-config-types"
+import { ipv6Groups, isPrivateOrLocalHost, normalizeHost, parseIPv4 } from "@cognia/network-guard"
 
 import { fingerprintMcpDefinition } from "./server-definition"
 import { isToolDenied, normalizeToolPermissionRules } from "./tool-rules"
@@ -117,59 +118,29 @@ export function gatewayDenial(
   return undefined
 }
 
-function parseIpv4(hostname: string): number[] | null {
-  const parts = hostname.split(".")
-  if (parts.length !== 4) return null
-  const bytes = parts.map(Number)
-  return bytes.every((part) => Number.isInteger(part) && part >= 0 && part <= 255) ? bytes : null
-}
-
-function isPrivateHostname(hostname: string): boolean {
-  const host = hostname
-    .replace(/^\[|\]$/g, "")
-    .replace(/\.+$/, "")
-    .toLowerCase()
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host === "::" ||
-    host === "::1" ||
-    host === "0:0:0:0:0:0:0:1"
-  )
-    return true
-  if (
-    host.includes(":") &&
-    (host.startsWith("fc") ||
-      host.startsWith("fd") ||
-      host.startsWith("fe8") ||
-      host.startsWith("fe9") ||
-      host.startsWith("fea") ||
-      host.startsWith("feb") ||
-      host.startsWith("ff") ||
-      host.startsWith("64:ff9b:") ||
-      host.startsWith("100:") ||
-      host.startsWith("2001:db8:") ||
-      host.startsWith("::ffff:"))
-  ) {
-    return true
+/** Additional RFC documentation, benchmark, and discard ranges beyond `@cognia/network-guard`. */
+function isDocumentationOrReservedRange(host: string): boolean {
+  if (host.includes(":")) {
+    const groups = ipv6Groups(host)
+    if (!groups) return true
+    // 100::/64 (RFC 6666 discard-only) and 2001:db8::/32 (RFC 3849 documentation).
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true
+    if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true
+    return false
   }
-  const ip = parseIpv4(host)
+  const ip = parseIPv4(host)
   if (!ip) return false
   const [a, b, c] = ip
   return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 0) ||
-    (a === 192 && b === 168) ||
     (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
-    (a === 203 && b === 0 && c === 113) ||
-    a >= 224
+    (a === 203 && b === 0 && c === 113)
   )
+}
+
+function isPrivateHostname(hostname: string): boolean {
+  const host = normalizeHost(hostname)
+  return isPrivateOrLocalHost(host) || isDocumentationOrReservedRange(host)
 }
 
 /** Validate the configured endpoint before any remote MCP/OAuth request. */

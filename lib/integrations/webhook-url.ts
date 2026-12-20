@@ -14,50 +14,12 @@
  * over a working remote configuration.
  */
 
-const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+import { isPrivateOrLocalHost, normalizeHost } from "@cognia/network-guard"
 
-function isPrivateIpv4(hostname: string): boolean {
-  const match = IPV4_RE.exec(hostname)
-  if (!match) return false
-  const [a, b] = [Number(match[1]), Number(match[2])]
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
-  )
-}
-
-function isPrivateIpv6(hostname: string): boolean {
-  const bare = hostname.replace(/^\[|\]$/g, "").toLowerCase()
-  if (!bare.includes(":")) return false
-  return (
-    bare === "::" ||
-    bare === "::1" ||
-    bare.startsWith("fc") ||
-    bare.startsWith("fd") ||
-    bare.startsWith("fe80") ||
-    bare.startsWith("::ffff:127.") ||
-    bare.startsWith("::ffff:10.") ||
-    bare.startsWith("::ffff:192.168.")
-  )
-}
-
-/** True for a host no public sender can reach: loopback, private, link-local, mDNS. */
+/** True for a host no public sender can reach: loopback, private, link-local, mDNS, or `.internal`. */
 export function isNonPublicHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, "")
-  return (
-    host === "" ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal") ||
-    isPrivateIpv4(host) ||
-    isPrivateIpv6(host)
-  )
+  const host = normalizeHost(hostname)
+  return isPrivateOrLocalHost(host) || host.endsWith(".internal")
 }
 
 /**

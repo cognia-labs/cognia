@@ -79,7 +79,33 @@ export interface SpeechLive {
   ): Ruleset
 }
 
+/** Only an explicitly authorized live provider receives audio during capture. File providers wait for stop. */
+export interface SpeechDictationRequest {
+  source: "local" | "provider"
+  language: string
+  deviceId?: string
+  providerId?: string
+  modelId?: string
+  /** Personal dictionary entries stay local. The caller applies corrections to the transcript. */
+  hotwords?: readonly string[]
+  signal: AbortSignal
+  /** Replaces the previous preview. File providers receive only the final recording. */
+  onInterim(text: string): void
+  /** Fatal errors during capture. Startup and finalization reject their respective promises. */
+  onError(error: unknown): void
+}
+
+export interface SpeechDictationSession {
+  /** Release the microphone immediately and return one final transcript. */
+  stop(): Promise<string>
+  /** Discard the recording and cancel any in-flight recognition. */
+  abort(): void
+}
+
 export interface SpeechPort {
+  dictation: {
+    start(request: SpeechDictationRequest): Promise<SpeechDictationSession>
+  }
   readAloud: SpeechReadAloud
   synthesize(request: SpeechSynthesisRequest): Promise<TTSSynthesisResult>
   live: SpeechLive

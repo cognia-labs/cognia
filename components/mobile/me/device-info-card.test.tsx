@@ -56,7 +56,35 @@ describe("<DeviceInfoCard />", () => {
     expect(screen.getByText(/82% · charging/)).toBeInTheDocument()
     expect(screen.getByTestId("device-row-biometric")).toBeInTheDocument()
     expect(screen.getByTestId("device-row-local")).toBeInTheDocument()
+    expect(screen.getByTestId("device-storage-bar")).toBeInTheDocument()
+    expect(screen.getByTestId("device-battery-bar")).toBeInTheDocument()
+    expect(screen.getByTestId("device-copy-diagnostics")).toBeInTheDocument()
     expect(screen.getByText("FACE_ID")).toBeInTheDocument()
+  })
+
+  it("renders camera, location, denied microphone settings action, and iOS local network row (S10)", async () => {
+    const settingsOpener = jest.fn(async () => ({ kind: "ok" as const }))
+    render(
+      <DeviceInfoCard
+        appInfoLoader={async () => ({ version: "1.2.3", build: "204" })}
+        deviceInfoLoader={async () => ({ ...fullDevice, operatingSystem: "ios", platform: "ios" })}
+        permissionsLoader={async () => ({
+          biometric: "available",
+          localNotifications: "granted",
+          camera: "granted",
+          geolocation: "prompt",
+          microphone: "denied",
+        })}
+        settingsOpener={settingsOpener}
+      />
+    )
+    await waitFor(() => expect(screen.getByTestId("device-row-camera")).toBeInTheDocument())
+    expect(screen.getByTestId("device-row-geolocation")).toBeInTheDocument()
+    expect(screen.getByTestId("device-row-microphone")).toBeInTheDocument()
+    expect(screen.getByTestId("device-microphone-settings")).toBeInTheDocument()
+    expect(screen.getByTestId("device-row-local-network")).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId("device-microphone-settings"))
+    expect(settingsOpener).toHaveBeenCalledTimes(1)
   })
 
   it("groups the readouts under headings and lets a permission row break its line", async () => {

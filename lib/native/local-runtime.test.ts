@@ -43,7 +43,7 @@ jest.mock(
   { virtual: true }
 )
 
-import { getLocalRuntimeDiagnostics } from "./local-runtime"
+import { getLocalRuntimeDiagnostics, parseOsVersionFromUserAgent } from "./local-runtime"
 
 const healthyReaders = {
   readSidecarStatus: async () => ({ ready: true }),
@@ -76,9 +76,21 @@ describe("getLocalRuntimeDiagnostics — web mode", () => {
     expect(diag?.status).toBe("ok")
     expect(diag?.isTauri).toBe(false)
     expect(diag?.runtime).toBe("browser")
+    expect(typeof diag?.appVersion).toBe("string")
     expect(typeof diag?.userAgent).toBe("string")
     expect(typeof diag?.language).toBe("string")
     expect(typeof diag?.capturedAt).toBe("string")
+  })
+
+  it("extracts OS versions from common user agent strings (S11)", () => {
+    expect(parseOsVersionFromUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(
+      "10.15.7"
+    )
+    expect(parseOsVersionFromUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64)")).toBe("10.0")
+    expect(parseOsVersionFromUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8)")).toBe("14")
+    expect(parseOsVersionFromUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac)")).toBe(
+      "18.2"
+    )
   })
 
   it("aggregates real subsystem health without retaining raw failure messages", async () => {

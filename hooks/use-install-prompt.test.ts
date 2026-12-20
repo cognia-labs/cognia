@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react"
 import {
   __resetPwaInstallStateForTests,
   attachInstallListeners,
+  setPwaUpdateStatus,
   type BeforeInstallPromptEventLike,
 } from "@/lib/pwa/install-state"
 
@@ -75,5 +76,17 @@ describe("useInstallPrompt", () => {
       await expect(result.current.install()).resolves.toBe("accepted")
     })
     detach()
+  })
+
+  it("tracks service-worker updateStatus and invokes reloadForUpdate", async () => {
+    const reload = jest.fn(async () => {})
+    const { result } = renderHook(() => useInstallPrompt())
+    expect(result.current.updateStatus).toBe("idle")
+    act(() => setPwaUpdateStatus("waiting", reload))
+    expect(result.current.updateStatus).toBe("waiting")
+    await act(async () => {
+      await result.current.reloadForUpdate()
+    })
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })

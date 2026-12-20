@@ -15,9 +15,16 @@ jest.mock("@/lib/network/net-meter", () => {
 })
 
 const warn = jest.fn()
-jest.mock("@cognia/logging", () => ({
-  loggers: { ui: { child: () => ({ warn: (...a: unknown[]) => warn(...a) }) } },
-}))
+jest.mock("@cognia/logging", () => {
+  const actual = jest.requireActual("@cognia/logging")
+  return {
+    ...actual,
+    loggers: {
+      ...actual.loggers,
+      ui: { child: () => ({ warn: (...a: unknown[]) => warn(...a) }) },
+    },
+  }
+})
 
 let settings: Record<string, unknown> | null = null
 jest.mock("@/stores/settings/settings-store", () => ({

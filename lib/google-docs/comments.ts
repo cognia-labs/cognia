@@ -524,7 +524,9 @@ export async function createGoogleDocComment(
   })
 }
 
-export async function replyGoogleDocComment(
+async function replyGoogleComment(
+  apiBase: string,
+  includeRevision: boolean,
   ctx: GoogleApiContext,
   id: string,
   input: RemoteDocReplyCommentInput
@@ -538,7 +540,7 @@ export async function replyGoogleDocComment(
   }
   const response = await postGoogleJson<GoogleBatchUpdateResponse>(
     ctx,
-    `${DOCS_API}/${encodeURIComponent(id)}:batchUpdate`,
+    `${apiBase}/${encodeURIComponent(id)}:batchUpdate`,
     {
       requests: [
         {
@@ -561,11 +563,13 @@ export async function replyGoogleDocComment(
     commentUpdateState: response.commentUpdateState,
     commentId,
     replyId: replied?.replyId ?? replied?.postId ?? replied?.id,
-    documentRevision: response.writeControl?.requiredRevisionId,
+    ...(includeRevision ? { documentRevision: response.writeControl?.requiredRevisionId } : {}),
   })
 }
 
-export async function resolveGoogleDocComment(
+async function resolveGoogleComment(
+  apiBase: string,
+  includeRevision: boolean,
   ctx: GoogleApiContext,
   id: string,
   input: RemoteDocResolveCommentInput
@@ -576,7 +580,7 @@ export async function resolveGoogleDocComment(
   }
   const response = await postGoogleJson<GoogleBatchUpdateResponse>(
     ctx,
-    `${DOCS_API}/${encodeURIComponent(id)}:batchUpdate`,
+    `${apiBase}/${encodeURIComponent(id)}:batchUpdate`,
     {
       requests: [
         {
@@ -599,8 +603,24 @@ export async function resolveGoogleDocComment(
     commentUpdateState: response.commentUpdateState,
     commentId,
     replyId: replied?.replyId ?? replied?.postId ?? replied?.id,
-    documentRevision: response.writeControl?.requiredRevisionId,
+    ...(includeRevision ? { documentRevision: response.writeControl?.requiredRevisionId } : {}),
   })
+}
+
+export async function replyGoogleDocComment(
+  ctx: GoogleApiContext,
+  id: string,
+  input: RemoteDocReplyCommentInput
+): Promise<RemoteDocCommentMutationReceipt> {
+  return replyGoogleComment(DOCS_API, true, ctx, id, input)
+}
+
+export async function resolveGoogleDocComment(
+  ctx: GoogleApiContext,
+  id: string,
+  input: RemoteDocResolveCommentInput
+): Promise<RemoteDocCommentMutationReceipt> {
+  return resolveGoogleComment(DOCS_API, true, ctx, id, input)
 }
 
 export async function suggestGoogleDocEdit(
@@ -725,39 +745,7 @@ export async function replyGoogleSheetComment(
   id: string,
   input: RemoteDocReplyCommentInput
 ): Promise<RemoteDocCommentMutationReceipt> {
-  const commentId = input.commentId.trim()
-  const content = input.content.trim()
-  if (!commentId || !content) {
-    throw new DocsProviderError("invalidRef", {
-      reason: "Comment id and reply content are required",
-    })
-  }
-  const response = await postGoogleJson<GoogleBatchUpdateResponse>(
-    ctx,
-    `${SHEETS_API}/${encodeURIComponent(id)}:batchUpdate`,
-    {
-      requests: [
-        {
-          addCommentReply: {
-            commentId,
-            post: {
-              content,
-              ...(input.assigneeEmail?.trim() ? { assigneeEmail: input.assigneeEmail.trim() } : {}),
-            },
-          },
-        },
-      ],
-    }
-  )
-  const replied = response.replies?.find((reply) => reply.addCommentReply)?.addCommentReply
-  return buildGoogleMutationReceipt({
-    operation: "reply",
-    bodyRequested: false,
-    commentRequested: true,
-    commentUpdateState: response.commentUpdateState,
-    commentId,
-    replyId: replied?.replyId ?? replied?.postId ?? replied?.id,
-  })
+  return replyGoogleComment(SHEETS_API, false, ctx, id, input)
 }
 
 export async function resolveGoogleSheetComment(
@@ -765,34 +753,5 @@ export async function resolveGoogleSheetComment(
   id: string,
   input: RemoteDocResolveCommentInput
 ): Promise<RemoteDocCommentMutationReceipt> {
-  const commentId = input.commentId.trim()
-  if (!commentId) {
-    throw new DocsProviderError("invalidRef", { reason: "Comment id is required" })
-  }
-  const response = await postGoogleJson<GoogleBatchUpdateResponse>(
-    ctx,
-    `${SHEETS_API}/${encodeURIComponent(id)}:batchUpdate`,
-    {
-      requests: [
-        {
-          addCommentReply: {
-            commentId,
-            post: {
-              commentAction: input.resolved ? "RESOLVE" : "REOPEN",
-              ...(input.content?.trim() ? { content: input.content.trim() } : {}),
-            },
-          },
-        },
-      ],
-    }
-  )
-  const replied = response.replies?.find((reply) => reply.addCommentReply)?.addCommentReply
-  return buildGoogleMutationReceipt({
-    operation: input.resolved ? "resolve" : "reopen",
-    bodyRequested: false,
-    commentRequested: true,
-    commentUpdateState: response.commentUpdateState,
-    commentId,
-    replyId: replied?.replyId ?? replied?.postId ?? replied?.id,
-  })
+  return resolveGoogleComment(SHEETS_API, false, ctx, id, input)
 }

@@ -114,6 +114,7 @@ export class NodePerformanceHost implements PerformanceHostAdapter {
       // process, and its frames carry no system memory (audit F05).
       capabilities: [
         "host.processes",
+        "host.system-details",
         "runtime.node",
         "runtime.node-heap",
         "runtime.node-event-loop",
