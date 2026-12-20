@@ -1611,11 +1611,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Acquire before TLS generation, supervisors, or public listeners mutate
     // state; administrative offline commands remain intentionally lock-free.
     let _tenant_lease = matches!(&cli.command, CliCommand::Serve { .. })
-        .then(|| {
-            cognia_server::tenant_lease::acquire(
+        .then(|| -> Result<cognia_server::tenant_lease::HeadlessTenantLease, String> {
+            let raw_mode = std::env::var(cognia_core::deployment::DEPLOYMENT_MODE_ENV).ok();
+            let org_profile_declared = std::env::var("COGNIA_ORG_DEPLOYMENT_PROFILE")
+                .ok()
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            let mode = cognia_core::deployment::mode_from(raw_mode.as_deref());
+            // ADR-0272 F01: verify or stamp the permanent volume deployment mode marker.
+            cognia_core::deployment::verify_or_stamp_deployment_marker(
                 &dir,
-                &cognia_companion::host_identity::current_tenant_or_unbound(),
-            )
+                mode,
+                org_profile_declared,
+                raw_mode.as_deref(),
+            )?;
+            let tenant_id = cognia_companion::host_identity::current_tenant_or_unbound();
+            if mode == cognia_core::deployment::DeploymentMode::MultiTenant {
+                // ADR-0272 F02: acquire OS lock + immutable physical volume ownership record.
+                let deployment_id = std::env::var("COGNIA_DEPLOYMENT_ID")
+                    .or_else(|_| std::env::var("COGNIA_INSTANCE"))
+                    .unwrap_or_else(|_| tenant_id.clone());
+                let host_public_key = std::env::var("COGNIA_HOST_PUBLIC_KEY")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| {
+                        cognia_companion::host_identity::account_binding_instance_id().to_owned()
+                    });
+                cognia_server::tenant_lease::acquire_exclusive_volume(
+                    &dir,
+                    &cognia_server::tenant_lease::VolumeClaim {
+                        tenant_id: &tenant_id,
+                        deployment_id: &deployment_id,
+                        host_public_key: &host_public_key,
+                        deployment_mode: mode.as_str(),
+                    },
+                )
+            } else {
+                cognia_server::tenant_lease::acquire(&dir, &tenant_id)
+            }
         })
         .transpose()?;
 

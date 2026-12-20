@@ -1194,8 +1194,51 @@ pub fn serve(mut options: ServeOptions) -> io::Result<()> {
 }
 
 pub fn health(socket: &Path) -> io::Result<serde_json::Value> {
+    health_with_timeout(socket, Duration::from_secs(5))
+}
+
+/// A fresh supervisor binds only after completing its required hooks. Give
+/// the common short boot a chance to answer inside the release exec. No
+/// reply means the Host must use its normal, independently bounded poll.
+pub fn health_after_release(socket: &Path) -> Option<serde_json::Value> {
+    // SO_RCVTIMEO applies per read, not to connect or the whole frame.
+    // Only the single-use release CLI calls this. Process exit also ends
+    // the worker if the socket peer is still blocking after the deadline.
+    let deadline = Instant::now() + Duration::from_millis(80);
+    let socket = socket.to_owned();
+    let (send, recv) = std::sync::mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = send.send(probe_until(&socket, deadline));
+        })
+        .ok()?;
+    recv.recv_timeout(deadline.checked_duration_since(Instant::now())?)
+        .ok()?
+}
+
+fn probe_until(socket: &Path, deadline: Instant) -> Option<serde_json::Value> {
+    for delay in [0, 2, 4, 8, 16, 32] {
+        if delay != 0 {
+            thread::sleep(Duration::from_millis(delay));
+        }
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        match health_with_timeout(socket, remaining) {
+            Ok(reply) => return Some(reply),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn health_with_timeout(socket: &Path, timeout: Duration) -> io::Result<serde_json::Value> {
     let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     send_request(&mut stream, &Request::Health)?;
     match read_frame(&mut stream)? {
         Some((REPLY, bytes)) => {
@@ -1413,6 +1456,51 @@ mod tests {
         assert!(read_frame(&mut Cursor::new(Vec::<u8>::new()))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn release_probe_only_accepts_a_framed_health_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        assert!(health_after_release(&socket).is_none());
+        let listener = UnixListener::bind(&socket).unwrap();
+        let peer = thread::spawn(move || {
+            for kind in [ERROR, REPLY] {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(matches!(
+                    receive_request(&mut stream).unwrap(),
+                    Request::Health
+                ));
+                write_frame(&mut stream, kind, br#"{"ready":true,"runtimeKey":"key"}"#).unwrap();
+            }
+        });
+        assert!(health_after_release(&socket).is_none());
+        assert_eq!(health_after_release(&socket).unwrap()["runtimeKey"], "key");
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn release_probe_bounds_the_entire_frame() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(matches!(
+                receive_request(&mut stream).unwrap(),
+                Request::Health
+            ));
+            let mut frame = Vec::new();
+            write_frame(&mut frame, REPLY, b"{}").unwrap();
+            for byte in frame {
+                thread::sleep(Duration::from_millis(30));
+                if stream.write_all(&[byte]).is_err() {
+                    break;
+                }
+            }
+        });
+        assert!(health_after_release(&socket).is_none());
+        peer.join().unwrap();
     }
 
     #[test]

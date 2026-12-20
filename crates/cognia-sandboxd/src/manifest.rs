@@ -397,11 +397,11 @@ mod tests {
         shared["runtimes"] = serde_json::json!([
             runtime(
                 "opencode",
-                serde_json::json!([{ "name": "opencode", "package": "opencode-ai" }])
+                serde_json::json!([{ "name": "opencode", "package": "@opencode/cli" }])
             ),
             runtime(
                 "opencode-acp",
-                serde_json::json!([{ "name": "opencode", "package": "opencode-ai" }])
+                serde_json::json!([{ "name": "opencode", "package": "@opencode/cli" }])
             ),
         ]);
         let manifest = BundleManifest::parse(shared.to_string().as_bytes()).unwrap();

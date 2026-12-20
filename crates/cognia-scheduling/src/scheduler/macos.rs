@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use super::error::{Result, SchedulerError};
-use super::service::{generate_task_name, is_cognia_task, now_iso, SystemScheduler, TASK_PREFIX};
+use super::service::{generate_task_name, is_cognia_task, SystemScheduler, TASK_PREFIX};
 use super::types::{
     derive_trigger_capabilities, validate_open_url, CreateSystemTaskInput, RunLevel,
     SchedulerCapabilities, SystemTask, SystemTaskAction, SystemTaskStatus, SystemTaskTrigger,
@@ -71,25 +71,7 @@ impl MacOSScheduler {
 
     /// The task a definition describes, loaded under `label`.
     fn task_from_input(label: &str, input: CreateSystemTaskInput) -> SystemTask {
-        let mut task = SystemTask {
-            id: label.to_string(),
-            name: input.name,
-            description: input.description,
-            trigger: input.trigger,
-            action: input.action,
-            run_level: input.run_level,
-            status: SystemTaskStatus::Enabled,
-            requires_admin: false,
-            tags: input.tags,
-            created_at: Some(now_iso()),
-            updated_at: Some(now_iso()),
-            last_run_at: None,
-            next_run_at: None,
-            last_result: None,
-            metadata_state: TaskMetadataState::Full,
-        };
-        task.requires_admin = task.check_requires_admin();
-        task
+        super::task_from_input(label, input)
     }
 
     /// Write a rendered plist and load it.
@@ -639,9 +621,7 @@ impl MacOSScheduler {
     }
 
     fn arg_value(args: &[String], key: &str) -> Option<String> {
-        args.iter()
-            .position(|arg| arg == key)
-            .and_then(|index| args.get(index + 1).cloned())
+        super::arg_value(args, key)
     }
 
     fn parse_action_from_plist(content: &str) -> Option<SystemTaskAction> {

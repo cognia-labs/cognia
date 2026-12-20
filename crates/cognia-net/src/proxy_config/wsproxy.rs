@@ -12,12 +12,149 @@
 
 use std::io::{Error as IoError, ErrorKind};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 use super::{ProxyConfig, ProxyProtocol};
+
+/// Per-stage connection setup timings (milliseconds) for diagnostics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentedConnectionTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_ms: Option<u64>,
+}
+
+fn shared_tls_config() -> Result<Arc<rustls::ClientConfig>, IoError> {
+    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    let res = CONFIG.get_or_init(|| {
+        let native = rustls_native_certs::load_native_certs();
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in native.certs {
+            let _ = roots.add(certificate);
+        }
+        if roots.is_empty() {
+            return Err("no native TLS roots available".to_string());
+        }
+        let cfg = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        Ok(Arc::new(cfg))
+    });
+    res.clone()
+        .map_err(|msg| IoError::new(ErrorKind::InvalidData, msg))
+}
+
+/// Measure DNS resolution, TCP (or proxy tunnel) setup, and TLS handshake times
+/// independently for a target URL. Best-effort: stages that fail or time out
+/// are left as `None` so callers always receive partial evidence.
+pub async fn probe_connection_timing(
+    url: &reqwest::Url,
+    proxy_cfg: Option<&ProxyConfig>,
+    timeout: Duration,
+) -> SegmentedConnectionTiming {
+    let mut timing = SegmentedConnectionTiming::default();
+    let Some(host) = url.host_str() else {
+        return timing;
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return timing;
+    };
+    let is_https = url.scheme().eq_ignore_ascii_case("https");
+    let host_owned = super::normalize_host_for_match(host);
+    let active_proxy = proxy_cfg.filter(|c| c.is_active()).cloned();
+
+    let work = async {
+        if let Some(cfg) = active_proxy {
+            let dns_start = Instant::now();
+            if tokio::net::lookup_host((cfg.host.as_str(), cfg.port))
+                .await
+                .is_err()
+            {
+                return timing;
+            }
+            timing.dns_ms = Some(dns_start.elapsed().as_millis() as u64);
+
+            let tcp_start = Instant::now();
+            let Ok(stream) = connect_via_proxy(&cfg, &host_owned, port).await else {
+                return timing;
+            };
+            timing.tcp_ms = Some(tcp_start.elapsed().as_millis() as u64);
+
+            if is_https {
+                if let (Ok(tls_cfg), Ok(server_name)) = (
+                    shared_tls_config(),
+                    rustls::pki_types::ServerName::try_from(host_owned.clone()),
+                ) {
+                    let tls_start = Instant::now();
+                    let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+                    if connector.connect(server_name, stream).await.is_ok() {
+                        timing.tls_ms = Some(tls_start.elapsed().as_millis() as u64);
+                    }
+                }
+            }
+        } else {
+            let dns_start = Instant::now();
+            let Ok(addrs_iter) = tokio::net::lookup_host((host_owned.as_str(), port)).await else {
+                return timing;
+            };
+            let mut addrs: Vec<SocketAddr> = addrs_iter.collect();
+            if addrs.is_empty() {
+                return timing;
+            }
+            // Prefer IPv4 first and fall back through resolved addresses so a
+            // blackholed IPv6 route never stalls the timing probe.
+            addrs.sort_by_key(|a| u8::from(!a.is_ipv4()));
+            timing.dns_ms = Some(dns_start.elapsed().as_millis() as u64);
+
+            let per_addr_timeout = (timeout / 2).max(Duration::from_millis(400));
+            let tcp_start = Instant::now();
+            let mut connected = None;
+            for addr in addrs.into_iter().take(4) {
+                if let Ok(Ok(stream)) =
+                    tokio::time::timeout(per_addr_timeout, TcpStream::connect(addr)).await
+                {
+                    connected = Some(stream);
+                    break;
+                }
+            }
+            let Some(tcp) = connected else {
+                return timing;
+            };
+            timing.tcp_ms = Some(tcp_start.elapsed().as_millis() as u64);
+
+            if is_https {
+                if let (Ok(tls_cfg), Ok(server_name)) = (
+                    shared_tls_config(),
+                    rustls::pki_types::ServerName::try_from(host_owned.clone()),
+                ) {
+                    let tls_start = Instant::now();
+                    let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+                    if connector.connect(server_name, tcp).await.is_ok() {
+                        timing.tls_ms = Some(tls_start.elapsed().as_millis() as u64);
+                    }
+                }
+            }
+        }
+        timing
+    };
+
+    tokio::time::timeout(timeout, work)
+        .await
+        .unwrap_or_default()
+}
 
 /// Box-erased AsyncRead+AsyncWrite stream so the caller doesn't have to
 /// branch on which proxy variant produced it.

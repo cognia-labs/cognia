@@ -509,7 +509,7 @@ async fn relay_upstream(
                 let mut sent_pixels = false;
                 let mut last_sent_fence: Option<u64> = None;
                 loop {
-                    let mut frame = frames.next().await?.as_ref().clone();
+                    let (mut frame, refresh_proof) = frames.next_for_relay().await?;
                     let mut header = crate::frames::FrameHeader::decode(&frame)?;
                     if header.encoding == crate::frames::JPEG {
                         pixels = Some(frame[crate::frames::HEADER_BYTES..].to_vec());
@@ -523,12 +523,11 @@ async fn relay_upstream(
                     {
                         continue;
                     }
-                    // View-only sessions (`target.input.is_none()`) do not need
-                    // single-use 5 s frame-proof refreshes while pixels and
-                    // fence are static; skipping redundant `UNCHANGED` headers
-                    // avoids idle relay churn while preserving control proofs.
+                    // A view transport can carry proofs for a separate control
+                    // RPC. Pure observers still skip unchanged pixels and fence.
                     if sent_pixels
                         && target.input.is_none()
+                        && !refresh_proof
                         && header.encoding == crate::frames::UNCHANGED
                         && last_sent_fence == Some(header.fence)
                     {
@@ -957,6 +956,98 @@ mod tests {
         assert!(second.is_err(), "view-only must suppress redundant UNCHANGED headers");
         bridge.close();
     }
+    #[tokio::test(start_paused = true)]
+    async fn rpc_controller_gets_static_proofs_until_lease_loss_but_observer_does_not() {
+        use crate::frames::{read_frame, FrameHeader, FrameSource, UNCHANGED};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Screen {
+            inner: Arc<dyn FrameSource>,
+            held: Arc<AtomicBool>,
+            controller: bool,
+        }
+        impl FrameSource for Screen {
+            fn authorize(&self) -> crate::frames::FrameFuture<()> {
+                self.inner.authorize()
+            }
+            fn capture(&self) -> crate::frames::FrameFuture<crate::frames::CapturedFrame> {
+                let capture = self.inner.capture();
+                let held = self.held.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    let mut frame = capture.await?;
+                    frame.human_controlled = held;
+                    frame.fence = if held { 1 } else { 2 };
+                    Ok(frame)
+                })
+            }
+            fn needs_control_proofs(&self, _fence: u64) -> bool {
+                self.controller
+            }
+        }
+        let hub = Arc::new(crate::frames::FrameHub::default());
+        let held = Arc::new(AtomicBool::new(true));
+        let open = |controller: bool| {
+            let target = FramesTarget {
+                hub: hub.clone(),
+                target_id: "sandbox:rpc".into(),
+                principal: if controller {
+                    "local-owner"
+                } else {
+                    "device:observer"
+                }
+                .into(),
+                source: Arc::new(Screen {
+                    inner: test_source(),
+                    held: held.clone(),
+                    controller,
+                }),
+                input: None,
+            };
+            async move {
+                let bridge = Bridge::start_frames(target, Attachment::Remote, TICKET_TTL)
+                    .await
+                    .unwrap();
+                let (viewer, pipe) = tokio::io::duplex(64 * 1024);
+                bridge.attach_handle().attach(Box::new(pipe)).unwrap();
+                (bridge, viewer)
+            }
+        };
+        let (observer, mut view) = open(false).await;
+        let (controller, mut input) = open(true).await;
+        let first = FrameHeader::decode(&read_frame(&mut input).await.unwrap()).unwrap();
+        read_frame(&mut view).await.unwrap();
+        let budget = Duration::from_millis(750);
+        let bytes = tokio::time::timeout(budget, read_frame(&mut input))
+            .await
+            .unwrap()
+            .unwrap();
+        let proof = FrameHeader::decode(&bytes).unwrap();
+        assert_eq!(proof.encoding, UNCHANGED);
+        assert_eq!(proof.fence, 1);
+        assert_ne!(proof.frame_id, first.frame_id);
+        assert!(tokio::time::timeout(budget, read_frame(&mut view))
+            .await
+            .is_err());
+        held.store(false, Ordering::SeqCst);
+        hub.wake("sandbox:rpc");
+        for reader in [&mut input, &mut view] {
+            tokio::time::timeout(budget, async {
+                loop {
+                    let bytes = read_frame(reader).await.unwrap();
+                    if FrameHeader::decode(&bytes).unwrap().fence == 2 {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(tokio::time::timeout(budget, read_frame(reader))
+                .await
+                .is_err());
+        }
+        observer.close();
+        controller.close();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn refusal_audits_are_coalesced_with_a_final_flush() {
         let mut audit = InputRefusals::new("sandbox:a", "owner", 1);

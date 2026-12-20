@@ -85,6 +85,36 @@ pub async fn read_body(resp: reqwest::Response) -> Result<String> {
     })
 }
 
+/// Translate a Cognia filter slice into Mongo-style `$eq`/`$ne`/`$gt`/`$gte`/`$lt`/`$lte`/`$in`/`$nin`
+/// clauses combined under `$and` or `$or` (used by Chroma and Pinecone backends).
+pub(crate) fn translate_mongo_filter(
+    filters: &[crate::types::Filter],
+    mode: crate::types::FilterMode,
+) -> serde_json::Value {
+    use crate::types::{FilterMode, FilterOp};
+    let clauses: Vec<serde_json::Value> = filters
+        .iter()
+        .filter_map(|f| {
+            let op = match f.operation {
+                FilterOp::Equals => "$eq",
+                FilterOp::NotEquals => "$ne",
+                FilterOp::GreaterThan => "$gt",
+                FilterOp::GreaterThanOrEquals => "$gte",
+                FilterOp::LessThan => "$lt",
+                FilterOp::LessThanOrEquals => "$lte",
+                FilterOp::In => "$in",
+                FilterOp::NotIn => "$nin",
+                _ => return None,
+            };
+            Some(serde_json::json!({ &f.key: { op: &f.value } }))
+        })
+        .collect();
+    match mode {
+        FilterMode::And => serde_json::json!({ "$and": clauses }),
+        FilterMode::Or => serde_json::json!({ "$or": clauses }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

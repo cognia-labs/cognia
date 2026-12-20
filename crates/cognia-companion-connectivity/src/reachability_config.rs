@@ -141,7 +141,7 @@ fn config_path(data_dir: Option<&Path>) -> PathBuf {
     }
 }
 
-fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+pub(crate) fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
     match std::fs::read_to_string(path) {
         Ok(raw) => serde_json::from_str(&raw)
             .map(Some)
@@ -151,7 +151,7 @@ fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Str
     }
 }
 
-fn store_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn store_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }

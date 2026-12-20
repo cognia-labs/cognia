@@ -33,7 +33,7 @@ use super::install::MANAGED_MARKER;
 /// Claude hook script and the Codex config, and bumping it would mark those
 /// stale for a change that has nothing to do with them.
 const OPENCODE_PLUGIN_CONTRACT: &str =
-    "cognia-opencode-contract v4 (OpenCode 2 plugin API, leased message ids, explicit CA, bounded waits)";
+    "cognia-opencode-contract v5 (OpenCode 2 plugin API, leased message ids, explicit CA, bounded waits, form replies)";
 
 /// The plugin, with `{{MARKER}}`, `{{CONTRACT}}` and the `ENV_KEYS` array
 /// left for [`opencode_plugin_source`] to fill in.
@@ -295,6 +295,8 @@ mod tests {
             "\"permission.replied\"",
             "\"form.created\"",
             "ctx.permission.reply(",
+            "ctx.session.form.reply(",
+            "ctx.session.form.cancel(",
             "ctx.session.prompt(",
             "ctx.session.interrupt(",
             "id: command.messageId",
@@ -314,7 +316,7 @@ mod tests {
             "\"PermissionRequest\"",
             "\"Capabilities\"",
             "\"Notification\"",
-            "answersQuestions: false",
+            "answersQuestions: formReply",
         ] {
             assert!(src.contains(needle), "missing {needle}");
         }
@@ -378,10 +380,10 @@ mod tests {
         assert_eq!(path, root.join("plugins").join("cognia-fleet.js"));
         assert_eq!(classify(&root, &legacy), OpencodeStatus::Installed);
 
-        // The old plugin retained an abort listener for every completed wait.
+        // The old plugin lacked form replies.
         let previous = opencode_plugin_source().replace(
             OPENCODE_PLUGIN_CONTRACT,
-            "cognia-opencode-contract v3 (OpenCode 2 plugin API, leased message ids, explicit CA)",
+            "cognia-opencode-contract v4 (OpenCode 2 plugin API, leased message ids, explicit CA, bounded waits)",
         );
         std::fs::write(&path, previous).unwrap();
         assert_eq!(classify(&root, &legacy), OpencodeStatus::Stale);

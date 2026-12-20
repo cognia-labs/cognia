@@ -791,7 +791,7 @@ fn parse_vault_blob(blob: &str) -> Result<Option<ProviderVault>, String> {
     Ok(Some(parsed))
 }
 
-fn current_unix_ms() -> i64 {
+pub(crate) fn current_unix_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

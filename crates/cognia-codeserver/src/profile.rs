@@ -292,7 +292,7 @@ pub fn read_text_or_empty(path: &Path) -> Result<String, String> {
     }
 }
 
-pub fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
+pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("write {}: path has no parent", path.display()))?;
@@ -302,13 +302,17 @@ pub fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
         .tempfile_in(parent)
         .map_err(|error| format!("write {}: {error}", path.display()))?;
     staged
-        .write_all(contents.as_bytes())
+        .write_all(bytes)
         .and_then(|()| staged.as_file().sync_all())
         .map_err(|error| format!("write {}: {error}", staged.path().display()))?;
     staged
         .persist(path)
         .map(|_| ())
         .map_err(|error| format!("replace {}: {}", path.display(), error.error))
+}
+
+pub fn atomic_write_text(path: &Path, contents: &str) -> Result<(), String> {
+    atomic_write_bytes(path, contents.as_bytes())
 }
 
 #[cfg(test)]

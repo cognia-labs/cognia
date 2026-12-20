@@ -190,7 +190,38 @@ pub fn inspect_marker(marker: &Path, owner: u32) -> io::Result<MarkerState> {
     }
 }
 
-/// Poll until the marker is released by `owner`, failing at once on a marker
+/// A single wakeup is enough. The notification never authorizes the
+/// supervisor, and any other event just takes us back to normal polling.
+#[cfg(target_os = "linux")]
+fn watch_marker(marker: &Path, owner: u32) -> Option<File> {
+    use std::os::fd::FromRawFd;
+
+    let (parent, _) = split_marker(marker).ok()?;
+    if effective_uid() != owner {
+        return None;
+    }
+    let path = CString::new(parent.as_os_str().as_bytes()).ok()?;
+    // SAFETY: the call takes flags only. Transfer the returned fd exactly once.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: fd is newly opened and has no other owner.
+    let file = unsafe { File::from_raw_fd(fd) };
+    // Create only the private directory, never the release marker. Subscribe
+    // before inspecting the file to cover a release racing with setup.
+    marker_directory(parent, owner).ok()?;
+    let mask = libc::IN_CREATE
+        | libc::IN_MOVED_TO
+        | libc::IN_ONLYDIR
+        | libc::IN_DONT_FOLLOW
+        | libc::IN_ONESHOT;
+    // SAFETY: file owns fd and path remains NUL-terminated for the call.
+    let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+    (watch >= 0).then_some(file)
+}
+
+/// Wait until the marker is released by `owner`, failing at once on a marker
 /// that fails the checks and with `TimedOut` after `timeout`.
 pub fn await_marker(
     marker: &Path,
@@ -199,6 +230,8 @@ pub fn await_marker(
     poll: Duration,
 ) -> io::Result<()> {
     let started = Instant::now();
+    #[cfg(target_os = "linux")]
+    let mut watch = watch_marker(marker, owner);
     loop {
         if inspect_marker(marker, owner)? == MarkerState::Released {
             return Ok(());
@@ -214,21 +247,35 @@ pub fn await_marker(
                 ),
             ));
         }
-        std::thread::sleep(poll.min(timeout - elapsed));
+        let interval = poll.min(timeout - elapsed);
+        #[cfg(target_os = "linux")]
+        if let Some(file) = &watch {
+            let mut entry = libc::pollfd {
+                fd: file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = interval.as_millis().clamp(1, i32::MAX as u128) as i32;
+            // SAFETY: entry points to one valid pollfd for the entire call.
+            // Drop on any wake or error. Even a spurious event cannot spin.
+            if unsafe { libc::poll(&mut entry, 1, ms) } != 0 {
+                watch = None;
+            }
+            continue;
+        }
+        std::thread::sleep(interval);
     }
 }
 
-/// Create the marker as the calling user (root in a sandbox): the directory
-/// `0700` if missing, then the file with `O_CREAT|O_EXCL`, mode `0600`.
-pub fn release_marker(marker: &Path) -> io::Result<ReleaseOutcome> {
-    let owner = effective_uid();
-    let (parent, name) = split_marker(marker)?;
-    match fs::create_dir(parent) {
+fn marker_directory(parent: &Path, owner: u32) -> io::Result<File> {
+    use std::os::unix::fs::DirBuilderExt;
+    match fs::DirBuilder::new().mode(0o700).create(parent) {
+        // A restrictive umask can remove owner bits even when creating with 0700.
         Ok(()) => fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let directory = open_private_directory(parent, owner)?.ok_or_else(|| {
+    open_private_directory(parent, owner)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!(
@@ -236,7 +283,15 @@ pub fn release_marker(marker: &Path) -> io::Result<ReleaseOutcome> {
                 parent.display()
             ),
         )
-    })?;
+    })
+}
+
+/// Create the marker as the calling user (root in a sandbox): the directory
+/// `0700` if missing, then the file with `O_CREAT|O_EXCL`, mode `0600`.
+pub fn release_marker(marker: &Path) -> io::Result<ReleaseOutcome> {
+    let owner = effective_uid();
+    let (parent, name) = split_marker(marker)?;
+    let directory = marker_directory(parent, owner)?;
     // SAFETY: the directory fd is open for the call and `name` is a
     // NUL-terminated string; the returned fd is owned below.
     let fd = unsafe {
@@ -473,6 +528,23 @@ mod tests {
         fs::set_permissions(&marker, fs::Permissions::from_mode(0o700)).unwrap();
         let error = inspect_marker(&marker, uid()).unwrap_err();
         assert!(error.to_string().contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn unrelated_file_never_releases_the_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = marker_in(root.path());
+        let dir = marker.parent().unwrap();
+        marker_directory(dir, uid()).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(15));
+                fs::write(dir.join("unrelated"), b"noise").unwrap();
+            });
+            let error =
+                await_marker(&marker, uid(), Duration::from_millis(80), POLL_INTERVAL).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        });
     }
 
     #[test]

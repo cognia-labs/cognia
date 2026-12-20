@@ -451,7 +451,9 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
         "mountPath": super::container_backend::WORKSPACE_TARGET,
     });
     if let Some(sub) = &sub_path {
-        volume_mount["subPath"] = json!(sub);
+        let clean = crate::opaque_mount::validate_confined_relative_subpath(std::path::Path::new(sub))
+            .map_err(|code| format!("invalid kubernetes workspace subPath {sub:?}: {code}"))?;
+        volume_mount["subPath"] = json!(clean.to_string_lossy().as_ref());
     }
     if read_only { volume_mount["readOnly"] = json!(true); }
     let mut volume_mounts = vec![volume_mount];

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use super::error::{Result, SchedulerError};
-use super::service::{generate_task_name, now_iso, SystemScheduler, TASK_PREFIX};
+use super::service::{generate_task_name, SystemScheduler, TASK_PREFIX};
 use super::types::{
     derive_trigger_capabilities, validate_open_url, CreateSystemTaskInput, RunLevel,
     SchedulerCapabilities, SystemTask, SystemTaskAction, SystemTaskStatus, SystemTaskTrigger,
@@ -551,9 +551,7 @@ Description=Timer for Cognia Task: {}
     }
 
     fn arg_value(args: &[String], key: &str) -> Option<String> {
-        args.iter()
-            .position(|arg| arg == key)
-            .and_then(|index| args.get(index + 1).cloned())
+        super::arg_value(args, key)
     }
 
     fn parse_service_env(service_content: &str) -> HashMap<String, String> {
@@ -643,25 +641,7 @@ Description=Timer for Cognia Task: {}
 
     /// The task a definition describes, written under `unit_id`.
     fn task_from_input(unit_id: &str, input: CreateSystemTaskInput) -> SystemTask {
-        let mut task = SystemTask {
-            id: unit_id.to_string(),
-            name: input.name,
-            description: input.description,
-            trigger: input.trigger,
-            action: input.action,
-            run_level: input.run_level,
-            status: SystemTaskStatus::Enabled,
-            requires_admin: false,
-            tags: input.tags,
-            created_at: Some(now_iso()),
-            updated_at: Some(now_iso()),
-            last_run_at: None,
-            next_run_at: None,
-            last_result: None,
-            metadata_state: TaskMetadataState::Full,
-        };
-        task.requires_admin = task.check_requires_admin();
-        task
+        super::task_from_input(unit_id, input)
     }
 
     /// Both unit files for `task`, written as `unit_id`. Pure: a definition

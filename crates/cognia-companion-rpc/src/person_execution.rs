@@ -750,13 +750,23 @@ fn person_broker_configuration(
             ]);
         }
         "opencode" => {
-            let model_entry = json!({"name":model,"tool_call":true,"modalities":{"input":["text"],"output":["text"]}});
-            let provider = json!({"name":"Cognia","npm":"@ai-sdk/openai-compatible",
-                "options":{"baseURL":endpoint,"apiKey":"{env:COGNIA_GATEWAY_TOKEN}"},"models":{(model):model_entry}});
+            let model_entry = json!({
+                "name": model,
+                "capabilities": { "tools": true, "input": ["text"], "output": ["text"] }
+            });
+            let provider = json!({
+                "name": "Cognia",
+                "package": "@opencode/ai/providers/openai-compatible",
+                "env": ["COGNIA_GATEWAY_TOKEN"],
+                "settings": { "baseURL": endpoint },
+                "models": { (model): model_entry }
+            });
             config.env.insert(
                 "OPENCODE_CONFIG_CONTENT".into(),
-                json!({"model":format!("cognia/{model}"),"small_model":format!("cognia/{model}"),
-                "enabled_providers":["cognia"],"provider":{"cognia":provider}})
+                json!({
+                    "model": format!("cognia/{model}"),
+                    "providers": { "cognia": provider }
+                })
                 .to_string(),
             );
             config
@@ -1475,5 +1485,45 @@ mod tests {
                 StatusCode::FORBIDDEN
             );
         }
+    }
+
+    #[test]
+    fn person_broker_configuration_emits_opencode_v2_provider_schema() {
+        let mut config = ExternalAgentSpawnConfig {
+            id: "t1".into(),
+            command: "opencode".into(),
+            args: vec!["acp".into()],
+            cwd: None,
+            env: std::collections::HashMap::new(),
+            sandbox_policy: None,
+            network_proxy: None,
+            approval_policy: None,
+        };
+        let mut payload = json!({ "files": {} });
+        person_broker_configuration(
+            &mut config,
+            &mut payload,
+            "opencode",
+            "opencode-acp",
+            "claude-sonnet-5-5",
+            9999,
+            "lease-secret",
+        );
+        let parsed: Value =
+            serde_json::from_str(&config.env["OPENCODE_CONFIG_CONTENT"]).expect("valid json");
+        assert_eq!(parsed["model"], "cognia/claude-sonnet-5-5");
+        assert_eq!(
+            parsed["providers"]["cognia"]["package"],
+            "@opencode/ai/providers/openai-compatible"
+        );
+        assert_eq!(
+            parsed["providers"]["cognia"]["settings"]["baseURL"],
+            "http://127.0.0.1:9999/v1"
+        );
+        assert_eq!(
+            parsed["providers"]["cognia"]["models"]["claude-sonnet-5-5"]["capabilities"]["tools"],
+            true
+        );
+        assert_eq!(config.env["OPENCODE_DISABLE_PROJECT_CONFIG"], "true");
     }
 }

@@ -295,19 +295,36 @@ pub fn session_history_fs(
 /// Order: `$XDG_DATA_HOME` → the XDG-style home path OpenCode currently uses
 /// on every OS → the platform data dir (`%APPDATA%` on Windows,
 /// `~/Library/Application Support` on macOS) → the historic Roaming probe.
-fn candidate_db_paths(home: &str) -> Vec<PathBuf> {
+fn candidate_db_paths_with_env(
+    home: &str,
+    opencode_db: Option<&str>,
+    xdg_data_home: Option<&str>,
+) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut push = |p: PathBuf| {
         if !out.contains(&p) {
             out.push(p);
         }
     };
-    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-        if !xdg.is_empty() {
-            push(PathBuf::from(xdg).join("opencode").join("opencode.db"));
+    let home_path = PathBuf::from(home);
+    let default_data_dir = xdg_data_home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|xdg| PathBuf::from(xdg).join("opencode"))
+        .unwrap_or_else(|| home_path.join(".local").join("share").join("opencode"));
+    if let Some(raw_db) = opencode_db.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw_db != ":memory:" {
+            let db_path = PathBuf::from(raw_db);
+            if db_path.is_absolute() {
+                push(db_path);
+            } else {
+                push(default_data_dir.join(db_path));
+            }
         }
     }
-    let home_path = PathBuf::from(home);
+    if let Some(xdg) = xdg_data_home.map(str::trim).filter(|s| !s.is_empty()) {
+        push(PathBuf::from(xdg).join("opencode").join("opencode.db"));
+    }
     // OpenCode currently uses this XDG-style path on every observed platform,
     // including macOS. Keep it ahead of the generic platform data directory so
     // a stale fallback database cannot shadow the active store.
@@ -336,6 +353,14 @@ fn candidate_db_paths(home: &str) -> Vec<PathBuf> {
             .join("opencode.db"),
     );
     out
+}
+
+fn candidate_db_paths(home: &str) -> Vec<PathBuf> {
+    candidate_db_paths_with_env(
+        home,
+        std::env::var("OPENCODE_DB").ok().as_deref(),
+        std::env::var("XDG_DATA_HOME").ok().as_deref(),
+    )
 }
 
 fn value_ref_to_json(v: ValueRef<'_>) -> Value {
@@ -401,23 +426,190 @@ fn message_tokens(map: &Map<String, Value>) -> Option<Value> {
     }))
 }
 
-fn find_table(tables: &[String], want: &str) -> Option<String> {
-    // Exact, then singular/plural, then contains.
-    tables
-        .iter()
-        .find(|t| t.eq_ignore_ascii_case(want))
-        .or_else(|| {
-            tables
+fn extract_model_string(map: &Map<String, Value>) -> Option<String> {
+    let format_obj = |obj: &Map<String, Value>| -> Option<String> {
+        let id = obj
+            .get("id")
+            .or_else(|| obj.get("modelID"))
+            .or_else(|| obj.get("model"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())?;
+        let provider = obj
+            .get("providerID")
+            .or_else(|| obj.get("provider"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        Some(match provider {
+            Some(p) => format!("{p}/{id}"),
+            None => id.to_string(),
+        })
+    };
+    for key in ["modelID", "model"] {
+        match map.get(key) {
+            Some(Value::String(s)) if !s.is_empty() => {
+                if s.trim_start().starts_with('{') {
+                    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(s) {
+                        if let Some(formatted) = format_obj(&obj) {
+                            return Some(formatted);
+                        }
+                    }
+                }
+                return Some(s.clone());
+            }
+            Some(Value::Object(obj)) => {
+                if let Some(formatted) = format_obj(obj) {
+                    return Some(formatted);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_directory(map: &Map<String, Value>) -> Option<String> {
+    if let Some(dir) = first_str(map, &["directory", "cwd"]).filter(|s| !s.is_empty()) {
+        return Some(dir.to_string());
+    }
+    if let Some(Value::Object(loc)) = map.get("location") {
+        if let Some(dir) = first_str(loc, &["directory", "cwd"]).filter(|s| !s.is_empty()) {
+            return Some(dir.to_string());
+        }
+    }
+    None
+}
+
+fn message_role(map: &Map<String, Value>) -> String {
+    if let Some(role) = first_str(map, &["role"]).filter(|s| !s.is_empty()) {
+        return role.to_string();
+    }
+    match first_str(map, &["type"]) {
+        Some("assistant") => "assistant".to_string(),
+        Some("user") => "user".to_string(),
+        Some("shell") => "tool".to_string(),
+        Some(
+            "system"
+            | "synthetic"
+            | "skill"
+            | "compaction"
+            | "agent-switched"
+            | "model-switched"
+            | "location-switched",
+        ) => "system".to_string(),
+        _ => "user".to_string(),
+    }
+}
+
+/// Extract inline parts for OpenCode V2 `session_message` rows that store their
+/// payload directly in `data` without child rows in `session_part` (notably
+/// `type: "user"` with `data.text`/`data.files`, `type: "shell"`, `compaction`,
+/// `system`/`synthetic`/`skill`, or unsplit `assistant` `content` arrays).
+fn inline_parts_from_message(map: &Map<String, Value>) -> Vec<Value> {
+    if let Some(Value::Array(content)) = map.get("content") {
+        if !content.is_empty() {
+            return content
                 .iter()
-                .find(|t| t.eq_ignore_ascii_case(&format!("{want}s")))
-        })
-        .or_else(|| {
-            tables.iter().find(|t| {
-                let l = t.to_lowercase();
-                l.contains(want) && !l.contains("message") && !l.contains("part") || l == want
-            })
-        })
-        .cloned()
+                .filter(|item| item.is_object())
+                .cloned()
+                .collect();
+        }
+    }
+    let kind = first_str(map, &["type"]).unwrap_or("");
+    let mut parts = Vec::new();
+    match kind {
+        "user" => {
+            if let Some(text) = first_str(map, &["text"]).filter(|s| !s.is_empty()) {
+                parts.push(json!({ "type": "text", "text": text }));
+            }
+            if let Some(Value::Array(files)) = map.get("files") {
+                for file in files {
+                    if let Some(obj) = file.as_object() {
+                        let mime = first_str(obj, &["mime", "mediaType"])
+                            .unwrap_or("application/octet-stream");
+                        let url = obj
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                obj.get("source")
+                                    .and_then(Value::as_object)
+                                    .and_then(|s| s.get("uri"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                            .or_else(|| {
+                                obj.get("data")
+                                    .and_then(Value::as_str)
+                                    .map(|data| format!("data:{mime};base64,{data}"))
+                            });
+                        if let Some(url) = url {
+                            parts.push(json!({
+                                "type": "file",
+                                "mime": mime,
+                                "filename": first_str(obj, &["filename", "name"]),
+                                "url": url,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        "shell" => {
+            let status = first_str(map, &["status"]).unwrap_or("completed");
+            let command = first_str(map, &["command"]).unwrap_or("");
+            let output = first_str(map, &["output"]).unwrap_or("");
+            let exit = map.get("exit").and_then(Value::as_i64);
+            let failed =
+                status == "timeout" || status == "killed" || exit.is_some_and(|code| code != 0);
+            let mut state = json!({
+                "status": if failed { "error" } else { status },
+                "input": { "command": command },
+            });
+            if failed {
+                state["error"] = json!(if output.is_empty() { status } else { output });
+            } else {
+                state["output"] = json!(output);
+            }
+            parts.push(json!({
+                "type": "tool",
+                "tool": "shell",
+                "callID": first_str(map, &["shellID", "shell_id", "id"]).unwrap_or("shell"),
+                "state": state,
+            }));
+        }
+        "compaction" => {
+            let summary = first_str(map, &["summary", "text"]).unwrap_or("");
+            parts.push(json!({
+                "type": "compaction",
+                "id": first_str(map, &["id"]),
+                "text": summary,
+            }));
+        }
+        "system" | "synthetic" | "skill" => {
+            if let Some(text) = first_str(map, &["text"]).filter(|s| !s.is_empty()) {
+                parts.push(json!({ "type": "text", "text": text }));
+            }
+        }
+        _ => {}
+    }
+    parts
+}
+
+fn find_session_tables(tables: &[String]) -> Vec<String> {
+    find_ordered_tables(
+        tables,
+        &["session", "sessions", "session_v2"],
+        |name| {
+            name.contains("session")
+                && !name.contains("message")
+                && !name.contains("part")
+                && !name.contains("inbox")
+                && !name.contains("asset")
+                && !name.contains("codemode")
+                && !name.contains("repl")
+        },
+        |name| name == "session_v2",
+    )
 }
 
 fn is_auxiliary_table(name: &str) -> bool {
@@ -536,7 +728,7 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
         .into_iter()
         .filter(|t| !is_auxiliary_table(t))
         .collect();
-    let session_tbl = find_table(&tables, "session");
+    let session_tbls = find_session_tables(&tables);
     let message_tbls = find_ordered_tables(
         &tables,
         &["message", "messages", "session_message", "session_messages"],
@@ -566,7 +758,7 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
             None => Ok(Vec::new()),
         }
     };
-    let sessions = read_table(session_tbl.as_deref())?;
+    let sessions = read_and_merge_tables(conn, &session_tbls)?;
     let messages = read_and_merge_tables(conn, &message_tbls)?;
     let parts = read_and_merge_tables(conn, &part_tbls)?;
     let jobs = read_table(job_tbl.as_deref())?;
@@ -643,14 +835,14 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
             None => continue,
         };
         let mid = first_str(m, &["id"]).unwrap_or("").to_string();
-        let role = first_str(m, &["role"]).unwrap_or("user").to_string();
+        let role = message_role(m);
         let created = nested_num(
             m,
             "time",
             "created",
             &["created", "time_created", "created_at", "createdAt"],
         );
-        let part_values: Vec<Value> = if last_message_use.get(mid.as_str()) == Some(&index) {
+        let mut part_values: Vec<Value> = if last_message_use.get(mid.as_str()) == Some(&index) {
             parts_by_msg
                 .remove(&mid)
                 .map(|list| list.into_iter().map(|(_, _, value)| value).collect())
@@ -661,6 +853,9 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
                 .map(|list| list.iter().map(|(_, _, value)| value.clone()).collect())
                 .unwrap_or_default()
         };
+        if part_values.is_empty() {
+            part_values = inline_parts_from_message(m);
+        }
         let mut msg = json!({
             "role": role,
             "createdAt": created,
@@ -669,7 +864,7 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
         msg["parts"] = Value::Array(part_values);
         // Project the per-turn usage the assistant `data` carries so the TS
         // adapter can reconstruct token/cost stats (see opencode.ts).
-        if let Some(model) = first_str(m, &["modelID", "model"]) {
+        if let Some(model) = extract_model_string(m) {
             msg["model"] = json!(model);
         }
         if let Some(cost) = m.get("cost").and_then(|v| v.as_f64()) {
@@ -704,8 +899,8 @@ fn build_sessions(conn: &Connection) -> Result<Vec<Value>, String> {
         let title = first_str(s, &["title"])
             .unwrap_or("OpenCode session")
             .to_string();
-        let cwd = first_str(s, &["directory", "cwd"]).map(|s| s.to_string());
-        let model = first_str(s, &["model"]).map(|s| s.to_string());
+        let cwd = extract_directory(s);
+        let model = extract_model_string(s);
         // Subagent (child) sessions carry their parent's id; the TS adapter
         // nests them under the parent instead of listing them as orphans.
         let parent_id = first_str(s, &["parentID", "parent_id", "parentId"]).map(|s| s.to_string());
@@ -749,7 +944,7 @@ fn build_session_summaries(conn: &Connection) -> Result<Vec<Value>, String> {
         .into_iter()
         .filter(|t| !is_auxiliary_table(t))
         .collect();
-    let session_tbl = find_table(&tables, "session");
+    let session_tbls = find_session_tables(&tables);
     let message_tbls = find_ordered_tables(
         &tables,
         &["message", "messages", "session_message", "session_messages"],
@@ -771,7 +966,7 @@ fn build_session_summaries(conn: &Connection) -> Result<Vec<Value>, String> {
             None => Ok(Vec::new()),
         }
     };
-    let sessions = read_table(session_tbl.as_deref())?;
+    let sessions = read_and_merge_tables(conn, &session_tbls)?;
     let messages = read_and_merge_tables(conn, &message_tbls)?;
     let jobs = read_table(job_tbl.as_deref())?;
 
@@ -810,8 +1005,8 @@ fn build_session_summaries(conn: &Connection) -> Result<Vec<Value>, String> {
         let title = first_str(s, &["title"])
             .unwrap_or("OpenCode session")
             .to_string();
-        let cwd = first_str(s, &["directory", "cwd"]).map(str::to_string);
-        let model = first_str(s, &["model"]).map(str::to_string);
+        let cwd = extract_directory(s);
+        let model = extract_model_string(s);
         let parent_id = first_str(s, &["parentID", "parent_id", "parentId"]).map(str::to_string);
         let created = nested_num(s, "time", "created", &["created", "time_created"]);
         let updated = nested_num(s, "time", "updated", &["updated", "time_updated"]);
@@ -2362,5 +2557,130 @@ mod tests {
         assert_eq!(summaries[0]["title"], "Fast List");
         assert_eq!(summaries[0]["messageCount"], 2);
         assert_eq!(summaries[0]["updatedAt"], 250);
+    }
+
+    #[test]
+    fn opencode_v2_6_schema_prefers_session_v2_over_codemode_repl_session_and_reads_v2_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Mirrors OpenCode v2.6.4 creation order: codemode_repl_session, session_asset,
+        // and session_inbox appear BEFORE session_v2 in sqlite_master.
+        conn.execute_batch(
+            "
+            CREATE TABLE codemode_repl_session (session_id TEXT PRIMARY KEY, state TEXT);
+            CREATE TABLE session_asset (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+            CREATE TABLE session_inbox (id TEXT PRIMARY KEY, session_id TEXT, payload TEXT);
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                parent_id TEXT,
+                directory TEXT,
+                title TEXT,
+                model TEXT,
+                time_created INTEGER,
+                time_updated INTEGER
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                type TEXT,
+                seq INTEGER,
+                time_created INTEGER,
+                time_updated INTEGER,
+                data TEXT
+            );
+            CREATE TABLE session_part (
+                id TEXT PRIMARY KEY,
+                message_id TEXT,
+                session_id TEXT,
+                ordinal INTEGER,
+                type TEXT,
+                call_id TEXT,
+                time_created INTEGER,
+                time_updated INTEGER,
+                data TEXT
+            );
+            INSERT INTO codemode_repl_session VALUES ('s_v2', '{}');
+            INSERT INTO session_v2 VALUES (
+                's_v2',
+                NULL,
+                '/repo/v2',
+                'V2 Session',
+                '{\"providerID\":\"anthropic\",\"id\":\"claude-sonnet-5-5\"}',
+                1000,
+                2000
+            );
+            INSERT INTO session_message VALUES (
+                'm_user',
+                's_v2',
+                'user',
+                1,
+                1000,
+                1000,
+                '{\"text\":\"Explain the parser\"}'
+            );
+            INSERT INTO session_message VALUES (
+                'm_asst',
+                's_v2',
+                'assistant',
+                2,
+                1500,
+                2000,
+                '{\"model\":{\"providerID\":\"anthropic\",\"id\":\"claude-sonnet-5-5\"},\"cost\":0.01,\"tokens\":{\"input\":100,\"output\":40,\"reasoning\":10,\"cache\":{\"read\":0,\"write\":0}}}'
+            );
+            INSERT INTO session_part VALUES (
+                'p_text',
+                'm_asst',
+                's_v2',
+                0,
+                'text',
+                NULL,
+                1500,
+                1500,
+                '{\"type\":\"text\",\"text\":\"Here is how it works.\"}'
+            );
+            INSERT INTO session_part VALUES (
+                'p_tool',
+                'm_asst',
+                's_v2',
+                1,
+                'tool',
+                'call_9',
+                1600,
+                1600,
+                '{\"type\":\"tool\",\"id\":\"call_9\",\"name\":\"shell\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\"},\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}'
+            );
+            ",
+        )
+        .unwrap();
+
+        let summaries = build_session_summaries(&conn).expect("v2.6 summaries");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0]["id"], "s_v2");
+        assert_eq!(summaries[0]["model"], "anthropic/claude-sonnet-5-5");
+        assert_eq!(summaries[0]["messageCount"], 2);
+
+        let sessions = build_sessions(&conn).expect("v2.6 sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0]["id"], "s_v2");
+        assert_eq!(sessions[0]["cwd"], "/repo/v2");
+        assert_eq!(sessions[0]["model"], "anthropic/claude-sonnet-5-5");
+        let msgs = sessions[0]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["parts"][0]["text"], "Explain the parser");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["model"], "anthropic/claude-sonnet-5-5");
+        assert_eq!(msgs[1]["parts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn candidate_db_paths_honors_opencode_db_override_and_skips_memory() {
+        let abs = candidate_db_paths_with_env("/home/u", Some("/var/oc/custom.db"), None);
+        assert_eq!(abs[0], PathBuf::from("/var/oc/custom.db"));
+
+        let rel = candidate_db_paths_with_env("/home/u", Some("alt.db"), Some("/xdg/data"));
+        assert_eq!(rel[0], PathBuf::from("/xdg/data/opencode/alt.db"));
+
+        let mem = candidate_db_paths_with_env("/home/u", Some(":memory:"), None);
+        assert!(!mem.iter().any(|p| p.to_string_lossy().contains(":memory:")));
     }
 }

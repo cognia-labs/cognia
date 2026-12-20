@@ -561,7 +561,9 @@ mod tests {
             opencode.shared_roots,
             vec![
                 ".config/opencode".to_string(),
-                ".local/share/opencode".into()
+                ".local/share/opencode".into(),
+                ".local/state/opencode".into(),
+                ".cache/opencode".into(),
             ]
         );
         // No documented home variable, no isolation.

@@ -27,6 +27,8 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use super::clients::{self, ClientConfig, ClientId};
+use super::sysproxy::{self, SystemProxySnapshot};
+use super::{InheritedEnvProxy, ProxyProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -44,10 +46,12 @@ pub enum VerificationProtocol {
 }
 
 /// How a candidate was discovered. Drives the evidence subtitle in the
-/// Detection tab and the dedup priority (config beats process beats port).
+/// Detection tab and the dedup priority (system > env > config > process > port).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CandidateSource {
+    System,
+    Env,
     Config,
     Process,
     Port,
@@ -56,6 +60,8 @@ pub enum CandidateSource {
 impl CandidateSource {
     fn priority(self) -> u8 {
         match self {
+            Self::System => 4,
+            Self::Env => 3,
             Self::Config => 2,
             Self::Process => 1,
             Self::Port => 0,
@@ -258,14 +264,34 @@ async fn probe_controller(host: &str, port: u16) -> ControllerStatus {
         .unwrap_or(ControllerStatus::Absent)
 }
 
-/// Hit Clash/Mihomo's default controller at 127.0.0.1:9090 and return the
-/// reported version string. Exposed to the frontend through the
-/// `proxy_identify_clash` command — the Detection tab's quick status probe.
+/// Probe Clash/Mihomo controllers on both 9090 (default) and 9097 (Clash Verge
+/// Rev) concurrently. Returns the version string when open, or
+/// `"secured (:9097)"` when a controller answered 401/403 so the Detection tab
+/// surfaces Clash Verge Rev immediately on mount (N10).
 pub async fn identify_clash() -> Option<String> {
-    match probe_controller(CLASH_API_HOST, CLASH_API_PORT).await {
-        ControllerStatus::Version(v) => Some(v),
-        _ => None,
+    let (p9090, p9097) = tokio::join!(
+        probe_controller(CLASH_API_HOST, CLASH_API_PORT),
+        probe_controller(CLASH_API_HOST, VERGE_API_PORT),
+    );
+    format_clash_identity(&[(CLASH_API_PORT, p9090), (VERGE_API_PORT, p9097)])
+}
+
+fn format_clash_identity(results: &[(u16, ControllerStatus)]) -> Option<String> {
+    for (port, status) in results {
+        if let ControllerStatus::Version(v) = status {
+            return Some(if *port == CLASH_API_PORT {
+                v.clone()
+            } else {
+                format!("{v} (:{port})")
+            });
+        }
     }
+    for (port, status) in results {
+        if *status == ControllerStatus::Secured {
+            return Some(format!("secured (:{port})"));
+        }
+    }
+    None
 }
 
 /// Snapshot of lowercased process names. Refresh runs in `spawn_blocking`
@@ -479,12 +505,128 @@ fn assemble_candidates(
         .collect()
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "127.0.0.1" || lower == "localhost" || lower == "::1" || lower == "[::1]"
+}
+
+/// Non-loopback system/env proxy endpoint to verify separately from 127.0.0.1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExternalProxyCandidate {
+    host: String,
+    port: u16,
+    kind: CandidateKind,
+    source: CandidateSource,
+    label: String,
+}
+
+/// Fold OS system proxy & inherited env proxy into the loopback evidence map
+/// (when targeting localhost) or return them as external endpoints.
+fn fold_system_and_env_evidence(
+    map: &mut HashMap<u16, Evidence>,
+    sys: &SystemProxySnapshot,
+    env: Option<&InheritedEnvProxy>,
+) -> Vec<ExternalProxyCandidate> {
+    let mut external = Vec::new();
+    let mut add = |host: &str,
+                   port: u16,
+                   kind: CandidateKind,
+                   source: CandidateSource,
+                   label: &'static str| {
+        if is_loopback_host(host) {
+            // Preserve any existing client attribution while promoting the
+            // evidence source to System / Env so it sorts first.
+            if let Some(existing) = map.get_mut(&port) {
+                if source.priority() > existing.source.priority() {
+                    existing.source = source;
+                    existing.registry_idx = 0;
+                    if existing.client.is_none() {
+                        existing.kind = kind;
+                        existing.generic_label = Some(label);
+                    }
+                }
+            } else {
+                map.insert(
+                    port,
+                    Evidence {
+                        kind,
+                        client: None,
+                        source,
+                        registry_idx: 0,
+                        known_idx: 0,
+                        generic_label: Some(label),
+                    },
+                );
+            }
+        } else {
+            let duplicate = external.iter().any(|e: &ExternalProxyCandidate| {
+                e.host.eq_ignore_ascii_case(host) && e.port == port
+            });
+            if !duplicate {
+                external.push(ExternalProxyCandidate {
+                    host: host.to_string(),
+                    port,
+                    kind,
+                    source,
+                    label: format!("{label} @ {host}:{port}"),
+                });
+            }
+        }
+    };
+
+    if sys.enabled {
+        if let Some(ep) = sys.https.as_ref().or(sys.http.as_ref()) {
+            add(
+                &ep.host,
+                ep.port,
+                CandidateKind::Http,
+                CandidateSource::System,
+                "System proxy",
+            );
+        }
+        if let Some(ep) = sys.socks.as_ref() {
+            add(
+                &ep.host,
+                ep.port,
+                CandidateKind::Socks5,
+                CandidateSource::System,
+                "System SOCKS proxy",
+            );
+        }
+    }
+
+    if let Some(env_cfg) = env {
+        let kind = match env_cfg.protocol {
+            ProxyProtocol::Socks5 => CandidateKind::Socks5,
+            ProxyProtocol::Http | ProxyProtocol::Https => CandidateKind::Http,
+        };
+        add(
+            &env_cfg.host,
+            env_cfg.port,
+            kind,
+            CandidateSource::Env,
+            "Environment proxy",
+        );
+    }
+
+    external
+}
+
 /// Run the full discovery pipeline. Never panics; an empty machine yields an
-/// empty list. Port and controller probes run concurrently.
+/// empty list. Port, OS system proxy, and controller probes run concurrently.
 pub async fn probe_all() -> Vec<ProxyCandidate> {
-    let running = snapshot_process_names().await;
+    let (running, sys) = tokio::join!(
+        snapshot_process_names(),
+        async {
+            tokio::task::spawn_blocking(sysproxy::read_system_proxy)
+                .await
+                .unwrap_or_default()
+        },
+    );
+    let env_proxy = super::inherited_proxy_environment();
     let discovered = clients::discover(&running);
-    let evidence = build_evidence(&discovered);
+    let mut evidence = build_evidence(&discovered);
+    let external = fold_system_and_env_evidence(&mut evidence, &sys, env_proxy.as_ref());
 
     let mut ports: Vec<u16> = evidence.keys().copied().collect();
     ports.sort_unstable();
@@ -498,13 +640,22 @@ pub async fn probe_all() -> Vec<ProxyCandidate> {
         }
     });
 
+    let external_probes = external.iter().map(|ext| async move {
+        let reachable = matches!(
+            timeout(PROBE_TIMEOUT, TcpStream::connect((ext.host.as_str(), ext.port))).await,
+            Ok(Ok(_))
+        );
+        (ext.clone(), reachable)
+    });
+
     let endpoints = controller_endpoints(&discovered);
     let controller_probes = endpoints.iter().map(|(host, port)| async move {
         ((host.clone(), *port), probe_controller(host, *port).await)
     });
 
-    let (port_results, controller_results) = tokio::join!(
+    let (port_results, external_results, controller_results) = tokio::join!(
         futures_util::future::join_all(port_probes),
+        futures_util::future::join_all(external_probes),
         futures_util::future::join_all(controller_probes),
     );
 
@@ -516,7 +667,38 @@ pub async fn probe_all() -> Vec<ProxyCandidate> {
     let statuses: HashMap<(String, u16), ControllerStatus> =
         controller_results.into_iter().collect();
 
-    assemble_candidates(evidence, &live, &discovered, &statuses)
+    let mut out = assemble_candidates(evidence, &live, &discovered, &statuses);
+
+    // Prepend verified external System / Env candidates so corporate proxies
+    // appear alongside verified loopback candidates.
+    let mut ext_candidates: Vec<ProxyCandidate> = external_results
+        .into_iter()
+        .filter(|(_, ok)| *ok)
+        .map(|(ext, _)| ProxyCandidate {
+            kind: ext.kind,
+            host: ext.host,
+            port: ext.port,
+            label: ext.label,
+            version: None,
+            client: None,
+            client_name: None,
+            source: Some(ext.source),
+            controller_secured: None,
+            verified: true,
+            verification: match ext.kind {
+                CandidateKind::Http | CandidateKind::Clash => VerificationProtocol::HttpConnect,
+                CandidateKind::Socks5 => VerificationProtocol::Socks5Connect,
+            },
+        })
+        .collect();
+    ext_candidates.append(&mut out);
+    // Keep System > Env first even among loopback candidates.
+    ext_candidates.sort_by_key(|c| match c.source {
+        Some(CandidateSource::System) => 0u8,
+        Some(CandidateSource::Env) => 1u8,
+        _ => 2u8,
+    });
+    ext_candidates
 }
 
 #[cfg(test)]
@@ -662,11 +844,58 @@ mod tests {
         // call returns within reasonable time and the structure parses.
         let result = probe_all().await;
         for c in &result {
-            assert_eq!(c.host, "127.0.0.1");
+            assert!(!c.host.is_empty());
             assert!(c.port > 0);
             assert!(!c.label.is_empty());
             assert!(c.verified);
         }
+    }
+
+    #[test]
+    fn format_clash_identity_covers_9097_and_secured() {
+        assert_eq!(
+            format_clash_identity(&[
+                (9090, ControllerStatus::Absent),
+                (9097, ControllerStatus::Version("1.19.0".into())),
+            ]),
+            Some("1.19.0 (:9097)".to_string())
+        );
+        assert_eq!(
+            format_clash_identity(&[
+                (9090, ControllerStatus::Absent),
+                (9097, ControllerStatus::Secured),
+            ]),
+            Some("secured (:9097)".to_string())
+        );
+    }
+
+    #[test]
+    fn fold_system_and_env_evidence_promotes_loopback_and_keeps_external() {
+        let mut map = build_evidence(&[]);
+        let sys = SystemProxySnapshot {
+            source: sysproxy::SystemProxySource::MacosScutil,
+            enabled: true,
+            http: Some(sysproxy::SystemProxyEndpoint {
+                host: "127.0.0.1".into(),
+                port: 7890,
+            }),
+            https: None,
+            socks: None,
+            pac_url: None,
+            bypass: vec![],
+        };
+        let env = InheritedEnvProxy {
+            protocol: ProxyProtocol::Http,
+            host: "proxy.corp.internal".into(),
+            port: 3128,
+            bypass: vec![],
+        };
+        let ext = fold_system_and_env_evidence(&mut map, &sys, Some(&env));
+        assert_eq!(map[&7890].source, CandidateSource::System);
+        assert_eq!(ext.len(), 1);
+        assert_eq!(ext[0].host, "proxy.corp.internal");
+        assert_eq!(ext[0].port, 3128);
+        assert_eq!(ext[0].source, CandidateSource::Env);
     }
 
     // -- probe_controller against a canned local HTTP server -------------------

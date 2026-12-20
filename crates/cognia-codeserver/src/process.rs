@@ -18,8 +18,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use serde::Serialize;
-#[cfg(feature = "tauri-host")]
-use serde_json::json;
 use serde_json::Value;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
@@ -1147,44 +1145,12 @@ impl CodeServerState {
 }
 
 #[cfg(feature = "tauri-host")]
-fn proxy_handshake(artifact: &super::proxy::ProxyArtifact) -> Value {
-    json!({
-        "pluginId": artifact.plugin_id,
-        "pluginVersion": artifact.plugin_version,
-        "manifestHash": artifact.manifest_hash,
-        "catalogHash": artifact.catalog_hash,
-        "platformVersion": artifact.platform_version,
-    })
-}
-
-#[cfg(feature = "tauri-host")]
 async fn activate_managed_proxy(
     channel: &super::agent_channel::AgentChannel,
     roots: &[String],
     artifact: &super::proxy::ProxyArtifact,
 ) -> Result<(), String> {
-    for root in roots {
-        let generation = channel.connection_generation(root);
-        let mut handshake = channel
-            .send(root, "managedProxyHandshake", proxy_handshake(artifact))
-            .await;
-        if handshake.is_err() {
-            if let Some(generation) = generation {
-                let _ = channel.restart_extension_host(root).await;
-                if channel
-                    .wait_for_new_generation(root, generation, Duration::from_secs(30))
-                    .await
-                    .is_ok()
-                {
-                    handshake = channel
-                        .send(root, "managedProxyHandshake", proxy_handshake(artifact))
-                        .await;
-                }
-            }
-        }
-        handshake.map_err(|error| format!("{root}: {error}"))?;
-    }
-    Ok(())
+    super::remote::activate_remote_proxy(channel, roots, artifact).await
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1192,20 +1158,7 @@ async fn restart_managed_extension_hosts(
     channel: &super::agent_channel::AgentChannel,
     roots: &[String],
 ) -> Result<(), String> {
-    for root in roots {
-        let generation = channel
-            .connection_generation(root)
-            .ok_or_else(|| format!("{root}: managed extension host is disconnected"))?;
-        channel
-            .restart_extension_host(root)
-            .await
-            .map_err(|error| format!("{root}: {error}"))?;
-        channel
-            .wait_for_new_generation(root, generation, Duration::from_secs(30))
-            .await
-            .map_err(|error| format!("{root}: {error}"))?;
-    }
-    Ok(())
+    super::remote::restart_remote_extension_hosts(channel, roots).await
 }
 
 #[cfg(feature = "tauri-host")]

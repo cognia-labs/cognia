@@ -111,8 +111,9 @@ fn safe_segment(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// Rejects `..`, root prefixes, or symlinks when resolving a relative path inside a volume.
-pub fn resolve_confined_subpath(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+/// Pure lexical confinement check rejecting absolute paths and `..` traversal
+/// for container / Kubernetes `subPath` mounts without requiring host disk access.
+pub fn validate_confined_relative_subpath(relative: &Path) -> Result<PathBuf, String> {
     if relative.is_absolute() {
         return Err("subpath_must_be_relative".into());
     }
@@ -126,6 +127,12 @@ pub fn resolve_confined_subpath(root: &Path, relative: &Path) -> Result<PathBuf,
             }
         }
     }
+    Ok(clean)
+}
+
+/// Rejects `..`, root prefixes, or symlinks when resolving a relative path inside a volume.
+pub fn resolve_confined_subpath(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let clean = validate_confined_relative_subpath(relative)?;
     let canonical_root = root
         .canonicalize()
         .map_err(|e| format!("cannot canonicalize root: {e}"))?;

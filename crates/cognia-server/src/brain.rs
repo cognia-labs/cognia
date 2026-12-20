@@ -980,7 +980,8 @@ impl BrainSupervisor {
             cognia_exec_sandbox::proc_group::apply_process_group(&mut cmd);
             if self.person_authority.is_some() {
                 // ADR-0272 F05: person brains never inherit the parent Host environment
-                // (COGNIA_MASTER_KEY, collab service credentials, Docker/SSH/cloud secrets).
+                // (COGNIA_MASTER_KEY, collab service credentials, Docker/SSH/cloud secrets)
+                // or any open parent file descriptors >= 3.
                 cmd.env_clear();
                 for (k, v) in minimal_person_brain_env(
                     &self.config.data_dir,
@@ -988,6 +989,7 @@ impl BrainSupervisor {
                 ) {
                     cmd.env(k, v);
                 }
+                cognia_exec_sandbox::proc_group::apply_close_inherited_fds(&mut cmd);
             }
             cmd.arg(&self.config.entry)
                 .arg("serve")

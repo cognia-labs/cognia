@@ -732,32 +732,7 @@ impl ShellProcess {
 }
 
 fn startup_env(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.starts_with("BASH_FUNC_")
-        || [
-            "BASH_ENV",
-            "ENV",
-            "SHELLOPTS",
-            "BASHOPTS",
-            "CDPATH",
-            "GLOBIGNORE",
-            "NODE_OPTIONS",
-            "NODE_PATH",
-            "PYTHONPATH",
-            "PYTHONSTARTUP",
-            "PYTHONHOME",
-            "PERL5OPT",
-            "PERL5LIB",
-            "RUBYOPT",
-            "RUBYLIB",
-            "LD_PRELOAD",
-            "LD_AUDIT",
-            "LD_LIBRARY_PATH",
-            "DYLD_INSERT_LIBRARIES",
-            "DYLD_LIBRARY_PATH",
-            "DYLD_FRAMEWORK_PATH",
-        ]
-        .contains(&upper.as_str())
+    crate::config::is_dangerous_startup_env(name)
 }
 
 fn sensitive_env(name: &str) -> bool {

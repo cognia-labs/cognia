@@ -66,13 +66,7 @@ pub async fn anthropic_oauth_save_pkce_result(
     Ok(account)
 }
 
-fn current_unix_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+use crate::vault::current_unix_ms;
 
 #[cfg(test)]
 mod tests {

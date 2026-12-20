@@ -199,6 +199,11 @@ pub trait FrameSource: Send + Sync + 'static {
     /// Live authorization only: never captures, acquires or renews control.
     fn authorize(&self) -> FrameFuture<()>;
     fn capture(&self) -> FrameFuture<CapturedFrame>;
+    /// Whether this viewer consumes proofs through a separate control RPC.
+    /// This only selects header delivery during human control, never authority.
+    fn needs_control_proofs(&self, _fence: u64) -> bool {
+        false
+    }
 }
 pub trait NativeFrameProvider: Send + Sync + 'static {
     /// Owner-filtered live resources, never persisted in the target store.
@@ -532,7 +537,9 @@ struct PublishedFrame {
     jpeg: Arc<Vec<u8>>,
     revision: u64,
 }
-type Delivery = Option<Result<Arc<PublishedFrame>>>;
+// Pixels are shared. A separate RPC controller needs fresh proofs only on
+// its own authorized subscription, even when a different viewer captured.
+type Delivery = Option<Result<(Arc<PublishedFrame>, bool)>>;
 #[derive(Default)]
 pub struct FrameHub {
     pollers: Mutex<BTreeMap<String, Arc<Poller>>>,
@@ -564,11 +571,16 @@ pub struct FrameSubscription {
 }
 impl FrameSubscription {
     pub async fn next(&mut self) -> Result<Arc<Vec<u8>>> {
+        self.next_for_relay()
+            .await
+            .map(|(bytes, _)| Arc::new(bytes))
+    }
+    pub(crate) async fn next_for_relay(&mut self) -> Result<(Vec<u8>, bool)> {
         self.receiver
             .changed()
             .await
             .map_err(|_| RemoteDesktopError::new("remote_desktop_connection_lost"))?;
-        let frame = self
+        let (frame, refresh_proof) = self
             .receiver
             .borrow_and_update()
             .clone()
@@ -586,7 +598,7 @@ impl FrameSubscription {
             bytes.extend_from_slice(&frame.jpeg);
         }
         self.revision = Some(frame.revision);
-        Ok(Arc::new(bytes))
+        Ok((bytes, refresh_proof))
     }
 }
 impl Drop for FrameSubscription {
@@ -771,6 +783,7 @@ async fn poll(weak: Weak<Poller>) {
     let mut jpeg: Option<Arc<Vec<u8>>> = None;
     let mut revision = 0u64;
     let mut identical = 0u32;
+    let mut previous_epoch = 0;
     let mut failures = 0u32;
     let mut busy_streak = 0u32;
     loop {
@@ -837,12 +850,17 @@ async fn poll(weak: Weak<Poller>) {
         let (width, height) = frame.image.dimensions();
         let key = (frame.image.hash(), width, height);
         let duplicate = previous == Some(key);
-        identical = if duplicate {
+        // A control RPC may still be in flight when its first proof arrives.
+        // Resume normal cadence for one backoff window without re-encoding
+        // unchanged pixels. Busy captures above must not consume the wake.
+        identical = if duplicate && previous_epoch == epoch_before {
             identical.saturating_add(1)
         } else {
             0
         };
-        let delay = interval(frame.human_controlled, identical);
+        previous_epoch = epoch_before;
+        let human_controlled = frame.human_controlled;
+        let delay = interval(human_controlled, identical);
         let mut header = FrameHeader {
             frame_id: match uuid::Uuid::parse_str(&frame.frame_id) {
                 Ok(id) => id,
@@ -894,9 +912,13 @@ async fn poll(weak: Weak<Poller>) {
                 Ok(()) => {
                     // Do not await another viewer between this authority check
                     // and publishing to this viewer's latest-only slot.
+                    let refresh_proof =
+                        human_controlled && source.needs_control_proofs(published.header.fence);
                     if let Some(poller) = weak.upgrade() {
                         if let Some(viewer) = poller.viewers.lock().get(&id) {
-                            viewer.sender.send_replace(Some(Ok(published.clone())));
+                            viewer
+                                .sender
+                                .send_replace(Some(Ok((published.clone(), refresh_proof))));
                         }
                     }
                 }
@@ -1335,8 +1357,8 @@ pub(crate) mod tests {
         };
         let viewers = poller.viewers.lock();
         let sender = &viewers.get(&sub.viewer).unwrap().sender;
-        sender.send_replace(Some(Ok(publish(1))));
-        sender.send_replace(Some(Ok(publish(2))));
+        sender.send_replace(Some(Ok((publish(1), false))));
+        sender.send_replace(Some(Ok((publish(2), false))));
         drop(viewers);
         let bytes = sub.next().await.unwrap();
         assert_eq!(FrameHeader::decode(&bytes).unwrap().fence, 2);
@@ -1815,6 +1837,36 @@ pub(crate) mod tests {
         tokio::time::advance(OBSERVER_INTERVAL / 2).await;
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_wake_restarts_proofs_without_resending_static_pixels_then_idles() {
+        let hub = Arc::new(FrameHub::default());
+        let source = Arc::new(Source(Arc::new(AtomicUsize::new(0)), false));
+        let mut viewer = hub.subscribe("sandbox:a", source);
+        let mut latest = viewer.next().await.unwrap();
+        for _ in 0..IDENTICAL_BACKOFF {
+            latest = viewer.next().await.unwrap();
+        }
+        let mut previous = FrameHeader::decode(&latest).unwrap().frame_id;
+        let budget = OBSERVER_INTERVAL + Duration::from_millis(10);
+        assert!(tokio::time::timeout(budget, viewer.next()).await.is_err());
+
+        hub.wake("sandbox:a");
+        // The renderer can still be awaiting the input RPC when the first
+        // proof arrives. A second proof must not wait a full idle interval.
+        for tick in 0..=IDENTICAL_BACKOFF {
+            let wait = if tick == 0 { HUMAN_INTERVAL } else { budget };
+            let bytes = tokio::time::timeout(wait, viewer.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let proof = FrameHeader::decode(&bytes).unwrap();
+            assert_eq!(proof.encoding, UNCHANGED);
+            assert_ne!(proof.frame_id, previous);
+            previous = proof.frame_id;
+        }
+        assert!(tokio::time::timeout(budget, viewer.next()).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

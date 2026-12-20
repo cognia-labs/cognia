@@ -38,6 +38,7 @@ log.workspace = true
 dirs.workspace = true
 # Live re-discovery of upstream CLI credential files.
 notify.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
 # Independent SIWC envelope ownership and OIDC verification.
 fs2 = "0.4"
 hex.workspace = true

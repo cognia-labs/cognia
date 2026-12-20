@@ -35,6 +35,18 @@ pub enum ClientId {
     Mihomo,
     #[serde(rename = "v2rayn")]
     V2rayn,
+    #[serde(rename = "clashx")]
+    Clashx,
+    #[serde(rename = "surge")]
+    Surge,
+    #[serde(rename = "sing-box")]
+    SingBox,
+    #[serde(rename = "hiddify")]
+    Hiddify,
+    #[serde(rename = "nekoray")]
+    Nekoray,
+    #[serde(rename = "proxyman")]
+    Proxyman,
 }
 
 /// A Clash-style RESTful controller endpoint (`external-controller`).
@@ -109,6 +121,48 @@ pub const REGISTRY: &[ClientDef] = &[
         name: "v2rayN",
         process_names: &["v2rayn.exe", "v2rayn"],
         default_ports: &[(10808, CandidateKind::Socks5), (10809, CandidateKind::Http)],
+        default_controllers: &[],
+    },
+    ClientDef {
+        id: ClientId::Clashx,
+        name: "ClashX / ClashX Pro",
+        process_names: &["clashx", "clashx pro", "clashx.meta"],
+        default_ports: &[(7890, CandidateKind::Http), (7891, CandidateKind::Socks5)],
+        default_controllers: &[("127.0.0.1", 9090)],
+    },
+    ClientDef {
+        id: ClientId::Surge,
+        name: "Surge",
+        process_names: &["surge", "surge-cli"],
+        default_ports: &[(6152, CandidateKind::Http), (6153, CandidateKind::Socks5)],
+        default_controllers: &[],
+    },
+    ClientDef {
+        id: ClientId::SingBox,
+        name: "sing-box / SFM",
+        process_names: &["sfm", "sing-box", "sing-box.exe", "sfi"],
+        default_ports: &[(2080, CandidateKind::Http), (7890, CandidateKind::Http)],
+        default_controllers: &[("127.0.0.1", 9090)],
+    },
+    ClientDef {
+        id: ClientId::Hiddify,
+        name: "Hiddify",
+        process_names: &["hiddify", "hiddify.exe", "hiddifynext", "hiddifynext.exe"],
+        default_ports: &[(12334, CandidateKind::Http)],
+        default_controllers: &[],
+    },
+    ClientDef {
+        id: ClientId::Nekoray,
+        name: "Nekoray / Nekobox",
+        process_names: &["nekoray", "nekoray.exe", "nekobox", "nekobox.exe"],
+        default_ports: &[(2080, CandidateKind::Socks5), (2081, CandidateKind::Http)],
+        default_controllers: &[],
+    },
+    ClientDef {
+        id: ClientId::Proxyman,
+        name: "Proxyman / Charles",
+        process_names: &["proxyman", "charles", "charles.exe"],
+        default_ports: &[(9090, CandidateKind::Http), (8888, CandidateKind::Http)],
         default_controllers: &[],
     },
 ];
@@ -403,13 +457,28 @@ fn read_mihomo(paths: &[PathBuf]) -> ClientConfig {
     ClientConfig::default()
 }
 
+/// ClashX / ClashX Pro reads `~/.config/clash/config.yaml`.
+fn clashx_config_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        out.push(home.join(".config").join("clash").join("config.yaml"));
+    }
+    out
+}
+
 /// Read a client's on-disk config from its platform-default locations.
 pub fn read_client_config(id: ClientId) -> ClientConfig {
     match id {
         ClientId::Flclash => read_flclash(&flclash_config_paths()),
         ClientId::ClashVergeRev => read_clash_verge(&clash_verge_config_dirs()),
         ClientId::Mihomo => read_mihomo(&mihomo_config_paths()),
-        ClientId::V2rayn => ClientConfig::default(),
+        ClientId::Clashx => read_mihomo(&clashx_config_paths()),
+        ClientId::V2rayn
+        | ClientId::Surge
+        | ClientId::SingBox
+        | ClientId::Hiddify
+        | ClientId::Nekoray
+        | ClientId::Proxyman => ClientConfig::default(),
     }
 }
 
@@ -447,6 +516,12 @@ mod tests {
             ClientId::ClashVergeRev,
             ClientId::Mihomo,
             ClientId::V2rayn,
+            ClientId::Clashx,
+            ClientId::Surge,
+            ClientId::SingBox,
+            ClientId::Hiddify,
+            ClientId::Nekoray,
+            ClientId::Proxyman,
         ] {
             let def = client_def(id);
             assert_eq!(def.id, id);

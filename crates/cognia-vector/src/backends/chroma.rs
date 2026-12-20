@@ -38,27 +38,7 @@ impl ChromaBackend {
     }
 
     fn translate_filter(filters: &[Filter], mode: FilterMode) -> serde_json::Value {
-        let clauses: Vec<serde_json::Value> = filters
-            .iter()
-            .filter_map(|f| {
-                let op = match f.operation {
-                    FilterOp::Equals => "$eq",
-                    FilterOp::NotEquals => "$ne",
-                    FilterOp::GreaterThan => "$gt",
-                    FilterOp::GreaterThanOrEquals => "$gte",
-                    FilterOp::LessThan => "$lt",
-                    FilterOp::LessThanOrEquals => "$lte",
-                    FilterOp::In => "$in",
-                    FilterOp::NotIn => "$nin",
-                    _ => return None,
-                };
-                Some(serde_json::json!({ &f.key: { op: &f.value } }))
-            })
-            .collect();
-        match mode {
-            FilterMode::And => serde_json::json!({ "$and": clauses }),
-            FilterMode::Or => serde_json::json!({ "$or": clauses }),
-        }
+        super::http_helpers::translate_mongo_filter(filters, mode)
     }
 }
 

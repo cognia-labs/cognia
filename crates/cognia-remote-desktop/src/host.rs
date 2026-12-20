@@ -219,6 +219,12 @@ impl RemoteDesktopHost {
         self.native_frames.write().remove(kind);
     }
 
+    /// Separate control RPCs invalidate proofs on a view transport. Wake
+    /// only an existing poller for this exact target, without opening a session.
+    pub fn wake_native_frames(&self, target_id: &str) {
+        self.frames.wake(target_id);
+    }
+
     async fn blocking<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut TargetStore, &dyn CredentialStore) -> Result<T> + Send + 'static,
@@ -2077,6 +2083,27 @@ mod tests {
             .register_native_frames("managed-desktop", provider)
             .unwrap();
     }
+    #[tokio::test(start_paused = true)]
+    async fn native_rpc_wake_only_refreshes_the_matching_open_target() {
+        use std::sync::atomic::AtomicBool;
+        let f = fixture();
+        f.host.wake_native_frames("sandbox:a");
+        assert_eq!(f.host.frames.viewer_count("sandbox:a"), 0);
+        let source = crate::frames::tests::gate_source(Arc::new(AtomicBool::new(true)), false);
+        let mut viewer = f.host.frames.subscribe("sandbox:a", source);
+        viewer.next().await.unwrap();
+        let budget = std::time::Duration::from_millis(100);
+        for other in ["managed-desktop:a", "sandbox:b"] {
+            f.host.wake_native_frames(other);
+            assert!(tokio::time::timeout(budget, viewer.next()).await.is_err());
+        }
+        f.host.wake_native_frames("sandbox:a");
+        tokio::time::timeout(budget, viewer.next())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn frames_revocation_closes_the_attached_native_bridge() {
         use std::sync::atomic::AtomicBool;

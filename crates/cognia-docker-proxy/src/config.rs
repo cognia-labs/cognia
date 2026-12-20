@@ -26,8 +26,12 @@ pub const COMPOSE_PROJECT_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_PROJECT";
 pub const COMPOSE_SERVICE_ENV: &str = "COGNIA_DOCKER_PROXY_COMPOSE_SERVICE";
 /// Maximum in-flight concurrent requests accepted by the proxy (ADR-0272 F03).
 pub const MAX_CONCURRENT_ENV: &str = "COGNIA_DOCKER_PROXY_MAX_CONCURRENT";
-/// Octal file mode applied to Unix listener sockets (default `0660`).
+/// Octal file mode applied to Unix listener sockets (default `0660`, or `0666` when
+/// `COGNIA_DOCKER_PROXY_ALLOWED_UIDS` gates peers via `SO_PEERCRED`).
 pub const SOCKET_MODE_ENV: &str = "COGNIA_DOCKER_PROXY_SOCKET_MODE";
+/// Comma-separated numeric UIDs permitted to connect over the Unix socket via `SO_PEERCRED`
+/// (ADR-0272 F03; e.g. `10001` for `cognia-server`).
+pub const ALLOWED_UIDS_ENV: &str = "COGNIA_DOCKER_PROXY_ALLOWED_UIDS";
 /// When `true` (or `COGNIA_DEPLOYMENT_MODE=multi-tenant`), TCP listeners are refused.
 pub const REQUIRE_UNIX_ENV: &str = "COGNIA_DOCKER_PROXY_REQUIRE_UNIX";
 
@@ -35,6 +39,9 @@ pub const DEFAULT_LISTEN: &str = "tcp://0.0.0.0:2375";
 pub const DEFAULT_UPSTREAM: &str = "unix:///var/run/docker.sock";
 pub const DEFAULT_MAX_CONCURRENT: usize = 64;
 pub const DEFAULT_SOCKET_MODE: u32 = 0o660;
+pub const DEFAULT_PEER_CRED_SOCKET_MODE: u32 = 0o666;
+/// Default `cognia-server` container UID (`deploy/docker/Dockerfile.cognia-server`).
+pub const DEFAULT_SERVER_UID: u32 = 10001;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listen {
@@ -50,6 +57,9 @@ pub struct ProxyConfig {
     pub role: Role,
     pub max_concurrent: usize,
     pub socket_mode: u32,
+    /// Peer UIDs permitted to connect on a Unix socket (enforced via `SO_PEERCRED`).
+    /// Empty disables UID filtering (single-user compatibility when unset).
+    pub allowed_uids: Vec<u32>,
 }
 
 fn parse_listen(raw: &str) -> Result<Listen, String> {
@@ -179,17 +189,6 @@ impl ProxyConfig {
             }
             None => DEFAULT_MAX_CONCURRENT,
         };
-        let socket_mode = match lookup(SOCKET_MODE_ENV)
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-        {
-            Some(raw) => {
-                let stripped = raw.strip_prefix("0o").unwrap_or(&raw);
-                u32::from_str_radix(stripped, 8)
-                    .map_err(|e| format!("invalid octal {SOCKET_MODE_ENV}={raw:?}: {e}"))?
-            }
-            None => DEFAULT_SOCKET_MODE,
-        };
         let require_unix = lookup(REQUIRE_UNIX_ENV)
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false)
@@ -206,12 +205,53 @@ impl ProxyConfig {
                 "{LISTEN_ENV} must be unix:///path in multi-tenant mode (shared-network TCP proxy is forbidden by ADR-0272 F03)"
             ));
         }
+        let mut allowed_uids = match lookup(ALLOWED_UIDS_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let mut uids = Vec::new();
+                for token in raw.split(',') {
+                    let trimmed = token.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let uid = trimmed.parse::<u32>().map_err(|e| {
+                        format!("invalid UID {trimmed:?} in {ALLOWED_UIDS_ENV}: {e}")
+                    })?;
+                    if !uids.contains(&uid) {
+                        uids.push(uid);
+                    }
+                }
+                if uids.is_empty() {
+                    return Err(format!("{ALLOWED_UIDS_ENV} must list at least one UID"));
+                }
+                uids
+            }
+            None => Vec::new(),
+        };
+        if require_unix && allowed_uids.is_empty() {
+            allowed_uids.push(DEFAULT_SERVER_UID);
+        }
+        let socket_mode = match lookup(SOCKET_MODE_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let stripped = raw.strip_prefix("0o").unwrap_or(&raw);
+                u32::from_str_radix(stripped, 8)
+                    .map_err(|e| format!("invalid octal {SOCKET_MODE_ENV}={raw:?}: {e}"))?
+            }
+            None if !allowed_uids.is_empty() => DEFAULT_PEER_CRED_SOCKET_MODE,
+            None => DEFAULT_SOCKET_MODE,
+        };
         Ok(Self {
             listen,
             upstream,
             role,
             max_concurrent,
             socket_mode,
+            allowed_uids,
         })
     }
 }
@@ -376,5 +416,17 @@ mod tests {
         let cfg = ProxyConfig::from_lookup(unix_multi).unwrap();
         assert_eq!(cfg.max_concurrent, 32);
         assert_eq!(cfg.socket_mode, 0o660);
+        assert_eq!(cfg.allowed_uids, vec![DEFAULT_SERVER_UID]);
+
+        let unix_default_mode = lookup(&[
+            (DEPLOYMENT_ENV, "acme-bj-01"),
+            (WORKSPACES_VOLUME_ENV, "acme-bj-01_workspaces"),
+            ("COGNIA_DEPLOYMENT_MODE", "multi-tenant"),
+            (LISTEN_ENV, "unix:///run/cognia-docker-proxy/docker.sock"),
+            (ALLOWED_UIDS_ENV, "10001, 10002"),
+        ]);
+        let cfg2 = ProxyConfig::from_lookup(unix_default_mode).unwrap();
+        assert_eq!(cfg2.socket_mode, DEFAULT_PEER_CRED_SOCKET_MODE);
+        assert_eq!(cfg2.allowed_uids, vec![10001, 10002]);
     }
 }

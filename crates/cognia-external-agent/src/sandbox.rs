@@ -2038,6 +2038,8 @@ mod tests {
             vec![
                 PathBuf::from("/home/dev/.config/opencode"),
                 PathBuf::from("/home/dev/.local/share/opencode"),
+                PathBuf::from("/home/dev/.local/state/opencode"),
+                PathBuf::from("/home/dev/.cache/opencode"),
             ]
         );
     }
@@ -2899,6 +2901,8 @@ mod tests {
         for shared in [
             "/home/dev/.config/opencode",
             "/home/dev/.local/share/opencode",
+            "/home/dev/.local/state/opencode",
+            "/home/dev/.cache/opencode",
         ] {
             assert!(!writable.contains(&shared));
             assert!(pairs(&wrapped.args, "--deny-readable").contains(&shared));

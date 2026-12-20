@@ -273,10 +273,10 @@ const CODEX: AgentManifest = AgentManifest {
 
 /// OpenCode 2 — a plugin in `<opencode config>/plugins/`. One server process
 /// hosts many sessions, and it is the only agent with a reverse command
-/// channel (injected prompts), but it has no transcript path. Its questions
-/// are forms the plugin API cannot answer, so they arrive as an
-/// `idle_prompt` notification (waiting for input) and the runtime probe
-/// reports `answersQuestions: false`.
+/// channel (injected prompts), but it has no transcript path. Simple V2 forms
+/// are bridged through `PermissionRequest` (`AskUserQuestion`) and answered via
+/// `ctx.session.form.reply` / `cancel`; complex forms or older builds without
+/// `ctx.session.form.reply` fall back to an `idle_prompt` Notification.
 const OPENCODE: AgentManifest = AgentManifest {
     agent: FleetAgent::Opencode,
     descriptor_version: 1,

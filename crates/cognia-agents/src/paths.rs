@@ -490,14 +490,26 @@ fn zed_settings_path() -> Option<PathBuf> {
     Some(base.join("settings.json"))
 }
 
-/// opencode's global config. `~/.config/opencode/opencode.json` on unix,
-/// `%APPDATA%\opencode\opencode.json` on Windows, `$XDG_CONFIG_HOME` first.
+/// opencode's global config. Prefers an existing `opencode.jsonc`, else an
+/// existing `opencode.json`, else `opencode.json` in `<opencode_config_dir>`
+/// (`$OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode`, or
+/// `~/.config/opencode`). Parsed and written as JSONC so comments and trailing
+/// commas in either file survive round-trips.
 fn opencode_path() -> Option<PathBuf> {
     let roots = vendor_roots();
     if roots.opencode_config_dir.is_empty() {
         return None;
     }
-    Some(PathBuf::from(roots.opencode_config_dir).join("opencode.json"))
+    let dir = PathBuf::from(roots.opencode_config_dir);
+    let jsonc = dir.join("opencode.jsonc");
+    if jsonc.exists() {
+        return Some(jsonc);
+    }
+    let json = dir.join("opencode.json");
+    if json.exists() {
+        return Some(json);
+    }
+    Some(json)
 }
 
 /// Claude Code's user-scope config blob. Normally `~/.claude.json`; when
@@ -571,7 +583,7 @@ pub fn spec_for(agent: &str) -> Option<AgentSpec> {
         }
         "opencode" => {
             path = opencode_path();
-            format = AgentFormat::Json;
+            format = AgentFormat::Jsonc;
             writable = true;
         }
         "cognia" => {
@@ -973,12 +985,16 @@ mod tests {
     }
 
     #[test]
-    fn spec_for_opencode_is_writable_json() {
+    fn spec_for_opencode_is_writable_jsonc() {
         let spec = spec_for("opencode").expect("opencode spec");
         assert!(spec.writable);
-        assert_eq!(spec.format, AgentFormat::Json);
+        assert_eq!(spec.format, AgentFormat::Jsonc);
         let path = spec.path.expect("opencode path");
-        assert!(path.ends_with("opencode.json"));
+        assert!(
+            path.ends_with("opencode.json") || path.ends_with("opencode.jsonc"),
+            "unexpected opencode path: {}",
+            path.display()
+        );
         assert!(path.to_string_lossy().contains("opencode"));
     }
 }

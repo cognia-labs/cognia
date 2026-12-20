@@ -690,6 +690,13 @@ pub struct HostCapacity {
     pub memory_bytes: u64,
 }
 
+/// A fresh list result. Only an explicit running state may avoid inspecting
+/// the container, and it never replaces the supervisor readiness check.
+pub struct RuntimeCandidate {
+    pub container: OwnedContainer,
+    pub reported_running: bool,
+}
+
 /// The extra daemon primitives the runtime environment driver needs on top of
 /// [`ContainerApi`] (ADR-0183 "Injection"): named volumes for the staged
 /// bundle, the registered OCI runtimes (to attest the gVisor tier) and pulls
@@ -697,6 +704,23 @@ pub struct HostCapacity {
 /// of ADR-0184, not a runner pod.
 #[async_trait]
 pub trait SandboxDockerApi: ContainerApi {
+    /// Include stopped containers so duplicate claims cannot be missed.
+    /// Label filters are hints. Callers must still verify the returned labels.
+    async fn list_runtime_candidates(
+        &self,
+        _labels: &[(&str, &str)],
+    ) -> Result<Vec<RuntimeCandidate>, String> {
+        Ok(self
+            .list_owned()
+            .await?
+            .into_iter()
+            .map(|container| RuntimeCandidate {
+                container,
+                reported_running: false,
+            })
+            .collect())
+    }
+
     /// Read the actual configured workspace mount, never a label claim.
     async fn runtime_workspace_mount(&self, _id: &str) -> Result<Option<RunnerMount>, String> {
         Err("snapshot workspace inspection is unavailable".into())
@@ -1994,6 +2018,24 @@ pub mod bollard_api {
                 .map_err(|e| format!("list_containers failed: {e}"))
         }
 
+        async fn owned_summaries(
+            &self,
+            labels: &[(&str, &str)],
+        ) -> Result<Vec<bollard::models::ContainerSummary>, String> {
+            let mut filters = std::collections::HashMap::new();
+            let mut required = vec![format!("{OWNER_LABEL}={OWNER_VALUE}")];
+            required.extend(labels.iter().map(|(key, value)| format!("{key}={value}")));
+            filters.insert("label".to_string(), required);
+            self.summaries(filters).await
+        }
+
+        fn owned_container(summary: bollard::models::ContainerSummary) -> Option<OwnedContainer> {
+            Some(OwnedContainer {
+                id: summary.id?,
+                labels: summary.labels.unwrap_or_default().into_iter().collect(),
+            })
+        }
+
         /// Honors `DOCKER_HOST` (tcp → the T2 socket proxy); falls back to
         /// the platform-local socket/pipe.
         pub fn connect() -> Result<Arc<Self>, String> {
@@ -2311,6 +2353,24 @@ pub mod bollard_api {
 
     #[async_trait]
     impl SandboxDockerApi for BollardContainerApi {
+        async fn list_runtime_candidates(
+            &self,
+            labels: &[(&str, &str)],
+        ) -> Result<Vec<RuntimeCandidate>, String> {
+            Ok(self
+                .owned_summaries(labels)
+                .await?
+                .into_iter()
+                .filter_map(|summary| {
+                    Some(RuntimeCandidate {
+                        reported_running: summary.state
+                            == Some(bollard::models::ContainerSummaryStateEnum::RUNNING),
+                        container: Self::owned_container(summary)?,
+                    })
+                })
+                .collect())
+        }
+
         async fn runtime_workspace_mount(&self, id: &str) -> Result<Option<RunnerMount>, String> {
             let info = self
                 .docker
@@ -2926,25 +2986,11 @@ pub mod bollard_api {
         async fn list_owned(&self) -> Result<Vec<OwnedContainer>, String> {
             // Ask the daemon, not our own memory. This is the query a name
             // convention cannot answer, and the reason orphans were invisible.
-            let mut filters = std::collections::HashMap::new();
-            filters.insert(
-                "label".to_string(),
-                vec![format!("{OWNER_LABEL}={OWNER_VALUE}")],
-            );
-            let found = self.summaries(filters).await?;
-            Ok(found
+            Ok(self
+                .owned_summaries(&[])
+                .await?
                 .into_iter()
-                .filter_map(|summary| {
-                    let id = summary.id?;
-                    Some(OwnedContainer {
-                        id,
-                        labels: summary
-                            .labels
-                            .unwrap_or_default()
-                            .into_iter()
-                            .collect::<BTreeMap<_, _>>(),
-                    })
-                })
+                .filter_map(Self::owned_container)
                 .collect())
         }
 
@@ -3321,6 +3367,7 @@ pub mod test_support {
         /// `/info` runtimes, or the error `/info` fails with.
         pub runtimes: Mutex<Result<Vec<String>, String>>,
         pub runtime_execs: Mutex<Vec<RunnerExecSpec>>,
+        pub runtime_inspections: Mutex<Vec<String>>,
         pub snapshot_images: Mutex<BTreeMap<String, SnapshotImage>>,
         pub snapshot_commits: Mutex<Vec<(String, String, String)>>,
         pub snapshot_removes: Mutex<Vec<String>>,
@@ -3470,6 +3517,7 @@ pub mod test_support {
                 fail_pull: Mutex::new(None),
                 runtimes: Mutex::new(Ok(vec!["runc".to_string()])),
                 runtime_execs: Mutex::new(Vec::new()),
+                runtime_inspections: Mutex::new(Vec::new()),
                 snapshot_images: Mutex::new(BTreeMap::new()),
                 snapshot_commits: Mutex::new(Vec::new()),
                 snapshot_removes: Mutex::new(Vec::new()),
@@ -3689,6 +3737,21 @@ pub mod test_support {
 
     #[async_trait]
     impl SandboxDockerApi for FakeContainerApi {
+        async fn list_runtime_candidates(
+            &self,
+            _labels: &[(&str, &str)],
+        ) -> Result<Vec<RuntimeCandidate>, String> {
+            let owned = self.list_owned().await?;
+            let stopped = self.stopped_runtimes.lock();
+            Ok(owned
+                .into_iter()
+                .map(|container| RuntimeCandidate {
+                    reported_running: !stopped.contains(&container.id),
+                    container,
+                })
+                .collect())
+        }
+
         async fn runtime_workspace_mount(&self, id: &str) -> Result<Option<RunnerMount>, String> {
             let labels = self.labels_by_container.lock().get(id).cloned();
             Ok(self
@@ -3742,6 +3805,7 @@ pub mod test_support {
         }
 
         async fn inspect_runtime(&self, id: &str) -> Result<Option<RuntimeContainerState>, String> {
+            self.runtime_inspections.lock().push(id.to_owned());
             Ok(self
                 .labels_by_container
                 .lock()

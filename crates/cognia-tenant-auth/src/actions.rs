@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use crate::{resolve_workspace_access, OrgRole, WorkspaceCapability, WorkspaceRole};
+pub use crate::private_actions::{
+    authorize_private_action, DesktopTargetKind, ExplicitResourceGrant, PrivateAction,
+    PrivateAuthDenial, PrivateResourceCaller,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Action {
@@ -89,6 +93,18 @@ pub fn may_change_org_role(actor: Option<OrgRole>, current: Option<OrgRole>, req
     }
 }
 
+/// Private-resource governance actions available to an org role without an
+/// explicit owner-signed resource grant (ADR-0272 §3.2). Org Owners/Admins
+/// may govern quota, compute pause/reclaim, and offboarding quarantine, but
+/// never read private content, attach to a member desktop, self-approve
+/// break-glass, or export member credentials.
+pub fn org_private_governance_actions(org_role: Option<OrgRole>) -> Vec<PrivateAction> {
+    match org_role {
+        Some(OrgRole::Owner | OrgRole::Admin) => PrivateAction::GOVERNANCE_ONLY.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// Contract order, with traversal resolved before capability and guest checks.
 pub fn actions_for(org_role: Option<OrgRole>, workspace_role: Option<WorkspaceRole>) -> Vec<Action> {
     let access = resolve_workspace_access(org_role, workspace_role);
@@ -138,6 +154,19 @@ mod tests {
             let org = serde_json::from_value(vector["orgRole"].clone()).unwrap();
             let workspace = serde_json::from_value(vector["workspaceRole"].clone()).unwrap();
             assert_eq!(json!(actions_for(org, workspace)), vector["actions"], "{vector}");
+        }
+        for org in [None, Some(OrgRole::Owner), Some(OrgRole::Admin), Some(OrgRole::Member)] {
+            let gov = org_private_governance_actions(org);
+            assert!(!gov.contains(&PrivateAction::ReadPrivateContent));
+            assert!(!gov.contains(&PrivateAction::ScreenObserve));
+            assert!(!gov.contains(&PrivateAction::ScreenInput));
+            assert!(!gov.contains(&PrivateAction::UseCredential));
+            assert!(!gov.contains(&PrivateAction::RestoreBackup));
+            if matches!(org, Some(OrgRole::Owner | OrgRole::Admin)) {
+                assert_eq!(gov, PrivateAction::GOVERNANCE_ONLY);
+            } else {
+                assert!(gov.is_empty());
+            }
         }
         // Pin the rule metadata too, across all 16 combinations of standing.
         for org in [None, Some(OrgRole::Owner), Some(OrgRole::Admin), Some(OrgRole::Member)] {

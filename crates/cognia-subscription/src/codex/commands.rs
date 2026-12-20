@@ -292,13 +292,7 @@ fn classify_reauth_reason(error: &str) -> Option<&'static str> {
     }
 }
 
-fn current_unix_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or_default()
-}
+use crate::vault::current_unix_ms;
 
 #[cfg(test)]
 mod tests {

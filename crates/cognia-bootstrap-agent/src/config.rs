@@ -559,10 +559,9 @@ fn sensitive_name(value: &str) -> bool {
     .iter()
     .any(|part| name.contains(part))
 }
-fn unsafe_environment(value: &str) -> bool {
-    let upper = value.to_ascii_uppercase();
-    sensitive_name(value)
-        || upper.starts_with("BASH_FUNC_")
+pub(crate) fn is_dangerous_startup_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("BASH_FUNC_")
         || [
             "BASH_ENV",
             "ENV",
@@ -585,6 +584,15 @@ fn unsafe_environment(value: &str) -> bool {
             "DYLD_INSERT_LIBRARIES",
             "DYLD_LIBRARY_PATH",
             "DYLD_FRAMEWORK_PATH",
+        ]
+        .contains(&upper.as_str())
+}
+
+fn unsafe_environment(value: &str) -> bool {
+    let upper = value.to_ascii_uppercase();
+    sensitive_name(value)
+        || is_dangerous_startup_env(value)
+        || [
             "SSH_AUTH_SOCK",
             "SSH_AGENT_PID",
             "GIT_ASKPASS",

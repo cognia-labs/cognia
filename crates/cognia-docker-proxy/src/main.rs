@@ -8,7 +8,24 @@ use std::path::Path;
 use cognia_docker_proxy::config::{Listen, ProxyConfig};
 use cognia_docker_proxy::proxy::Proxy;
 use cognia_docker_proxy::Role;
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
+
+/// Enforce `SO_PEERCRED` UID allowlist before accepting any HTTP bytes (ADR-0272 F03).
+fn check_peer_uid(stream: &UnixStream, allowed_uids: &[u32]) -> Result<(), String> {
+    if allowed_uids.is_empty() {
+        return Ok(());
+    }
+    let uid = stream
+        .peer_cred()
+        .map_err(|e| format!("cannot read Unix socket peer credentials: {e}"))?
+        .uid();
+    if !allowed_uids.contains(&uid) {
+        return Err(format!(
+            "refused Docker proxy connection from unauthorized peer uid {uid}"
+        ));
+    }
+    Ok(())
+}
 
 /// Bind the Unix listener, replacing a socket a previous run left behind.
 /// Anything else at the path is refused, never deleted: a misconfigured
@@ -88,12 +105,22 @@ async fn main() -> Result<(), String> {
         }
         Listen::Unix(path) => {
             let listener = bind_unix(&path, config.socket_mode)?;
-            tracing::info!(path = %path.display(), "listening");
+            let allowed_uids = std::sync::Arc::new(config.allowed_uids.clone());
+            tracing::info!(
+                path = %path.display(),
+                allowed_uids = ?allowed_uids,
+                socket_mode = format_args!("{:#o}", config.socket_mode),
+                "listening"
+            );
             loop {
                 let (stream, _) = listener
                     .accept()
                     .await
                     .map_err(|e| format!("accept failed: {e}"))?;
+                if let Err(reason) = check_peer_uid(&stream, &allowed_uids) {
+                    tracing::warn!(%reason, "rejected unauthorized Unix socket peer");
+                    continue;
+                }
                 let proxy = proxy.clone();
                 tokio::spawn(async move {
                     if let Err(error) = proxy.serve_connection(stream).await {
@@ -124,5 +151,24 @@ mod tests {
         std::fs::write(&file, b"keep me").unwrap();
         assert!(bind_unix(&file, 0o660).unwrap_err().contains("not a socket"));
         assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
+    }
+
+    #[tokio::test]
+    async fn unix_peer_uid_check_allows_matching_uid_and_rejects_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer.sock");
+        let listener = bind_unix(&path, 0o666).unwrap();
+        let client_path = path.clone();
+        let client = tokio::spawn(async move { UnixStream::connect(&client_path).await.unwrap() });
+        let (server_stream, _) = listener.accept().await.unwrap();
+        let _client_stream = client.await.unwrap();
+        let my_uid = server_stream.peer_cred().unwrap().uid();
+
+        assert!(check_peer_uid(&server_stream, &[my_uid]).is_ok());
+        assert!(check_peer_uid(&server_stream, &[]).is_ok());
+        let denied_uid = my_uid.wrapping_add(1);
+        assert!(check_peer_uid(&server_stream, &[denied_uid])
+            .unwrap_err()
+            .contains("unauthorized peer uid"));
     }
 }

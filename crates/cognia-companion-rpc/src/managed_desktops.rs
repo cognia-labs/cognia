@@ -1701,9 +1701,30 @@ async fn execute_human_pipeline(
     result.map_err(policy_error)
 }
 
+static MEMBER_DESKTOP_ALLOCATOR: std::sync::OnceLock<
+    parking_lot::Mutex<cognia_automation::cua_sandbox::managed::member_allocation::MemberDesktopAllocator>,
+> = std::sync::OnceLock::new();
+
+/// Process-wide ADR-0272 S02 per-member cloud desktop allocation tracker.
+pub fn member_desktop_allocator() -> &'static parking_lot::Mutex<
+    cognia_automation::cua_sandbox::managed::member_allocation::MemberDesktopAllocator,
+> {
+    MEMBER_DESKTOP_ALLOCATOR.get_or_init(|| {
+        parking_lot::Mutex::new(
+            cognia_automation::cua_sandbox::managed::member_allocation::MemberDesktopAllocator::default(),
+        )
+    })
+}
+
 fn delegation_deployment(mode: cognia_companion::deployment::DeploymentMode) -> Result<()> {
     if mode == cognia_companion::deployment::DeploymentMode::MultiTenant {
-        return Err(refused("managed_desktop_delegation_unsupported_deployment"));
+        if cognia_automation::cua_sandbox::managed::member_allocation::admit_org_desktop_delivery(
+            cognia_automation::cua_sandbox::managed::member_allocation::DesktopDeliveryKind::LegacyAutoAcceptanceDelegation,
+        )
+        .is_err()
+        {
+            return Err(refused("managed_desktop_delegation_unsupported_deployment"));
+        }
     }
     Ok(())
 }

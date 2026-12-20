@@ -12,7 +12,7 @@ use regex::Regex;
 use std::process::Command;
 
 use super::error::{Result, SchedulerError};
-use super::service::{generate_task_name, is_cognia_task, now_iso, SystemScheduler, TASK_PREFIX};
+use super::service::{generate_task_name, is_cognia_task, SystemScheduler, TASK_PREFIX};
 use super::types::{
     derive_trigger_capabilities, validate_open_url, CreateSystemTaskInput, RunLevel,
     SchedulerCapabilities, SystemTask, SystemTaskAction, SystemTaskStatus, SystemTaskTrigger,
@@ -210,25 +210,7 @@ impl WindowsScheduler {
 
     /// The task a definition describes, registered under `full_name`.
     fn task_from_input(full_name: &str, input: CreateSystemTaskInput) -> SystemTask {
-        let mut task = SystemTask {
-            id: full_name.to_string(),
-            name: input.name,
-            description: input.description,
-            trigger: input.trigger,
-            action: input.action,
-            run_level: input.run_level,
-            status: SystemTaskStatus::Enabled,
-            requires_admin: false,
-            tags: input.tags,
-            created_at: Some(now_iso()),
-            updated_at: Some(now_iso()),
-            last_run_at: None,
-            next_run_at: None,
-            last_result: None,
-            metadata_state: TaskMetadataState::Full,
-        };
-        task.requires_admin = task.check_requires_admin();
-        task
+        super::task_from_input(full_name, input)
     }
 
     /// The local wall-clock minute a one-time trigger starts at.

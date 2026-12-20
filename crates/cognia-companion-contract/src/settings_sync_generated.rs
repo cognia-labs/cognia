@@ -49,6 +49,10 @@
 //!   The selected provider is often a plugin that exists on one device only (laya runs in the
 //!   desktop Python host) and the endpoint key sits in that device's keyring.
 //!
+//! `dictation` — device-local (never crosses the wire).
+//!   Audio upload consent, model availability and personal vocabulary belong to the recording
+//!   device.
+//!
 //! `externalAgentModelDefaults` — device-local (never crosses the wire).
 //!   A welcome-screen pick seeds the next conversation created on the SAME device
 //!   (`createSession`). The keys are local or host-scoped agent ids that differ per device, so

@@ -266,6 +266,7 @@ impl SamplerHandle {
                 capabilities: vec![
                     "host.processes".to_string(),
                     "host.system-memory-utilization".to_string(),
+                    "host.system-details".to_string(),
                     "runtime.tokio".to_string(),
                     "runtime.dial9".to_string(),
                     "host.managed-processes".to_string(),

@@ -2,16 +2,22 @@
 //! backoff and shutdown. The companion owns admission and the task-local;
 //! this module owns keys, capacity, process lifetime and operator purge.
 use std::{collections::BTreeMap, sync::{Arc, atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering}}, time::Duration};
-use cognia_companion::{person_partition::{PersonPartition, PersonBrainAuthority, PersonBrainFleet, PersonBrainStatus, PersonReceiptScope, PersonRequest}, ws_bridge, SharedState};
+use cognia_companion::{person_partition::{PersonPartition, PersonBrainAuthority, PersonBrainFleet, PersonBrainStatus, PersonReceiptScope, PersonRequest, PhysicalPartitionKey, validate_backup_restore}, ws_bridge, SharedState};
 use tokio::{sync::{watch, Mutex}, task::JoinHandle};
 use crate::brain::{BrainConfig, BrainSupervisor};
 
 const METADATA_SERVICE: &str = "com.cognia.person-brains";
 const CONTENT_KEY_SERVICE: &str = "com.cognia.account-content";
 
+fn default_epoch() -> u64 { 1 }
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Metadata {
     org: String, user: String, #[serde(default)] data_generation: Option<String>,
+    /// Monotonic membership epoch + numeric generation for physical partition keys (ADR-0272 §3.1/Q2).
+    #[serde(default = "default_epoch")] membership_epoch: u64,
+    #[serde(default = "default_epoch")] numeric_generation: u64,
+    #[serde(default)] revoked_generations: Vec<u64>,
     /// ADR-0253 §6: set before a purge removes anything, cleared only by the
     /// purge's last step. A Host that restarts mid-purge resumes it at boot,
     /// and nothing starts the person meanwhile.
@@ -182,6 +188,18 @@ impl Fleet {
                     let metadata: Metadata = serde_json::from_str(&value).map_err(|e| e.to_string())?;
                     let person = PersonPartition::new(metadata.org, metadata.user);
                     if person.local_account_id != account { return Err("person partition identity mismatch".into()); }
+                    let physical_key = PhysicalPartitionKey {
+                        logical_alias: person.local_account_id.clone(),
+                        org_id: person.org_id.clone(),
+                        user_id: person.user_id.clone(),
+                        membership_epoch: metadata.membership_epoch,
+                        data_generation: metadata.numeric_generation,
+                    };
+                    if !metadata.purging
+                        && metadata.revoked_generations.contains(&physical_key.data_generation)
+                    {
+                        return Err("person partition generation revoked (cannot resurrect)".into());
+                    }
                     if let Some(generation) = metadata.data_generation {
                         uuid::Uuid::parse_str(&generation).map_err(|_| "invalid person data generation")?;
                         data_scopes.insert(account.clone(), PersonReceiptScope { local_account_id: account.clone(), data_generation: generation });
@@ -235,13 +253,57 @@ impl Fleet {
             });
         }
     }
+    /// Verify a partition backup restore against owner, revoked generations,
+    /// tombstone replay, and key rotation before exposing restored data (ADR-0272 §6).
+    pub fn verify_partition_restore(
+        &self,
+        person: &PersonPartition,
+        backup_owner: &str,
+        backup_generation: u64,
+        tombstones_replayed: bool,
+        keys_rotated: bool,
+    ) -> Result<u64, &'static str> {
+        let revoked = cognia_secrets::secret_store::get(METADATA_SERVICE, &person.local_account_id)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Metadata>(&raw).ok())
+            .map(|m| m.revoked_generations)
+            .unwrap_or_default();
+        validate_backup_restore(
+            backup_owner,
+            &person.user_id,
+            backup_generation,
+            &revoked,
+            tombstones_replayed,
+            keys_rotated,
+        )
+    }
+
     /// Record the purge durably before anything is removed.
     fn record_purge(&self, person: &PersonPartition) -> Result<(), &'static str> {
         let root = self.template.data_dir.join("persons").join(&person.local_account_id);
         // The boot scan finds a recorded purge through the partition directory.
         std::fs::create_dir_all(&root).map_err(|_| "person_storage_failed")?;
         let data_generation = self.data_scopes.read().get(&person.local_account_id).map(|scope| scope.data_generation.clone());
-        let metadata = serde_json::to_string(&Metadata { org: person.org_id.clone(), user: person.user_id.clone(), data_generation, purging: true })
+        let existing = cognia_secrets::secret_store::get(METADATA_SERVICE, &person.local_account_id)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Metadata>(&raw).ok());
+        let membership_epoch = existing.as_ref().map_or(1, |m| m.membership_epoch);
+        let numeric_generation = existing.as_ref().map_or(1, |m| m.numeric_generation);
+        let mut revoked_generations = existing.map_or_else(Vec::new, |m| m.revoked_generations);
+        if !revoked_generations.contains(&numeric_generation) {
+            revoked_generations.push(numeric_generation);
+        }
+        let metadata = serde_json::to_string(&Metadata {
+            org: person.org_id.clone(),
+            user: person.user_id.clone(),
+            data_generation,
+            membership_epoch,
+            numeric_generation,
+            revoked_generations,
+            purging: true,
+        })
             .map_err(|_| "person_storage_failed")?;
         cognia_secrets::secret_store::set(METADATA_SERVICE, &person.local_account_id, &metadata).map_err(|_| "person_storage_failed")
     }
@@ -350,7 +412,34 @@ impl Fleet {
             let key = cognia_companion_rpc::headless::get_or_create_account_content_key(&person.local_account_id).map_err(|_| "person_storage_failed")?;
             let receipt_scope = if key_existed { existing_scope } else { None }
                 .unwrap_or_else(|| PersonReceiptScope { local_account_id: person.local_account_id.clone(), data_generation: uuid::Uuid::new_v4().to_string() });
-            let metadata = serde_json::to_string(&Metadata { org: person.org_id.clone(), user: person.user_id.clone(), data_generation: Some(receipt_scope.data_generation.clone()), purging: false }).map_err(|_| "person_storage_failed")?;
+            let existing_meta = cognia_secrets::secret_store::get(METADATA_SERVICE, &person.local_account_id)
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<Metadata>(&raw).ok());
+            let revoked_generations = existing_meta
+                .as_ref()
+                .map(|m| m.revoked_generations.clone())
+                .unwrap_or_default();
+            let max_revoked = revoked_generations.iter().copied().max().unwrap_or(0);
+            let (membership_epoch, numeric_generation) = match existing_meta {
+                Some(prev) if key_existed && !revoked_generations.contains(&prev.numeric_generation) => {
+                    (prev.membership_epoch.max(1), prev.numeric_generation.max(1))
+                }
+                Some(prev) => (
+                    prev.membership_epoch.saturating_add(1),
+                    prev.numeric_generation.max(max_revoked).saturating_add(1),
+                ),
+                None => (1, max_revoked.saturating_add(1)),
+            };
+            let metadata = serde_json::to_string(&Metadata {
+                org: person.org_id.clone(),
+                user: person.user_id.clone(),
+                data_generation: Some(receipt_scope.data_generation.clone()),
+                membership_epoch,
+                numeric_generation,
+                revoked_generations,
+                purging: false,
+            }).map_err(|_| "person_storage_failed")?;
             cognia_secrets::secret_store::set(METADATA_SERVICE, &person.local_account_id, &metadata).map_err(|_| "person_storage_failed")?;
             config.local_account_id = person.local_account_id.clone(); config.account_content_key = key; config.data_dir = root;
             Ok(Some(PreparedPerson { _lock: lock, config, receipt_scope }))

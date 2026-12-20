@@ -2638,7 +2638,7 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 #[cfg(unix)]
-fn file_mode(path: &Path) -> Option<u32> {
+pub(crate) fn file_mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
     path.symlink_metadata()
         .ok()
@@ -2646,12 +2646,12 @@ fn file_mode(path: &Path) -> Option<u32> {
 }
 
 #[cfg(not(unix))]
-fn file_mode(_path: &Path) -> Option<u32> {
+pub(crate) fn file_mode(_path: &Path) -> Option<u32> {
     None
 }
 
 #[cfg(unix)]
-fn apply_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
+pub(crate) fn apply_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(mode) = mode {
         fs::set_permissions(path, fs::Permissions::from_mode(mode))
@@ -2661,12 +2661,12 @@ fn apply_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn apply_mode(_path: &Path, _mode: Option<u32>) -> Result<(), String> {
+pub(crate) fn apply_mode(_path: &Path, _mode: Option<u32>) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(unix)]
-fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::symlink;
     let target =
         String::from_utf8(bytes.to_vec()).map_err(|_| "invalid symlink target".to_string())?;
@@ -2674,7 +2674,7 @@ fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::windows::fs::symlink_file;
     let target =
         String::from_utf8(bytes.to_vec()).map_err(|_| "invalid symlink target".to_string())?;

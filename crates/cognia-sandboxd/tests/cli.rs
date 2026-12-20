@@ -74,6 +74,81 @@ fn uid() -> u32 {
 }
 
 #[test]
+fn private_marker_creation_restores_owner_permissions_under_a_strict_umask() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("gate");
+    let result = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"umask 0777; exec "$@""#,
+            "release",
+            BIN,
+            "release-start",
+            "--marker",
+        ])
+        .arg(parent.join("start"))
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn combined_install_rejects_a_libc_override_before_writing() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    bundle(src.path());
+    let result = sandboxd()
+        .args(["install", "--stage", "all", "--libc", "musl", "--from"])
+        .arg(src.path())
+        .arg("--to")
+        .arg(dest.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("does not accept --libc"));
+    assert!(fs::read_dir(dest.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn combined_install_checks_every_tree_and_resumes_partial_staging() {
+    let src = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    bundle(src.path());
+    let run = || {
+        sandboxd()
+            .args(["install", "--stage", "all", "--from"])
+            .arg(src.path())
+            .arg("--to")
+            .arg(dest.path())
+            .output()
+            .unwrap()
+    };
+    let invalid = src.path().join("musl/escape");
+    symlink("/etc/passwd", &invalid).unwrap();
+    let failed = run();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(!dest.path().join(".cognia-stage-musl").exists());
+    fs::remove_file(invalid).unwrap();
+    for _ in 0..2 {
+        let success = run();
+        assert!(success.status.success(), "{success:?}");
+        for stage in ["core", "glibc", "musl"] {
+            assert!(dest.path().join(format!(".cognia-stage-{stage}")).is_file());
+        }
+        for path in ["bin/cognia-sandboxd", "glibc/bin/node", "musl/bin/node"] {
+            assert_eq!(
+                fs::read(src.path().join(path)).unwrap(),
+                fs::read(dest.path().join(path)).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn stages_probes_and_stages_the_probed_libc() {
     let bundle_dir = tempfile::tempdir().unwrap();
     bundle(bundle_dir.path());

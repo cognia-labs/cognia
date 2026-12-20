@@ -1554,41 +1554,7 @@ pub fn detect_binary(bytes: &[u8]) -> bool {
     bytes.contains(&0) || std::str::from_utf8(bytes).is_err()
 }
 
-#[cfg(unix)]
-fn file_mode(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    path.symlink_metadata()
-        .ok()
-        .map(|meta| meta.permissions().mode())
-}
-
-#[cfg(not(unix))]
-fn file_mode(_path: &Path) -> Option<u32> {
-    None
-}
-
-#[cfg(unix)]
-fn apply_mode(path: &Path, mode: Option<u32>) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if let Some(mode) = mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
-            .map_err(|error| format!("chmod {}: {error}", path.display()))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn apply_mode(_path: &Path, _mode: Option<u32>) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::symlink;
-    let target =
-        String::from_utf8(bytes.to_vec()).map_err(|_| "invalid symlink target".to_string())?;
-    symlink(target, path).map_err(|error| format!("symlink {}: {error}", path.display()))
-}
+use crate::ledger::{apply_mode, create_symlink, file_mode};
 
 #[cfg(test)]
 mod tests {
@@ -2270,12 +2236,4 @@ mod tests {
             .unwrap_err()
             .contains("sensitive path is not allowed"));
     }
-}
-
-#[cfg(windows)]
-fn create_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::os::windows::fs::symlink_file;
-    let target =
-        String::from_utf8(bytes.to_vec()).map_err(|_| "invalid symlink target".to_string())?;
-    symlink_file(target, path).map_err(|error| format!("symlink {}: {error}", path.display()))
 }

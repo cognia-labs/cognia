@@ -15,8 +15,9 @@
 // badge or an OAuth-token badge depending on the shape. Managed-plan entries
 // look like `{"type":"api","key":"sk-..."}`.
 
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::is_whitelisted_sub_provider;
 
@@ -97,22 +98,144 @@ fn resolve_auth_path(
     }
 }
 
-/// Read auth.json and surface the whitelisted entries. Returns
-/// `DiscoveredOpencodeAuth { entries: [] }` (rather than `None`) when the file
-/// exists but has nothing whitelisted, so the UI can still show "we looked
-/// here" guidance. Returns `Ok(None)` only when the path itself is
-/// unresolvable (e.g. no home dir on a headless box).
+/// Resolve OpenCode V2's SQLite database (`opencode.db`), honoring
+/// `OPENCODE_DB` (skipping `:memory:`), `XDG_DATA_HOME`, `~/.local/share/opencode`,
+/// and the Windows platform data fallback.
+pub fn opencode_db_file_path() -> Option<PathBuf> {
+    let legacy = if cfg!(target_os = "windows") {
+        dirs::data_local_dir().map(|d| d.join("opencode").join("opencode.db"))
+    } else {
+        None
+    };
+    resolve_db_path(
+        std::env::var("OPENCODE_DB").ok(),
+        std::env::var("XDG_DATA_HOME").ok(),
+        dirs::home_dir(),
+        legacy,
+    )
+}
+
+fn resolve_db_path(
+    explicit_db: Option<String>,
+    data_home: Option<String>,
+    home: Option<PathBuf>,
+    legacy: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let xdg_dir = data_home
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| PathBuf::from(s).join("opencode"))
+        .or_else(|| {
+            home.as_ref()
+                .map(|h| h.join(".local").join("share").join("opencode"))
+        });
+    if let Some(raw) = explicit_db
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ":memory:")
+    {
+        let path = PathBuf::from(raw);
+        if path.is_absolute() {
+            return Some(path);
+        }
+        return xdg_dir.map(|dir| dir.join(path));
+    }
+    let primary = xdg_dir.map(|dir| dir.join("opencode.db"));
+    match primary {
+        Some(path) if path.is_file() => Some(path),
+        default => legacy.filter(|p| p.is_file()).or(default),
+    }
+}
+
+/// Read whitelisted active/latest provider credentials from OpenCode V2's
+/// `credential` table in `opencode.db` (read-only). Returns empty when the
+/// database or table does not exist.
+pub fn discover_opencode_v2_db_entries(db_path: &Path) -> Vec<DiscoveredOpencodeEntry> {
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let Ok(conn) = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false);
+    if !has_table {
+        return Vec::new();
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT integration_id, value FROM credential ORDER BY active DESC, time_updated DESC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    for row in rows.flatten() {
+        let (integration_id, value_raw) = row;
+        if !is_whitelisted_sub_provider(&integration_id) || !seen.insert(integration_id.clone()) {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&value_raw) else {
+            continue;
+        };
+        let payload_json = serde_json::to_string(&payload).unwrap_or(value_raw);
+        let kind = classify_entry(&payload);
+        entries.push(DiscoveredOpencodeEntry {
+            sub_provider: integration_id,
+            kind,
+            payload_json,
+        });
+    }
+    entries.sort_by_key(|e| whitelist_rank(&e.sub_provider));
+    entries
+}
+
+/// Read OpenCode credentials, checking OpenCode V2's SQLite `credential` table
+/// first (when `OPENCODE_AUTH_PATH` is not explicitly pinned) and merging any
+/// additional whitelisted entries from legacy `auth.json`. Returns
+/// `DiscoveredOpencodeAuth { entries: [] }` when neither source has whitelisted
+/// entries, or `Ok(None)` only when no path is resolvable.
 pub fn discover_opencode_auth() -> Result<Option<DiscoveredOpencodeAuth>, String> {
+    let explicit_auth = std::env::var("OPENCODE_AUTH_PATH")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
     let path = match opencode_auth_file_path() {
         Some(p) => p,
         None => return Ok(None),
     };
-    let path_str = path.to_string_lossy().into_owned();
+    let mut source_path_str = path.to_string_lossy().into_owned();
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if explicit_auth.is_none() {
+        if let Some(db_path) = opencode_db_file_path().filter(|p| p.is_file()) {
+            let db_entries = discover_opencode_v2_db_entries(&db_path);
+            if !db_entries.is_empty() {
+                source_path_str = db_path.to_string_lossy().into_owned();
+                for entry in db_entries {
+                    seen.insert(entry.sub_provider.clone());
+                    entries.push(entry);
+                }
+            }
+        }
+    }
 
     if !path.is_file() {
         return Ok(Some(DiscoveredOpencodeAuth {
-            auth_json_path: path_str,
-            entries: Vec::new(),
+            auth_json_path: source_path_str,
+            entries,
         }));
     }
 
@@ -120,8 +243,8 @@ pub fn discover_opencode_auth() -> Result<Option<DiscoveredOpencodeAuth>, String
         std::fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path.display(), e))?;
     if raw.trim().is_empty() {
         return Ok(Some(DiscoveredOpencodeAuth {
-            auth_json_path: path_str,
-            entries: Vec::new(),
+            auth_json_path: source_path_str,
+            entries,
         }));
     }
 
@@ -138,9 +261,8 @@ pub fn discover_opencode_auth() -> Result<Option<DiscoveredOpencodeAuth>, String
         }
     };
 
-    let mut entries = Vec::new();
     for (sub_provider, payload) in map {
-        if !is_whitelisted_sub_provider(&sub_provider) {
+        if !is_whitelisted_sub_provider(&sub_provider) || seen.contains(&sub_provider) {
             continue;
         }
         let payload_json = serde_json::to_string(&payload).unwrap_or_default();
@@ -151,12 +273,11 @@ pub fn discover_opencode_auth() -> Result<Option<DiscoveredOpencodeAuth>, String
             payload_json,
         });
     }
-    // Stable ordering: anthropic, openai, opencode-zen. Sort by the canonical
-    // whitelist position so the UI is deterministic across runs.
+    // Stable ordering: anthropic, openai, opencode, opencode-go, opencode-zen.
     entries.sort_by_key(|e| whitelist_rank(&e.sub_provider));
 
     Ok(Some(DiscoveredOpencodeAuth {
-        auth_json_path: path_str,
+        auth_json_path: source_path_str,
         entries,
     }))
 }
@@ -470,5 +591,42 @@ mod tests {
                 );
             },
         );
+    }
+
+    #[test]
+    fn discovers_whitelisted_credentials_from_v2_opencode_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("opencode.db");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE credential (
+                id TEXT PRIMARY KEY,
+                integration_id TEXT NOT NULL,
+                label TEXT,
+                value TEXT NOT NULL,
+                connector_id TEXT,
+                method_id TEXT,
+                active INTEGER NOT NULL DEFAULT 0,
+                time_created INTEGER NOT NULL DEFAULT 0,
+                time_updated INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO credential VALUES ('c1', 'opencode-go', 'Go', '{\"type\":\"api\",\"key\":\"oc_sk_go\"}', NULL, 'key', 1, 1, 10);
+            INSERT INTO credential VALUES ('c2', 'anthropic', 'Old', '{\"type\":\"api\",\"key\":\"old\"}', NULL, 'key', 0, 1, 5);
+            INSERT INTO credential VALUES ('c3', 'anthropic', 'Active', '{\"type\":\"oauth\",\"access\":\"tok\"}', NULL, 'oauth', 1, 2, 20);
+            INSERT INTO credential VALUES ('c4', 'groq', 'Ignored', '{\"type\":\"api\",\"key\":\"g\"}', NULL, 'key', 1, 1, 10);
+            ",
+        )
+        .unwrap();
+        drop(conn);
+
+        let entries = discover_opencode_v2_db_entries(&db_path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].sub_provider, "anthropic");
+        assert_eq!(entries[0].kind, "oauth");
+        assert!(entries[0].payload_json.contains("tok"));
+        assert_eq!(entries[1].sub_provider, "opencode-go");
+        assert_eq!(entries[1].kind, "api-key");
+        assert!(entries[1].payload_json.contains("oc_sk_go"));
     }
 }

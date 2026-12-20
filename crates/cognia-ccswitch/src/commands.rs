@@ -482,6 +482,23 @@ pub fn write_opencode_auth_env(
         }
     };
 
+    let provider = env_updates
+        .get("__provider")
+        .cloned()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "anthropic".to_string());
+    let key = env_updates
+        .get("OPENCODE_API_KEY")
+        .cloned()
+        .flatten()
+        .filter(|s| !s.is_empty());
+    let base_url = env_updates
+        .get("OPENCODE_BASE_URL")
+        .cloned()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+
     apply_opencode_env_updates(&mut root, env_updates);
 
     let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(root))
@@ -503,10 +520,159 @@ pub fn write_opencode_auth_env(
 
     fs_atomic::rotate_backups(&path, BACKUP_KEEP);
 
+    // OpenCode V2 reads credentials from `opencode.db` (`credential` table),
+    // not `auth.json`. When a V2 database exists alongside the data dir, sync
+    // the Cognia-managed credential row there as well so V2 picks up the switch.
+    let db_path = dir.join("opencode.db");
+    if db_path.is_file() {
+        sync_opencode_v2_credential_db(&db_path, &provider, key.as_deref())?;
+    }
+
+    // When a relay baseUrl is specified, also propagate it to OpenCode V2's
+    // `providers.<provider>.settings.baseURL` in `~/.config/opencode/opencode.json(c)`
+    // if the config directory exists.
+    if let Some(ref url) = base_url {
+        if let Some(cfg_path) = resolve_opencode_config_file() {
+            if cfg_path.parent().is_some_and(|p| p.exists()) {
+                let _ = sync_opencode_v2_provider_base_url(&cfg_path, &provider, url);
+            }
+        }
+    }
+
     Ok(OpencodeAuthWriteResult {
         path: out.path.to_string_lossy().into_owned(),
         backup_path: out.backup_path.map(|p| p.to_string_lossy().into_owned()),
     })
+}
+
+/// Upsert or remove a Cognia-managed API key row in OpenCode V2's `credential`
+/// table (`opencode.db`), marking it active for `integration_id`. No-op if the
+/// database has no `credential` table (e.g. V1 SQLite DB).
+pub(crate) fn sync_opencode_v2_credential_db(
+    db_path: &std::path::Path,
+    integration_id: &str,
+    api_key: Option<&str>,
+) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|e| format!("open {}: {e}", db_path.display()))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .unwrap_or(false);
+    if !has_table {
+        return Ok(());
+    }
+    let cred_id = format!("cognia-ccswitch-{integration_id}");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    match api_key {
+        Some(key) => {
+            let value = serde_json::json!({ "type": "api", "key": key }).to_string();
+            conn.execute(
+                "UPDATE credential SET active = 0 WHERE integration_id = ?1",
+                rusqlite::params![integration_id],
+            )
+            .map_err(|e| format!("deactivate opencode credentials: {e}"))?;
+            conn.execute(
+                "INSERT INTO credential (id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated) \
+                 VALUES (?1, ?2, 'Cognia CC Switch', ?3, NULL, 'key', 1, ?4, ?4) \
+                 ON CONFLICT(id) DO UPDATE SET value = excluded.value, active = 1, time_updated = excluded.time_updated",
+                rusqlite::params![cred_id, integration_id, value, now_ms],
+            )
+            .map_err(|e| format!("upsert opencode v2 credential: {e}"))?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM credential WHERE id = ?1",
+                rusqlite::params![cred_id],
+            )
+            .map_err(|e| format!("delete opencode v2 credential: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_opencode_config_file() -> Option<std::path::PathBuf> {
+    let base = std::env::var("OPENCODE_CONFIG_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|x| std::path::PathBuf::from(x).join("opencode"))
+        })
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config").join("opencode")))?;
+    let jsonc = base.join("opencode.jsonc");
+    if jsonc.is_file() {
+        return Some(jsonc);
+    }
+    Some(base.join("opencode.json"))
+}
+
+fn sync_opencode_v2_provider_base_url(
+    cfg_path: &std::path::Path,
+    provider: &str,
+    base_url: &str,
+) -> Result<(), String> {
+    let (bytes, mtime) = fs_atomic::read_with_mtime(cfg_path)
+        .map_err(|e| format!("read {}: {e}", cfg_path.display()))?;
+    let mut root: serde_json::Map<String, serde_json::Value> = if bytes.is_empty() {
+        serde_json::Map::new()
+    } else {
+        let raw = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+        if raw.trim().is_empty() {
+            serde_json::Map::new()
+        } else {
+            match serde_json::from_str::<serde_json::Value>(raw) {
+                Ok(serde_json::Value::Object(m)) => m,
+                // Refuse to corrupt JSONC with comments or non-object configs.
+                _ => return Ok(()),
+            }
+        }
+    };
+    let providers = root
+        .entry("providers".to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let Some(map) = providers.as_object_mut() {
+        let entry = map
+            .entry(provider.to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(entry_map) = entry.as_object_mut() {
+            let settings = entry_map
+                .entry("settings".to_string())
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if let Some(settings_map) = settings.as_object_mut() {
+                settings_map.insert(
+                    "baseURL".to_string(),
+                    serde_json::Value::String(base_url.to_string()),
+                );
+            }
+        }
+    }
+    let serialized = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&serde_json::Value::Object(root))
+            .map_err(|e| format!("serialize: {e}"))?
+    );
+    let plan = AtomicWritePlan {
+        path: cfg_path.to_path_buf(),
+        expected_mtime: mtime,
+        tmp_suffix: "tmp".into(),
+        backup_suffix: "bak".into(),
+    };
+    fs_atomic::atomic_write_with_mtime_check(&plan, serialized.as_bytes())
+        .map_err(|e| format!("write {}: {e}", cfg_path.display()))?;
+    fs_atomic::rotate_backups(cfg_path, BACKUP_KEEP);
+    Ok(())
 }
 
 /// Apply env updates to a parsed OpenCode `auth.json` root. Pure — no I/O.
@@ -799,5 +965,60 @@ mod tests {
             assert_eq!(status.counts.providers, 0);
             assert!(status.error.is_none());
         }
+    }
+
+    #[test]
+    fn sync_opencode_v2_credential_db_upserts_active_and_clears_managed_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("opencode.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE credential (
+                id TEXT PRIMARY KEY,
+                integration_id TEXT NOT NULL,
+                label TEXT,
+                value TEXT NOT NULL,
+                connector_id TEXT,
+                method_id TEXT,
+                active INTEGER NOT NULL DEFAULT 0,
+                time_created INTEGER NOT NULL DEFAULT 0,
+                time_updated INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO credential VALUES ('existing', 'anthropic', 'Orig', '{\"type\":\"api\",\"key\":\"old\"}', NULL, 'key', 1, 1, 1);
+            ",
+        )
+        .unwrap();
+        drop(conn);
+
+        sync_opencode_v2_credential_db(&db_path, "anthropic", Some("sk-new")).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let old_active: i64 = conn
+            .query_row("SELECT active FROM credential WHERE id = 'existing'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(old_active, 0);
+        let (new_val, new_active): (String, i64) = conn
+            .query_row(
+                "SELECT value, active FROM credential WHERE id = 'cognia-ccswitch-anthropic'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(new_active, 1);
+        assert!(new_val.contains("sk-new"));
+        drop(conn);
+
+        sync_opencode_v2_credential_db(&db_path, "anthropic", None).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM credential WHERE id = 'cognia-ccswitch-anthropic'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }

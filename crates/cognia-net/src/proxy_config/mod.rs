@@ -12,6 +12,7 @@
 pub mod application;
 pub mod clients;
 pub mod detect;
+pub mod sysproxy;
 pub mod wsproxy;
 
 use std::fmt;
@@ -862,6 +863,67 @@ pub fn managed_client(
     })
 }
 
+/// Sanitized snapshot of proxy env vars (`HTTPS_PROXY` / `HTTP_PROXY` /
+/// `ALL_PROXY`) captured at desktop boot BEFORE `install_uninitialized_proxy_environment`
+/// wipes them. Never retains credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedEnvProxy {
+    pub protocol: ProxyProtocol,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub bypass: Vec<String>,
+}
+
+static INHERITED_ENV_PROXY: OnceLock<Option<InheritedEnvProxy>> = OnceLock::new();
+
+/// Pure extraction helper over an arbitrary env lookup (unit-testable).
+pub fn capture_inherited_env_proxy<F>(lookup: F) -> Option<InheritedEnvProxy>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let cfg = ProxyConfig::from_environment(lookup).ok()??;
+    if !cfg.is_active() {
+        return None;
+    }
+    // Ignore our own uninitialized black-hole sentinel if already installed.
+    if cfg.host == "127.0.0.1" && cfg.port == 9 {
+        return None;
+    }
+    Some(InheritedEnvProxy {
+        protocol: cfg.protocol,
+        host: cfg.host,
+        port: cfg.port,
+        bypass: cfg.bypass,
+    })
+}
+
+/// Snapshot inherited `HTTP(S)_PROXY` / `ALL_PROXY` once before clearing them.
+pub fn snapshot_inherited_proxy_environment() {
+    let _ = INHERITED_ENV_PROXY.get_or_init(|| {
+        capture_inherited_env_proxy(|key| std::env::var(key).ok())
+    });
+}
+
+/// Return the sanitized inherited proxy captured at process boot, if any.
+pub fn inherited_proxy_environment() -> Option<InheritedEnvProxy> {
+    INHERITED_ENV_PROXY.get().and_then(|entry| entry.clone())
+}
+
+/// Explicitly disable proxy routing on a reqwest builder for dual-route
+/// diagnostics (comparing direct egress vs active proxy egress).
+pub fn apply_direct_diagnostic_policy(
+    builder: reqwest::ClientBuilder,
+) -> (reqwest::ClientBuilder, ProxyRouteSummary) {
+    (
+        builder.no_proxy(),
+        ProxyRouteSummary::Direct {
+            reason: DirectReason::Bypass,
+        },
+    )
+}
+
 /// Remove ambient proxy routing before desktop services or plugins create
 /// clients. Cognia's initialized runtime policy is the sole routing authority;
 /// active clients receive an explicit connector and direct clients call
@@ -883,7 +945,10 @@ pub fn clear_inherited_proxy_environment() {
 
 /// Keep libraries outside the managed client factory fail-closed during the
 /// renderer hydration window. Loopback remains reachable for in-process RPC.
+/// Snapshots any inherited `HTTP(S)_PROXY`/`ALL_PROXY` first so `proxy_detect`
+/// can still surface it as an `env` candidate.
 pub fn install_uninitialized_proxy_environment() {
+    snapshot_inherited_proxy_environment();
     clear_inherited_proxy_environment();
     for key in [
         "HTTP_PROXY",

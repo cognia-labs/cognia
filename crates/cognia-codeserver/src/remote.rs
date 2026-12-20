@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Path as AxumPath, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -1115,21 +1115,10 @@ async fn uninstall_remote_proxy(
     }
 }
 
-fn managed_proxy_marker(extensions_dir: &Path, plugin_id: &str) -> PathBuf {
-    extensions_dir.join(format!(
-        ".cognia-proxy-{}",
-        plugin_id
-            .chars()
-            .map(|character| if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            })
-            .collect::<String>()
-    ))
-}
+use super::process::managed_proxy_marker;
+use super::relay::{to_axum, to_tungstenite};
 
-fn proxy_handshake(artifact: &super::proxy::ProxyArtifact) -> serde_json::Value {
+pub(super) fn proxy_handshake(artifact: &super::proxy::ProxyArtifact) -> serde_json::Value {
     json!({
         "pluginId": artifact.plugin_id,
         "pluginVersion": artifact.plugin_version,
@@ -1139,7 +1128,7 @@ fn proxy_handshake(artifact: &super::proxy::ProxyArtifact) -> serde_json::Value 
     })
 }
 
-async fn activate_remote_proxy(
+pub(super) async fn activate_remote_proxy(
     channel: &super::agent_channel::AgentChannel,
     roots: &[String],
     artifact: &super::proxy::ProxyArtifact,
@@ -1168,7 +1157,7 @@ async fn activate_remote_proxy(
     Ok(())
 }
 
-async fn restart_remote_extension_hosts(
+pub(super) async fn restart_remote_extension_hosts(
     channel: &super::agent_channel::AgentChannel,
     roots: &[String],
 ) -> Result<(), String> {
@@ -1443,39 +1432,6 @@ fn filtered_headers(headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
-}
-
-fn to_tungstenite(message: Message) -> Option<tokio_tungstenite::tungstenite::Message> {
-    use tokio_tungstenite::tungstenite::Message as Target;
-    match message {
-        Message::Text(value) => Some(Target::Text(value.to_string().into())),
-        Message::Binary(value) => Some(Target::Binary(value)),
-        Message::Ping(value) => Some(Target::Ping(value)),
-        Message::Pong(value) => Some(Target::Pong(value)),
-        Message::Close(frame) => Some(Target::Close(frame.map(|frame| {
-            tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                code: frame.code.into(),
-                reason: frame.reason.to_string().into(),
-            }
-        }))),
-    }
-}
-
-fn to_axum(message: tokio_tungstenite::tungstenite::Message) -> Option<Message> {
-    use tokio_tungstenite::tungstenite::Message as Source;
-    match message {
-        Source::Text(value) => Some(Message::Text(value.to_string().into())),
-        Source::Binary(value) => Some(Message::Binary(value)),
-        Source::Ping(value) => Some(Message::Ping(value)),
-        Source::Pong(value) => Some(Message::Pong(value)),
-        Source::Close(frame) => Some(Message::Close(frame.map(|frame| {
-            axum::extract::ws::CloseFrame {
-                code: frame.code.into(),
-                reason: frame.reason.to_string().into(),
-            }
-        }))),
-        Source::Frame(_) => None,
-    }
 }
 
 #[cfg(test)]

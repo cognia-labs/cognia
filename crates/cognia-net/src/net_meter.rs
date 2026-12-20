@@ -22,6 +22,8 @@
 //! a provider answering 401 / 404 / 405 is exactly as reachable as one
 //! answering 200. Only a transport failure is a failure.
 
+use std::net::IpAddr;
+use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -29,18 +31,57 @@ use sha2::{Digest, Sha256};
 use sysinfo::Networks;
 use tokio::sync::Mutex;
 
+use crate::proxy_config::sysproxy::{self, SystemProxySnapshot};
 use crate::proxy_config::{self, ProxyRouteSummary};
 
-/// One interface's cumulative counters.
+/// Coarse classification of a network interface for UI labeling (N11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InterfaceKind {
+    Wifi,
+    Ethernet,
+    Cellular,
+    VpnTun,
+    Loopback,
+    Virtual,
+    Other,
+}
+
+/// Active VPN / TUN virtual tunnel detected on the host (N6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelKind {
+    Tun,
+    Wireguard,
+    Tailscale,
+    Vpn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveTunnel {
+    pub name: String,
+    pub kind: TunnelKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4: Vec<String>,
+}
+
+/// One interface's cumulative counters + address metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InterfaceCounters {
     pub name: String,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
+    pub kind: InterfaceKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv6: Vec<String>,
 }
 
-/// Cumulative counters over every counted interface, plus the breakdown.
+/// Cumulative counters over every counted interface, plus the breakdown,
+/// active TUN/VPN tunnels, DNS servers, and OS system proxy snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkCounters {
@@ -53,6 +94,16 @@ pub struct NetworkCounters {
     /// Wall-clock milliseconds when the counters were read, so the caller's
     /// rate is computed over the real interval rather than its timer's.
     pub at_ms: u64,
+    /// Active TUN / WireGuard / Tailscale / VPN tunnels skipped from byte totals
+    /// to avoid double counting, exposed so users can see transparent routing (N6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_tunnels: Vec<ActiveTunnel>,
+    /// Configured DNS servers (best-effort, cached).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_servers: Vec<String>,
+    /// Operating-system proxy snapshot (best-effort, cached).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_proxy: Option<SystemProxySnapshot>,
 }
 
 /// Short BSD/Linux interface families that are not a physical link of their
@@ -110,6 +161,127 @@ pub fn is_counted_interface(name: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
+/// Classify an interface name into a coarse UI kind.
+pub fn classify_interface_kind(name: &str) -> InterfaceKind {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return InterfaceKind::Other;
+    }
+    if is_family_member(&lower, "lo") || lower.contains("loopback") {
+        return InterfaceKind::Loopback;
+    }
+    if classify_tunnel_kind(&lower).is_some() {
+        return InterfaceKind::VpnTun;
+    }
+    if !is_counted_interface(&lower) {
+        return InterfaceKind::Virtual;
+    }
+    if lower.starts_with("wl")
+        || lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || lower.contains("wlan")
+        || lower.contains("wireless")
+        || lower == "en0"
+    {
+        return InterfaceKind::Wifi;
+    }
+    if lower.starts_with("eth")
+        || lower.starts_with("enp")
+        || lower.starts_with("eno")
+        || lower.starts_with("ens")
+        || lower.contains("ethernet")
+        || lower.contains("local area connection")
+        || is_family_member(&lower, "en")
+    {
+        return InterfaceKind::Ethernet;
+    }
+    if lower.starts_with("wwan") || lower.starts_with("pdp_ip") || lower.contains("cellular") {
+        return InterfaceKind::Cellular;
+    }
+    InterfaceKind::Other
+}
+
+/// Classify a skipped interface as a user-facing VPN/TUN tunnel, if applicable.
+pub fn classify_tunnel_kind(name: &str) -> Option<TunnelKind> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.starts_with("tailscale") {
+        return Some(TunnelKind::Tailscale);
+    }
+    if is_family_member(&lower, "wg") || lower.contains("wireguard") {
+        return Some(TunnelKind::Wireguard);
+    }
+    if is_family_member(&lower, "utun")
+        || is_family_member(&lower, "tun")
+        || is_family_member(&lower, "tap")
+        || lower.starts_with("zt")
+    {
+        return Some(TunnelKind::Tun);
+    }
+    if is_family_member(&lower, "ipsec") || is_family_member(&lower, "ppp") || lower.contains("vpn")
+    {
+        return Some(TunnelKind::Vpn);
+    }
+    None
+}
+
+/// Parse DNS server IP strings from `/etc/resolv.conf`.
+pub fn parse_resolv_conf_dns(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if parts.next() == Some("nameserver") {
+            if let Some(ip) = parts.next() {
+                if !ip.is_empty() && !out.iter().any(|existing| existing == ip) {
+                    out.push(ip.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn read_dns_servers_cached() -> Vec<String> {
+    const TTL: Duration = Duration::from_secs(30);
+    static CACHE: OnceLock<StdMutex<Option<(Instant, Vec<String>)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| StdMutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some((at, ref servers)) = *guard {
+            if at.elapsed() < TTL {
+                return servers.clone();
+            }
+        }
+        let servers = std::fs::read_to_string("/etc/resolv.conf")
+            .map(|text| parse_resolv_conf_dns(&text))
+            .unwrap_or_default();
+        *guard = Some((Instant::now(), servers.clone()));
+        return servers;
+    }
+    Vec::new()
+}
+
+fn read_system_proxy_cached() -> Option<SystemProxySnapshot> {
+    const TTL: Duration = Duration::from_secs(15);
+    static CACHE: OnceLock<StdMutex<Option<(Instant, Option<SystemProxySnapshot>)>>> =
+        OnceLock::new();
+    let lock = CACHE.get_or_init(|| StdMutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() < TTL {
+                return cached.clone();
+            }
+        }
+        let snap = sysproxy::read_system_proxy();
+        let val = (snap.source != sysproxy::SystemProxySource::None).then_some(snap);
+        *guard = Some((Instant::now(), val.clone()));
+        return val;
+    }
+    None
+}
+
 /// Fold raw `(name, rx, tx)` triples into [`NetworkCounters`], keeping only the
 /// counted interfaces. Pure, so the filter and the sums are testable without
 /// the host's real interfaces.
@@ -120,10 +292,17 @@ where
 {
     let mut interfaces: Vec<InterfaceCounters> = raw
         .into_iter()
-        .map(|(name, rx_bytes, tx_bytes)| InterfaceCounters {
-            name: name.into(),
-            rx_bytes,
-            tx_bytes,
+        .map(|(name, rx_bytes, tx_bytes)| {
+            let name = name.into();
+            let kind = classify_interface_kind(&name);
+            InterfaceCounters {
+                name,
+                rx_bytes,
+                tx_bytes,
+                kind,
+                ipv4: Vec::new(),
+                ipv6: Vec::new(),
+            }
         })
         .filter(|iface| is_counted_interface(&iface.name))
         .collect();
@@ -143,6 +322,9 @@ where
         tx_bytes,
         interfaces,
         at_ms,
+        active_tunnels: Vec::new(),
+        dns_servers: Vec::new(),
+        system_proxy: None,
     }
 }
 
@@ -153,19 +335,76 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Read the machine's cumulative interface counters right now.
+/// Read the machine's cumulative interface counters, active VPN/TUN tunnels,
+/// DNS servers, and OS system proxy right now.
 pub fn read_interface_counters() -> NetworkCounters {
     let networks = Networks::new_with_refreshed_list();
-    summarize_counters(
-        networks.iter().map(|(name, data)| {
-            (
-                name.clone(),
-                data.total_received(),
-                data.total_transmitted(),
-            )
-        }),
-        now_ms(),
-    )
+    let mut interfaces = Vec::new();
+    let mut active_tunnels = Vec::new();
+
+    for (name, data) in networks.iter() {
+        let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
+        for net in data.ip_networks() {
+            match net.addr {
+                IpAddr::V4(v4) if !v4.is_loopback() => ipv4.push(v4.to_string()),
+                IpAddr::V6(v6) if !v6.is_loopback() => ipv6.push(v6.to_string()),
+                _ => {}
+            }
+        }
+        ipv4.sort();
+        ipv4.dedup();
+        ipv6.sort();
+        ipv6.dedup();
+
+        let rx_bytes = data.total_received();
+        let tx_bytes = data.total_transmitted();
+
+        if is_counted_interface(name) {
+            interfaces.push(InterfaceCounters {
+                name: name.clone(),
+                rx_bytes,
+                tx_bytes,
+                kind: classify_interface_kind(name),
+                ipv4,
+                ipv6,
+            });
+        } else if let Some(kind) = classify_tunnel_kind(name) {
+            // Surface TUN/VPN interfaces that carry an IPv4 address (filtering
+            // out dormant macOS utun0/utun1 system stubs with no IPv4).
+            if !ipv4.is_empty() {
+                active_tunnels.push(ActiveTunnel {
+                    name: name.clone(),
+                    kind,
+                    ipv4,
+                });
+            }
+        }
+    }
+
+    interfaces.sort_by(|a, b| {
+        (b.rx_bytes.saturating_add(b.tx_bytes))
+            .cmp(&a.rx_bytes.saturating_add(a.tx_bytes))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    active_tunnels.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let rx_bytes = interfaces
+        .iter()
+        .fold(0u64, |acc, iface| acc.saturating_add(iface.rx_bytes));
+    let tx_bytes = interfaces
+        .iter()
+        .fold(0u64, |acc, iface| acc.saturating_add(iface.tx_bytes));
+
+    NetworkCounters {
+        rx_bytes,
+        tx_bytes,
+        interfaces,
+        at_ms: now_ms(),
+        active_tunnels,
+        dns_servers: read_dns_servers_cached(),
+        system_proxy: read_system_proxy_cached(),
+    }
 }
 
 /// Upper bound on one probe. A slower answer is reported as a timeout: on a
@@ -194,6 +433,15 @@ pub struct LatencySample {
     /// Short transport error, when `ok` is false.
     pub error: Option<String>,
     pub at_ms: u64,
+    /// Segmented connection timings (populated on fresh connections, N8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttfb_ms: Option<u64>,
 }
 
 struct CachedClient {
@@ -248,6 +496,10 @@ impl LatencyProbe {
                 route,
                 error: Some(error),
                 at_ms,
+                dns_ms: None,
+                tcp_ms: None,
+                tls_ms: None,
+                ttfb_ms: None,
             };
 
         let parsed = match reqwest::Url::parse(url) {
@@ -330,14 +582,27 @@ impl LatencyProbe {
                 route,
                 error: None,
                 at_ms,
+                dns_ms: None,
+                tcp_ms: None,
+                tls_ms: None,
+                ttfb_ms: Some(first_ms),
             };
         }
 
         // The first request on a new client paid for the connection. Measure
-        // once more on the now-open connection for the round trip itself.
+        // once more on the now-open connection for the round trip itself, and
+        // capture segmented DNS/TCP/TLS breakdown concurrently (N8).
         let status = first.status().as_u16();
         drop(first);
-        let (warm_ms, warm) = send(client).await;
+        let timing_proxy = match route.as_ref() {
+            Some(ProxyRouteSummary::Proxy { .. }) => Some(&config),
+            _ => None,
+        };
+        let timing_timeout = timeout.min(Duration::from_secs(2));
+        let ((warm_ms, warm), seg) = tokio::join!(
+            send(client),
+            proxy_config::wsproxy::probe_connection_timing(&parsed, timing_proxy, timing_timeout),
+        );
         match warm {
             Ok(response) => LatencySample {
                 ok: true,
@@ -348,6 +613,10 @@ impl LatencyProbe {
                 route,
                 error: None,
                 at_ms,
+                dns_ms: seg.dns_ms,
+                tcp_ms: seg.tcp_ms,
+                tls_ms: seg.tls_ms,
+                ttfb_ms: Some(warm_ms),
             },
             // The setup request answered, so the endpoint is reachable; report
             // what was measured rather than a failure.
@@ -360,6 +629,10 @@ impl LatencyProbe {
                 route,
                 error: None,
                 at_ms,
+                dns_ms: seg.dns_ms,
+                tcp_ms: seg.tcp_ms,
+                tls_ms: seg.tls_ms,
+                ttfb_ms: Some(first_ms),
             },
         }
     }
@@ -517,6 +790,28 @@ mod tests {
             "the pooled connection is reused"
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[test]
+    fn classifies_interface_and_tunnel_kinds() {
+        assert_eq!(classify_interface_kind("en0"), InterfaceKind::Wifi);
+        assert_eq!(classify_interface_kind("wlan0"), InterfaceKind::Wifi);
+        assert_eq!(classify_interface_kind("eth0"), InterfaceKind::Ethernet);
+        assert_eq!(classify_interface_kind("lo0"), InterfaceKind::Loopback);
+        assert_eq!(classify_interface_kind("utun4"), InterfaceKind::VpnTun);
+        assert_eq!(classify_tunnel_kind("utun4"), Some(TunnelKind::Tun));
+        assert_eq!(classify_tunnel_kind("wg0"), Some(TunnelKind::Wireguard));
+        assert_eq!(
+            classify_tunnel_kind("tailscale0"),
+            Some(TunnelKind::Tailscale)
+        );
+        assert_eq!(classify_tunnel_kind("en0"), None);
+    }
+
+    #[test]
+    fn parses_resolv_conf_nameservers_deduped() {
+        let conf = "# comment\nnameserver 223.5.5.5\nnameserver 1.1.1.1\nnameserver 223.5.5.5\n";
+        assert_eq!(parse_resolv_conf_dns(conf), vec!["223.5.5.5", "1.1.1.1"]);
     }
 
     #[tokio::test]

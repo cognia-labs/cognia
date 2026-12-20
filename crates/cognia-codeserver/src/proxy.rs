@@ -1049,19 +1049,10 @@ fn load_or_create_signing_key(root: &Path) -> Result<SigningKey, String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| "IDE_ARTIFACT_PATH_INVALID".to_string())?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("stage {}: {error}", path.display()))?;
-    staged
-        .write_all(bytes)
-        .and_then(|()| staged.as_file().sync_all())
-        .map_err(|error| format!("write {}: {error}", path.display()))?;
-    staged
-        .persist(path)
-        .map(|_| ())
-        .map_err(|error| format!("replace {}: {}", path.display(), error.error))
+    if path.parent().is_none() {
+        return Err("IDE_ARTIFACT_PATH_INVALID".to_string());
+    }
+    crate::profile::atomic_write_bytes(path, bytes)
 }
 
 fn canonical_json(value: &Value) -> String {

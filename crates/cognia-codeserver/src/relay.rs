@@ -885,7 +885,7 @@ fn filtered_headers(headers: &HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
         .collect()
 }
 
-fn to_tungstenite(message: Message) -> Option<tokio_tungstenite::tungstenite::Message> {
+pub(super) fn to_tungstenite(message: Message) -> Option<tokio_tungstenite::tungstenite::Message> {
     use tokio_tungstenite::tungstenite::Message as Target;
     match message {
         Message::Text(value) => Some(Target::Text(value.to_string().into())),
@@ -901,7 +901,7 @@ fn to_tungstenite(message: Message) -> Option<tokio_tungstenite::tungstenite::Me
     }
 }
 
-fn to_axum(message: tokio_tungstenite::tungstenite::Message) -> Option<Message> {
+pub(super) fn to_axum(message: tokio_tungstenite::tungstenite::Message) -> Option<Message> {
     use tokio_tungstenite::tungstenite::Message as Source;
     match message {
         Source::Text(value) => Some(Message::Text(value.to_string().into())),

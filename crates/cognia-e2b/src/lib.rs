@@ -127,6 +127,9 @@ pub struct SandboxInfo {
     pub started_at: Option<String>,
     #[serde(rename = "endAt", default)]
     pub end_at: Option<String>,
+    /// Missing on older control planes and null for unlimited retention.
+    #[serde(rename = "pausedRetentionSeconds", default)]
+    pub paused_retention_seconds: Option<u64>,
     #[serde(default)]
     pub lifecycle: Option<SandboxLifecycle>,
     #[serde(default)]
@@ -629,11 +632,39 @@ impl ApiClient {
         }
     }
 
+    /// Set a finite retention before pausing. Old control planes that lack
+    /// this endpoint cannot acknowledge the bound.
+    pub async fn set_paused_retention(&self, id: &str, seconds: u64) -> Result<(), ApiError> {
+        if !(3600..=3_153_600_000).contains(&seconds) {
+            return Err(ApiError::Invalid("invalid E2B paused retention".into()));
+        }
+        let url = self.endpoint(&["sandboxes", id, "paused-retention"])?;
+        let body = json!({ "pausedRetentionSeconds": seconds });
+        let response = self.call(reqwest::Method::PUT, url, Some(&body)).await?;
+        match response.status {
+            204 => Ok(()),
+            status => Err(ApiError::Status {
+                status,
+                message: self.error_message(&response.body),
+            }),
+        }
+    }
+
     /// `POST /sandboxes/{id}/pause` with a full memory snapshot, so the
     /// processes inside (the supervisor) survive a resume.
     pub async fn pause_sandbox(&self, id: &str) -> Result<PauseOutcome, ApiError> {
+        self.pause(id, json!({ "memory": true })).await
+    }
+
+    /// Refuse automatic snapshots if the guest agent is unresponsive:
+    /// those snapshots cannot be resumed with memory.
+    pub async fn pause_healthy_sandbox(&self, id: &str) -> Result<PauseOutcome, ApiError> {
+        self.pause(id, json!({ "memory": true, "requireHealthyGuest": true }))
+            .await
+    }
+
+    async fn pause(&self, id: &str, body: Value) -> Result<PauseOutcome, ApiError> {
         let url = self.endpoint(&["sandboxes", id, "pause"])?;
-        let body = json!({ "memory": true });
         let response = self.call(reqwest::Method::POST, url, Some(&body)).await?;
         match response.status {
             200..=299 => Ok(PauseOutcome::Paused),
@@ -1324,6 +1355,11 @@ mod tests {
 
     #[test]
     fn inspection_retains_unknown_policy_instead_of_inventing_effective_security() {
+        let bounded: SandboxInfo = serde_json::from_value(json!({
+            "sandboxID": "s1", "state": "running", "pausedRetentionSeconds": 3600
+        }))
+        .unwrap();
+        assert_eq!(bounded.paused_retention_seconds, Some(3600));
         let info: SandboxInfo =
             serde_json::from_value(json!({"sandboxID":"s1","state":"running"})).unwrap();
         assert!(info.lifecycle.is_none());

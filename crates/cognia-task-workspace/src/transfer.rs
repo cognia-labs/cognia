@@ -425,19 +425,7 @@ fn resolve_new(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
 }
 
 fn hash_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("read {}: {error}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    crate::code_snapshot::hash_file(path).map(|(hash, _)| hash)
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {

@@ -70,8 +70,31 @@ fn validate_override_dir(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Pi's session store, from the shared vendor-root table or an explicit config override.
+fn read_settings_session_dir(settings_path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(settings_path).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    parsed
+        .get("sessionDir")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn resolve_settings_session_dir(raw: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    let expanded = expand_leading_tilde(raw);
+    if expanded.is_absolute() {
+        return Some(expanded);
+    }
+    cwd.map(|base| Path::new(base).join(expanded))
+}
+
+/// Pi's session store, following Pi 1.10.0 precedence:
+/// `--session-dir` override > `PI_CODING_AGENT_SESSION_DIR` > project
+/// `<cwd>/.pi/settings.json` `sessionDir` > global `<agent-dir>/settings.json`
+/// `sessionDir` > `<agent-dir>/sessions`.
 fn pi_sessions_store(
+    cwd: Option<&str>,
     agent_dir: Option<&str>,
     session_dir: Option<&str>,
 ) -> Result<PiSessionsStore, String> {
@@ -81,39 +104,141 @@ fn pi_sessions_store(
             is_custom_session_dir: true,
         });
     }
-    if let Some(dir) = agent_dir.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(PiSessionsStore {
-            root: validate_override_dir(dir)?.join("sessions"),
-            is_custom_session_dir: false,
-        });
-    }
-    let has_env_session_dir = std::env::var("PI_CODING_AGENT_SESSION_DIR")
-        .ok()
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    let dir = crate::paths::vendor_roots().pi_session_dir;
-    if dir.is_empty() {
-        Err("no home directory".to_string())
+    let explicit_agent_dir = agent_dir.map(str::trim).filter(|s| !s.is_empty());
+    let resolved_agent_dir = if let Some(dir) = explicit_agent_dir {
+        validate_override_dir(dir)?
     } else {
-        Ok(PiSessionsStore {
-            root: expand_leading_tilde(&dir),
-            is_custom_session_dir: has_env_session_dir,
-        })
+        let env_session_dir = std::env::var("PI_CODING_AGENT_SESSION_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        if let Some(dir) = env_session_dir {
+            return Ok(PiSessionsStore {
+                root: expand_leading_tilde(&dir),
+                is_custom_session_dir: true,
+            });
+        }
+        let vendor = crate::paths::vendor_roots();
+        if vendor.pi_agent_dir.is_empty() {
+            if vendor.pi_session_dir.is_empty() {
+                return Err("no home directory".to_string());
+            }
+            return Ok(PiSessionsStore {
+                root: expand_leading_tilde(&vendor.pi_session_dir),
+                is_custom_session_dir: false,
+            });
+        }
+        expand_leading_tilde(&vendor.pi_agent_dir)
+    };
+
+    let expanded_cwd = cwd.map(expand_leading_tilde);
+    if let Some(ref work_dir) = expanded_cwd {
+        if let Some(raw) =
+            read_settings_session_dir(&work_dir.join(".pi").join("settings.json"))
+        {
+            if let Some(resolved) =
+                resolve_settings_session_dir(&raw, work_dir.to_str())
+            {
+                return Ok(PiSessionsStore {
+                    root: resolved,
+                    is_custom_session_dir: true,
+                });
+            }
+        }
     }
+
+    if let Some(raw) = read_settings_session_dir(&resolved_agent_dir.join("settings.json")) {
+        if let Some(resolved) =
+            resolve_settings_session_dir(&raw, expanded_cwd.as_deref().and_then(Path::to_str))
+        {
+            return Ok(PiSessionsStore {
+                root: resolved,
+                is_custom_session_dir: true,
+            });
+        }
+    }
+
+    Ok(PiSessionsStore {
+        root: resolved_agent_dir.join("sessions"),
+        is_custom_session_dir: false,
+    })
 }
 
 fn normalize_cwd(cwd: &str) -> String {
-    let trimmed = cwd.trim();
+    let expanded = expand_leading_tilde(cwd);
+    let raw = expanded.to_string_lossy();
+    let trimmed = raw.trim();
     if trimmed == "/" || trimmed == "\\" {
         return trimmed.to_string();
     }
-    let stripped = trimmed.trim_end_matches(['/', '\\']);
-    if stripped.ends_with(':') && stripped.len() == 2 {
-        format!("{stripped}\\")
-    } else if stripped.is_empty() {
-        trimmed.to_string()
+    // Collapse redundant separators and `.`/`..` segments lexically without
+    // touching the filesystem (preserving UNC prefixes, drive roots, and leading `..`).
+    let is_unc = trimmed.starts_with("\\\\");
+    let is_windows_style = is_unc
+        || trimmed.as_bytes().get(1) == Some(&b':')
+        || (trimmed.contains('\\') && !trimmed.contains('/'));
+    if is_windows_style {
+        let normalized_sep = trimmed.replace('/', "\\");
+        let (prefix, rest) = if is_unc {
+            ("\\\\", normalized_sep.trim_start_matches('\\'))
+        } else if normalized_sep.as_bytes().get(1) == Some(&b':') {
+            (&normalized_sep[..2], normalized_sep[2..].trim_start_matches('\\'))
+        } else {
+            ("", normalized_sep.as_str())
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for seg in rest.split('\\') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                if !parts.is_empty() && parts.last() != Some(&"..") {
+                    parts.pop();
+                } else if prefix.is_empty() {
+                    parts.push("..");
+                }
+                continue;
+            }
+            parts.push(seg);
+        }
+        return if is_unc {
+            format!("\\\\{}", parts.join("\\"))
+        } else if prefix.is_empty() {
+            parts.join("\\")
+        } else if parts.is_empty() {
+            format!("{prefix}\\")
+        } else {
+            format!("{prefix}\\{}", parts.join("\\"))
+        };
+    }
+    let leading_slash = trimmed.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if !parts.is_empty() && parts.last() != Some(&"..") {
+                parts.pop();
+            } else if !leading_slash {
+                parts.push("..");
+            }
+            continue;
+        }
+        parts.push(seg);
+    }
+    if leading_slash {
+        format!("/{}", parts.join("/"))
     } else {
-        stripped.to_string()
+        parts.join("/")
+    }
+}
+
+fn cwds_match(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
     }
 }
 
@@ -145,15 +270,22 @@ pub fn pi_session_dir_name(cwd: &str) -> String {
     format!("--{encoded}--")
 }
 
-fn parse_header(line: &str) -> Option<(String, Option<String>, Option<String>)> {
-    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-    if value.get("type")?.as_str()? != "session" {
-        return None;
+enum HeaderLineVerdict {
+    Session((String, Option<String>, Option<String>)),
+    NonSessionJson,
+    Malformed,
+}
+
+fn classify_header_line(line: &str) -> HeaderLineVerdict {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+        return HeaderLineVerdict::Malformed;
+    };
+    if value.get("type").and_then(|v| v.as_str()) != Some("session") {
+        return HeaderLineVerdict::NonSessionJson;
     }
-    let id = value.get("id")?.as_str()?.to_string();
-    if id.is_empty() {
-        return None;
-    }
+    let Some(id) = value.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        return HeaderLineVerdict::NonSessionJson;
+    };
     let cwd = value
         .get("cwd")
         .and_then(|v| v.as_str())
@@ -162,13 +294,56 @@ fn parse_header(line: &str) -> Option<(String, Option<String>, Option<String>)> 
         .get("timestamp")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    Some((id, cwd, created))
+    HeaderLineVerdict::Session((id.to_string(), cwd, created))
+}
+
+fn parse_rfc3339_ms(raw: &str) -> Option<(i64, String)> {
+    let dt = chrono::DateTime::parse_from_rfc3339(raw.trim()).ok()?;
+    let utc = dt.with_timezone(&chrono::Utc);
+    Some((
+        utc.timestamp_millis(),
+        utc.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    ))
+}
+
+fn extract_message_timestamp_ms(v: &serde_json::Value) -> Option<(i64, String)> {
+    if v.get("type").and_then(|t| t.as_str()) != Some("message") {
+        return None;
+    }
+    let role = v
+        .get("message")
+        .and_then(|m| m.get("role"))
+        .and_then(|r| r.as_str())?;
+    if role != "user" && role != "assistant" {
+        return None;
+    }
+    // Prefer numeric `message.timestamp` (matching Pi's `buildSessionInfo`),
+    // falling back to RFC3339 `entry.timestamp`.
+    if let Some(ms) = v
+        .get("message")
+        .and_then(|m| m.get("timestamp"))
+        .and_then(|t| t.as_i64())
+    {
+        if let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms) {
+            return Some((ms, dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
+        }
+    }
+    v.get("timestamp")
+        .and_then(|t| t.as_str())
+        .and_then(parse_rfc3339_ms)
 }
 
 fn read_header_and_name(
     path: &Path,
     file_len: u64,
-) -> Result<Option<((String, Option<String>, Option<String>), Option<String>)>, String> {
+) -> Result<
+    Option<(
+        (String, Option<String>, Option<String>),
+        Option<String>,
+        Option<String>,
+    )>,
+    String,
+> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -191,16 +366,25 @@ fn read_header_and_name(
         if line.trim().is_empty() {
             continue;
         }
-        header = parse_header(&line);
-        break;
+        // Match Pi's `readSessionHeader`: skip blank/malformed lines, but stop
+        // immediately on the first valid non-session JSON line.
+        match classify_header_line(&line) {
+            HeaderLineVerdict::Session(parsed) => {
+                header = Some(parsed);
+                break;
+            }
+            HeaderLineVerdict::NonSessionJson => return Ok(None),
+            HeaderLineVerdict::Malformed => continue,
+        }
     }
     let Some(parsed_header) = header else {
         return Ok(None);
     };
     if file_len > NAME_SCAN_LIMIT {
-        return Ok(Some((parsed_header, None)));
+        return Ok(Some((parsed_header, None, None)));
     }
     let mut name = None;
+    let mut last_message: Option<(i64, String)> = None;
     loop {
         line_buf.clear();
         let Ok(read) = reader.read_until(b'\n', &mut line_buf) else {
@@ -210,22 +394,33 @@ fn read_header_and_name(
             break;
         }
         let line = String::from_utf8_lossy(&line_buf);
-        if !line.contains("\"session_info\"") {
+        let check_info = line.contains("\"session_info\"");
+        let check_msg = line.contains("\"message\"");
+        if !check_info && !check_msg {
             continue;
         }
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-            if v.get("type").and_then(|t| t.as_str()) == Some("session_info") {
-                if let Some(n) = v
+            if check_info && v.get("type").and_then(|t| t.as_str()) == Some("session_info") {
+                name = v
                     .get("name")
                     .and_then(|n| n.as_str())
+                    .map(str::trim)
                     .filter(|n| !n.is_empty())
-                {
-                    name = Some(n.to_string());
+                    .map(str::to_string);
+            } else if check_msg {
+                if let Some((ms, iso)) = extract_message_timestamp_ms(&v) {
+                    if last_message.as_ref().is_none_or(|(prev_ms, _)| ms > *prev_ms) {
+                        last_message = Some((ms, iso));
+                    }
                 }
             }
         }
     }
-    Ok(Some((parsed_header, name)))
+    Ok(Some((
+        parsed_header,
+        name,
+        last_message.map(|(_, iso)| iso),
+    )))
 }
 
 fn read_records_checked(
@@ -264,21 +459,28 @@ fn read_records_checked(
         if !meta.is_file() {
             continue;
         }
-        let Some(((id, cwd, created), name)) = read_header_and_name(&path, meta.len())? else {
+        let Some(((id, cwd, created), name, last_message_ts)) =
+            read_header_and_name(&path, meta.len())?
+        else {
             continue;
         };
         if let Some((normalized_filter, canonical_filter)) = cwd_filter {
             match cwd.as_deref() {
                 Some(c)
-                    if normalize_cwd(c) == normalized_filter
-                        || canonical_or_normalized_cwd(c) == canonical_filter => {}
+                    if cwds_match(&normalize_cwd(c), normalized_filter)
+                        || cwds_match(&canonical_or_normalized_cwd(c), canonical_filter) => {}
                 _ => continue,
             }
         }
-        let updated = meta.modified().ok().map(|t| {
+        let mtime = meta.modified().ok().map(|t| {
             chrono::DateTime::<chrono::Utc>::from(t)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         });
+        let created_normalized = created
+            .as_deref()
+            .and_then(parse_rfc3339_ms)
+            .map(|(_, iso)| iso);
+        let updated = last_message_ts.or(created_normalized).or(mtime);
         out.push(PiSessionRecord {
             id,
             cwd,
@@ -290,6 +492,18 @@ fn read_records_checked(
     Ok(out)
 }
 
+fn push_unique_records(
+    seen: &mut std::collections::HashSet<String>,
+    records: &mut Vec<PiSessionRecord>,
+    batch: Vec<PiSessionRecord>,
+) {
+    for record in batch {
+        if seen.insert(record.id.clone()) {
+            records.push(record);
+        }
+    }
+}
+
 fn list_in_sessions_store_checked(
     store: &PiSessionsStore,
     cwd: Option<&str>,
@@ -297,13 +511,6 @@ fn list_in_sessions_store_checked(
     let root = &store.root;
     let mut seen = std::collections::HashSet::new();
     let mut records = Vec::new();
-    let mut push_unique = |batch: Vec<PiSessionRecord>| {
-        for record in batch {
-            if seen.insert(record.id.clone()) {
-                records.push(record);
-            }
-        }
-    };
     match cwd {
         Some(cwd) => {
             let normalized = normalize_cwd(cwd);
@@ -312,20 +519,52 @@ fn list_in_sessions_store_checked(
             // Real Pi stores `.jsonl` files flat directly inside a custom
             // `--session-dir` / `PI_CODING_AGENT_SESSION_DIR`, filtered by `header.cwd`.
             if store.is_custom_session_dir {
-                push_unique(read_records_checked(root, filter)?);
+                push_unique_records(&mut seen, &mut records, read_records_checked(root, filter)?);
             }
             let mut dir_names = vec![pi_session_dir_name(&normalized)];
             let canonical_dir = pi_session_dir_name(&canonical);
             if !dir_names.contains(&canonical_dir) {
                 dir_names.push(canonical_dir);
             }
-            for dir_name in dir_names {
-                push_unique(read_records_checked(&root.join(dir_name), filter)?);
+            if let Ok(target) = std::fs::read_link(&normalized) {
+                let resolved_link = if target.is_absolute() {
+                    target
+                } else {
+                    Path::new(&normalized)
+                        .parent()
+                        .unwrap_or_else(|| Path::new("/"))
+                        .join(target)
+                };
+                let link_dir = pi_session_dir_name(&resolved_link.to_string_lossy());
+                if !dir_names.contains(&link_dir) {
+                    dir_names.push(link_dir);
+                }
+            }
+            for dir_name in &dir_names {
+                push_unique_records(
+                    &mut seen,
+                    &mut records,
+                    read_records_checked(&root.join(dir_name), filter)?,
+                );
+            }
+            if records.is_empty() && normalized != canonical {
+                if let Ok(entries) = std::fs::read_dir(root) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !dir_names.contains(&name) && entry.path().is_dir() {
+                            push_unique_records(
+                                &mut seen,
+                                &mut records,
+                                read_records_checked(&entry.path(), filter)?,
+                            );
+                        }
+                    }
+                }
             }
         }
         None => {
             if store.is_custom_session_dir {
-                push_unique(read_records_checked(root, None)?);
+                push_unique_records(&mut seen, &mut records, read_records_checked(root, None)?);
             }
             match std::fs::read_dir(root) {
                 Ok(entries) => {
@@ -333,7 +572,11 @@ fn list_in_sessions_store_checked(
                         let entry =
                             entry.map_err(|e| format!("failed to read Pi sessions root: {e}"))?;
                         if entry.path().is_dir() {
-                            push_unique(read_records_checked(&entry.path(), None)?);
+                            push_unique_records(
+                                &mut seen,
+                                &mut records,
+                                read_records_checked(&entry.path(), None)?,
+                            );
                         }
                     }
                 }
@@ -351,7 +594,21 @@ fn list_in_sessions_store_checked(
             }
         }
     }
-    records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    records.sort_by(|a, b| {
+        let a_ms = a
+            .updated_at
+            .as_deref()
+            .and_then(parse_rfc3339_ms)
+            .map(|(ms, _)| ms)
+            .unwrap_or(i64::MIN);
+        let b_ms = b
+            .updated_at
+            .as_deref()
+            .and_then(parse_rfc3339_ms)
+            .map(|(ms, _)| ms)
+            .unwrap_or(i64::MIN);
+        b_ms.cmp(&a_ms).then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
     Ok(records)
 }
 
@@ -381,8 +638,8 @@ pub fn list_pi_sessions_for_host(
     agent_dir: Option<&str>,
     session_dir: Option<&str>,
 ) -> Result<Vec<PiSessionRecord>, String> {
-    let store = pi_sessions_store(agent_dir, session_dir)?;
     let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
+    let store = pi_sessions_store(cwd, agent_dir, session_dir)?;
     list_in_sessions_store_checked(&store, cwd)
 }
 
@@ -402,7 +659,83 @@ mod tests {
             pi_session_dir_name("/Users/me/Project/app"),
             "--Users-me-Project-app--"
         );
+        assert_eq!(
+            pi_session_dir_name("/Users/me//Project/./sub/../app/"),
+            "--Users-me-Project-app--"
+        );
         assert_eq!(pi_session_dir_name("C:\\work\\x"), "--C--work-x--");
+        assert_eq!(normalize_cwd("\\\\server\\share\\repo\\"), "\\\\server\\share\\repo");
+        assert_eq!(normalize_cwd("../relative/app"), "../relative/app");
+    }
+
+    #[test]
+    fn compares_message_timestamps_chronologically_across_timezones_and_rejects_non_session_json() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cwd = "/w/tz";
+        write(
+            tmp.path(),
+            cwd,
+            "tz-earlier.jsonl",
+            &[
+                r#"{"type":"session","version":3,"id":"s-earlier","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w/tz"}"#,
+                r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-05-01T10:00:00+08:00","message":{"role":"user","content":"02:00Z"}}"#,
+            ],
+        );
+        write(
+            tmp.path(),
+            cwd,
+            "tz-later.jsonl",
+            &[
+                r#"{"type":"session","version":3,"id":"s-later","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w/tz"}"#,
+                r#"{"type":"message","id":"m2","parentId":null,"timestamp":"2026-05-01T05:00:00.000Z","message":{"role":"user","content":"05:00Z"}}"#,
+            ],
+        );
+        write(
+            tmp.path(),
+            cwd,
+            "not-a-session.jsonl",
+            &[
+                r#"{"type":"event","payload":"hello"}"#,
+                r#"{"type":"session","version":3,"id":"s-embedded","cwd":"/w/tz"}"#,
+            ],
+        );
+        let listed = list_in_sessions_root(tmp.path(), Some(cwd));
+        assert_eq!(
+            listed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["s-later", "s-earlier"]
+        );
+    }
+
+    #[test]
+    fn orders_updated_at_by_latest_message_timestamp_instead_of_mtime() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cwd = "/w/order";
+        write(
+            tmp.path(),
+            cwd,
+            "older-msg-newer-file.jsonl",
+            &[
+                r#"{"type":"session","version":3,"id":"s-older","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w/order"}"#,
+                r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-01-02T00:00:00.000Z","message":{"role":"user","content":"old"}}"#,
+            ],
+        );
+        write(
+            tmp.path(),
+            cwd,
+            "newer-msg.jsonl",
+            &[
+                r#"{"type":"session","version":3,"id":"s-newer","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/w/order"}"#,
+                r#"{"type":"message","id":"m2","parentId":null,"timestamp":"2026-05-01T12:00:00.000Z","message":{"role":"assistant","content":"recent"}}"#,
+            ],
+        );
+        let listed = list_in_sessions_root(tmp.path(), Some(cwd));
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, "s-newer");
+        assert_eq!(
+            listed[0].updated_at.as_deref(),
+            Some("2026-05-01T12:00:00.000Z")
+        );
+        assert_eq!(listed[1].id, "s-older");
     }
 
     #[test]
@@ -512,5 +845,94 @@ mod tests {
     fn rejects_relative_or_parent_traversal_overrides() {
         assert!(list_pi_sessions_for_host(None, None, Some("relative/dir")).is_err());
         assert!(list_pi_sessions_for_host(None, None, Some("/tmp/../etc")).is_err());
+    }
+
+    #[test]
+    fn clears_session_name_on_empty_session_info_and_skips_leading_corrupt_line() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cwd = "/w/clear";
+        write(
+            tmp.path(),
+            cwd,
+            "cleared.jsonl",
+            &[
+                "{truncated-leading-line",
+                r#"{"type":"session","version":3,"id":"id-clear","cwd":"/w/clear"}"#,
+                r#"{"type":"session_info","id":"s1","parentId":null,"name":"Initial"}"#,
+                r#"{"type":"session_info","id":"s2","parentId":"s1","name":"   "}"#,
+            ],
+        );
+        let records = list_in_sessions_root(tmp.path(), Some(cwd));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, "id-clear");
+        assert_eq!(records[0].name, None);
+    }
+
+    #[test]
+    fn resolves_session_dir_from_project_and_global_settings_json() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let agent_dir = tmp.path().join("agent");
+        let global_store = tmp.path().join("global-sessions");
+        let project_cwd = tmp.path().join("repo");
+        let project_store = project_cwd.join("custom-rel-sessions");
+        std::fs::create_dir_all(&agent_dir).expect("mkdir agent");
+        std::fs::create_dir_all(&global_store).expect("mkdir global");
+        std::fs::create_dir_all(project_cwd.join(".pi")).expect("mkdir .pi");
+        std::fs::create_dir_all(&project_store).expect("mkdir project store");
+
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            serde_json::json!({ "sessionDir": global_store.to_string_lossy() }).to_string(),
+        )
+        .expect("write global settings");
+        std::fs::write(
+            global_store.join("g.jsonl"),
+            serde_json::json!({
+                "type": "session",
+                "version": 3,
+                "id": "global-id",
+                "cwd": project_cwd.to_string_lossy(),
+            })
+            .to_string()
+                + "\n",
+        )
+        .expect("write global session");
+
+        let from_global = list_pi_sessions_for_host(
+            project_cwd.to_str(),
+            agent_dir.to_str(),
+            None,
+        )
+        .expect("global");
+        assert_eq!(from_global.len(), 1);
+        assert_eq!(from_global[0].id, "global-id");
+
+        // Project `.pi/settings.json` relative `sessionDir` overrides global settings.
+        std::fs::write(
+            project_cwd.join(".pi").join("settings.json"),
+            serde_json::json!({ "sessionDir": "custom-rel-sessions" }).to_string(),
+        )
+        .expect("write project settings");
+        std::fs::write(
+            project_store.join("p.jsonl"),
+            serde_json::json!({
+                "type": "session",
+                "version": 3,
+                "id": "project-id",
+                "cwd": project_cwd.to_string_lossy(),
+            })
+            .to_string()
+                + "\n",
+        )
+        .expect("write project session");
+
+        let from_project = list_pi_sessions_for_host(
+            project_cwd.to_str(),
+            agent_dir.to_str(),
+            None,
+        )
+        .expect("project");
+        assert_eq!(from_project.len(), 1);
+        assert_eq!(from_project[0].id, "project-id");
     }
 }

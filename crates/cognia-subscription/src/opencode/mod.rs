@@ -31,10 +31,10 @@ use crate::vault::{Account, ProviderCredential};
 
 pub struct OpencodeProvider;
 
-/// Default gateway base URLs per plan. Both plans share the Zen gateway;
-/// Go models live under the `/go` segment (verified live 2026-06-07).
-pub const OPENCODE_ZEN_DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/v1";
-pub const OPENCODE_GO_DEFAULT_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
+/// Default inference gateway base URLs per plan (verified against
+/// https://opencode.ai/docs/console/api/inference/).
+pub const OPENCODE_ZEN_DEFAULT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
+pub const OPENCODE_GO_DEFAULT_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 
 /// Resolve the default base URL for a plan string ("zen" | "go").
 pub fn default_base_url_for_plan(plan: &str) -> &'static str {

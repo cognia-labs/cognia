@@ -755,6 +755,40 @@ impl SchedulerState {
     }
 }
 
+/// Build the full `SystemTask` metadata record from a creation input and
+/// backend-assigned identifier.
+#[allow(dead_code)]
+pub(super) fn task_from_input(id: &str, input: CreateSystemTaskInput) -> SystemTask {
+    let now = service::now_iso();
+    let mut task = SystemTask {
+        id: id.to_string(),
+        name: input.name,
+        description: input.description,
+        trigger: input.trigger,
+        action: input.action,
+        run_level: input.run_level,
+        status: SystemTaskStatus::Enabled,
+        requires_admin: false,
+        tags: input.tags,
+        created_at: Some(now.clone()),
+        updated_at: Some(now),
+        last_run_at: None,
+        next_run_at: None,
+        last_result: None,
+        metadata_state: TaskMetadataState::Full,
+    };
+    task.requires_admin = task.check_requires_admin();
+    task
+}
+
+/// Return the value following a `--flag` key in a CLI argument vector.
+#[allow(dead_code)]
+pub(super) fn arg_value(args: &[String], key: &str) -> Option<String> {
+    args.iter()
+        .position(|arg| arg == key)
+        .and_then(|index| args.get(index + 1).cloned())
+}
+
 impl Default for SchedulerState {
     fn default() -> Self {
         Self::new(None)

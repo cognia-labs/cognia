@@ -41,6 +41,8 @@ struct Cli {
 enum StageArg {
     Core,
     Libc,
+    /// Stage core and both libc trees before probing a remote image.
+    All,
 }
 
 #[derive(Subcommand)]
@@ -475,7 +477,19 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         Mode::ReleaseStart { marker } => {
             match cognia_sandboxd::start_gate::release_marker(&marker) {
-                Ok(_) => ExitCode::SUCCESS,
+                Ok(_) => {
+                    if let Some(socket) = release_probe_socket(
+                        &marker,
+                        std::env::var("COGNIA_SANDBOXD_RELEASE_HEALTH")
+                            .ok()
+                            .as_deref(),
+                    ) {
+                        if let Some(reply) = cognia_sandboxd::serve::health_after_release(&socket) {
+                            println!("{reply}");
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
                 Err(error) => fail(error, 1),
             }
         }
@@ -536,8 +550,19 @@ fn fail(message: impl std::fmt::Display, code: u8) -> ExitCode {
 }
 
 fn run_install(stage: StageArg, libc: Option<Libc>, from: &Path, to: &Path) -> ExitCode {
-    let stage = match stage {
-        StageArg::Core => install::Stage::Core,
+    use install::Stage;
+    let stages = match stage {
+        StageArg::All => {
+            if libc.is_some() {
+                return fail("--stage all does not accept --libc", 1);
+            }
+            vec![
+                Stage::Core,
+                Stage::Libc(Libc::Glibc),
+                Stage::Libc(Libc::Musl),
+            ]
+        }
+        StageArg::Core => vec![Stage::Core],
         StageArg::Libc => {
             let libc = match libc {
                 Some(libc) => libc,
@@ -549,16 +574,16 @@ fn run_install(stage: StageArg, libc: Option<Libc>, from: &Path, to: &Path) -> E
                     Err(error) => return fail(format!("{error}; pass --libc"), 1),
                 },
             };
-            install::Stage::Libc(libc)
+            vec![Stage::Libc(libc)]
         }
     };
-    match install::install(from, to, stage) {
-        Ok(outcome) => {
-            println!("{outcome:?}");
-            ExitCode::SUCCESS
+    for stage in stages {
+        match install::install(from, to, stage) {
+            Ok(outcome) => println!("{outcome:?}"),
+            Err(error) => return fail(error, 1),
         }
-        Err(error) => fail(error, 1),
     }
+    ExitCode::SUCCESS
 }
 
 fn run_probe(
@@ -827,9 +852,43 @@ fn effective_uid() -> u32 {
     0
 }
 
+// Old Hosts get the same silent release. Never interpret an environment
+// value as a path or probe an arbitrary marker's neighboring socket.
+#[cfg(unix)]
+fn release_probe_socket(marker: &std::path::Path, opt_in: Option<&str>) -> Option<PathBuf> {
+    (opt_in == Some("1") && marker == std::path::Path::new("/tmp/cognia-sandboxd/start"))
+        .then(|| marker.with_file_name("control.sock"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn only_the_standard_marker_supports_the_release_probe() {
+        let marker = std::path::Path::new("/tmp/cognia-sandboxd/start");
+        assert!(super::release_probe_socket(marker, None).is_none());
+        assert!(super::release_probe_socket(marker, Some("/elsewhere")).is_none());
+        assert!(
+            super::release_probe_socket(std::path::Path::new("/tmp/other"), Some("1")).is_none()
+        );
+        assert_eq!(
+            super::release_probe_socket(marker, Some("1")).unwrap(),
+            marker.with_file_name("control.sock")
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn combined_stage_rejects_a_libc_override_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("injection");
+        assert_eq!(
+            run_install(StageArg::All, Some(Libc::Musl), root.path(), &target),
+            ExitCode::from(1)
+        );
+        assert!(!target.exists());
+    }
 
     #[test]
     fn egress_cli_requires_explicit_version_and_complete_bridge_identity() {

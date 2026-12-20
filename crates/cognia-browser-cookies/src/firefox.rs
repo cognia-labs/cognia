@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::browsers::{HostDirs, Os, ProfileData, ProfileInfo};
-use crate::chromium::{open_immutable, table_columns};
+use crate::chromium::{count_cookie_hosts, open_immutable, same_site_from, table_columns};
 use crate::import::CookieBatch;
 use crate::scope::ScopeFilter;
 use crate::{ImportError, ImportedCookie, SameSite};
@@ -150,15 +150,6 @@ fn firefox_expiry_to_unix(expiry: i64) -> Option<i64> {
     }
 }
 
-fn same_site_from(value: i64) -> SameSite {
-    match value {
-        0 => SameSite::None,
-        1 => SameSite::Lax,
-        2 => SameSite::Strict,
-        _ => SameSite::Unspecified,
-    }
-}
-
 /// Admitted cookies of the default context. Rows carrying origin attributes
 /// (containers, private browsing, partitioned storage) are skipped, like
 /// Chromium's partitioned rows.
@@ -229,29 +220,7 @@ pub fn read_cookie_database(
 
 /// Cookie counts per stored host, values unread.
 pub fn cookie_host_counts(database: &Path) -> Result<BTreeMap<String, u32>, ImportError> {
-    let connection = open_immutable(database)?;
-    let columns = table_columns(&connection, "moz_cookies")?;
-    if columns.is_empty() {
-        return Err(ImportError::Database);
-    }
-    let origin_filter = if columns.contains("originAttributes") {
-        " WHERE COALESCE(originAttributes, '') = ''"
-    } else {
-        ""
-    };
-    let mut statement = connection
-        .prepare(&format!(
-            "SELECT host, COUNT(*) FROM moz_cookies{origin_filter} GROUP BY host"
-        ))
-        .map_err(|_| ImportError::Database)?;
-    let counts = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
-        })
-        .map_err(|_| ImportError::Database)?
-        .filter_map(Result::ok)
-        .collect();
-    Ok(counts)
+    count_cookie_hosts(database, "moz_cookies", "host", "originAttributes")
 }
 
 #[cfg(test)]

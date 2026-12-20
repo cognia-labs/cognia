@@ -117,7 +117,7 @@ pub fn chrome_time_to_unix_ms(value: i64) -> Option<i64> {
     (value > 0).then(|| value / 1_000 - 11_644_473_600_000)
 }
 
-fn same_site_from(value: i64) -> SameSite {
+pub(crate) fn same_site_from(value: i64) -> SameSite {
     match value {
         0 => SameSite::None,
         1 => SameSite::Lax,
@@ -268,21 +268,26 @@ pub fn read_cookie_database(
     Ok(batch)
 }
 
-/// Cookie counts per stored host, read without touching any value.
-pub fn cookie_host_counts(database: &Path) -> Result<BTreeMap<String, u32>, ImportError> {
+/// Count cookies grouped by host column while excluding non-empty partition rows.
+pub(crate) fn count_cookie_hosts(
+    database: &Path,
+    table: &str,
+    host_col: &str,
+    partition_col: &str,
+) -> Result<BTreeMap<String, u32>, ImportError> {
     let connection = open_immutable(database)?;
-    let columns = table_columns(&connection, "cookies")?;
+    let columns = table_columns(&connection, table)?;
     if columns.is_empty() {
         return Err(ImportError::Database);
     }
-    let partition_filter = if columns.contains("top_frame_site_key") {
-        " WHERE COALESCE(top_frame_site_key, '') = ''"
+    let filter = if columns.contains(partition_col) {
+        format!(" WHERE COALESCE({partition_col}, '') = ''")
     } else {
-        ""
+        String::new()
     };
     let mut statement = connection
         .prepare(&format!(
-            "SELECT host_key, COUNT(*) FROM cookies{partition_filter} GROUP BY host_key"
+            "SELECT {host_col}, COUNT(*) FROM {table}{filter} GROUP BY {host_col}"
         ))
         .map_err(|_| ImportError::Database)?;
     let counts = statement
@@ -293,6 +298,11 @@ pub fn cookie_host_counts(database: &Path) -> Result<BTreeMap<String, u32>, Impo
         .filter_map(Result::ok)
         .collect();
     Ok(counts)
+}
+
+/// Cookie counts per stored host, read without touching any value.
+pub fn cookie_host_counts(database: &Path) -> Result<BTreeMap<String, u32>, ImportError> {
+    count_cookie_hosts(database, "cookies", "host_key", "top_frame_site_key")
 }
 
 #[cfg(test)]
