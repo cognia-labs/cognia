@@ -9,8 +9,8 @@ import { test } from "node:test"
 import {
   SDK_STANDALONE_BASELINE,
   checkSdkStandalone,
-  countHostReferences,
   findHostReferences,
+  hostReferences,
   reachablePackages,
   writeSdkStandaloneBaseline,
 } from "./check-sdk-standalone.mjs"
@@ -68,22 +68,24 @@ test("follows @cognia packages the roots reach, transitively", (t) => {
     "packages/plugin-sdk",
     "packages/provider-types",
   ])
-  assert.deepEqual(countHostReferences(root), {})
+  assert.deepEqual(hostReferences(root), [])
 })
 
-test("a reachable package with host references is counted", (t) => {
+test("a reachable package's host references are listed once per occurrence", (t) => {
   const root = repo(t, {
     "packages/plugin-sdk/package.json": PKG,
     "packages/plugin-sdk/src/index.ts":
       'import type { A } from "@cognia/agent-config-types"\nimport type { B } from "@/types/b"',
     "packages/agent-config-types/package.json": PKG,
     "packages/agent-config-types/src/index.ts":
-      'type M = import("@/types/memory").M\ntype N = import("@/types/n").N',
+      'type M = import("@/types/memory").M\ntype N = import("@/types/n").N\ntype O = import("@/types/n").O',
   })
-  assert.deepEqual(countHostReferences(root), {
-    "packages/agent-config-types/src/index.ts": 2,
-    "packages/plugin-sdk/src/index.ts": 1,
-  })
+  assert.deepEqual(hostReferences(root), [
+    "packages/agent-config-types/src/index.ts -> @/types/memory",
+    "packages/agent-config-types/src/index.ts -> @/types/n",
+    "packages/agent-config-types/src/index.ts -> @/types/n",
+    "packages/plugin-sdk/src/index.ts -> @/types/b",
+  ])
 })
 
 test("the baseline may only shrink, and a shrunk file must be recorded", (t) => {
@@ -97,20 +99,51 @@ test("the baseline may only shrink, and a shrunk file must be recorded", (t) => 
 
   fs.writeFileSync(path.join(root, "packages/plugin-sdk/src/c.ts"), 'import "@/lib/new"')
   assert.deepEqual(checkSdkStandalone(root).regressed, [
-    "packages/plugin-sdk/src/c.ts: 1 host reference(s), baseline 0",
+    "packages/plugin-sdk/src/c.ts -> @/lib/new: 1 occurrence(s), baseline 0",
   ])
   fs.rmSync(path.join(root, "packages/plugin-sdk/src/c.ts"))
 
   fs.writeFileSync(path.join(root, "packages/plugin-sdk/src/a.ts"), 'import "@/lib/a"')
   assert.deepEqual(checkSdkStandalone(root).stale, [
-    "packages/plugin-sdk/src/a.ts: 1 host reference(s), baseline 2",
+    "packages/plugin-sdk/src/a.ts -> @/lib/b: 0 occurrence(s), baseline 1",
   ])
   writeSdkStandaloneBaseline(root)
   const recorded = JSON.parse(fs.readFileSync(path.join(root, SDK_STANDALONE_BASELINE), "utf8"))
-  assert.deepEqual(recorded.files, {
-    "packages/plugin-sdk/src/a.ts": 1,
-    "packages/plugin-sdk/src/b.ts": 1,
+  assert.deepEqual(recorded.references, [
+    "packages/plugin-sdk/src/a.ts -> @/lib/a",
+    "packages/plugin-sdk/src/b.ts -> @/lib/c",
+  ])
+})
+
+test("a file that swaps a baselined reference for another fails at the same count", (t) => {
+  const root = repo(t, {
+    "packages/plugin-sdk/package.json": PKG,
+    "packages/plugin-sdk/src/a.ts": 'import "@/lib/a"\nimport "@/lib/a"',
   })
+  writeSdkStandaloneBaseline(root)
+
+  fs.writeFileSync(
+    path.join(root, "packages/plugin-sdk/src/a.ts"),
+    'import "@/lib/a"\nimport "@/lib/other"'
+  )
+  assert.deepEqual(checkSdkStandalone(root), {
+    regressed: ["packages/plugin-sdk/src/a.ts -> @/lib/other: 1 occurrence(s), baseline 0"],
+    stale: ["packages/plugin-sdk/src/a.ts -> @/lib/a: 1 occurrence(s), baseline 2"],
+    total: 2,
+    files: 1,
+  })
+})
+
+test("a baseline that is not a list of references is refused", (t) => {
+  const root = repo(t, {
+    "packages/plugin-sdk/package.json": PKG,
+    "packages/plugin-sdk/src/a.ts": 'import "@/lib/a"',
+  })
+  fs.writeFileSync(
+    path.join(root, SDK_STANDALONE_BASELINE),
+    JSON.stringify({ files: { "packages/plugin-sdk/src/a.ts": 1 } })
+  )
+  assert.throws(() => checkSdkStandalone(root), /"references" must be a list/)
 })
 
 test("dist and node_modules are not scanned", (t) => {
@@ -120,5 +153,5 @@ test("dist and node_modules are not scanned", (t) => {
     "packages/plugin-sdk/src/node_modules/x/index.js": 'require("@/lib/x")',
     "packages/plugin-sdk/dist/index.js": 'require("@/lib/x")',
   })
-  assert.deepEqual(countHostReferences(root), {})
+  assert.deepEqual(hostReferences(root), [])
 })

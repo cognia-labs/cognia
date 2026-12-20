@@ -333,9 +333,9 @@
       "gate": "plugin:sdk:standalone",
       "measures": [
         {
-          "id": "references",
-          "kind": "sum",
-          "path": "files"
+          "id": "hostReferences",
+          "kind": "length",
+          "path": "references"
         }
       ]
     },

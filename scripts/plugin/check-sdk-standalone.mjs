@@ -11,12 +11,14 @@
 //
 // This gate holds that line for the two packages and for every `@cognia/*`
 // package they reach. A file may not reference host source (`@/…`) or reach
-// outside its own package with a relative path. Files that still do are listed
-// in a baseline that may only shrink: a file over its count fails, and so does
-// a file under it, so the record never overstates what is left.
+// outside its own package with a relative path. The references that remain
+// are listed in a baseline that may only shrink, one `file -> specifier` entry
+// per occurrence. A reference the baseline does not list fails, even when it
+// replaces a listed one in the same file; a listed reference that is gone
+// fails too, so the record never overstates what is left.
 //
 //   node scripts/plugin/check-sdk-standalone.mjs                   # check
-//   node scripts/plugin/check-sdk-standalone.mjs --write-baseline  # record current counts
+//   node scripts/plugin/check-sdk-standalone.mjs --write-baseline  # record current references
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, extname, join, relative, resolve, sep } from "node:path"
@@ -90,83 +92,100 @@ export function reachablePackages(repoRoot = process.cwd(), roots = SDK_STANDALO
   return [...reached].sort()
 }
 
-/** Per-file host-reference counts across every reachable package's `src/`. */
-export function countHostReferences(repoRoot = process.cwd(), roots = SDK_STANDALONE_ROOTS) {
-  const counts = {}
+/**
+ * Every host reference across every reachable package's `src/`, as
+ * `file -> specifier`, once per occurrence, sorted.
+ */
+export function hostReferences(repoRoot = process.cwd(), roots = SDK_STANDALONE_ROOTS) {
+  const references = []
   for (const pkg of reachablePackages(repoRoot, roots)) {
     const packageRoot = resolve(repoRoot, pkg)
     for (const file of sourceFiles(join(packageRoot, "src"))) {
-      const found = findHostReferences(readFileSync(file, "utf8"), file, packageRoot)
-      if (found.length > 0) counts[relative(repoRoot, file).split(sep).join("/")] = found.length
+      const name = relative(repoRoot, file).split(sep).join("/")
+      for (const specifier of findHostReferences(readFileSync(file, "utf8"), file, packageRoot))
+        references.push(`${name} -> ${specifier}`)
     }
   }
-  return counts
+  return references.sort()
 }
 
 export function readSdkStandaloneBaseline(repoRoot = process.cwd()) {
   const path = resolve(repoRoot, SDK_STANDALONE_BASELINE)
-  if (!existsSync(path)) return {}
-  return JSON.parse(readFileSync(path, "utf8")).files ?? {}
+  if (!existsSync(path)) return []
+  const { references } = JSON.parse(readFileSync(path, "utf8"))
+  if (!Array.isArray(references) || references.some((entry) => typeof entry !== "string"))
+    throw new Error(
+      `${SDK_STANDALONE_BASELINE}: "references" must be a list of "file -> specifier" strings`
+    )
+  return references
+}
+
+function tally(entries) {
+  const counts = new Map()
+  for (const entry of entries) counts.set(entry, (counts.get(entry) ?? 0) + 1)
+  return counts
 }
 
 /**
+ * Compare the references with the baseline, occurrence by occurrence.
+ *
  * @returns {{ regressed: string[], stale: string[], total: number, files: number }}
- *   `regressed` — files with more host references than the baseline allows.
- *   `stale`     — baselined files now below their count (lower or delete the entry).
+ *   `regressed` — references the baseline does not list (or lists fewer times).
+ *   `stale`     — listed references that are gone (remove them from the baseline).
  */
 export function checkSdkStandalone(repoRoot = process.cwd(), roots = SDK_STANDALONE_ROOTS) {
-  const counts = countHostReferences(repoRoot, roots)
-  const baseline = readSdkStandaloneBaseline(repoRoot)
+  const references = hostReferences(repoRoot, roots)
+  const found = tally(references)
+  const allowed = tally(readSdkStandaloneBaseline(repoRoot))
   const regressed = []
   const stale = []
-  for (const [file, count] of Object.entries(counts)) {
-    const allowed = baseline[file] ?? 0
-    if (count > allowed) regressed.push(`${file}: ${count} host reference(s), baseline ${allowed}`)
+  for (const [reference, count] of found) {
+    const listed = allowed.get(reference) ?? 0
+    if (count > listed) regressed.push(`${reference}: ${count} occurrence(s), baseline ${listed}`)
   }
-  for (const [file, allowed] of Object.entries(baseline)) {
-    const count = counts[file] ?? 0
-    if (count < allowed) stale.push(`${file}: ${count} host reference(s), baseline ${allowed}`)
+  for (const [reference, listed] of allowed) {
+    const count = found.get(reference) ?? 0
+    if (count < listed) stale.push(`${reference}: ${count} occurrence(s), baseline ${listed}`)
   }
-  const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
-  return { regressed, stale, total, files: Object.keys(counts).length }
+  const files = new Set(references.map((reference) => reference.split(" -> ")[0]))
+  return { regressed, stale, total: references.length, files: files.size }
 }
 
 export function writeSdkStandaloneBaseline(repoRoot = process.cwd(), roots = SDK_STANDALONE_ROOTS) {
-  const counts = countHostReferences(repoRoot, roots)
-  const sorted = Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)))
+  const references = hostReferences(repoRoot, roots)
   writeFileSync(
     resolve(repoRoot, SDK_STANDALONE_BASELINE),
     `${JSON.stringify(
       {
         $comment:
-          "Files in the plugin SDK, the plugin contract, and the @cognia packages they reach that still reference host source. Counts may only shrink — see scripts/plugin/check-sdk-standalone.mjs.",
-        files: sorted,
+          "Host-source references left in the plugin SDK, the plugin contract, and the @cognia packages they reach, one `file -> specifier` entry per occurrence. The list may only shrink — see scripts/plugin/check-sdk-standalone.mjs.",
+        references,
       },
       null,
       2
     )}\n`
   )
-  return sorted
+  return references
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv.includes("--write-baseline")) {
-    const files = writeSdkStandaloneBaseline()
-    console.log(`[sdk-standalone] baseline: ${Object.keys(files).length} file(s)`)
+    const references = writeSdkStandaloneBaseline()
+    console.log(`[sdk-standalone] baseline: ${references.length} host reference(s)`)
   } else {
     const { regressed, stale, total, files } = checkSdkStandalone()
-    for (const line of regressed) console.error(`[sdk-standalone] regressed  ${line}`)
-    for (const line of stale) console.error(`[sdk-standalone] stale      ${line}`)
+    for (const line of regressed) console.error(`[sdk-standalone] new    ${line}`)
+    for (const line of stale) console.error(`[sdk-standalone] gone   ${line}`)
     if (regressed.length > 0 || stale.length > 0) {
       console.error(
-        "[sdk-standalone] the plugin SDK must not grow host references; if a file shrank, run `pnpm plugin:sdk:standalone:baseline` to lock it in."
+        "[sdk-standalone] the plugin SDK must not gain host references; if one is gone, run `pnpm plugin:sdk:standalone:baseline` to lock it in."
       )
       process.exitCode = 1
     } else {
       console.log(
         total === 0
           ? "[sdk-standalone] OK: the plugin SDK and the packages it reaches reference no host source."
-          : `[sdk-standalone] OK: ${total} host reference(s) left in ${files} baselined file(s), none new.`
+          : `[sdk-standalone] OK: ${total} host reference(s) left in ${files} file(s), each one baselined.`
       )
     }
   }

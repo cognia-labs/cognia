@@ -1,0 +1,8 @@
+{
+  "file": "scripts/plugin/sdk-standalone-baseline.json",
+  "measure": "references",
+  "allowRemoval": true,
+  "owner": "scripts/plugin",
+  "repaymentPhase": "1",
+  "reason": "The SDK standalone baseline records each host reference (`file -> specifier`, measure hostReferences) instead of a count per file (measure references, a sum over files), so swapping one baselined reference for another in the same file now fails. The same five references are listed; nothing new is admitted."
+}
