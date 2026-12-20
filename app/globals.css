@@ -1590,7 +1590,7 @@ html[data-bg-preview="all"] [data-bg-target] {
    fork has a second half down there — search `[data-settings-panel]` again. Both
    are needed; either one alone leaves the blocks visible in one of the two
    states (wallpaper off / wallpaper on). */
-[data-settings-panel] [data-slot="card"] {
+[data-settings-panel] [data-slot="card"]:not([data-about-bento-card]) {
   --surface-bg: transparent;
 }
 
@@ -1826,7 +1826,7 @@ body[data-bg-enabled="true"][data-bg-scope="global"] [data-bg-target] [data-slot
 body[data-bg-enabled="true"]
   [data-bg-target]
   [data-settings-panel]
-  [data-slot="card"][data-surface-layer="raised"] {
+  [data-slot="card"][data-surface-layer="raised"]:not([data-about-bento-card]) {
   background-color: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;

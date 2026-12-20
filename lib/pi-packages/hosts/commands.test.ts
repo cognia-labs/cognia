@@ -133,12 +133,26 @@ describe("hostNativeCommand", () => {
       scope: "project",
       source: { kind: "local", spec: "./my ext", marketplace: null },
     }
-    expect(hostNativeCommand("pi", pi, "install")).toBe("pi install './my ext' -l")
-    expect(hostNativeCommand("pi", pi, "install", "windows")).toBe('pi install "./my ext" -l')
+    expect(hostNativeCommand("pi", pi, "install")).toBe("pi install './my ext' -l --approve")
+    expect(hostNativeCommand("pi", pi, "install", "windows")).toBe(
+      'pi install "./my ext" -l --approve'
+    )
     expect(hostNativeCommand("pi", { ...pi, scope: "user" }, "uninstall")).toBe(
       "pi remove './my ext'"
     )
-    expect(hostNativeCommand("pi", pi, "update")).toBe("pi update --extension './my ext' -l")
+    expect(hostNativeCommand("pi", pi, "update")).toBe("pi update --extension './my ext' --approve")
+    expect(
+      hostNativeCommand(
+        "pi",
+        {
+          id: "npm:pi-memory",
+          name: "pi-memory",
+          scope: "project",
+          source: { kind: "npm", spec: "npm:pi-memory@0.5.0", marketplace: null },
+        },
+        "update"
+      )
+    ).toBe("pi install npm:pi-memory@0.5.0 -l --approve")
     expect(hostNativeCommand("pi", pi, "enable")).toBeNull()
   })
 })

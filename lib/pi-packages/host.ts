@@ -58,6 +58,8 @@ export interface PiHostDeps {
   writeProject: (cwd: string, packages: readonly PiPackageSource[]) => Promise<{ path: string }>
   /** Resolved `$PI_CODING_AGENT_DIR` / `~/.pi/agent`, or null when unknown. */
   piAgentDir: () => Promise<string | null>
+  /** User home directory, used to distinguish default `~/.pi/agent` from relocated dirs. */
+  homeDir?: () => Promise<string | null>
   isDesktop: () => boolean
 }
 
@@ -72,8 +74,16 @@ function defaultDeps(): PiHostDeps {
       const { resolveVendorRoots } = await import("@/lib/agent-roots")
       return (await resolveVendorRoots()).piAgentDir || null
     },
+    homeDir: async () => {
+      const { resolveHome } = await import("@/lib/memory/external/home")
+      return (await resolveHome()) || null
+    },
     isDesktop: isTauri,
   }
+}
+
+function normalizePathForCompare(value: string): string {
+  return value.replace(/\\/g, "/").replace(/\/+$/, "")
 }
 
 /**
@@ -125,6 +135,8 @@ export interface PiPackagesSnapshot {
    * make one disappear from the list.
    */
   userBaseDir: string | null
+  /** True when `userBaseDir` is relocated away from `<home>/.pi/agent`. */
+  userAgentDirRelocated?: boolean
 }
 
 export async function loadPiPackages(
@@ -132,15 +144,22 @@ export async function loadPiPackages(
   deps?: Partial<PiHostDeps>
 ): Promise<PiPackagesSnapshot> {
   const resolved = { ...defaultDeps(), ...deps }
-  const [user, project, cli, userBaseDir] = await Promise.all([
+  const [user, project, cli, userBaseDir, home] = await Promise.all([
     resolved.readUser(),
     cwd
       ? resolved.readProject(cwd)
       : Promise.resolve({ packages: [], unparseable: false, missing: true, warnings: [] }),
     deps ? detectPiCli(deps) : detectPiCli(),
     resolved.piAgentDir(),
+    resolved.homeDir ? resolved.homeDir().catch(() => null) : Promise.resolve(null),
   ])
-  return { user, project, cli, projectCwd: cwd, userBaseDir }
+  const userAgentDirRelocated = Boolean(
+    userBaseDir &&
+    home &&
+    normalizePathForCompare(userBaseDir) !==
+      normalizePathForCompare(`${home.replace(/[\\/]+$/, "")}/.pi/agent`)
+  )
+  return { user, project, cli, projectCwd: cwd, userBaseDir, userAgentDirRelocated }
 }
 
 export interface PiMutationOutcome {
@@ -161,11 +180,16 @@ export interface PiMutationOutcome {
  */
 export async function runPiMutation(
   request: PiMutationRequest,
-  context: { cwd: string | null; cli: PiCliAvailability },
+  context: { cwd: string | null; cli: PiCliAvailability; agentDir?: string },
   deps?: Partial<PiHostDeps>
 ): Promise<PiMutationOutcome> {
   const resolved = { ...defaultDeps(), ...deps }
-  const plan = planPiMutation(request, context.cli, detectOsFamily())
+  const plan = planPiMutation(
+    request,
+    context.cli,
+    detectOsFamily(),
+    context.agentDir ? { agentDir: context.agentDir } : undefined
+  )
 
   if (request.scope === "project" && !context.cwd) {
     return {
@@ -213,7 +237,11 @@ export async function runPiMutation(
           "preference in it — fix the file by hand, then retry.",
       }
     }
-    const next = applyPiMutationToList(current.packages, request)
+    const baseDir =
+      request.scope === "project"
+        ? `${context.cwd!.replace(/[\\/]+$/, "")}/.pi`
+        : (context.agentDir ?? (await resolved.piAgentDir()) ?? undefined)
+    const next = applyPiMutationToList(current.packages, request, baseDir)
     if (request.scope === "project") await resolved.writeProject(context.cwd!, next)
     else await resolved.writeUser(next)
     return { ok: true, plan }
@@ -249,13 +277,17 @@ export async function setPiPackageEnabled(
         error: "Pi's settings file exists but could not be parsed — refusing to overwrite it.",
       }
     }
-    const identity = piPackageIdentity(spec)
+    const baseDir =
+      scope === "project"
+        ? `${context.cwd!.replace(/[\\/]+$/, "")}/.pi`
+        : ((await resolved.piAgentDir()) ?? undefined)
+    const identity = piPackageIdentity(spec, baseDir)
     const present = current.packages.some(
-      (pkg) => piPackageIdentity(piPackageSourceString(pkg)) === identity
+      (pkg) => piPackageIdentity(piPackageSourceString(pkg), baseDir) === identity
     )
     if (!present) return { ok: false, error: `${spec} is not declared in this scope.` }
 
-    const next = setPiPackageAutoload(current.packages, spec, enabled)
+    const next = setPiPackageAutoload(current.packages, spec, enabled, baseDir)
     if (scope === "project") await resolved.writeProject(context.cwd!, next)
     else await resolved.writeUser(next)
     return { ok: true }

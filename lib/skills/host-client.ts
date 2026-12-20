@@ -183,7 +183,7 @@ export async function skillsScanCodex(): Promise<NativeSkill[]> {
   return transport.call<NativeSkill[]>("skills_scan_codex")
 }
 
-/** Scan OpenCode's environment-aware global `skills/` directory. */
+/** Scan OpenCode's environment-aware global `skills/` (and legacy `skill/`) directories. */
 export async function skillsScanOpencode(): Promise<NativeSkill[]> {
   const [{ resolveVendorRoots }, { joinPath }] = await Promise.all([
     import("@/lib/agent-roots"),
@@ -191,7 +191,13 @@ export async function skillsScanOpencode(): Promise<NativeSkill[]> {
   ])
   const { opencodeConfigDir } = await resolveVendorRoots()
   if (!opencodeConfigDir) return []
-  return skillsScanDir(joinPath(opencodeConfigDir, "skills"))
+  const [plural, singular] = await Promise.all([
+    skillsScanDir(joinPath(opencodeConfigDir, "skills")),
+    skillsScanDir(joinPath(opencodeConfigDir, "skill")).catch(() => [] as NativeSkill[]),
+  ])
+  if (singular.length === 0) return plural
+  const seen = new Set(plural.map((skill) => skill.filePath))
+  return [...plural, ...singular.filter((skill) => !seen.has(skill.filePath))]
 }
 
 /** Scan Cursor's global `~/.cursor/skills` directory. */

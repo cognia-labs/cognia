@@ -76,6 +76,18 @@ function buildProbeRequest(input: ProviderProbeInput): ProbeRequest {
       verifiesCapability: true,
     }
   }
+  if (protocol === "systemone") {
+    if (input.apiKey) headers.Authorization = `Bearer ${input.apiKey}`
+    const base = input.baseURL
+      .trim()
+      .replace(/\/+$/, "")
+      .replace(/\/systemone$/i, "")
+    return {
+      url: appendPath(base, "models"),
+      init: { method: "GET", headers },
+      verifiesCapability: true,
+    }
+  }
   if (["openai", "azure", "mistral", "cohere"].includes(protocol)) {
     if (input.apiKey) headers.Authorization = `Bearer ${input.apiKey}`
     return {

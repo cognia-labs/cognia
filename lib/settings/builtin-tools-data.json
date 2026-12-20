@@ -475,6 +475,13 @@
           "alwaysLoad": true
         },
         {
+          "name": "network_info",
+          "descriptionKey": "tools.networkInfo",
+          "riskLevel": "low",
+          "requiresApproval": false,
+          "alwaysLoad": false
+        },
+        {
           "name": "current_time",
           "descriptionKey": "tools.currentTime",
           "riskLevel": "low",

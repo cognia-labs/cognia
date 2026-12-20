@@ -61,6 +61,43 @@ function piResumeBinding(parsed: ParsedHistorySession) {
   }
 }
 
+/** Apply Pi `context_edit` replacements (messages and toolResults) to continuation seed messages without mutating raw UI history. */
+function seedMessagesForPi(
+  messages: readonly ReturnType<typeof historyMessagesToStored>[number][]
+) {
+  return messages.map((message) => {
+    const meta = message.metadata as Record<string, unknown> | undefined
+    const replacement = meta?.piContextEditReplacement
+    if (typeof replacement === "string") {
+      return {
+        ...message,
+        parts: [{ type: "text" as const, text: replacement }],
+      }
+    }
+    const toolEdits = meta?.piToolResultContextEdits as Record<string, string | null> | undefined
+    if (toolEdits && typeof toolEdits === "object") {
+      return {
+        ...message,
+        parts: message.parts.map((part) => {
+          const record = part as Record<string, unknown>
+          const callId = typeof record.toolCallId === "string" ? record.toolCallId : undefined
+          if (!callId || !Object.hasOwn(toolEdits, callId)) return part
+          const edited = toolEdits[callId]
+          if (edited === null) {
+            return {
+              ...record,
+              output: "[omitted by context_edit]",
+              errorText: undefined,
+            } as typeof part
+          }
+          return { ...record, output: edited, errorText: undefined } as typeof part
+        }),
+      }
+    }
+    return message
+  })
+}
+
 /** One parsed Pi file as conversations, plus each conversation's losses by session id. */
 function piConversation(
   ref: SessionRef,
@@ -79,7 +116,7 @@ function piConversation(
     ...(main.cwd ? { workingDir: main.cwd } : {}),
     createdAt: main.createdAt,
     updatedAt: main.updatedAt,
-    seedMessages: messages,
+    seedMessages: seedMessagesForPi(messages),
   })
   session.importRuntimeBinding = piResumeBinding(main)
   if (main.relationKind === "fork") {
@@ -102,7 +139,7 @@ function piConversation(
       ...(branch.session.cwd ? { workingDir: branch.session.cwd } : {}),
       createdAt: branch.session.createdAt,
       updatedAt: branch.session.updatedAt,
-      seedMessages: branchMessages,
+      seedMessages: seedMessagesForPi(branchMessages),
     })
     branchSession.parentSessionId = sessionId
     branchSession.importRelation = {
@@ -146,12 +183,40 @@ export const piSessionSource: AgentSessionSourceAdapter = {
   },
 
   async listSessions(input: SessionScanInput): Promise<SessionSummary[]> {
-    return scanFileSummaries(
-      input,
-      this.scanRoots(input.home, input.roots),
-      (path) => path.endsWith(".jsonl"),
-      summarizePiFile
-    )
+    const roots = [...this.scanRoots(input.home, input.roots)]
+    // Also honor `<piAgentDir>/settings.json` `sessionDir` when configured as
+    // an absolute or home-relative (`~`) path, matching Pi 1.10.0 precedence.
+    const agentDir =
+      input.roots?.piAgentDir || (input.home ? joinPath(input.home, ".pi/agent") : "")
+    if (agentDir) {
+      try {
+        const raw = await input.fs.readTextFile(joinPath(agentDir, "settings.json"))
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as { sessionDir?: unknown }
+        const configured = typeof parsed?.sessionDir === "string" ? parsed.sessionDir.trim() : ""
+        if (configured) {
+          const expanded =
+            configured === "~"
+              ? input.home
+              : configured.startsWith("~/") || configured.startsWith("~\\")
+                ? input.home
+                  ? joinPath(input.home, configured.slice(2))
+                  : ""
+                : configured
+          if (
+            expanded &&
+            (expanded.startsWith("/") ||
+              expanded.startsWith("\\\\") ||
+              /^[A-Za-z]:[\\/]/.test(expanded)) &&
+            !roots.includes(expanded)
+          ) {
+            roots.unshift(expanded)
+          }
+        }
+      } catch {
+        // Missing or unparseable settings.json falls back to default scan roots.
+      }
+    }
+    return scanFileSummaries(input, roots, (path) => path.endsWith(".jsonl"), summarizePiFile)
   },
 
   async parseSession(ref: SessionRef, input: SessionScanInput): Promise<ImportedConversation> {

@@ -54,6 +54,18 @@ function readPlatform(): string {
   return family === "unknown" ? "" : family
 }
 
+/**
+ * Scrub OS home-directory usernames anywhere in a path or diagnostic string
+ * (handles `/Users/<name>`, `/private/Users/<name>`, `/home/<name>`,
+ * `C:\Users\<name>`, `C:/Users/<name>`, and Windows extended-length
+ * `\\?\C:\Users\<name>` / `\\.\C:\Users\<name>` prefixes).
+ */
+export function redactHomePath(input: string): string {
+  return input
+    .replace(/(?:\\\\[?.]\\)?[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'`]+/gi, "~")
+    .replace(/(?:\/private)?\/(?:Users|home)\/[^/\s"'`]+/gi, "~")
+}
+
 /** Gather the live facts from the app-metadata helpers. */
 export async function gatherDiagnostics(): Promise<DiagnosticsFacts> {
   const build = getBuildInfo()

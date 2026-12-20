@@ -32,6 +32,7 @@ import {
 /** `[a-z0-9][a-z0-9-]{0,31}`, the Rust `is_provider_id`. */
 const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,31}$/
 const DNS_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/
+const BUNDLE_DIGEST = /^sha256:[0-9a-f]{64}$/
 const TEMPLATE_PREFIX = /^[a-z0-9][a-z0-9_-]{0,31}$/
 /** One component of a repository path (`is_valid_path_component`). */
 const PATH_COMPONENT = /^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$/
@@ -51,6 +52,7 @@ export interface E2bDraft {
   domain: string
   templatePrefix: string
   templateBuildTimeoutSecs: string
+  maxHotIdle: string
   /** One registry host per line (or comma-separated). */
   delegatedRegistries: string
 }
@@ -67,6 +69,10 @@ export interface KubernetesDraft {
   nodeSelector: string
   serviceAccountName: string
   podReadyTimeoutSecs: string
+  singleInitBundleDigest: string
+  prewarmSecs: string
+  prewarmMaxPods: string
+  maxConcurrentPrepares: string
 }
 
 export interface ProviderDraft {
@@ -107,11 +113,16 @@ export type ProviderDraftField =
   | "e2b.templatePrefix"
   | "e2b.templateBuildTimeoutSecs"
   | "e2b.delegatedRegistries"
+  | "e2b.maxHotIdle"
   | "kubernetes.namespace"
   | "kubernetes.runtimeClasses"
   | "kubernetes.nodeSelector"
   | "kubernetes.serviceAccountName"
   | "kubernetes.podReadyTimeoutSecs"
+  | "kubernetes.singleInitBundleDigest"
+  | "kubernetes.prewarmSecs"
+  | "kubernetes.prewarmMaxPods"
+  | "kubernetes.maxConcurrentPrepares"
 
 export type ProviderDraftProblemCode =
   | "id_invalid"
@@ -125,6 +136,7 @@ export type ProviderDraftProblemCode =
   | "registry_invalid"
   | "namespace_invalid"
   | "name_invalid"
+  | "bundle_digest_invalid"
   | "node_selector_invalid"
 
 export interface ProviderDraftProblem {
@@ -145,6 +157,9 @@ const IDLE_MINUTES = [
 ] as const
 const TEMPLATE_BUILD_TIMEOUT = [60, 7200] as const
 const POD_READY_TIMEOUT = [10, 1800] as const
+const PREWARM_SECS = [10, 300] as const
+const PREWARM_MAX_PODS = [1, 4] as const
+const MAX_CONCURRENT_PREPARES = [3, 8] as const
 
 /** A new provider's form. */
 export function emptyProviderDraft(kind: SandboxProviderKind = "e2b"): ProviderDraft {
@@ -161,6 +176,7 @@ export function emptyProviderDraft(kind: SandboxProviderKind = "e2b"): ProviderD
       domain: DEFAULT_E2B_DOMAIN,
       templatePrefix: DEFAULT_E2B_TEMPLATE_PREFIX,
       templateBuildTimeoutSecs: String(DEFAULT_E2B_TEMPLATE_BUILD_TIMEOUT_SECS),
+      maxHotIdle: "",
       delegatedRegistries: "",
     },
     kubernetes: {
@@ -175,6 +191,10 @@ export function emptyProviderDraft(kind: SandboxProviderKind = "e2b"): ProviderD
       nodeSelector: "",
       serviceAccountName: "",
       podReadyTimeoutSecs: String(DEFAULT_KUBERNETES_POD_READY_TIMEOUT_SECS),
+      singleInitBundleDigest: "",
+      prewarmSecs: "",
+      prewarmMaxPods: "",
+      maxConcurrentPrepares: "",
     },
   }
 }
@@ -224,6 +244,7 @@ export function draftFromProvider(provider: SandboxProviderConfig): ProviderDraf
           s.templateBuildTimeoutSecs ?? DEFAULT_E2B_TEMPLATE_BUILD_TIMEOUT_SECS
         ),
         delegatedRegistries: (s.delegatedRegistries ?? []).join("\n"),
+        maxHotIdle: String(s.maxHotIdle ?? ""),
       },
     }
   }
@@ -242,6 +263,10 @@ export function draftFromProvider(provider: SandboxProviderConfig): ProviderDraf
         .map(([key, value]) => `${key}=${value}`)
         .join("\n"),
       serviceAccountName: s.serviceAccountName ?? "",
+      singleInitBundleDigest: s.singleInitBundleDigest ?? "",
+      prewarmSecs: String(s.prewarmSecs ?? ""),
+      prewarmMaxPods: String(s.prewarmMaxPods ?? ""),
+      maxConcurrentPrepares: String(s.maxConcurrentPrepares ?? ""),
       podReadyTimeoutSecs: String(
         s.podReadyTimeoutSecs ?? DEFAULT_KUBERNETES_POD_READY_TIMEOUT_SECS
       ),
@@ -364,7 +389,7 @@ export function validateProviderDraft(
     }
   }
 
-  inRange(
+  const maxConcurrent = inRange(
     "maxConcurrent",
     draft.maxConcurrent,
     SANDBOX_PROVIDER_LIMIT_BOUNDS.maxConcurrent,
@@ -399,6 +424,9 @@ export function validateProviderDraft(
         values: { entry: badRegistry },
       })
     }
+    if (e2b.maxHotIdle.trim() && maxConcurrent !== undefined) {
+      inRange("e2b.maxHotIdle", e2b.maxHotIdle, [0, maxConcurrent], problems)
+    }
   } else {
     const k8s = draft.kubernetes
     if (!DNS_LABEL.test(k8s.namespace.trim())) {
@@ -427,6 +455,24 @@ export function validateProviderDraft(
       problems.push({ field: "kubernetes.serviceAccountName", code: "name_invalid" })
     }
     inRange("kubernetes.podReadyTimeoutSecs", k8s.podReadyTimeoutSecs, POD_READY_TIMEOUT, problems)
+    const digest = k8s.singleInitBundleDigest.trim()
+    if (digest && !BUNDLE_DIGEST.test(digest)) {
+      problems.push({ field: "kubernetes.singleInitBundleDigest", code: "bundle_digest_invalid" })
+    }
+    if (k8s.prewarmSecs.trim()) {
+      inRange("kubernetes.prewarmSecs", k8s.prewarmSecs, PREWARM_SECS, problems)
+    }
+    if (k8s.prewarmMaxPods.trim()) {
+      inRange("kubernetes.prewarmMaxPods", k8s.prewarmMaxPods, PREWARM_MAX_PODS, problems)
+    }
+    if (k8s.maxConcurrentPrepares.trim()) {
+      inRange(
+        "kubernetes.maxConcurrentPrepares",
+        k8s.maxConcurrentPrepares,
+        MAX_CONCURRENT_PREPARES,
+        problems
+      )
+    }
   }
   return problems
 }
@@ -498,6 +544,7 @@ export function providerFromDraft(
           domain: e2b.domain.trim(),
           templatePrefix: e2b.templatePrefix.trim(),
           templateBuildTimeoutSecs: Number(e2b.templateBuildTimeoutSecs.trim()),
+          ...(e2b.maxHotIdle.trim() ? { maxHotIdle: Number(e2b.maxHotIdle) } : {}),
           ...(delegated.length > 0 ? { delegatedRegistries: delegated } : {}),
         },
       },
@@ -513,6 +560,7 @@ export function providerFromDraft(
   }
   const nodeSelector = parseNodeSelector(k8s.nodeSelector) as Record<string, string>
   const kubeContext = k8s.connection === "kubeconfig" ? k8s.context.trim() : ""
+  const singleInitBundleDigest = k8s.singleInitBundleDigest.trim()
   return {
     provider: {
       ...base,
@@ -528,6 +576,12 @@ export function providerFromDraft(
           ? { serviceAccountName: k8s.serviceAccountName.trim() }
           : {}),
         podReadyTimeoutSecs: Number(k8s.podReadyTimeoutSecs.trim()),
+        ...(singleInitBundleDigest ? { singleInitBundleDigest } : {}),
+        ...(k8s.prewarmSecs.trim() ? { prewarmSecs: Number(k8s.prewarmSecs) } : {}),
+        ...(k8s.prewarmMaxPods.trim() ? { prewarmMaxPods: Number(k8s.prewarmMaxPods) } : {}),
+        ...(k8s.maxConcurrentPrepares.trim()
+          ? { maxConcurrentPrepares: Number(k8s.maxConcurrentPrepares) }
+          : {}),
       },
     },
     secrets,

@@ -1,4 +1,5 @@
 import { settingsFromCodex } from "./codex"
+import { isSettingsImportDraft } from "../types"
 
 describe("settingsFromCodex", () => {
   it("maps model, effort, approval, and sandbox without hiding unsupported policies", () => {
@@ -84,5 +85,6 @@ describe("settingsFromCodex", () => {
     expect(drafts.find((d) => d.key === "webSearch")).toBeDefined()
     expect(drafts.find((d) => d.key === "agents")).toBeDefined()
     expect(drafts.find((d) => d.key === "networkProxy")).toBeDefined()
+    expect(drafts.filter((draft) => !isSettingsImportDraft(draft))).toEqual([])
   })
 })

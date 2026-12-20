@@ -68,6 +68,8 @@ export interface E2bProviderSettings {
   delegatedRegistries?: string[]
   templatePrefix?: string
   templateBuildTimeoutSecs?: number
+  /** Omit to disable pausing. Zero pauses all eligible idle persistent sandboxes. */
+  maxHotIdle?: number
 }
 
 /**
@@ -87,6 +89,14 @@ export interface KubernetesProviderSettings {
   nodeSelector?: Record<string, string>
   serviceAccountName?: string
   podReadyTimeoutSecs?: number
+  /** Host preparations including standby fills, per provider (3–8, default 4). */
+  maxConcurrentPrepares?: number
+  /** Only this pinned agent bundle can use a single init container with install --stage all. */
+  singleInitBundleDigest?: string
+  /** Lifetime of each single-use standby Pod in seconds (10–300). Omit to disable. */
+  prewarmSecs?: number
+  /** Per-provider standby cap (1–4, default 1). Inactive without prewarmSecs. */
+  prewarmMaxPods?: number
 }
 
 interface SandboxProviderConfigBase {

@@ -47,6 +47,18 @@ describe("PluginSourcePreviewCard", () => {
     expect(screen.getByText("acme/plugins")).toBeInTheDocument()
   })
 
+  it("counts plugins and Cogpacks separately on mixed catalogs", () => {
+    renderCard({
+      entries: [
+        { id: "alpha", name: "Alpha", version: "1" },
+        { id: "alpha", name: "Starter pack", kind: "cogpack", version: "" },
+      ],
+    })
+    expect(screen.getByText("1 plugin")).toBeInTheDocument()
+    expect(screen.getByText("1 Cogpack")).toBeInTheDocument()
+    expect(screen.getByText("Starter pack")).toBeInTheDocument()
+  })
+
   it("collapses to five rows and expands the rest", () => {
     renderCard()
     expect(screen.getByText("plugin-4")).toBeInTheDocument()

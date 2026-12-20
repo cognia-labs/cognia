@@ -49,6 +49,17 @@ describe("piConfigTemplateFor", () => {
     expect(piConfigTemplateFor("npm:pi-atelier@0.8.1")).toBeNull()
   })
 
+  it("scopes both piConfigTemplateFor and piConfigPath strictly to @narumitw/pi-subagents", () => {
+    expect(piConfigTemplateFor("npm:@narumitw/pi-subagents@1.0.0")).not.toBeNull()
+    expect(piConfigPath("/home/u/.pi/agent", "npm:@narumitw/pi-subagents@1.0.0")).toBe(
+      "/home/u/.pi/agent/pi-subagents.json"
+    )
+    expect(piConfigTemplateFor("npm:pi-subagents@0.80.0")).toBeNull()
+    expect(piConfigPath("/home/u/.pi/agent", "npm:pi-subagents@0.80.0")).toBeNull()
+    expect(piConfigTemplateFor("npm:@gotgenes/pi-subagents@19.2.2")).toBeNull()
+    expect(piConfigPath("/home/u/.pi/agent", "npm:@gotgenes/pi-subagents@19.2.2")).toBeNull()
+  })
+
   it("returns null for a non-npm spec", () => {
     expect(piConfigTemplateFor("./local")).toBeNull()
   })

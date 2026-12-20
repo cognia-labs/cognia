@@ -472,3 +472,17 @@ describe("telemetry consent boundary (audit F02)", () => {
     expect(result).toEqual({ ok: false, errorKey: "emptyProfile" })
   })
 })
+
+it("never transfers microphone upload consent, formatting approval or personal vocabulary", () => {
+  const dictation = { allowUpload: true, autoFormat: true, hotwords: ["Cognia"] }
+  expect(
+    exportSettingsProfile({ ...sampleSettings(), dictation }, NOW).settings
+  ).not.toHaveProperty("dictation")
+  expect(
+    importSettingsProfile({
+      schema: SETTINGS_PROFILE_SCHEMA,
+      version: SETTINGS_PROFILE_VERSION,
+      settings: { theme: "dark", dictation },
+    })
+  ).toEqual({ ok: true, patch: { theme: "dark" }, skipped: ["dictation"] })
+})

@@ -4,6 +4,8 @@ import {
   __resetOsSandboxBridgeForTesting,
   disposeOsSandboxExec,
   getOsSandboxExec,
+  prewarmOsSandbox,
+  releaseOsSandbox,
   setOsSandboxExec,
   subscribeOsSandboxAvailability,
   type OsSandboxExecutor,
@@ -29,6 +31,25 @@ afterEach(() => {
 })
 
 describe("os sandbox exec bridge", () => {
+  it("retains at most one pre-launch hint and drops stale or disposed ones", async () => {
+    const prewarm = jest.fn()
+    prewarmOsSandbox("stale", "/old")
+    prewarmOsSandbox("current", "/new")
+    releaseOsSandbox("stale")
+    setOsSandboxExec(executor({ prewarm }))
+    expect(prewarm).toHaveBeenCalledTimes(1)
+    expect(prewarm).toHaveBeenCalledWith("current", "/new")
+    setOsSandboxExec(null)
+    prewarmOsSandbox("cancelled", "/w")
+    releaseOsSandbox("cancelled")
+    setOsSandboxExec(executor({ prewarm }))
+    setOsSandboxExec(null)
+    prewarmOsSandbox("disposed", "/w")
+    await disposeOsSandboxExec()
+    setOsSandboxExec(executor({ prewarm }))
+    expect(prewarm).toHaveBeenCalledTimes(1)
+  })
+
   it("reports no executor until a host registers one", () => {
     expect(getOsSandboxExec()).toBeNull()
   })
@@ -37,6 +58,24 @@ describe("os sandbox exec bridge", () => {
     const impl = executor()
     setOsSandboxExec(impl)
     expect(getOsSandboxExec()).toBe(impl)
+  })
+
+  it("keeps text support and first activity scoped to the registered host", async () => {
+    const activity = jest.fn()
+    const original = executor()
+    setOsSandboxExec(
+      executor({
+        acceptsTextStdin: true,
+        execute: async (payload, notify) => {
+          notify?.()
+          return original.execute(payload)
+        },
+      })
+    )
+    await getOsSandboxExec()?.execute({} as MicrovmExecPayload, activity)
+    setOsSandboxExec(original)
+    expect(getOsSandboxExec()?.acceptsTextStdin).toBeUndefined()
+    expect(activity).toHaveBeenCalledTimes(1)
   })
 
   it("withdraws on null so the caller falls back to the Tauri transport", () => {

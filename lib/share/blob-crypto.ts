@@ -22,6 +22,7 @@
 // recipient's browser.
 
 import { decodeBase64, decodeBase64Url, encodeBase64, encodeBase64Url } from "./encoding"
+import { getSubtle, randomBytes, toBufferSource } from "./crypto"
 
 /** Plaintext bytes in every chunk but the last (`share-constants.json`). */
 export const SHARE_BLOB_CHUNK_BYTES = 4 * 1024 * 1024
@@ -42,28 +43,6 @@ export const SHARE_READ_TICKET_TTL_SECONDS = 3600
 export const SHARE_BLOB_IV_PREFIX_BYTES = 8
 
 const HKDF_INFO = new TextEncoder().encode("cognia-share-blob-v1")
-
-function getSubtle(): SubtleCrypto {
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) {
-    throw new Error("Web Crypto API (crypto.subtle) is required but not available in this runtime")
-  }
-  return subtle
-}
-
-function toBufferSource(bytes: Uint8Array): BufferSource {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes) as BufferSource
-  }
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-}
-
-function randomBytes(length: number): Uint8Array {
-  if (!globalThis.crypto?.getRandomValues) {
-    throw new Error("Secure random source is not available in this runtime")
-  }
-  return globalThis.crypto.getRandomValues(new Uint8Array(length))
-}
 
 /** A fresh blob id. */
 export function newShareBlobId(): string {

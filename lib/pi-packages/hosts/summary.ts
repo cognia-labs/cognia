@@ -248,6 +248,40 @@ function defaultDeps(): AgentHostCenterDeps {
   }
 }
 
+export interface BuildAgentHostCenterInput {
+  inventory: AgentExtensionInventoryResult
+  /** Pi as read; null when it could not be read at all. */
+  pi: PiPackagesSnapshot | null
+  piError?: string | null
+  runtimes: readonly InstalledRuntime[] | null
+}
+
+/**
+ * The center's model from what was read. Pure: the Agent Packages pane builds
+ * it from the Pi snapshot it already holds (so a Pi change does not re-read
+ * the other five hosts), and `loadAgentHostCenter` from a fresh read.
+ */
+export function buildAgentHostCenter(input: BuildAgentHostCenterInput): AgentHostCenter {
+  const piResolved = input.pi ? resolvePiSnapshot(input.pi) : []
+  const packages = collectHostPackages(input.inventory, piResolved)
+  const piActive: PiPackageSource[] = piResolved
+    .filter((entry) => isPiPackageAutoloaded(entry.pkg))
+    .map((entry) => entry.pkg)
+  return {
+    summaries: summarizeAgentHosts({
+      inventory: input.inventory,
+      pi: input.pi ? { snapshot: input.pi, resolved: piResolved } : null,
+      piError: input.piError ?? null,
+      runtimes: input.runtimes,
+    }),
+    packages,
+    budget: computeAgentHostsBudget(packages, piActive),
+    conflicts: detectHostConflicts(packages, piActive),
+    inventory: input.inventory,
+    pi: input.pi,
+  }
+}
+
 /** Read every host and build the center's model. */
 export async function loadAgentHostCenter(
   projectRoot: string | null,
@@ -268,22 +302,5 @@ export async function loadAgentHostCenter(
       () => null
     ),
   ])
-  const piResolved = pi.snapshot ? resolvePiSnapshot(pi.snapshot) : []
-  const packages = collectHostPackages(inventory, piResolved)
-  const piActive: PiPackageSource[] = piResolved
-    .filter((entry) => isPiPackageAutoloaded(entry.pkg))
-    .map((entry) => entry.pkg)
-  return {
-    summaries: summarizeAgentHosts({
-      inventory,
-      pi: pi.snapshot ? { snapshot: pi.snapshot, resolved: piResolved } : null,
-      piError: pi.error,
-      runtimes,
-    }),
-    packages,
-    budget: computeAgentHostsBudget(packages, piActive),
-    conflicts: detectHostConflicts(packages, piActive),
-    inventory,
-    pi: pi.snapshot,
-  }
+  return buildAgentHostCenter({ inventory, pi: pi.snapshot, piError: pi.error, runtimes })
 }

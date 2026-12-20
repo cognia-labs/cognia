@@ -7,7 +7,7 @@
 
 import { usesAppleModifierGlyphs } from "@/lib/platform/os"
 
-import type { Chord } from "./types"
+import type { Chord, ShortcutScope } from "./types"
 
 const MODIFIER_ORDER = ["ctrl", "alt", "shift", "meta"] as const
 
@@ -38,18 +38,19 @@ export function normalizeKeyCombo(keyCombo: string): Chord {
 
 /**
  * Reads a `KeyboardEvent` and returns a chord string in the same shape the
- * settings UI persists. `Ctrl` and `Meta` are folded together so a single
- * binding works on both Windows/Linux and macOS — the renderer treats them
- * as the platform-canonical "command" modifier.
+ * settings UI persists. Renderer shortcuts fold Ctrl and Meta together.
+ * The OS registers global shortcuts against distinct physical modifiers.
  */
-export function parseKeyEvent(event: KeyboardEvent): Chord {
+export function parseKeyEvent(event: KeyboardEvent, scope: ShortcutScope = "app"): Chord {
   if (typeof event.key !== "string" || event.key.length === 0) return ""
 
   const parts: string[] = []
 
-  if (event.ctrlKey || event.metaKey) parts.push("Ctrl")
+  const global = scope === "global"
+  if (event.ctrlKey || (!global && event.metaKey)) parts.push("Ctrl")
   if (event.altKey) parts.push("Alt")
   if (event.shiftKey) parts.push("Shift")
+  if (global && event.metaKey) parts.push("Meta")
 
   // The Space key reports `event.key === " "`, which would normalize to an empty
   // token; name it so chords like `ctrl+shift+space` round-trip (matching the
@@ -58,15 +59,16 @@ export function parseKeyEvent(event: KeyboardEvent): Chord {
   // `+` (which is also the token separator) and so e.g. Ctrl+= and Ctrl+Shift+=
   // address the same binding, the convention VS Code uses for zoom.
   //
-  // With Alt held, macOS layouts turn a digit into a symbol (⌥1 is `¡`, ⌥2 is
-  // `™`), so the printed key could never match an `alt+1` binding there. The
-  // physical digit row is layout-independent in `event.code`, so a digit under
-  // Alt is read from it — the one case where the character is not the key the
-  // user pressed. Letters are left alone: their Alt-variants are real text
-  // input on many layouts, and no Alt+letter chord depends on this.
-  const altDigit = event.altKey ? /^Digit([0-9])$/.exec(event.code ?? "")?.[1] : undefined
+  // Global registration uses KeyA..Z and Digit0..9 even when a modifier
+  // changes the printed character (⌥D → ∂). In-app text input keeps the
+  // printed character except for Alt+digit shortcuts (⌥1 → ¡).
+  const physical = global
+    ? /^(?:Key|Digit)([A-Z0-9])$/.exec(event.code)?.[1]
+    : event.altKey
+      ? /^Digit([0-9])$/.exec(event.code)?.[1]
+      : undefined
   const raw =
-    altDigit ??
+    physical ??
     (event.key === " " ? "Space" : event.key === "+" ? "=" : event.key === "_" ? "-" : event.key)
   const key = raw.length === 1 ? raw.toUpperCase() : raw
   if (!["Control", "Alt", "Shift", "Meta"].includes(key)) {
@@ -76,11 +78,7 @@ export function parseKeyEvent(event: KeyboardEvent): Chord {
   return parts.join("+")
 }
 
-/**
- * `ctrl` and `meta` are folded together when a chord is captured (see
- * `parseKeyEvent`), so on macOS both render as `⌘` — the stored chord names the
- * platform's command modifier, not a specific physical key.
- */
+// Renderer shortcuts use the platform command modifier.
 const MAC_GLYPHS: Record<string, string> = {
   ctrl: "⌘",
   control: "⌘",
@@ -91,6 +89,8 @@ const MAC_GLYPHS: Record<string, string> = {
   option: "⌥",
   shift: "⇧",
 }
+
+const MAC_GLOBAL_GLYPHS: Record<string, string> = { ...MAC_GLYPHS, ctrl: "⌃", control: "⌃" }
 
 const PC_LABELS: Record<string, string> = {
   ctrl: "Ctrl",
@@ -117,12 +117,15 @@ function isMacPlatform(): boolean {
  *
  * @param isMac Override the platform sniff. The selection-toolbar overlay has
  *   to pass this: it renders in a window that never hydrates the app stores and
- *   already resolves the platform itself, and two renderings of one stored
- *   chord — `⌃` here, `⌘` in Settings — is exactly the drift this shared
- *   implementation exists to prevent.
+ *   already resolves the platform itself.
+ * @param scope Global shortcuts display the physical keys registered by Rust.
  */
-export function formatKeybinding(keyCombo: Chord, isMac: boolean = isMacPlatform()): string {
-  const glyphs = isMac ? MAC_GLYPHS : PC_LABELS
+export function formatKeybinding(
+  keyCombo: Chord,
+  isMac: boolean = isMacPlatform(),
+  scope: ShortcutScope = "app"
+): string {
+  const glyphs = !isMac ? PC_LABELS : scope === "global" ? MAC_GLOBAL_GLYPHS : MAC_GLYPHS
 
   return keyCombo
     .split("+")

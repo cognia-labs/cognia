@@ -12,6 +12,7 @@ export interface JsonTreeProps {
 
 function JsonPrimitive({ value }: { value: unknown }) {
   if (typeof value === "string") {
+    // i18n-exempt: JSON string quotes, syntax rather than prose
     return <span className="text-chart-2">&quot;{value}&quot;</span>
   }
   if (typeof value === "number") {
@@ -21,6 +22,7 @@ function JsonPrimitive({ value }: { value: unknown }) {
     return <span className="text-chart-1">{String(value)}</span>
   }
   if (value === null) {
+    // i18n-exempt: the JSON null literal, syntax rather than prose
     return <span className="text-chart-1">null</span>
   }
   return <span>{String(value)}</span>
@@ -31,11 +33,13 @@ export function JsonTree({
   value,
   depth = 0,
   defaultExpanded = depth === 0,
+  formatCount,
 }: {
   label?: string
   value: unknown
   depth?: number
   defaultExpanded?: boolean
+  formatCount?: (count: number, isArray: boolean) => string
 }) {
   const isArray = Array.isArray(value)
   const isObject = value !== null && typeof value === "object" && !isArray
@@ -52,6 +56,7 @@ export function JsonTree({
       <div className="font-mono text-xs leading-5" style={{ paddingLeft: depth * 12 }}>
         {label ? (
           <>
+            {/* i18n-exempt: JSON key quotes, syntax rather than prose */}
             <span className="text-chart-4">&quot;{label}&quot;</span>
             <span>: </span>
           </>
@@ -69,10 +74,17 @@ export function JsonTree({
       <div style={{ paddingLeft: depth * 12 }}>
         <CollapsibleTrigger className="flex items-center gap-1 text-xs font-mono hover:text-foreground">
           {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          {/* i18n-exempt: JSON key quotes, syntax rather than prose */}
           {label ? <span className="text-chart-4">&quot;{label}&quot;:</span> : null}
           <span>{wrapperOpen}</span>
-          <span className="text-muted-foreground">{entries.length}</span>
-          <span className="text-muted-foreground">{isArray ? "items" : "keys"}</span>
+          {formatCount ? (
+            <span className="text-muted-foreground">{formatCount(entries.length, isArray)}</span>
+          ) : (
+            <>
+              <span className="text-muted-foreground">{entries.length}</span>
+              <span className="text-muted-foreground">{isArray ? "items" : "keys"}</span>
+            </>
+          )}
         </CollapsibleTrigger>
         <CollapsibleContent className="space-y-1 pt-1">
           {entries.map(([entryLabel, entryValue]) => (
@@ -82,6 +94,7 @@ export function JsonTree({
               value={entryValue}
               depth={depth + 1}
               defaultExpanded={depth === 0}
+              formatCount={formatCount}
             />
           ))}
           <div

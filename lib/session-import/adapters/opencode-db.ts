@@ -28,9 +28,23 @@ export type {
 export function opencodeDataDirs(
   home: string,
   dataDir?: string,
-  platformDataDir?: string
+  platformDataDir?: string,
+  opencodeDb?: string
 ): string[] {
   const out: string[] = []
+  const envDb =
+    opencodeDb ?? (typeof process !== "undefined" ? process.env?.OPENCODE_DB : undefined)
+  const trimmedDb = envDb?.trim()
+  if (trimmedDb && trimmedDb !== ":memory:") {
+    const normalized = trimmedDb.replace(/\\/g, "/")
+    const sep = trimmedDb.includes("\\") ? "\\" : "/"
+    const lastSlash = normalized.lastIndexOf("/")
+    if (lastSlash > 0 && (normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized))) {
+      out.push(trimmedDb.slice(0, lastSlash))
+    } else if (lastSlash === 0 && normalized.startsWith("/")) {
+      out.push(sep)
+    }
+  }
   if (dataDir) out.push(dataDir)
   if (platformDataDir) out.push(platformDataDir)
   if (home) {

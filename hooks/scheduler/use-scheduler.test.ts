@@ -245,4 +245,48 @@ describe("useScheduler", () => {
     jest.advanceTimersByTime(5000)
     expect(storeRef.refreshAll).not.toHaveBeenCalled()
   })
+
+  it("does not recreate BroadcastChannel or reset polling when unrelated store fields update", async () => {
+    storeRef.isInitialized = true
+    storeRef.autoRefreshInterval = 5
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      writable: true,
+      value: false,
+    })
+    const created: Array<{ close: jest.Mock }> = []
+    class FakeChannel {
+      onmessage: ((e: MessageEvent) => void) | null = null
+      close = jest.fn()
+      constructor() {
+        created.push(this)
+      }
+    }
+    Object.defineProperty(globalThis, "BroadcastChannel", {
+      configurable: true,
+      writable: true,
+      value: FakeChannel,
+    })
+    jest.useFakeTimers()
+
+    const { rerender } = renderHook(() => useScheduler())
+    expect(created).toHaveLength(1)
+
+    // Simulate a Zustand state update producing a new store snapshot object
+    // while keeping action references stable.
+    await act(async () => {
+      jest.advanceTimersByTime(3000)
+    })
+    storeRef = { ...storeRef, selectedTaskId: "task-2", isLoading: true }
+    rerender()
+
+    expect(created).toHaveLength(1)
+    expect(created[0].close).not.toHaveBeenCalled()
+
+    // Polling timer was not reset at t=3000ms, so 2000ms more hits the 5s tick.
+    await act(async () => {
+      jest.advanceTimersByTime(2000)
+    })
+    expect(storeRef.refreshAll).toHaveBeenCalledTimes(1)
+  })
 })

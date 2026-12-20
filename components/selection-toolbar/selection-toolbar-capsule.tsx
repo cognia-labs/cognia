@@ -363,7 +363,7 @@ function HoverWidthGhost({
                       {action.hasLocalePicker ? <span>· {localeLabel}</span> : null}
                       {chord ? (
                         <kbd className="px-1 py-px font-mono text-[10px] leading-none">
-                          {formatKeybinding(chord, isMac)}
+                          {formatKeybinding(chord, isMac, "global")}
                         </kbd>
                       ) : null}
                     </span>
@@ -485,7 +485,7 @@ function ActionButton({
               ) : null}
               {chord ? (
                 <kbd className="rounded-control bg-foreground/10 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">
-                  {formatKeybinding(chord, isMac)}
+                  {formatKeybinding(chord, isMac, "global")}
                 </kbd>
               ) : null}
             </motion.span>
@@ -621,7 +621,7 @@ function ActionOverflowPanel({
             // is the registry leaking into product copy.
             hint={
               chord ? (
-                <kbd className="font-mono">{formatKeybinding(chord, isMac)}</kbd>
+                <kbd className="font-mono">{formatKeybinding(chord, isMac, "global")}</kbd>
               ) : (
                 (action.attribution ?? undefined)
               )

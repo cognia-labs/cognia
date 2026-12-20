@@ -62,6 +62,10 @@ jest.mock("@/hooks/shell/use-sidebar-identity", () => ({
   useSidebarIdentity: (active: boolean) => useSidebarIdentity(active),
 }))
 
+const requestCloudSignInMock = jest.fn()
+jest.mock("@/lib/identity/sign-in-request", () => ({
+  requestCloudSignIn: (localAccountId: string) => requestCloudSignInMock(localAccountId),
+}))
 jest.mock("@/components/account/account-manage-dialog", () => ({
   AccountManageDialog: ({ open, initialTab }: { open: boolean; initialTab?: string }) =>
     open ? <div data-testid="manage-dialog" data-initial-tab={initialTab ?? "default"} /> : null,
@@ -259,11 +263,12 @@ describe("RailAccountMenu — the menu", () => {
     expect(screen.queryByTestId("rail-account-usage")).toBeNull()
   })
 
-  it("offers the way into the cloud while the profile is local, opening Identity directly", async () => {
+  it("launches the unified cloud sign-in card directly while the profile is local", async () => {
+    requestCloudSignInMock.mockClear()
     await open()
     fireEvent.click(screen.getByTestId("rail-account-sign-in"))
-    const dialog = await screen.findByTestId("manage-dialog")
-    expect(dialog).toHaveAttribute("data-initial-tab", "identity")
+    expect(requestCloudSignInMock).toHaveBeenCalledWith("a-1")
+    expect(screen.queryByTestId("manage-dialog")).toBeNull()
     expect(routerPush).not.toHaveBeenCalled()
   })
 

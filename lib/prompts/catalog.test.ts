@@ -172,6 +172,16 @@ describe("prompt catalog", () => {
     expect(getPromptDefinition(EXECUTOR_FALLBACK_PROMPT.id)).toBe(EXECUTOR_FALLBACK_PROMPT)
   })
 
+  it("exposes dictation formatting separately from prompt enhancement", () => {
+    expect(getPromptDefinition("completion.dictation.system")).toMatchObject({
+      group: "completion",
+      consumers: ["lib/chat/completion/dictation.ts"],
+      scopes: ["account", "workspace", "session"],
+      hosts: ["app"],
+      activation: "next-operation",
+    })
+  })
+
   it("registers the mounted AI Shell planning and error advisor consumers", () => {
     expect(getPromptDefinition("developer.ai-shell.plan")).toMatchObject({
       consumers: ["lib/terminal/ai-shell/plan-generator.ts"],

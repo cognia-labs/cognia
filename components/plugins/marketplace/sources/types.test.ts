@@ -35,6 +35,8 @@ describe("marketplace source view models", () => {
     // it must stay expressible rather than becoming `undefined`.
     expect(preview.entries[0].version).toBe("")
     expect(preview.owner).toBe("Acme")
+    const pack = { ...entry, kind: "cogpack" } satisfies SourcePreviewEntry
+    expect(pack.kind).toBe("cogpack")
   })
 
   it("keeps `never` distinguishable from a synced-but-empty source", () => {

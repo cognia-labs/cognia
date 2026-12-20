@@ -35,6 +35,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { AssistancePrivacyBar, type AssistancePrivacyBarProps } from "./assistance-privacy-bar"
 import { canLaunch, useRemoteDesktopLaunch } from "@/hooks/remote-desktop/use-remote-desktop-launch"
 import { useRemoteDesktopProviders } from "@/hooks/remote-desktop/use-remote-desktop-providers"
 import {
@@ -64,6 +65,8 @@ import { RemoteDesktopWebviewViewer } from "./remote-desktop-webview-viewer"
 export interface RemoteDesktopViewerPageProps {
   targetsDeps?: RemoteDesktopTargetsDeps
   sessionDeps?: RemoteDesktopSessionDeps
+  /** Optional ADR-0272 F12 persistent assistance privacy bar & channel switches. */
+  assistancePrivacy?: Omit<AssistancePrivacyBarProps, "className">
 }
 
 function Notice({ message }: { message: string }) {
@@ -149,6 +152,7 @@ export function RemoteDesktopViewerPage(props: RemoteDesktopViewerPageProps = {}
 function ViewerSession({
   targetsDeps,
   sessionDeps,
+  assistancePrivacy,
   params,
 }: RemoteDesktopViewerPageProps & { params: ReturnType<typeof parseRemoteDesktopViewerParams> }) {
   const t = useTranslations("remoteDesktop")
@@ -375,6 +379,8 @@ function ViewerSession({
           </AlertDescription>
         </Alert>
       ) : null}
+
+      {assistancePrivacy ? <AssistancePrivacyBar {...assistancePrivacy} className="m-3" /> : null}
 
       <div ref={stage} className="relative min-h-0 flex-1 bg-black">
         {session && connection ? (

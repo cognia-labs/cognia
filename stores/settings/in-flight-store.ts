@@ -17,11 +17,7 @@
 
 import { create } from "zustand"
 
-import {
-  deploymentKeyOf,
-  DEPLOYMENT_MODEL_WILDCARD,
-  providerIdOfDeploymentKey,
-} from "@cognia/provider-types/deployment"
+import { deploymentKeyFor, keyBelongsToProvider } from "./circuit-breaker-store"
 
 /** Optional deployment targeting for `begin`. */
 export interface InFlightBeginOptions {
@@ -43,21 +39,6 @@ interface InFlightState {
   /** Concurrent in-flight turns for one deployment (0 = idle/unknown). */
   getDeploymentInFlight: (deploymentKey: string) => number
   __resetForTesting: () => void
-}
-
-/** Store key for a turn; unencodable ids fall back to the raw providerId. */
-function deploymentKeyFor(providerId: string, opts?: InFlightBeginOptions): string {
-  return (
-    deploymentKeyOf({
-      providerId,
-      modelId: opts?.modelId ?? DEPLOYMENT_MODEL_WILDCARD,
-      ...(opts?.keyId !== undefined ? { keyId: opts.keyId } : {}),
-    }) ?? providerId
-  )
-}
-
-function keyBelongsToProvider(key: string, providerId: string): boolean {
-  return key === providerId || providerIdOfDeploymentKey(key) === providerId
 }
 
 function decremented(counts: Record<string, number>, key: string): Record<string, number> {

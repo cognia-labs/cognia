@@ -1,6 +1,10 @@
 /** @jest-environment jsdom */
 import { act } from "@testing-library/react"
-import type { AppSettings } from "@cognia/agent-config-types"
+import {
+  DEFAULT_UPDATE_CENTER_SETTINGS,
+  DEFAULT_UPDATE_SETTINGS,
+  type AppSettings,
+} from "@cognia/agent-config-types"
 import {
   DEFAULT_SEARCH_PROVIDER_SETTINGS,
   createDefaultSearchUsageEntry,
@@ -641,8 +645,58 @@ describe("save", () => {
     expect(useSettingsStore.getState().settings).toEqual(next)
   })
 
+  function mockUpdaterWrites(initial: AppSettings = baseSettings()) {
+    let row = initial
+    const commit = jest.fn(async (patch: Partial<AppSettings>) => {
+      row = { ...row, ...patch }
+      return row
+    })
+    dbSettings.saveSettings.mockImplementation(async (input) =>
+      commit(typeof input === "function" ? input(row) : input)
+    )
+    return commit
+  }
+
+  it("preserves persisted rollout data and updater preferences when the two controls race", async () => {
+    // The coordinator may have recorded a rollout bucket after the last render.
+    useSettingsStore.setState({ settings: baseSettings() })
+    mockUpdaterWrites(
+      baseSettings({
+        updates: { ...DEFAULT_UPDATE_SETTINGS, useProxy: false },
+        updateCenter: { ...DEFAULT_UPDATE_CENTER_SETTINGS, rolloutBucket: 42 },
+      })
+    )
+
+    const { saveUpdateSettings } = useSettingsStore.getState()
+    await Promise.all([
+      saveUpdateSettings({ updateCenter: { channel: "beta", backgroundDownloadDesktop: true } }),
+      saveUpdateSettings({ checkIntervalMinutes: 15 }),
+    ])
+    const row = useSettingsStore.getState().settings
+    expect(row?.updates).toEqual({
+      ...DEFAULT_UPDATE_SETTINGS,
+      autoDownload: true,
+      useProxy: false,
+      checkIntervalMinutes: 15,
+    })
+    expect(row?.updateCenter).toEqual({
+      ...DEFAULT_UPDATE_CENTER_SETTINGS,
+      channel: "beta",
+      backgroundDownloadDesktop: true,
+      rolloutBucket: 42,
+    })
+    await saveUpdateSettings({ autoDownload: false })
+    const next = useSettingsStore.getState().settings
+    expect(next?.updates?.autoDownload).toBe(false)
+    expect(next?.updateCenter).toMatchObject({
+      channel: "beta",
+      backgroundDownloadDesktop: false,
+      rolloutBucket: 42,
+    })
+  })
+
   it("serializes updater preference patches without losing earlier changes", async () => {
-    dbSettings.saveSettings.mockImplementation(async (patch) => baseSettings(patch))
+    const commit = mockUpdaterWrites()
     useSettingsStore.setState({ settings: baseSettings() })
 
     await act(async () => {
@@ -652,30 +706,24 @@ describe("save", () => {
       ])
     })
 
-    expect(dbSettings.saveSettings).toHaveBeenLastCalledWith({
+    expect(commit).toHaveBeenLastCalledWith({
       updates: expect.objectContaining({ autoDownload: true, checkIntervalMinutes: 15 }),
     })
   })
 
   it("serializes partial updater settings without losing rapid changes", async () => {
-    const initialUpdates = {
-      autoCheck: true,
-      checkIntervalMinutes: 360,
-      autoDownload: false,
-      relaunchAfterInstall: true,
-      requestTimeoutSeconds: 30,
-      useProxy: true,
-    }
-    useSettingsStore.setState({ settings: baseSettings({ updates: initialUpdates }) })
+    const initialUpdates = { ...DEFAULT_UPDATE_SETTINGS }
+    const settings = baseSettings({ updates: initialUpdates })
+    useSettingsStore.setState({ settings })
+    const commit = mockUpdaterWrites(settings)
     let releaseFirst!: () => void
-    dbSettings.saveSettings
-      .mockImplementationOnce(
-        (patch) =>
-          new Promise((resolve) => {
-            releaseFirst = () => resolve(baseSettings(patch))
-          })
-      )
-      .mockImplementationOnce(async (patch) => baseSettings(patch))
+    const write = commit.getMockImplementation()!
+    commit.mockImplementationOnce(
+      (patch) =>
+        new Promise((resolve) => {
+          releaseFirst = () => resolve(write(patch))
+        })
+    )
 
     const first = useSettingsStore.getState().saveUpdateSettings({ autoDownload: true })
     const second = useSettingsStore.getState().saveUpdateSettings({ useProxy: false })
@@ -692,27 +740,21 @@ describe("save", () => {
     await first
     await second
 
-    expect(dbSettings.saveSettings).toHaveBeenNthCalledWith(1, {
+    expect(commit).toHaveBeenNthCalledWith(1, {
       updates: { ...initialUpdates, autoDownload: true },
+      updateCenter: { ...DEFAULT_UPDATE_CENTER_SETTINGS, backgroundDownloadDesktop: true },
     })
-    expect(dbSettings.saveSettings).toHaveBeenNthCalledWith(2, {
+    expect(commit).toHaveBeenNthCalledWith(2, {
       updates: { ...initialUpdates, autoDownload: true, useProxy: false },
     })
   })
 
   it("continues the updater settings queue after a failed write", async () => {
-    const initialUpdates = {
-      autoCheck: true,
-      checkIntervalMinutes: 360,
-      autoDownload: false,
-      relaunchAfterInstall: true,
-      requestTimeoutSeconds: 30,
-      useProxy: true,
-    }
-    useSettingsStore.setState({ settings: baseSettings({ updates: initialUpdates }) })
-    dbSettings.saveSettings
-      .mockRejectedValueOnce(new Error("db unavailable"))
-      .mockImplementationOnce(async (patch) => baseSettings(patch))
+    const initialUpdates = { ...DEFAULT_UPDATE_SETTINGS }
+    const settings = baseSettings({ updates: initialUpdates })
+    useSettingsStore.setState({ settings })
+    const commit = mockUpdaterWrites(settings)
+    commit.mockRejectedValueOnce(new Error("db unavailable"))
 
     await expect(
       useSettingsStore.getState().saveUpdateSettings({ autoDownload: true })
@@ -721,7 +763,7 @@ describe("save", () => {
       useSettingsStore.getState().saveUpdateSettings({ useProxy: false })
     ).resolves.toBeUndefined()
 
-    expect(dbSettings.saveSettings).toHaveBeenLastCalledWith({
+    expect(commit).toHaveBeenLastCalledWith({
       updates: { ...initialUpdates, useProxy: false },
     })
   })

@@ -3,6 +3,7 @@ import type { InstalledRuntime } from "@/lib/ai/agent/external/config/installed-
 import type { PiPackagesSnapshot } from "../host"
 import type { AgentExtensionInventoryResult } from "./bridge"
 import {
+  buildAgentHostCenter,
   collectHostPackages,
   HOST_INVENTORY_COVERAGE,
   loadAgentHostCenter,
@@ -240,5 +241,34 @@ describe("loadAgentHostCenter", () => {
     expect(center.summaries[2].version).toBeNull()
     expect(center.pi).toBeNull()
     expect(center.packages).toHaveLength(1)
+  })
+})
+
+describe("buildAgentHostCenter", () => {
+  it("builds the model from a Pi snapshot already held, without reading anything", () => {
+    const center = buildAgentHostCenter({ inventory, pi: snapshot(), runtimes: null })
+    expect(center.summaries.map((summary) => summary.host)).toEqual([
+      "pi",
+      "claude-code",
+      "codex",
+      "gemini-cli",
+      "opencode",
+      "cursor",
+    ])
+    expect(center.summaries[0]).toMatchObject({ status: "ok", packageCount: 2, managed: true })
+    expect(center.packages).toHaveLength(3)
+    expect(center.pi?.userBaseDir).toBe("/h/.pi/agent")
+  })
+
+  it("marks Pi failed with the read error when there is no snapshot", () => {
+    const center = buildAgentHostCenter({
+      inventory: { ok: false, reason: "desktop-required" },
+      pi: null,
+      piError: "boom",
+      runtimes: null,
+    })
+    expect(center.summaries[0]).toMatchObject({ status: "failed", error: "boom" })
+    expect(center.summaries[1]).toMatchObject({ status: "desktop-required", detected: false })
+    expect(center.packages).toEqual([])
   })
 })

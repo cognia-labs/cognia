@@ -186,22 +186,12 @@ export function sampleMarketplaceSources(): MarketplaceSourceItem[] {
 }
 
 /**
- * Placeholder curated marketplaces for the empty state. These repo references
- * are illustrative — the shipped list lives in
- * `lib/plugin/package/recommended-marketplace-sources.ts` and is empty until
- * real repositories exist.
+ * Curated marketplaces for the sources dialog stories: the shipped list plus a
+ * second, illustrative first-party repository so the list layout is visible.
  */
 export function sampleRecommendedSources(): RecommendedMarketplaceSource[] {
   return [
-    {
-      repoRef: "cognia/plugins",
-      name: "Cognia official plugins",
-      description: "First-party plugins maintained alongside the app.",
-    },
-    {
-      repoRef: "cognia/community-plugins",
-      name: "Community picks",
-      description: "Community-built plugins reviewed for basic quality.",
-    },
+    { repoRef: "cognia-labs/cognia-plugins", name: "Cognia Plugins", kind: "first-party" },
+    { repoRef: "cognia-labs/cognia-labs-extras", name: "Cognia Labs Extras", kind: "first-party" },
   ]
 }

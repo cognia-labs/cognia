@@ -175,6 +175,10 @@ const CursorEffectLayer = dynamic(
   () => import("@/components/appearance/cursor-effect-layer").then((m) => m.CursorEffectLayer),
   { ssr: false }
 )
+const AmbientEffectLayer = dynamic(
+  () => import("@/components/appearance/ambient-effect-layer").then((m) => m.AmbientEffectLayer),
+  { ssr: false }
+)
 const PerfHudMount = dynamic(
   () => import("@/components/providers/initializers/perf-hud-mount").then((m) => m.PerfHudMount),
   { ssr: false }
@@ -517,6 +521,9 @@ export function AppRuntime({
                             </RuntimeInitializerBoundary>
                             <RuntimeInitializerBoundary name="cursor-effect-layer">
                               <CursorEffectLayer />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="ambient-effect-layer">
+                              <AmbientEffectLayer />
                             </RuntimeInitializerBoundary>
                             <RuntimeInitializerBoundary name="capture-mount">
                               <CaptureMount />

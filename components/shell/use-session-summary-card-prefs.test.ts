@@ -4,7 +4,11 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import { useSessionSummaryCardPrefs } from "./use-session-summary-card-prefs"
+import {
+  DEFAULT_EXTRA_SUMMARY_CARD_ROWS,
+  useExtraSummaryRowsStore,
+  useSessionSummaryCardPrefs,
+} from "./use-session-summary-card-prefs"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   DEFAULT_SUMMARY_CARD_ROWS,
@@ -23,12 +27,37 @@ function setStored(sessionSummaryCard?: SessionSummaryCardSettings) {
 beforeEach(() => {
   saveMock.mockClear()
   setStored(undefined)
+  useExtraSummaryRowsStore.setState({ extraRows: {} })
 })
 
 it("resolves the shipped rows when nothing is stored", () => {
   const { result } = renderHook(() => useSessionSummaryCardPrefs())
-  expect(result.current.rows).toEqual(DEFAULT_SUMMARY_CARD_ROWS)
+  expect(result.current.rows).toEqual({
+    ...DEFAULT_SUMMARY_CARD_ROWS,
+    ...DEFAULT_EXTRA_SUMMARY_CARD_ROWS,
+  })
   expect(result.current.isDefault).toBe(true)
+})
+
+it("persists extended UI rows separately without mutating contract settings", async () => {
+  const { result } = renderHook(() => useSessionSummaryCardPrefs())
+  await act(() => result.current.setRow("context", "never"))
+  expect(result.current.rows.context).toBe("never")
+  expect(result.current.isDefault).toBe(false)
+  expect(saveMock).not.toHaveBeenCalled()
+
+  await act(() => result.current.reset())
+  expect(result.current.rows.context).toBe("always")
+  expect(saveMock).toHaveBeenLastCalledWith({ sessionSummaryCard: { rows: {} } })
+})
+
+it("falls back to defaults when persisted extra rows contain invalid values", () => {
+  useExtraSummaryRowsStore.setState({
+    extraRows: { context: "corrupted" as never, environment: "never" },
+  })
+  const { result } = renderHook(() => useSessionSummaryCardPrefs())
+  expect(result.current.rows.context).toBe("always")
+  expect(result.current.rows.environment).toBe("never")
 })
 
 it("reads stored rows over the defaults", () => {

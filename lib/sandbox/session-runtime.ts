@@ -17,7 +17,7 @@ import { transport } from "@/lib/tauri"
 import { localTransport } from "@/lib/tauri/transport-instance"
 import { decodeBase64, encodeBase64 } from "@/lib/share/encoding"
 import type { SandboxFileDownload, SandboxFileInfo } from "@/lib/automation/sandbox-client"
-import { getOsSandboxExec } from "@/lib/sandbox/os-exec-bridge"
+import { getOsSandboxExec, prewarmOsSandbox, releaseOsSandbox } from "@/lib/sandbox/os-exec-bridge"
 import type { SandboxConnectionRow, SandboxSessionBinding } from "@/types/sandbox"
 
 import { validateSandboxSessionBinding } from "./binding"
@@ -83,7 +83,11 @@ export interface SandboxSessionRuntimeDeps {
    * with a sandbox pool, absent everywhere else, where the tier refuses.
    */
   getContainerAdapter?(): MicrovmExecAdapter | null
-  executeOsSandbox(payload: MicrovmExecPayload): Promise<MicrovmResult>
+  executeOsSandbox(
+    payload: MicrovmExecPayload,
+    onFirstOutput?: () => void,
+    runtimeRef?: SandboxRuntimeRef
+  ): Promise<MicrovmResult>
   makeRef(): SandboxRuntimeRef
   recordAudit?(row: AutomationAuditLogRow): Promise<void>
 }
@@ -464,6 +468,14 @@ export class SandboxSessionRuntime {
     this.activeBySession.set(input.sessionId, ref)
     if (record.lume) this.startLumeHeartbeat(record)
     this.retireRecord(previousRef)
+    if (
+      !osSandboxExecOverride &&
+      record.sandboxEnabled &&
+      record.binding.shellTier === "os" &&
+      record.workspaceRoot
+    ) {
+      prewarmOsSandbox(ref, record.workspaceRoot)
+    }
     return ref
   }
 
@@ -579,6 +591,7 @@ export class SandboxSessionRuntime {
     const record = this.records.get(ref)
     if (!record) return
     this.records.delete(ref)
+    if (record.binding.shellTier === "os") releaseOsSandbox(ref)
     if (!record.lume && !adapterTier(record.binding.shellTier)) return
     if (!record.lume && !record.tierAdapter?.release) return
     this.cleanupByRef.set(ref, record)
@@ -653,7 +666,7 @@ export class SandboxSessionRuntime {
   async executeSandbox(
     ref: SandboxRuntimeRef,
     payload: MicrovmExecPayload,
-    options?: { signal?: AbortSignal; executionRunId?: string }
+    options?: { signal?: AbortSignal; executionRunId?: string; onFirstOutput?: () => void }
   ): Promise<MicrovmResult> {
     options?.signal?.throwIfAborted()
     const record = this.requireRecord(ref)
@@ -750,7 +763,11 @@ export class SandboxSessionRuntime {
             if (!hostExecuted) return this.deps.executeOsSandbox(payload)
             const started = Date.now()
             try {
-              const result = await this.deps.executeOsSandbox(payload)
+              const result = await this.deps.executeOsSandbox(
+                payload,
+                options?.onFirstOutput,
+                ref === HOST_FALLBACK_RUNTIME_REF ? undefined : ref
+              )
               this.recordTierAudit(payload, {
                 tier: "os",
                 provider: "cognia-sandbox-exec",
@@ -1171,6 +1188,7 @@ export class SandboxSessionRuntime {
     const owned = [...this.records.values()].filter((record) => record.sessionId === sessionId)
     for (const record of owned) {
       this.records.delete(record.ref)
+      if (record.binding.shellTier === "os") releaseOsSandbox(record.ref)
       if (record.lume || (adapterTier(record.binding.shellTier) && record.tierAdapter?.release)) {
         this.cleanupByRef.set(record.ref, record)
       }
@@ -1470,7 +1488,17 @@ function defaultMicrovmAdapter(): MicrovmExecAdapter | null {
   return getMicrovmExec()
 }
 
-async function executeOsSandbox(payload: MicrovmExecPayload): Promise<MicrovmResult> {
+async function executeOsSandbox(
+  payload: MicrovmExecPayload,
+  onFirstOutput?: () => void,
+  runtimeRef?: SandboxRuntimeRef
+): Promise<MicrovmResult> {
+  const hostExecutor = getOsSandboxExec()
+  if (!osSandboxExecOverride && hostExecutor?.acceptsTextStdin) {
+    return runtimeRef
+      ? hostExecutor.execute(payload, onFirstOutput, runtimeRef)
+      : hostExecutor.execute(payload, onFirstOutput)
+  }
   const osPayload = {
     ...payload,
     command: {
@@ -1489,9 +1517,8 @@ async function executeOsSandbox(payload: MicrovmExecPayload): Promise<MicrovmRes
   // its stdio transport refuses the name outright. Preferring the registered
   // one is the whole difference between the OS tier existing on that host and
   // not. The desktop registers none and keeps the `invoke` path.
-  const hostExecutor = getOsSandboxExec()
   if (hostExecutor) {
-    return hostExecutor.execute(osPayload as unknown as MicrovmExecPayload)
+    return hostExecutor.execute(osPayload as unknown as MicrovmExecPayload, onFirstOutput)
   }
   try {
     return await transport.call<MicrovmResult>(

@@ -119,6 +119,25 @@ describe("settingsFromPi", () => {
     for (const draft of drafts.filter((d) => !d.supported)) {
       expect(draft.warnings.length).toBeGreaterThan(0)
     }
+
+    const pi110Drafts = settingsFromPi(
+      {},
+      {
+        modelThinkingLevels: { "openai/gpt-6.3-astra": "high" },
+        transport: "websocket",
+        httpProxy: "http://127.0.0.1:7890",
+        sessionShareDestination: "radius",
+        tuiMode: "fullscreen",
+      }
+    )
+    expect(pi110Drafts.map((d) => d.key)).toEqual([
+      "modelThinkingLevels",
+      "transport",
+      "httpProxy",
+      "sessionShareDestination",
+      "tuiMode",
+    ])
+    expect(pi110Drafts.every((d) => !d.supported)).toBe(true)
   })
 
   it("does not import project trust and explains how to configure confinement manually", () => {

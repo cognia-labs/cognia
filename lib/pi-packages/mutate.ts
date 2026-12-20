@@ -20,7 +20,7 @@
  * two paths are equivalent.
  */
 
-import { piPackageIdentity } from "./identity"
+import { parsePiSource, piPackageIdentity } from "./identity"
 import { piPackageSourceString, type PiPackageScope, type PiPackageSource } from "./types"
 
 export type PiMutationKind = "install" | "remove" | "update"
@@ -60,30 +60,56 @@ export interface PiCliAvailability {
 /**
  * Decide how to carry out a mutation. Pure.
  *
- * `-l`/`--local` is Pi's project-scope flag; omitting it targets user scope.
- * There is no `--global` flag — user scope is the default.
+ * Pi 1.10.0 CLI rules:
+ * - `-l`/`--local` is only valid for `install` and `remove` (never `update`);
+ *   project-scope commands run non-interactively also pass `--approve` so Pi
+ *   does not fail on an untrusted project's `.pi/settings.json`.
+ * - `pi update --extension <spec>` skips exact-pinned npm specs, so updating
+ *   a pinned npm package uses `pi install <spec>` instead.
  */
+/** `--agent-dir` was introduced in Pi 1.7.0; avoid emitting it on older CLIs. */
+function supportsAgentDirFlag(version: string | undefined): boolean {
+  if (!version) return true
+  const match = /^(\d+)\.(\d+)/.exec(version.trim().replace(/^v/, ""))
+  if (!match) return true
+  const major = Number.parseInt(match[1]!, 10)
+  const minor = Number.parseInt(match[2]!, 10)
+  return major > 1 || (major === 1 && minor >= 7)
+}
+
 export function planPiMutation(
   request: PiMutationRequest,
   cli: PiCliAvailability,
-  osFamily?: string
+  osFamily?: string,
+  options?: { agentDir?: string }
 ): PiMutationPlan {
   if (!cli.available) {
     return { strategy: "settings-edit", degradedReason: "pi-unavailable" }
   }
 
-  const scopeFlag = request.scope === "project" ? " -l" : ""
+  const agentDirFlag =
+    options?.agentDir && supportsAgentDirFlag(cli.version)
+      ? ` --agent-dir ${shellQuote(options.agentDir, osFamily)}`
+      : ""
+  const pi = `pi${agentDirFlag}`
+  const localFlags = request.scope === "project" ? " -l --approve" : ""
+  const approveFlag = request.scope === "project" ? " --approve" : ""
   const spec = shellQuote(request.spec, osFamily)
 
   switch (request.kind) {
     case "install":
-      return { strategy: "pi-cli", command: `pi install ${spec}${scopeFlag}` }
+      return { strategy: "pi-cli", command: `${pi} install ${spec}${localFlags}` }
     case "remove":
-      return { strategy: "pi-cli", command: `pi remove ${spec}${scopeFlag}` }
-    case "update":
-      // `pi update --extensions` deliberately skips exact-pinned specs, so a
-      // pinned package must be updated by name via --extension.
-      return { strategy: "pi-cli", command: `pi update --extension ${spec}${scopeFlag}` }
+      return { strategy: "pi-cli", command: `${pi} remove ${spec}${localFlags}` }
+    case "update": {
+      const parsed = parsePiSource(request.spec)
+      // Pi's `update --extension` skips exact-pinned npm specs (and rejects
+      // `-l`). Moving a pinned npm spec to a new version uses `pi install`.
+      if (parsed.kind === "npm" && parsed.version) {
+        return { strategy: "pi-cli", command: `${pi} install ${spec}${localFlags}` }
+      }
+      return { strategy: "pi-cli", command: `${pi} update --extension ${spec}${approveFlag}` }
+    }
   }
 }
 

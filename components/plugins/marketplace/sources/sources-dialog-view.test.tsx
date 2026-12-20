@@ -13,7 +13,7 @@ const SOURCE: MarketplaceSourceItem = {
 }
 
 const RECOMMENDED: RecommendedMarketplaceSource[] = [
-  { repoRef: "beta/labs", name: "Beta Labs", description: "Community picks." },
+  { repoRef: "beta/labs", name: "Beta Labs", kind: "first-party" },
 ]
 
 type Props = React.ComponentProps<typeof PluginMarketplaceSourcesDialogView>

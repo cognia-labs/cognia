@@ -94,6 +94,15 @@ export const PI_CONFIG_TEMPLATES: Readonly<Record<string, unknown>> = {
   },
 }
 
+/** Full npm package name (`@scope/name` or `name`) without `npm:` prefix or version pin. */
+function npmPackageName(spec: string): string | null {
+  if (!spec.startsWith("npm:")) return null
+  const withoutPrefix = spec.slice("npm:".length)
+  const at = withoutPrefix.lastIndexOf("@")
+  const name = at > 0 ? withoutPrefix.slice(0, at) : withoutPrefix
+  return name || null
+}
+
 /**
  * The config file a package writes, as a basename without `.json`.
  *
@@ -102,19 +111,21 @@ export const PI_CONFIG_TEMPLATES: Readonly<Record<string, unknown>> = {
  * null for git and local specs, where there is no name to derive from.
  */
 export function piConfigBasename(spec: string): string | null {
-  if (!spec.startsWith("npm:")) return null
-  const withoutPrefix = spec.slice("npm:".length)
-  // Strip the version pin before the scope, so `@a/b@1.0.0` → `@a/b`.
-  const at = withoutPrefix.lastIndexOf("@")
-  const name = at > 0 ? withoutPrefix.slice(0, at) : withoutPrefix
+  const name = npmPackageName(spec)
+  if (!name) return null
   const unscoped = name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name
   return unscoped || null
 }
 
 /** Reviewed defaults for a spec, or null when none were recorded. */
 export function piConfigTemplateFor(spec: string): unknown | null {
+  const fullName = npmPackageName(spec)
   const basename = piConfigBasename(spec)
-  if (!basename) return null
+  if (!fullName || !basename) return null
+  // Three unrelated packages share the unscoped name `pi-subagents`
+  // (`@narumitw/pi-subagents`, `pi-subagents`, `@gotgenes/pi-subagents`). The
+  // reviewed `pi-subagents.json` template belongs strictly to `@narumitw/pi-subagents`.
+  if (basename === "pi-subagents" && fullName !== "@narumitw/pi-subagents") return null
   // `pi-permission-modes` writes `permission-mode.json` — singular, and not
   // derivable from the package name. Special-cased rather than guessed.
   const key = basename === "pi-permission-modes" ? "permission-mode" : basename
@@ -123,8 +134,10 @@ export function piConfigTemplateFor(spec: string): unknown | null {
 
 /** The absolute path a package's config file lives at, given Pi's agent dir. */
 export function piConfigPath(agentDir: string, spec: string): string | null {
+  const fullName = npmPackageName(spec)
   const basename = piConfigBasename(spec)
-  if (!basename) return null
+  if (!fullName || !basename) return null
+  if (basename === "pi-subagents" && fullName !== "@narumitw/pi-subagents") return null
   const key = basename === "pi-permission-modes" ? "permission-mode" : basename
   return `${agentDir.replace(/[\\/]+$/, "")}/${key}.json`
 }

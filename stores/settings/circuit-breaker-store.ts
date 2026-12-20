@@ -30,7 +30,6 @@ import {
   DEFAULT_CIRCUIT_BREAKER_CONFIG,
   INITIAL_CIRCUIT_BREAKER_STATE,
   type CircuitBreakerConfig,
-  type CircuitBreakerRecordOptions,
   type CircuitBreakerStateValue,
   type CircuitBreakerStoreState,
   type ProviderCircuitBreaker,
@@ -51,7 +50,10 @@ interface CircuitBreakerStore extends CircuitBreakerStoreState {
 }
 
 /** Store key for a record; unencodable ids fall back to the raw providerId. */
-function deploymentKeyFor(providerId: string, opts?: CircuitBreakerRecordOptions): string {
+export function deploymentKeyFor(
+  providerId: string,
+  opts?: { modelId?: string; keyId?: string }
+): string {
   return (
     deploymentKeyOf({
       providerId,
@@ -61,7 +63,7 @@ function deploymentKeyFor(providerId: string, opts?: CircuitBreakerRecordOptions
   )
 }
 
-function keyBelongsToProvider(key: string, providerId: string): boolean {
+export function keyBelongsToProvider(key: string, providerId: string): boolean {
   return key === providerId || providerIdOfDeploymentKey(key) === providerId
 }
 

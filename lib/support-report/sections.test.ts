@@ -10,6 +10,21 @@ const getDiagnostics = jest.fn(async (): Promise<unknown> => ({
 jest.mock("@/lib/native/local-runtime", () => ({
   getLocalRuntimeDiagnostics: () => getDiagnostics(),
 }))
+jest.mock("@/lib/network/network-snapshot", () => ({
+  gatherNetworkSnapshot: jest.fn(async () => ({
+    schemaVersion: 1,
+    capturedAt: 100,
+    connected: true,
+    reachability: "online-verified",
+    connectionType: "wifi",
+    metered: false,
+    saveData: false,
+    interfaces: [{ name: "en0", kind: "wifi", rxBytes: 0, txBytes: 0, ipv4: ["192.168.1.55"] }],
+    activeTunnels: [{ name: "utun4", kind: "tun" }],
+    dnsServers: ["1.1.1.1"],
+    systemProxy: { source: "macos-scutil", enabled: true, bypass: [] },
+  })),
+}))
 const listCrashReports = jest.fn(async (): Promise<unknown[]> => [])
 jest.mock("@/lib/native/crash-reports", () => ({
   listCrashReports: () => listCrashReports(),
@@ -65,7 +80,7 @@ beforeEach(() => {
 describe("availability", () => {
   it("offers only sections that can say something for the context", () => {
     const ids = listAvailableSupportReportSections(baseCtx).map((s) => s.id)
-    expect(ids).toEqual(["description", "app", "runtime"])
+    expect(ids).toEqual(["description", "app", "runtime", "network"])
   })
 
   it("adds error / diagnostic / conversation when the context carries them", () => {
@@ -75,7 +90,15 @@ describe("availability", () => {
       diagnostic: { code: "sidecarCrashed" },
       conversationSummary: "User: it broke",
     }).map((s) => s.id)
-    expect(ids).toEqual(["description", "error", "diagnostic", "conversation", "app", "runtime"])
+    expect(ids).toEqual([
+      "description",
+      "error",
+      "diagnostic",
+      "conversation",
+      "app",
+      "runtime",
+      "network",
+    ])
   })
 
   it("offers recent errors once the ring buffer has entries", () => {
@@ -102,7 +125,12 @@ describe("availability", () => {
   })
 
   it("defaults include every pinned and default-on section", () => {
-    expect(defaultSupportReportSectionIds(baseCtx)).toEqual(["description", "app", "runtime"])
+    expect(defaultSupportReportSectionIds(baseCtx)).toEqual([
+      "description",
+      "app",
+      "runtime",
+      "network",
+    ])
   })
 })
 
@@ -146,10 +174,28 @@ describe("collectors", () => {
     expect(await section("diagnostic").collect(baseCtx)).toBeNull()
   })
 
-  it("runtime serialises the snapshot and yields null when unavailable", async () => {
-    expect(await section("runtime").collect(baseCtx)).toContain('"appVersion": "9.9.9"')
+  it("runtime serialises and scrubs hostnames from the snapshot, yielding null when unavailable (S9)", async () => {
+    getDiagnostics.mockResolvedValueOnce({
+      status: "ok",
+      appVersion: "9.9.9",
+      hostname: "Alice-MBP.local",
+      dataDir: "/Users/alice/Library/Cognia",
+    })
+    const out = await section("runtime").collect(baseCtx)
+    expect(out).toContain('"appVersion": "9.9.9"')
+    expect(out).toContain("[REDACTED_HOST]")
+    expect(out).not.toContain("Alice-MBP")
+    expect(out).not.toContain("/Users/alice")
     getDiagnostics.mockRejectedValueOnce(new Error("no ipc"))
     expect(await section("runtime").collect(baseCtx)).toBeNull()
+  })
+
+  it("network collects redacted connectivity, proxy presence, tunnels, and DNS (N12)", async () => {
+    const out = await section("network").collect(baseCtx)
+    expect(out).toContain('"reachability": "online-verified"')
+    expect(out).toContain('"utun4"')
+    expect(out).toContain("192.168.x.x")
+    expect(out).not.toContain("192.168.1.55")
   })
 
   it("recentErrors lists entries and yields null when empty", async () => {

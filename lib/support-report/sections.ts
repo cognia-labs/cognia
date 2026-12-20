@@ -14,7 +14,13 @@
 
 import { getRecentErrorLogs } from "@cognia/logging/recent-errors"
 import { getLocalRuntimeDiagnostics } from "@/lib/native/local-runtime"
+import { gatherNetworkSnapshot } from "@/lib/network/network-snapshot"
 import { isCapacitor, isTauri } from "@/lib/platform/detect"
+import {
+  REDACTED_HOST,
+  redactDiagnosticsText,
+  redactIpAddress,
+} from "@/lib/security/redact-diagnostics"
 
 import { formatDiagnostics, gatherDiagnostics } from "./app-facts"
 import type { SupportReportContext, SupportReportSectionSpec } from "./types"
@@ -102,7 +108,49 @@ const runtime: SupportReportSectionSpec = {
   isAvailable: () => true,
   collect: async () => {
     const snapshot = await getLocalRuntimeDiagnostics().catch(() => null)
-    return snapshot ? fence("json", JSON.stringify(snapshot, null, 2)) : null
+    if (!snapshot) return null
+    const rawHost =
+      typeof snapshot.hostname === "string" && snapshot.hostname.length > 0
+        ? snapshot.hostname
+        : null
+    const sanitized = rawHost ? { ...snapshot, hostname: REDACTED_HOST } : snapshot
+    return fence(
+      "json",
+      redactDiagnosticsText(JSON.stringify(sanitized, null, 2), { hostname: rawHost })
+    )
+  },
+}
+
+const network: SupportReportSectionSpec = {
+  id: "network",
+  labelKey: "network.label",
+  descriptionKey: "network.description",
+  heading: "Network diagnostics",
+  pinned: false,
+  defaultIncluded: true,
+  sensitive: true,
+  isAvailable: () => true,
+  collect: async () => {
+    const snap = await gatherNetworkSnapshot().catch(() => null)
+    if (!snap) return null
+    const payload = {
+      connected: snap.connected,
+      reachability: snap.reachability,
+      connectionType: snap.connectionType,
+      metered: snap.metered,
+      saveData: snap.saveData,
+      systemProxy: snap.systemProxy
+        ? { source: snap.systemProxy.source, enabled: snap.systemProxy.enabled }
+        : null,
+      activeTunnels: snap.activeTunnels.map((t) => ({ name: t.name, kind: t.kind })),
+      dnsServers: snap.dnsServers,
+      interfaces: snap.interfaces.map((i) => ({
+        name: i.name,
+        kind: i.kind,
+        ipv4: (i.ipv4 ?? []).map(redactIpAddress),
+      })),
+    }
+    return fence("json", redactDiagnosticsText(JSON.stringify(payload, null, 2)))
   },
 }
 
@@ -182,6 +230,7 @@ export const BUILTIN_SUPPORT_REPORT_SECTIONS: readonly SupportReportSectionSpec[
   conversation,
   app,
   runtime,
+  network,
   recentErrors,
   crashReports,
   sync,

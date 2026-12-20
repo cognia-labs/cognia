@@ -1,6 +1,11 @@
 import { APP_VERSION } from "@/lib/app-version"
 
-import { formatDiagnostics, gatherDiagnostics, type DiagnosticsFacts } from "./app-facts"
+import {
+  formatDiagnostics,
+  gatherDiagnostics,
+  redactHomePath,
+  type DiagnosticsFacts,
+} from "./app-facts"
 
 function facts(overrides: Partial<DiagnosticsFacts> = {}): DiagnosticsFacts {
   return {
@@ -44,5 +49,24 @@ describe("gatherDiagnostics (live)", () => {
     expect(typeof live.react).toBe("string")
     expect(typeof live.platform).toBe("string")
     expect(formatDiagnostics(live)).toContain(`Cognia ${APP_VERSION}`)
+  })
+})
+
+describe("redactHomePath", () => {
+  it("scrubs macOS, Linux, Windows, extended-length, and embedded error home paths (G03)", () => {
+    expect(redactHomePath("/Users/alice/Library/Application Support/Cognia")).toBe(
+      "~/Library/Application Support/Cognia"
+    )
+    expect(redactHomePath("/private/Users/alice/tmp/log.txt")).toBe("~/tmp/log.txt")
+    expect(redactHomePath("/home/bob/.config/cognia")).toBe("~/.config/cognia")
+    expect(redactHomePath("C:\\Users\\alice\\AppData\\Roaming\\Cognia")).toBe(
+      "~\\AppData\\Roaming\\Cognia"
+    )
+    expect(redactHomePath("\\\\?\\C:\\Users\\alice\\AppData\\Roaming\\Cognia")).toBe(
+      "~\\AppData\\Roaming\\Cognia"
+    )
+    expect(redactHomePath("Failed to open /Users/alice/Documents/secret.db: EACCES")).toBe(
+      "Failed to open ~/Documents/secret.db: EACCES"
+    )
   })
 })

@@ -204,7 +204,7 @@ function slugId(raw: string): string {
  * each window `{ used_percent, window_minutes, resets_at(unix s) }`.
  * primary → 5h session, secondary → weekly.
  */
-export function parseWhamUsage(body: string, now: number): LimitsMeter[] {
+export function parseWhamUsage(body: string, now: number, accountId = ""): LimitsMeter[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(body)
@@ -287,8 +287,10 @@ export function parseWhamUsage(body: string, now: number): LimitsMeter[] {
       meters.push(
         balanceMeter(
           {
-            provider: "codex",
-            source: "api",
+            providerKey: "codex",
+            accountId,
+            kind: "credit",
+            raw: credits,
             remaining,
             unit: "credits",
             fetchedAt: now,
@@ -388,7 +390,7 @@ export const codexLimitsSource: LimitsSource = {
 
     // Prefer the real wham/usage layout; fall back to the legacy shape so a
     // relay reporting `{ primary, secondary }` still resolves.
-    const meters = parseWhamUsage(result.body, ctx.now)
+    const meters = parseWhamUsage(result.body, ctx.now, ctx.accountId)
     const resolved = meters.length > 0 ? meters : parseCodexWindows(result.body, ctx.now)
     if (resolved.length === 0) return null
 

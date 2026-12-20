@@ -26,6 +26,7 @@ import type {
   OnboardingProfile,
   OnboardingMode,
   OnboardingStepId,
+  UpdateCenterSettings,
   UpdateSettings,
   WebReaderSettingsV1,
   WebReaderId,
@@ -35,6 +36,7 @@ import type {
 import { freshInstallWebReader, normalizeWebReaderSettings } from "@/lib/web/reader/reader-settings"
 import {
   DEFAULT_BUILTIN_TOOLS,
+  DEFAULT_UPDATE_CENTER_SETTINGS,
   DEFAULT_UPDATE_SETTINGS,
   initialOnboardingProgress,
 } from "@cognia/agent-config-types"
@@ -230,7 +232,9 @@ interface SettingsState {
   load: () => Promise<void>
   save: (patch: Partial<Omit<AppSettings, "id">>) => Promise<void>
   /** Serialize partial updater preference writes so rapid controls cannot overwrite each other. */
-  saveUpdateSettings: (patch: Partial<UpdateSettings>) => Promise<void>
+  saveUpdateSettings: (
+    patch: Partial<UpdateSettings> | { updateCenter: Partial<UpdateCenterSettings> }
+  ) => Promise<void>
   /**
    * Restore settings to their defaults. With `keys`, resets just those keys
    * (per-section reset); without, resets all preferences but keeps credentials
@@ -1120,15 +1124,30 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     saveUpdateSettings: (patch) => {
       const task = updateSettingsSaveQueue
         .catch(() => undefined)
-        .then(() =>
-          get().save({
-            updates: {
-              ...DEFAULT_UPDATE_SETTINGS,
-              ...get().settings?.updates,
-              ...patch,
-            },
+        .then(async () => {
+          // Merge inside the database write queue. The coordinator can persist
+          // a rollout bucket or snapshots while a settings screen is open.
+          const next = await saveSettings((current) => {
+            const updates = { ...DEFAULT_UPDATE_SETTINGS, ...current.updates }
+            const updateCenter = { ...DEFAULT_UPDATE_CENTER_SETTINGS, ...current.updateCenter }
+            if ("updateCenter" in patch) {
+              const { backgroundDownloadDesktop } = patch.updateCenter
+              return {
+                updateCenter: { ...updateCenter, ...patch.updateCenter },
+                ...(backgroundDownloadDesktop !== undefined && {
+                  updates: { ...updates, autoDownload: backgroundDownloadDesktop },
+                }),
+              }
+            }
+            return {
+              updates: { ...updates, ...patch },
+              ...(patch.autoDownload !== undefined && {
+                updateCenter: { ...updateCenter, backgroundDownloadDesktop: patch.autoDownload },
+              }),
+            }
           })
-        )
+          set({ settings: next })
+        })
       updateSettingsSaveQueue = task
       return task
     },
@@ -2294,8 +2313,24 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       // applier reverts to no-background instead of dangling on a missing id.
       const background = { ...DEFAULT_BACKGROUND_SETTINGS, ...(cur?.background ?? {}) }
       const patch: Partial<AppSettings> = { wallpapers: filtered }
-      if (background.activeId === id) {
-        patch.background = { ...background, activeId: null, enabled: false }
+      const pairedLight = background.activeIds?.light === id ? null : background.activeIds?.light
+      const pairedDark = background.activeIds?.dark === id ? null : background.activeIds?.dark
+      const pairedTouched =
+        background.activeIds !== undefined &&
+        (background.activeIds.light === id || background.activeIds.dark === id)
+      if (background.activeId === id || pairedTouched) {
+        const nextActiveIds =
+          pairedLight || pairedDark
+            ? { light: pairedLight ?? null, dark: pairedDark ?? null }
+            : undefined
+        const nextActiveId =
+          background.activeId === id ? (pairedDark ?? pairedLight ?? null) : background.activeId
+        patch.background = {
+          ...background,
+          activeId: nextActiveId,
+          activeIds: nextActiveIds,
+          enabled: nextActiveId !== null,
+        }
       }
       const next = await saveSettings(patch)
       set({ settings: next })
@@ -2304,10 +2339,11 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     setActiveWallpaper: async (id) => {
       const cur = get().settings
       const background = { ...DEFAULT_BACKGROUND_SETTINGS, ...(cur?.background ?? {}) }
-      // Activating a wallpaper auto-enables the background; passing null
-      // disables it. This matches the "single switch" mental model in the UI.
+      // Activating a single wallpaper auto-enables the background and clears
+      // any paired `activeIds` from a previous theme pack so the explicit pick
+      // always takes effect immediately. Passing null disables it.
       const next = await saveSettings({
-        background: { ...background, activeId: id, enabled: id !== null },
+        background: { ...background, activeId: id, activeIds: undefined, enabled: id !== null },
       })
       set({ settings: next })
     },

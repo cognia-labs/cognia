@@ -5,6 +5,7 @@ import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
 const preview = jest.fn()
 const commitPreview = jest.fn()
 const add = jest.fn()
+const subscribe = jest.fn()
 const remove = jest.fn()
 const refresh = jest.fn()
 const refreshSource = jest.fn()
@@ -17,6 +18,7 @@ jest.mock("@/hooks/plugins/use-github-marketplace-sources", () => ({
     preview,
     commitPreview,
     add,
+    subscribe,
     remove,
     refresh,
     refreshSource,
@@ -34,7 +36,7 @@ jest.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...
 
 jest.mock("@/lib/plugin/package/recommended-marketplace-sources", () => ({
   RECOMMENDED_MARKETPLACE_SOURCES: [
-    { repoRef: "beta/labs", name: "Beta Labs", description: "Community picks." },
+    { repoRef: "beta/labs", name: "Beta Labs", kind: "first-party" },
   ],
 }))
 
@@ -66,6 +68,7 @@ describe("PluginMarketplaceSourcesDialog", () => {
     preview.mockReset()
     commitPreview.mockReset().mockResolvedValue(undefined)
     add.mockReset()
+    subscribe.mockReset()
     remove.mockReset()
     refresh.mockReset().mockResolvedValue(undefined)
     refreshSource.mockReset()
@@ -80,6 +83,21 @@ describe("PluginMarketplaceSourcesDialog", () => {
     fireEvent.click(screen.getByTestId("marketplace-source-preview-submit"))
     expect(screen.getByRole("alert")).toHaveTextContent("Please enter a repository.")
     expect(preview).not.toHaveBeenCalled()
+  })
+
+  it("previews a Cogpack-only catalog before adding it", async () => {
+    preview.mockResolvedValue({
+      ...CATALOG,
+      entries: [],
+      cogpacks: [{ id: "acme/plugins:writer", name: "Writer" }],
+    })
+    renderDialog()
+    type("acme/plugins")
+    fireEvent.click(screen.getByTestId("marketplace-source-preview-submit"))
+    expect(await screen.findByText("Writer")).toBeInTheDocument()
+    expect(screen.getByText("1 Cogpack")).toBeInTheDocument()
+    expect(screen.queryByText(/lists no plugins yet/)).toBeNull()
+    expect(commitPreview).not.toHaveBeenCalled()
   })
 
   it("previews the catalog, then commits it without re-fetching", async () => {
@@ -191,6 +209,16 @@ describe("PluginMarketplaceSourcesDialog", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("API 403")
   })
 
+  // The recommended repository has no catalog until a cognia-plugins release
+  // publishes one; its row says so in the person's language.
+  it("words a missing catalog instead of echoing the reader's English", () => {
+    sources = [row({ lastError: "no marketplace.json found in this repository" })]
+    renderDialog()
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "No marketplace.json yet. It is listed as soon as the repository publishes one."
+    )
+  })
+
   it("reads a row with no health fields as never synced", () => {
     sources = [row()]
     renderDialog()
@@ -236,18 +264,25 @@ describe("PluginMarketplaceSourcesDialog", () => {
     expect(remove).toHaveBeenCalledWith("acme/plugins")
   })
 
-  it("adds a curated source in one click", async () => {
-    add.mockResolvedValue(undefined)
+  // Subscribing does not require a catalog: a recommended repository that has
+  // not published one yet is still saved, and its row reports what the first
+  // sync found.
+  it("subscribes to a curated source in one click, without validating a catalog", async () => {
+    subscribe.mockResolvedValue(undefined)
     renderDialog()
+    expect(screen.getByTestId("marketplace-recommended-beta/labs")).toHaveTextContent(
+      "First-party plugins and cogpacks, maintained by the Cognia team."
+    )
     fireEvent.click(
       screen.getByTestId("marketplace-recommended-beta/labs").querySelector("button")!
     )
-    await waitFor(() => expect(add).toHaveBeenCalledWith("beta/labs"))
+    await waitFor(() => expect(subscribe).toHaveBeenCalledWith("beta/labs"))
+    expect(add).not.toHaveBeenCalled()
   })
 
   // This path has no preview card, so the failure has nowhere inline to live.
   it("toasts when a curated add fails", async () => {
-    add.mockRejectedValue(new Error("rate limited"))
+    subscribe.mockRejectedValue(new Error("rate limited"))
     renderDialog()
     fireEvent.click(
       screen.getByTestId("marketplace-recommended-beta/labs").querySelector("button")!

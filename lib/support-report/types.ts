@@ -14,7 +14,7 @@
 
 /** Which UI surface asked for the report. Drives telemetry + section defaults. */
 export type SupportReportSurface =
-  "chat" | "mobile" | "error-page" | "notification" | "diagnostic" | "tray"
+  "chat" | "mobile" | "error-page" | "notification" | "diagnostic" | "tray" | "about"
 
 /** Serialisable error facts — a `DOMException`, `Error`, or boundary digest. */
 export interface SupportReportError {

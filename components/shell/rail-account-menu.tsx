@@ -54,6 +54,7 @@ import {
 import { RuntimeTargetMenuSection } from "@/components/account/runtime-target-menu-section"
 import { SidebarOrgSection } from "@/components/shell/sidebar-org-section"
 import { unlocksWithoutPrompt } from "@/lib/accounts/desktop-local-account"
+import { requestCloudSignIn } from "@/lib/identity/sign-in-request"
 import { useSidebarIdentity } from "@/hooks/shell/use-sidebar-identity"
 import { avatarColor } from "@/lib/ui/avatar"
 import { cn } from "@/lib/utils"
@@ -343,8 +344,12 @@ export function RailAccountMenu({ className }: { className?: string }) {
               label={t("signIn")}
               onClick={() => {
                 setOpen(false)
-                setManageTab("identity")
-                setManageOpen(true)
+                if (activeAccount) {
+                  requestCloudSignIn(activeAccount.id)
+                } else {
+                  setManageTab("identity")
+                  setManageOpen(true)
+                }
               }}
               testId="rail-account-sign-in"
             />

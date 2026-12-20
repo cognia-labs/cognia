@@ -121,7 +121,7 @@ describe("runPiMutation", () => {
       { cwd: "/repo", cli: CLI },
       deps({ exec })
     )
-    expect(exec).toHaveBeenCalledWith("pi install npm:a -l", "/repo", expect.any(Number))
+    expect(exec).toHaveBeenCalledWith("pi install npm:a -l --approve", "/repo", expect.any(Number))
   })
 
   it("fails a project mutation with no workspace open", async () => {
@@ -275,5 +275,27 @@ describe("setPiPackageEnabled", () => {
   it("refuses project scope with no workspace open", async () => {
     const result = await setPiPackageEnabled("npm:a", "project", false, { cwd: null }, deps())
     expect(result.ok).toBe(false)
+  })
+
+  it("matches relative local specs against the scope baseDir in setPiPackageEnabled and fallback runPiMutation", async () => {
+    const writeProject = jest.fn(async () => ({ path: "/repo/.pi/settings.json" }))
+    const toggle = await setPiPackageEnabled(
+      "/repo/.pi/ext",
+      "project",
+      false,
+      { cwd: "/repo" },
+      deps({ readProject: async () => read({ packages: ["./ext"] }), writeProject })
+    )
+    expect(toggle.ok).toBe(true)
+    expect(writeProject).toHaveBeenCalledWith("/repo", [{ source: "./ext", autoload: false }])
+
+    writeProject.mockClear()
+    const removal = await runPiMutation(
+      { kind: "remove", spec: "/repo/.pi/ext", scope: "project" },
+      { cwd: "/repo", cli: { available: false } },
+      deps({ readProject: async () => read({ packages: ["./ext", "npm:b"] }), writeProject })
+    )
+    expect(removal.ok).toBe(true)
+    expect(writeProject).toHaveBeenCalledWith("/repo", ["npm:b"])
   })
 })

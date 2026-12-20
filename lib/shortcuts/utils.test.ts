@@ -30,6 +30,20 @@ describe("parseKeyEvent", () => {
     expect(parseKeyEvent(event)).toBe("Ctrl+K")
   })
 
+  it("keeps the physical modifiers and key codes for OS-level shortcuts", () => {
+    const event = new KeyboardEvent("keydown", {
+      key: "∂",
+      code: "KeyD",
+      ctrlKey: true,
+      altKey: true,
+      metaKey: true,
+    })
+    expect(parseKeyEvent(event, "global")).toBe("Ctrl+Alt+Meta+D")
+    expect(parseKeyEvent(event)).toBe("Ctrl+Alt+∂")
+    const digit = new KeyboardEvent("keydown", { key: "!", code: "Digit1", shiftKey: true })
+    expect(parseKeyEvent(digit, "global")).toBe("Shift+1")
+  })
+
   it("captures multiple modifiers in canonical order", () => {
     const event = new KeyboardEvent("keydown", {
       key: "Z",
@@ -118,6 +132,12 @@ describe("formatKeybinding", () => {
   it("upper-cases single-character keys and leaves named keys alone", () => {
     expect(formatKeybinding("alt+c", false)).toBe("Alt+C")
     expect(formatKeybinding("alt+enter", false)).toBe("Alt+enter")
+  })
+
+  it("shows the registered Control and Meta keys separately for global shortcuts", () => {
+    expect(formatKeybinding("ctrl+meta+d", true, "global")).toBe("⌃⌘D")
+    expect(formatKeybinding("ctrl+meta+d", false, "global")).toBe("Ctrl+Win+D")
+    expect(formatKeybinding("ctrl+d", true)).toBe("⌘D")
   })
 
   it("tolerates whitespace and odd casing from a user-edited binding", () => {

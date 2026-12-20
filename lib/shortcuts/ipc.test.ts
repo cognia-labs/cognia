@@ -6,9 +6,17 @@ jest.mock("@tauri-apps/api/core", () => ({
 let tauri = true
 jest.mock("@/lib/tauri", () => ({
   isTauri: () => tauri,
+  localTransport: { call: jest.fn(), subscribe: jest.fn() },
 }))
 
-import { getGlobalShortcutChords, listGlobalShortcuts } from "./ipc"
+import { localTransport } from "@/lib/tauri"
+import {
+  getGlobalShortcutChords,
+  listGlobalShortcuts,
+  onDictationShortcut,
+  takeDictationShortcut,
+  finishDictation,
+} from "./ipc"
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -56,4 +64,41 @@ describe("getGlobalShortcutChords", () => {
     tauri = false
     await expect(getGlobalShortcutChords()).resolves.toEqual({})
   })
+})
+
+it("keeps dictation tied to the local shortcut and never routes text through a remote host", async () => {
+  const callback = jest.fn()
+  onDictationShortcut(callback)
+  await takeDictationShortcut(true)
+  await finishDictation("token", "reviewed")
+  await finishDictation("token", null)
+  expect(localTransport.subscribe).toHaveBeenCalledWith("dictation://toggle", callback)
+  expect(localTransport.call).toHaveBeenNthCalledWith(1, "dictation_take_shortcut", {
+    capture: true,
+  })
+  expect(localTransport.call).toHaveBeenNthCalledWith(2, "dictation_finish", {
+    token: "token",
+    text: "reviewed",
+  })
+  expect(localTransport.call).toHaveBeenNthCalledWith(3, "dictation_finish", {
+    token: "token",
+    text: null,
+  })
+})
+
+it("projects only the local target identity, token and native expiry", async () => {
+  const target = {
+    token: "once",
+    app: "TextEdit",
+    bundleId: "com.apple.TextEdit",
+    expiresAtMs: Date.now() + 1_800_000,
+  }
+  jest.mocked(localTransport.call).mockResolvedValueOnce({
+    target: { ...target, title: "private", targetKind: "code", url: "private" },
+  })
+  await expect(takeDictationShortcut(true)).resolves.toEqual({ target })
+  for (const invalid of [{ token: "" }, { app: null }, { bundleId: 2 }, { expiresAtMs: NaN }]) {
+    jest.mocked(localTransport.call).mockResolvedValueOnce({ target: { ...target, ...invalid } })
+    await expect(takeDictationShortcut(true)).resolves.toBeNull()
+  }
 })

@@ -35,11 +35,25 @@ jest.mock("@/lib/db/plugins", () => ({
 // GitHub marketplace catalogs the user/org added — the "Workspace" section.
 const githubSourceEntries: Array<{ id: string; name: string }> = []
 const githubSourcePresets: MarketplacePreset[] = []
+const catalogPacks: CatalogCogpack[] = []
+const rejectedPacks: Array<{ repoRef: string; rejected: Array<{ index: number; issue: string }> }> =
+  []
+const mockReview = jest.fn()
+const mockVerifiedPack = jest.fn()
+jest.mock("../cogpacks/use-cogpack-import", () => ({
+  useCogpackImport: () => ({ review: mockReview, element: null }),
+}))
+jest.mock("@/lib/plugin/cogpack/catalog-cogpack", () => ({
+  ...jest.requireActual("@/lib/plugin/cogpack/catalog-cogpack"),
+  fetchVerifiedCatalogCogpack: (pack: CatalogCogpack) => mockVerifiedPack(pack),
+}))
 jest.mock("@/hooks/plugins/use-github-marketplace-sources", () => ({
   useGithubMarketplaceSources: () => ({
     sources: [],
     entries: githubSourceEntries,
     presets: githubSourcePresets,
+    cogpacks: catalogPacks,
+    rejectedCogpacks: rejectedPacks,
     loading: false,
     errors: [],
     add: jest.fn(async () => undefined),
@@ -100,7 +114,7 @@ jest.mock("@/hooks/plugins/use-plugin-marketplace", () => {
 })
 
 import { __resetPluginMarketplaceClientForTests } from "@/hooks/plugins"
-import type { MarketplacePreset } from "@/lib/plugin/package/github-marketplace"
+import type { CatalogCogpack, MarketplacePreset } from "@/lib/plugin/package/github-marketplace"
 import { getOpenVsxClient } from "@/lib/plugin/vscode-shim/openvsx-client"
 import { usePluginsStore } from "@/stores/plugins"
 import { PluginMarketplace } from "./plugin-marketplace"
@@ -161,6 +175,8 @@ beforeEach(() => {
   installedRows.length = 0
   githubSourceEntries.length = 0
   githubSourcePresets.length = 0
+  catalogPacks.length = 0
+  rejectedPacks.length = 0
   jest.clearAllMocks()
   mockOpenVsxSearch()
   __resetPluginMarketplaceClientForTests({
@@ -813,5 +829,46 @@ describe("PluginMarketplace uninstall", () => {
       pluginId: "alpha",
       name: "Alpha (installed)",
     })
+  })
+})
+
+describe("signed catalog cogpacks", () => {
+  beforeEach(() => {
+    usePluginsStore.getState().setDiscoverOrigin("workspace")
+    catalogPacks.push({
+      id: "acme/tools:writer",
+      name: "Writer tools",
+      catalogId: "acme/tools",
+      location: { kind: "https", url: "https://example.test/writer.cogpack" },
+      sha256: "a".repeat(64),
+      publisherKey: "pinned",
+    })
+  })
+
+  it("shows pack-only catalogs and forwards verified files to the same review as local imports", async () => {
+    const verified = {
+      name: "writer.cogpack",
+      bytes: new Uint8Array([42]),
+      inspected: { manifest: {} },
+    }
+    mockVerifiedPack.mockResolvedValueOnce(verified)
+    render(<PluginMarketplace />)
+    expect(await screen.findByText("Writer tools")).toBeInTheDocument()
+    expect(screen.queryByText("emptySection")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "cogpacks.review" }))
+    await waitFor(() => expect(mockReview).toHaveBeenCalledWith(verified))
+    expect(mockVerifiedPack).toHaveBeenCalledWith(catalogPacks[0])
+    act(() => usePluginsStore.getState().setDiscoverOrigin("registry"))
+    expect(screen.queryByText("Writer tools")).not.toBeInTheDocument()
+  })
+
+  it("reports invalid pins without putting unverified content into the review", async () => {
+    rejectedPacks.push({ repoRef: "acme/tools", rejected: [{ index: 1, issue: "invalid-sha256" }] })
+    mockVerifiedPack.mockRejectedValueOnce(new Error("bad pack"))
+    render(<PluginMarketplace />)
+    expect(await screen.findByText("cogpacks.rejected")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "cogpacks.review" }))
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith("cogpacks.verifyFailed"))
+    expect(mockReview).not.toHaveBeenCalled()
   })
 })

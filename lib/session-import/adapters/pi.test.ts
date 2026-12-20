@@ -395,13 +395,21 @@ describe("parsePiSession", () => {
     const result = parsePiSession(
       REF,
       fixture([
-        // A branch off e3 that the user later abandoned.
+        // An abandoned branch off e3, followed by the resumed active continuation off e5
+        // (Pi's active leaf is always the last appended entry in JSONL).
         {
           type: "message",
           id: "b1",
           parentId: "e3",
           timestamp: "2026-08-14T10:00:04.500Z",
           message: { role: "assistant", content: [{ type: "text", text: "alternate answer" }] },
+        },
+        {
+          type: "message",
+          id: "e6",
+          parentId: "e5",
+          timestamp: "2026-08-14T10:00:06.000Z",
+          message: { role: "assistant", content: [{ type: "text", text: "active continuation" }] },
         },
       ])
     )
@@ -775,17 +783,17 @@ describe("piSessionSource", () => {
       ])
     })
 
-    it("folds reasoning into output and carries cache + cost figures", () => {
+    it("does not double-count reasoning (already included in Pi output) and carries cache + cost figures", () => {
       const withCost = fixture().replace(
         /"usage":\s*\{[^}]*\}/,
-        '"usage":{"input":10,"output":5,"reasoning":7,"cacheRead":3,"cacheWrite":2,"costUsd":0.25}'
+        '"usage":{"input":10,"output":5,"reasoning":3,"cacheRead":3,"cacheWrite":2,"costUsd":0.25}'
       )
       const conv = parsePiSession(REF, withCost)
       const assistant = conv.messages.find((m) => m.role === "assistant")
       expect(deriveImportedUsageRows([assistant as never])[0]).toEqual(
         expect.objectContaining({
           inputTokens: 10,
-          outputTokens: 12,
+          outputTokens: 5,
           cacheReadTokens: 3,
           cacheCreationTokens: 2,
           costUsd: 0.25,
@@ -837,6 +845,86 @@ describe("piSessionSource", () => {
       expect((assistant?.metadata as { model?: string } | undefined)?.model).toBe("deepseek-v4-pro")
       // No usage blob → no row, rather than a row of zeros.
       expect(deriveImportedUsageRows([assistant as never])).toEqual([])
+    })
+
+    it("excludes compacted, excludeFromContext, and null context_edit entries from branchSeed and applies non-null context_edit replacements", () => {
+      const conv = parsePiSession(
+        REF,
+        fixture([
+          {
+            type: "compaction",
+            id: "cmp",
+            parentId: "e5",
+            timestamp: "2026-08-14T10:00:06.000Z",
+            summary: "Compacted summary of earlier files",
+            firstKeptEntryId: "cmp",
+          },
+          {
+            type: "message",
+            id: "b-hidden",
+            parentId: "cmp",
+            timestamp: "2026-08-14T10:00:07.000Z",
+            message: {
+              role: "bashExecution",
+              command: "printenv SECRET",
+              output: "TOP_SECRET_VALUE",
+              exitCode: 0,
+              excludeFromContext: true,
+            },
+          },
+          {
+            type: "message",
+            id: "u-edit",
+            parentId: "b-hidden",
+            timestamp: "2026-08-14T10:00:08.000Z",
+            message: { role: "user", content: "ORIGINAL_BEFORE_EDIT" },
+          },
+          {
+            type: "context_edit",
+            id: "ce1",
+            parentId: "u-edit",
+            timestamp: "2026-08-14T10:00:09.000Z",
+            targetId: "u-edit",
+            replacement: "REPLACED_FOR_MODEL",
+          },
+        ])
+      )
+      const seed = conv.session.branchSeed?.content ?? ""
+      // Pre-compaction prompt ("list the files") and !!bash ("TOP_SECRET_VALUE") stay out of seed.
+      expect(seed).not.toContain("list the files")
+      expect(seed).not.toContain("TOP_SECRET_VALUE")
+      expect(seed).toContain("Compacted summary of earlier files")
+      // Continuation seed gets the edited replacement while raw UI messages keep original text.
+      expect(seed).toContain("REPLACED_FOR_MODEL")
+      expect(seed).not.toContain("ORIGINAL_BEFORE_EDIT")
+      expect(
+        conv.messages.some((m) =>
+          m.parts.some((p) => "text" in p && p.text === "ORIGINAL_BEFORE_EDIT")
+        )
+      ).toBe(true)
+    })
+
+    it("applies matched toolResult context_edit to branchSeed while preserving raw UI tool output", () => {
+      const conv = parsePiSession(
+        REF,
+        fixture([
+          {
+            type: "context_edit",
+            id: "ce-tr",
+            parentId: "e5",
+            timestamp: "2026-08-14T10:00:06.000Z",
+            targetId: "e5",
+            replacement: "CLEAN_TOOL_SUMMARY",
+          },
+        ])
+      )
+      const seed = conv.session.branchSeed?.content ?? ""
+      expect(seed).toContain("CLEAN_TOOL_SUMMARY")
+      expect(seed).not.toContain("a.ts\nb.ts")
+      const toolPart = conv.messages[1]!.parts.find((p) => p.type === "tool-bash") as {
+        output?: unknown
+      }
+      expect(toolPart?.output).toBe("a.ts\nb.ts")
     })
   })
 })

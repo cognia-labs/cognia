@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, args?: Record<string, unknown>) =>
@@ -13,7 +14,8 @@ import { defaultAssistanceChannels } from "@/lib/collab/multi-user-isolation"
 import { AssistancePrivacyBar } from "./assistance-privacy-bar"
 
 describe("AssistancePrivacyBar", () => {
-  it("renders persistent privacy banner, disables input off isolated guest, and revokes stream", () => {
+  it("renders persistent privacy banner, disables input off isolated guest, and revokes stream", async () => {
+    const user = userEvent.setup()
     const onRevoke = jest.fn()
     const onToggle = jest.fn()
     render(
@@ -33,12 +35,12 @@ describe("AssistancePrivacyBar", () => {
     expect(screen.getByText("barActive")).toBeInTheDocument()
     expect(screen.getByText('controllerLabel:{"name":"Member A","epoch":5}')).toBeInTheDocument()
     expect(screen.getByText("recordingDisabled")).toBeInTheDocument()
-    expect(screen.getByLabelText("chInput")).toBeDisabled()
+    expect(screen.getByRole("checkbox", { name: "chInput" })).toBeDisabled()
 
-    fireEvent.click(screen.getByLabelText("chObserve"))
+    await user.click(screen.getByRole("checkbox", { name: "chObserve" }))
     expect(onToggle).toHaveBeenCalledWith("observe", true)
 
-    fireEvent.click(screen.getByRole("button", { name: "revokeAll" }))
+    await user.click(screen.getByRole("button", { name: "revokeAll" }))
     expect(onRevoke).toHaveBeenCalledTimes(1)
   })
 })

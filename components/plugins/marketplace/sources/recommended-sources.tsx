@@ -9,6 +9,10 @@
 //
 // Renders nothing when the curated list is empty, so the caller can fall back
 // to its plain empty state rather than showing an empty heading.
+//
+// The description is worded here from the source's `kind`: the curated list
+// is a `.ts` constant, which `lint:i18n` never reads, so prose in it would
+// ship untranslated.
 
 import { useTranslations } from "next-intl"
 import { PlusIcon } from "lucide-react"
@@ -58,7 +62,9 @@ export function PluginRecommendedSources({ sources, addedIds, busyRepoRef, onAdd
                 <div className="text-xs text-muted-foreground font-mono truncate">
                   {source.repoRef}
                 </div>
-                <ItemDescription className="truncate text-xs">{source.description}</ItemDescription>
+                <ItemDescription className="text-xs">
+                  {t(`recommendedKind.${source.kind}` as never)}
+                </ItemDescription>
               </ItemContent>
               <ItemActions>
                 <Button

@@ -20,11 +20,7 @@ import {
   recordRate,
   type RateEvent,
 } from "@cognia/provider-core/providers/rate-limit-window"
-import {
-  deploymentKeyOf,
-  DEPLOYMENT_MODEL_WILDCARD,
-  providerIdOfDeploymentKey,
-} from "@cognia/provider-types/deployment"
+import { deploymentKeyFor, keyBelongsToProvider } from "./circuit-breaker-store"
 
 /** Optional deployment targeting for `record`. */
 export interface RateRecordOptions {
@@ -41,21 +37,6 @@ interface RateLimitStore {
   /** Trailing-minute rate for one deployment. */
   getDeploymentRate: (deploymentKey: string, now?: number) => { rpm: number; tpm: number }
   reset: () => void
-}
-
-/** Store key for a record; unencodable ids fall back to the raw providerId. */
-function deploymentKeyFor(providerId: string, opts?: RateRecordOptions): string {
-  return (
-    deploymentKeyOf({
-      providerId,
-      modelId: opts?.modelId ?? DEPLOYMENT_MODEL_WILDCARD,
-      ...(opts?.keyId !== undefined ? { keyId: opts.keyId } : {}),
-    }) ?? providerId
-  )
-}
-
-function keyBelongsToProvider(key: string, providerId: string): boolean {
-  return key === providerId || providerIdOfDeploymentKey(key) === providerId
 }
 
 export const useRateLimitStore = create<RateLimitStore>((set, get) => ({

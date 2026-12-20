@@ -30,7 +30,7 @@ export interface BundleFs {
   exists(path: string): Promise<boolean>
 }
 
-const TEXT_EXTENSIONS = new Set([
+export const TEXT_EXTENSIONS = new Set([
   ".md",
   ".markdown",
   ".mdc",
@@ -87,7 +87,7 @@ function basename(p: string): string {
   return idx === -1 ? norm : norm.slice(idx + 1)
 }
 
-function encodeResource(
+export function encodeResource(
   relPath: string,
   bytes: Uint8Array
 ): { encoding: "utf-8" | "base64"; content: string } {

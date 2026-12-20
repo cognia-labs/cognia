@@ -45,6 +45,8 @@ export function PluginSourcePreviewCard({ preview, adding, onAdd, onCancel, onOp
   const [expanded, setExpanded] = useState(false)
 
   const { entries } = preview
+  const cogpackCount = entries.filter((entry) => entry.kind === "cogpack").length
+  const pluginCount = entries.length - cogpackCount
   const hidden = Math.max(0, entries.length - COLLAPSED_ROWS)
   const visible = expanded ? entries : entries.slice(0, COLLAPSED_ROWS)
 
@@ -65,7 +67,12 @@ export function PluginSourcePreviewCard({ preview, adding, onAdd, onCancel, onOp
               <span className="truncate">{t("byOwner", { owner: preview.owner })}</span>
             )}
             {preview.owner && <span aria-hidden="true">·</span>}
-            <span className="shrink-0">{t("pluginCount", { count: entries.length })}</span>
+            {(pluginCount > 0 || !cogpackCount) && (
+              <span className="shrink-0">{t("pluginCount", { count: pluginCount })}</span>
+            )}
+            {cogpackCount > 0 && (
+              <span className="shrink-0">{t("cogpackCount", { count: cogpackCount })}</span>
+            )}
           </div>
           <div className="text-xs text-muted-foreground font-mono truncate">{preview.id}</div>
         </div>
@@ -90,7 +97,10 @@ export function PluginSourcePreviewCard({ preview, adding, onAdd, onCancel, onOp
             <ScrollArea className={expanded ? "max-h-56 pr-2" : "pr-2"}>
               <ul className="flex flex-col gap-1.5">
                 {visible.map((entry) => (
-                  <li key={entry.id} className="flex items-start gap-2">
+                  <li
+                    key={`${entry.kind ?? "plugin"}:${entry.id}`}
+                    className="flex items-start gap-2"
+                  >
                     <PackageIcon
                       className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
                       aria-hidden="true"
@@ -98,6 +108,9 @@ export function PluginSourcePreviewCard({ preview, adding, onAdd, onCancel, onOp
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline gap-2">
                         <span className="truncate text-sm">{entry.name}</span>
+                        {entry.kind === "cogpack" && (
+                          <Badge variant="secondary">{t("cogpack")}</Badge>
+                        )}
                         {entry.version && (
                           <span className="shrink-0 font-mono text-xs text-muted-foreground">
                             v{entry.version}

@@ -32,7 +32,7 @@ export class SharePassphraseRequiredError extends Error {
   }
 }
 
-function getSubtle(): SubtleCrypto {
+export function getSubtle(): SubtleCrypto {
   const subtle = globalThis.crypto?.subtle
   if (!subtle) {
     throw new Error("Web Crypto API (crypto.subtle) is required but not available in this runtime")
@@ -40,14 +40,14 @@ function getSubtle(): SubtleCrypto {
   return subtle
 }
 
-function toBufferSource(bytes: Uint8Array): BufferSource {
+export function toBufferSource(bytes: Uint8Array): BufferSource {
   if (typeof Buffer !== "undefined") {
     return Buffer.from(bytes) as BufferSource
   }
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
 }
 
-function randomBytes(length: number): Uint8Array {
+export function randomBytes(length: number): Uint8Array {
   if (!globalThis.crypto?.getRandomValues) {
     throw new Error("Secure random source is not available in this runtime")
   }

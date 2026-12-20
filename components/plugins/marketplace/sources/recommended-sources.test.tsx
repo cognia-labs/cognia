@@ -4,8 +4,8 @@ import { PluginRecommendedSources } from "./recommended-sources"
 import type { RecommendedMarketplaceSource } from "./types"
 
 const SOURCES: RecommendedMarketplaceSource[] = [
-  { repoRef: "acme/plugins", name: "Acme Plugins", description: "First-party plugins." },
-  { repoRef: "beta/labs", name: "Beta Labs", description: "Community picks." },
+  { repoRef: "acme/plugins", name: "Acme Plugins", kind: "first-party" },
+  { repoRef: "beta/labs", name: "Beta Labs", kind: "first-party" },
 ]
 
 function renderList(props: Partial<React.ComponentProps<typeof PluginRecommendedSources>> = {}) {
@@ -28,6 +28,10 @@ describe("PluginRecommendedSources", () => {
     expect(screen.getByText("Acme Plugins")).toBeInTheDocument()
     expect(screen.getByText("beta/labs")).toBeInTheDocument()
     expect(screen.getByText("Or paste any GitHub repository above.")).toBeInTheDocument()
+    // The description is worded from the kind, so it is translated.
+    expect(
+      screen.getAllByText("First-party plugins and cogpacks, maintained by the Cognia team.")
+    ).toHaveLength(2)
     expect(container.querySelector("[data-slot='item-group']")).not.toBeNull()
     expect(container.querySelectorAll("[data-slot='item']")).toHaveLength(2)
   })

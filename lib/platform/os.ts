@@ -128,3 +128,17 @@ export function usesAppleModifierGlyphs(): boolean {
 export function isLinuxOs(): boolean {
   return detectOsFamily() === "linux"
 }
+
+/** Extract a best-effort OS version token from a browser User-Agent string (S11). */
+export function parseOsVersionFromUserAgent(userAgent: string | undefined): string | undefined {
+  if (!userAgent) return undefined
+  const mac = userAgent.match(/Mac OS X (\d+[._]\d+(?:[._]\d+)?)/i)
+  if (mac) return mac[1].replaceAll("_", ".")
+  const win = userAgent.match(/Windows NT (\d+\.\d+)/i)
+  if (win) return win[1]
+  const android = userAgent.match(/Android (\d+(?:\.\d+)?)/i)
+  if (android) return android[1]
+  const ios = userAgent.match(/(?:iPhone OS|CPU OS) (\d+[._]\d+(?:[._]\d+)?)/i)
+  if (ios) return ios[1].replaceAll("_", ".")
+  return undefined
+}

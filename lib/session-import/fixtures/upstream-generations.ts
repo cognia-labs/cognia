@@ -310,11 +310,11 @@ export const SESSION_IMPORT_GENERATION_FIXTURES: readonly SessionImportGeneratio
   fixture(
     "pi",
     "current",
-    "1.0.2",
-    "https://github.com/badlogic/pi-mono",
+    "1.10.0",
+    "https://github.com/earendil-works/pi",
     ["branch", "subagent", "bash", "compaction"],
     { type: "session", id: "[session]" },
-    "2026-10-05"
+    "2026-12-19"
   ),
   fixture("pi", "previous", "pre-migration", "https://github.com/badlogic/pi-mono", ["branch"], {
     type: "message",

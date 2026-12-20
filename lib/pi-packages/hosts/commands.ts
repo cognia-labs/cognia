@@ -20,10 +20,12 @@
  *   `opencode plugin update [name]`, all against the global config; a
  *   project's plugins and every enable/disable are edits to `opencode.json`.
  * - Cursor: no plugin CLI is documented; plugins are managed in the app.
- * - Pi: `pi install|remove <spec> [-l]`, `pi update --extension <spec> [-l]`
+ * - Pi: `pi install|remove <spec> [-l --approve]`,
+ *   `pi update --extension <spec> [--approve]` (or `pi install` for pinned npm)
  *   (`../mutate.ts`); enable/disable is `pi config`, an interactive TUI.
  */
 
+import { parsePiSource } from "../identity"
 import { shellQuote } from "../mutate"
 import type { AgentHost, HostPackage } from "./types"
 
@@ -131,15 +133,22 @@ export function hostNativeCommand(
     case "cursor":
       return null
     case "pi": {
-      const scope = pkg.scope === "project" ? " -l" : ""
+      const localFlags = pkg.scope === "project" ? " -l --approve" : ""
+      const approveFlag = pkg.scope === "project" ? " --approve" : ""
       const spec = q(pkg.source.spec)
       switch (action) {
         case "install":
-          return `pi install ${spec}${scope}`
+          return `pi install ${spec}${localFlags}`
         case "uninstall":
-          return `pi remove ${spec}${scope}`
-        case "update":
-          return `pi update --extension ${spec}${scope}`
+          return `pi remove ${spec}${localFlags}`
+        case "update": {
+          const parsed = parsePiSource(pkg.source.spec)
+          if (parsed.kind === "npm" && parsed.version) {
+            return `pi install ${spec}${localFlags}`
+          }
+          // `pi update` rejects `-l`/`--local`; pass `--approve` for project scope.
+          return `pi update --extension ${spec}${approveFlag}`
+        }
         case "enable":
         case "disable":
           return null

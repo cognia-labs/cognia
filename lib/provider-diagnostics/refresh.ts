@@ -14,6 +14,7 @@ import { getProviderConfig } from "@cognia/provider-types/provider"
 
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
+import { isBrowserOnline } from "@/lib/network/network-snapshot"
 import { findBalanceAdapter } from "@/lib/subscription/balance/registry"
 import { getTaskScheduler, registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
 import { useAccountStore } from "@/stores/account/account-store"
@@ -239,7 +240,7 @@ interface RefreshClockDependencies {
 
 const DEFAULT_CLOCK_DEPENDENCIES: RefreshClockDependencies = {
   now: Date.now,
-  isOnline: () => typeof navigator === "undefined" || navigator.onLine,
+  isOnline: isBrowserOnline,
   isVaultAvailable: () => !useAccountStore.getState().locked,
   listDueStates: async (now) =>
     (

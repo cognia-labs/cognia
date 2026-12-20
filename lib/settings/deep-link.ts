@@ -63,6 +63,28 @@ export function settingsHref(
   return `${SETTINGS_ROUTE}?${search.toString()}`
 }
 
+const COMPACT_SECTION_ROUTES: Readonly<Partial<Record<string, string>>> = {
+  about: "/me/about",
+  updates: "/me/updates",
+  appearance: "/me/appearance",
+  logs: "/me/logs",
+  diagnostics: "/me/diagnostics",
+  network: "/me/network",
+  notifications: "/me/notifications",
+  plugins: "/me/plugins",
+  skills: "/me/skills",
+  mcp: "/me/mcp",
+  profile: "/me/profile",
+  subscription: "/me/subscription",
+  terminal: "/me/terminal",
+}
+
+/** Resolve a settings section id to its compact `/me/*` route when one exists. */
+export function compactSettingsHref(section?: string): string {
+  if (!section) return "/me"
+  return COMPACT_SECTION_ROUTES[section] ?? settingsHref(section as SettingsSectionId)
+}
+
 // ---------------------------------------------------------------------------
 // Section-specific builders. One per section that owns URL params beyond
 // `section`, and each one IS that section's param contract:

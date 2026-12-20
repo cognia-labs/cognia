@@ -63,6 +63,7 @@ export interface PiCatalogEntry {
 }
 
 const REVIEWED = "2026-08-13"
+const REVIEWED_2026_12 = "2026-12-19"
 
 /**
  * The curated set. Ordering is stable and meaningful: core first, then
@@ -72,23 +73,23 @@ const REVIEWED = "2026-08-13"
 export const PI_PACKAGE_CATALOG: readonly PiCatalogEntry[] = [
   {
     id: "aliou-pi-guardrails",
-    spec: "npm:@aliou/pi-guardrails@0.17.0",
+    spec: "npm:@aliou/pi-guardrails@0.24.1",
     tier: "core",
     overlapGroups: ["permission"],
     toolCount: 0,
     staticTokens: 0,
     docsUrl: "https://github.com/aliou/pi-guardrails",
-    reviewedAt: REVIEWED,
+    reviewedAt: REVIEWED_2026_12,
   },
   {
     id: "narumitw-pi-statusline",
-    spec: "npm:@narumitw/pi-statusline@0.49.6",
+    spec: "npm:@narumitw/pi-statusline@0.51.10",
     tier: "core",
     overlapGroups: ["footer"],
     toolCount: 0,
     staticTokens: 0,
     docsUrl: "https://github.com/narumiruna/pi-extensions",
-    reviewedAt: REVIEWED,
+    reviewedAt: REVIEWED_2026_12,
   },
   {
     id: "narumitw-pi-plan-mode",
@@ -101,14 +102,17 @@ export const PI_PACKAGE_CATALOG: readonly PiCatalogEntry[] = [
     reviewedAt: REVIEWED,
   },
   {
+    // Pi 0.99+ ships native built-in MCP (`~/.pi/agent/mcp.json`, `pi mcp`,
+    // MCP 2026-07-28, codemode exposure). Installing `pi-mcp-adapter` replaces
+    // built-in MCP, so it is optional rather than part of the default stacks.
     id: "pi-mcp-adapter",
-    spec: "npm:pi-mcp-adapter@2.23.0",
-    tier: "core",
+    spec: "npm:pi-mcp-adapter@7.0.1",
+    tier: "optional",
     overlapGroups: ["mcp-adapter"],
     toolCount: 1,
     staticTokens: 200,
     docsUrl: "https://github.com/nicobailon/pi-mcp-adapter",
-    reviewedAt: REVIEWED,
+    reviewedAt: REVIEWED_2026_12,
   },
   {
     id: "narumitw-pi-subagents",
@@ -239,14 +243,16 @@ export const PI_PACKAGE_CATALOG: readonly PiCatalogEntry[] = [
     reviewedAt: REVIEWED,
   },
   {
+    // Pinned to 0.80.0 — the exact version Cognia's child-model guard
+    // (`packages/agent-pi/src/subagent-snapshot.ts`) verifies before routing.
     id: "pi-subagents",
-    spec: "npm:pi-subagents@0.47.1",
+    spec: "npm:pi-subagents@0.80.0",
     tier: "optional",
     overlapGroups: ["subagents"],
     toolCount: 8,
     staticTokens: 1600,
     spawnsContexts: true,
-    reviewedAt: REVIEWED,
+    reviewedAt: REVIEWED_2026_12,
   },
   {
     id: "gotgenes-pi-subagents",
@@ -317,7 +323,6 @@ export const PI_STACK_PRESETS: Readonly<
     "aliou-pi-guardrails",
     "narumitw-pi-statusline",
     "narumitw-pi-plan-mode",
-    "pi-mcp-adapter",
     "narumitw-pi-subagents",
     "narumitw-pi-worktree",
     "narumitw-pi-github-pr",
@@ -326,7 +331,6 @@ export const PI_STACK_PRESETS: Readonly<
     "pi-permission-modes",
     "narumitw-pi-statusline",
     "narumitw-pi-plan-mode",
-    "pi-mcp-adapter",
     "narumitw-pi-subagents",
     "narumitw-pi-goal",
     "narumitw-pi-worktree",

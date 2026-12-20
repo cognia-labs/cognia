@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl"
 import { Radio, ShieldOff } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import type { AssistanceChannelsState } from "@/lib/collab/multi-user-isolation"
 import { cn } from "@/lib/utils"
 
@@ -23,7 +24,7 @@ export interface AssistancePrivacyBarProps {
 /**
  * Persistent non-dismissible remote assistance privacy bar, 6 independent
  * default-off channel toggles, and 256 MiB cumulative transfer meter
- * (ADR-0272 F12 / §7.3 / Page 07).
+ * (ADR-0272 F12 / §7.3).
  */
 export function AssistancePrivacyBar({
   viewerNames,
@@ -57,10 +58,10 @@ export function AssistancePrivacyBar({
       <div
         role="status"
         aria-live="polite"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/50 bg-red-950 px-3 py-2 text-xs text-red-50"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/50 bg-destructive px-3 py-2 text-xs text-destructive-foreground"
       >
         <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-red-200">
+          <span className="inline-flex items-center gap-1.5 font-semibold">
             <Radio className="size-3.5" aria-hidden="true" />
             {t("barActive")}
           </span>
@@ -72,12 +73,12 @@ export function AssistancePrivacyBar({
           </span>
           <span>{t("controllerLabel", { name: controllerName, epoch: controlEpoch })}</span>
           <span>{t("remainingLabel", { minutes: remainingMinutes })}</span>
-          <span className="rounded bg-red-900/80 px-1.5 py-0.5 text-[11px]">
+          <span className="rounded bg-destructive-foreground/15 px-1.5 py-0.5 text-[11px]">
             {t("recordingDisabled")}
           </span>
         </div>
 
-        <Button type="button" size="sm" variant="destructive" onClick={onRevokeAll}>
+        <Button type="button" size="sm" variant="secondary" onClick={onRevokeAll}>
           <ShieldOff className="mr-1 size-3" aria-hidden="true" />
           {t("revokeAll")}
         </Button>
@@ -98,11 +99,11 @@ export function AssistancePrivacyBar({
               )}
             >
               <span>{item.label}</span>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={channels[item.key]}
                 disabled={item.disabled}
-                onChange={(event) => onToggleChannel?.(item.key, event.target.checked)}
+                aria-label={item.label}
+                onCheckedChange={(checked) => onToggleChannel?.(item.key, checked === true)}
               />
             </label>
           ))}

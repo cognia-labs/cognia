@@ -11,7 +11,7 @@ import type {
 } from "./types"
 
 describe("SupportReportSurface", () => {
-  it("enumerates the six surfaces that can raise a report", () => {
+  it("enumerates the seven surfaces that can raise a report", () => {
     const surfaces: SupportReportSurface[] = [
       "chat",
       "mobile",
@@ -19,8 +19,9 @@ describe("SupportReportSurface", () => {
       "notification",
       "diagnostic",
       "tray",
+      "about",
     ]
-    expect(new Set(surfaces).size).toBe(6)
+    expect(new Set(surfaces).size).toBe(7)
   })
 })
 

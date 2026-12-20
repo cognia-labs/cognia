@@ -4,10 +4,14 @@ import {
   __resetPwaInstallStateForTests,
   attachInstallListeners,
   getInstallStatus,
+  getPwaUpdateStatus,
   isIosManualInstall,
   isStandaloneDisplayMode,
   promptInstall,
+  setPwaUpdateStatus,
   subscribeInstallState,
+  subscribePwaUpdateState,
+  triggerPwaUpdateReload,
   type BeforeInstallPromptEventLike,
 } from "./install-state"
 
@@ -201,5 +205,20 @@ describe("isStandaloneDisplayMode", () => {
     expect(isStandaloneDisplayMode()).toBe(false)
     stubMatchMedia(true)
     expect(isStandaloneDisplayMode()).toBe(true)
+  })
+})
+
+describe("pwa update status store", () => {
+  it("notifies subscribers and runs custom reload handler when a service worker waits", async () => {
+    const spy = jest.fn()
+    const reload = jest.fn(async () => {})
+    const off = subscribePwaUpdateState(spy)
+    expect(getPwaUpdateStatus()).toBe("idle")
+    setPwaUpdateStatus("waiting", reload)
+    expect(getPwaUpdateStatus()).toBe("waiting")
+    expect(spy).toHaveBeenCalledTimes(1)
+    await triggerPwaUpdateReload()
+    expect(reload).toHaveBeenCalledTimes(1)
+    off()
   })
 })

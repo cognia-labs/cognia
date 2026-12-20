@@ -166,6 +166,7 @@ const BUILTIN_SECTION_OWNED_KEYS: Partial<Record<SettingsSectionId, (keyof AppSe
     "typographyExt",
     "usageDisplayMode",
     "activeThemePackId",
+    "seasonalEffects",
   ],
   "media-generation": ["videoGeneration"],
   search: [

@@ -28,7 +28,18 @@ export interface OsSandboxExecutor {
    * `sandbox_exec` command receives, so an executor is a transport swap and
    * never a second policy implementation.
    */
-  execute(payload: MicrovmExecPayload): Promise<MicrovmResult>
+  execute(
+    payload: MicrovmExecPayload,
+    onFirstOutput?: () => void,
+    /** Host-owned session binding. Unbound calls cannot share a helper. */
+    runtimeRef?: string
+  ): Promise<MicrovmResult>
+  /** Speculatively prepare an empty transport. Never dispatch a command or block binding. */
+  prewarm?(runtimeRef: string, cwd: string): void
+  /** Cancel speculative work for this binding and retire its helper after any active call. */
+  release?(runtimeRef: string): void
+  /** The host handles text encoding, including compatibility with older helpers. */
+  readonly acceptsTextStdin?: boolean
   /**
    * The ACTIVE confinement probe, the same question `sandbox_health_check`
    * answers: were real confined commands run and observed to be confined?
@@ -42,6 +53,20 @@ export interface OsSandboxExecutor {
 let registered: OsSandboxExecutor | null = null
 const listeners = new Set<() => void>()
 
+// RPC session creation can precede CLI plugin bootstrap. Keep only the latest
+// hint, with no command, policy or credentials, until a host becomes available.
+let pendingWarmup: { runtimeRef: string; cwd: string } | undefined
+
+export function prewarmOsSandbox(runtimeRef: string, cwd: string): void {
+  if (registered) registered.prewarm?.(runtimeRef, cwd)
+  else pendingWarmup = { runtimeRef, cwd }
+}
+
+export function releaseOsSandbox(runtimeRef: string): void {
+  if (pendingWarmup?.runtimeRef === runtimeRef) pendingWarmup = undefined
+  registered?.release?.(runtimeRef)
+}
+
 /**
  * Register the host's OS-tier executor, or `null` to withdraw it.
  *
@@ -50,8 +75,14 @@ const listeners = new Set<() => void>()
  * the desktop.
  */
 export function setOsSandboxExec(impl: OsSandboxExecutor | null): void {
+  if (!impl) pendingWarmup = undefined
   if (registered === impl) return
   registered = impl
+  if (impl && pendingWarmup) {
+    const { runtimeRef, cwd } = pendingWarmup
+    pendingWarmup = undefined
+    impl.prewarm?.(runtimeRef, cwd)
+  }
   for (const listener of listeners) listener()
 }
 
@@ -68,6 +99,7 @@ export function subscribeOsSandboxAvailability(listener: () => void): () => void
 /** Withdraw and dispose the executor at the application exit boundary. */
 export async function disposeOsSandboxExec(): Promise<void> {
   const active = registered
+  pendingWarmup = undefined
   registered = null
   for (const listener of listeners) listener()
   if (active?.dispose) await active.dispose()

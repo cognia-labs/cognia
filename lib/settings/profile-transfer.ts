@@ -49,16 +49,29 @@ export const NON_TRANSFERABLE_KEYS = [
 ] as const satisfies readonly (keyof AppSettings)[]
 
 /**
- * Device-local telemetry consent keys (audit F02). Exporting or importing an
+ * Device-local telemetry and dictation consent keys (audit F02). Exporting or importing an
  * ordinary preferences profile must never silently opt another machine into
  * behavior collection or remote export.
  */
 export const CONSENT_KEYS = [
   "telemetryEnabled",
   "behaviorTelemetry",
+  "dictation",
 ] as const satisfies readonly (keyof AppSettings)[]
 
 const CONSENT_KEY_SET = new Set<string>(CONSENT_KEYS)
+
+/** A backup can carry credentials, but never another device's consent. */
+export function withoutDeviceConsent(row: AppSettings): AppSettings {
+  const copy = { ...row }
+  for (const key of CONSENT_KEYS) delete copy[key]
+  return copy
+}
+
+export function settingsForBackup(row: AppSettings, includeApiKey: boolean): AppSettings {
+  const portable = withoutDeviceConsent(row)
+  return includeApiKey ? portable : stripSettingsRowSecrets(portable)
+}
 
 /**
  * Provider connections are carried by the dedicated Provider export

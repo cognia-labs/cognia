@@ -69,6 +69,32 @@ const UNSUPPORTED: Array<[key: string, group: "model" | "sandbox" | "env" | "ui"
   ["mcp", "env", "Pi's native MCP runtime preferences are owned by the Pi runtime."],
   ["subagents", "model", "Pi's subagent package overrides are owned by Pi's subagent runtime."],
   ["enabledModels", "model", "Pi's model shortlist is scoped to Pi's own provider catalog."],
+  [
+    "modelThinkingLevels",
+    "model",
+    "Per-model Pi startup thinking levels are owned by the Pi runtime.",
+  ],
+  ["thinkingBudgets", "model", "Pi's token thinking budgets are owned by the Pi runtime."],
+  ["branchSummary", "env", "Pi's branch-summary budget is managed by Pi's session loop."],
+  ["transport", "env", "Pi's preferred provider transport (SSE/WebSocket) is Pi-only."],
+  [
+    "httpProxy",
+    "env",
+    "Pi's HTTP proxy setting is configured separately in Cognia's network settings.",
+  ],
+  ["httpIdleTimeoutMs", "env", "Pi's HTTP idle timeout is owned by the Pi runtime."],
+  ["websocketConnectTimeoutMs", "env", "Pi's WebSocket timeout is owned by the Pi runtime."],
+  ["shellCommandPrefix", "env", "Pi's shell command prefix is owned by the Pi runtime."],
+  ["npmCommand", "env", "Pi's package manager command override is Pi-only."],
+  ["sessionShareDestination", "ui", "Pi's /share upload destination is Pi-only."],
+  ["warnings", "ui", "Pi warning preferences are a Pi TUI affordance."],
+  ["enableSkillCommands", "env", "Pi's /skill: slash-command registration is owned by Pi."],
+  ["tuiMode", "ui", "Pi's terminal UI mode is Pi-only."],
+  ["quietStartup", "ui", "Pi's startup display preference is Pi-only."],
+  ["terminal", "ui", "Pi's terminal capability overrides are Pi-only."],
+  ["doubleEscapeAction", "ui", "Pi's Escape keybinding action is Pi-only."],
+  ["treeFilterMode", "ui", "Pi's /tree filter preference is Pi-only."],
+  ["hideThinkingBlock", "ui", "Pi's transcript thinking visibility is Pi-only."],
 ]
 
 export function settingsFromPi(current: SettingsSnapshot, input: unknown): SettingsImportDraft[] {

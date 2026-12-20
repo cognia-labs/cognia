@@ -196,6 +196,44 @@ const mimoTokenPlan: SourceDescriptor = {
   },
 }
 
+// OpenCode Go subscription — `GET https://opencode.ai/inference/go/v1/usage`
+// with Bearer API key (docs: https://opencode.ai/docs/console/go/).
+// Returns `{ usage: { rolling, weekly, monthly } }` with `percent` and `resetsAt`.
+const opencodeGo: SourceDescriptor = {
+  id: "opencode-go",
+  match: {
+    providerKey: ["opencode-go"],
+    baseUrlIncludes: ["opencode.ai/inference/go", "opencode.ai/zen/go"],
+  },
+  request: { useBaseUrlOrigin: true, path: "/inference/go/v1/usage" },
+  extract: {
+    kind: "window",
+    windows: [
+      {
+        id: "session",
+        labelKey: "subscription.limits.meter.session",
+        usedPctPath: "usage.rolling.percent",
+        resetAtPath: "usage.rolling.resetsAt",
+        resetUnit: "iso",
+      },
+      {
+        id: "weekly",
+        labelKey: "subscription.limits.meter.weekly",
+        usedPctPath: "usage.weekly.percent",
+        resetAtPath: "usage.weekly.resetsAt",
+        resetUnit: "iso",
+      },
+      {
+        id: "monthly",
+        labelKey: "subscription.limits.meter.plan",
+        usedPctPath: "usage.monthly.percent",
+        resetAtPath: "usage.monthly.resetsAt",
+        resetUnit: "iso",
+      },
+    ],
+  },
+}
+
 /** All built-in descriptors. */
 export const BUILTIN_DESCRIPTORS: readonly SourceDescriptor[] = [
   stepfun,
@@ -203,6 +241,7 @@ export const BUILTIN_DESCRIPTORS: readonly SourceDescriptor[] = [
   minimax,
   kimiCoding,
   mimoTokenPlan,
+  opencodeGo,
 ]
 
 /** Built-in descriptors projected into runnable sources (catalog tier). */

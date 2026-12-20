@@ -20,51 +20,7 @@ import {
 } from "./limits"
 import { inferResourceKind, isCanonicalBundleDir } from "./classify"
 
-/** Text MIME extensions we inline as utf-8 rather than base64. */
-const TEXT_EXTENSIONS = new Set([
-  ".md",
-  ".markdown",
-  ".mdc",
-  ".txt",
-  ".text",
-  ".json",
-  ".yaml",
-  ".yml",
-  ".toml",
-  ".sh",
-  ".bash",
-  ".zsh",
-  ".fish",
-  ".ps1",
-  ".bat",
-  ".cmd",
-  ".py",
-  ".pyw",
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".jsx",
-  ".ts",
-  ".tsx",
-  ".html",
-  ".css",
-  ".rb",
-  ".go",
-  ".rs",
-  ".java",
-  ".kt",
-  ".swift",
-  ".sql",
-  ".env",
-  ".gitignore",
-  ".dockerignore",
-  ".csv",
-  ".tsv",
-  ".xml",
-  ".svg",
-  ".lock",
-  ".log",
-])
+import { encodeResource } from "./walk-folder"
 
 export interface BundleArchiveReadResult {
   /** UTF-8 body of SKILL.md. */
@@ -151,31 +107,6 @@ function findSkillRoot(entries: RawEntry[]): { rootPrefix: string; skillMdEntry:
     throw new Error("Bundle is missing SKILL.md at the root or one directory in.")
   }
   return chosen
-}
-
-/**
- * Convert bytes to either a utf-8 string (text-like extension) or base64
- * (everything else). Falls back to base64 when the utf-8 decode produces
- * a replacement char — defensive against mis-named binary files.
- */
-function encodeResource(
-  zipPath: string,
-  bytes: Uint8Array
-): { encoding: "utf-8" | "base64"; content: string } {
-  const ext = (zipPath.match(/\.[^./]+$/)?.[0] ?? "").toLowerCase()
-  if (TEXT_EXTENSIONS.has(ext)) {
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes)
-    if (!text.includes("�")) {
-      return { encoding: "utf-8", content: text }
-    }
-  }
-  // Browser-safe base64 encoder.
-  let binary = ""
-  const chunk = 0x8000
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
-  }
-  return { encoding: "base64", content: btoa(binary) }
 }
 
 function basename(p: string): string {

@@ -21,6 +21,8 @@ import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item"
+import { useCogpackImport } from "../cogpacks/use-cogpack-import"
 import { listPlugins } from "@/lib/db/plugins"
 import { usePluginMarketplace, useBuiltinPluginEntries } from "@/hooks/plugins"
 import type {
@@ -30,9 +32,12 @@ import type {
 import { loadPluginMarketplaceClient } from "@/hooks/plugins/use-plugin-marketplace"
 import { usePluginPreInstall } from "@/hooks/plugins/use-plugin-pre-install"
 import { GitBranchIcon } from "lucide-react"
-import { useGithubMarketplaceSources } from "@/hooks/plugins/use-github-marketplace-sources"
+import {
+  useGithubMarketplaceSources,
+  type UseGithubMarketplaceSources,
+} from "@/hooks/plugins/use-github-marketplace-sources"
 import { runPresetInstall } from "@/lib/plugin/marketplace/preset-install"
-import type { MarketplacePreset } from "@/lib/plugin/package/github-marketplace"
+import type { CatalogCogpack, MarketplacePreset } from "@/lib/plugin/package/github-marketplace"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { PluginMarketplaceCard } from "./plugin-marketplace-card"
 import { PluginMarketplacePresetCard } from "./plugin-marketplace-preset-card"
@@ -88,6 +93,65 @@ function installedOpenVsxSigned(
     if (block?.signedBy === "openvsx") ids.add(row.id)
   }
   return ids
+}
+
+function CatalogCogpacks({
+  cogpacks,
+  rejectedCogpacks,
+  busy,
+}: Pick<UseGithubMarketplaceSources, "cogpacks" | "rejectedCogpacks"> & { busy: boolean }) {
+  const t = useTranslations("plugins.marketplace")
+  const { review, element } = useCogpackImport()
+  const [checking, setChecking] = useState<string | null>(null)
+  const mirrored = isMirroredPluginClient()
+
+  async function open(pack: CatalogCogpack) {
+    if (checking || busy || isMirroredPluginClient()) return
+    setChecking(pack.id)
+    try {
+      const { fetchVerifiedCatalogCogpack } = await import("@/lib/plugin/cogpack/catalog-cogpack")
+      const file = await fetchVerifiedCatalogCogpack(pack)
+      if (!isMirroredPluginClient()) review(file)
+    } catch {
+      toast.error(t("cogpacks.verifyFailed", { name: pack.name }))
+    } finally {
+      setChecking(null)
+    }
+  }
+
+  return (
+    <section className="space-y-2" aria-label={t("cogpacks.title")}>
+      <h3 className="text-sm font-medium">{t("cogpacks.title")}</h3>
+      {rejectedCogpacks.map(({ repoRef, rejected }) => (
+        <p key={repoRef} role="status" className="text-sm text-muted-foreground">
+          {t("cogpacks.rejected", { source: repoRef, count: rejected.length })}
+        </p>
+      ))}
+      {cogpacks.map((pack) => (
+        <Item key={pack.id} variant="outline">
+          <ItemContent className="min-w-0">
+            <ItemTitle>{pack.name}</ItemTitle>
+            <ItemDescription>
+              {[pack.catalogId, pack.version, pack.description].filter(Boolean).join(" · ")}
+            </ItemDescription>
+          </ItemContent>
+          {!mirrored && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={checking !== null || busy}
+              onClick={() => void open(pack)}
+            >
+              {checking === pack.id
+                ? t("cogpacks.verifying")
+                : t("cogpacks.review", { name: pack.name })}
+            </Button>
+          )}
+        </Item>
+      ))}
+      {element}
+    </section>
+  )
 }
 
 export function PluginMarketplace() {
@@ -425,8 +489,18 @@ export function PluginMarketplace() {
    * the empty-state branch below must agree or a registry-empty view with
    * workspace presets would render a blank pane.
    */
-  const showPresets =
-    presets.length > 0 && (origin === "workspace" || (origin === "all" && curation === "all"))
+  const showCatalog = origin === "workspace" || (origin === "all" && curation === "all")
+  const showPresets = showCatalog && presets.length > 0
+  const query = storeQuery.trim().toLowerCase()
+  const cogpacks = (sources.cogpacks ?? []).filter(
+    (pack) =>
+      !query ||
+      [pack.name, pack.description, pack.catalogId].some((value) =>
+        value?.toLowerCase().includes(query)
+      )
+  )
+  const rejectedCogpacks = query ? [] : (sources.rejectedCogpacks ?? [])
+  const showCogpacks = showCatalog && (cogpacks.length > 0 || rejectedCogpacks.length > 0)
 
   return (
     <div className="@container/plugin-discover flex w-full min-w-0 max-w-full flex-col gap-4 overflow-x-clip">
@@ -471,7 +545,7 @@ export function PluginMarketplace() {
         </div>
       ) : status.kind === "error" ? (
         <PluginErrorCard message={status.message} onRetry={status.retry} />
-      ) : sectionEntries.length === 0 && !showPresets ? (
+      ) : sectionEntries.length === 0 && !showPresets && !showCogpacks ? (
         // Say which empty this is and offer the way out of it. A search that
         // matched nothing is cleared; a catalog with nothing in it is filled
         // by adding a source. "Nothing in this section yet" with no action
@@ -498,6 +572,13 @@ export function PluginMarketplace() {
         )
       ) : (
         <>
+          {showCogpacks && (
+            <CatalogCogpacks
+              cogpacks={cogpacks}
+              rejectedCogpacks={rejectedCogpacks}
+              busy={presetRun !== null || preInstall.busy}
+            />
+          )}
           {showPresets && (
             <div
               className="grid gap-3 @lg/plugin-discover:grid-cols-2 @4xl/plugin-discover:grid-cols-3"

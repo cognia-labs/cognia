@@ -97,6 +97,100 @@ describe("validateProviderDraft", () => {
     expect(problem?.values).toEqual({ min: 1, max: 256 })
   })
 
+  it("bounds E2B's optional idle limit by the edited concurrency limit", () => {
+    const draft = e2b({ maxConcurrent: "2" })
+    for (const value of ["", "  ", "0", "2"]) {
+      draft.e2b.maxHotIdle = value
+      expect(fields(draft)).toEqual([])
+    }
+    for (const value of ["-1", "3", "0.1", "1e0"]) {
+      draft.e2b.maxHotIdle = value
+      expect(fields(draft)).toEqual(["e2b.maxHotIdle:out_of_range"])
+      expect(providerFromDraft(draft, adding)).toBeUndefined()
+    }
+  })
+
+  it("accepts only whole Kubernetes standby durations from 10 through 300 seconds", () => {
+    for (const prewarmSecs of ["", "  ", "10", "300"]) {
+      expect(fields(k8s({ prewarmSecs }))).toEqual([])
+    }
+    for (const prewarmSecs of ["0", "9", "301", "10.5", "1e2"]) {
+      expect(fields(k8s({ prewarmSecs }))).toEqual(["kubernetes.prewarmSecs:out_of_range"])
+      expect(providerFromDraft(k8s({ prewarmSecs }), adding)).toBeUndefined()
+    }
+  })
+
+  it("round-trips an optional preparation limit independently of standby and capacity", () => {
+    for (const value of ["3", " 8 "]) {
+      const draft = k8s({ maxConcurrentPrepares: value })
+      const { provider } = providerFromDraft(draft, adding)!
+      expect(provider.settings).toHaveProperty("maxConcurrentPrepares", Number(value))
+      expect(provider.settings).not.toHaveProperty("prewarmSecs")
+      expect(draftFromProvider(provider).kubernetes.maxConcurrentPrepares).toBe(value.trim())
+    }
+    for (const value of ["1", "2", "9", "3.5", "3e0", "-3"]) {
+      const draft = k8s({ maxConcurrentPrepares: value })
+      expect(fields(draft)).toEqual(["kubernetes.maxConcurrentPrepares:out_of_range"])
+      expect(providerFromDraft(draft, adding)).toBeUndefined()
+    }
+    expect(
+      providerFromDraft(k8s({ maxConcurrentPrepares: " " }), adding)?.provider.settings
+    ).not.toHaveProperty("maxConcurrentPrepares")
+  })
+
+  it("accepts an optional standby cap of 1–4 without implicitly enabling prewarming", () => {
+    for (const prewarmMaxPods of ["", "  ", "1", " 4 "]) {
+      const draft = k8s({ prewarmMaxPods })
+      expect(fields(draft)).toEqual([])
+      const settings = providerFromDraft(draft, adding)?.provider.settings
+      expect(settings).not.toHaveProperty("prewarmSecs")
+      if (prewarmMaxPods.trim()) {
+        expect(settings).toHaveProperty("prewarmMaxPods", Number(prewarmMaxPods))
+      } else {
+        expect(settings).not.toHaveProperty("prewarmMaxPods")
+      }
+    }
+    for (const prewarmMaxPods of ["0", "5", "1.5", "1e0", "-1"]) {
+      const draft = k8s({ prewarmMaxPods })
+      expect(fields(draft)).toEqual(["kubernetes.prewarmMaxPods:out_of_range"])
+      expect(providerFromDraft(draft, adding)).toBeUndefined()
+    }
+  })
+
+  it("round-trips a compatible bundle digest independently of standby settings", () => {
+    const digest = "sha256:" + "09af".repeat(16)
+    const draft = k8s({ singleInitBundleDigest: ` ${digest} ` })
+    const { provider } = providerFromDraft(draft, adding)!
+    expect(provider.settings).toHaveProperty("singleInitBundleDigest", digest)
+    expect(provider.settings).not.toHaveProperty("prewarmSecs")
+    const reopened = draftFromProvider(provider)
+    expect(reopened.kubernetes.singleInitBundleDigest).toBe(digest)
+    reopened.kubernetes.singleInitBundleDigest = "  "
+    const saved = providerFromDraft(reopened, {
+      editingId: provider.id,
+      existingIds: [provider.id],
+      storedSecretIds: ["remote-sandbox:cluster"],
+    })!
+    expect(saved.provider.settings).not.toHaveProperty("singleInitBundleDigest")
+    expect(saved.secrets).toEqual({})
+  })
+
+  it("rejects noncanonical bundle digests even when prewarming is disabled", () => {
+    const hex = "a".repeat(64)
+    for (const singleInitBundleDigest of [
+      hex,
+      `image@sha256:${hex}`,
+      `sha256:${hex.slice(1)}`,
+      `sha256:${hex}0`,
+      `sha256:${hex.toUpperCase()}`,
+      `sha256:${"z".repeat(64)}`,
+    ]) {
+      const draft = k8s({ singleInitBundleDigest })
+      expect(fields(draft)).toEqual(["kubernetes.singleInitBundleDigest:bundle_digest_invalid"])
+      expect(providerFromDraft(draft, adding)).toBeUndefined()
+    }
+  })
+
   it("checks the E2B endpoint, domain, template prefix, timeout and registries", () => {
     const draft = e2b()
     expect(fields({ ...draft, e2b: { ...draft.e2b, apiUrl: "http://api.e2b.app" } })).toEqual([
@@ -269,6 +363,8 @@ describe("providerFromDraft", () => {
         nodeSelector: { pool: "sandbox" },
         serviceAccountName: "runner",
         podReadyTimeoutSecs: 300,
+        prewarmSecs: 45,
+        prewarmMaxPods: 3,
       },
     }
     const draft = draftFromProvider(provider)
@@ -280,6 +376,11 @@ describe("providerFromDraft", () => {
       storedSecretIds: ["remote-sandbox:cluster"],
     })
     expect(result).toEqual({ provider, secrets: {} })
+    draft.kubernetes.prewarmSecs = " "
+    expect(
+      providerFromDraft(draft, { ...adding, storedSecretIds: ["remote-sandbox:cluster"] })?.provider
+        .settings
+    ).not.toHaveProperty("prewarmSecs")
   })
 
   // ADR-0269: the form edits neither a member's budget nor the share it
@@ -298,7 +399,7 @@ describe("providerFromDraft", () => {
         maxStorageMib: 102_400,
         reservedSizeClass: "none",
       },
-      settings: {},
+      settings: { maxHotIdle: 0 },
     }
     const draft = draftFromProvider(provider)
     expect(draft.existingCapacity).toEqual({
@@ -312,6 +413,12 @@ describe("providerFromDraft", () => {
       { existingIds: ["cloud"], editingId: "cloud", storedSecretIds: ["remote-sandbox:cloud"] }
     )
     expect(saved?.provider.limits).toEqual({ ...provider.limits, maxConcurrent: 8 })
+    expect(saved?.provider.settings).toHaveProperty("maxHotIdle", 0)
+    draft.e2b.maxHotIdle = ""
+    expect(
+      providerFromDraft(draft, { ...adding, storedSecretIds: ["remote-sandbox:cloud"] })?.provider
+        .settings
+    ).not.toHaveProperty("maxHotIdle")
     // A provider that states none carries none into its form.
     expect(
       draftFromProvider({ ...provider, limits: { maxConcurrent: 2 } }).existingCapacity

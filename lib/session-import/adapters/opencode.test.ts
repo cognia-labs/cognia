@@ -551,12 +551,12 @@ describe("opencodeSessionSource", () => {
     const list = await opencodeSessionSource.listSessions(input)
     expect(list[0].ref.originalSessionId).toBe("oc-3")
     expect(opencodeSessionSource).toMatchObject({
-      verifiedVersion: "1.18.25",
-      verifiedAt: "2026-08-29",
+      verifiedVersion: "2.6.4",
+      verifiedAt: "2026-12-18",
       parseGraph: expect.any(Function),
     })
     const graph = await opencodeSessionSource.parseGraph!(list[0].ref, input)
-    expect(graph.nodes[0].session.header.source?.version).toBe("1.18.25")
+    expect(graph.nodes[0].session.header.source?.version).toBe("2.6.4")
   })
 
   it("keeps conversation and structured state consistent for duplicate IDs selected by locator (A02)", async () => {

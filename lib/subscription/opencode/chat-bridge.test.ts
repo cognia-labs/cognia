@@ -83,7 +83,7 @@ describe("resolveOpencodeVaultCredential", () => {
     getAccountMock.mockResolvedValue(fullAccount())
     expect(await resolveOpencodeVaultCredential("opencode")).toEqual({
       apiKey: "sk-zen",
-      baseURL: "https://opencode.ai/zen/v1",
+      baseURL: "https://opencode.ai/inference/openai/v1",
     })
     expect(getAccountMock).toHaveBeenCalledWith("opencode", "acc-1")
   })
@@ -102,7 +102,7 @@ describe("resolveOpencodeVaultCredential", () => {
     )
     expect(await resolveOpencodeVaultCredential("opencode-go")).toEqual({
       apiKey: "sk-go",
-      baseURL: "https://opencode.ai/zen/go/v1",
+      baseURL: "https://opencode.ai/inference/go/openai/v1",
     })
     expect(getAccountMock).toHaveBeenCalledWith("opencode", "acc-go")
   })
@@ -236,7 +236,7 @@ describe("resolveOpencodeVaultCredential", () => {
     listPresetsMock.mockRejectedValue(new Error("nope"))
     expect(await resolveOpencodeVaultCredential("opencode")).toEqual({
       apiKey: "sk-zen",
-      baseURL: "https://opencode.ai/zen/v1",
+      baseURL: "https://opencode.ai/inference/openai/v1",
     })
   })
 

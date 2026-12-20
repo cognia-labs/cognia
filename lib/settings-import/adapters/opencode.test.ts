@@ -63,4 +63,42 @@ describe("settingsFromOpencode", () => {
     expect(policy.warnings[0]).toContain("3 allow rules were not imported")
     expect(policy.warnings[0]).toContain("manually")
   })
+
+  it("imports V2 permissions[] array, model#variant / object model, and surfaces V2 unsupported keys", () => {
+    const drafts = settingsFromOpencode(
+      {},
+      {
+        model: "anthropic/claude-sonnet-5-5#high",
+        permissions: [
+          { action: "shell", resource: "*", effect: "ask" },
+          { action: "shell", resource: "git push *", effect: "deny" },
+          { action: "edit", resource: "*", effect: "deny" },
+        ],
+        update: "notify",
+      }
+    )
+    expect(drafts.find((d) => d.key === "model")).toMatchObject({
+      incoming: "anthropic/claude-sonnet-5-5",
+      warnings: [expect.stringContaining("high")],
+    })
+    expect(drafts.find((d) => d.key === "permissions")).toMatchObject({
+      target: "agentPermissions.toolRules",
+      incoming: {
+        shell: { "*": "ask", "git push *": "deny" },
+        edit: "deny",
+      },
+    })
+    expect(drafts.find((d) => d.key === "update")).toMatchObject({
+      supported: false,
+    })
+
+    const objModel = settingsFromOpencode(
+      {},
+      { model: { providerID: "openai", model: "gpt-6.1-sol", variant: "medium" } }
+    )
+    expect(objModel[0]).toMatchObject({
+      incoming: "openai/gpt-6.1-sol",
+      warnings: [expect.stringContaining("medium")],
+    })
+  })
 })

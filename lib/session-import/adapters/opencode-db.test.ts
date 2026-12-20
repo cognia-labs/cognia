@@ -33,4 +33,11 @@ describe("opencodeDataDirs", () => {
     ])
     expect(opencodeDataDirs("")).toEqual([])
   })
+
+  it("prepends OPENCODE_DB parent directory when an absolute path is given", () => {
+    expect(opencodeDataDirs("/home/u", undefined, undefined, "/var/data/oc/custom.db")[0]).toBe(
+      "/var/data/oc"
+    )
+    expect(opencodeDataDirs("/home/u", undefined, undefined, ":memory:")).not.toContain(":memory:")
+  })
 })

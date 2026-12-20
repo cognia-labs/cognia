@@ -11,7 +11,7 @@ import type { Ruleset } from "@cognia/plugin-contract/lib/claude/permissions/rul
 /** Supported external coding agent sources for settings import. */
 export type SettingsSourceId = "claude-code" | "codex" | "opencode" | "pi"
 /** Logical category grouping imported settings in the preview UI. */
-export type SettingsGroup = "model" | "permissions" | "sandbox" | "env" | "hooks" | "ui"
+export type SettingsGroup = (typeof GROUPS)[number]
 /** Destination Cognia setting key mapped from an imported source field. */
 export type SettingsImportTarget =
   | "defaultModel"
@@ -45,7 +45,17 @@ export type SettingsImportMergeStrategy = "skip" | "overwrite" | "duplicate"
 export type SettingsSnapshot = Partial<AppSettings>
 
 const SOURCES = new Set<SettingsSourceId>(["claude-code", "codex", "opencode", "pi"])
-const GROUPS = new Set<SettingsGroup>(["model", "permissions", "sandbox", "env", "hooks", "ui"])
+const GROUPS = [
+  "model",
+  "permissions",
+  "sandbox",
+  "env",
+  "hooks",
+  "ui",
+  "tools",
+  "subagents",
+  "profiles",
+] as const
 
 /** Runtime type guard verifying whether an unknown value is a {@link SettingsImportDraft}. */
 export function isSettingsImportDraft(value: unknown): value is SettingsImportDraft {
@@ -54,7 +64,7 @@ export function isSettingsImportDraft(value: unknown): value is SettingsImportDr
   return (
     typeof draft.id === "string" &&
     SOURCES.has(draft.source as SettingsSourceId) &&
-    GROUPS.has(draft.group as SettingsGroup) &&
+    GROUPS.some((group) => group === draft.group) &&
     typeof draft.key === "string" &&
     typeof draft.target === "string" &&
     Array.isArray(draft.warnings) &&

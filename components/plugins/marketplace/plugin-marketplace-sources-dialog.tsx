@@ -16,7 +16,7 @@ import { toast } from "sonner"
 import { openUrl } from "@/lib/native/opener"
 import { useGithubMarketplaceSources } from "@/hooks/plugins/use-github-marketplace-sources"
 import { githubRepoUrl, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
-import type { MarketplaceCatalog } from "@/lib/plugin/package/github-marketplace"
+import { catalogErrorCode, type MarketplaceCatalog } from "@/lib/plugin/package/github-marketplace"
 import { RECOMMENDED_MARKETPLACE_SOURCES } from "@/lib/plugin/package/recommended-marketplace-sources"
 import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
 
@@ -56,11 +56,19 @@ function rowRepoUrl(row: PluginMarketplaceSourceRow): string {
  * `lastError` outranks `lastSyncedAt`: a source that synced yesterday and
  * failed this morning is failing, and showing yesterday's healthy count as the
  * headline would bury the thing the user needs to act on.
+ *
+ * A failure the catalog reader knows by code (most often "no catalog found",
+ * which a recommended repository shows until its catalog is published) is
+ * worded in the person's language; anything else is shown as it was recorded.
  */
-function toSyncState(row: PluginMarketplaceSourceRow, syncing: boolean): SourceSyncState {
+function toSyncState(
+  row: PluginMarketplaceSourceRow,
+  syncing: boolean,
+  describe: (message: string) => string
+): SourceSyncState {
   if (syncing) return { kind: "syncing" }
   if (row.lastError)
-    return { kind: "error", message: row.lastError, lastSyncedAt: row.lastSyncedAt }
+    return { kind: "error", message: describe(row.lastError), lastSyncedAt: row.lastSyncedAt }
   if (row.lastSyncedAt !== undefined && row.pluginCount !== undefined) {
     return { kind: "ok", pluginCount: row.pluginCount, lastSyncedAt: row.lastSyncedAt }
   }
@@ -69,8 +77,12 @@ function toSyncState(row: PluginMarketplaceSourceRow, syncing: boolean): SourceS
 
 export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
   const t = useTranslations("plugins.marketplaceSources")
-  const { sources, syncingIds, preview, commitPreview, add, remove, refresh, refreshSource } =
+  const { sources, syncingIds, preview, commitPreview, subscribe, remove, refresh, refreshSource } =
     useGithubMarketplaceSources()
+  const describeFailure = (message: string) => {
+    const code = catalogErrorCode(message)
+    return code ? t(`catalogError.${code}` as never) : message
+  }
 
   const [input, setInput] = useState("")
   const [previewState, setPreviewState] = useState<SourcePreviewState>({ kind: "idle" })
@@ -86,7 +98,7 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
     name: row.name,
     repoRef: row.repoRef,
     repoUrl: rowRepoUrl(row),
-    sync: toSyncState(row, syncingIds.has(row.id)),
+    sync: toSyncState(row, syncingIds.has(row.id), describeFailure),
   }))
   const addedIds = new Set(sources.map((s) => s.id))
 
@@ -122,18 +134,29 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
           catalogPath: catalog.catalogPath,
           repoUrl: catalog.repoUrl,
           alreadyAdded: addedIds.has(catalog.id),
-          entries: catalog.entries.map((entry) => ({
-            id: entry.id,
-            name: entry.name,
-            version: entry.version,
-            description: entry.description,
-          })),
+          entries: [
+            ...catalog.entries.map(({ id, name, version, description }) => ({
+              id,
+              name,
+              version,
+              description,
+            })),
+            ...(catalog.cogpacks ?? []).map(({ id, name, version = "", description }) => ({
+              id,
+              name,
+              version,
+              description,
+              kind: "cogpack" as const,
+            })),
+          ],
         },
       })
     } catch (err) {
       setPreviewState({
         kind: "error",
-        message: t("fetchError", { message: err instanceof Error ? err.message : String(err) }),
+        message: t("fetchError", {
+          message: describeFailure(err instanceof Error ? err.message : String(err)),
+        }),
       })
     }
   }
@@ -155,10 +178,16 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
     }
   }
 
+  /**
+   * One click subscribes: the row is saved first and its first sync records
+   * what it found. A recommended repository whose catalog is not published yet
+   * stays listed with "no catalog found" and starts listing on a later sync,
+   * instead of the button refusing until then.
+   */
   const addRecommended = async (repoRef: string) => {
     setBusyRecommendedRef(repoRef)
     try {
-      await add(repoRef)
+      await subscribe(repoRef)
     } catch (err) {
       // No preview card is on screen for this path, so the error has nowhere
       // inline to live.

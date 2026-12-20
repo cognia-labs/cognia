@@ -129,4 +129,32 @@ describe("runProviderProbe", () => {
     )
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
+
+  it("probes systemone providers via Bearer GET /models (stripping trailing /systemone)", async () => {
+    const fetchImpl = jest.fn(
+      async () => new Response(JSON.stringify({ data: [] }), { status: 200 })
+    )
+    const res = await runProviderProbe(
+      {
+        providerId: "aiden-sys1",
+        protocol: "systemone",
+        baseURL: "http://127.0.0.1:8788/v1/systemone",
+        apiKey: "local-secret",
+      },
+      { fetchImpl, delay: async () => undefined }
+    )
+    expect(res).toMatchObject({
+      reachable: true,
+      authenticated: true,
+      capabilityVerified: true,
+      httpStatus: 200,
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "http://127.0.0.1:8788/v1/models",
+      expect.objectContaining({
+        method: "GET",
+        headers: expect.objectContaining({ Authorization: "Bearer local-secret" }),
+      })
+    )
+  })
 })

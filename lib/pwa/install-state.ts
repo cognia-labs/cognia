@@ -39,6 +39,9 @@ export type PwaInstallStatus = "installable" | "installed" | "ios-manual" | "una
 
 export type PwaInstallOutcome = "accepted" | "dismissed" | "unavailable"
 
+/** Service-worker update lifecycle exposed to the About / Install card on web. */
+export type PwaUpdateStatus = "idle" | "waiting" | "ready"
+
 interface NavigatorWithStandalone extends Navigator {
   standalone?: boolean
 }
@@ -49,8 +52,47 @@ let attachCount = 0
 let detachListeners: (() => void) | null = null
 const listeners = new Set<() => void>()
 
+let pwaUpdateStatus: PwaUpdateStatus = "idle"
+let pwaUpdateReloadHandler: (() => void | Promise<void>) | null = null
+const updateListeners = new Set<() => void>()
+
 function notify(): void {
   for (const listener of listeners) listener()
+}
+
+function notifyUpdate(): void {
+  for (const listener of updateListeners) listener()
+}
+
+export function getPwaUpdateStatus(): PwaUpdateStatus {
+  return pwaUpdateStatus
+}
+
+export function setPwaUpdateStatus(
+  status: PwaUpdateStatus,
+  reloadHandler?: (() => void | Promise<void>) | null
+): void {
+  const nextHandler =
+    reloadHandler !== undefined ? reloadHandler : status === "idle" ? null : pwaUpdateReloadHandler
+  if (pwaUpdateStatus === status && pwaUpdateReloadHandler === nextHandler) return
+  pwaUpdateStatus = status
+  pwaUpdateReloadHandler = nextHandler
+  notifyUpdate()
+}
+
+export function subscribePwaUpdateState(onChange: () => void): () => void {
+  updateListeners.add(onChange)
+  return () => updateListeners.delete(onChange)
+}
+
+export async function triggerPwaUpdateReload(): Promise<void> {
+  if (pwaUpdateReloadHandler) {
+    await pwaUpdateReloadHandler()
+    return
+  }
+  if (typeof window !== "undefined") {
+    window.location.reload()
+  }
 }
 
 /** True when this window IS an installed PWA's standalone window. */
@@ -182,4 +224,7 @@ export function __resetPwaInstallStateForTests(): void {
   detachListeners?.()
   detachListeners = null
   listeners.clear()
+  pwaUpdateStatus = "idle"
+  pwaUpdateReloadHandler = null
+  updateListeners.clear()
 }

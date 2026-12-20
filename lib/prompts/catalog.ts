@@ -37,6 +37,7 @@ import { COMMAND_JUDGE_PROMPT } from "@/lib/ai/agent/execution/permissions/comma
 import { DIFFICULTY_JUDGE_PROMPT } from "@/lib/ai/routing/difficulty-judge"
 import { ROUTER_FUSION_ROLE_PROMPTS } from "@/lib/router-fusion/prompts/role-prompts"
 import { TITLE_CHAT_PROMPT, TITLE_WORK_PROMPT } from "@/lib/ai/generation/title"
+import { DICTATION_SYSTEM_PROMPT } from "@/lib/chat/completion/dictation"
 import { ENHANCE_STYLE_PROMPTS, ENHANCE_SYSTEM_PROMPT } from "@/lib/chat/completion/enhance"
 import { GHOST_TEXT_PROMPT } from "@/lib/chat/completion/ghost-prompt"
 import {
@@ -193,6 +194,7 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinitionV1[] = [
   CANVAS_REVIEW_PROMPT,
   REMOVE_BACKGROUND_PROMPT,
   // completion
+  DICTATION_SYSTEM_PROMPT,
   GHOST_TEXT_PROMPT,
   STARTER_SUGGESTIONS_PROMPT,
   FOLLOW_UP_SUGGESTIONS_PROMPT,

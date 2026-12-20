@@ -520,14 +520,12 @@ function adaptSkillSemantics(
       const manual = data["disable-model-invocation"]
       if (manual !== undefined && typeof manual !== "boolean")
         block(result, "skill-invocation", path, "disable-model-invocation must be a boolean")
-      if (manual === true && (target === "opencode" || target === "agent-plugins")) {
+      if (manual === true && target === "agent-plugins") {
         block(
           result,
           "skill-invocation",
           path,
-          target === "opencode"
-            ? "OpenCode ignores disable-model-invocation; manual-only activation cannot be preserved"
-            : "Agent Plugins does not define a host-independent manual invocation policy"
+          "Agent Plugins does not define a host-independent manual invocation policy"
         )
       }
       if (direction === "export" && target === "devin" && typeof manual === "boolean") {
@@ -536,13 +534,6 @@ function adaptSkillSemantics(
         changed = true
       }
       const directoryName = path.split("/").at(-2)
-      if (
-        direction === "import" &&
-        target === "opencode" &&
-        directoryName &&
-        data.name !== directoryName
-      )
-        block(result, "skill-name", path, "OpenCode skill names must match their directory")
       if (direction === "export") {
         if (
           typeof data.name !== "string" ||
@@ -651,10 +642,23 @@ function mcpServers(
         )
     } else if (target !== "opencode")
       checkFields(document.value, ["$schema", "mcpServers"], document.path, result)
-    const servers =
+    const rawServers =
       target === "opencode" ? (document.value.mcp ?? {}) : (document.value.mcpServers ?? {})
-    if (!object(servers)) throw new Error(`${document.path} servers must be an object`)
+    if (!object(rawServers)) throw new Error(`${document.path} servers must be an object`)
+    let servers: Json = rawServers
+    if (target === "opencode" && object(rawServers.servers)) {
+      servers = rawServers.servers
+      if (rawServers.timeout !== undefined) {
+        warn(
+          result,
+          "mcp",
+          `${document.path}.mcp.timeout`,
+          "OpenCode's global MCP timeout settings are not projected; Cognia applies its own MCP timeouts"
+        )
+      }
+    }
     for (const [name, value] of Object.entries(servers)) {
+      if (target === "opencode" && (name === "servers" || name === "timeout")) continue
       if (!object(value)) throw new Error(`MCP server ${name} must be an object`)
       let server: Json = { ...value }
       const location = `${document.path}.${name}`
@@ -786,11 +790,38 @@ function openCodeServer(
 ): Json | null {
   const allowed =
     server.type === "remote"
-      ? ["type", "url", "enabled", "headers", "oauth", "timeout"]
-      : ["type", "command", "cwd", "environment", "enabled", "timeout"]
+      ? [
+          "type",
+          "url",
+          "enabled",
+          "disabled",
+          "headers",
+          "oauth",
+          "timeout",
+          "codemode",
+          "protocol",
+          "pool",
+        ]
+      : [
+          "type",
+          "command",
+          "cwd",
+          "environment",
+          "enabled",
+          "disabled",
+          "timeout",
+          "codemode",
+          "protocol",
+          "pool",
+        ]
   checkFields(server, allowed, `mcp.${name}`, result)
-  if (server.enabled === false)
-    block(result, "mcp", `mcp.${name}.enabled`, "Disabled-server state cannot be discarded")
+  if (server.enabled === false || server.disabled === true)
+    block(
+      result,
+      "mcp",
+      `mcp.${name}.${server.disabled === true ? "disabled" : "enabled"}`,
+      "Disabled-server state cannot be discarded"
+    )
   if (server.timeout !== undefined && server.timeout !== 5000)
     warn(
       result,
@@ -1835,7 +1866,10 @@ export function projectPlatformBundle(
         const data: Json = { description: parsed.data.description, mode: "subagent" }
         result.files.set(`.opencode/agents/${id}.md`, matter.stringify(parsed.content, data))
       }
-      save(result.files, "opencode.json", { $schema: "https://opencode.ai/config.json", mcp })
+      save(result.files, "opencode.json", {
+        $schema: "https://opencode.ai/config.json",
+        mcp: Object.keys(mcp).length ? { servers: mcp } : {},
+      })
     } else if (target === "agent-plugins" || target === "copilot") {
       save(result.files, "plugin.json", { $schema: AGENT_PLUGINS_SCHEMA, ...metadata })
       if (Object.keys(servers).length) {

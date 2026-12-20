@@ -296,3 +296,34 @@ describe("mimo-token-plan descriptor", () => {
     expect(snap?.meters[0].resetAt).toBe(Date.parse("2027-09-21T23:59:59Z"))
   })
 })
+
+describe("opencode-go descriptor", () => {
+  it("extracts rolling, weekly and monthly usage windows for OpenCode Go", async () => {
+    const src = CATALOG_SOURCES.find((s) => s.key === "opencode-go")!
+    expect(src).toBeDefined()
+    let seenUrl = ""
+    const snap = await src.fetch(
+      ctx({
+        provider: "opencode",
+        providerKey: "opencode-go",
+        baseUrl: "https://opencode.ai/inference/go/openai/v1",
+        token: "oc_sk_go",
+        authedGet: async (url) => {
+          seenUrl = url
+          return JSON.stringify({
+            usage: {
+              rolling: { status: "ok", percent: 25, resetsAt: "2026-12-19T00:00:00Z" },
+              weekly: { status: "ok", percent: 40, resetsAt: "2026-12-25T00:00:00Z" },
+              monthly: { status: "ok", percent: 60, resetsAt: "2027-01-01T00:00:00Z" },
+            },
+          })
+        },
+      })
+    )
+    expect(seenUrl).toBe("https://opencode.ai/inference/go/v1/usage")
+    expect(snap?.meters).toHaveLength(3)
+    expect(snap?.meters[0]).toMatchObject({ id: "session", usedPct: 25 })
+    expect(snap?.meters[1]).toMatchObject({ id: "weekly", usedPct: 40 })
+    expect(snap?.meters[2]).toMatchObject({ id: "monthly", usedPct: 60 })
+  })
+})

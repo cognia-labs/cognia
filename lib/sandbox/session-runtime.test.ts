@@ -1913,6 +1913,93 @@ describe("the production OS-tier route", () => {
     jest.clearAllMocks()
   })
 
+  it("prepares an already-bound RPC session when the CLI registers after binding", async () => {
+    const ref = await sandboxSessionRuntime.bindSession({
+      sessionId: "early-rpc-session",
+      binding: { shellTier: "os", computerTarget: "local" },
+      sandboxEnabled: true,
+      computerUseEnabled: true,
+      confine: null,
+      policy: null,
+      workspaceRoot: "/w",
+    })
+    const prewarm = jest.fn()
+    const execute = jest.fn(async () => okResult)
+    setOsSandboxExec({
+      acceptsTextStdin: true,
+      execute,
+      prewarm,
+      probe: async () => ({ confined: true, backend: "t", detail: "" }),
+    })
+    expect(prewarm).toHaveBeenCalledWith(ref, "/w")
+    expect(execute).not.toHaveBeenCalled()
+    await sandboxSessionRuntime.releaseSession("early-rpc-session")
+  })
+
+  it("warms only a successful OS placement and retires both superseded and released refs", async () => {
+    const prewarm = jest.fn()
+    const release = jest.fn()
+    const execute = jest.fn(async () => okResult)
+    setOsSandboxExec({
+      acceptsTextStdin: true,
+      execute,
+      prewarm,
+      release,
+      probe: async () => ({ confined: true, backend: "t", detail: "" }),
+    })
+    const config = {
+      sessionId: "speculation",
+      binding: { shellTier: "os", computerTarget: "local" } as const,
+      policy: null,
+      confine: null,
+      sandboxEnabled: true,
+      computerUseEnabled: false,
+    }
+    await sandboxSessionRuntime.bindSession(config)
+    await sandboxSessionRuntime.bindSession({
+      ...config,
+      workspaceRoot: "/w",
+      sandboxEnabled: false,
+    })
+    expect(prewarm).not.toHaveBeenCalled()
+    const first = await sandboxSessionRuntime.bindSession({ ...config, workspaceRoot: "/w" })
+    expect(prewarm).toHaveBeenCalledWith(first, "/w")
+    const next = await sandboxSessionRuntime.bindSession({ ...config, workspaceRoot: "/new" })
+    expect(release).toHaveBeenCalledWith(first)
+    expect(prewarm).toHaveBeenCalledWith(next, "/new")
+    await sandboxSessionRuntime.releaseSession(config.sessionId)
+    expect(release).toHaveBeenCalledWith(next)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it("passes a bound runtime identity to the CLI outside the policy payload", async () => {
+    const execute = jest.fn(
+      async (
+        ..._args: Parameters<NonNullable<Parameters<typeof setOsSandboxExec>[0]>["execute"]>
+      ) => okResult
+    )
+    setOsSandboxExec({
+      acceptsTextStdin: true,
+      execute,
+      probe: async () => ({ confined: true, backend: "t", detail: "" }),
+    })
+    const ref = await sandboxSessionRuntime.bindSession({
+      sessionId: "worker-scope",
+      binding: { shellTier: "os", computerTarget: "local" },
+      policy: null,
+      confine: null,
+      sandboxEnabled: true,
+      computerUseEnabled: false,
+      workspaceRoot: "/workspace",
+    })
+    await sandboxSessionRuntime.executeSandbox(ref, payload)
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ tool: payload.tool }),
+      undefined,
+      ref
+    )
+  })
+
   it("prefers a registered host executor over the Tauri transport", async () => {
     const execute = jest.fn(
       async (
@@ -1927,10 +2014,30 @@ describe("the production OS-tier route", () => {
     expect(transport.call).not.toHaveBeenCalled()
   })
 
-  it("encodes stdin as bytes for whichever route runs it", async () => {
-    // The Rust `SandboxCommand.stdin` is `Option<Vec<u8>>`, so the string the
-    // plugin carries has to become a byte array on both routes or the desktop
-    // and the CLI would disagree about what the child reads.
+  it("preserves original text and per-call progress when the host supports them", async () => {
+    const execute = jest.fn(
+      async (
+        ..._args: Parameters<NonNullable<Parameters<typeof setOsSandboxExec>[0]>["execute"]>
+      ) => okResult
+    )
+    setOsSandboxExec({
+      acceptsTextStdin: true,
+      execute,
+      probe: async () => ({ confined: true, backend: "t", detail: "" }),
+    })
+    const onFirstOutput = jest.fn()
+    const request = { ...payload, command: { ...payload.command, stdin: "abc界" } }
+    await sandboxSessionRuntime.executeSandbox(HOST_FALLBACK_RUNTIME_REF, request, {
+      onFirstOutput,
+    })
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ command: request.command }),
+      onFirstOutput
+    )
+  })
+
+  it("encodes stdin as bytes for hosts without text support", async () => {
+    // Legacy executors still require the original IPC byte array.
     const execute = jest.fn(
       async (
         ..._args: Parameters<NonNullable<Parameters<typeof setOsSandboxExec>[0]>["execute"]>

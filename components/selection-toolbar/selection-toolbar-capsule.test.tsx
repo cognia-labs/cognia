@@ -234,6 +234,11 @@ describe("SelectionToolbarCapsule", () => {
     renderCapsule({ isMac: false, hovered: "copy" })
     expect(within(capsule()).getByText("Alt+Shift+1")).toBeInTheDocument()
   })
+
+  it("displays the same physical global shortcut as Settings on macOS", () => {
+    renderCapsule({ chords: { "selection.copy": "ctrl+meta+d" }, hovered: "copy" })
+    expect(within(capsule()).getByText("⌃⌘D")).toBeInTheDocument()
+  })
 })
 
 /**

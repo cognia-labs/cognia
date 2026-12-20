@@ -175,13 +175,13 @@ describe("platform bundle adapters", () => {
     )
   })
 
-  it("maps PATH-based OpenCode local MCP commands in both directions", () => {
+  it("maps PATH-based OpenCode local MCP commands in both directions using V2 mcp.servers", () => {
     const source = bundle({
       mcpServers: { docs: { command: "npx", args: ["docs-server"], env: { MODE: "test" } } },
     })
     const output = projectPlatformBundle(source, "opencode")
     expect(output.blocking).toEqual([])
-    expect(JSON.parse(output.files.get("opencode.json")!).mcp.docs).toEqual({
+    expect(JSON.parse(output.files.get("opencode.json")!).mcp.servers.docs).toEqual({
       type: "local",
       command: ["npx", "docs-server"],
       environment: { MODE: "test" },
@@ -315,7 +315,9 @@ describe("platform bundle adapters", () => {
       "opencode"
     )
     expect(absolute.blocking).toEqual([])
-    expect(JSON.parse(absolute.files.get("opencode.json")!).mcp.server.cwd).toBe("/srv/tools")
+    expect(JSON.parse(absolute.files.get("opencode.json")!).mcp.servers.server.cwd).toBe(
+      "/srv/tools"
+    )
   })
 
   it("preserves portable cwd and reserved environment semantics", () => {
@@ -405,26 +407,21 @@ describe("platform bundle adapters", () => {
     expect(imported.files.get("skills/review/SKILL.md")).toContain("disable-model-invocation: true")
   })
 
-  it.each(["opencode", "agent-plugins"] as const)(
-    "blocks manual policy on %s where it is ignored or host-dependent",
-    (target) => {
-      const result = projectPlatformBundle(
-        bundle(
-          {},
-          {
-            "skills/review/SKILL.md": skill.replace(
-              "description:",
-              "disable-model-invocation: true\ndescription:"
-            ),
-          }
+  it("preserves disable-model-invocation on OpenCode V2 and blocks it on agent-plugins", () => {
+    const manualBundle = bundle(
+      {},
+      {
+        "skills/review/SKILL.md": skill.replace(
+          "description:",
+          "disable-model-invocation: true\ndescription:"
         ),
-        target
-      )
-      expect(result.blocking).toEqual(
-        expect.arrayContaining([expect.objectContaining({ capability: "skill-invocation" })])
-      )
-    }
-  )
+      }
+    )
+    expect(projectPlatformBundle(manualBundle, "opencode").blocking).toEqual([])
+    expect(projectPlatformBundle(manualBundle, "agent-plugins").blocking).toEqual(
+      expect.arrayContaining([expect.objectContaining({ capability: "skill-invocation" })])
+    )
+  })
 
   it.each(["cursor", "copilot", "kimi", "devin", "opencode", "agent-plugins"] as const)(
     "blocks unmapped skill tool pre-approval on %s",
@@ -987,7 +984,6 @@ describe("platform bundle adapters", () => {
         },
         { ".opencode/commands/x.md": "---\ndescription: X\nagent: plan\n---\nX." },
         { ".opencode/plugins/index.ts": "export default {}" },
-        { ".opencode/skills/review/SKILL.md": skill.replace("name: review", "name: other") },
       ] as Array<Record<string, string>>)
         expect(
           normalizePlatformBundle(
@@ -995,6 +991,27 @@ describe("platform bundle adapters", () => {
             "opencode"
           ).blocking.length
         ).toBeGreaterThan(0)
+      // OpenCode V2 uses directory path as skill ID and treats frontmatter name as display label.
+      expect(
+        normalizePlatformBundle(
+          files({
+            "opencode.json": json({ mcp: { servers: {} } }),
+            ".opencode/skills/review/SKILL.md": skill.replace("name: review", "name: Git Review"),
+          }),
+          "opencode"
+        ).blocking
+      ).toEqual([])
+      // OpenCode V2 disabled: true must still be blocked on import rather than silently discarded.
+      expect(
+        normalizePlatformBundle(
+          files({
+            "opencode.json": json({
+              mcp: { servers: { x: { type: "local", command: ["a"], disabled: true } } },
+            }),
+          }),
+          "opencode"
+        ).blocking.length
+      ).toBeGreaterThan(0)
       expect(
         normalizePlatformBundle(
           files({

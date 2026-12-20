@@ -6,9 +6,10 @@
 // half-fetched preview, a source whose last sync failed) have no Dexie row
 // that can express them.
 
-/** One plugin listed in a previewed catalog. */
+/** Catalogs before Cogpack support list only plugins and omit kind. */
 export interface SourcePreviewEntry {
-  /** Catalog entry id — unique within the preview, used as the React key. */
+  kind?: "plugin" | "cogpack"
+  /** Catalog entry id, unique within its kind. */
   id: string
   name: string
   /** Catalog `version`, or "" when the catalog omits it. */

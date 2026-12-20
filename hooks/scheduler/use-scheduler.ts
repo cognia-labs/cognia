@@ -6,6 +6,7 @@
 "use client"
 
 import { useEffect, useRef } from "react"
+import { useShallow } from "zustand/react/shallow"
 import {
   useSchedulerStore,
   selectTasks,
@@ -21,10 +22,11 @@ import {
 } from "@/stores/scheduler"
 
 export function useScheduler() {
-  const store = useSchedulerStore()
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  // Selectors
+  // Targeted state selectors — avoid subscribing to the whole store object so
+  // unrelated writes do not force re-renders or tear down BroadcastChannel and
+  // auto-refresh timers.
   const tasks = useSchedulerStore(selectTasks)
   const executions = useSchedulerStore(selectExecutions)
   const statistics = useSchedulerStore(selectStatistics)
@@ -36,13 +38,46 @@ export function useScheduler() {
   const error = useSchedulerStore(selectError)
   const isInitialized = useSchedulerStore(selectIsInitialized)
   const hasMoreExecutions = useSchedulerStore((s) => s.hasMoreExecutions)
+  const autoRefreshInterval = useSchedulerStore((s) => s.autoRefreshInterval)
+
+  // Stable action references grouped with shallow comparison
+  const actions = useSchedulerStore(
+    useShallow((s) => ({
+      initialize: s.initialize,
+      refreshAll: s.refreshAll,
+      createTask: s.createTask,
+      updateTask: s.updateTask,
+      deleteTask: s.deleteTask,
+      pauseTask: s.pauseTask,
+      resumeTask: s.resumeTask,
+      promoteTask: s.promoteTask,
+      recordPromotion: s.recordPromotion,
+      unpromoteTask: s.unpromoteTask,
+      runTaskNow: s.runTaskNow,
+      backfillTask: s.backfillTask,
+      skipNextOccurrence: s.skipNextOccurrence,
+      rescheduleNextOccurrence: s.rescheduleNextOccurrence,
+      selectTask: s.selectTask,
+      setFilter: s.setFilter,
+      clearFilter: s.clearFilter,
+      clearError: s.clearError,
+      loadMoreExecutions: s.loadMoreExecutions,
+      cleanupOldExecutions: s.cleanupOldExecutions,
+      cancelExecution: s.cancelExecution,
+      resendExecutionNotification: s.resendExecutionNotification,
+      exportTasks: s.exportTasks,
+      importTasks: s.importTasks,
+      cloneTask: s.cloneTask,
+    }))
+  )
+  const { initialize, refreshAll } = actions
 
   // Initialize on mount — store handles deduplication of concurrent calls
   useEffect(() => {
     if (!isInitialized) {
-      store.initialize()
+      initialize()
     }
-  }, [isInitialized, store])
+  }, [isInitialized, initialize])
 
   // Real-time execution status updates via BroadcastChannel (debounced)
   const broadcastDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -59,7 +94,7 @@ export function useScheduler() {
             clearTimeout(broadcastDebounceRef.current)
           }
           broadcastDebounceRef.current = setTimeout(() => {
-            store.refreshAll()
+            refreshAll()
             broadcastDebounceRef.current = null
           }, 300)
         }
@@ -78,17 +113,17 @@ export function useScheduler() {
         /* ignore */
       }
     }
-  }, [isInitialized, store])
+  }, [isInitialized, refreshAll])
 
   // Auto-refresh with visibility-aware polling (PERF-3)
   useEffect(() => {
-    if (!isInitialized || store.autoRefreshInterval <= 0) return
+    if (!isInitialized || autoRefreshInterval <= 0) return
 
     const startPolling = () => {
       if (intervalRef.current) clearInterval(intervalRef.current)
       intervalRef.current = setInterval(() => {
-        store.refreshAll()
-      }, store.autoRefreshInterval * 1000)
+        refreshAll()
+      }, autoRefreshInterval * 1000)
     }
 
     const stopPolling = () => {
@@ -103,7 +138,7 @@ export function useScheduler() {
         stopPolling()
       } else {
         // Refresh immediately when tab becomes visible, then restart polling
-        store.refreshAll()
+        refreshAll()
         startPolling()
       }
     }
@@ -119,7 +154,7 @@ export function useScheduler() {
       stopPolling()
       document.removeEventListener("visibilitychange", handleVisibilityChange)
     }
-  }, [isInitialized, store, store.autoRefreshInterval])
+  }, [isInitialized, autoRefreshInterval, refreshAll])
 
   return {
     // State
@@ -136,32 +171,32 @@ export function useScheduler() {
     hasMoreExecutions,
 
     // Actions — store methods are stable references, no useCallback needed
-    createTask: store.createTask,
-    updateTask: store.updateTask,
-    deleteTask: store.deleteTask,
-    pauseTask: store.pauseTask,
-    resumeTask: store.resumeTask,
-    promoteTask: store.promoteTask,
-    recordPromotion: store.recordPromotion,
-    unpromoteTask: store.unpromoteTask,
-    runTaskNow: store.runTaskNow,
-    backfillTask: store.backfillTask,
-    skipNextOccurrence: store.skipNextOccurrence,
-    rescheduleNextOccurrence: store.rescheduleNextOccurrence,
-    selectTask: store.selectTask,
-    setFilter: store.setFilter,
-    clearFilter: store.clearFilter,
-    refresh: store.refreshAll,
-    clearError: store.clearError,
-    loadMoreExecutions: store.loadMoreExecutions,
-    cleanupOldExecutions: store.cleanupOldExecutions,
-    cancelExecution: store.cancelExecution,
-    resendExecutionNotification: store.resendExecutionNotification,
+    createTask: actions.createTask,
+    updateTask: actions.updateTask,
+    deleteTask: actions.deleteTask,
+    pauseTask: actions.pauseTask,
+    resumeTask: actions.resumeTask,
+    promoteTask: actions.promoteTask,
+    recordPromotion: actions.recordPromotion,
+    unpromoteTask: actions.unpromoteTask,
+    runTaskNow: actions.runTaskNow,
+    backfillTask: actions.backfillTask,
+    skipNextOccurrence: actions.skipNextOccurrence,
+    rescheduleNextOccurrence: actions.rescheduleNextOccurrence,
+    selectTask: actions.selectTask,
+    setFilter: actions.setFilter,
+    clearFilter: actions.clearFilter,
+    refresh: refreshAll,
+    clearError: actions.clearError,
+    loadMoreExecutions: actions.loadMoreExecutions,
+    cleanupOldExecutions: actions.cleanupOldExecutions,
+    cancelExecution: actions.cancelExecution,
+    resendExecutionNotification: actions.resendExecutionNotification,
 
     // Import/Export & Clone
-    exportTasks: store.exportTasks,
-    importTasks: store.importTasks,
-    cloneTask: store.cloneTask,
+    exportTasks: actions.exportTasks,
+    importTasks: actions.importTasks,
+    cloneTask: actions.cloneTask,
 
     // Bulk Operations
   }
